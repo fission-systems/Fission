@@ -10,7 +10,7 @@ most of its commands as MCP tools (`info`, `list_functions`, `decompile`, `xrefs
 `verify`, `disassemble`, `strings`, `search`, `call`, `sandbox`, `fuzz`, `patch` and
 more; `tools/list` has the full set), each returning the same `--contract v1`
 envelope. `call`, `sandbox` and `fuzz` run guest code only in the emulator, under an
-instruction budget. `debug`, `script`, `quotient`, `fid build` and the editing
+instruction budget. `debug`, `script`, `fid build` and the editing
 `db`/`evidence` commands are not tools. This guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to

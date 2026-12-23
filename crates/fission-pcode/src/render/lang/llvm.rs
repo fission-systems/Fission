@@ -1,4 +1,4 @@
-//! Experimental LLVM IR emitter (ADR 0035).
+//! Experimental LLVM IR emitter (ADR 0037).
 //!
 //! It prints the same final HIR tree as the C/Go/Rust/Python emitters, in
 //! textual LLVM IR. The output is a syntax-only view: the recovered types and
@@ -28,7 +28,7 @@
 //! Nothing is duplicated or reordered: each call, load and store appears once,
 //! in the order the C print has it.
 //!
-//! Version policy (ADR 0035): the module header names the dialect
+//! Version policy (ADR 0037): the module header names the dialect
 //! [`LLVM_IR_DIALECT`] and the lowest LLVM major version that parses it
 //! ([`LLVM_IR_MINIMUM_LLVM`], opaque pointers). Only the common subset in the
 //! ADR is emitted, and the external version-matrix script checks the text
@@ -43,7 +43,7 @@ use super::walk::{Stmt, lower};
 use fission_midend_core::ir::HirBinaryOp;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// Dialect name in the emitted module header (ADR 0035).
+/// Dialect name in the emitted module header (ADR 0037).
 pub(crate) const LLVM_IR_DIALECT: &str = "opaque-ptr-v1";
 /// Lowest LLVM major version that parses this dialect (opaque pointers).
 pub(crate) const LLVM_IR_MINIMUM_LLVM: u32 = 15;
@@ -295,7 +295,7 @@ impl<'a> LlvmEmitter<'a> {
 
     fn module(&self) -> String {
         let mut out = String::new();
-        out.push_str("; Fission experimental LLVM IR output (ADR 0035).\n");
+        out.push_str("; Fission experimental LLVM IR output (ADR 0037).\n");
         out.push_str(
             "; Syntax-only view of the final HIR tree; not a semantic-equivalence claim.\n",
         );

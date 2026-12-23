@@ -1,4 +1,4 @@
-//! Experimental LLVM IR output (`decomp --lang llvm-ir`, ADR 0035).
+//! Experimental LLVM IR output (`decomp --lang llvm-ir`, ADR 0037).
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -37,7 +37,7 @@ fn text_output_is_a_well_formed_llvm_module_with_comment_banners() {
     assert!(!text.lines().any(|line| line.starts_with("//")), "{text}");
 }
 
-/// External oracle check (ADR 0035): the emitted text parses and verifies
+/// External oracle check (ADR 0037): the emitted text parses and verifies
 /// with LLVM's own tools. Run explicitly with `FISSION_LLVM_AS` set (or
 /// `llvm-as`/`opt` on PATH):
 ///

@@ -574,12 +574,14 @@ fn render_mlil_preview_with_binary_and_context_output(
     // builder-free and uses the same terminality, loop-control, label, and
     // growth admission as the first invocation.
     // What the binary's own no-return fixpoint proved, so the `else` unwrap
-    // can recognize a `sub_XXXX` wrapper around `exit` for what it is.
+    // can recognize a `sub_XXXX` wrapper around `exit` for what it is. Only a
+    // proof: a callee preview's `may_exit` is "might not return", and the
+    // unwrap runs the lifted arm after the call whenever the call returns.
     let proven_no_return = |target: &str| {
         type_context.is_some_and(|ctx| {
             ctx.call_effect_summaries
                 .get(target)
-                .is_some_and(|summary| summary.may_exit == Some(true))
+                .is_some_and(fission_midend_core::ir::NirCallEffectSummary::proves_no_return)
         })
     };
     let body = fission_midend_structuring::cleanup::finalize_post_layout_body_with(

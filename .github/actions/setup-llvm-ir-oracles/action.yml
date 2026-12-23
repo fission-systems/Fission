@@ -7,7 +7,7 @@ description: "Install a pinned LLVM toolchain (llvm-as and opt) for the experime
 # they run with LD_LIBRARY_PATH pointing at the unpacked libLLVM, and the
 # runner image's own libc/libstdc++/libedit/libffi/libz3/libxml2/libzstd/zlib
 # satisfy the rest. The debs are cached per version. This action is for the
-# non-required `.github/workflows/llvm-ir-versions.yml` draft (ADR 0035), not
+# non-required `.github/workflows/llvm-ir-versions.yml` draft (ADR 0037), not
 # for the required pre-merge lanes; adding a supported version means adding a
 # row to both the download and check steps.
 

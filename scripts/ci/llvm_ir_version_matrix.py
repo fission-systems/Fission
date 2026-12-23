@@ -3,7 +3,7 @@
 
 Runs `fission_cli decomp --all --lang llvm-ir --json` on the selected fixtures
 and passes every emitted module to `llvm-as` and `opt -passes=verify` from each
-`--llvm-bin` directory. External tools are test oracles only (ADR 0035): they
+`--llvm-bin` directory. External tools are test oracles only (ADR 0037): they
 check that the text parses and verifies, not that it matches the binary.
 
 Usage:

@@ -17,7 +17,7 @@ Run `fission_cli --help` for the installed command list and
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
-| Experimental | `quotient`, `fuzz` |
+| Experimental | `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
@@ -489,7 +489,7 @@ so a raw image runs in Fission's emulator (a bare-metal environment, no operatin
 system under it) and is verified as the bytes `decomp` shows. `verify` also puts
 the analysis database's decisions on the tree it checks, as `decomp` does
 (`--no-db` skips them); the oracle always runs the image as loaded. Commands that
-load the file their own way (`db`, `script`, `quotient`, `evidence`, `debug`) warn
+load the file their own way (`db`, `script`, `evidence`, `debug`) warn
 that they ignore both flags.
 
 ### Ask what something is
@@ -899,14 +899,18 @@ fission_cli sandbox ./crackme.elf --stdin-mock X --sym-explore \
 ```
 
 Inputs are named `stdin_<address>` after the buffer byte they were read into,
-in read order; `inputs: null` means the solver found the path unsatisfiable or
-could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
+in read order; a program that reads into one buffer twice has two inputs of
+the same name, the first read first. `inputs: null` means the solver found the
+path unsatisfiable or could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
 states are listed, and the rest are counted in `omitted`. The report also
 carries `reasons` (outcome/failure counters such as `solver_unknown` or
 `replay_fallback`) and `replay_successes` / `replay_fallbacks` when non-zero.
-Forks whose solver model could not be replayed are parked in the `unverified`
-stash and listed under `unverified` (when present); they are never reported
-as `found`. Run failures are parked in `errored`, not `deadended`.
+Every fork is checked by running the program again from the start of the
+exploration on the input the solver gives for it. A fork whose run does not
+take its path is parked in the `unverified` stash and listed under
+`unverified` (when present); it is never reported as `found`. Run failures
+are parked in `errored`, not `deadended`. Give the program its input with
+`--stdin-mock` or `--stdin-file`: a terminal is asked again on every such run.
 
 Additional symbolic inputs for `--sym-explore`:
 
@@ -1062,7 +1066,17 @@ only, and one JSON evidence file with no coordination between concurrent
 fission_cli verify ./a.out --addr 0x1139 --tier ground-truth --json
 fission_cli verify ./a.out --all --tier ground-truth > verify.jsonl
 fission_cli verify ./a.out --addresses-file addrs.txt --tier ground-truth > verify.jsonl
+fission_cli verify ./a.out --all --jobs 8 > verify.jsonl
 ```
+
+A batch verifies several functions at once: `--jobs N` workers, by default
+the available cores up to 4 (`--jobs 1` verifies one at a time). Each worker
+decompiles and verifies whole functions with an emulator of its own, and the
+rows print in function order, so the output and the stderr summary are the
+same for any `--jobs`; only the wall time changes. A function that runs
+every sample into the step budget still takes as long as before, since one
+function is not split across workers. `--mutate` and `--cross-check-oracle`
+run on one thread.
 
 The ground-truth tier interprets the tree the pseudocode was printed from and
 calls the same function in the emulator, with the same arguments, the same
@@ -1112,6 +1126,15 @@ reason naming the unsupported format; `inconclusive` means the emulator ran
 but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the `unsupported` count alongside the `diverged` count.
+
+Every row also carries `undefined_reads`: the locals the pseudocode reads
+before anything assigns them, each with its `name`, the `address` of the first
+such read and its `reach` (`every_path`, or `some_paths` when only some paths
+into the read leave it unassigned). An empty array means none; `null` means
+the check gave no answer. It is a finding of its own and changes no tier
+outcome: such a function can still be `inconclusive` or `unsupported` in every
+tier. Address-taken locals and aggregates are not checked. A batch adds the
+totals to the stderr summary.
 
 The `concrete` tier compares the pre-structuring tree with the printed one on
 boundary inputs, and `symbolic` asks the solver to prove them equivalent for
@@ -1391,62 +1414,6 @@ code runs, entry module first). With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
-## Quotient Command
-
-`quotient` is **experimental** (RFC #1093). It treats one function as a
-single step of a state machine, such as a protocol parser or a flattened
-dispatcher, and prints the smallest machine that behaves the same, instead of
-pseudocode.
-
-```sh
-fission_cli quotient proto.elf --name parser_step
-fission_cli quotient proto.elf --addr 0x401130 --input cmd:1:8 --context-bytes 16 --json
-fission_cli --contract v1 quotient proto.elf --name parser_step --json
-```
-
-The function is called as `step(ctx, inputs...)`, and each call is one step:
-
-- Each `--input NAME:ARG:BITS` port takes the low BITS of integer argument
-  ARG. Every port gets a fresh value at each step. Default: `input:1:32`.
-- Argument `--context-arg` (default 0) points at a buffer of
-  `--context-bytes` bytes (default 8, zero-filled), or `--context-init HEX`.
-  The buffer persists from one step to the next.
-- What is observed is the low `--output-bits` of the return value.
-
-The command:
-
-- executes the lifted P-code symbolically to find every feasible path of one
-  step;
-- prunes branch sides that no input and no state can take, such as opaque
-  predicates;
-- splits the context into control fields (those that reach a branch or the
-  result) and data fields, which it reports as symbolic updates;
-- learns the machine from the emulator;
-- asks the solver for an input word of up to `--horizon` steps on which the
-  machine and the function differ, then deepens the check on results to
-  `states + --max-states` steps. Two machines of those sizes that differ at
-  all differ within that length (Moore), so a state told apart only by a long
-  word is not merged because the horizon was short.
-
-Every pair of states comes with an input sequence that tells them apart, and
-the emulator re-runs it. `status` says how far the result reaches:
-
-| `status.kind` | Meaning |
-|---|---|
-| `proved_under_model` | The solver refuted every distinguishing word up to `horizon` steps (the deepest it reached), under the memory model in `model_id`. |
-| `empirically_consistent` | The solver could not decide within `--conflict-budget`, and probes found no difference. This is evidence, not proof. |
-| `partial_frontier` | More than `--max-states` states. The states found are real, but there is no machine. |
-| `refuted` | A data field changes in a way the control states cannot express. The input word is confirmed on the emulator. |
-| `unsupported_semantics` | The function calls out, uses a user-defined operation (`rdtsc`, ...), reads or writes a global, or computes an address from data. `reason` says which. |
-
-Every status is a result (exit 0). Only a missing input, an unknown name, or
-a bad flag is an error. The JSON is the `quotient.v1` payload (`fission_cli
-schema quotient`). It contains `states` (each with its access word and
-control-field values), `transitions` (guard, result and data updates, as
-expressions over the ports and the `ctx[offset:size]` fields),
-`apartness_witnesses`, `assumptions`, `evidence` and `metrics`. The emulator
-runs the binary's code, so use this only on binaries you may run.
-
 ## Decomp Command
 
 `decomp` is the canonical human-facing decompilation entrypoint.
@@ -1582,7 +1549,7 @@ fallbacks, `--prehir`) is a `#` comment.
 Fission never runs the Python it prints: correctness evidence stays
 `fission_cli verify` (ADR 0021).
 
-**LLVM IR** (`--lang llvm-ir`, experimental, ADR 0035) prints textual LLVM IR
+**LLVM IR** (`--lang llvm-ir`, experimental, ADR 0037) prints textual LLVM IR
 for the same final tree, without linking libLLVM. It is a *syntax-only* view:
 recovered types and the byte-addressed memory model are approximations, so
 `llvm-as`/`opt -passes=verify` can check module well-formedness but not
@@ -2420,6 +2387,20 @@ the flag.
 
 ---
 
+## Removed after 1.0
+
+`quotient` (experimental, RFC #1093) was removed after v1.2.0. It printed the
+smallest state machine that behaves like one step function. It was right on
+every machine it built, but 87% of the real step functions measured were
+outside its model, and only one of them had more than one state
+([evaluation](proposals/2026-11-23-wbcq-p3-evaluation.md), section 12). There
+is no replacement; `decomp` and `verify` are the commands for reading and
+checking such a function. `fission_cli quotient` is now a usage error (exit
+2), and `fission_cli schema quotient` no longer exists. Experimental commands
+can be removed in a minor release ([`VERSIONING.md`](VERSIONING.md#deprecation-policy)).
+
+---
+
 ## Recommended Workflows
 
 ### Human inspection workflow
@@ -2640,8 +2621,8 @@ those variables are operator opt-ins that read host files at image load.) A
 second is typical for a small function.
 
 Not tools, by design: `debug` (native process control and stateful sessions),
-`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`, `quotient`
-(experimental), `fid build` and `evidence import` (they write host files),
+`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`,
+`fid build` and `evidence import` (they write host files),
 the editing `db` subcommands, `inventory function-facts` and `preview-candidates`
 (batch writers), `nir-stats` and `pcode-topology` (developer telemetry), and the
 TTD record and replay options of `sandbox`.

@@ -117,9 +117,10 @@ fn apply_memory_slot_surfacing_with_mode(func: &mut PreHirFunction, cheap_only: 
         .map(|binding| binding.name.clone())
         .collect::<HashSet<_>>();
 
+    let abi_register_names = &func.abi_register_names;
     let mut promoted_bindings = Vec::new();
     for candidate in ordered_candidates {
-        if cheap_only && !is_cheap_slot_candidate(candidate) {
+        if cheap_only && !is_cheap_slot_candidate(candidate, abi_register_names) {
             continue;
         }
         let family_key = memory_slot_family_key(&candidate.key);
@@ -380,7 +381,9 @@ fn is_surface_stable_slot_display_base(
         PreHirExpr::Var(name)
         | PreHirExpr::AddressOfGlobal(name)
         | PreHirExpr::AddressOfLocal(name) => {
-            if is_cheap_slot_base(base) || slot_surface_type_name(base, func, inventory).is_some() {
+            if is_cheap_slot_base(base, &func.abi_register_names)
+                || slot_surface_type_name(base, func, inventory).is_some()
+            {
                 return true;
             }
             if let Some(binding) = func
@@ -427,26 +430,26 @@ fn looks_like_synthetic_temp_name(name: &str) -> bool {
         || name.starts_with("bVar")
 }
 
-fn is_cheap_slot_candidate(candidate: &MemorySlotCandidate) -> bool {
-    is_cheap_slot_base(&candidate.base)
+fn is_cheap_slot_candidate(candidate: &MemorySlotCandidate, names: &AbiRegisterNames) -> bool {
+    is_cheap_slot_base(&candidate.base, names)
         && candidate
             .key
             .stride
             .is_none_or(|stride| stride == i64::from(candidate.key.access_size))
 }
 
-fn is_cheap_slot_base(expr: &PreHirExpr) -> bool {
+/// A slot base is cheap when it is the frame itself (the convention's stack
+/// or frame pointer) or a parameter or stack-home name.
+fn is_cheap_slot_base(expr: &PreHirExpr, names: &AbiRegisterNames) -> bool {
     match expr {
         PreHirExpr::Var(name)
         | PreHirExpr::AddressOfGlobal(name)
         | PreHirExpr::AddressOfLocal(name) => {
-            matches!(
-                name.as_str(),
-                "esp" | "ebp" | "rsp" | "rbp" | "eax" | "ecx" | "edx" | "ebx" | "esi" | "edi"
-            ) || name.starts_with("param_")
+            names.is_stack_or_frame_pointer(name)
+                || name.starts_with("param_")
                 || name.starts_with("local_")
         }
-        PreHirExpr::Cast { expr, .. } => is_cheap_slot_base(expr),
+        PreHirExpr::Cast { expr, .. } => is_cheap_slot_base(expr, names),
         _ => false,
     }
 }
@@ -1021,6 +1024,22 @@ fn slot_family_layout(key: &MemorySlotKey) -> (i64, i64) {
 mod tests {
     use super::*;
 
+    /// MIPS addresses its frame through `sp`: a slot on it is as cheap as an
+    /// x86 slot on `esp`, and a slot on an argument register is not.
+    #[test]
+    fn sp_based_slot_is_a_cheap_slot_on_mips() {
+        let mips = AbiRegisterNames {
+            stack_pointer: vec!["sp".to_owned()],
+            frame_pointer: vec!["fp".to_owned(), "s8".to_owned()],
+            ..AbiRegisterNames::default()
+        };
+        let var = |name: &str| PreHirExpr::Var(name.to_owned());
+        assert!(is_cheap_slot_base(&var("sp"), &mips));
+        assert!(is_cheap_slot_base(&var("s8"), &mips));
+        assert!(!is_cheap_slot_base(&var("a0"), &mips));
+        assert!(is_cheap_slot_base(&var("param_1"), &mips));
+    }
+
     #[test]
     fn collect_address_parts_scales_typed_pointer_binary_add() {
         let u32_ty = NirType::Int {
@@ -1079,7 +1098,9 @@ mod tests {
             name: "f".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 origin: Some(NirBindingOrigin::ParamIndex(0)),
                 ..pointer_local("param_1")
@@ -1173,6 +1194,38 @@ mod tests {
             initializers[0].contains("AddressOfGlobal(\"g\")"),
             "{initializers:?}"
         );
+    }
+
+    /// `a = *(g + 160); f(); b = *(g + 160);` where `g` is a global the body
+    /// reads but never assigns. A call may store to it, so it does not hold
+    /// its entry value: an alias declaration would read it before the call.
+    /// A large function surfaces only cheap slots, and this one is not.
+    #[test]
+    fn a_global_the_body_never_assigns_is_not_a_cheap_slot_base() {
+        let field = || PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::PtrOffset {
+                base: Box::new(PreHirExpr::Var("tmp_1000".to_string())),
+                offset: 160,
+            }),
+            ty: u32_ty(),
+        };
+        let read = |name: &str| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs: field(),
+        };
+        let call = PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "f".to_string(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        );
+        let mut func = surfacing_func(vec![read("a"), call, read("b")]);
+        apply_memory_slot_surfacing_cheap(&mut func);
+        assert!(slot_initializers(&func).is_empty(), "{:?}", func.locals);
     }
 
     /// Control for the test below: a pointer copied once out of its

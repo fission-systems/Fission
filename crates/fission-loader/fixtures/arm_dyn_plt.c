@@ -8,7 +8,12 @@
  *   arm-linux-musleabihf-gcc -O1 -mthumb -march=armv7-a+fp -fstack-protector-all -fPIE -pie -s \
  *       arm_dyn_plt.c -o arm_dyn_plt_thumb.elf
  *
- * Built with Homebrew musl-cross 0.9.11 (GCC). The PLT is ARM code in both;
+ * s390x_dyn_plt.elf (big-endian s390x `larl; lg; br` PLT, `R_390_JMP_SLOT`
+ * slots), built from this source with zig 0.15.2:
+ *
+ *   zig cc -target s390x-linux-gnu -O1 -fno-stack-protector -o s390x_dyn_plt.elf arm_dyn_plt.c
+ *
+ * The ARM images were built with Homebrew musl-cross 0.9.11 (GCC). The PLT is ARM code in both;
  * the Thumb build enters it with `blx`, so its stubs only decode in the mode
  * the image itself does not use.
  */

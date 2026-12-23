@@ -16,7 +16,7 @@ import run as scalar
 from vectors import PREFIX, VERSION, generate
 
 SEMANTICS = 1
-PENDING = {"dag.facts", "dag.opaque"}
+PENDING = {"dag.opaque"}
 
 
 def require(ok, message):
@@ -168,6 +168,12 @@ def scope(key):
     assumptions.extend(width_assumptions(key, family, op))
     if ".merge_" in key:
         assumptions.append("Merged zero returns the remaining child, otherwise emit the operation")
+    if key == "dag.facts":
+        assumptions = [
+            "Typed scalar materializations with stable variable identities and ordered children",
+            "Canonical keys after rewrite and alias misses. External pristine flag and absolute budget",
+            "Abstract persistent maps and optional facts. No refinement of Rust storage or traversal",
+        ]
     if key == "dag.opaque":
         return {"sort": "opaque, wide, array or FP"}, ["Outside typed scalar model"]
     return {"sort": "pure bitvector", "min_width": 1, "max_width": 64}, assumptions
@@ -224,9 +230,14 @@ def bind_tests(targets):
         key = PREFIX + case.rule
         require(key in targets and case.vector(0)["theorem"] in targets[key]["theorems"],
                 f"unbound conformance case {key}")
-        if case.family != "budget":
+        if case.family == "circuit":
+            require(targets[key]["kind"] == "circuit", f"unexpected circuit binding {key}")
+            targets[key]["test_ids"] = ["circuit-v1/" + key]
+        elif case.family != "budget":
             targets[key]["test_ids"] = ["scalar-v1/" + key]
-    require(sum(bool(t["test_ids"]) for t in targets.values()) == 23, "scalar ID drift")
+    tested = [t for t in targets.values() if t["test_ids"]]
+    require(sum(t["kind"] != "circuit" for t in tested) == 23, "scalar ID drift")
+    require(sum(t["kind"] == "circuit" for t in tested) == 21, "circuit ID drift")
 
 
 def load(path=HERE / "rules.tsv"):
@@ -250,8 +261,20 @@ def rust_binding(key, row):
     module, _, symbol = row["rust"].replace("{op}", key.split(".")[0]).rpartition(".")
     require(module in ("", "aig", "expr_dag", "known_bits", "range", "equations", "cnf", "sat") and symbol.isidentifier(), f"bad source {key}")
     source = Path("crates/fission-solver/src") / ((module or "simplify") + ".rs")
-    require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
+    if module == "aig":
+        require_one_definition(source, symbol)
+    else:
+        require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
     return source, symbol
+
+
+def require_one_definition(source, symbol):
+    """A module split into `<module>.rs` and `<module>/*.rs` keeps the former as its source."""
+    files = [ROOT / source, *sorted((ROOT / source.with_suffix("")).glob("*.rs"))]
+    definition = rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn {symbol}\b"
+    found = sum(len(re.findall(definition, f.read_text(), re.M)) for f in files)
+    require(found, f"missing {symbol}")
+    require(found == 1, f"duplicate definition of {symbol}")
 
 
 def proof_names(key, row):

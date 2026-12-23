@@ -71,7 +71,7 @@ pub fn is_signed(ty: &NirType) -> bool {
 /// The value the printer writes for an integer constant (`print_const`): the
 /// negative reading for a signed type, or for the sign bit alone, and the
 /// stored value otherwise.
-fn printed_const(value: i64, ty: &NirType) -> i64 {
+pub(crate) fn printed_const(value: i64, ty: &NirType) -> i64 {
     let NirType::Int { bits, signed } = ty else {
         return value;
     };
@@ -91,7 +91,7 @@ fn printed_const(value: i64, ty: &NirType) -> i64 {
 
 /// The C type of an unsuffixed decimal literal: `int` when it fits, else a
 /// signed 64-bit type. A constant's IR type is not what C sees.
-fn printed_const_type(printed: i64) -> NirType {
+pub(crate) fn printed_const_type(printed: i64) -> NirType {
     NirType::Int {
         bits: if printed.unsigned_abs() <= i32::MAX as u64 {
             32
@@ -105,7 +105,7 @@ fn printed_const_type(printed: i64) -> NirType {
 /// C integer promotions and usual arithmetic conversions for division and
 /// remainder. Unknown, nonscalar and >64-bit operands cannot be vouched for
 /// by this concrete interpreter.
-fn divmod_operand_type(lhs: &NirType, rhs: &NirType) -> Option<(u32, bool)> {
+pub(crate) fn divmod_operand_type(lhs: &NirType, rhs: &NirType) -> Option<(u32, bool)> {
     let promote = |ty: &NirType| match ty {
         NirType::Bool => Some((32, true)),
         NirType::Int { bits, .. } if matches!(bits, 8 | 16) => Some((32, true)),

@@ -39,7 +39,7 @@ pristine. `Solver::with_equation_solving_enabled` /
 `equation_stats` reports normalization/solution/contradiction counters.
 
 Used by `fission-emulator` (symbolic execution), `fission-dir` (`verify`
-equivalence queries), `fission-quotient` and `fission-causal`.
+equivalence queries), `fission-sym` and `fission-causal`.
 
 ## Testing
 

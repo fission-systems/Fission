@@ -42,11 +42,11 @@ known.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,extract,con
 range.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,eq,neq,ult,ule,slt,sle,sgt,extract,concat,ite}.singleton	rewrite_with_ranges	singleton at expected width	op(children)	masked singleton	Word.Range.singleton_sound Word.analyze_eval	-
 circuit.polarity	aig.not	signed wire or constant	literal	complemented truth value	AIG.flip_read	-
 circuit.sharing	aig.add_and	earlier well-formed gate in either order	unordered pair	bounded hit with the same value	AIG.older AIG.lookup_sound	circuit.polarity
-circuit.and	aig.add_and	successful allocation or reuse	two bounded literals	fold constants and complements, reuse or append one gate	AIG.gate_read AIG.addAnd_sound	circuit.sharing
+circuit.and	aig.add_and	successful allocation or reuse	two bounded literals	fold constants and complements, absorb or restrict one level, reuse or append one gate	AIG.gate_read AIG.kids_sound AIG.restrict_sound AIG.intern_sound AIG.addAnd_sound	circuit.sharing
 circuit.blast	aig.lower_expr	bounded bit formulas over existing wires	ordered outputs	shared graph with the same output vector and unchanged prefix	AIG.Bit.stable AIG.blast_sound AIG.blastAll_sound	circuit.and
 circuit.or	aig.add_or	two bits	disjunction	inverted AND of inverted inputs	AIG.disj_eval	circuit.and
-circuit.xor	aig.add_xor	two bits	exclusive or	disjunction of opposite input pairs	AIG.xor_eval	circuit.or
-circuit.mux	aig.add_ite	one-bit guard and arms	selection	disjunction of guarded arms	AIG.mux_eval	circuit.or
+circuit.xor	aig.add_xor	two bits	exclusive or	disjunction of opposite input pairs after phase and order normalization	AIG.xor_eval AIG.xorForm_eval AIG.addXor_sound	circuit.or
+circuit.mux	aig.add_ite	one-bit guard and arms	selection	disjunction of guarded arms after constant folds and phase normalization	AIG.mux_eval AIG.muxForm_eval AIG.addIte_sound	circuit.or
 circuit.equal	aig.add_eq	little-endian slices	equality	agreement at every zero-extended index	AIG.eqLoop_sound AIG.equalBits_sound	circuit.xor
 circuit.adder	aig.add_full_adder	three input bits	two bits and carry	exact sum and carry with shared products	AIG.fullAdder_sound	circuit.and
 circuit.ripple	aig.add_ripple_carry_adder	zero-padded slices and carry	addition	low bits modulo the wider width with an exact carry invariant	AIG.ripple_length AIG.ripple_exact AIG.value_lt AIG.ripple_mod	circuit.adder
@@ -119,6 +119,6 @@ dag.opaque	rewrite_dag_op_existing	wide, FP, array or opaque parent	original nod
 dag.ite_{true,false}	aig.intern_expr_iterative_mode	literal condition, dead width <= live width, scan bounded by 4096	Ite(c,t,f)	visit live arm	Word.early_sound Word.visitMux_eval	ite.live_true ite.live_false
 dag.lookup	expr_dag.lookup_with_alias	sound prior abstract root cache	lookup(root)	equivalent root on hit	Word.Cache.insert_sound Word.intern_sound	-
 dag.apply	aig.intern_rewrite_result	direct typed recipe construction	operation	equivalent node	Word.dispatch_eval Word.structural_sound	-
-dag.facts	aig.build_dag_node_fields	miss, production transfers and reduction	operation and child facts	sound cached facts	-	-
+dag.facts	aig.push_simplified_dag_node	canonical scalar insertion after earlier guards miss	typed operation and cached child facts	sound reduced facts and stable prior roots	Word.DAG.empty_sound Word.DAG.unique Word.DAG.read_sound Word.DAG.transfer_sound Word.DAG.finish_sound Word.DAG.analysis_sound Word.DAG.push_preserves Word.DAG.push_sound Word.DAG.hit_reused Word.DAG.miss_iff Word.DAG.insert_sound Word.DAG.result_sound Word.DAG.frozen Word.DAG.configure_sound Word.DAG.trace_sound Word.DAG.old_value Word.DAG.pass_after Word.DAG.run_after	interval.tree transfer.bounds dag.lookup pass.materialize pass.materialize_failure
 pass.materialize	simplify_expr	valid structural tree, analyses disabled	tree	equivalent valid tree	Word.structural_sound Word.pass_valid Word.checked_success	@structural
 pass.{intern_failure,materialize_failure}	simplify_expr	abstract budget failure, prior cache sound	original tree	unchanged tree	Word.run_sound Word.checked_sound	dag.lookup

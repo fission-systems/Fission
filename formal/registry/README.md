@@ -2,7 +2,7 @@
 
 Run from the repository root with Python 3.10+, Git and the pinned Lean
 toolchain. Set `FISSION_LAKE` to select Lake. The registry has no production
-dependency. A proof-only audit always reports scalar conformance as
+dependency. A proof-only audit always reports conformance as
 `not_run`. To request F3 evidence, use the same checkout and tool versions
 that produced the [FVI-05 bundle](../conformance/README.md).
 
@@ -22,9 +22,9 @@ removed IDs. Retiring an ID will require a reviewed migration retaining
 its history, reason and successor. Without a base there is no cross-run
 history check.
 
-After a failed scalar attempt, keep that trusted report as the base and run
+After a failed conformance attempt, keep that trusted report as the base and run
 `python3 formal/registry/check.py --base failed.json --retry-output target/retry-new --json`.
-This runs the scalar adapters again in a new directory with the original
+This runs the adapters again in a new directory with the original
 seed (default 504 for startup failures before the seed was recorded).
 A stored bundle cannot clear the failure. If a recorded wire population or
 semantics version changes, comparison stops for explicit review. Retain the
@@ -60,11 +60,11 @@ of the proven population. The denominator covers only this solver inventory.
 | F0 | Registered, pending, unsupported or withdrawn claim |
 | F1 | Reviewed model and proposition. All specified entries here also have proofs |
 | F2 | Kernel-checked theorem for the stated model with strict axiom audit and matching review inputs |
-| F3 | F2 plus a current, passing scalar comparison with hits and near misses |
+| F3 | F2 plus a current, passing comparison with the required positive and control populations |
 | F4, F5 | Reserved for implementation refinement and composition. Neither is awarded |
 
 The checked-in inventory expands to 221 targets including DAG and pass
-obligations. Of 219 modeled targets, 57 consume Known Bits or Range
+obligations. Of 220 modeled targets, 57 consume Known Bits or Range
 facts under explicit assumptions. These equations require sound facts.
 Sixteen `transfer.*` entries cover the Known Bits model, including
 the scalar pass with Range disabled. The 22 `interval.*` entries cover
@@ -72,13 +72,17 @@ the scalar Range model, one round of reduction and the typed tree pass
 with or without Known Bits. The 13 `equation.*` entries cover
 the separate modular equation preprocessing model and scoped equalities.
 The 21 `circuit.*` entries cover AIG construction, Boolean lowering,
-Tseitin encoding, projection and a hinted RUP model. None of these
-four families has a paired F3 adapter.
-Production reduction and caching remain open under `dag.facts`. Division and remainder consumers also leave reachability open.
-`dag.opaque` is unsupported. Cache theorems apply to abstract root aliases.
+Tseitin encoding, projection and a hinted RUP model. They have paired
+`circuit-v1/` tests. Transfer, interval and equation claims remain unpaired.
+`dag.facts` covers the typed canonical cache and its reduction step at F2.
+The production representation and the reachability of division and
+remainder consumers remain open.
+`dag.opaque` is unsupported. `dag.lookup` covers abstract root aliases.
 `pass.materialize` covers the structural tree model with analyses disabled.
-The scalar test population covers 23 IDs at most. The four budget controls
-give no F3 credit. Matching a recipe leaves internal branch identity open.
+The combined bundle covers 23 scalar IDs and 21 circuit IDs. The four
+budget controls give no F3 credit. Replay requires scalar hits and near
+misses and both zero and nonzero circuit observations per ID. Older
+scalar-only bundles cannot promote the new population. Matching a recipe leaves internal branch identity open.
 No level here establishes correctness of the default Rust pass.
 
 ## Integrity and maintenance
@@ -87,17 +91,18 @@ No level here establishes correctness of the default Rust pass.
    tables. The scanner checks symbols and opcode sets. Review helper guards,
    priorities, scope, assumptions and semantic links manually.
 2. Each audit runs `lake build` and [Inspect.lean](Inspect.lean). It reuses
-   the [namespace audit](../Tests/Axioms.lean) on Foundation and Solver,
+   the [namespace audit](../Tests/Axioms.lean) on Foundation, Solver, PCode.Execution,
+   PCode.Symbolic and Replay, keeps the statement inventory solver-only,
    accepts only actual theorem declarations, and checks their modules and
    statement digests against [review.json](review.json). The strict profile
    permits `propext`, `Quot.sound` and `Classical.choice`.
 3. The review binds the expanded target definitions, inspector, rule map,
    semantics version and FVI-05 source digest. The latter includes solver
    sources, Cargo manifests and lock, Lean sources, tests, Lake inputs and
-   scalar adapters. Drift in shared inputs conservatively invalidates all
+   conformance adapters. Drift in shared inputs conservatively invalidates all
    claims. Individual changes propagate to dependent targets. Dangling or
    cyclic links and unreviewed names fail closed.
-4. For scalar evidence, match HEAD, working source digest, schema,
+4. For conformance evidence, match HEAD, working source digest, schema,
    semantics and tool versions. Recreate vectors and wire input from the
    seed. Recompute comparisons from both raw streams in a temporary
    directory and check counts, results and failures. A stale attempt keeps
@@ -115,3 +120,21 @@ build inputs, Python tools, evidence producer and retention of the trusted
 base. The audit replays comparisons from files. It does not execute the
 Rust adapter itself or perform independent kernel replay. Required CI,
 durable artifact retention and xtask orchestration remain separate work.
+
+### Rechecking the FVI-12 comparison base
+
+The dependency updates following #2713 changed the workspace lockfile
+and invalidated its source digest. Candidate CI retains that failed audit
+in `base-revalidation/stale.json`. For this one reviewed transition,
+[base-revalidation.json](base-revalidation.json) pins the original review
+file by its byte digest and the newly inspected source digest. The anchor
+must be an ancestor and only `Cargo.lock` may differ among formal inputs.
+A fresh proposal must match the original review in every other field.
+
+The [base checker](../../scripts/ci/formal_base.py) uses a clean detached
+worktree, performs full independent replay and conformance there, restores
+the original file and checks cleanliness. Only a successful fresh strict
+report can be used for comparison. A missing base or any unapproved
+change keeps the full fallback and fails CI. This exception never changes
+candidate audit, nightly or release verification. It does not grant
+later lockfile updates automatic approval.

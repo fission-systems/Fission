@@ -5,12 +5,12 @@ use super::closure::{
     load_shared_libraries_with_paths,
 };
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
-use super::elf_tables::apply_rela_aarch64;
+use super::elf_tables::{apply_rela_aarch64, apply_rela_loongarch64, apply_rela_riscv64};
 use super::elf32::{EM_386, EM_ARM, apply_main_fixups_elf32};
 use super::mapping::map_interpreter;
 use super::options::{
-    DEFAULT_INTERP_BASE, DYNLINK_OPTIONS, DynlinkInfo, DynlinkMode, EM_AARCH64, EM_X86_64,
-    PT_DYNAMIC, PT_INTERP, env_flag, lazy_bind_enabled,
+    DEFAULT_INTERP_BASE, DYNLINK_OPTIONS, DynlinkInfo, DynlinkMode, EM_AARCH64, EM_LOONGARCH,
+    EM_RISCV, EM_X86_64, PT_DYNAMIC, PT_INTERP, env_flag, lazy_bind_enabled,
 };
 use crate::pcode::state::MachineState;
 use anyhow::{Context, Result};
@@ -199,10 +199,14 @@ fn prepare_dynlink_inner(
     let machine = elf_machine(data)?;
     match (class, machine) {
         (2, EM_X86_64) => prepare_dynlink_x86_64(state, binary, interp, has_got, search_paths),
-        (2, EM_AARCH64) => prepare_dynlink_aarch64(state, binary, interp),
+        (2, EM_AARCH64) => prepare_dynlink_elf64_hle(state, binary, interp, EM_AARCH64, "AArch64"),
+        (2, EM_RISCV) => prepare_dynlink_elf64_hle(state, binary, interp, EM_RISCV, "RISC-V64"),
+        (2, EM_LOONGARCH) => {
+            prepare_dynlink_elf64_hle(state, binary, interp, EM_LOONGARCH, "LoongArch64")
+        }
         (1, EM_386) | (1, EM_ARM) => prepare_dynlink_elf32(state, binary, interp),
         (class, other) => anyhow::bail!(
-            "unsupported ELF class {class} e_machine {other} in dynamic-link path (expected ELF64 x86-64 ({EM_X86_64})/AArch64 ({EM_AARCH64}) or ELF32 i386 ({EM_386})/ARM ({EM_ARM}))"
+            "unsupported ELF class {class} e_machine {other} in dynamic-link path (expected ELF64 x86-64 ({EM_X86_64})/AArch64 ({EM_AARCH64})/RISC-V ({EM_RISCV})/LoongArch ({EM_LOONGARCH}) or ELF32 i386 ({EM_386})/ARM ({EM_ARM}))"
         ),
     }
 }
@@ -369,14 +373,16 @@ fn prepare_dynlink_x86_64(
     })
 }
 
-fn prepare_dynlink_aarch64(
+fn prepare_dynlink_elf64_hle(
     state: &mut MachineState,
     binary: &LoadedBinary,
     guest_interp: Option<String>,
+    machine: u16,
+    label: &str,
 ) -> Result<DynlinkInfo> {
     if dynlink_enabled() && guest_interp.is_some() {
         anyhow::bail!(
-            "AArch64 PT_INTERP execution is not supported; unset FISSION_ENABLE_DYNLINK to use the documented AArch64 HLE GOT path"
+            "{label} PT_INTERP execution is not supported; unset FISSION_ENABLE_DYNLINK to use the documented {label} HLE GOT path"
         );
     }
 
@@ -384,11 +390,20 @@ fn prepare_dynlink_aarch64(
     // currently has no load bias to add. Imports not defined by the main image
     // are left for LinuxEnv::patch_imports to bind to HLE trampolines.
     let globals = collect_global_symbols(binary.inner().data.as_slice(), 0);
-    let stats = apply_rela_aarch64(state, binary.inner().data.as_slice(), 0, |name| {
-        globals.get(name).copied()
-    })?;
+    let stats = match machine {
+        EM_AARCH64 => apply_rela_aarch64(state, binary.inner().data.as_slice(), 0, |name| {
+            globals.get(name).copied()
+        })?,
+        EM_RISCV => apply_rela_riscv64(state, binary.inner().data.as_slice(), 0, |name| {
+            globals.get(name).copied()
+        })?,
+        EM_LOONGARCH => apply_rela_loongarch64(state, binary.inner().data.as_slice(), 0, |name| {
+            globals.get(name).copied()
+        })?,
+        other => anyhow::bail!("unexpected ELF64 HLE machine {other}"),
+    };
     tracing::info!(
-        "AArch64 HLE dynlink: relative={} jump_slot={} glob_dat={} unresolved={}",
+        "{label} HLE dynlink: relative={} jump_slot={} glob_dat={} unresolved={}",
         stats.relative,
         stats.jump_slot,
         stats.glob_dat,

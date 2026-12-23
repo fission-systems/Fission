@@ -1,7 +1,7 @@
 name: LLVM IR version matrix
 
 # Draft, non-required observational check for the experimental LLVM IR output
-# (ADR 0035). Runs on pull requests that touch the LLVM IR target or its
+# (ADR 0037). Runs on pull requests that touch the LLVM IR target or its
 # verifier, and on manual dispatch. Each matrix job runs
 # scripts/ci/llvm_ir_version_matrix.py against one pinned LLVM toolchain
 # installed by setup-llvm-ir-oracles. The LLVM tools are external oracles

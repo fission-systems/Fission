@@ -62,7 +62,7 @@ pub struct DecompArgs {
     pub include_nonuser_functions: bool,
 
     /// Language to print the code in: c (default), go, rust, python or
-    /// llvm-ir (experimental textual LLVM IR, ADR 0035). Every language
+    /// llvm-ir (experimental textual LLVM IR, ADR 0037). Every language
     /// prints the same structured tree, so statements and their order are the
     /// same; only the syntax differs. JSON rows in a language other than C
     /// carry `code_language`. Python imports `fission_rt` (`fission_cli
