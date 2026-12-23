@@ -95,15 +95,17 @@ def replay(path, report, targets):
     require(report["status"] == ("fail" if stats["mismatches"] else "pass"), "incorrect status")
     if not stats["mismatches"]:
         tested = {k for k, t in targets.items() if t["test_ids"]}
-        require(set(stats["near_misses"]) == tested and tested <= stats["hits"].keys(),
-                "missing scalar coverage")
+        scalar.require_population(cases, stats)
+        circuit = {k for k in tested if targets[k]["kind"] == "circuit"}
+        require(set(stats["near_misses"]) == tested - circuit, "missing scalar coverage")
+        require(set(stats["circuit_zero"]) == circuit, "missing circuit coverage")
         require(set(stats["hits"]) == tested | {PREFIX + "pass.intern_failure"}, "unknown hits")
 
 
 def conformance(args, targets, meta, lean):
     path = args.evidence
     if path is None:
-        return dict(status="not_run", reason="no scalar evidence supplied", stale=False)
+        return dict(status="not_run", reason="no conformance evidence supplied", stale=False)
     report = read(path / "report.json")
     states = {"pass": "passed", "fail": "failed", "error": "tool_error", "timeout": "timeout"}
     status = states[report["status"]]

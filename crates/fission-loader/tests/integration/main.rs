@@ -21,6 +21,7 @@ mod bios_loader;
 mod cab_members;
 mod cfb_members;
 mod cgc_loader;
+mod clone_contract;
 mod coff_malformed_headers;
 mod coff_relocations;
 mod container_members;

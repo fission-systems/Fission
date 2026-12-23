@@ -1395,7 +1395,7 @@ mod tests {
                 })
                 .build()
                 .expect("build");
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             fission_loader::loader::gcc_lsda::LsdaInfo {
                 lp_start: 0x1000,

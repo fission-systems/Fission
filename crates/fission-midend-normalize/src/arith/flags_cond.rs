@@ -1,5 +1,5 @@
 use super::util::*;
-use crate::cleanup::expr_has_side_effects;
+use crate::cleanup::{expr_has_side_effects, expr_reads_memory};
 use crate::prelude::*;
 
 pub fn canonicalize_flag_intrinsics(expr: &PreHirExpr) -> Option<PreHirExpr> {
@@ -9,8 +9,8 @@ pub fn canonicalize_flag_intrinsics(expr: &PreHirExpr) -> Option<PreHirExpr> {
 }
 
 pub fn normalize_boolean_logic(expr: &PreHirExpr) -> Option<PreHirExpr> {
-    fold_signed_zero_or_negative(expr)
-        .or_else(|| fold_signed_zero_or_positive(expr))
+    fold_zero_or_ordered_bound(expr)
+        .or_else(|| fold_nonzero_and_ordered_bound(expr))
         .or_else(|| normalize_boolean_logic_core(expr))
 }
 
@@ -81,9 +81,12 @@ fn unsigned_compare_operand(expr: &PreHirExpr, bits: u32) -> PreHirExpr {
     }
 }
 
-/// `(x == 0 || x < 0)` / either order → `x <= 0` (signed compares only).
-/// Measured on power-class loops that test `exp > 0` as `!(exp == 0 || exp < 0)`.
-fn fold_signed_zero_or_negative(expr: &PreHirExpr) -> Option<PreHirExpr> {
+/// `(x == 0 || x < 0)` → `x <= 0`, `(x == 0 || x > 0)` → `x >= 0` in either
+/// operand order. `x == 0` may already have been condition-canonicalized to
+/// `!x`. The weak bound keeps the operand's signed/unsigned/float comparison
+/// domain; NaN stays false on both sides because it is neither zero nor
+/// ordered below/above zero.
+fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     let PreHirExpr::Binary {
         op: PreHirBinaryOp::LogicalOr | PreHirBinaryOp::Or,
         lhs,
@@ -93,30 +96,39 @@ fn fold_signed_zero_or_negative(expr: &PreHirExpr) -> Option<PreHirExpr> {
     else {
         return None;
     };
-    let x = match (
-        is_eq_zero_of(lhs.as_ref()),
-        is_signed_lt_zero_of(lhs.as_ref()),
-        is_eq_zero_of(rhs.as_ref()),
-        is_signed_lt_zero_of(rhs.as_ref()),
+    let (x, bound_op, zero) = match (
+        is_zero_test_of(lhs.as_ref()),
+        ordered_zero_bound_of(rhs.as_ref()),
+        is_zero_test_of(rhs.as_ref()),
+        ordered_zero_bound_of(lhs.as_ref()),
     ) {
-        (Some(x), None, None, Some(y)) if x == y && !expr_has_side_effects(&x) => x,
-        (None, Some(x), Some(y), None) if x == y && !expr_has_side_effects(&x) => x,
+        (Some(x), Some((op, y, zero)), None, None) if x == y => (x, op, zero),
+        (None, None, Some(y), Some((op, x, zero))) if x == y => (y, op, zero),
         _ => return None,
     };
-    let ty = expr_type(&x);
-    // Original arm used SLt so signed order is intended.
+    let op = match bound_op {
+        PreHirBinaryOp::Lt => PreHirBinaryOp::Le,
+        PreHirBinaryOp::SLt => PreHirBinaryOp::SLe,
+        PreHirBinaryOp::Gt => PreHirBinaryOp::Ge,
+        PreHirBinaryOp::SGt => PreHirBinaryOp::SGe,
+        _ => return None,
+    };
+    if !ordered_zero_combine_supported(&x) || expr_has_side_effects(&x) || expr_reads_memory(&x) {
+        return None;
+    }
     Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::SLe,
+        op,
         lhs: Box::new(x),
-        rhs: Box::new(PreHirExpr::Const(0, ty)),
+        rhs: Box::new(zero),
         ty: NirType::Bool,
     })
 }
 
-/// `(x == 0 || x > 0)` with signed SGt → `x >= 0` (SGe).
-fn fold_signed_zero_or_positive(expr: &PreHirExpr) -> Option<PreHirExpr> {
+/// Fold short-circuit flag-recovery forms into one comparison:
+/// `(x != 0) && (x >= 0)` → `x > 0`, `(x != 0) && (x <= 0)` → `x < 0`.
+fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     let PreHirExpr::Binary {
-        op: PreHirBinaryOp::LogicalOr | PreHirBinaryOp::Or,
+        op: PreHirBinaryOp::LogicalAnd,
         lhs,
         rhs,
         ..
@@ -124,22 +136,97 @@ fn fold_signed_zero_or_positive(expr: &PreHirExpr) -> Option<PreHirExpr> {
     else {
         return None;
     };
-    let x = match (
-        is_eq_zero_of(lhs.as_ref()),
-        is_signed_gt_zero_of(lhs.as_ref()),
-        is_eq_zero_of(rhs.as_ref()),
-        is_signed_gt_zero_of(rhs.as_ref()),
-    ) {
-        (Some(x), None, None, Some(y)) if x == y && !expr_has_side_effects(&x) => x,
-        (None, Some(x), Some(y), None) if x == y && !expr_has_side_effects(&x) => x,
-        _ => return None,
+    for (test, bound) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())] {
+        let Some((bound_op, x, zero)) = ordered_zero_bound_of(bound) else {
+            continue;
+        };
+        let op = match bound_op {
+            PreHirBinaryOp::Ge => PreHirBinaryOp::Gt,
+            PreHirBinaryOp::SGe => PreHirBinaryOp::SGt,
+            PreHirBinaryOp::Le => PreHirBinaryOp::Lt,
+            PreHirBinaryOp::SLe => PreHirBinaryOp::SLt,
+            _ => continue,
+        };
+        if !is_nonzero_test_of(test, &x)
+            || !ordered_zero_combine_supported(&x)
+            || expr_has_side_effects(&x)
+            || expr_reads_memory(&x)
+        {
+            continue;
+        }
+        return Some(PreHirExpr::Binary {
+            op,
+            lhs: Box::new(x),
+            rhs: Box::new(zero),
+            ty: NirType::Bool,
+        });
+    }
+    None
+}
+
+/// The ordered comparison against zero, as `(op, operand, zero)`; `zero` is the
+/// original constant so a fold keeps its width even when `expr_type(operand)`
+/// is `Unknown` (a bare `Var`).
+fn ordered_zero_bound_of(expr: &PreHirExpr) -> Option<(PreHirBinaryOp, PreHirExpr, PreHirExpr)> {
+    let PreHirExpr::Binary {
+        op:
+            op @ (PreHirBinaryOp::Lt
+            | PreHirBinaryOp::Le
+            | PreHirBinaryOp::Gt
+            | PreHirBinaryOp::Ge
+            | PreHirBinaryOp::SLt
+            | PreHirBinaryOp::SLe
+            | PreHirBinaryOp::SGt
+            | PreHirBinaryOp::SGe),
+        lhs,
+        rhs,
+        ..
+    } = expr
+    else {
+        return None;
     };
-    let ty = expr_type(&x);
-    Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::SGe,
-        lhs: Box::new(x),
-        rhs: Box::new(PreHirExpr::Const(0, ty)),
-        ty: NirType::Bool,
+    if !is_zero_const(rhs.as_ref()) {
+        return None;
+    }
+    Some((*op, (**lhs).clone(), (**rhs).clone()))
+}
+
+fn ordered_zero_combine_supported(x: &PreHirExpr) -> bool {
+    !matches!(
+        expr_type(x),
+        NirType::Ptr(_) | NirType::Aggregate { .. } | NirType::Vector(_)
+    )
+}
+
+fn is_nonzero_test_of(test: &PreHirExpr, x: &PreHirExpr) -> bool {
+    if test == x {
+        return true;
+    }
+    match test {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs,
+            rhs,
+            ..
+        } => {
+            (is_zero_const(rhs.as_ref()) && lhs.as_ref() == x)
+                || (is_zero_const(lhs.as_ref()) && rhs.as_ref() == x)
+        }
+        _ => false,
+    }
+}
+
+/// A truthiness test of zero: either explicit `x == 0` (before condition
+/// canonicalization) or `!x` (after it turns the comparison into a logical
+/// negation). Both mean "x is zero".
+fn is_zero_test_of(expr: &PreHirExpr) -> Option<PreHirExpr> {
+    is_eq_zero_of(expr).or_else(|| match expr {
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr,
+            ..
+        } => Some((**expr).clone()),
+        _ => None,
     })
 }
 
@@ -157,40 +244,6 @@ fn is_eq_zero_of(expr: &PreHirExpr) -> Option<PreHirExpr> {
         Some((**lhs).clone())
     } else if is_zero_const(lhs.as_ref()) {
         Some((**rhs).clone())
-    } else {
-        None
-    }
-}
-
-fn is_signed_lt_zero_of(expr: &PreHirExpr) -> Option<PreHirExpr> {
-    let PreHirExpr::Binary {
-        op: PreHirBinaryOp::SLt,
-        lhs,
-        rhs,
-        ..
-    } = expr
-    else {
-        return None;
-    };
-    if is_zero_const(rhs.as_ref()) {
-        Some((**lhs).clone())
-    } else {
-        None
-    }
-}
-
-fn is_signed_gt_zero_of(expr: &PreHirExpr) -> Option<PreHirExpr> {
-    let PreHirExpr::Binary {
-        op: PreHirBinaryOp::SGt,
-        lhs,
-        rhs,
-        ..
-    } = expr
-    else {
-        return None;
-    };
-    if is_zero_const(rhs.as_ref()) {
-        Some((**lhs).clone())
     } else {
         None
     }

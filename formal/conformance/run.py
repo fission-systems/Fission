@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run both scalar adapters, retaining deterministic, revision-bound evidence."""
+"""Run both scalar and circuit adapters, retaining deterministic, revision-bound evidence."""
 
 import argparse
 from collections import Counter
@@ -89,11 +89,18 @@ def check_end(rust, lean):
         raise ValueError("unexpected trailing observations")
 
 
+def population(case, hits, misses, zeros):
+    if case.family == "circuit" and case.expected()[-1] == 0:
+        return zeros
+    return misses if case.shape == "miss" else hits
+
+
 def compare(cases, output, metadata):
     """Require a 1:1 join including misses, shape, width, value and rule."""
     if not cases:
         raise ValueError("empty corpus")
     counts, hits, misses = Counter(), Counter(), Counter()
+    zeros = Counter()
     failures = 0
     swapped = swap_sources(cases)
     originals = {}
@@ -108,14 +115,14 @@ def compare(cases, output, metadata):
             row["status"] = "pass" if ok else "fail"
             counts[case.family] += 1
             if ok:
-                (misses if case.shape == "miss" else hits)[row["rule_id"]] += 1
+                population(case, hits, misses, zeros)[row["rule_id"]] += 1
             else:
                 failures += 1
                 errors.write(canonical(row))
             results.write(canonical(row))
         check_end(rust, lean)
     return {"count": len(cases), "families": dict(counts), "hits": dict(hits),
-            "near_misses": dict(misses), "mismatches": failures}
+            "near_misses": dict(misses), "circuit_zero": dict(zeros), "mismatches": failures}
 
 
 def write_vectors(output, cases, meta, report):
@@ -128,11 +135,17 @@ def write_vectors(output, cases, meta, report):
 
 
 def require_population(cases, report):
-    expected = {PREFIX + c.rule for c in cases if c.family != "budget"}
-    if len(expected) != 23 or expected != set(report["near_misses"]):
-        raise ValueError("incomplete v1 rule population")
-    if not expected <= report["hits"].keys():
-        raise ValueError("incomplete v1 rule population")
+    scalar = {PREFIX + c.rule for c in cases if c.family not in ("budget", "circuit")}
+    circuit = {PREFIX + c.rule for c in cases if c.family == "circuit"}
+    if len(scalar) != 23 or scalar != set(report["near_misses"]):
+        raise ValueError("incomplete v1 scalar rule population")
+    if len(circuit) != 21 or circuit != set(report["circuit_zero"]):
+        raise ValueError("incomplete v1 circuit population")
+    if set(report["hits"]) != scalar | circuit | {PREFIX + "pass.intern_failure"}:
+        raise ValueError("incomplete v1 positive population")
+    for key in ("near_misses", "circuit_zero", "hits"):
+        if any(n <= 0 for n in report[key].values()):
+            raise ValueError(f"empty {key} observation")
 
 
 def run(output, seed, timeout, report):
@@ -180,8 +193,8 @@ def run(output, seed, timeout, report):
     return int(bool(report["mismatches"]))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(run=run, description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--output", type=Path, required=True, help="new evidence directory")
     parser.add_argument("--seed", type=int, default=504)
     parser.add_argument("--timeout", type=int, default=300, help="seconds per subprocess")

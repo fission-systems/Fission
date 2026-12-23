@@ -170,13 +170,185 @@ fn fold_signed_eq_zero_or_slt_zero_to_sle() {
 }
 
 #[test]
+fn fold_signed_not_or_slt_zero_to_sle() {
+    use crate::arith::normalize_boolean_logic;
+    let signed = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let x = PreHirExpr::Var("x".into());
+    let expr = PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalOr,
+        lhs: Box::new(PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(x.clone()),
+            ty: NirType::Bool,
+        }),
+        rhs: Box::new(PreHirExpr::Binary {
+            op: PreHirBinaryOp::SLt,
+            lhs: Box::new(x),
+            rhs: Box::new(PreHirExpr::Const(0, signed)),
+            ty: NirType::Bool,
+        }),
+        ty: NirType::Bool,
+    };
+    assert!(matches!(
+        normalize_boolean_logic(&expr),
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::SLe,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn fold_signed_nonzero_and_bounds_to_strict_compare() {
+    use crate::arith::normalize_boolean_logic;
+    let signed = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let x = PreHirExpr::Var("x".into());
+    let bound = |op| PreHirExpr::Binary {
+        op,
+        lhs: Box::new(x.clone()),
+        rhs: Box::new(PreHirExpr::Const(0, signed.clone())),
+        ty: NirType::Bool,
+    };
+    let ne = PreHirExpr::Binary {
+        op: PreHirBinaryOp::Ne,
+        lhs: Box::new(x.clone()),
+        rhs: Box::new(PreHirExpr::Const(0, signed.clone())),
+        ty: NirType::Bool,
+    };
+    let and_ge = PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalAnd,
+        lhs: Box::new(ne),
+        rhs: Box::new(bound(PreHirBinaryOp::SGe)),
+        ty: NirType::Bool,
+    };
+    assert!(matches!(
+        normalize_boolean_logic(&and_ge),
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::SGt,
+            ..
+        })
+    ));
+    let and_le = PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalAnd,
+        lhs: Box::new(x.clone()),
+        rhs: Box::new(bound(PreHirBinaryOp::SLe)),
+        ty: NirType::Bool,
+    };
+    assert!(matches!(
+        normalize_boolean_logic(&and_le),
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::SLt,
+            ..
+        })
+    ));
+    // Bitwise `x & (x >= 0)` keeps only the low bit of x, not truthiness.
+    let bitwise_and = PreHirExpr::Binary {
+        op: PreHirBinaryOp::And,
+        lhs: Box::new(x.clone()),
+        rhs: Box::new(bound(PreHirBinaryOp::SGe)),
+        ty: int(32),
+    };
+    assert!(normalize_boolean_logic(&bitwise_and).is_none());
+}
+
+#[test]
+fn zero_bound_fold_keeps_ordered_type_domain() {
+    use crate::arith::normalize_boolean_logic;
+    let float_ty = NirType::Float { bits: 64 };
+    let x = PreHirExpr::Var("x".into());
+    let expr = PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalOr,
+        lhs: Box::new(PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(x.clone()),
+            ty: NirType::Bool,
+        }),
+        rhs: Box::new(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Lt,
+            lhs: Box::new(x.clone()),
+            rhs: Box::new(PreHirExpr::Const(0, float_ty.clone())),
+            ty: NirType::Bool,
+        }),
+        ty: NirType::Bool,
+    };
+    // The folded zero keeps the original constant's width: `expr_type` of a bare
+    // `Var` is `Unknown`, which must not replace it.
+    assert!(matches!(
+        normalize_boolean_logic(&expr),
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Le,
+            rhs,
+            ..
+        }) if *rhs == PreHirExpr::Const(0, float_ty.clone())
+    ));
+    let unsigned = PreHirExpr::Var("u".into());
+    let expr = PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalAnd,
+        lhs: Box::new(unsigned.clone()),
+        rhs: Box::new(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ge,
+            lhs: Box::new(unsigned),
+            rhs: Box::new(PreHirExpr::Const(0, int(32))),
+            ty: NirType::Bool,
+        }),
+        ty: NirType::Bool,
+    };
+    assert!(matches!(
+        normalize_boolean_logic(&expr),
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Gt,
+            rhs,
+            ..
+        }) if *rhs == PreHirExpr::Const(0, int(32))
+    ));
+}
+
+#[test]
+fn zero_bound_fold_keeps_memory_reading_operands() {
+    use crate::arith::normalize_boolean_logic;
+    let signed = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let load = PreHirExpr::Load {
+        ptr: Box::new(PreHirExpr::Var("p".into())),
+        ty: signed.clone(),
+    };
+    let expr = PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalOr,
+        lhs: Box::new(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(load.clone()),
+            rhs: Box::new(PreHirExpr::Const(0, signed.clone())),
+            ty: NirType::Bool,
+        }),
+        rhs: Box::new(PreHirExpr::Binary {
+            op: PreHirBinaryOp::SLt,
+            lhs: Box::new(load),
+            rhs: Box::new(PreHirExpr::Const(0, signed)),
+            ty: NirType::Bool,
+        }),
+        ty: NirType::Bool,
+    };
+    assert!(normalize_boolean_logic(&expr).is_none());
+}
+
+#[test]
 fn condexe_folding_merges_sequential_siblings() {
     let mut func = PreHirFunction {
         variadic_fixed_arity: None,
         name: "test_condexe_siblings".to_string(),
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![
             PreHirStmt::If {
                 origin: Default::default(),
@@ -236,7 +408,9 @@ fn condexe_folding_merges_nested_ifs() {
         name: "test_condexe_nested".to_string(),
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![PreHirStmt::If {
             origin: Default::default(),
             cond: PreHirExpr::Var("a".to_string()),
@@ -294,7 +468,9 @@ fn condexe_folding_preserves_safety_on_assignment() {
         name: "test_condexe_safety".to_string(),
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![
             PreHirStmt::If {
                 origin: Default::default(),

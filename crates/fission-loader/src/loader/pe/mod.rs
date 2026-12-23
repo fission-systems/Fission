@@ -629,7 +629,7 @@ impl PeLoader {
         let mut res = builder.build()?;
         function_candidates
             .retain(|candidate| !res.function_addr_index.contains_key(&candidate.address));
-        res.function_candidates = function_candidates;
+        res.function_candidates = std::sync::Arc::new(function_candidates);
         tracing::debug!(
             "[PE Profiler] LoadedBinaryBuilder::build took: {:?}",
             build_started.elapsed()

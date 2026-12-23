@@ -205,3 +205,8 @@ args = ["Loongarch"]
 id = "sparcv9_window_local_registers"
 form = "in-place"
 args = ["Sparc/SparcV9.sinc"]
+
+[[patch]]
+id = "loongarch_dwarf_register_mapping"
+form = "in-place"
+args = ["Loongarch"]

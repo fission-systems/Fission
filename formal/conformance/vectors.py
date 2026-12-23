@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from itertools import product
 import random
 
+import circuits
+
 WORD = "Fission.Solver.Word."
 OPS = "add sub xor mul and or shl lshr ashr eq neq ult ule slt sle sgt".split()
 COMPARE = set(OPS[9:])
@@ -46,9 +48,12 @@ class Case:
     swap_of: int | None = None
 
     def wire(self, i):
-        return f"{i} {self.op} {self.wa} {self.wb} {self.a} {self.b}\n"
+        op = self.rule if self.family == "circuit" else self.op
+        return f"{i} {op} {self.wa} {self.wb} {self.a} {self.b}\n"
 
     def expected(self):
+        if self.family == "circuit":
+            return self.rule, self.shape, *circuits.reference(self)
         if self.shape == "miss":
             return "-", "miss", 0, 0
         w = 1 if self.op in COMPARE else self.wa
@@ -56,6 +61,8 @@ class Case:
         return self.rule, self.shape, w, reference(self.op.removeprefix("budget_"), self.wa, a, b)
 
     def theorem(self):
+        if self.family == "circuit":
+            return "Fission.Solver.AIG." + circuits.THEOREMS[self.op]
         if self.family == "budget":
             return WORD + "checked_sound"
         if self.family not in ("guard", "identity"):
@@ -67,6 +74,14 @@ class Case:
         return "Fission.Solver.localRewrite_sound"
 
     def vector(self, i):
+        if self.family == "circuit":
+            return {
+                "case_id": i, "family": self.family, "operation_id": self.rule,
+                "rule_id": PREFIX + self.rule, "theorem": self.theorem(),
+                "inputs": {"widths": [self.wa, self.wb], "a": self.a, "b": self.b},
+                "expected": result(*self.expected()),
+            }
+
         def leaf(x, width):
             node = {"sort": "bv", "width": width}
             if isinstance(x, str):
@@ -95,7 +110,7 @@ def result(rule, shape, width, value):
 
 
 def validate_payload(shape, width, value):
-    if shape not in ("const", "x", "y", "original"):
+    if shape not in ("const", "x", "y", "original", "observation"):
         raise ValueError("invalid result shape, width or payload")
     if not 1 <= width <= 64:
         raise ValueError("invalid result shape, width or payload")
@@ -165,4 +180,6 @@ def generate(seed):
         for op in ("add", "sub", "xor"):
             cases.extend(identity_cases(w, op, rng.getrandbits(w)))
     cases.extend(controls())
+    cases.extend(Case("circuit", op, u, v, a, b, "circuit." + op, "observation")
+                 for op, u, v, a, b in circuits.inputs(seed))
     return cases

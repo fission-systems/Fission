@@ -130,7 +130,10 @@ fn render_hir_declares_referenced_loader_global() {
     let rendered =
         render_hir_function_with_global_decls(&hir, &preview_options_with_global("math_sink"));
 
-    assert!(rendered.starts_with("uint math_sink;\n\n"), "{rendered}");
+    assert!(
+        rendered.starts_with("typedef unsigned int uint;\nuint math_sink;\n\n"),
+        "{rendered}"
+    );
     assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
 }
 
@@ -262,7 +265,10 @@ fn recover_global_symbol_accesses_follows_constant_pointer_alias() {
     crate::render::recover_global_symbol_accesses(&mut hir, &options);
     let rendered = render_hir_function_with_global_decls(&hir, &options);
 
-    assert!(rendered.starts_with("uint math_sink;\n\n"), "{rendered}");
+    assert!(
+        rendered.starts_with("typedef unsigned int uint;\nuint math_sink;\n\n"),
+        "{rendered}"
+    );
     assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
     assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
 }

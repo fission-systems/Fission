@@ -16,6 +16,7 @@
 
 mod adaptive_lowering;
 mod affine_lowering_equivalence;
+mod aig_cnf;
 mod arith;
 mod arith_uninterpreted_functions;
 mod array_element_sorts;

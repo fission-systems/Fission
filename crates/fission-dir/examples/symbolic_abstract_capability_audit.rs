@@ -761,7 +761,7 @@ fn embedded_cspec_empty_fixup_names() -> Result<(BTreeSet<String>, usize, usize)
         };
         parsed += 1;
         for fixup in document.callotherfixups {
-            if fixup.empty_body {
+            if fixup.noop_body {
                 names.insert(fixup.targetop);
             }
         }

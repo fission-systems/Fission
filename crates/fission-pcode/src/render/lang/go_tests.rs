@@ -423,6 +423,23 @@ fn string_literals_are_nul_terminated_go_strings() {
     );
 }
 
+/// The header asks for `import "math"` only for code that names the
+/// package: text inside a string literal, escaped quotes included, does not.
+#[test]
+fn math_inside_a_string_literal_does_not_need_the_math_import() {
+    let text = go(vec![HirStmt::Expr(
+        call(
+            "puts",
+            vec![HirExpr::AddressOfGlobal(
+                "\"say \\\"math.Inf(1)\\\" math.Pi\"".into(),
+            )],
+        ),
+        Default::default(),
+    )]);
+    assert!(text.contains("math.Inf(1)"), "{text}");
+    assert!(text.contains("needs import \"unsafe\"."), "{text}");
+}
+
 /// A UTF-16 literal is its code units in memory, two bytes each, with a
 /// zero code unit at the end -- not the narrow bytes of its text.
 #[test]
