@@ -425,7 +425,7 @@ fn decomp_uses_fkb_prototypes_and_struct_field_hints() {
 }
 
 #[test]
-fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
+fn decomp_takes_typedb_typedefs_only_where_widths_agree() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-dir/fixtures/ground_truth_fixture.elf");
     let image = std::fs::read(&fixture).expect("read fixture");
@@ -513,7 +513,7 @@ fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
             "underlying_type": null,
             "underlying_type_canonical": null,
             "return_type": "count_t",
-            "return_type_canonical": "i32",
+            "return_type_canonical": "u64",
             "parameters": [
                 {"name": "head", "type": "node_ptr", "canonical_type": "ptr(struct:node)"}
             ],
@@ -527,8 +527,8 @@ fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
         format!("type:test:1:linux-x86_64:struct:node|{struct_type}"),
     ];
     for (id, body) in [
-        typedef_entry("int_like", "int", "i32", 4),
-        typedef_entry("count_t", "int_like", "i32", 4),
+        typedef_entry("uLong_like", "long unsigned int", "u64", 8),
+        typedef_entry("count_t", "uLong_like", "u64", 8),
         typedef_entry("node_t", "struct node", "struct:node", 16),
         typedef_entry("node_ptr", "node_t*", "ptr(struct:node)", 8),
     ] {
@@ -574,12 +574,14 @@ fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
         code.find(needle)
             .unwrap_or_else(|| panic!("missing {needle:?} in:\n{code}"))
     };
-    assert!(pos("typedef int int_like;") < pos("typedef int_like count_t;"));
     // The output never defines `struct node`, so the chain ends at the layout
-    // `head->next` reads through.
+    // the database records for it.
     assert!(pos("typedef struct s16 node_t;") < pos("typedef node_t * node_ptr;"));
     assert!(code.contains("count_t list_len(node_ptr head)"), "{code}");
-    assert!(code.contains("head->next"), "{code}");
+    // The database's `count_t` is 64 bits wide and the recovered return value
+    // is an `int`, so that chain is not taken.
+    assert!(code.contains("typedef int count_t;"), "{code}");
+    assert!(!code.contains("uLong_like"), "{code}");
 }
 
 /// The answer for `list_len` in the ground-truth fixture, with no knowledge
