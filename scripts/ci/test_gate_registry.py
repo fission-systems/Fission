@@ -64,7 +64,7 @@ class GateRegistryTests(unittest.TestCase):
         _, flags = plan(["Cargo.lock"], "merge_group")
         for flag in ("run_security", "run_advisories", "run_lint", "run_tests",
                      "run_debugger_tests", "run_platform_debugger", "run_solver_diff",
-                     "run_native_diff", "run_decode_diff", "run_loader_fixtures",
+                     "run_native_diff", "run_decode_diff", "run_qemu_diff", "run_loader_fixtures",
                      "run_decomp_corpus", "run_verify_gate", "run_single_binary",
                      "run_release_cli", "run_wasm"):
             self.assertTrue(flags[flag], flag)

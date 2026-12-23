@@ -1458,23 +1458,23 @@ requests and `--all` rows keep their existing shape.
 
 ### Main options
 
-#### `--lang <c|go|rust|python>`
+#### `--lang <c|go|rust|python|llvm-ir>`
 
 Selects the language the code is printed in. The default is `c`, the scored
-output surface. `go`, `rust` and `python` print the **same** structured tree (ADR 0015):
+output surface. `go`, `rust`, `python` and experimental `llvm-ir` print the **same** structured tree (ADR 0015):
 the statements, calls, loads and stores and their order are those of the C
 output; only the syntax differs, and where a construct does not exist in the
 target language it is spelled out (Go: explicit conversions, `?:` as `if`,
 `for` loops, `fallthrough`; Rust: `wrapping_*` arithmetic, labeled blocks and
 loops for `goto`, or a `loop { match state { ... } }` state machine when the
-jumps do not nest; Python: see below).
+jumps do not nest; Python: see below; LLVM IR: see below).
 
 This is syntax only. It does not recover Go, Rust or Python *source* from
 binaries written in them (goroutines, generics, traits and so on are out of
 scope).
 
-- JSON rows in another language carry `"code_language": "go"`, `"rust"` or
-  `"python"`;
+- JSON rows in another language carry `"code_language": "go"`, `"rust"`,
+  `"python"` or `"llvm-ir"`;
   rows printed in C carry no such field, so default output is unchanged.
 - `line_mappings` are produced for C only.
 - Go output names the symbols it uses but does not define in
@@ -1548,6 +1548,36 @@ fallbacks, `--prehir`) is a `#` comment.
 
 Fission never runs the Python it prints: correctness evidence stays
 `fission_cli verify` (ADR 0021).
+
+**LLVM IR** (`--lang llvm-ir`, experimental, ADR 0037) prints textual LLVM IR
+for the same final tree, without linking libLLVM. It is a *syntax-only* view:
+recovered types and the byte-addressed memory model are approximations, so
+`llvm-as`/`opt -passes=verify` can check module well-formedness but not
+semantic equivalence to the binary (correctness evidence stays `verify`).
+Locals are entry-block `alloca`s, control flow is explicit basic blocks, `?:`
+and `&&`/`||` preserve short-circuit evaluation by branching, arithmetic is
+wrapping (no `nsw`/`nuw`), shifts are guarded for counts at or past the width,
+and vector-typed functions are refused. A function that cannot be written in
+this subset without changing what it does (for example a jump with no
+destination, a store into a value with no address, or a copy between a
+structure and a value of another size) is refused too: its row carries an
+`error` beginning with `llvm-ir:` and no `code`, never a different program. In
+text mode everything that is not the printed module (errors, prehir, banners)
+is a `;` comment. The module header names its dialect and minimum version
+(`; fission llvm-ir dialect: opaque-ptr-v1 (minimum LLVM 15, opaque pointers)`).
+The emitter prints one conservative common subset rather than adapting to a
+local LLVM version; `va_start` lowers to a declared external
+`fission_va_start(ptr)` helper, as in the Go and Rust outputs, not a
+version-specific LLVM intrinsic. Verify the module with LLVM's own tools (an
+LLVM toolchain with opaque pointers, such as 18 or 22):
+
+```bash
+fission_cli decomp app.exe --addr 0x140001000 --lang llvm-ir --no-header > f.ll
+llvm-as f.ll -o /dev/null && opt -passes=verify -disable-output f.ll
+# version matrix over several installed toolchains:
+python3 scripts/ci/llvm_ir_version_matrix.py --cli target/debug/fission_cli \
+  --llvm-bin /opt/homebrew/opt/llvm/bin
+```
 
 ```bash
 fission_cli decomp app.exe --addr 0x140001000 --lang rust
@@ -2537,6 +2567,7 @@ Schema: `fission_cli schema skill`
 
 ```bash
 fission_cli mcp
+fission_cli mcp --tools static
 fission_cli --resource-root /opt/fission/share/fission --no-db mcp
 ```
 
@@ -2594,6 +2625,15 @@ those variables are operator opt-ins that read host files at image load.) A
 `FISSION_MCP_CALL_TIMEOUT_SECS` for a larger run. About 100,000 executions a
 second is typical for a small function.
 
+`--tools static` serves only static inspection and decompilation: the 22 tools
+in the table other than `verify`, `call`, `sandbox`, `fuzz` and `patch`, so no tool
+runs guest code, not even in the emulator, and none writes a file. Use it where a
+client or its users should not run code from the binaries they open. The server
+treats a left-out tool as unknown (`tools/call` answers `-32602` and starts no
+child), and its instructions, prompts and tool descriptions name only the tools
+it offers. The static set is an allow-list, so a tool added later stays out of it
+until it is classified. `--tools all` is the default.
+
 Not tools, by design: `debug` (native process control and stateful sessions),
 `script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`,
 `fid build` and `evidence import` (they write host files),
@@ -2606,8 +2646,9 @@ process and returns its envelope as the tool's text result, with `isError` set
 when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
 `preview_hint_stats`, which are optional untyped telemetry; nothing else is
 changed. Global flags given to `mcp` are passed to every call, except
-`--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
-tool error the agent can correct. The server runs up to four calls in parallel,
+`--contract` and `--fail-on-partial` (`mcp`'s own `--tools` is not passed on
+either). Unknown or missing arguments come back as a tool error the agent can
+correct. The server runs up to four calls in parallel,
 limited by available CPU parallelism, and queues additional calls while
 continuing to answer messages such as `ping`.
 

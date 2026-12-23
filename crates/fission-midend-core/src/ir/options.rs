@@ -18,11 +18,15 @@ pub enum OutputLanguage {
     Go,
     Rust,
     Python,
+    /// Experimental textual LLVM IR (ADR 0037). Not a semantic-equivalence
+    /// claim; the module is only checked for IR well-formedness.
+    #[serde(rename = "llvm-ir")]
+    LlvmIr,
 }
 
 impl OutputLanguage {
     /// Every language, in the order the CLI lists them.
-    pub const ALL: [Self; 4] = [Self::C, Self::Go, Self::Rust, Self::Python];
+    pub const ALL: [Self; 5] = [Self::C, Self::Go, Self::Rust, Self::Python, Self::LlvmIr];
 
     /// The spelling the CLI flag and the JSON contract use.
     pub fn as_str(self) -> &'static str {
@@ -31,6 +35,7 @@ impl OutputLanguage {
             Self::Go => "go",
             Self::Rust => "rust",
             Self::Python => "python",
+            Self::LlvmIr => "llvm-ir",
         }
     }
 
@@ -85,10 +90,11 @@ pub enum SelectionAxis {
 impl SelectionAxis {
     /// `FISSION_SELECT_BY_NODE_ESTIMATE=0` restores the pre-2026-09-06 rule.
     pub fn from_env() -> Self {
-        match std::env::var("FISSION_SELECT_BY_NODE_ESTIMATE") {
+        static AXIS: std::sync::OnceLock<SelectionAxis> = std::sync::OnceLock::new();
+        *AXIS.get_or_init(|| match std::env::var("FISSION_SELECT_BY_NODE_ESTIMATE") {
             Ok(v) if matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "NO") => Self::Jumps,
             _ => Self::NodeEstimate,
-        }
+        })
     }
 }
 

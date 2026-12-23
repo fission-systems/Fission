@@ -80,6 +80,13 @@ fn entry_window_bytes(binary: &LoadedBinary, window: usize) -> Option<&[u8]> {
 
 #[must_use]
 pub(super) fn winapi_catalog_summary(binary: &LoadedBinary) -> Option<WinApiCatalogSummary> {
+    if binary.iat_symbols.is_empty() {
+        return Some(WinApiCatalogSummary {
+            symbols_considered: 0,
+            symbols_in_catalog: 0,
+            symbols_not_in_catalog: 0,
+        });
+    }
     // The process-wide catalog, not a fresh one: building an `ApiTypeDatabase`
     // per binary re-decompressed the same signature blocks that the decompiler
     // later decompresses again from its own copy.
@@ -106,7 +113,7 @@ fn symbol_in_winapi_catalog(db: &ApiTypeDatabase, raw: &str) -> bool {
     if db.get(unstripped).is_some() {
         return true;
     }
-    let dm = crate::loader::demangle::demangle(raw);
+    let dm = crate::loader::demangle::demangle_without_swift(raw);
     let trimmed = dm.trim();
     if db.get(trimmed).is_some() {
         return true;

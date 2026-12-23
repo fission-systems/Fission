@@ -1,0 +1,248 @@
+# MIPS64 Release 2, big-endian, 64-bit FPU registers.
+# `<name> [single] [word] [divisor] [in-range]: <instruction>; ...`, one case per line
+# (options: ../state.rs).
+# Inputs $4-$7 and $f12-$f14, memory at $8, scratch $9-$15 and $31. Results are $2-$5, $f0,
+# $f12, $f13, HI and LO; `mul` leaves HI and LO UNPREDICTABLE, so its case clears them.
+
+# Integer
+addu word: addu $2, $4, $5
+subu word: subu $2, $4, $5
+and: and $2, $4, $5
+or: or $2, $4, $5
+xor: xor $2, $4, $5
+nor: nor $2, $4, $5
+slt: slt $2, $4, $5
+sltu: sltu $2, $4, $5
+daddu: daddu $2, $4, $5
+dsubu: dsubu $2, $4, $5
+movn: movn $2, $4, $5
+movz: movz $2, $4, $5
+sllv word: sllv $2, $4, $5
+srlv word: srlv $2, $4, $5
+srav word: srav $2, $4, $5
+rotrv word: rotrv $2, $4, $5
+dsllv: dsllv $2, $4, $5
+dsrlv: dsrlv $2, $4, $5
+dsrav: dsrav $2, $4, $5
+drotrv: drotrv $2, $4, $5
+mul word: mul $2, $4, $5; mthi $0; mtlo $0
+sll word: sll $2, $4, 5
+srl word: srl $2, $4, 5
+sra word: sra $2, $4, 5
+rotr word: rotr $2, $4, 5
+addiu word: addiu $2, $4, -5
+daddiu: daddiu $2, $4, -5
+slti: slti $2, $4, -5
+sltiu: sltiu $2, $4, -5
+andi: andi $2, $4, 255
+ori: ori $2, $4, 255
+xori: xori $2, $4, 255
+dsll: dsll $2, $4, 5
+dsrl: dsrl $2, $4, 5
+dsra: dsra $2, $4, 5
+drotr: drotr $2, $4, 5
+dsll32: dsll32 $2, $4, 5
+dsrl32: dsrl32 $2, $4, 5
+dsra32: dsra32 $2, $4, 5
+drotr32: drotr32 $2, $4, 5
+lui: lui $2, 0x8000
+clz word: clz $2, $4
+clo word: clo $2, $4
+seb word: seb $2, $4
+seh word: seh $2, $4
+wsbh word: wsbh $2, $4
+dclz: dclz $2, $4
+dclo: dclo $2, $4
+dsbh: dsbh $2, $4
+dshd: dshd $2, $4
+ins word: ins $4, $5, 7, 13
+ins.top word: ins $4, $5, 24, 8
+ext word: ext $2, $4, 7, 13
+dins: dins $4, $5, 7, 13
+dinsm: dinsm $4, $5, 7, 40
+dinsu: dinsu $4, $5, 37, 13
+dext: dext $2, $4, 7, 13
+dextm: dextm $2, $4, 7, 40
+dextu: dextu $2, $4, 37, 13
+mult word: mult $4, $5
+multu word: multu $4, $5
+dmult: dmult $4, $5
+dmultu: dmultu $4, $5
+div word divisor: div $0, $4, $5
+divu word divisor: divu $0, $4, $5
+ddiv word divisor: ddiv $0, $4, $5
+ddivu word divisor: ddivu $0, $4, $5
+madd word: mthi $6; mtlo $7; madd $4, $5
+maddu word: mthi $6; mtlo $7; maddu $4, $5
+msub word: mthi $6; mtlo $7; msub $4, $5
+msubu word: mthi $6; mtlo $7; msubu $4, $5
+
+# Branches
+beq: beq $4, $5, 1f; daddiu $6, $6, 1; daddiu $7, $7, 1; 1: nop
+bne: bne $4, $5, 1f; daddiu $6, $6, 1; daddiu $7, $7, 1; 1: nop
+beql: beql $4, $5, 1f; daddiu $6, $6, 1; daddiu $7, $7, 1; 1: nop
+bnel: bnel $4, $5, 1f; daddiu $6, $6, 1; daddiu $7, $7, 1; 1: nop
+bltz: bltz $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+bgez: bgez $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+blez: blez $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+bgtz: bgtz $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+bltzl: bltzl $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+bgezl: bgezl $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+blezl: blezl $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+bgtzl: bgtzl $4, 1f; daddiu $4, $4, 1; daddiu $7, $7, 1; 1: nop
+bltzal: bal 3f; nop; 3: or $9, $31, $0; bltzal $4, 1f; daddiu $6, $6, 1; daddiu $7, $7, 1; 1: dsubu $2, $31, $9
+bgezal: bal 3f; nop; 3: or $9, $31, $0; bgezal $4, 1f; daddiu $6, $6, 1; daddiu $7, $7, 1; 1: dsubu $2, $31, $9
+
+# Memory
+lb: lb $4, 8($8)
+lbu: lbu $4, 8($8)
+lh: lh $4, 8($8)
+lhu: lhu $4, 8($8)
+lw: lw $4, 8($8)
+lwu: lwu $4, 8($8)
+ld: ld $4, 8($8)
+sb: sb $4, 8($8)
+sh: sh $4, 8($8)
+sw: sw $4, 8($8)
+sd: sd $4, 8($8)
+lwl.0 word: lwl $4, 8($8)
+lwl.1 word: lwl $4, 9($8)
+lwl.2 word: lwl $4, 10($8)
+lwl.3 word: lwl $4, 11($8)
+lwr.0 word: lwr $4, 8($8)
+lwr.1 word: lwr $4, 9($8)
+lwr.2 word: lwr $4, 10($8)
+lwr.3 word: lwr $4, 11($8)
+swl.0 word: swl $4, 8($8)
+swl.1 word: swl $4, 9($8)
+swl.2 word: swl $4, 10($8)
+swl.3 word: swl $4, 11($8)
+swr.0 word: swr $4, 8($8)
+swr.1 word: swr $4, 9($8)
+swr.2 word: swr $4, 10($8)
+swr.3 word: swr $4, 11($8)
+ldl.0: ldl $4, 8($8)
+ldl.3: ldl $4, 11($8)
+ldl.7: ldl $4, 15($8)
+ldr.0: ldr $4, 8($8)
+ldr.3: ldr $4, 11($8)
+ldr.7: ldr $4, 15($8)
+sdl.0: sdl $4, 8($8)
+sdl.3: sdl $4, 11($8)
+sdl.7: sdl $4, 15($8)
+sdr.0: sdr $4, 8($8)
+sdr.3: sdr $4, 11($8)
+sdr.7: sdr $4, 15($8)
+ll_sc: ll $2, 0($8); sc $4, 0($8)
+lld_scd: lld $2, 0($8); scd $4, 0($8)
+lwc1 single: lwc1 $f0, 8($8)
+ldc1: ldc1 $f0, 8($8)
+swc1 single: swc1 $f12, 8($8)
+sdc1: sdc1 $f12, 8($8)
+
+# Floating point
+add.s single: add.s $f0, $f12, $f13
+sub.s single: sub.s $f0, $f12, $f13
+mul.s single: mul.s $f0, $f12, $f13
+div.s single: div.s $f0, $f12, $f13
+madd.s single: madd.s $f0, $f14, $f12, $f13
+msub.s single: msub.s $f0, $f14, $f12, $f13
+nmadd.s single: nmadd.s $f0, $f14, $f12, $f13
+nmsub.s single: nmsub.s $f0, $f14, $f12, $f13
+sqrt.s single: sqrt.s $f0, $f12
+recip.s single: recip.s $f0, $f12
+rsqrt.s single: rsqrt.s $f0, $f12
+abs.s single: abs.s $f0, $f12
+neg.s single: neg.s $f0, $f12
+mov.s single: mov.s $f0, $f12
+c.f.s single: c.f.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.un.s single: c.un.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.eq.s single: c.eq.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ueq.s single: c.ueq.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.olt.s single: c.olt.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ult.s single: c.ult.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ole.s single: c.ole.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ule.s single: c.ule.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.sf.s single: c.sf.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ngle.s single: c.ngle.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.seq.s single: c.seq.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ngl.s single: c.ngl.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.lt.s single: c.lt.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.nge.s single: c.nge.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.le.s single: c.le.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ngt.s single: c.ngt.s $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+cvt.w.s single: cvt.w.s $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+round.w.s single: round.w.s $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+trunc.w.s single: trunc.w.s $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+ceil.w.s single: ceil.w.s $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+floor.w.s single: floor.w.s $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+cvt.s.w single: dmtc1 $4, $f0; cvt.s.w $f0, $f0
+cvt.l.s single: cvt.l.s $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+round.l.s single: round.l.s $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+trunc.l.s single: trunc.l.s $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+ceil.l.s single: ceil.l.s $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+floor.l.s single: floor.l.s $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+cvt.s.l single: dmtc1 $4, $f0; cvt.s.l $f0, $f0
+cvt.w.s.rm1 single: ori $9, $0, 1; ctc1 $9, $31; cvt.w.s $f0, $f12; mfc1 $2, $f0; ctc1 $0, $31; dmtc1 $0, $f0
+cvt.w.s.rm2 single: ori $9, $0, 2; ctc1 $9, $31; cvt.w.s $f0, $f12; mfc1 $2, $f0; ctc1 $0, $31; dmtc1 $0, $f0
+cvt.w.s.rm3 single: ori $9, $0, 3; ctc1 $9, $31; cvt.w.s $f0, $f12; mfc1 $2, $f0; ctc1 $0, $31; dmtc1 $0, $f0
+movz.s single: mov.d $f0, $f14; movz.s $f0, $f12, $4
+movt.s single: mov.d $f0, $f14; c.lt.s $fcc2, $f12, $f13; movt.s $f0, $f12, $fcc2
+movf.s single: mov.d $f0, $f14; c.lt.s $fcc2, $f12, $f13; movf.s $f0, $f12, $fcc2
+add.d: add.d $f0, $f12, $f13
+sub.d: sub.d $f0, $f12, $f13
+mul.d: mul.d $f0, $f12, $f13
+div.d: div.d $f0, $f12, $f13
+madd.d: madd.d $f0, $f14, $f12, $f13
+msub.d: msub.d $f0, $f14, $f12, $f13
+nmadd.d: nmadd.d $f0, $f14, $f12, $f13
+nmsub.d: nmsub.d $f0, $f14, $f12, $f13
+sqrt.d: sqrt.d $f0, $f12
+recip.d: recip.d $f0, $f12
+rsqrt.d: rsqrt.d $f0, $f12
+abs.d: abs.d $f0, $f12
+neg.d: neg.d $f0, $f12
+mov.d: mov.d $f0, $f12
+c.f.d: c.f.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.un.d: c.un.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.eq.d: c.eq.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ueq.d: c.ueq.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.olt.d: c.olt.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ult.d: c.ult.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ole.d: c.ole.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ule.d: c.ule.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.sf.d: c.sf.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ngle.d: c.ngle.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.seq.d: c.seq.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ngl.d: c.ngl.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.lt.d: c.lt.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.nge.d: c.nge.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.le.d: c.le.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+c.ngt.d: c.ngt.d $fcc3, $f12, $f13; ori $9, $0, 1; movt $2, $9, $fcc3
+cvt.w.d: cvt.w.d $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+round.w.d: round.w.d $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+trunc.w.d: trunc.w.d $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+ceil.w.d: ceil.w.d $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+floor.w.d: floor.w.d $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+cvt.d.w: dmtc1 $4, $f0; cvt.d.w $f0, $f0
+cvt.l.d: cvt.l.d $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+round.l.d: round.l.d $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+trunc.l.d: trunc.l.d $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+ceil.l.d: ceil.l.d $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+floor.l.d: floor.l.d $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+cvt.d.l: dmtc1 $4, $f0; cvt.d.l $f0, $f0
+cvt.w.d.rm1: ori $9, $0, 1; ctc1 $9, $31; cvt.w.d $f0, $f12; mfc1 $2, $f0; ctc1 $0, $31; dmtc1 $0, $f0
+cvt.w.d.rm2: ori $9, $0, 2; ctc1 $9, $31; cvt.w.d $f0, $f12; mfc1 $2, $f0; ctc1 $0, $31; dmtc1 $0, $f0
+cvt.w.d.rm3: ori $9, $0, 3; ctc1 $9, $31; cvt.w.d $f0, $f12; mfc1 $2, $f0; ctc1 $0, $31; dmtc1 $0, $f0
+movz.d: mov.d $f0, $f14; movz.d $f0, $f12, $4
+movt.d: mov.d $f0, $f14; c.lt.d $fcc2, $f12, $f13; movt.d $f0, $f12, $fcc2
+movf.d: mov.d $f0, $f14; c.lt.d $fcc2, $f12, $f13; movf.d $f0, $f12, $fcc2
+cvt.s.d: cvt.s.d $f0, $f12; mfc1 $2, $f0; dmtc1 $0, $f0
+cvt.d.s single: cvt.d.s $f0, $f12; dmfc1 $2, $f0; dmtc1 $0, $f0
+bc1t: c.lt.d $fcc5, $f12, $f13; bc1t $fcc5, 1f; nop; daddiu $6, $6, 1; 1: nop
+bc1f: c.lt.d $fcc5, $f12, $f13; bc1f $fcc5, 1f; nop; daddiu $6, $6, 1; 1: nop
+fcc.independent: c.lt.d $fcc7, $f12, $f13; c.lt.d $fcc1, $f13, $f12; ori $9, $0, 1; movt $2, $9, $fcc7; movt $3, $9, $fcc1
+mfc1 single: mfc1 $2, $f12
+mthc1: mthc1 $4, $f12
+mfhc1: mfhc1 $2, $f12
+dmfc1: dmfc1 $2, $f12

@@ -41,6 +41,7 @@ GATES = (
     Gate("run_solver_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "solver_match")), ("solver-diff",)),
     Gate("run_native_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "native_diff_match")), ("native-diff",)),
     Gate("run_decode_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "decode_diff_match")), ("decode-diff",)),
+    Gate("run_qemu_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "qemu_diff_match")), ("qemu-diff",)),
     Gate("run_loader_fixtures", (("loader_fixtures",),), ("loader-fixtures", "loader-fixtures-macos")),
     Gate("run_decomp_corpus", (("decomp_corpus",),), ("decomp-corpus",)),
     Gate("run_verify_gate", (("verify_gate",),), ("verify-gate",)),
