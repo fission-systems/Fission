@@ -146,6 +146,12 @@ and logged here.
 | 2026-12-16 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | AArch64 vector/FP fixes for BIF/BIT/BSL 64-bit zeroing, SABD `.4S` lane 2, FMOV half immediate and GPR↔H bit moves, FCVTXN round-to-odd, FJCVTZS NZCV, BFCVT/BFCVTN/BFCVTN2 BFloat16, and RMIF flag preservation (#1793, #1796–#1800, #1871); control: unchanged source reproduced all three pinned AARCH64 digests first | #2568 |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | VEX.128 scalar FP arithmetic (`VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS`) now keeps SRC1 bits 127:64 (SD) / 127:32 (SS) per SDM Vol. 2A instead of zeroing them through a scalar `zext` (#1807); control: unchanged source reproduced both pinned x86 digests first | #2568 |
 | 2026-12-17 | `Sparc/SparcV9_32`, `Sparc/SparcV9_64` | `save` spills `l2` from `l3` and `restore` reloads `l7` from `l6`'s slot, corrupting callee-saved `%l2`/`%l7` across register-window rotation | CAQP |
+| 2026-12-22 | `Sparc/SparcV9_{32,64}` | Branch conditions read before the delay slot, `cas`/`casx` address, `fdtoi`/`fstox` destinations, `ldd`/`std` register pairs; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_sparcv9_delay_slot_and_pairs.py` |
+| 2026-12-22 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fmv.x.{w,d}`, `fcvt` rounding mode and saturation, `c.jalr ra`, Zba/Zbb/Zbs semantics; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py` |
+| 2026-12-22 | `Loongarch/loongarch{32,64}_f{32,64}` | Fused multiply-add addend, `sc.{w,d}` result, `bytepick.{w,d}`, `revh.{d,2w}`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_loongarch_fma_sc_bytepick.py` |
+| 2026-12-22 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | `lwarx`/`ldarx` reservation and `stwcx.`/`stdcx.` result, `mfxer`/`mtxer` flags, little-endian `lhbrx`/`lwbrx`, OX in CR1; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_ppc_reservation_xer_byte_reverse.py` |
+| 2026-12-22 | `MIPS/*` (6) | `clz`/`clo` count the low word, `drotrv`, FP condition codes 1-7, `c.ueq`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_mips_word_count_and_fcc.py` |
+| 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -578,6 +584,40 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   returns with `%l2`/`%l7` changed (callee-saved ABI violation; see the emulator test
   `sparc_window_semantics::save_and_restore_preserve_callee_saved_locals`). Re-apply with
   `scripts/sleigh/apply_sparcv9_window_local_registers.py`.
+- `Sparc/SparcV9.sinc`: `br{z,lez,lz,nz,gz,gez}` and the `cs`, `neg` and `vs` conditions are read
+  before the delay instruction runs; `casa`/`casxa` with ASI 0x80 (`cas`, `casx`) use RS1 as the
+  address instead of the user op `segment`; `fdtoi` writes a single and `fstox` a double register;
+  `ldd`/`ldda`/`std`/`stda` move two words through the even/odd pair. Not changed: the quad
+  conversions and the `%asi` form of `casa`. Re-apply with
+  `scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`.
+- `RISCV/riscv.{table,rv32b,rv32d,rv32f,rv64b,rv64d,rv64f,rvc}.sinc`: `fmv.x.w`/`fmv.x.d` copy the
+  register's bits; `fcvt.{w,wu,l,lu}.{s,d}` round as `rm` (or `frm`) says, the signed forms as a
+  plain `trunc` and the unsigned ones as the user op `float_to_unsigned` (p-code has no unsigned
+  `trunc`), so a C cast lifts to a conversion and the out-of-range result (saturation, NaN to the
+  maximum) is the emulator's RISC-V rule (`TruncOverflow::SaturateNanMaximum`); `c.jalr`
+  reads its target before writing `ra`; Zba, Zbb and Zbs have semantics and their ratified
+  mnemonics instead of `unimpl`. Not changed: Zbc, the draft-only bit-manipulation instructions, and
+  `fcsr`, which is not linked to `frm`. Re-apply with
+  `scripts/sleigh/apply_riscv_float_moves_rounding_bitmanip.py`.
+- `Loongarch/{loongarch_main,loongarch32_instructions,loongarch64_instructions}.sinc`: `f[n]madd`
+  and `f[n]msub` add the register `fa` instead of its number; `sc.w`/`sc.d` write 1 to `rd` (the
+  store is modelled as always succeeding); `bytepick.{w,d}`, `revh.d` and `revh.2w` select the
+  manual's bytes. Re-apply with `scripts/sleigh/apply_loongarch_fma_sc_bytepick.py`.
+- `PowerPC/{ppc_common,ppc_embedded,ppc_instructions}.sinc`: `lwarx` sets the reservation, `ldarx`
+  exists beside `stdcx.` (only where `ppc_isa.sinc`, which has its own, is not included), and `stwcx.`/`stdcx.` store RS, set CR0 and clear the reservation;
+  `mfxer`/`mtxer` read and write the SO, OV and CA flags; `lhbrx`/`lwbrx` reverse in little-endian
+  mode too; the FP record forms put OX in CR1, not CR3. Not changed: arithmetic does not compute OV32
+  and CA32, and `lbarx`/`lharx`/`stbcx.`/`sthcx.` still store a user op's result. Re-apply with
+  `scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py`.
+- `MIPS/{mips,mips32Instructions,mips64Instructions,mipsfloat}.sinc`: `clz`/`clo` count in the low
+  word; `drotrv` complements the shift against 64; `c.cond.{s,d}`, `bc1{f,t}[l]`, `mov{f,t}` use the
+  FCSR bit of the condition code they name; `c.ueq` is true for unordered operands. Not changed:
+  the paired-single forms and microMIPS. Re-apply with
+  `scripts/sleigh/apply_mips_word_count_and_fcc.py`.
+
+  These five are checked by `risc_isa_semantics` (emulator; every group fails with the previous spec), whose
+  expected values also match QEMU 8.2.2. The section numbers in the script headers were cited from
+  memory and are not confirmed against the PDFs.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

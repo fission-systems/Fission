@@ -246,7 +246,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
-        ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
+        ParsedInvocation::Mcp(args) => crate::cli::mcp::run_mcp(args),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),

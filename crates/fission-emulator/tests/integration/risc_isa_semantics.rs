@@ -1,0 +1,1332 @@
+//! Single-instruction semantics of the SPARC, RISC-V, LoongArch, PowerPC and MIPS SLEIGH specs.
+//!
+//! Every row failed before the spec fix it names (`scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`,
+//! `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_loongarch_fma_sc_bytepick.py`,
+//! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`) or pins a
+//! neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
+//! values follow the architecture manuals those scripts cite and were checked against
+//! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64}` 8.2.2.
+
+use fission_emulator::MachineState;
+use fission_emulator::arch::ArchInfo;
+use fission_emulator::core::Emulator;
+use fission_emulator::os::BareMetalEnv;
+use fission_emulator::pcode::page_map::prot;
+use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+const CODE: u64 = 0x1000;
+/// A mapped doubleword that starts as `Case::mem`; the rows that use it pass its address in.
+const DATA: u64 = 0x8000;
+
+struct Case {
+    name: &'static str,
+    code: &'static str,
+    regs: &'static [(&'static str, u64)],
+    mem: u64,
+    out: (&'static str, u64),
+}
+
+/// A language and the branch to itself placed after each row's code, where the run stops.
+struct Isa {
+    language: &'static str,
+    big_endian: bool,
+    stop: &'static [u8],
+    cases: &'static [Case],
+}
+
+fn run(isa: &Isa, case: &Case) -> Result<u64, String> {
+    let language = isa.language;
+    let mut code: Vec<u8> = (0..case.code.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&case.code[i..i + 2], 16).unwrap())
+        .collect();
+    let end = CODE + code.len() as u64;
+    code.extend_from_slice(isa.stop);
+    let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(code.clone()))
+        .format("raw")
+        .is_64bit(true)
+        .image_base(CODE)
+        .entry_point(CODE)
+        .add_section(SectionInfo {
+            name: ".text".into(),
+            virtual_address: CODE,
+            virtual_size: 0x1000,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .arch_spec(language)
+        .build()
+        .expect("build raw binary");
+    let load_spec = binary.load_spec().expect("raw load_spec").clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), language);
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("frontends")
+        .into_iter()
+        .next()
+        .expect("a frontend");
+    let arch = ArchInfo::from_language_id(language, Some(&binary)).expect("ArchInfo");
+    let mut emu = Emulator::new(
+        MachineState::new(),
+        binary,
+        sleigh,
+        arch,
+        Box::new(BareMetalEnv::new()),
+    )
+    .expect("emulator")
+    .with_max_inst(Some(64));
+    let ram = emu.state.ram_space();
+    emu.state.page_map.map_region(CODE, 0x1000, prot::RWX, true);
+    emu.state.page_map.map_region(DATA, 0x1000, prot::RW, true);
+    emu.state.write_space(ram, CODE, &code).unwrap();
+    let mem = if isa.big_endian {
+        case.mem.to_be_bytes()
+    } else {
+        case.mem.to_le_bytes()
+    };
+    emu.state.write_space(ram, DATA, &mem).unwrap();
+    for &(reg, value) in case.regs {
+        emu.write_register_u64(reg, value).unwrap();
+    }
+    emu.pc = CODE;
+    let outcome = emu.run_until_pc(end).map_err(|e| e.to_string())?;
+    if emu.pc != end {
+        return Err(format!("stopped at {:#x}: {outcome:?}", emu.pc));
+    }
+    emu.read_register_u64(case.out.0).map_err(|e| e.to_string())
+}
+
+fn check(isa: &Isa) {
+    let wrong: Vec<String> = isa
+        .cases
+        .iter()
+        .filter_map(|case| {
+            let got = run(isa, case);
+            (got != Ok(case.out.1)).then(|| {
+                let shown = got.map_or_else(|e| e, |v| format!("{v:#x}"));
+                format!(
+                    "{}: {} = {shown}, expected {:#x}",
+                    case.name, case.out.0, case.out.1
+                )
+            })
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{}: {} of {} rows wrong:\n{}",
+        isa.language,
+        wrong.len(),
+        isa.cases.len(),
+        wrong.join("\n")
+    );
+}
+
+const SPARC: Isa = Isa {
+    language: "sparc:BE:64:default",
+    big_endian: true,
+    stop: &[0x10, 0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+    cases: SPARC_CASES,
+};
+
+const RV64: Isa = Isa {
+    language: "RISCV:LE:64:default",
+    big_endian: false,
+    stop: &[0x6f, 0x00, 0x00, 0x00],
+    cases: RV64_CASES,
+};
+
+const LOONG: Isa = Isa {
+    language: "Loongarch:LE:64:lp64d",
+    big_endian: false,
+    stop: &[0x00, 0x00, 0x00, 0x50],
+    cases: LOONG_CASES,
+};
+
+const PPC: Isa = Isa {
+    language: "PowerPC:LE:64:default",
+    big_endian: false,
+    stop: &[0x00, 0x00, 0x00, 0x48],
+    cases: PPC_CASES,
+};
+
+const MIPS: Isa = Isa {
+    language: "MIPS:BE:64:default",
+    big_endian: true,
+    stop: &[0x10, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00],
+    cases: MIPS_CASES,
+};
+
+#[test]
+fn sparc_v9_delay_slots_pairs_and_conversions() {
+    check(&SPARC);
+}
+
+#[test]
+fn riscv_float_moves_conversions_and_bitmanip() {
+    check(&RV64);
+}
+
+#[test]
+fn loongarch_fused_multiply_store_conditional_and_byte_pick() {
+    check(&LOONG);
+}
+
+#[test]
+fn powerpc_reservations_xer_and_byte_reverse() {
+    check(&PPC);
+}
+
+#[test]
+fn mips64_word_counts_and_fp_conditions() {
+    check(&MIPS);
+}
+
+const SPARC_CASES: &[Case] = &[
+    // brz,pt %o0, 1f; mov 1, %o0; mov 2, %o1; 1: nop
+    Case {
+        name: "brz_tests_the_register_before_the_delay_slot",
+        code: "02ca0003901020019210200201000000",
+        regs: &[("o0", 0x0), ("o1", 0x9)],
+        mem: 0x0,
+        out: ("o1", 0x9),
+    },
+    // subcc %o0, %o1, %g0; bcs,pt %xcc, 1f; addcc %g0, 0, %g0; mov 2, %o1; 1: nop
+    Case {
+        name: "bcs_tests_the_flag_before_the_delay_slot",
+        code: "80a200090a680003808020009210200201000000",
+        regs: &[("o0", 0x0), ("o1", 0x9)],
+        mem: 0x0,
+        out: ("o1", 0x9),
+    },
+    // subcc %o0, %o1, %g0; bneg 1f; addcc %g0, 0, %g0; mov 2, %o1; 1: nop
+    Case {
+        name: "bneg_icc_tests_the_flag_before_the_delay_slot",
+        code: "80a200090c800003808020009210200201000000",
+        regs: &[("o0", 0x0), ("o1", 0x9)],
+        mem: 0x0,
+        out: ("o1", 0x9),
+    },
+    // casx [%o1], %o2, %o0; ldx [%o1], %o3; sllx %o0, 8, %o0; or %o0, %o3, %o0
+    Case {
+        name: "casx_uses_the_plain_address",
+        code: "d1f2500ad65a4000912a30089012000b",
+        regs: &[("o0", 0x7), ("o1", 0x8000), ("o2", 0x5)],
+        mem: 0x5,
+        out: ("o0", 0x507),
+    },
+    // ldd [%o1], %f0; fdtoi %f0, %f2; st %f2, [%o1]; lduw [%o1], %o0
+    Case {
+        name: "fdtoi_writes_a_single_register",
+        code: "c11a400085a01a40c5224000d0024000",
+        regs: &[("o1", 0x8000)],
+        mem: 0xc01e000000000000,
+        out: ("o0", 0xfffffff9),
+    },
+    // ld [%o1], %f1; fstox %f1, %f2; std %f2, [%o1]; ldx [%o1], %o0
+    Case {
+        name: "fstox_writes_a_double_register",
+        code: "c302400085a01021c53a4000d05a4000",
+        regs: &[("o1", 0x8000)],
+        mem: 0xc0f0000000000000,
+        out: ("o0", 0xfffffffffffffff9),
+    },
+    // ldd [%o1], %o2
+    Case {
+        name: "ldd_loads_the_even_register",
+        code: "d41a4000",
+        regs: &[("o1", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("o2", 0x11223344),
+    },
+    // ldd [%o1], %o2
+    Case {
+        name: "ldd_loads_the_odd_register",
+        code: "d41a4000",
+        regs: &[("o1", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("o3", 0x55667788),
+    },
+    // std %o2, [%o1]; ldx [%o1], %o0
+    Case {
+        name: "std_stores_both_registers",
+        code: "d43a4000d05a4000",
+        regs: &[
+            ("o1", 0x8000),
+            ("o2", 0xffffffff11223344),
+            ("o3", 0xffffffff55667788),
+        ],
+        mem: 0x0,
+        out: ("o0", 0x1122334455667788),
+    },
+];
+
+const RV64_CASES: &[Case] = &[
+    // fmv.d.x fa0, a0; fmv.x.d a0, fa0
+    Case {
+        name: "fmv_x_d_copies_the_bits",
+        code: "530505f2530505e2",
+        regs: &[("a0", 0x8123456789abcdef)],
+        mem: 0x0,
+        out: ("a0", 0x8123456789abcdef),
+    },
+    // fmv.w.x fa0, a0; fmv.x.w a0, fa0
+    Case {
+        name: "fmv_x_w_sign_extends",
+        code: "530505f0530505e0",
+        regs: &[("a0", 0x89abcdef)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff89abcdef),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rne
+    Case {
+        name: "fcvt_w_d_rne_11",
+        code: "530505f2530505c2",
+        regs: &[("a0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rne
+    Case {
+        name: "fcvt_l_s_rne_12",
+        code: "530505f0530525c0",
+        regs: &[("a0", 0x40200000)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rne
+    Case {
+        name: "fcvt_w_d_rne_13",
+        code: "530505f2530505c2",
+        regs: &[("a0", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rne
+    Case {
+        name: "fcvt_l_s_rne_14",
+        code: "530505f0530525c0",
+        regs: &[("a0", 0xbfc00000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rne
+    Case {
+        name: "fcvt_w_d_rne_15",
+        code: "530505f2530505c2",
+        regs: &[("a0", 0xc004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rne
+    Case {
+        name: "fcvt_l_s_rne_16",
+        code: "530505f0530525c0",
+        regs: &[("a0", 0xc0200000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_17",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rtz
+    Case {
+        name: "fcvt_l_s_rtz_18",
+        code: "530505f0531525c0",
+        regs: &[("a0", 0x40200000)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_19",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rtz
+    Case {
+        name: "fcvt_l_s_rtz_20",
+        code: "530505f0531525c0",
+        regs: &[("a0", 0xbfc00000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_21",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0xc004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rtz
+    Case {
+        name: "fcvt_l_s_rtz_22",
+        code: "530505f0531525c0",
+        regs: &[("a0", 0xc0200000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rdn
+    Case {
+        name: "fcvt_w_d_rdn_23",
+        code: "530505f2532505c2",
+        regs: &[("a0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rdn
+    Case {
+        name: "fcvt_l_s_rdn_24",
+        code: "530505f0532525c0",
+        regs: &[("a0", 0x40200000)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rdn
+    Case {
+        name: "fcvt_w_d_rdn_25",
+        code: "530505f2532505c2",
+        regs: &[("a0", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rdn
+    Case {
+        name: "fcvt_l_s_rdn_26",
+        code: "530505f0532525c0",
+        regs: &[("a0", 0xbfc00000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rdn
+    Case {
+        name: "fcvt_w_d_rdn_27",
+        code: "530505f2532505c2",
+        regs: &[("a0", 0xc004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffd),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rdn
+    Case {
+        name: "fcvt_l_s_rdn_28",
+        code: "530505f0532525c0",
+        regs: &[("a0", 0xc0200000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffd),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rup
+    Case {
+        name: "fcvt_w_d_rup_29",
+        code: "530505f2533505c2",
+        regs: &[("a0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x3),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rup
+    Case {
+        name: "fcvt_l_s_rup_30",
+        code: "530505f0533525c0",
+        regs: &[("a0", 0x40200000)],
+        mem: 0x0,
+        out: ("a0", 0x3),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rup
+    Case {
+        name: "fcvt_w_d_rup_31",
+        code: "530505f2533505c2",
+        regs: &[("a0", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rup
+    Case {
+        name: "fcvt_l_s_rup_32",
+        code: "530505f0533525c0",
+        regs: &[("a0", 0xbfc00000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rup
+    Case {
+        name: "fcvt_w_d_rup_33",
+        code: "530505f2533505c2",
+        regs: &[("a0", 0xc004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rup
+    Case {
+        name: "fcvt_l_s_rup_34",
+        code: "530505f0533525c0",
+        regs: &[("a0", 0xc0200000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rmm
+    Case {
+        name: "fcvt_w_d_rmm_35",
+        code: "530505f2534505c2",
+        regs: &[("a0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x3),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rmm
+    Case {
+        name: "fcvt_l_s_rmm_36",
+        code: "530505f0534525c0",
+        regs: &[("a0", 0x40200000)],
+        mem: 0x0,
+        out: ("a0", 0x3),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rmm
+    Case {
+        name: "fcvt_w_d_rmm_37",
+        code: "530505f2534505c2",
+        regs: &[("a0", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rmm
+    Case {
+        name: "fcvt_l_s_rmm_38",
+        code: "530505f0534525c0",
+        regs: &[("a0", 0xbfc00000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rmm
+    Case {
+        name: "fcvt_w_d_rmm_39",
+        code: "530505f2534505c2",
+        regs: &[("a0", 0xc004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffd),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rmm
+    Case {
+        name: "fcvt_l_s_rmm_40",
+        code: "530505f0534525c0",
+        regs: &[("a0", 0xc0200000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffd),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_41",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0x4415af1d78b58c40)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_42",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0xc415af1d78b58c40)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff80000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_43",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.l.d a0, fa0, rtz
+    Case {
+        name: "fcvt_l_d_rtz_44",
+        code: "530505f2531525c2",
+        regs: &[("a0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.l.d a0, fa0, rtz
+    Case {
+        name: "fcvt_l_d_rtz_45",
+        code: "530505f2531525c2",
+        regs: &[("a0", 0xc415af1d78b58c40)],
+        mem: 0x0,
+        out: ("a0", 0x8000000000000000),
+    },
+    // fmv.w.x fa0, a0; fcvt.l.s a0, fa0, rtz
+    Case {
+        name: "fcvt_l_s_rtz_46",
+        code: "530505f0531525c0",
+        regs: &[("a0", 0x60ad78ec)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_47",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0x41e65a0bc0000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffb2d05e00),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_48",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0xbff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_49",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.w.x fa0, a0; fcvt.wu.s a0, fa0, rup
+    Case {
+        name: "fcvt_wu_s_rup_50",
+        code: "530505f0533515c0",
+        regs: &[("a0", 0x4f6e6b28)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffee6b2800),
+    },
+    // fmv.w.x fa0, a0; fcvt.lu.s a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_s_rtz_51",
+        code: "530505f0531535c0",
+        regs: &[("a0", 0x5f502ab5)],
+        mem: 0x0,
+        out: ("a0", 0xd02ab50000000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_52",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0xc008000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_53",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0x4415af1d78b58c40)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rne
+    Case {
+        name: "fcvt_lu_d_rne_54",
+        code: "530505f2530535c2",
+        regs: &[("a0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    // fsrmi 2; fmv.d.x fa0, a0; fcvt.w.d a0, fa0, dyn
+    Case {
+        name: "fcvt_dyn_reads_frm",
+        code: "73502100530505f2537505c2",
+        regs: &[("a0", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffffe),
+    },
+    // fmv.w.x fa0, a0; fcvt.w.s a0, fa0, rtz
+    Case {
+        name: "fcvt_w_s_rtz_nan_is_the_maximum",
+        code: "530505f0531505c0",
+        regs: &[("a0", 0x7fc00000)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_negative_infinity",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0xfff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff80000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_two_to_the_32",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0x41f0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_above_minus_one",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0xbfe0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_two_to_the_63",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0x43e0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x8000000000000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_nan_is_the_maximum",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.w.x fa0, a0; fcvt.lu.s a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_s_rtz_negative_infinity",
+        code: "530505f0531535c0",
+        regs: &[("a0", 0xff800000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // auipc ra, 0; addi ra, ra, 10; c.jalr ra; li a0, 7; nop
+    Case {
+        name: "c_jalr_ra_reads_its_target_first",
+        code: "97000000a90082901d450100",
+        regs: &[("a0", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // andn a0, a0, a1
+    Case {
+        name: "andn",
+        code: "3375b540",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0xff)],
+        mem: 0x0,
+        out: ("a0", 0x8122334455667700),
+    },
+    // orn a0, a0, a1
+    Case {
+        name: "orn",
+        code: "3365b540",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0xff)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffff88),
+    },
+    // xnor a0, a0, a1
+    Case {
+        name: "xnor",
+        code: "3345b540",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0xff)],
+        mem: 0x0,
+        out: ("a0", 0x7eddccbbaa998888),
+    },
+    // clz a0, a0
+    Case {
+        name: "clz",
+        code: "13150560",
+        regs: &[("a0", 0x1), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x3f),
+    },
+    // clz a0, a0
+    Case {
+        name: "clz_zero",
+        code: "13150560",
+        regs: &[("a0", 0x0), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x40),
+    },
+    // ctz a0, a0
+    Case {
+        name: "ctz",
+        code: "13151560",
+        regs: &[("a0", 0x100), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x8),
+    },
+    // ctz a0, a0
+    Case {
+        name: "ctz_zero",
+        code: "13151560",
+        regs: &[("a0", 0x0), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x40),
+    },
+    // cpop a0, a0
+    Case {
+        name: "cpop",
+        code: "13152560",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x40),
+    },
+    // clzw a0, a0
+    Case {
+        name: "clzw",
+        code: "1b150560",
+        regs: &[("a0", 0x5566778800000001), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x1f),
+    },
+    // ctzw a0, a0
+    Case {
+        name: "ctzw",
+        code: "1b151560",
+        regs: &[("a0", 0x100000000), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x20),
+    },
+    // cpopw a0, a0
+    Case {
+        name: "cpopw",
+        code: "1b152560",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x20),
+    },
+    // max a0, a0, a1
+    Case {
+        name: "max",
+        code: "3365b50a",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x1)],
+        mem: 0x0,
+        out: ("a0", 0x1),
+    },
+    // maxu a0, a0, a1
+    Case {
+        name: "maxu",
+        code: "3375b50a",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x1)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // min a0, a0, a1
+    Case {
+        name: "min",
+        code: "3345b50a",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x1)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // minu a0, a0, a1
+    Case {
+        name: "minu",
+        code: "3355b50a",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x1)],
+        mem: 0x0,
+        out: ("a0", 0x1),
+    },
+    // rol a0, a0, a1
+    Case {
+        name: "rol",
+        code: "3315b560",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x44)],
+        mem: 0x0,
+        out: ("a0", 0x1223344556677888),
+    },
+    // ror a0, a0, a1
+    Case {
+        name: "ror",
+        code: "3355b560",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x44)],
+        mem: 0x0,
+        out: ("a0", 0x8812233445566778),
+    },
+    // rori a0, a0, 36
+    Case {
+        name: "rori",
+        code: "13554562",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x4556677888122334),
+    },
+    // ror a0, a0, a1
+    Case {
+        name: "ror_by_zero",
+        code: "3355b560",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x40)],
+        mem: 0x0,
+        out: ("a0", 0x8122334455667788),
+    },
+    // rolw a0, a0, a1
+    Case {
+        name: "rolw",
+        code: "3b15b560",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x24)],
+        mem: 0x0,
+        out: ("a0", 0x56677885),
+    },
+    // rorw a0, a0, a1
+    Case {
+        name: "rorw",
+        code: "3b55b560",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x4)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff85566778),
+    },
+    // roriw a0, a0, 8
+    Case {
+        name: "roriw",
+        code: "1b558560",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff88556677),
+    },
+    // bclr a0, a0, a1
+    Case {
+        name: "bclr",
+        code: "3315b548",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x7f)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffffffffffff),
+    },
+    // bclri a0, a0, 40
+    Case {
+        name: "bclri",
+        code: "1315854a",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0xfffffeffffffffff),
+    },
+    // bext a0, a0, a1
+    Case {
+        name: "bext",
+        code: "3355b548",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x3f)],
+        mem: 0x0,
+        out: ("a0", 0x1),
+    },
+    // bexti a0, a0, 3
+    Case {
+        name: "bexti",
+        code: "13553548",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x1),
+    },
+    // binv a0, a0, a1
+    Case {
+        name: "binv",
+        code: "3315b568",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x3f)],
+        mem: 0x0,
+        out: ("a0", 0x122334455667788),
+    },
+    // binvi a0, a0, 40
+    Case {
+        name: "binvi",
+        code: "1315856a",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x8122324455667788),
+    },
+    // bset a0, a0, a1
+    Case {
+        name: "bset",
+        code: "3315b528",
+        regs: &[("a0", 0x0), ("a1", 0x3f)],
+        mem: 0x0,
+        out: ("a0", 0x8000000000000000),
+    },
+    // bseti a0, a0, 40
+    Case {
+        name: "bseti",
+        code: "1315852a",
+        regs: &[("a0", 0x0), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x10000000000),
+    },
+    // sext.b a0, a0
+    Case {
+        name: "sext_b",
+        code: "13154560",
+        regs: &[("a0", 0x1f0), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffffff0),
+    },
+    // sext.h a0, a0
+    Case {
+        name: "sext_h",
+        code: "13155560",
+        regs: &[("a0", 0x1f000), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0xfffffffffffff000),
+    },
+    // zext.h a0, a0
+    Case {
+        name: "zext_h",
+        code: "3b450508",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x7788),
+    },
+    // rev8 a0, a0
+    Case {
+        name: "rev8",
+        code: "1355856b",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x8877665544332281),
+    },
+    // orc.b a0, a0
+    Case {
+        name: "orc_b",
+        code: "13557528",
+        regs: &[("a0", 0x100200000ff0080), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0xff00ff0000ff00ff),
+    },
+    // sh1add a0, a0, a1
+    Case {
+        name: "sh1add",
+        code: "3325b520",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x2446688aaccef15),
+    },
+    // sh1add.uw a0, a0, a1
+    Case {
+        name: "sh1add_uw",
+        code: "3b25b520",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x200000003),
+    },
+    // sh2add a0, a0, a1
+    Case {
+        name: "sh2add",
+        code: "3345b520",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x488cd115599de25),
+    },
+    // sh2add.uw a0, a0, a1
+    Case {
+        name: "sh2add_uw",
+        code: "3b45b520",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x400000001),
+    },
+    // sh3add a0, a0, a1
+    Case {
+        name: "sh3add",
+        code: "3365b520",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x9119a22ab33bc45),
+    },
+    // sh3add.uw a0, a0, a1
+    Case {
+        name: "sh3add_uw",
+        code: "3b65b520",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffffd),
+    },
+    // add.uw a0, a0, a1
+    Case {
+        name: "add_uw",
+        code: "3b05b508",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x100000004),
+    },
+    // slli.uw a0, a0, 4
+    Case {
+        name: "slli_uw",
+        code: "1b154508",
+        regs: &[("a0", 0xffffffffffffffff), ("a1", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff0),
+    },
+];
+
+const LOONG_CASES: &[Case] = &[
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fmadd.d $fa0, $fa0, $fa1, $fa2; movfr2gr.d $a0, $fa0
+    Case {
+        name: "fmadd_d_adds_the_register",
+        code: "80a81401a1a81401c2a814010004210804b81401",
+        regs: &[
+            ("a0", 0x4000000000000000),
+            ("a1", 0x4008000000000000),
+            ("a2", 0x4010000000000000),
+        ],
+        mem: 0x0,
+        out: ("a0", 0x4024000000000000),
+    },
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fmadd.s $fa0, $fa0, $fa1, $fa2; movfr2gr.s $a0, $fa0; bstrpick.d $a0, $a0, 31, 0
+    Case {
+        name: "fmadd_s_adds_the_register",
+        code: "80a81401a1a81401c2a814010004110804b414018400df00",
+        regs: &[("a0", 0x40000000), ("a1", 0x40400000), ("a2", 0x40800000)],
+        mem: 0x0,
+        out: ("a0", 0x41200000),
+    },
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fmsub.d $fa0, $fa0, $fa1, $fa2; movfr2gr.d $a0, $fa0
+    Case {
+        name: "fmsub_d_adds_the_register",
+        code: "80a81401a1a81401c2a814010004610804b81401",
+        regs: &[
+            ("a0", 0x4000000000000000),
+            ("a1", 0x4008000000000000),
+            ("a2", 0x4010000000000000),
+        ],
+        mem: 0x0,
+        out: ("a0", 0x4000000000000000),
+    },
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fmsub.s $fa0, $fa0, $fa1, $fa2; movfr2gr.s $a0, $fa0; bstrpick.d $a0, $a0, 31, 0
+    Case {
+        name: "fmsub_s_adds_the_register",
+        code: "80a81401a1a81401c2a814010004510804b414018400df00",
+        regs: &[("a0", 0x40000000), ("a1", 0x40400000), ("a2", 0x40800000)],
+        mem: 0x0,
+        out: ("a0", 0x40000000),
+    },
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fnmadd.d $fa0, $fa0, $fa1, $fa2; movfr2gr.d $a0, $fa0
+    Case {
+        name: "fnmadd_d_adds_the_register",
+        code: "80a81401a1a81401c2a814010004a10804b81401",
+        regs: &[
+            ("a0", 0x4000000000000000),
+            ("a1", 0x4008000000000000),
+            ("a2", 0x4010000000000000),
+        ],
+        mem: 0x0,
+        out: ("a0", 0xc024000000000000),
+    },
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fnmadd.s $fa0, $fa0, $fa1, $fa2; movfr2gr.s $a0, $fa0; bstrpick.d $a0, $a0, 31, 0
+    Case {
+        name: "fnmadd_s_adds_the_register",
+        code: "80a81401a1a81401c2a814010004910804b414018400df00",
+        regs: &[("a0", 0x40000000), ("a1", 0x40400000), ("a2", 0x40800000)],
+        mem: 0x0,
+        out: ("a0", 0xc1200000),
+    },
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fnmsub.d $fa0, $fa0, $fa1, $fa2; movfr2gr.d $a0, $fa0
+    Case {
+        name: "fnmsub_d_adds_the_register",
+        code: "80a81401a1a81401c2a814010004e10804b81401",
+        regs: &[
+            ("a0", 0x4000000000000000),
+            ("a1", 0x4008000000000000),
+            ("a2", 0x4010000000000000),
+        ],
+        mem: 0x0,
+        out: ("a0", 0xc000000000000000),
+    },
+    // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fnmsub.s $fa0, $fa0, $fa1, $fa2; movfr2gr.s $a0, $fa0; bstrpick.d $a0, $a0, 31, 0
+    Case {
+        name: "fnmsub_s_adds_the_register",
+        code: "80a81401a1a81401c2a814010004d10804b414018400df00",
+        regs: &[("a0", 0x40000000), ("a1", 0x40400000), ("a2", 0x40800000)],
+        mem: 0x0,
+        out: ("a0", 0xc0000000),
+    },
+    // ll.w $a0, $a1, 0; sc.w $a2, $a1, 0; ld.wu $a0, $a1, 0; slli.d $a0, $a0, 4; or $a0, $a0, $a2
+    Case {
+        name: "sc_w_reports_success",
+        code: "a4000020a6000021a400802a8410410084181500",
+        regs: &[("a1", 0x8000), ("a2", 0x6)],
+        mem: 0x5,
+        out: ("a0", 0x61),
+    },
+    // ll.d $a0, $a1, 0; sc.d $a2, $a1, 0; ld.d $a0, $a1, 0; slli.d $a0, $a0, 4; or $a0, $a0, $a2
+    Case {
+        name: "sc_d_reports_success",
+        code: "a4000022a6000023a400c0288410410084181500",
+        regs: &[("a1", 0x8000), ("a2", 0x6)],
+        mem: 0x5,
+        out: ("a0", 0x61),
+    },
+    // bytepick.w $a0, $a0, $a1, 1
+    Case {
+        name: "bytepick_w",
+        code: "84940800",
+        regs: &[("a0", 0x11223344), ("a1", 0x55667788)],
+        mem: 0x0,
+        out: ("a0", 0x66778811),
+    },
+    // bytepick.w $a0, $a0, $a1, 0
+    Case {
+        name: "bytepick_w_zero",
+        code: "84140800",
+        regs: &[("a0", 0x11223344), ("a1", 0x95667788)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff95667788),
+    },
+    // bytepick.d $a0, $a0, $a1, 3
+    Case {
+        name: "bytepick_d",
+        code: "84940d00",
+        regs: &[("a0", 0x1122334455667788), ("a1", 0x99aabbccddeeff00)],
+        mem: 0x0,
+        out: ("a0", 0xccddeeff00112233),
+    },
+    // bytepick.d $a0, $a0, $a1, 0
+    Case {
+        name: "bytepick_d_zero",
+        code: "84140c00",
+        regs: &[("a0", 0x1122334455667788), ("a1", 0x99aabbccddeeff00)],
+        mem: 0x0,
+        out: ("a0", 0x99aabbccddeeff00),
+    },
+    // revh.d $a0, $a0
+    Case {
+        name: "revh_d",
+        code: "84440000",
+        regs: &[("a0", 0x1122334455667788)],
+        mem: 0x0,
+        out: ("a0", 0x7788556633441122),
+    },
+    // revh.2w $a0, $a0
+    Case {
+        name: "revh_2w",
+        code: "84400000",
+        regs: &[("a0", 0x1122334455667788)],
+        mem: 0x0,
+        out: ("a0", 0x3344112277885566),
+    },
+];
+
+const PPC_CASES: &[Case] = &[
+    // lwbrx 3, 0, 4
+    Case {
+        name: "lwbrx_reverses_little_endian_data",
+        code: "2c24607c",
+        regs: &[("r4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x88776655),
+    },
+    // lhbrx 3, 0, 4
+    Case {
+        name: "lhbrx_reverses_little_endian_data",
+        code: "2c26607c",
+        regs: &[("r4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x8877),
+    },
+    // 1: ldarx 3, 0, 4; addi 3, 3, 1; stdcx. 3, 0, 4; bne- 1b; ld 3, 0(4)
+    Case {
+        name: "ldarx_stdcx_loop_stores_once",
+        code: "a820607c01006338ad21607cf4ffc240000064e8",
+        regs: &[("r4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1122334455667789),
+    },
+    // 1: lwarx 3, 0, 4; addi 3, 3, 1; stwcx. 3, 0, 4; bne- 1b; ld 3, 0(4)
+    Case {
+        name: "lwarx_stwcx_loop_stores_once",
+        code: "2820607c010063382d21607cf4ffc240000064e8",
+        regs: &[("r4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1122334455667789),
+    },
+    // lwarx 5, 0, 4; stwcx. 5, 0, 4; stwcx. 3, 0, 4; mfcr 5; rlwinm 5, 5, 4, 28, 31; lwz 3, 0(4); sldi 5, 5, 32; or 3, 3, 5
+    Case {
+        name: "stwcx_without_a_reservation_fails",
+        code: "2820a07c2d21a07c2d21607c2600a07c3e27a55400006480c607a578782b637c",
+        regs: &[("r3", 0x9), ("r4", 0x8000)],
+        mem: 0x5,
+        out: ("r3", 0x5),
+    },
+    // li 5, 0; mtxer 5; addic 3, 3, 1; mfxer 3; rlwinm 3, 3, 0, 0, 2
+    Case {
+        name: "mfxer_returns_the_carry",
+        code: "0000a038a603a17c01006330a602617c04006354",
+        regs: &[("r3", 0xffffffffffffffff)],
+        mem: 0x0,
+        out: ("r3", 0x20000000),
+    },
+    // mtxer 3; li 3, 0; addze 3, 3
+    Case {
+        name: "mtxer_sets_the_carry",
+        code: "a603617c000060389401637c",
+        regs: &[("r3", 0x20000000)],
+        mem: 0x0,
+        out: ("r3", 0x1),
+    },
+    // li 5, 0; mtcrf 255, 5; mtfsb1 3; fmr. 1, 2; mfcr 3; rlwinm 3, 3, 8, 28, 31; andi. 3, 3, 1
+    Case {
+        name: "record_form_copies_ox_to_cr1",
+        code: "0000a03820f1af7c4c0060fc911020fc2600607c3e47635401006370",
+        regs: &[],
+        mem: 0x0,
+        out: ("r3", 0x1),
+    },
+    // li 5, 0; mtcrf 255, 5; mtfsb1 3; fmr. 1, 2; mfcr 3; rlwinm 3, 3, 16, 28, 31
+    Case {
+        name: "record_form_leaves_cr3",
+        code: "0000a03820f1af7c4c0060fc911020fc2600607c3e876354",
+        regs: &[],
+        mem: 0x0,
+        out: ("r3", 0x0),
+    },
+];
+
+const MIPS_CASES: &[Case] = &[
+    // clz $2, $4
+    Case {
+        name: "clz_counts_the_low_word",
+        code: "70821020",
+        regs: &[("a0", 0x1)],
+        mem: 0x0,
+        out: ("v0", 0x1f),
+    },
+    // clo $2, $4
+    Case {
+        name: "clo_counts_the_low_word",
+        code: "70821021",
+        regs: &[("a0", 0xfffffffff0000000)],
+        mem: 0x0,
+        out: ("v0", 0x4),
+    },
+    // drotrv $2, $4, $5
+    Case {
+        name: "drotrv_rotates_the_doubleword",
+        code: "00a41056",
+        regs: &[("a0", 0x8122334455667788), ("a1", 0x8)],
+        mem: 0x0,
+        out: ("v0", 0x8881223344556677),
+    },
+    // dmtc1 $4, $f0; dmtc1 $5, $f2; c.lt.d $fcc3, $f0, $f2; c.lt.d $fcc0, $f2, $f0; li $2, 1; bc1t $fcc3, 1f; nop; li $2, 0; 1: nop
+    Case {
+        name: "compares_keep_their_own_condition",
+        code: "44a4000044a510004622033c4620103c24020001450d0002000000002402000000000000",
+        regs: &[("a0", 0x3ff0000000000000), ("a1", 0x4000000000000000)],
+        mem: 0x0,
+        out: ("v0", 0x1),
+    },
+    // dmtc1 $4, $f0; dmtc1 $5, $f2; c.lt.d $fcc3, $f0, $f2; c.lt.d $fcc0, $f2, $f0; li $2, 0; li $3, 1; movt $2, $3, $fcc3
+    Case {
+        name: "movt_reads_the_named_condition",
+        code: "44a4000044a510004622033c4620103c2402000024030001006d1001",
+        regs: &[("a0", 0x3ff0000000000000), ("a1", 0x4000000000000000)],
+        mem: 0x0,
+        out: ("v0", 0x1),
+    },
+    // dmtc1 $4, $f0; dmtc1 $5, $f2; c.lt.d $fcc7, $f0, $f2; c.lt.d $fcc1, $f0, $f2; c.lt.d $fcc7, $f2, $f0; li $2, 0; li $3, 1; movt $2, $3, $fcc1; movt $2, $0, $fcc7
+    Case {
+        name: "a_false_compare_clears_only_its_condition",
+        code: "44a4000044a510004622073c4622013c4620173c240200002403000100651001001d1001",
+        regs: &[("a0", 0x3ff0000000000000), ("a1", 0x4000000000000000)],
+        mem: 0x0,
+        out: ("v0", 0x1),
+    },
+    // dmtc1 $4, $f0; c.ueq.d $f0, $f0; li $2, 0; li $3, 1; movt $2, $3, $fcc0
+    Case {
+        name: "c_ueq_is_true_for_a_nan",
+        code: "44a4000046200033240200002403000100611001",
+        regs: &[("a0", 0x7ff7ffffffffffff)],
+        mem: 0x0,
+        out: ("v0", 0x1),
+    },
+];
