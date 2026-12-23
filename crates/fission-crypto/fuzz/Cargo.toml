@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-crypto-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-crypto = { path = ".." }
+
+[[bin]]
+name = "fuzz_pattern_scan"
+path = "fuzz_targets/fuzz_pattern_scan.rs"
+test = false
+doc = false
+bench = false

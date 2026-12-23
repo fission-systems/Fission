@@ -15,7 +15,7 @@ pub(super) use super::jump_table::{
     merge_inferred_branchind_targets, same_family_varnode,
 };
 
-use tail_calls::is_arm32_callable_mask;
+use tail_calls::is_mode_bit_mask;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum X86BranchPredicate {

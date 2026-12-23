@@ -17,7 +17,7 @@ mod stdin;
 pub use codec::DecodeError;
 pub use container::{
     FORMAT_VERSION, MAGIC, MIN_READER_VERSION, SectionTag, TAG_MANIFEST, Trace, TraceError,
-    TraceWriter, write_atomic,
+    TraceView, TraceWriter, write_atomic,
 };
 
 pub use host_files::HostFileLog;

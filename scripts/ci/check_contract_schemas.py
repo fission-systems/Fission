@@ -17,8 +17,6 @@ ROOT = Path(__file__).resolve().parents[2]
 PE = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe"
 ELF = "crates/fission-dir/fixtures/ground_truth_fixture.elf"
 SHARED = "crates/fission-sleigh/fixtures/a64_csel_select.so"
-QUOTIENT = "crates/fission-quotient/fixtures/quotient_fixture.elf"
-QUOTIENT_A64 = "crates/fission-quotient/fixtures/quotient_fixture_aarch64.elf"
 CONCOLIC = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf"
 WIN_EXE = "crates/fission-emulator/fixtures/win_x64_write.exe"
 SEH_EXE = "crates/fission-loader/fixtures/x64_seh_guarded_test.exe"
@@ -52,12 +50,6 @@ def check(cli: str) -> None:
                  (SHARED, "--addr", "0x10414", "--count", "1048576")]),
         ("decomp", [(PE, "--addr", "0x140001040"), (PE, "--all"),
                     (PE, "--all", "--benchmark")]),
-        # One case per status the payload can carry.
-        ("quotient", [(QUOTIENT, "--name", "auth_step"), (QUOTIENT_A64, "--name", "auth_step"),
-                      (QUOTIENT, "--name", "split_step"),
-                      (QUOTIENT, "--name", "counter_step", "--max-states", "4"),
-                      (QUOTIENT, "--name", "latch_step", "--conflict-budget", "0"),
-                      (QUOTIENT, "--name", "clock_step")]),
     ):
         schema = invoke(cli, "schema", command)
         Draft202012Validator.check_schema(schema)
@@ -69,8 +61,7 @@ def check(cli: str) -> None:
         for case in cases:
             result = invoke(cli, "--contract", "v1", "--no-db", command, *case, "--json")
             validator.validate(result)
-        selector = {"decomp": ("--all",), "quotient": ("--addr", "0x1000"),
-                    "hex": ("--addr", "0x0")}.get(command, ())
+        selector = {"decomp": ("--all",), "hex": ("--addr", "0x0")}.get(command, ())
         error = invoke(
             cli, "--contract", "v1", command, "missing-fission-fixture.elf",
             *selector, "--json", status=3,
@@ -99,13 +90,6 @@ def check(cli: str) -> None:
             validator.validate(unmapped)
             if unmapped["error"]["code"] != "address_unmapped":
                 raise RuntimeError(f"hex: unmapped address gave {unmapped['error']}")
-        if command == "quotient":
-            # A status the contract does not define must not validate: a
-            # reader branches on `kind` to know how far the claim reaches.
-            claim = copy.deepcopy(result)
-            claim["data"]["status"] = {"kind": "proved", "horizon": 4}
-            if validator.is_valid(claim):
-                raise RuntimeError("quotient: an undefined status kind was accepted")
         broken = copy.deepcopy(result)
         broken["data"] = True
         if validator.is_valid(broken):

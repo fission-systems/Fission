@@ -1,10 +1,10 @@
 {
-  "inspector_sha256": "4d213c960d1caeb2bbfb5647826bbf4bcc196d378f85f0d9de28a6a528365efa",
+  "inspector_sha256": "78c343eca3a68f0501da64edd629a713af099bc837ad2148a2b6ff76ae05f103",
   "profile": "strict",
-  "rule_map_sha256": "892343f7903bf0aa7f5e15857a5f55a67d545689043c63331aa8080d4a340d35",
+  "rule_map_sha256": "3a890686f686f1cd593cfc8bad0a2b22bb5ce9a4c171e13c49657919ce543159",
   "schema_version": 1,
   "semantics_version": 1,
-  "source_sha256": "658a493dbca74f7f77cd65237df18d05069f7be1bcd039912b443fea232a6268",
+  "source_sha256": "404c3381ea5773b80bb483c5b8607cabba176a07926996f5b3b5bf84a081fea0",
   "targets": {
     "solver.rewrite.add.cancel_left": "020f0a258dbc835a33c55c35af5aa929b6839a8f4921b4ff8eb237280b82fa00",
     "solver.rewrite.add.cancel_right": "961e5f322a6af784ddb355e4d5d2dad8fcf8fd4151f1852e7259a50be1d2e169",
@@ -22,14 +22,14 @@
     "solver.rewrite.ashr.fold": "c549c91c0831ba006a9732291307c4426e02eead2caac526bed7ebf705b6fed2",
     "solver.rewrite.ashr.zero_amount": "df5f1c80b609924d5dd4bfb46a277bffed737b146abc4ca473b4ffabe38b018a",
     "solver.rewrite.circuit.adder": "2af9f67a279d33a3c855ffb39d33a214cef8605f9ce8dae166aa8816d51b4ab7",
-    "solver.rewrite.circuit.and": "d0f62e0b3e4cc33960f9f45b099dbdb3468f7f9d5f48e386040de0668c2a33eb",
+    "solver.rewrite.circuit.and": "7032acd412c7ce8811348d3bf532e2e3ed3aacf0ff5f39846e99462b552ca28e",
     "solver.rewrite.circuit.assert": "f2f7f1bde55c9452a0a236c28ad6730c8a318fbd79fc280b9ed08f92b8eeb757",
     "solver.rewrite.circuit.blast": "4668af1153a2cecd82caa3c3c3c224ffa5e9f16cb79878e5126f46d061b2340d",
     "solver.rewrite.circuit.delta": "f6ced7b799a7f5846a18686f367903b11fe0e3ce4a554078257d348f49747a4e",
     "solver.rewrite.circuit.equal": "20d71c935997be067366d8f51f52d152b4cfb1d08129e9be85839e38f3911697",
     "solver.rewrite.circuit.gate": "437b161260125483091568634885c9373026ed4b01ac2763179ef48594c74206",
     "solver.rewrite.circuit.graph": "f5c936f3b36661ed31f3a6798e84ce354e723a57ce614b4c21aa4cb222981174",
-    "solver.rewrite.circuit.mux": "2653f25d69d7af49e106fe13973a0c7d1cfe2d99ca41a6c07947a9d8d61068c7",
+    "solver.rewrite.circuit.mux": "cf6bc95dd30d3a793f22058bd892820940a3991eddfb4619a0344707cd08c003",
     "solver.rewrite.circuit.or": "d91d9fe837878c72e8bd31e5930b97974e8171f9ab4590403e8f9be7d61ba94d",
     "solver.rewrite.circuit.polarity": "20ab025cdcc620334b2dddee373f1c7cf7666eab53efd0a3cfb5f3b4a57ababf",
     "solver.rewrite.circuit.project": "726fd74b51afa1f6231c9b955bb42c27fae7a28f28056750e5626a2923e7a909",
@@ -41,7 +41,7 @@
     "solver.rewrite.circuit.sat": "0ace37c1965c28ce9788bf9c0cd35eb547d2be08ff9f03f45c97e17bff4d4e39",
     "solver.rewrite.circuit.sharing": "43590c2122d6445d450708a8a35b72258127b505f0e5d06bf799feec2c523c2b",
     "solver.rewrite.circuit.unit": "376151b18dbc07a94173c228ee6e7646e5b4dc9a1d8cfaf2a3e006534851cf41",
-    "solver.rewrite.circuit.xor": "dd248fb7e6f8d5f239f40462a1d961049582e661c4200247826c0d573386ef37",
+    "solver.rewrite.circuit.xor": "e9a21911048f62a70bf6cb534b34eb2cb4167a9e048ff8a0f895ccf79d2841f7",
     "solver.rewrite.concat.fold": "f896e4d5302d2e35771ed86d807f73e062a9f6b8a5b5cfc82e8c59c239e9906c",
     "solver.rewrite.dag.apply": "bd5c7744b9c5146ed45eece6186596ee8cbc862d1e08a08c030d7948144d8985",
     "solver.rewrite.dag.facts": "dc957165b783b1a3f845b2b6400562143accaf336a2c51c2fb84199635e62fe3",
@@ -253,6 +253,14 @@
       "lean_module": "FissionFormal.Solver.AIG",
       "statement_sha256": "d368a499d9c824fed54dbfbceed8fa296e9cc8cb23ca9ebf25d619d846b20b65"
     },
+    "Fission.Solver.AIG.addIte_sound": {
+      "lean_module": "FissionFormal.Solver.AIG",
+      "statement_sha256": "8ea672781de7cecaf61ccb55264ae7161ba94e8e59166e7a75e0905a3a04d03d"
+    },
+    "Fission.Solver.AIG.addXor_sound": {
+      "lean_module": "FissionFormal.Solver.AIG",
+      "statement_sha256": "4b545625e965b00ad19c2ff2a2342ce72b0f40768b7226b11f18c6eee8f6ad3f"
+    },
     "Fission.Solver.AIG.assert_exact": {
       "lean_module": "FissionFormal.Solver.CNF",
       "statement_sha256": "ba8c282f30b73baee0790cb2043ca625a23b4ccd79f4d1717bcef8db17f41705"
@@ -305,9 +313,21 @@
       "lean_module": "FissionFormal.Solver.CNF",
       "statement_sha256": "3dc427c916277c2115f477fc81e09aace7a394f769ed01d7a18442dbe9c442d9"
     },
+    "Fission.Solver.AIG.intern_sound": {
+      "lean_module": "FissionFormal.Solver.AIG",
+      "statement_sha256": "d0750e5c6a841a5362b9a853c5cd55aff6827fe42eb9ffafab33ec6f1c20595d"
+    },
+    "Fission.Solver.AIG.kids_sound": {
+      "lean_module": "FissionFormal.Solver.AIG",
+      "statement_sha256": "ad58e86b145aa8140978d7ae22c01aa656bed0509ad1cbc18f136bf373e116e4"
+    },
     "Fission.Solver.AIG.lookup_sound": {
       "lean_module": "FissionFormal.Solver.AIG",
       "statement_sha256": "82cf1c675274a996c90b1ca4706e5556da4ba425f1fd7379da852f2997a227db"
+    },
+    "Fission.Solver.AIG.muxForm_eval": {
+      "lean_module": "FissionFormal.Solver.AIG",
+      "statement_sha256": "eb3036fc5991b35e8f171058727b9b9afcb88ff1bcaf2cb7b983e11b9730e69f"
     },
     "Fission.Solver.AIG.mux_eval": {
       "lean_module": "FissionFormal.Solver.AIG",
@@ -340,6 +360,10 @@
     "Fission.Solver.AIG.rename_read": {
       "lean_module": "FissionFormal.Solver.CNF",
       "statement_sha256": "646b197b13a472ac4e4f1f1574e1485144f2fd8ff4832dff9893f4fdabaf6817"
+    },
+    "Fission.Solver.AIG.restrict_sound": {
+      "lean_module": "FissionFormal.Solver.AIG",
+      "statement_sha256": "f5f8e74af91f639c2cffc2973610d162e1512c68de5c9cf6efe4c9a22da04d11"
     },
     "Fission.Solver.AIG.ripple_exact": {
       "lean_module": "FissionFormal.Solver.BitBlast",
@@ -376,6 +400,10 @@
     "Fission.Solver.AIG.value_lt": {
       "lean_module": "FissionFormal.Solver.BitBlast",
       "statement_sha256": "a6a11c1a7a0506e847b6543583eec428eca9cd849afd2c292b8a2c1dbf405354"
+    },
+    "Fission.Solver.AIG.xorForm_eval": {
+      "lean_module": "FissionFormal.Solver.AIG",
+      "statement_sha256": "c1bdb74f353b16acd0ec3ae169c5a3fdabf4258f314b59244e3cb0b8d256358a"
     },
     "Fission.Solver.AIG.xor_eval": {
       "lean_module": "FissionFormal.Solver.AIG",

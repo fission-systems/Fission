@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use fission_emulator::concolic::ConcolicPathState;
-use fission_emulator::core::Emulator;
+use fission_emulator::core::{Emulator, SymBranch};
 use fission_emulator::os::vfs::SimVFS;
 use fission_emulator::pcode::state::MachineState;
 use fission_solver::SymExpr;
@@ -29,6 +31,23 @@ pub struct SimState {
     /// initial concrete baseline). A forced-PC fallback after failed replay
     /// sets this to `false` and is parked in the `unverified` stash.
     pub replay_verified: bool,
+    /// Where the exploration of this path started, which is where a replay of
+    /// it starts too. `None` for a state that is a start itself: the first
+    /// one, or one put together by hand, which no replay of the branches in
+    /// its history would lead to.
+    pub(crate) origin: Option<Arc<SimState>>,
+}
+
+impl SimState {
+    /// Where replays of this state's path start. A state that is a start
+    /// itself forgets the branches before it.
+    pub(crate) fn replay_origin(&mut self) -> Arc<SimState> {
+        if let Some(origin) = &self.origin {
+            return Arc::clone(origin);
+        }
+        self.history.decisions.clear();
+        Arc::new(self.clone())
+    }
 }
 
 impl std::fmt::Debug for SimState {
@@ -43,15 +62,84 @@ impl std::fmt::Debug for SimState {
     }
 }
 
+/// One symbolic branch a path took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BranchDecision {
+    /// Instructions started when it ran, its own included.
+    step_index: u64,
+    pc: u64,
+    pub(crate) side: BranchSide,
+    /// How many of the path's constraints held before it.
+    pub(crate) known: usize,
+}
+
+impl BranchDecision {
+    /// Whether a run that recorded `event` took this same decision.
+    pub(crate) fn was_taken_by(&self, event: &SymBranch) -> bool {
+        (self.step_index, self.pc, self.side)
+            == (event.step_index, event.pc, BranchSide::taken_by(event))
+    }
+}
+
+/// Which way a symbolic branch went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BranchSide {
+    /// A conditional branch: whether its condition held.
+    Condition(bool),
+    /// An indirect branch: where it went.
+    Target(Option<u64>),
+}
+
+impl BranchSide {
+    pub(crate) fn taken_by(event: &SymBranch) -> Self {
+        if event.indirect_targets.is_empty() {
+            Self::Condition(event.condition_val_taken)
+        } else {
+            Self::Target(event.alt_addr)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SimStateHistory {
     /// The list of branch constraints that were taken to reach this state.
     pub constraints: Vec<SymExpr>,
     /// Branch PCs visited on this path, in order, for loop-detection techniques.
+    /// A visit is one entry however many times the instruction branches.
     pub branch_pcs: Vec<u64>,
     /// False once histories from different paths have been merged; the
     /// per-path branch sequence is no longer a single path's visit order.
     pub branch_history_valid: bool,
+    /// The symbolic branches a replay of this path has to take, in order.
+    pub(crate) decisions: Vec<BranchDecision>,
+    /// Branches up to this step are not in `decisions`: histories merged
+    /// there took them differently.
+    pub(crate) merged_through: u64,
+}
+
+impl SimStateHistory {
+    /// Add the `side` taken at `event`, and what that says about the input.
+    pub(crate) fn decide(&mut self, event: &SymBranch, side: BranchSide, constraint: SymExpr) {
+        let visited = self
+            .decisions
+            .last()
+            .is_some_and(|last| (last.step_index, last.pc) == (event.step_index, event.pc));
+        if !visited {
+            self.branch_pcs.push(event.pc);
+        }
+        self.decisions.push(BranchDecision {
+            step_index: event.step_index,
+            pc: event.pc,
+            side,
+            known: self.constraints.len(),
+        });
+        self.constraints.push(constraint);
+    }
+
+    /// Whether a replay checks `event` against `decisions`.
+    pub(crate) fn covers(&self, event: &SymBranch) -> bool {
+        event.step_index > self.merged_through
+    }
 }
 
 impl Default for SimStateHistory {
@@ -60,6 +148,8 @@ impl Default for SimStateHistory {
             constraints: Vec::new(),
             branch_pcs: Vec::new(),
             branch_history_valid: true,
+            decisions: Vec::new(),
+            merged_through: 0,
         }
     }
 }
@@ -75,6 +165,7 @@ impl SimState {
             stdin_buffer: None,
             path_state: None,
             replay_verified: true,
+            origin: None,
         }
     }
 
@@ -91,6 +182,7 @@ impl SimState {
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
             replay_verified: true,
+            origin: None,
         })
     }
 
@@ -149,6 +241,7 @@ impl SimState {
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
             replay_verified: self.replay_verified,
+            origin: None,
         })
     }
 
@@ -161,7 +254,9 @@ impl SimState {
     /// field, VFS content, and a semantically equal OS snapshot (shared Arc or
     /// an explicit `OsEnvironment::concolic_states_equal` contract; opaque
     /// OS snapshots are excluded fail-closed). Merged states invalidate the
-    /// linear branch-PC history because it no longer describes one path.
+    /// linear branch-PC history because it no longer describes one path. A
+    /// replay of the merged state takes either path there and is checked from
+    /// there on.
     pub fn merge_identical(&self, other: &SimState, emu: &Emulator) -> Option<SimState> {
         if self.pc != other.pc || self.step_index != other.step_index {
             return None;
@@ -194,6 +289,15 @@ impl SimState {
         // linear branch-PC sequence cannot describe it accurately.
         merged.history.branch_pcs.clear();
         merged.history.branch_history_valid = false;
+        merged.history.decisions.clear();
+        merged.history.merged_through = self.step_index;
+        let one_origin = match (&self.origin, &other.origin) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if !one_origin {
+            merged.origin = None;
+        }
         Some(merged)
     }
 
@@ -221,6 +325,7 @@ impl SimState {
             stdin_buffer: path_state.stdin_buffer.clone(),
             path_state: Some(path_state),
             replay_verified: self.replay_verified,
+            origin: None,
         })
     }
 
@@ -250,6 +355,7 @@ impl SimState {
         machine_state: MachineState,
     ) -> Self {
         let mut new_state = self.clone(); // Clones history, vfs, stdin_buffer, path_state
+        new_state.origin = None;
         new_state.history.constraints.push(constraint);
         new_state.step_index = next_step;
         new_state.pc = next_pc;

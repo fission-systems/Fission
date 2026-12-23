@@ -6,6 +6,7 @@ use fission_midend_core::ir::{
 use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaMemoryValueId, SsaOpSite, SsaValueDefinition,
 };
+use fission_midend_ssa::dynamic_guards::PointerResolver;
 use fission_pcode_ir::block_cfg::signed_const_displacement;
 use std::collections::BTreeSet;
 

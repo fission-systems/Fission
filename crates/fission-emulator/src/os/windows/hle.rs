@@ -2371,20 +2371,13 @@ fn handle_read_console_a(emu: &mut Emulator) -> Result<()> {
     let p_chars_read = emu.read_arg(3)?;
     let _p_input_ctrl = emu.read_arg(4)?;
 
-    let data = emu.guest_stdin(chars_to_read);
+    let mut data = emu.guest_stdin(chars_to_read);
     let bytes_read = data.len();
 
     if bytes_read > 0 {
-        emu.hle_write(buf, &data[..bytes_read])?;
-        // Taint stdin bytes for symbolic execution
-        for i in 0..bytes_read {
-            let node = emu.solver.register_var(
-                format!("stdin_console_{}", buf + i as u64),
-                crate::bit_width_from_byte_size(1),
-            );
-            emu.state
-                .set_shadow_memory(emu.state.ram_space(), buf + i as u64, node);
-        }
+        emu.override_symbolic_stdin(0, &mut data);
+        emu.hle_write(buf, &data)?;
+        emu.mark_symbolic_stdin_range(buf, bytes_read, "stdin_console");
     }
     if p_chars_read != 0 {
         emu.hle_write(p_chars_read, &(bytes_read as u32).to_le_bytes())?;

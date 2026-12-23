@@ -132,7 +132,6 @@ thread_local! {
 /// The answer is `{"status": "ok", "result": ...}` (plus `"events"` when an
 /// emulator op raised any), or `{"status": "error", "error": "..."}`.
 pub fn handle(request: &str, data: &[u8]) -> Value {
-    init();
     let outcome = serde_json::from_str::<Value>(request)
         .map_err(|e| format!("request is not JSON: {e}"))
         .and_then(|request| STATE.with(|state| dispatch(&mut state.borrow_mut(), &request, data)));
@@ -154,6 +153,8 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
     let op = request["op"].as_str().ok_or("request names no `op`")?;
     match op {
         "load" => {
+            // Defer archive decompression and mounting until a valid `load` request arrives.
+            init();
             // A new load replaces the old one whether or not it succeeds: a
             // failed load must not leave `list`/`decomp` answering for the
             // binary loaded before it, nor its emulator session running.

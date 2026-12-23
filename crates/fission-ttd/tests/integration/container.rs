@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use fission_ttd::trace::{
     DecodeError, DynlinkManifest, FORMAT_VERSION, HostFileIdentity, LaunchManifest,
-    LibraryIdentity, TAG_MANIFEST, Trace, TraceError, TraceWriter, write_atomic,
+    LibraryIdentity, TAG_MANIFEST, Trace, TraceError, TraceView, TraceWriter, write_atomic,
 };
 
 fn manifest() -> LaunchManifest {
@@ -48,6 +48,67 @@ fn a_written_trace_reads_back_with_its_sections_in_order() {
     assert_eq!(decoded, manifest());
     // Unknown sections are kept, not rejected.
     assert_eq!(trace.section(*b"XTRA").unwrap(), b"later slice");
+}
+
+#[test]
+fn borrowed_trace_payloads_alias_the_input() {
+    let bytes = sample();
+    let view = TraceView::read_view(&bytes).unwrap();
+    let owned = Trace::read(&bytes).unwrap();
+    assert_eq!(view.version, owned.version);
+    assert!(view.sections().eq(owned.sections()));
+    let payload = view.section(TAG_MANIFEST).unwrap();
+    assert_eq!(payload.as_ptr(), bytes[24..].as_ptr());
+    let extra_offset = 24 + payload.len() + 16;
+    assert_eq!(
+        view.section(*b"XTRA").unwrap().as_ptr(),
+        bytes[extra_offset..].as_ptr()
+    );
+}
+
+#[test]
+fn borrowed_trace_rejects_the_same_corruption_as_owned() {
+    let bytes = sample();
+    for cut in 0..bytes.len() {
+        assert_eq!(
+            TraceView::read_view(&bytes[..cut]).unwrap_err(),
+            Trace::read(&bytes[..cut]).unwrap_err()
+        );
+    }
+    for at in 12..bytes.len() {
+        let mut bad = bytes.clone();
+        bad[at] ^= 0x40;
+        assert_eq!(
+            TraceView::read_view(&bad).unwrap_err(),
+            Trace::read(&bad).unwrap_err()
+        );
+    }
+    let mut trailing = bytes;
+    trailing.push(0);
+    assert_eq!(
+        TraceView::read_view(&trailing).unwrap_err(),
+        Trace::read(&trailing).unwrap_err()
+    );
+}
+
+#[test]
+fn borrowed_trace_preserves_empty_and_duplicate_sections() {
+    let mut writer = TraceWriter::new();
+    writer
+        .section(*b"ZERO", b"")
+        .section(*b"DUPE", b"a")
+        .section(*b"DUPE", b"b");
+    let bytes = writer.finish();
+    let view = TraceView::read_view(&bytes).unwrap();
+    assert_eq!(view.section(*b"ZERO").unwrap(), b"");
+    assert_eq!(
+        view.section(*b"DUPE"),
+        Err(TraceError::Duplicate { tag: *b"DUPE" })
+    );
+    assert_eq!(
+        view.section(TAG_MANIFEST),
+        Err(TraceError::Missing { tag: TAG_MANIFEST })
+    );
 }
 
 #[test]

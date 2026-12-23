@@ -681,14 +681,14 @@ impl<'a> PreviewBuilder<'a> {
         if self.register_namer().is_return_target_register(input) {
             return true;
         }
-        self.lookup_def_site(input).is_some_and(|(_, op)| {
+        self.lookup_def_site(input).is_some_and(|(site, op)| {
             op.output.as_ref().is_some_and(|output| {
-                output == input && self.op_derives_return_target(op, depth + 1)
+                output == input && self.op_derives_return_target(op, site, depth + 1)
             })
         })
     }
 
-    fn op_derives_return_target(&self, op: &PcodeOp, depth: usize) -> bool {
+    fn op_derives_return_target(&self, op: &PcodeOp, site: LoweringSite, depth: usize) -> bool {
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
                 op.inputs.first().is_some_and(|input| {
@@ -699,10 +699,14 @@ impl<'a> PreviewBuilder<'a> {
                 let [lhs, rhs] = op.inputs.as_slice() else {
                     return false;
                 };
-                (const_offset(lhs).is_some_and(is_arm32_callable_mask)
-                    && self.return_input_derives_from_control_target(rhs, depth))
-                    || (const_offset(rhs).is_some_and(is_arm32_callable_mask)
-                        && self.return_input_derives_from_control_target(lhs, depth))
+                // The mask is a literal (ARM) or a value the instruction
+                // computes just before (MIPS `jr`: `t = -2; t = t & ra`).
+                let is_mask = |vn: &Varnode| {
+                    self.constant_value_at(vn, site)
+                        .is_some_and(|value| is_mode_bit_mask(value as i64))
+                };
+                (is_mask(lhs) && self.return_input_derives_from_control_target(rhs, depth))
+                    || (is_mask(rhs) && self.return_input_derives_from_control_target(lhs, depth))
             }
             _ => false,
         }
@@ -804,7 +808,6 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return false;
         }
-        self.stack_pointer_register_name(&op.inputs[1])
-            .is_some_and(|name| matches!(name.as_str(), "rsp" | "esp" | "sp"))
+        self.is_stack_pointer_operand(&op.inputs[1])
     }
 }

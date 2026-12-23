@@ -15,6 +15,22 @@ impl<'a> PreviewBuilder<'a> {
     /// proven to come from function entry rather than a store in this
     /// function. This is the ownership proof required before an ABI stack
     /// access may become a formal parameter.
+    /// The entry-stack offset the current load reads, and its width.
+    pub(super) fn current_load_entry_stack_access(&self) -> Option<(i64, u32)> {
+        let offset = self.current_load_entry_stack_value_offset()?;
+        let site = self.current_lowering_site?;
+        let size = self
+            .pcode
+            .blocks
+            .get(site.block_idx)?
+            .ops
+            .get(site.op_idx)?
+            .output
+            .as_ref()?
+            .size;
+        Some((offset, size))
+    }
+
     fn current_load_entry_stack_value_offset(&self) -> Option<i64> {
         let site = self.current_lowering_site?;
         let op = self
@@ -240,8 +256,8 @@ impl<'a> PreviewBuilder<'a> {
         offset: i64,
     ) -> NirBindingOrigin {
         let abi = self.abi_state();
-        if let Some(entry_offset) = self.current_load_entry_stack_value_offset()
-            && let Some(index) = abi.incoming_stack_parameter_index_from_entry_offset(entry_offset)
+        if let Some((entry_offset, size)) = self.current_load_entry_stack_access()
+            && let Some(index) = abi.incoming_stack_parameter_index_of_access(entry_offset, size)
         {
             return NirBindingOrigin::ParamIndex(index);
         }

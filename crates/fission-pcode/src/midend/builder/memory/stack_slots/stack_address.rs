@@ -18,7 +18,115 @@ impl<'a> PreviewBuilder<'a> {
             }
             return self.ensure_stack_slot_binding(base, offset, ty);
         }
-        self.try_stack_slot_lvalue(ptr, ty)
+        if let Some(slot) = self.try_stack_slot_lvalue(ptr, ty.clone()) {
+            return Some(slot);
+        }
+        // The register table above names the stack and frame registers per
+        // convention, and misses a frame pointer the prologue chose:
+        // PowerPC's `r31` after `mr r31, r1`, s390x's `r11` after
+        // `lgr r11, r15`. Scalar SSA's pointer provenance follows the
+        // register moves, so where it proves a load through one of them
+        // reads an incoming stack argument nothing in the function wrote,
+        // the load is that parameter.
+        let index = self.incoming_stack_parameter_read_by(op)?;
+        Some(self.ensure_incoming_stack_param_binding(index, ty))
+    }
+
+    /// The incoming stack parameter `op` reads, when `op` is the load being
+    /// lowered and scalar SSA proves its bytes are the caller's argument.
+    ///
+    /// The proof is pointer provenance, exact only over the p-code the
+    /// function lifted to. A body that lost a stack adjustment (a decode
+    /// that stopped early, an adjustment through a register) moves the
+    /// stack pointer above its entry value, where no function's own stack
+    /// pointer goes, and every address taken from it is then wrong: a `pop`
+    /// through `mult_addr` after an `add sp` whose `sub` went unseen reads
+    /// "above entry". Such a load is not bound.
+    fn incoming_stack_parameter_read_by(&self, op: &PcodeOp) -> Option<usize> {
+        let site = self.current_lowering_site?;
+        let current = self
+            .pcode
+            .blocks
+            .get(site.block_idx)?
+            .ops
+            .get(site.op_idx)?;
+        if !std::ptr::eq(current, op) || !self.load_rests_on_stack_pointer_below_entry(site) {
+            return None;
+        }
+        let (entry_offset, size) = self.current_load_entry_stack_access()?;
+        self.abi_state()
+            .incoming_stack_parameter_index_of_access(entry_offset, size)
+    }
+
+    /// Whether the load at `site` addresses memory from the stack pointer,
+    /// through register moves and constant offsets, and that stack pointer
+    /// is at or below its entry value.
+    fn load_rests_on_stack_pointer_below_entry(&self, site: LoweringSite) -> bool {
+        const MAX_STEPS: usize = 16;
+        let use_value = |block: u32, op: u32, input: u32| {
+            let pieces = self
+                .scalar_ssa
+                .operation_inputs
+                .get(&SsaUseSite { block, op, input })?;
+            let [piece] = pieces.as_slice() else {
+                return None;
+            };
+            (piece.byte_offset == 0).then_some(piece.value)
+        };
+        let (Ok(block), Ok(op_index)) = (u32::try_from(site.block_idx), u32::try_from(site.op_idx))
+        else {
+            return false;
+        };
+        let Some(mut value_id) = use_value(block, op_index, 1) else {
+            return false;
+        };
+        let mut pointers = PointerResolver::new(self.pcode, &self.scalar_ssa, &self.options);
+        for _ in 0..MAX_STEPS {
+            let Some(value) = self.scalar_ssa.value(value_id) else {
+                return false;
+            };
+            let storage = Varnode {
+                space_id: value.storage.space_id,
+                offset: value.storage.offset,
+                size: value.storage.size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            if is_register_space_id(storage.space_id) && self.is_stack_pointer_operand(&storage) {
+                return pointers.value(value_id).is_some_and(|range| {
+                    range.region == SsaMemoryRegion::Stack && range.exact && range.maximum <= 0
+                });
+            }
+            let SsaValueDefinition::Operation(definition) = value.definition else {
+                return false;
+            };
+            let Some(def) = self
+                .pcode
+                .blocks
+                .get(definition.block as usize)
+                .and_then(|block| block.ops.get(definition.op as usize))
+            else {
+                return false;
+            };
+            let base = match (def.opcode, def.inputs.as_slice()) {
+                (PcodeOpcode::Copy | PcodeOpcode::Cast, [_]) => Some(0),
+                (PcodeOpcode::IntOr, _) => def.identity_copy_input(),
+                (PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd | PcodeOpcode::IntSub, [_, right])
+                    if right.is_constant =>
+                {
+                    Some(0)
+                }
+                (PcodeOpcode::IntAdd, [left, _]) if left.is_constant => Some(1),
+                _ => None,
+            };
+            let Some(next) = base.and_then(|input| {
+                use_value(definition.block, definition.op, u32::try_from(input).ok()?)
+            }) else {
+                return false;
+            };
+            value_id = next;
+        }
+        false
     }
 
     pub(in crate::midend::builder) fn try_stack_slot_lvalue(
@@ -258,14 +366,18 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if ptr.space_id == UNIQUE_SPACE_ID
-            && let Some(name) = crate::arch::x86::unique_x86_register_name(ptr.offset, ptr.size)
+            && self
+                .register_namer()
+                .x86_unique_register_name(ptr.offset, ptr.size)
+                .is_some()
         {
-            return match name {
-                "rsp" | "esp" => self
-                    .rsp_register_space_offset_at(use_site)
-                    .map(|offset| (StackBase::Rsp, offset)),
-                "rbp" | "ebp" if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
-                _ => None,
+            return if self.is_stack_pointer_operand(ptr) {
+                self.rsp_register_space_offset_at(use_site)
+                    .map(|offset| (StackBase::Rsp, offset))
+            } else if self.frame_pointer_holds_frame && self.is_frame_pointer_operand(ptr) {
+                Some((StackBase::Rbp, 0))
+            } else {
+                None
             };
         }
 

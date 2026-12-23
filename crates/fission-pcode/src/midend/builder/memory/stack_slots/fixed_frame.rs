@@ -345,17 +345,21 @@ impl<'a> PreviewBuilder<'a> {
         use_site: LoweringSite,
         visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
     ) -> Option<(StackBase, i64)> {
-        if let Some(name) = self.stack_pointer_register_name(ptr) {
-            match name.as_str() {
-                "rsp" | "esp" | "sp" => {
-                    let offset = self.rsp_frame_coordinate_table.as_ref()?.get(&use_site)?;
-                    return Some((StackBase::Rsp, *offset));
-                }
-                "rbp" | "ebp" | "fp" if self.frame_pointer_holds_frame => {
-                    return Some((StackBase::Rbp, self.rbp_frame_bias));
-                }
-                _ => {}
-            }
+        if self.is_stack_pointer_operand(ptr) {
+            let offset = self.rsp_frame_coordinate_table.as_ref()?.get(&use_site)?;
+            return Some((StackBase::Rsp, *offset));
+        }
+        // One place for the frame pointer at every use holds only where the
+        // convention pushes its return address: there the prologue saves
+        // the caller's frame pointer with a push the call and prologue rules
+        // already drop. Elsewhere the save is an ordinary store of the
+        // caller's value (`stp x29, x30, [sp, #-32]!` before `mov x29, sp`),
+        // so the frame pointer's own definition places it at each use.
+        if self.frame_pointer_holds_frame
+            && self.options.calling_convention.call_pushes_return_address()
+            && self.is_frame_pointer_operand(ptr)
+        {
+            return Some((StackBase::Rbp, self.rbp_frame_bias));
         }
 
         let visit_key = (VarnodeKey::from(ptr), use_site);
