@@ -84,7 +84,9 @@ fn drop_returned_values(body: &mut Vec<PreHirStmt>) {
     }
 }
 
-fn is_arm32_callable_mask(value: i64) -> bool {
+/// `~1` at 32 or 64 bits: the mask an ARM/Thumb or MIPS/microMIPS jump
+/// applies to its target to clear the ISA-mode bit.
+fn is_mode_bit_mask(value: i64) -> bool {
     value == 0xffff_fffe || value == -2
 }
 
@@ -320,6 +322,19 @@ impl<'a> PreviewBuilder<'a> {
         switch_var: &Varnode,
         switch_expr: &PreHirExpr,
     ) -> Option<PreHirExpr> {
+        // A jump whose target its own instruction computes from constants
+        // (RISC-V `auipc` + `jr`) is a direct jump, and one out of the
+        // function to a known entry is a tail call like `jmp f`.
+        let jump = LoweringSite {
+            block_idx: block.index as usize,
+            op_idx: term_idx,
+        };
+        if let Some(target_addr) = self.constant_value_at(switch_var, jump)
+            && let Some(expr) =
+                self.recover_external_tail_call_expr_at(block_idx, block, term_idx, target_addr)
+        {
+            return Some(expr);
+        }
         if let Some(target_expr) =
             self.recover_branchind_callable_target(block.index as usize, term_idx, switch_var)
         {
@@ -360,8 +375,8 @@ impl<'a> PreviewBuilder<'a> {
             && op.opcode == PcodeOpcode::IntAnd
             && op.inputs.len() == 2
         {
-            let lhs_mask = const_offset(&op.inputs[0]).is_some_and(is_arm32_callable_mask);
-            let rhs_mask = const_offset(&op.inputs[1]).is_some_and(is_arm32_callable_mask);
+            let lhs_mask = const_offset(&op.inputs[0]).is_some_and(is_mode_bit_mask);
+            let rhs_mask = const_offset(&op.inputs[1]).is_some_and(is_mode_bit_mask);
             let source = match (lhs_mask, rhs_mask) {
                 (true, false) => op.inputs[1].clone(),
                 (false, true) => op.inputs[0].clone(),
@@ -430,6 +445,18 @@ impl<'a> PreviewBuilder<'a> {
         target_vn: &Varnode,
     ) -> Option<PreHirExpr> {
         let target_addr = self.branch_target_address(target_vn)?;
+        self.recover_external_tail_call_expr_at(block_idx, block, term_idx, target_addr)
+    }
+
+    /// A jump to `target_addr`, outside this function, as a tail call to the
+    /// function there, when that address has a known identity.
+    fn recover_external_tail_call_expr_at(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+        target_addr: u64,
+    ) -> Option<PreHirExpr> {
         if self.address_to_index.contains_key(&target_addr) {
             return None;
         }
@@ -2049,14 +2076,14 @@ impl<'a> PreviewBuilder<'a> {
         if self.register_namer().is_return_target_register(input) {
             return true;
         }
-        self.lookup_def_site(input).is_some_and(|(_, op)| {
+        self.lookup_def_site(input).is_some_and(|(site, op)| {
             op.output.as_ref().is_some_and(|output| {
-                output == input && self.op_derives_return_target(op, depth + 1)
+                output == input && self.op_derives_return_target(op, site, depth + 1)
             })
         })
     }
 
-    fn op_derives_return_target(&self, op: &PcodeOp, depth: usize) -> bool {
+    fn op_derives_return_target(&self, op: &PcodeOp, site: LoweringSite, depth: usize) -> bool {
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
                 op.inputs.first().is_some_and(|input| {
@@ -2067,10 +2094,14 @@ impl<'a> PreviewBuilder<'a> {
                 let [lhs, rhs] = op.inputs.as_slice() else {
                     return false;
                 };
-                (const_offset(lhs).is_some_and(is_arm32_callable_mask)
-                    && self.return_input_derives_from_control_target(rhs, depth))
-                    || (const_offset(rhs).is_some_and(is_arm32_callable_mask)
-                        && self.return_input_derives_from_control_target(lhs, depth))
+                // The mask is a literal (ARM) or a value the instruction
+                // computes just before (MIPS `jr`: `t = -2; t = t & ra`).
+                let is_mask = |vn: &Varnode| {
+                    self.constant_value_at(vn, site)
+                        .is_some_and(|value| is_mode_bit_mask(value as i64))
+                };
+                (is_mask(lhs) && self.return_input_derives_from_control_target(rhs, depth))
+                    || (is_mask(rhs) && self.return_input_derives_from_control_target(lhs, depth))
             }
             _ => false,
         }
@@ -2172,8 +2203,7 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return false;
         }
-        self.stack_pointer_register_name(&op.inputs[1])
-            .is_some_and(|name| matches!(name.as_str(), "rsp" | "esp" | "sp"))
+        self.is_stack_pointer_operand(&op.inputs[1])
     }
 
     pub(in crate::midend) fn try_lower_intra_instruction_conditional_return(

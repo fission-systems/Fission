@@ -88,14 +88,43 @@ enum ReturnRegisterInBlock {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// Whether `vn` is the stack pointer: the register namer's fact for a
+    /// register, the x86 lifter's register alias for a UNIQUE-space one.
+    pub(in crate::midend::builder) fn is_stack_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .is_x86_unique_stack_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_stack_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `vn` is the frame pointer, the same way as
+    /// [`Self::is_stack_pointer_operand`].
+    pub(in crate::midend::builder) fn is_frame_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .is_x86_unique_frame_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_frame_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::midend::builder) fn stack_pointer_register_name(
         &self,
         vn: &Varnode,
     ) -> Option<String> {
         match vn.space_id {
-            UNIQUE_SPACE_ID => {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size).map(str::to_string)
-            }
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
+                .map(str::to_string),
             space_id if is_register_space_id(space_id) => {
                 if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
                     match vn.offset {
@@ -140,7 +169,9 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
     ) -> Option<&'static str> {
         match vn.space_id {
-            UNIQUE_SPACE_ID => crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
                 .and_then(Self::canonical_stack_pointer_name),
             space_id if is_register_space_id(space_id) => {
                 if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
@@ -1262,6 +1293,10 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
 
+        if let Some(argument) = self.entry_float_register_read(vn) {
+            return Ok(argument);
+        }
+
         let key = VarnodeKey::from(vn);
         // A passthrough register definition can be read from a successor before
         // the defining block has been materialized.  Seed the same binding that
@@ -1592,7 +1627,9 @@ impl<'a> PreviewBuilder<'a> {
                 return Ok(PreHirExpr::Var(param));
             }
             if is_unique_space_id(vn.space_id)
-                && let Some(name) = crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+                && let Some(name) = self
+                    .register_namer()
+                    .x86_unique_register_name(vn.offset, vn.size)
             {
                 return Ok(PreHirExpr::Var(name.to_string()));
             }
@@ -1667,7 +1704,10 @@ impl<'a> PreviewBuilder<'a> {
                 return result;
             }
             let cycle_name = if is_unique_space_id(vn.space_id) {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size).map_or_else(
+                let unique_name = self
+                    .register_namer()
+                    .x86_unique_register_name(vn.offset, vn.size);
+                unique_name.map_or_else(
                     || {
                         let name = format!("tmp_{:x}", vn.offset);
                         self.ensure_live_register_binding(&name, vn.size)
@@ -1681,14 +1721,13 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(PreHirExpr::Var(cycle_name));
         }
 
-        let fallback_name = || -> Option<String> {
-            if is_unique_space_id(vn.space_id) {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
-                    .map(ToString::to_string)
-            } else {
-                None
-            }
+        let unique_register_name = if is_unique_space_id(vn.space_id) {
+            self.register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
+        } else {
+            None
         };
+        let fallback_name = || -> Option<String> { unique_register_name.map(ToString::to_string) };
 
         // Part of a named object, or a different width than it: read
         // through its address, so the name keeps meaning the whole object.
