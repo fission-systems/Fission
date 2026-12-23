@@ -170,6 +170,11 @@ fn hash_binding_origin(origin: Option<NirBindingOrigin>, h: &mut FxHasher) {
                 }
                 NirBindingOrigin::Temp => 7u8.hash(h),
                 NirBindingOrigin::TempPreserved => 8u8.hash(h),
+                NirBindingOrigin::EntryFloatRegister { position, bits } => {
+                    9u8.hash(h);
+                    position.hash(h);
+                    bits.hash(h);
+                }
             }
         }
     }

@@ -1631,7 +1631,7 @@ fn movzx_after_byte_add_zero_extends_unsigned() {
     // int in [0, 255] and already equals the zero-extended byte; a mask/cast is
     // not required. Keep explicit truncation forms valid as well.
     assert!(
-        code.starts_with("uint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
+        code.contains("\nuint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
         "expected a 32-bit unsigned result with unsigned-byte promotion or explicit low-byte conversion:\n{code}"
     );
     assert!(
@@ -4426,6 +4426,41 @@ fn float_unary_opcodes_all_lower_without_falling_back_to_unsupported() {
         !code.contains("trunc("),
         "FLOAT_TRUNC is a float-to-int conversion, not a call to trunc():\n{code}"
     );
+}
+
+#[test]
+fn single_precision_operations_take_the_single_precision_names() {
+    for (opcode, name) in [
+        (PcodeOpcode::FloatAbs, "fabs"),
+        (PcodeOpcode::FloatSqrt, "sqrt"),
+        (PcodeOpcode::FloatCeil, "ceil"),
+        (PcodeOpcode::FloatFloor, "floor"),
+        (PcodeOpcode::FloatRound, "round"),
+    ] {
+        for (size, suffix) in [(4, "f("), (8, "(")] {
+            let sized = |offset| Varnode {
+                size,
+                ..varnode(offset)
+            };
+            let pcode = pcode_function(vec![block_at(
+                0x1000,
+                0,
+                vec![
+                    op(0, opcode, Some(sized(0x9100)), vec![sized(0x9000)]),
+                    op(
+                        1,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![constant(0), sized(0x9100)],
+                    ),
+                ],
+            )]);
+            let code = render_mlil_preview(&pcode, "float_unary", 0x1000, &test_options())
+                .expect("render");
+            let expected = format!("{name}{suffix}");
+            assert!(code.contains(&expected), "{size} bytes: {expected}\n{code}");
+        }
+    }
 }
 
 #[test]

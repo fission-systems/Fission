@@ -107,14 +107,60 @@ jobs:
         shell: bash
         run: python3 scripts/ci/select_affected_crates.py < "$RUNNER_TEMP/fission-changed-paths.txt" >> "$GITHUB_OUTPUT"
 
+  # Only fan out a shared debug CLI when both consumers are selected.
+  # A docs-only or smoke-only run keeps its original local build path.
+  # Do not substitute quick-release: debug and optimized runtime checks
+  # deliberately exercise different codegen profiles.
+  debug-cli:
+    name: Debug CLI (Linux, shared)
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.run_doc_checks == 'true'
+      && needs.changes.outputs.run_cli_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: ./.github/actions/setup-utils
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: fission-shared-debug-cli-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build and seal the debug CLI
+        run: |
+          set -euo pipefail
+          cargo build --locked -p fission-cli
+          mkdir -p "$RUNNER_TEMP/shared-debug-cli"
+          cp target/debug/fission_cli "$RUNNER_TEMP/shared-debug-cli/fission_cli"
+          python3 scripts/ci/shared_debug_cli.py seal "$RUNNER_TEMP/shared-debug-cli"
+      - name: Publish this run's debug CLI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fission-debug-cli-${{ github.sha }}
+          path: ${{ runner.temp }}/shared-debug-cli/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   doc-checks:
     name: Documentation examples and schemas
-    needs: [changes]
-    if: needs.changes.outputs.run_doc_checks == 'true'
+    needs: [changes, debug-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.run_doc_checks == 'true'
+      && (needs.changes.outputs.run_cli_smoke != 'true' || needs.debug-cli.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
+      SHARED_DEBUG_CLI: ${{ needs.changes.outputs.run_cli_smoke == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -138,16 +184,22 @@ jobs:
         run: python3 scripts/check/phase_spec_anchors.py
       - uses: ./.github/actions/setup-utils
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: env.SHARED_DEBUG_CLI != 'true'
         with:
           toolchain: stable
       # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.SHARED_DEBUG_CLI != 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build local debug CLI
+        if: env.SHARED_DEBUG_CLI != 'true'
+        run: cargo build --locked -p fission-cli
+      - uses: ./.github/actions/download-shared-debug-cli
+        if: env.SHARED_DEBUG_CLI == 'true'
       - name: Run documentation examples and validate JSON schemas
         run: |
           set -euo pipefail
-          cargo build --locked -p fission-cli
           python scripts/ci/check_docs.py --cli target/debug/fission_cli
           python scripts/ci/check_contract_schemas.py target/debug/fission_cli
 
@@ -400,8 +452,9 @@ jobs:
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
-      # 2 for large sets including fission-cli (select_affected_crates.py).
-      partitions: ${{ needs.changes.outputs.test_partitions == '2' && 2 || 1 }}
+      # 2 with fission-cli, 3 by package when the set is also large
+      # (select_affected_crates.py).
+      partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}
       evidence_name: linux
 
   # Native debugger tests are feature-gated and exercise OS process control.
@@ -419,15 +472,20 @@ jobs:
       profile: debug
       evidence_name: linux-debugger
 
-  # Smoke builds its own CLI and PE fixture; no artifacts from test-linux.
-  # Keep both lanes required in CI Summary, but do not serialize them.
+  # PE smoke always builds its fixture; reuse only the exact debug CLI
+  # when the documentation lane also needs it, never a nextest binary.
   cli-smoke-linux:
     name: CLI Smoke (Linux · PE sample)
-    needs: [changes]
-    if: needs.changes.outputs.run_cli_smoke == 'true'
+    needs: [changes, debug-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.run_cli_smoke == 'true'
+      && (needs.changes.outputs.run_doc_checks != 'true' || needs.debug-cli.result == 'success')
     uses: ./.github/workflows/reusable-cli-smoke.yml
     with:
       profile: debug
+      shared_debug_cli: ${{ needs.changes.outputs.run_doc_checks == 'true' }}
 
   # The fission-wasm module: build it for wasm32-wasip1 and drive it under
   # node's WASI with no files to read (crates/fission-wasm/README.md). Fails
@@ -496,7 +554,7 @@ jobs:
     uses: ./.github/workflows/reusable-run-tests.yml
     with:
       os: macos-latest
-      crates: "fission-midend-structuring,fission-pcode,fission-loader"
+      crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader"
       profile: debug
       evidence_name: macos
 
@@ -751,9 +809,11 @@ jobs:
 
   # Report-only, not part of CI Summary: what a Rust change does to decompile
   # cost (instructions executed) and, for decompiler changes, to output.
-  # It holds a runner for ~40 min, so it runs only for decompiler changes or a
-  # PR labelled `type:performance` (label before pushing: a re-run replays the
-  # old payload, so a later label needs a new push), and only after the
+  # It holds a runner for ~40 min, so it runs only for decompiler changes on a
+  # PR that is not a draft (marking it ready starts a run; 17 of 60 runs of
+  # 2026-12-20/22 were on drafts), or on any PR labelled `type:performance`,
+  # drafts included (label before pushing: a re-run replays the old payload,
+  # so a later label needs a new push), and only after the
   # required Linux tests pass, so required jobs claim runners first. On
   # 2026-11-24 it was 10-11 of 24 running jobs while required jobs queued.
   # The base is the merge ref's first parent, chosen in the reusable workflow,
@@ -767,7 +827,7 @@ jobs:
       github.event_name == 'pull_request'
       && needs.changes.outputs.run_tests == 'true'
       && needs.test-linux.result == 'success'
-      && (needs.changes.outputs.run_decomp_corpus == 'true'
+      && ((needs.changes.outputs.run_decomp_corpus == 'true' && !github.event.pull_request.draft)
           || contains(github.event.pull_request.labels.*.name, 'type:performance'))
     uses: ./.github/workflows/reusable-base-head.yml
     permissions:
@@ -798,6 +858,7 @@ jobs:
     needs:
       [
         changes,
+        debug-cli,
         doc-checks,
         replay-checks,
         sleigh-series,
@@ -867,6 +928,7 @@ jobs:
           }
 
           FAILED=0
+          require_if "${{ needs.changes.outputs.run_doc_checks == 'true' && needs.changes.outputs.run_cli_smoke == 'true' }}" "Debug CLI (shared)" "${{ needs.debug-cli.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_doc_checks }}" "Documentation examples and schemas" "${{ needs.doc-checks.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_replay_checks }}" "Native fixture replay and Python port" "${{ needs.replay-checks.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_sleigh_series }}" "SLEIGH patch series replay" "${{ needs.sleigh-series.result }}" || FAILED=1

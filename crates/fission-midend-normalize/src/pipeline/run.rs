@@ -524,6 +524,11 @@ impl FunctionFingerprintHasher {
                     }
                     NirBindingOrigin::Temp => self.write_u8(7),
                     NirBindingOrigin::TempPreserved => self.write_u8(8),
+                    NirBindingOrigin::EntryFloatRegister { position, bits } => {
+                        self.write_u8(9);
+                        self.write_usize(position);
+                        self.write_usize(bits as usize);
+                    }
                 }
             }
             None => self.write_u8(0),
@@ -692,6 +697,14 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
     h.write_usize(func.float_param_offsets.len());
     for &off in &func.float_param_offsets {
         h.write_u64(off);
+    }
+    h.write_usize(func.float_param_regs.len());
+    for slot_regs in &func.float_param_regs {
+        h.write_usize(slot_regs.len());
+        for reg in slot_regs {
+            h.write_str(&reg.name);
+            h.write_usize(reg.bits as usize);
+        }
     }
     h.write_bool(func.float_shares_int_slots);
     h.write_bool(func.is_64bit);
@@ -1380,6 +1393,7 @@ mod tests {
             calling_convention: Default::default(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             is_64bit: true,
             is_big_endian: false,
@@ -1964,8 +1978,18 @@ where
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     if fission_midend_prehir::action_pipeline::norm_trace_enabled() {
+        // The locals some path reads before a write: a name that first shows
+        // up at a pass had its definition dropped there or just before.
+        let entry = crate::analysis::entry_values::names_reading_entry_values(&func.body);
+        let mut undefined: Vec<&str> = func
+            .locals
+            .iter()
+            .filter(|local| local.initializer.is_none() && entry.contains(&local.name))
+            .map(|local| local.name.as_str())
+            .collect();
+        undefined.sort_unstable();
         eprintln!(
-            "[NORM_TRACE] fn={} pass={} changed={} hash={:016x}",
+            "[NORM_TRACE] fn={} pass={} changed={} hash={:016x} undefined={undefined:?}",
             func.name,
             pass_name,
             changed,

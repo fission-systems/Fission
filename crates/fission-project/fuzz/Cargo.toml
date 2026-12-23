@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-project-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-project = { path = ".." }
+
+[[bin]]
+name = "fuzz_project_json"
+path = "fuzz_targets/fuzz_project_json.rs"
+test = false
+doc = false
+bench = false

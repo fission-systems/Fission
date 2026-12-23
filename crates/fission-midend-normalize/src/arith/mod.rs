@@ -13,6 +13,7 @@ mod subfloat;
 mod three_way;
 mod util;
 
+mod float_const;
 mod float_sign;
 mod ignore_nan;
 mod or_compare;
@@ -38,6 +39,7 @@ pub use flags_cond::{
     canonicalize_condition_expr, canonicalize_flag_intrinsics, canonicalize_sub_xor_zero_compare,
     canonicalize_unsigned_compare_operands, normalize_boolean_logic,
 };
+pub use float_const::apply_float_constant_pass;
 pub use float_sign::apply_float_sign_pass;
 pub use ignore_nan::apply_ignore_nan_pass;
 pub use or_compare::apply_or_compare_pass;

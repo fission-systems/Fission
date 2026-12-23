@@ -14,6 +14,7 @@ PATTERN_HITS=$(grep -rn \
   crates/fission-pcode/src/midend/normalize/ \
   crates/fission-midend-structuring/src/ \
   crates/fission-midend-normalize/src/ \
+  crates/fission-midend-ssa/src/ \
   crates/fission-presentation/src/ 2>/dev/null || true)
 if [ -n "$PATTERN_HITS" ]; then
   echo "ERROR: Function/address-specific pattern detected in NIR pipeline:"

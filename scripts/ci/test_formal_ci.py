@@ -9,11 +9,67 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import formal_base as recovery
 import formal_evidence as evidence
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github/workflows/formal.yml").read_text()
 DRIVER = ROOT / "scripts/ci/formal.sh"
+
+
+class BaseRevalidationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.lock = self.root / recovery.LOCK
+        self.lock.parent.mkdir(parents=True)
+        self.old = {"source_sha256": "old", "theorems": {"t": "binding"}}
+        self.original = json.dumps(self.old).encode()
+        self.lock.write_bytes(self.original)
+        self.pin = dict(anchor="anchor", review_sha256=hashlib.sha256(self.original).hexdigest(),
+                        source_sha256="new")
+        self.proposal = dict(self.old, source_sha256="new")
+
+    def test_only_approved_source_digest_can_change(self):
+        recovery.check_pin(self.pin, self.original, self.proposal)
+        for proposal in (self.old, dict(self.proposal, source_sha256="other"),
+                         dict(self.proposal, theorems={}), dict(self.proposal, extra=True)):
+            with self.assertRaises(ValueError):
+                recovery.check_pin(self.pin, self.original, proposal)
+        with self.assertRaises(ValueError):
+            recovery.check_pin(self.pin, self.original + b" ", self.proposal)
+
+    def test_failed_replay_restores_lock_and_preserves_stale_report(self):
+        pin = self.root / "pin.json"
+        pin.write_text(json.dumps(self.pin))
+        stale = self.root / "stale.json"
+        stale.write_text(json.dumps(dict(status="stale", source_revision="base")))
+        (self.root / "proposal.json").write_text(json.dumps(self.proposal))
+        inspected = subprocess.CompletedProcess([], 1, b'{"status":"candidate"}')
+        with patch.object(recovery, "PIN", pin), patch.object(recovery, "verify_checkout"), \
+                patch.object(subprocess, "run", return_value=inspected), \
+                patch.object(recovery, "rerun", side_effect=RuntimeError("rejected replay")) as run:
+            with self.assertRaises(ValueError):
+                recovery.revalidate(self.root, self.root, "different")
+            run.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "rejected replay"):
+                recovery.revalidate(self.root, self.root, "base")
+            run.assert_called_once()
+        self.assertEqual(self.lock.read_bytes(), self.original)
+        self.assertEqual(json.loads(stale.read_text())["status"], "stale")
+
+    def test_unrelated_drift_or_dirty_base_stops_revalidation(self):
+        def check(branch, status, diff):
+            outputs = [branch, "base", status, "", diff]
+            with patch.object(subprocess, "check_output", side_effect=outputs):
+                recovery.verify_checkout(self.root, "anchor", "base")
+
+        check("HEAD", "", "Cargo.lock")
+        for args in (("main", "", "Cargo.lock"), ("HEAD", " M Cargo.lock", "Cargo.lock"),
+                     ("HEAD", "", "Cargo.lock\nformal/Tests.lean"), ("HEAD", "", "")):
+            with self.assertRaises(ValueError):
+                check(*args)
 
 
 class EvidenceTests(unittest.TestCase):
@@ -138,6 +194,8 @@ echo "{\\"source_revision\\":\\"$SHA\\",\\"status\\":\\"passed\\",\\"profile\\":
         self.assertIn("check --base missing:ref", calls)
         self.assertIn("formal conformance", calls)
         self.assertIn("formal report --evidence", calls)
+        for suite in ("pcode", "replay"):
+            self.assertRegex(calls, rf"--suite {suite} .*--base missing:ref")
         self.assertIn("Base proof report unavailable", (root / "summary").read_text())
 
     def test_nightly_and_clean_release_comparison(self):
@@ -147,7 +205,11 @@ echo "{\\"source_revision\\":\\"$SHA\\",\\"status\\":\\"passed\\",\\"profile\\":
                 code, _, calls = self.drive(suite, MUTATE=mutate)
                 self.assertEqual(code, expected)
                 self.assertIn("prove --replay", calls)
-                self.assertEqual(calls.count("formal conformance"), 2 if suite == "release" else 1)
+                runs = 2 if suite == "release" else 1
+                self.assertEqual(calls.count("--suite pcode"), runs)
+                self.assertEqual(calls.count("--suite replay"), runs)
+                self.assertEqual(calls.count("formal conformance"), 3 * runs)
+                self.assertNotIn("--base", calls)
 
     def test_kernel_failure_survives_tee_and_still_collects_other_runs(self):
         code, root, calls = self.drive("nightly", "kernels", FAIL="-p",
