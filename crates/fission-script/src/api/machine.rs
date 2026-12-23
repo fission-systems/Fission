@@ -77,8 +77,11 @@ impl MachineHost {
         binary: &fission_loader::loader::LoadedBinary,
     ) -> Result<Self, String> {
         let mut backend = EmulatorBackend::new();
+        // The machine runs the file at `path`, not `binary`: that is the
+        // analysis image, which for a packed input is the program rebuilt
+        // from it and is not what runs.
         backend
-            .launch_loaded(binary.clone(), &[])
+            .launch(path, &[])
             .map_err(|e| format!("could not launch {path}: {e}"))?;
         Ok(Self::adopt(Box::new(backend), binary))
     }
@@ -99,7 +102,7 @@ impl MachineHost {
         let mut backend = EmulatorBackend::new();
         backend.set_ttd_recording(interval);
         backend
-            .launch_loaded(binary.clone(), &[])
+            .launch(path, &[])
             .map_err(|e| format!("could not launch {path}: {e}"))?;
         Ok(Self::adopt(Box::new(backend), binary))
     }

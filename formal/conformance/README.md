@@ -223,6 +223,54 @@ instruction again each time a branch goes back to its first op.
 `report.json` lists `levels` only after a pass on a tree without uncommitted
 changes, because a level belongs to one revision.
 
+## Time travel (FVI-19)
+
+```bash
+python3 formal/conformance/replay_run.py --output target/replay-504 --seed 504
+```
+
+Options, exit codes, the review of [replay_claims.json](replay_claims.json) and
+the rule for `levels` are those of the P-code runner. Both use
+[emulator_suite.py](emulator_suite.py).
+
+A session is a small x86-64 program in a loop and what a debugger does with it:
+run, single-step, record, change registers, memory or taint labels by hand,
+seek, or record with no bytes to spare. The answer shows, after every action,
+whether it was accepted, the step, the next instruction, four registers, 32
+bytes of memory, the taint labels of all these bytes and the recorded steps. At
+the end it shows the registers and the changed bytes of every snapshot.
+
+- [Python](replay_vectors.py) has no snapshots. It notes the changes made by
+  hand and runs the program from its start for every answer.
+- [Rust](../../crates/fission-emulator/tests/integration/formal_replay.rs)
+  drives a real emulator and its recorder. It runs some sessions again with
+  automatic recording and requires the same machines.
+- [Lean](ReplayObserve.lean) runs the model of the recorder. `travel` proves
+  that its machines are those the oracle looks for.
+
+[A second Python implementation](replay_recorder.py) works with snapshots as
+the emulator does. It must agree with the oracle on every session, and the
+sessions must detect each of 23 errors planted in it. The runner also requires
+a passing session for each claim and for each situation, such as a seek ahead
+between two snapshots or a change after a run past one.
+
+| Family | Sessions per seed | Scope |
+| --- | ---: | --- |
+| short | 1,296 | Every order of four actions after a start with two snapshots and a change |
+| random | 1,000 | Twelve actions, with a limit of 2, 3, 5 or 1,000 snapshots |
+| ahead | 400 | Back over several snapshots, past some of them again, then on |
+| return | 200 | Seeks that go there and back |
+| squeeze | 100 | Only the newest snapshot is left |
+| recording | 200 | Again with a snapshot about every one to nine instructions |
+| branch | 300 | Checkpoints of the symbolic explorer, saved and loaded in any order |
+
+The F3 claims cover register stores of 1, 2, 4 and 8 bytes, 8-byte loads and
+additions to memory, at fixed addresses of one mapped page. Everything else is
+unclaimed: other instructions and flags, files, input, signals, changes of the
+memory map, self-modifying code, reverse search, and at which steps automatic
+recording puts its snapshots. A recorder with a limit of 0 records nothing and
+has no claim.
+
 ## Evidence contract
 
 This section describes the scalar and circuit runner.

@@ -24,7 +24,9 @@ impl<'a> PreviewBuilder<'a> {
         let raw_name = if is_register_varnode(value) {
             self.sla_hw_name(value.offset, value.size)
         } else if value.space_id == UNIQUE_SPACE_ID {
-            crate::arch::x86::unique_x86_register_name(value.offset, value.size).map(str::to_string)
+            self.register_namer()
+                .x86_unique_register_name(value.offset, value.size)
+                .map(str::to_string)
         } else {
             None
         }?;

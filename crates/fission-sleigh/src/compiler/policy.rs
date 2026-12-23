@@ -34,20 +34,18 @@ fn cached_manifest_entries(
         mtime: u128,
     }
 
-    let meta = std::fs::metadata(manifest_path).ok();
-    // In-memory VFS manifests have no host metadata; parse directly when absent.
-    let key = meta.map(|m| {
-        let t = m
-            .modified()
-            .ok()
-            .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        ManifestKey {
+    // The key comes from the same seam as the contents: a manifest served from
+    // memory is keyed by the in-memory file and the host is never consulted
+    // (the wasm module has no host files at all).
+    let key = fission_core::resource_fs::len_and_modified(manifest_path)
+        .ok()
+        .map(|(len, modified)| ManifestKey {
             path: manifest_path.to_path_buf(),
-            len: m.len(),
-            mtime: t,
-        }
-    });
+            len,
+            mtime: modified
+                .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos()),
+        });
 
     static CACHE: OnceLock<
         Mutex<std::collections::HashMap<ManifestKey, Arc<[GhidraLanguageManifestEntry]>>>,
@@ -111,4 +109,42 @@ pub(super) fn canonical_processor_in(
             None
         }
     })
+}
+
+#[cfg(test)]
+mod manifest_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn manifest(processor: &str) -> String {
+        format!(
+            r#"{{"processor_count":1,"variant_count":1,"entries":[{{
+                "processor":"{processor}","entry_spec":"a.slaspec","entry_id":"a",
+                "language_id":null,"endian":null,"processor_spec":null,
+                "variant_class":"v","runtime_status":"s"}}]}}"#
+        )
+    }
+
+    /// The cache key must come from the same file system as the contents. A
+    /// tree mounted over a directory that also exists on disk is served from
+    /// memory, so the host file there must not decide what is returned.
+    #[test]
+    fn a_mounted_manifest_is_keyed_by_the_mounted_file_not_the_host_file() {
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
+        let path = dir.path().join("ghidra_language_manifest.json");
+        std::fs::write(&path, manifest("OnDisk")).expect("write manifest");
+        let on_disk = cached_manifest_entries(&path).expect("host manifest");
+        assert_eq!(on_disk[0].processor, "OnDisk");
+
+        fission_core::resource_fs::mount_files(
+            dir.path(),
+            [(
+                "ghidra_language_manifest.json",
+                Arc::<[u8]>::from(manifest("Mounted").into_bytes()),
+            )],
+        );
+        let mounted = cached_manifest_entries(&path);
+        fission_core::resource_fs::unmount(dir.path());
+        assert_eq!(mounted.expect("mounted manifest")[0].processor, "Mounted");
+    }
 }

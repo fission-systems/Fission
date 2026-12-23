@@ -82,6 +82,7 @@ pub use decode_types::{
     DecodedReferenceKind, InstructionCfgHints, RuntimeExecutionDetails, RuntimeFrontendStatus,
     RuntimeSleighError, UNIQUE_SPACE_ID,
 };
+use function::build_cfg_blocks_with_hosts;
 pub use function::{
     build_cfg_blocks, build_cfg_blocks_from_ops, build_cfg_blocks_with_hints,
     build_instruction_cfg_snapshot,
