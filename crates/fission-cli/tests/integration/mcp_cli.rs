@@ -22,8 +22,13 @@ const PLANTED: &str = concat!(
 
 /// Send `messages` to one server, close stdin, and return its replies by id.
 fn session(messages: &[Value]) -> HashMap<String, Value> {
+    session_with(&["--no-db", "mcp"], messages)
+}
+
+/// [`session`] with the server's own command line.
+fn session_with(args: &[&str], messages: &[Value]) -> HashMap<String, Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
-        .args(["--no-db", "mcp"])
+        .args(args)
         .env_remove("FISSION_CONTRACT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -500,4 +505,95 @@ fn fixture_state() -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
         .collect();
     state.sort();
     state
+}
+
+/// `mcp --tools static`, end to end: it lists only the static tools, answers
+/// them as the CLI does, and refuses a tool that runs guest code or writes a
+/// file as unknown, so nothing is started for it.
+#[test]
+fn a_static_server_offers_only_inspection_and_decompilation() {
+    let replies = session_with(
+        &["--no-db", "mcp", "--tools", "static"],
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            call(3, "decompile", json!({"binary": FIXTURE, "address": PICK})),
+            call(
+                4,
+                "verify",
+                json!({"binary": FIXTURE, "address": PICK, "tier": "concrete"}),
+            ),
+            call(5, "call", json!({"binary": FIXTURE, "address": PICK})),
+            call(6, "sandbox", json!({"binary": FIXTURE})),
+            call(7, "fuzz", json!({"binary": PLANTED})),
+            call(
+                8,
+                "patch",
+                json!({"binary": FIXTURE, "address": PICK, "nop": 1}),
+            ),
+        ],
+    );
+    let tools: Vec<&str> = replies["2"]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools.len(), 22, "{tools:?}");
+    for tool in ["verify", "call", "sandbox", "fuzz", "patch"] {
+        assert!(!tools.contains(&tool), "{tool} is offered: {tools:?}");
+    }
+    for tool in [
+        "info",
+        "list_functions",
+        "decompile",
+        "xrefs",
+        "disassemble",
+    ] {
+        assert!(tools.contains(&tool), "{tool} is not offered: {tools:?}");
+    }
+    assert!(
+        !replies["1"]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("verify")
+    );
+    for tool in replies["2"]["result"]["tools"].as_array().unwrap() {
+        let description = tool["description"].as_str().unwrap();
+        assert!(!description.contains("verify"), "{description}");
+    }
+
+    let (decompiled, is_error) = envelope(&replies, 3);
+    assert!(!is_error, "{decompiled}");
+    let direct = cli(&[
+        "--no-db",
+        "--contract",
+        "v1",
+        "decomp",
+        FIXTURE,
+        "--addr",
+        PICK,
+        "--json",
+    ]);
+    let direct: Value = serde_json::from_slice(&direct.stdout).expect("contract json");
+    assert_eq!(decompiled["data"][0]["code"], direct["data"][0]["code"]);
+
+    for (id, tool) in [
+        (4, "verify"),
+        (5, "call"),
+        (6, "sandbox"),
+        (7, "fuzz"),
+        (8, "patch"),
+    ] {
+        let reply = &replies[&id.to_string()];
+        assert_eq!(reply["error"]["code"], -32602, "{tool}: {reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            format!("unknown tool: {tool}"),
+            "{tool}"
+        );
+    }
 }
