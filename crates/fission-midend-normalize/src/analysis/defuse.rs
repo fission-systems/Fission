@@ -1323,6 +1323,10 @@ fn eval_binary(
     b_ty: &NirType,
     ty: &NirType,
 ) -> Option<i64> {
+    let wide = [ty, a_ty, b_ty].into_iter().any(is_wide);
+    if wide && !wide_fold_is_zero(op, a, b) && !wide_fold_is_exact(op, a, b) {
+        return None;
+    }
     let bits = int_or_bool_bits(ty)?;
     let cmp_bits = || -> Option<u32> {
         match (int_or_bool_bits(a_ty), int_or_bool_bits(b_ty)) {
@@ -1459,7 +1463,42 @@ fn eval_binary(
             _ => return None,
         },
     };
-    Some(mask_to_bits(result, bits))
+    (!wide || result >= 0).then(|| mask_to_bits(result, bits))
+}
+
+/// Wider than the `i64` that holds a constant.
+pub(crate) fn is_wide(ty: &NirType) -> bool {
+    int_or_bool_bits(ty).is_some_and(|bits| bits > 64)
+}
+
+/// Whether a value of `ty` has bits an `i64` constant does not hold, so that a
+/// negative constant of it reads as their sign extension.
+pub(crate) fn is_wider_than_constant(ty: &NirType) -> bool {
+    is_wide(ty) || matches!(ty, NirType::Aggregate { size, .. } if *size > 8)
+}
+
+/// Whether an operand decides that the result of a wide type is zero.
+pub(crate) fn wide_fold_is_zero(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
+    match op {
+        PreHirBinaryOp::Mul | PreHirBinaryOp::And => a == 0 || b == 0,
+        PreHirBinaryOp::Shl | PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => a == 0,
+        PreHirBinaryOp::Div | PreHirBinaryOp::Mod => a == 0 && b != 0,
+        _ => false,
+    }
+}
+
+/// Whether 64-bit arithmetic on the constants of a wide type gives the value,
+/// or a negative number that shows it did not. A negative constant is not
+/// trusted: bit 63 is not the sign of a wide value.
+pub(crate) fn wide_fold_is_exact(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
+    a >= 0
+        && b >= 0
+        && match op {
+            PreHirBinaryOp::Mul => a.checked_mul(b).is_some(),
+            PreHirBinaryOp::Shl => a == 0 || b < i64::from(a.leading_zeros()),
+            PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => b < 64,
+            _ => true,
+        }
 }
 
 fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option<i64> {
@@ -1472,7 +1511,10 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
         }
         PreHirUnaryOp::BitNot => !a,
     };
-    Some(mask_to_bits(result, bits))
+    // The bits above 63 of a wide complement are not in `result`; those of `~0` are its sign.
+    let all_ones = op == PreHirUnaryOp::BitNot && a == 0;
+    let exact = !is_wide(ty) || result >= 0 || all_ones;
+    exact.then(|| mask_to_bits(result, bits))
 }
 
 /// Fold `(dst_ty)Const(a, src_ty)`.
@@ -1497,7 +1539,8 @@ fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
                 && *bits < dst_bits
                 && matches!(dst_ty, NirType::Int { signed: false, .. }) =>
         {
-            Some(mask_to_bits(zero_extend_bits(a, *bits) as i64, dst_bits))
+            let value = zero_extend_bits(a, *bits) as i64;
+            (!is_wide(dst_ty) || value >= 0).then(|| mask_to_bits(value, dst_bits))
         }
         NirType::Int { bits, signed: true }
             if *bits > 0
@@ -1506,6 +1549,12 @@ fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
         {
             Some(mask_to_bits(sign_extend_bits(a, *bits), dst_bits))
         }
+        // As above for a signed destination: the value is not the `-1` that the
+        // `i64` would read as in a wider type.
+        NirType::Int {
+            bits,
+            signed: false,
+        } if *bits < dst_bits && is_wide(dst_ty) && a < 0 => None,
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
@@ -2295,6 +2344,27 @@ mod tests {
         );
     }
 
+    /// No `i64` holds the zero extension of `0xffff_ffff_ffff_ffff:u64` to 128
+    /// bits, whatever the signedness of the destination: `-1` there is all ones.
+    #[test]
+    fn a_wide_widening_of_a_negative_unsigned_constant_is_not_folded() {
+        let ity = |bits, signed| NirType::Int { bits, signed };
+        for signed in [false, true] {
+            assert_eq!(
+                eval_cast_const(-1, &ity(64, false), &ity(128, signed)),
+                None
+            );
+            assert_eq!(
+                eval_cast_const(5, &ity(64, false), &ity(128, signed)),
+                Some(5)
+            );
+        }
+        assert_eq!(
+            eval_cast_const(-1, &ity(64, true), &ity(128, true)),
+            Some(-1)
+        );
+    }
+
     fn temp_binding(name: &str) -> PreHirBinding {
         PreHirBinding {
             name: name.to_string(),
@@ -2981,6 +3051,52 @@ mod tests {
             ty: i32_ty,
         };
         assert!(!fold_expr_hir(&mut sdiv_overflow));
+    }
+
+    /// A constant holds 64 bits, so an operation on a wider type folds only
+    /// when its value fits: a 128-bit mask shifted past bit 63 was folded to
+    /// another mask.
+    #[test]
+    fn a_wide_operation_folds_only_to_a_value_that_fits() {
+        let wide = NirType::Int {
+            bits: 128,
+            signed: false,
+        };
+        let constant = |value: i64| Box::new(PreHirExpr::Const(value, wide.clone()));
+        let fold = |op, a: i64, b: i64| {
+            let mut expr = PreHirExpr::Binary {
+                op,
+                lhs: constant(a),
+                rhs: constant(b),
+                ty: wide.clone(),
+            };
+            fold_expr(&mut expr);
+            match expr {
+                PreHirExpr::Const(value, _) => Some(value),
+                _ => None,
+            }
+        };
+        assert_eq!(fold(PreHirBinaryOp::Shl, 0xffff_ffff, 64), None);
+        assert_eq!(fold(PreHirBinaryOp::Shl, 0xffff_ffff, 32), None);
+        assert_eq!(
+            fold(PreHirBinaryOp::Shl, 0xffff, 32),
+            Some(0xffff_0000_0000)
+        );
+        assert_eq!(fold(PreHirBinaryOp::Shr, 0xffff, 64), None);
+        assert_eq!(fold(PreHirBinaryOp::Shr, 0, 71), Some(0));
+        assert_eq!(fold(PreHirBinaryOp::Div, 0, i64::MIN), Some(0));
+        assert_eq!(fold(PreHirBinaryOp::Div, 0, 0), None);
+        assert_eq!(fold(PreHirBinaryOp::Mul, 1 << 40, 1 << 40), None);
+        assert_eq!(fold(PreHirBinaryOp::Sub, 1, 2), None);
+        assert_eq!(fold(PreHirBinaryOp::Add, i64::MAX, 1), None);
+        assert_eq!(fold(PreHirBinaryOp::And, -1, 0xff), None);
+        assert_eq!(fold(PreHirBinaryOp::And, 0xff0, 0xff), Some(0xf0));
+        let mut complement = PreHirExpr::Unary {
+            op: PreHirUnaryOp::BitNot,
+            expr: constant(0xffff_ffff),
+            ty: wide.clone(),
+        };
+        assert!(!fold_expr(&mut complement));
     }
 
     /// A shift or division whose operand is wider than its result: C (and the

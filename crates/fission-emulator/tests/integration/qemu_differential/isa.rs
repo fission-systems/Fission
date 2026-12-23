@@ -84,6 +84,7 @@ pub const RISCV64: Isa = Isa {
     single: Single::Boxed,
 };
 
+/// A `vector` case has its operands in registers 2 to 4 and 5, which it writes.
 pub const LOONGARCH64: Isa = Isa {
     name: "loongarch64",
     language: "Loongarch:LE:64:lp64d",
@@ -92,7 +93,7 @@ pub const LOONGARCH64: Isa = Isa {
     elf_machine: 258,
     elf_flags: 0x43,
     triple: "loongarch64",
-    attributes: "+d",
+    attributes: "+d,+lsx,+lasx",
     qemu: "loongarch64",
     cpu: "la464",
     cases: include_str!("cases/loongarch64.txt"),
@@ -105,13 +106,30 @@ pub const LOONGARCH64: Isa = Isa {
            addi.d $a4, $s0, 64; movgr2fcsr $fcsr0, $zero",
     save: "st.d $a0, $s0, 128; st.d $a1, $s0, 136; st.d $a2, $s0, 144; st.d $a3, $s0, 152
            fst.d $fa0, $s0, 160; fst.d $fa1, $s0, 168; fst.d $fa2, $s0, 176",
-    vectors: None,
+    // A 256-bit case stores the upper half of its result itself.
+    vectors: Some((
+        "xvld $xr2, $a4, 0; xvld $xr3, $a4, 32; xvld $xr4, $a4, 16; xvld $xr5, $s0, 0",
+        "vst $vr5, $a4, 0",
+    )),
     jump: "b {label}",
     next: "addi.d $s0, $s0, 256; addi.d $s1, $s1, -1; bnez $s1, {label}",
     exit: "ori $a0, $zero, 1; lu12i.w $a1, 0x20000; lu12i.w $a2, {len64k}*16
            ori $a7, $zero, 64; syscall 0
            ori $a0, $zero, 0; ori $a7, $zero, 93; syscall 0",
     single: Single::Low,
+};
+
+/// LSX and LASX apart from the base instructions: a run holds every record in memory.
+pub const LOONGARCH64_LSX: Isa = Isa {
+    name: "loongarch64_lsx",
+    cases: include_str!("cases/loongarch64_lsx.txt"),
+    ..LOONGARCH64
+};
+
+pub const LOONGARCH64_LASX: Isa = Isa {
+    name: "loongarch64_lasx",
+    cases: include_str!("cases/loongarch64_lasx.txt"),
+    ..LOONGARCH64
 };
 
 /// XER is seeded from, and CR set to, the top bits of the fourth input. The
@@ -254,12 +272,60 @@ pub const HEXAGON: Isa = Isa {
     single: Single::Low,
 };
 
-pub const ALL: [&Isa; 7] = [
+/// The condition code of a case comes from the low bits of the fourth input.
+pub const S390X: Isa = Isa {
+    name: "s390x",
+    language: "s390x:BE:64:default",
+    big_endian: true,
+    word_bytes: 8,
+    elf_machine: 22,
+    elf_flags: 0,
+    triple: "s390x",
+    attributes: "+fp-extension,+high-word,+load-store-on-cond,+load-store-on-cond-2,\
+                 +distinct-ops,+population-count,+interlocked-access1,+execution-hint,\
+                 +load-and-trap,+load-and-zero-rightmost-byte,+miscellaneous-extensions,\
+                 +miscellaneous-extensions-2,+miscellaneous-extensions-3,+vector,\
+                 +vector-enhancements-1,+vector-enhancements-2",
+    qemu: "s390x",
+    cpu: "max",
+    cases: include_str!("cases/s390x.txt"),
+    record_register: "r12",
+    directives: "",
+    enter: "llilh %r12, 0x2000",
+    count: "lghi %r13, {states}",
+    load: "lg %r2, 0(%r12); lg %r3, 8(%r12); lg %r4, 16(%r12); lg %r5, 24(%r12)
+           ld %f0, 32(%r12); ld %f2, 40(%r12); ld %f4, 48(%r12)
+           la %r6, 64(%r12); lghi %r0, 0; sfpc %r0; tmll %r5, 3",
+    save: "lghi %r7, 0; ipm %r7; stg %r7, 184(%r12)
+           stg %r2, 128(%r12); stg %r3, 136(%r12); stg %r4, 144(%r12); stg %r5, 152(%r12)
+           std %f0, 160(%r12); std %f2, 168(%r12); std %f4, 176(%r12)",
+    vectors: Some((
+        "vl %v16, 0(%r6); vl %v17, 16(%r6); vl %v18, 32(%r6); vl %v21, 48(%r6)",
+        "vst %v21, 0(%r6)",
+    )),
+    jump: "j {label}",
+    next: "aghi %r12, 256; brctg %r13, {label}",
+    exit: "lghi %r2, 1; llilh %r3, 0x2000; llilh %r4, {len64k}; svc 4; lghi %r2, 0; svc 1",
+    single: Single::High,
+};
+
+/// The vector facility apart from the rest: a run holds every record in memory.
+pub const S390X_VX: Isa = Isa {
+    name: "s390x_vx",
+    cases: include_str!("cases/s390x_vx.txt"),
+    ..S390X
+};
+
+pub const ALL: [&Isa; 11] = [
     &RISCV64,
     &LOONGARCH64,
+    &LOONGARCH64_LSX,
+    &LOONGARCH64_LASX,
     &PPC64LE,
     &PPC64,
     &MIPS64,
     &SPARC64,
     &HEXAGON,
+    &S390X,
+    &S390X_VX,
 ];

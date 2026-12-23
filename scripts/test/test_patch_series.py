@@ -41,6 +41,20 @@ print("applied")
 APPENDING = IDEMPOTENT.replace('if "# patched" not in text:', "if True:")
 
 
+class PristineTests(unittest.TestCase):
+    def test_an_imported_language_comes_from_its_own_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, imports, work = (Path(tmp) / name for name in ("base", "imports", "work"))
+            for top in (base / "A", imports / "B"):
+                top.mkdir(parents=True)
+                (top / "x.sinc").write_text(top.name)
+            series = {"imported": {"B": {"rev": "r", "path": "p"}, "C": {"rev": "r", "path": "p"}}}
+            with mock.patch.object(ps, "git_tree", return_value=imports / "B") as tree:
+                ps.copy_pristine(series, base, work, ["A", "B"])
+            self.assertEqual(tree.call_args.args[:2], ("r", "p/B"))
+            self.assertEqual([(work / d / "x.sinc").read_text() for d in "AB"], ["A", "B"])
+
+
 class RegistryTests(unittest.TestCase):
     def test_parses_fields_and_defaults(self):
         series, patches = ps.parse_registry(GOOD)

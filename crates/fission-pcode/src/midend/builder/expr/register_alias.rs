@@ -1,3 +1,4 @@
+use super::lower_expr::constant_value;
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
@@ -280,10 +281,10 @@ impl<'a> PreviewBuilder<'a> {
                 (1u64 << bits) - 1
             };
             let value = ((input.constant_val as u64) >> shift) & mask;
-            return Ok(Some(PreHirExpr::Const(
+            return Ok(Some(constant_value(&Varnode::constant(
                 value as i64,
-                type_from_size(requested.size, false),
-            )));
+                requested.size,
+            ))));
         }
         let input_storage_offset = if self.options.is_big_endian {
             input_size - input_lane_end

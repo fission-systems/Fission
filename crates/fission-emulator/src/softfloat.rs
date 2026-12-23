@@ -562,24 +562,52 @@ fn add_exact(a: (bool, i32, u128), b: (bool, i32, u128)) -> Option<(bool, i32, u
     (m != 0).then_some((big.0, big.1, m))
 }
 
+/// The NaN operand of `a * b + c` that propagates, `Some(None)` for the
+/// default NaN and `None` where the operands decide nothing.
+///
+/// `FirstOperand` is the order `a`, `c`, `b` of Power ISA Book I 4.3.2.
+/// `SignalingFirst` is figure 19-24 of the z/Architecture Principles of
+/// Operation: a signaling NaN before a quiet one, each in the order `a`, `b`,
+/// `c`, and infinity times zero is invalid whatever `c` is. AArch64 shares the
+/// policy but takes its addend first; its specification does not use this
+/// operation.
+fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Option<u128>> {
+    let first = |order: [u128; 3], test: fn(Format, u128) -> bool| {
+        order.into_iter().find(|&x| test(fmt, x))
+    };
+    if policy != NanPolicy::SignalingFirst {
+        return first([a, c, b], is_nan).map(Some);
+    }
+    let invalid = matches!(
+        (unpack(fmt, a).class, unpack(fmt, b).class),
+        (Class::Inf, Class::Zero) | (Class::Zero, Class::Inf)
+    );
+    if invalid {
+        return Some(None);
+    }
+    let signaling = first([a, b, c], is_snan);
+    signaling.or_else(|| first([a, b, c], is_nan)).map(Some)
+}
+
 /// `a * b + c` on operands of `src`, rounded once, to nearest even in `dst`
 /// (PowerPC `fmadds` rounds a sum of doubles to single).
 ///
-/// Of NaN operands the first of `a`, `c`, `b` propagates: Power ISA Book I
-/// 4.3.2, the only ISA with a checked propagation rule that lifts to this.
-/// `None` for the x87 format, whose exact product needs 128 bits.
+/// `nans` says which NaN operand propagates (see `fused_nan`) and which NaN
+/// an invalid operation makes. `None` for the x87 format, whose exact product
+/// needs 128 bits.
 pub fn fused_multiply_add(
     src: Format,
     dst: Format,
-    dn: DefaultNan,
+    nans: (NanPolicy, DefaultNan),
     [a, b, c]: [u128; 3],
 ) -> Option<u128> {
     use Class::{Finite, Inf, Zero};
     if src == Format::X87 || dst == Format::X87 {
         return None;
     }
-    if let Some(n) = [a, c, b].into_iter().find(|&x| is_nan(src, x)) {
-        return Some(convert(src, dst, quiet(src, n)));
+    let (policy, dn) = nans;
+    if let Some(n) = fused_nan(src, policy, [a, b, c]) {
+        return Some(n.map_or(default_nan(dst, dn), |n| convert(src, dst, quiet(src, n))));
     }
     let (ua, ub, uc) = (unpack(src, a), unpack(src, b), unpack(src, c));
     let sign = ua.sign != ub.sign;
@@ -1461,9 +1489,23 @@ mod tests {
 
     /// Random operands, half of them with an addend near the product so that
     /// the sum cancels; the host's `mul_add` is the oracle.
+    const POWER: (NanPolicy, DefaultNan) = (NanPolicy::FirstOperand, DefaultNan::Positive);
+
+    /// Figure 19-24 of the z/Architecture Principles of Operation.
+    #[test]
+    fn fused_multiply_add_prefers_a_signaling_nan_and_an_invalid_product() {
+        let nans = (NanPolicy::SignalingFirst, DefaultNan::Positive);
+        let run = |abc| fused_multiply_add(Format::Single, Format::Single, nans, abc).unwrap();
+        let (one, inf) = (0x3f80_0000, 0x7f80_0000);
+        let (qb, qc, sc) = (0x7fc0_0001, 0xffc0_0002, 0x7f80_0003);
+        assert_eq!(run([one, qb, qc]), qb);
+        assert_eq!(run([one, qb, sc]), 0x7fc0_0003);
+        assert_eq!(run([inf, 0, qc]), 0x7fc0_0000);
+    }
+
     #[test]
     fn fused_multiply_add_matches_ieee_for_every_non_nan_result() {
-        let run = |fmt, abc| fused_multiply_add(fmt, fmt, DefaultNan::Positive, abc).unwrap();
+        let run = |fmt, abc| fused_multiply_add(fmt, fmt, POWER, abc).unwrap();
         let mut rng = Rng(11);
         for i in 0..400_000 {
             let (a, b, r) = (rng.bits32(), rng.bits32(), rng.bits32());
@@ -1496,9 +1538,7 @@ mod tests {
     #[test]
     fn fused_multiply_add_narrows_once_and_orders_nans() {
         let d = |v: f64| f64_bits(v);
-        let run = |abc| {
-            fused_multiply_add(Format::Double, Format::Single, DefaultNan::Positive, abc).unwrap()
-        };
+        let run = |abc| fused_multiply_add(Format::Double, Format::Single, POWER, abc).unwrap();
         // 1 + 2^-24 + 2^-60: rounding to double first loses 2^-60 and then
         // ties to 1.0; one rounding goes up.
         let one_and_half_ulp = d(1.0 + 2f64.powi(-24));
