@@ -203,6 +203,59 @@ pub fn build_cfg_blocks_with_hints(
     inferred_indirect_edges: &BTreeMap<u64, Vec<u64>>,
     cfg_hints: &InstructionCfgHints,
 ) -> Vec<PcodeBasicBlock> {
+    build_cfg_blocks_with_hints_and_hosts(
+        entry_address,
+        reachable_instruction_addresses,
+        instruction_lengths,
+        ops,
+        indirect_targets,
+        inferred_indirect_edges,
+        cfg_hints,
+        None,
+    )
+}
+
+/// Build pcode blocks using an explicit per-op host instruction address.
+///
+/// Delay-slot ops lifted inline inside a host instruction carry the slot's PC
+/// as `op.address`, which is absent from `reachable_instruction_addresses` and
+/// may appear *before* any op carrying the host PC (e.g. MIPS `j` or SPARC
+/// `ba`). Supplying the originating host PC lets every op land in its true
+/// enclosing block instead of being dropped or attributed to the previous
+/// instruction's block.
+pub(super) fn build_cfg_blocks_with_hosts(
+    entry_address: u64,
+    reachable_instruction_addresses: &[u64],
+    instruction_lengths: &BTreeMap<u64, u64>,
+    ops: Vec<PcodeOp>,
+    host_addresses: &[u64],
+    indirect_targets: &BTreeSet<u64>,
+    inferred_indirect_edges: &BTreeMap<u64, Vec<u64>>,
+    cfg_hints: &InstructionCfgHints,
+) -> Vec<PcodeBasicBlock> {
+    build_cfg_blocks_with_hints_and_hosts(
+        entry_address,
+        reachable_instruction_addresses,
+        instruction_lengths,
+        ops,
+        indirect_targets,
+        inferred_indirect_edges,
+        cfg_hints,
+        Some(host_addresses),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cfg_blocks_with_hints_and_hosts(
+    entry_address: u64,
+    reachable_instruction_addresses: &[u64],
+    instruction_lengths: &BTreeMap<u64, u64>,
+    ops: Vec<PcodeOp>,
+    indirect_targets: &BTreeSet<u64>,
+    inferred_indirect_edges: &BTreeMap<u64, Vec<u64>>,
+    cfg_hints: &InstructionCfgHints,
+    host_addresses: Option<&[u64]>,
+) -> Vec<PcodeBasicBlock> {
     if ops.is_empty() {
         return Vec::new();
     }
@@ -249,26 +302,36 @@ pub fn build_cfg_blocks_with_hints(
         })
         .collect();
 
+    if let Some(hosts) = host_addresses {
+        debug_assert_eq!(hosts.len(), ops.len());
+    }
     let mut last_reachable_addr: Option<u64> = None;
     let mut last_block_idx: Option<usize> = None;
-    for op in ops {
+    for (op_idx, op) in ops.into_iter().enumerate() {
+        let lookup_addr = host_addresses
+            .and_then(|hosts| hosts.get(op_idx).copied())
+            .unwrap_or(op.address);
         let leader = match &owners {
-            Some(owners) => owners.get(&op.address).copied(),
-            None => leader_for_target(op.address, &leaders, &reachable),
+            Some(owners) => owners.get(&lookup_addr).copied(),
+            None => leader_for_target(lookup_addr, &leaders, &reachable),
         };
         let block_idx = if let Some(leader) = leader {
-            last_reachable_addr = Some(op.address);
+            last_reachable_addr = Some(lookup_addr);
             let Some(&idx) = leader_to_index.get(&leader) else {
                 continue;
             };
             last_block_idx = Some(idx as usize);
             idx as usize
-        } else if let (Some(base), Some(idx)) = (last_reachable_addr, last_block_idx) {
-            // Delay-slot ops lifted inline inside a terminal branch/return carry
-            // the slot address, which is absent from `reachable`; keep them in the
-            // enclosing instruction's block instead of dropping them.
-            if op_is_in_host_delay_slot(base, op.address, instruction_lengths) {
-                idx
+        } else if host_addresses.is_none() {
+            if let (Some(base), Some(idx)) = (last_reachable_addr, last_block_idx) {
+                // Delay-slot ops lifted inline inside a terminal branch/return carry
+                // the slot address, which is absent from `reachable`; keep them in the
+                // enclosing instruction's block instead of dropping them.
+                if op_is_in_host_delay_slot(base, op.address, instruction_lengths) {
+                    idx
+                } else {
+                    continue;
+                }
             } else {
                 continue;
             }

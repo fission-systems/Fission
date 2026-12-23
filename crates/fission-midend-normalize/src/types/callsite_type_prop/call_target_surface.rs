@@ -341,6 +341,20 @@ pub(super) fn is_generic_void_pointer_type_name(type_name: &str) -> bool {
     )
 }
 
+/// Passing a `float` to a `double` parameter converts the value, so the
+/// parameter's type says nothing about how the argument was declared.
+fn converts_float_width(ty: &NirType, declared: &str) -> bool {
+    let NirType::Float { bits } = ty else {
+        return false;
+    };
+    match declared.trim() {
+        "float" => *bits != 32,
+        "double" => *bits != 64,
+        "long double" => true,
+        _ => false,
+    }
+}
+
 /// Carry an exact API parameter declaration back through stable plain-copy
 /// aliases. Generic object-pointer parameters accept existing pointer types
 /// without declaring those variables as void pointers. Propagation of specific
@@ -364,6 +378,7 @@ pub(super) fn apply_api_surface_type_transitively(
         if let Some(binding) = binding_by_name_mut(&mut func.locals, &current)
             .or_else(|| binding_by_name_mut(&mut func.params, &current))
             && binding.surface_type_name.is_none()
+            && !converts_float_width(&binding.ty, surface_type_name)
         {
             binding.surface_type_name = Some(surface_type_name.to_string());
             changed = true;

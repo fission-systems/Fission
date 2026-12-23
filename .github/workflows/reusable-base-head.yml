@@ -1,7 +1,7 @@
 name: Reusable base-vs-head decompiler comparison
 
-# Fast Gate calls this for decompiler changes, or a PR labelled
-# type:performance, after the Linux tests pass. The head is the checkout (a PR's
+# Fast Gate calls this for decompiler changes on a PR that is not a draft, or a
+# PR labelled type:performance, after the Linux tests pass. The head is the checkout (a PR's
 # merge ref); the base is its first parent (scripts/ci/base_sha.py), the base
 # branch tip the merge ref was built on. Not `pull_request.base.sha`: that is
 # the PR's stale merge-base, and the merge ref already holds everything main

@@ -153,6 +153,7 @@ and logged here.
 | 2026-12-22 | `MIPS/*` (6) | `clz`/`clo` count the low word, `drotrv`, FP condition codes 1-7, `c.ueq`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_mips_word_count_and_fcc.py` |
 | 2026-12-22 | `RISCV/*` (3), `Loongarch/*` (4), `PowerPC/ppc_*` (18), `MIPS/*` (6) | Fused multiply-add rounds once, RISC-V singles are NaN-boxed, float to integral rounds by the mode the manual names; control: no digest outside these 31 moved | `apply_fused_multiply_add_and_rounding.py` |
 | 2026-12-22 | `Hexagon/hexagon` | The scalar core computes with the extended p-code operations instead of a user operation an instruction, and the wrong lifts that QEMU showed are fixed; control: no other digest moved | `apply_hexagon_lane_operations.py` |
+| 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -592,7 +593,10 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   conversions and the `%asi` form of `casa`. Re-apply with
   `scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`.
 - `RISCV/riscv.{table,rv32b,rv32d,rv32f,rv64b,rv64d,rv64f,rvc}.sinc`: `fmv.x.w`/`fmv.x.d` copy the
-  register's bits; `fcvt.{w,wu,l,lu}.{s,d}` round as `rm` (or `frm`) says and saturate; `c.jalr`
+  register's bits; `fcvt.{w,wu,l,lu}.{s,d}` round as `rm` (or `frm`) says, the signed forms as a
+  plain `trunc` and the unsigned ones as the user op `float_to_unsigned` (p-code has no unsigned
+  `trunc`), so a C cast lifts to a conversion and the out-of-range result (saturation, NaN to the
+  maximum) is the emulator's RISC-V rule (`TruncOverflow::SaturateNanMaximum`); `c.jalr`
   reads its target before writing `ra`; Zba, Zbb and Zbs have semantics and their ratified
   mnemonics instead of `unimpl`. Not changed: Zbc, the draft-only bit-manipulation instructions, and
   `fcsr`, which is not linked to `frm`. Re-apply with
@@ -602,7 +606,7 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   store is modelled as always succeeding); `bytepick.{w,d}`, `revh.d` and `revh.2w` select the
   manual's bytes. Re-apply with `scripts/sleigh/apply_loongarch_fma_sc_bytepick.py`.
 - `PowerPC/{ppc_common,ppc_embedded,ppc_instructions}.sinc`: `lwarx` sets the reservation, `ldarx`
-  exists beside `stdcx.`, and `stwcx.`/`stdcx.` store RS, set CR0 and clear the reservation;
+  exists beside `stdcx.` (only where `ppc_isa.sinc`, which has its own, is not included), and `stwcx.`/`stdcx.` store RS, set CR0 and clear the reservation;
   `mfxer`/`mtxer` read and write the SO, OV and CA flags; `lhbrx`/`lwbrx` reverse in little-endian
   mode too; the FP record forms put OX in CR1, not CR3. Not changed: arithmetic does not compute OV32
   and CA32, and `lbarx`/`lharx`/`stbcx.`/`sthcx.` still store a user op's result. Re-apply with

@@ -59,6 +59,24 @@ fn a_change_between_snapshots_records_one_at_its_step() {
     assert_eq!(rec.get_snapshot(0).map(|s| s.pc()), Some(0x1000));
 }
 
+/// A change made after a step was reached is told from a snapshot taken on
+/// arrival, also where it was added to one.
+#[test]
+fn a_change_is_found_between_the_steps_around_it() {
+    let mut rec = recording();
+    for step in [0, 10, 20] {
+        record(&mut rec, step);
+    }
+    assert_eq!(rec.first_change_between(0, 20), None);
+    rec.record_change_at(20, RegisterState::at(0x1), 0, Vec::new(), Vec::new());
+    rec.record_change_at(25, RegisterState::at(0x2), 0, Vec::new(), Vec::new());
+    assert_eq!(rec.first_change_between(0, 30), Some(20));
+    assert_eq!(rec.first_change_between(0, 20), Some(20));
+    assert_eq!(rec.first_change_between(0, 19), None);
+    assert_eq!(rec.first_change_between(20, 30), Some(25));
+    assert_eq!(rec.first_change_between(25, 30), None);
+}
+
 #[test]
 fn evicting_the_oldest_drops_it_from_every_index() {
     let mut rec = recording();

@@ -1314,3 +1314,89 @@ fn path_slice_queries_check_only_intermediate_blocks_on_slice() {
     assert!(!builder.path_slice_crosses_call_or_store(0, None, 2));
     assert!(builder.path_slice_crosses_call_or_store(0, None, 4));
 }
+
+#[test]
+fn merge_select_reuses_materialized_self_update_binding_instead_of_reapplying() {
+    // Models:
+    //   block_0: if (cond) goto block_2
+    //   block_1: r0 = arg + 10; r0 = r0 - 1; goto block_2   (materialized in place as `v`)
+    //   block_2: r0 = 0; goto block_3
+    //   block_3: return r0
+    // When block_1 already materialized `r0 = r0 - 1` into `v`, synthesizing
+    // the merge select in block_3 must reference `v`, not `v - 1`.
+    let r0 = register(0x0, 8);
+    let r1 = register(0x8, 8);
+    let cond = register(0x20, 1);
+
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1020), cond],
+        )],
+    );
+    b0.successors = vec![1, 2];
+
+    let mut b1 = block_at(
+        0x1010,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(r0.clone()),
+                vec![r1, constant(10)],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(r0.clone()),
+                vec![r0.clone(), Varnode::constant(-1, 8)],
+            ),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+        ],
+    );
+    b1.successors = vec![3];
+
+    let mut b2 = block_at(
+        0x1020,
+        2,
+        vec![op(
+            4,
+            PcodeOpcode::Copy,
+            Some(r0.clone()),
+            vec![constant(0)],
+        )],
+    );
+    b2.successors = vec![3];
+
+    let b3 = block_at(
+        0x1030,
+        3,
+        vec![
+            op(
+                5,
+                PcodeOpcode::IntAdd,
+                Some(register(0x10, 8)),
+                vec![r0.clone(), constant(5)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![register(0x10, 8)]),
+        ],
+    );
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _b1_stmts = builder.lower_block_stmts(&pcode.blocks[1]).expect("b1");
+    let b3_stmts = builder
+        .synthesize_explicit_merge_bindings_for_block(&pcode.blocks[3])
+        .expect("b3");
+    let rendered = format!("{b3_stmts:?}");
+    assert!(
+        !rendered.contains("Const(-1"),
+        "merge select must not reapply already-materialized self-update `-1`: {rendered}"
+    );
+}
