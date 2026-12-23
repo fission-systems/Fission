@@ -1,12 +1,14 @@
-//! Single-instruction semantics of the SPARC, RISC-V, LoongArch, PowerPC and MIPS SLEIGH specs.
+//! Single-instruction semantics of the SPARC, RISC-V, LoongArch, PowerPC, MIPS and Hexagon
+//! SLEIGH specs.
 //!
 //! Every row failed before the spec fix it names (`scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`,
 //! `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_loongarch_fma_sc_bytepick.py`,
 //! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`,
-//! `apply_fused_multiply_add_and_rounding.py`) or pins a
+//! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`) or pins a
 //! neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
-//! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64}` 8.2.2.
+//! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon}` 8.2.2. Hexagon's are worked out by
+//! hand from the V68 instruction names and have QEMU as their only reference.
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
@@ -167,6 +169,13 @@ const MIPS_R6: Isa = Isa {
     cases: MIPS_R6_CASES,
 };
 
+const HEXAGON: Isa = Isa {
+    language: "Hexagon:LE:32:default",
+    big_endian: false,
+    stop: &[0x00, 0xc0, 0x00, 0x58],
+    cases: HEXAGON_CASES,
+};
+
 #[test]
 fn sparc_v9_delay_slots_pairs_and_conversions() {
     check(&SPARC);
@@ -190,6 +199,11 @@ fn powerpc_reservations_xer_and_byte_reverse() {
 #[test]
 fn mips64_word_counts_and_fp_conditions() {
     check(&MIPS);
+}
+
+#[test]
+fn hexagon_scalar_core_out_of_extended_operations() {
+    check(&HEXAGON);
 }
 
 #[test]
@@ -1571,5 +1585,168 @@ const MIPS_R6_CASES: &[Case] = &[
         regs: &[("f12", 0xfe37e43c8800759c)],
         mem: 0x0,
         out: ("f0", 0x80000000),
+    },
+];
+
+const HEXAGON_CASES: &[Case] = &[
+    // r1:0 = vmpyweh(r3:2,r5:4):<<1:rnd:sat
+    Case {
+        name: "vmpyweh_scales_rounds_and_saturates",
+        code: "a0c4a2e8",
+        regs: &[("R3R2", 0x4000000080000000), ("R5R4", 0x400000008000)],
+        mem: 0x0,
+        out: ("R1R0", 0x200000007fffffff),
+    },
+    // r0 = cmpy(r2,r4*):<<1:rnd:sat
+    Case {
+        name: "cmpy_conjugates_after_widening",
+        code: "c0c4e2ed",
+        regs: &[("R2", 0x20004000), ("R4", 0x40004000)],
+        mem: 0x0,
+        out: ("R0", 0xf0003000),
+    },
+    // r1:0 = vaddub(r3:2,r5:4):sat
+    Case {
+        name: "vaddub_saturates_each_byte",
+        code: "20c402d3",
+        regs: &[("R3R2", 0xff7f0100000000), ("R5R4", 0x101ff0100000001)],
+        mem: 0x0,
+        out: ("R1R0", 0x1ffff0200000001),
+    },
+    // r0 = vsathub(r3:2)
+    Case {
+        name: "vsathub_takes_signed_halfwords",
+        code: "00c00288",
+        regs: &[("R3R2", 0xffff010000ff0001)],
+        mem: 0x0,
+        out: ("R0", 0xffff01),
+    },
+    // r1:0 = vmux(p0,r3:2,r5:4)
+    Case {
+        name: "vmux_picks_a_byte_a_bit",
+        code: "00c402d1",
+        regs: &[
+            ("P0", 0xf),
+            ("R3R2", 0x1111111111111111),
+            ("R5R4", 0x2222222222222222),
+        ],
+        mem: 0x0,
+        out: ("R1R0", 0x2222222211111111),
+    },
+    // p0 = vcmph.gt(r3:2,r5:4)
+    Case {
+        name: "vcmph_sets_two_bits_a_halfword",
+        code: "80c402d2",
+        regs: &[("R3R2", 0x1ffff00007fff), ("R5R4", 0x8000)],
+        mem: 0x0,
+        out: ("P0", 0xc3),
+    },
+    // r1:0 = interleave(r3:2)
+    Case {
+        name: "interleave_puts_the_high_word_on_odd_bits",
+        code: "a0c0c280",
+        regs: &[("R3R2", 0xffffffff00000000)],
+        mem: 0x0,
+        out: ("R1R0", 0xaaaaaaaaaaaaaaaa),
+    },
+    // r1:0 = pmpyw(r2,r4)
+    Case {
+        name: "pmpyw_has_no_carries",
+        code: "e0c442e5",
+        regs: &[("R2", 0xffffffff), ("R4", 0x3)],
+        mem: 0x0,
+        out: ("R1R0", 0x100000001),
+    },
+    // r1:0 = vrmaxh(r3:2,r4)
+    Case {
+        name: "vrmaxh_keeps_the_first_address",
+        code: "24c022cb",
+        regs: &[
+            ("R1R0", 0x123400000000ffff),
+            ("R3R2", 0x500090009fffe),
+            ("R4", 0x100),
+        ],
+        mem: 0x0,
+        out: ("R1R0", 0x10200000009),
+    },
+    // r0 = clb(r2)
+    Case {
+        name: "clb_counts_ones",
+        code: "80c0028c",
+        regs: &[("R2", 0xfffffff0)],
+        mem: 0x0,
+        out: ("R0", 0x1c),
+    },
+    // r1:0 = brev(r3:2)
+    Case {
+        name: "brev_reverses_a_pair",
+        code: "c0c0c280",
+        regs: &[("R3R2", 0x1)],
+        mem: 0x0,
+        out: ("R1R0", 0x8000000000000000),
+    },
+    // r1:0 = vcrotate(r3:2,r4)
+    Case {
+        name: "vcrotate_multiplies_by_i",
+        code: "00c4c2c3",
+        regs: &[("R3R2", 0x4000300020001), ("R4", 0x6)],
+        mem: 0x0,
+        out: ("R1R0", 0xfffd00040001fffe),
+    },
+    // r0 = cround(r2,#2)
+    Case {
+        name: "cround_goes_to_even",
+        code: "00c2e28c",
+        regs: &[("R2", 0xa)],
+        mem: 0x0,
+        out: ("R0", 0x2),
+    },
+    // r0 = mpy(r2.l,r4.l):rnd
+    Case {
+        name: "mpy_rnd_keeps_the_low_half",
+        code: "00c422ec",
+        regs: &[("R2", 0x3), ("R4", 0x5)],
+        mem: 0x0,
+        out: ("R0", 0x800f),
+    },
+    // r0 = extract(r2,#8,#4)
+    Case {
+        name: "extract_extends_the_sign",
+        code: "80c8828d",
+        regs: &[("R2", 0xff0)],
+        mem: 0x0,
+        out: ("R0", 0xffffffff),
+    },
+    // r1:0 = packhl(r2,r4)
+    Case {
+        name: "packhl_interleaves_halfwords",
+        code: "00c482f5",
+        regs: &[("R2", 0x11112222), ("R4", 0x33334444)],
+        mem: 0x0,
+        out: ("R1R0", 0x1111333322224444),
+    },
+    // r0 = p1
+    Case {
+        name: "p1_is_the_second_byte_of_p3_0",
+        code: "00c04189",
+        regs: &[("P3P0", 0x44332211)],
+        mem: 0x0,
+        out: ("R0", 0x22),
+    },
+    // r0 = convert_sf2w(r2)
+    Case {
+        name: "convert_sf2w_rounds_to_nearest",
+        code: "00c0828b",
+        regs: &[("R2", 0x40600000)],
+        mem: 0x0,
+        out: ("R0", 0x4),
+    },
+    // r0 = convert_sf2uw(r2)
+    Case {
+        name: "convert_sf2uw_of_a_nan_is_all_ones",
+        code: "00c0628b",
+        regs: &[("R2", 0x7fc00000)],
+        mem: 0x0,
+        out: ("R0", 0xffffffff),
     },
 ];

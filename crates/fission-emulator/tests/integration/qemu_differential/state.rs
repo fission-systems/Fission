@@ -26,6 +26,9 @@ pub struct Options {
     pub divisor: bool,
     /// FP inputs are finite and within +-2^30: the conversion is in range.
     pub in_range: bool,
+    /// The integer inputs hold floats (an ISA without FP registers): with
+    /// `single`, one in each word.
+    pub float_in_integer: bool,
 }
 
 const INTEGERS: &[u64] = &[
@@ -150,6 +153,20 @@ fn float_inputs(isa: &Isa, rng: &mut Rng, options: Options) -> [u64; 3] {
     values.map(|value| float_image(isa, options, value))
 }
 
+fn float_words(rng: &mut Rng, options: Options) -> [u64; 4] {
+    let mut values: [f64; 4] = std::array::from_fn(|_| double(rng, options));
+    if rng.chance(12) {
+        values[1] = -values[0];
+    }
+    values.map(|value| match options.single {
+        true => {
+            let high = double(rng, options) as f32;
+            u64::from(high.to_bits()) << 32 | u64::from((value as f32).to_bits())
+        }
+        false => value.to_bits(),
+    })
+}
+
 /// The input half of a record; the result half starts as a pattern no
 /// instruction leaves by accident.
 pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> [u8; RECORD] {
@@ -162,7 +179,11 @@ pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> [u8; RECORD] {
             }
         }
     };
-    put(0, &integer_inputs(rng, options));
+    if options.float_in_integer {
+        put(0, &float_words(rng, options));
+    } else {
+        put(0, &integer_inputs(rng, options));
+    }
     put(32, &float_inputs(isa, rng, options));
     // Memory holds the same kinds of values, not noise, so that a load of a
     // boundary value happens.

@@ -1408,6 +1408,16 @@ impl Emulator {
                     input_vals,
                     output_size,
                 } => {
+                    if let Some(extended) = self
+                        .userop_map
+                        .get(&userop_id)
+                        .and_then(|name| fission_pcode_ir::ExtendedOp::from_name(name))
+                    {
+                        Evaluator::concrete(&mut self.state, &mut self.solver)
+                            .extended(extended, &flat[idx])?;
+                        idx += 1;
+                        continue;
+                    }
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
                         if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
