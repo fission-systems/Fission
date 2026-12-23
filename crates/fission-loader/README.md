@@ -14,7 +14,11 @@ binds a native tool. Program-wide typed facts belong to `fission-analysis-db`
 - `LoadedBinary::from_file`, `from_bytes`, `from_bytes_with_language`,
   `from_bytes_with_options` and `from_bytes_dynamic` load an image;
   `LoadedBinary` carries sections, symbols, imports and exports, relocations
-  (`RelocationsDb`), inferred types and the load spec.
+  (`RelocationsDb`), inferred types and the load spec. Cloning a
+  `LoadedBinary` shares every backing allocation in constant time;
+  replacing a handle or mutating via `Arc::make_mut` preserves copy-on-write
+  isolation. The guarantee applies to cloning, not initial loading or
+  mutation of shared data.
 - `loader::pipeline::LoaderPipeline` owns detection and routing:
   `detect`, `route` (an executable format, a container, or a known
   unsupported family) and `load_with_options` (`LoadOptions`: an
@@ -38,7 +42,7 @@ Used by `fission-cli`, `fission-decompiler`, `fission-static`,
 `fission-sleigh`, `fission-pcode`, `fission-midend-core`, `fission-cspec`,
 `fission-emulator`, `fission-dynamic`, `fission-dir`, `fission-analysis-db`,
 `fission-analysis-kernel`, `fission-project`, `fission-script`,
-`fission-quotient`, `fission-causal`, `fission-fuzz` and `fission-wasm`.
+`fission-causal`, `fission-fuzz` and `fission-wasm`.
 
 ## Testing
 

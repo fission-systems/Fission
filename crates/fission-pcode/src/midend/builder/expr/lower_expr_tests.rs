@@ -1631,7 +1631,7 @@ fn movzx_after_byte_add_zero_extends_unsigned() {
     // int in [0, 255] and already equals the zero-extended byte; a mask/cast is
     // not required. Keep explicit truncation forms valid as well.
     assert!(
-        code.starts_with("uint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
+        code.contains("\nuint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
         "expected a 32-bit unsigned result with unsigned-byte promotion or explicit low-byte conversion:\n{code}"
     );
     assert!(

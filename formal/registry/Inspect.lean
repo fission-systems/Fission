@@ -5,6 +5,9 @@ open Lean
 -- Recheck the strict profile even on a warm Lake build.
 run_cmd auditNamespace `Fission.Foundation
 run_cmd auditNamespace `Fission.Solver
+run_cmd auditNamespace `Fission.PCode.Execution
+run_cmd auditNamespace `Fission.PCode.Symbolic
+run_cmd auditNamespace `Fission.Replay
 
 run_cmd do
   let env ← getEnv

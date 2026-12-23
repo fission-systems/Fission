@@ -1,8 +1,8 @@
 //! One rule for which bytes a command analyses when its input is packed.
 //!
 //! Every command that reads code statically -- the one-shot commands, `db`,
-//! `call`, `verify`, `quotient`, `evidence`, `script` and a debug session's
-//! script view -- analyses the image Fission rebuilds from a packed file, so
+//! `call`, `verify`, `evidence`, `script` and a debug session's script
+//! view -- analyses the image Fission rebuilds from a packed file, so
 //! an address one of them prints is an address the others accept, and the
 //! analysis database is keyed by the same image hash everywhere. `--no-unpack`
 //! turns this off for all of them at once.
@@ -87,6 +87,6 @@ pub(crate) fn load_analysed(path: &Path) -> Result<LoadedBinary> {
     let (bytes, unpacked_from) = unpack_for_analysis(bytes, path);
     let mut binary = LoadedBinary::from_bytes(bytes, path.to_string_lossy().to_string())
         .with_context(|| format!("failed to parse binary at {}", path.display()))?;
-    binary.unpacked_from = unpacked_from;
+    binary.unpacked_from = unpacked_from.map(std::sync::Arc::new);
     Ok(binary)
 }

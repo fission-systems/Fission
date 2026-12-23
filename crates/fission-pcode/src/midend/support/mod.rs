@@ -5,15 +5,14 @@
 pub(super) use super::*;
 
 mod builder_types;
-mod call_target;
 mod emulate;
 mod expr_util;
 pub(crate) mod pcode_util;
 mod switch_util;
 
 pub(crate) use builder_types::*;
-pub(in crate::midend) use call_target::resolve_call_target_address;
 pub(crate) use emulate::*;
 pub(crate) use expr_util::*;
+pub(in crate::midend) use fission_midend_ssa::call_target::resolve_call_target_address;
 pub(crate) use pcode_util::*;
 pub(crate) use switch_util::*;

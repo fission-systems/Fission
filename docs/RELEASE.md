@@ -14,6 +14,10 @@ Follow the [release process](CI_RELEASE_GATES.md#release-process):
 gh workflow run "Prepare Release PR" --ref main -f version=vX.Y.Z
 ```
 
+At any point, `cargo xtask release status --tag vX.Y.Z` reads the Release PR,
+the L0/L1 runs and the tag, and prints the stage and the exact next command.
+It only reads: it never dispatches a workflow, tags, merges or publishes.
+
 Choose the version following [Versioning](VERSIONING.md). The workflow
 bumps the version, drafts `docs/changelog/vX.Y.Z.md` from the merged PRs and
 opens `release: vX.Y.Z`. Review the notes, fill every `TODO(release)` block

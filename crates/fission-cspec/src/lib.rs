@@ -141,16 +141,18 @@ pub struct CspecCallFixup {
 /// A `<callotherfixup targetop="...">` block: how a decompiler should read a
 /// user-defined p-code op (CALLOTHER), as Ghidra applies it.
 ///
-/// Fission only honors fixups whose `<body>` is empty: such a userop has no
-/// effect the decompiler models (the emulator still executes it). A
-/// non-empty body is recorded but not interpreted.
+/// Fission honors fixups whose `<body>` has no effect the decompiler models:
+/// an empty/comment-only body, or one whose only statements are identity
+/// register copies (`r0 = r0;`). Such a userop is dropped from decompilation
+/// (the emulator still executes it). A non-empty effectful body is recorded
+/// but not interpreted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CspecCallOtherFixup {
     /// The userop name the fixup replaces, e.g. `"x87CheckPending"`.
     pub targetop: String,
-    /// The `<body>` holds no p-code (only whitespace, comments or an empty
-    /// CDATA section).
-    pub empty_body: bool,
+    /// The `<body>` is empty/comment-only or only identity register copies,
+    /// the upstream `.cspec` spelling of a decompiler NOP (`setISAMode`).
+    pub noop_body: bool,
 }
 
 /// Known bits of one register in a register state (`<register name="..."
@@ -286,12 +288,13 @@ pub struct ResolvedCspec {
 }
 
 impl ResolvedCspec {
-    /// Userop names whose `<callotherfixup>` body is empty: CALLOTHERs a
+    /// Userop names whose `<callotherfixup>` body has no modeled effect
+    /// (empty, comments, or identity register copies): CALLOTHERs a
     /// decompiler drops.
     pub fn callother_noops(&self) -> Vec<String> {
         self.callotherfixups
             .iter()
-            .filter(|fixup| fixup.empty_body)
+            .filter(|fixup| fixup.noop_body)
             .map(|fixup| fixup.targetop.clone())
             .collect()
     }
@@ -622,7 +625,7 @@ fn parse_callother_fixups(xml: &str) -> Vec<CspecCallOtherFixup> {
             .unwrap_or("");
         fixups.push(CspecCallOtherFixup {
             targetop: targetop.to_string(),
-            empty_body: body_is_empty(body),
+            noop_body: body_is_noop(body),
         });
     }
     fixups
@@ -727,9 +730,11 @@ fn xml_scan_in_comment(xml: &str, offset: usize) -> bool {
     }
 }
 
-/// A fixup body with no p-code: whitespace, XML comments and CDATA markers
-/// only. A `#` line is a SLEIGH comment inside the CDATA.
-fn body_is_empty(body: &str) -> bool {
+/// Whether a `<callotherfixup>` body has no modeled effect: it holds no
+/// p-code, or only identity register copies (`r0 = r0;`, the upstream ARM,
+/// MIPS and Xtensa spelling of a decompiler NOP). XML comments, CDATA
+/// markers and `#` SLEIGH comments are ignored.
+fn body_is_noop(body: &str) -> bool {
     let mut text = body.to_string();
     while let Some(open) = text.find("<!--") {
         let close = text[open..]
@@ -737,10 +742,46 @@ fn body_is_empty(body: &str) -> bool {
             .map_or(text.len(), |i| open + i + "-->".len());
         text.replace_range(open..close, "");
     }
-    let text = text.replace("<![CDATA[", "").replace("]]>", "");
-    text.lines()
-        .map(|line| line.split('#').next().unwrap_or("").trim())
-        .all(str::is_empty)
+    let text = text.replace("<![CDATA[", " ").replace("]]>", " ");
+    let code: String = text
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    code.split(';').all(|statement| {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            return true;
+        }
+        let Some((lhs, rhs)) = statement.split_once('=') else {
+            return false;
+        };
+        if rhs.contains('=') {
+            return false;
+        }
+        let (lhs, rhs) = (lhs.trim(), rhs.trim());
+        lhs == rhs && is_register_lvalue(lhs)
+    })
+}
+
+/// A p-code register lvalue: `r0`, `v0`, `t0`, optionally with a `:size`
+/// suffix (`r0:4`). Rejects constants, dereferences and expressions so an
+/// identity check cannot accept a real operation.
+fn is_register_lvalue(text: &str) -> bool {
+    let mut parts = text.splitn(2, ':');
+    let name = parts.next().unwrap_or("");
+    let mut chars = name.chars();
+    if !chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(size) => !size.is_empty() && size.chars().all(|c| c.is_ascii_digit()),
+    }
 }
 
 struct CspecParser<'a> {
@@ -1173,7 +1214,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_empty_callotherfixup_body_is_a_decompiler_noop() {
+    fn only_a_no_effect_callotherfixup_body_is_a_decompiler_noop() {
         let xml = r#"<compiler_spec>
   <!-- <callotherfixup targetop="commented"><pcode><body><![CDATA[ ]]></body></pcode></callotherfixup> -->
   <callotherfixup targetop="x87CheckPending">
@@ -1192,6 +1233,27 @@ mod tests {
       ]]></body>
     </pcode>
   </callotherfixup>
+  <callotherfixup targetop="rotateRegWindow">
+    <pcode><body><![CDATA[
+      t0:4 = t0:4;
+    ]]></body></pcode>
+  </callotherfixup>
+  <callotherfixup targetop="saveCallerState">
+    <pcode><body><![CDATA[
+      tmpptr:4 = 0;
+    ]]></body></pcode>
+  </callotherfixup>
+  <callotherfixup targetop="copyRegister">
+    <pcode><body><![CDATA[
+      r0 = r1;
+    ]]></body></pcode>
+  </callotherfixup>
+  <callotherfixup targetop="mixedBody">
+    <pcode><body><![CDATA[
+      r0 = r0;
+      r1 = r2;
+    ]]></body></pcode>
+  </callotherfixup>
 </compiler_spec>"#;
         let doc = CspecDocument::parse_str(xml).expect("parse");
         assert_eq!(
@@ -1199,19 +1261,61 @@ mod tests {
             vec![
                 CspecCallOtherFixup {
                     targetop: "x87CheckPending".to_string(),
-                    empty_body: true,
+                    noop_body: true,
                 },
                 CspecCallOtherFixup {
                     targetop: "setISAMode".to_string(),
-                    empty_body: false,
+                    noop_body: true,
+                },
+                CspecCallOtherFixup {
+                    targetop: "rotateRegWindow".to_string(),
+                    noop_body: true,
+                },
+                CspecCallOtherFixup {
+                    targetop: "saveCallerState".to_string(),
+                    noop_body: false,
+                },
+                CspecCallOtherFixup {
+                    targetop: "copyRegister".to_string(),
+                    noop_body: false,
+                },
+                CspecCallOtherFixup {
+                    targetop: "mixedBody".to_string(),
+                    noop_body: false,
                 },
             ]
         );
         let resolved = doc.resolve(&SlaRegisterMap::default());
         assert_eq!(
             resolved.callother_noops(),
-            vec!["x87CheckPending".to_string()]
+            vec![
+                "x87CheckPending".to_string(),
+                "setISAMode".to_string(),
+                "rotateRegWindow".to_string(),
+            ]
         );
+    }
+
+    #[test]
+    fn upstream_decoder_only_userops_resolve_as_decompiler_noops() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-sleigh/specs/languages");
+        for (dir, file, userop) in [
+            ("ARM", "ARM.cspec", "setISAMode"),
+            ("MIPS", "mips32le.cspec", "setISAMode"),
+            ("Xtensa", "xtensa.cspec", "rotateRegWindow"),
+            ("Xtensa", "xtensa.cspec", "restoreRegWindow"),
+        ] {
+            let path = root.join(dir).join(file);
+            let doc = CspecDocument::parse_file(&path)
+                .unwrap_or_else(|| panic!("parse {}", path.display()));
+            let noops = doc.resolve(&SlaRegisterMap::default()).callother_noops();
+            assert!(
+                noops.iter().any(|name| name == userop),
+                "{} should mark {userop} as a decompiler no-op; got {noops:?}",
+                path.display()
+            );
+        }
     }
 
     #[test]

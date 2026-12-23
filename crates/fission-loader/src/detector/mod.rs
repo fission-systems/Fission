@@ -435,9 +435,9 @@ fn detect_by_strings(binary: &LoadedBinary, result: &mut DetectionResult) {
             }
             // Check first 16 bytes of data sections for magic
             if !section.is_executable && section.file_size >= 4 {
-                // `get_bytes` returns whatever the section holds, which can be
+                // `view_bytes` returns whatever the section holds, which can be
                 // fewer than the 16 asked for -- or than the 4 read here.
-                if let Some(sdata) = binary.get_bytes(section.virtual_address, 16)
+                if let Some(sdata) = binary.view_bytes(section.virtual_address, 16)
                     && let Some(head) = sdata.first_chunk::<4>()
                 {
                     let magic = u32::from_le_bytes(*head);
@@ -631,12 +631,12 @@ fn extract_gcc_version(data: &str) -> Option<String> {
 /// Detect by entry point bytes
 fn detect_by_entry_point(binary: &LoadedBinary, result: &mut DetectionResult) {
     // Get entry point bytes
-    let ep_bytes = binary.get_bytes(binary.entry_point, 32);
+    let ep_bytes = binary.view_bytes(binary.entry_point, 32);
     let Some(bytes) = ep_bytes else { return };
 
     // Check against known signatures
     for sig in signatures::ENTRY_POINT_SIGNATURES {
-        if matches_signature(&bytes, sig.bytes, sig.mask) {
+        if matches_signature(bytes, sig.bytes, sig.mask) {
             result.add(Detection::new(
                 sig.detection_type,
                 sig.name,

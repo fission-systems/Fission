@@ -40,6 +40,27 @@ ite.invert.emit	xor_with_const	helper fallback	xor(x,1)	BinaryConst(x XOR 1)	Wor
 known.{eq,neq,ult,ule,slt,sle,sgt}.{true,false}	known_compare	matching widths and decisive fact comparison for stated outcome	op(a,b)	one-bit outcome	Word.knownCompare_sound Word.analyze_eval	-
 known.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,extract,concat,ite}.constant	rewrite_with_known_bits	full mask at semantic width and successful u64 extraction	op(children)	masked known constant	Word.knownFold_sound Word.analyze_eval	-
 range.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,eq,neq,ult,ule,slt,sle,sgt,extract,concat,ite}.singleton	rewrite_with_ranges	singleton at expected width	op(children)	masked singleton	Word.Range.singleton_sound Word.analyze_eval	-
+circuit.polarity	aig.not	signed wire or constant	literal	complemented truth value	AIG.flip_read	-
+circuit.sharing	aig.add_and	earlier well-formed gate in either order	unordered pair	bounded hit with the same value	AIG.older AIG.lookup_sound	circuit.polarity
+circuit.and	aig.add_and	successful allocation or reuse	two bounded literals	fold constants and complements, absorb or restrict one level, reuse or append one gate	AIG.gate_read AIG.kids_sound AIG.restrict_sound AIG.intern_sound AIG.addAnd_sound	circuit.sharing
+circuit.blast	aig.lower_expr	bounded bit formulas over existing wires	ordered outputs	shared graph with the same output vector and unchanged prefix	AIG.Bit.stable AIG.blast_sound AIG.blastAll_sound	circuit.and
+circuit.or	aig.add_or	two bits	disjunction	inverted AND of inverted inputs	AIG.disj_eval	circuit.and
+circuit.xor	aig.add_xor	two bits	exclusive or	disjunction of opposite input pairs after phase and order normalization	AIG.xor_eval AIG.xorForm_eval AIG.addXor_sound	circuit.or
+circuit.mux	aig.add_ite	one-bit guard and arms	selection	disjunction of guarded arms after constant folds and phase normalization	AIG.mux_eval AIG.muxForm_eval AIG.addIte_sound	circuit.or
+circuit.equal	aig.add_eq	little-endian slices	equality	agreement at every zero-extended index	AIG.eqLoop_sound AIG.equalBits_sound	circuit.xor
+circuit.adder	aig.add_full_adder	three input bits	two bits and carry	exact sum and carry with shared products	AIG.fullAdder_sound	circuit.and
+circuit.ripple	aig.add_ripple_carry_adder	zero-padded slices and carry	addition	low bits modulo the wider width with an exact carry invariant	AIG.ripple_length AIG.ripple_exact AIG.value_lt AIG.ripple_mod	circuit.adder
+circuit.rename	cnf.get_cnf_lit	positive mapped ID	signed AIG edge	same value after variable renaming	AIG.rename_read	circuit.polarity
+circuit.gate	cnf.add_and_gate	positive gate and input IDs	two signed edges	three clauses force exactly their conjunction	AIG.three_clauses	circuit.rename
+circuit.assert	cnf.assert_lit	signed roots including constants	conjunction of assertions	unit clauses, empty clause for false and no clause for true	AIG.assert_exact AIG.roots_exact	circuit.rename
+circuit.delta	aig.to_cnf	old frontier and stable numbering	append-only suffix	previous definitions followed by exactly the new clauses	AIG.delta_exact	circuit.gate
+circuit.graph	aig.to_cnf	valid topology and pinned inputs	entire gate list	models agree with evaluation at every allocated node	AIG.node_agree AIG.step_exact AIG.graph_exact	circuit.gate
+circuit.project	aig.evaluate_node_memo	total model of all definitions	CNF assignment	re-evaluation from projected inputs recovers all represented bits	AIG.self_pins AIG.recover	circuit.graph
+circuit.sat	aig.to_cnf	bounded assertions on a valid graph	satisfying inputs	existential CNF models in both directions, also under fixed inputs	AIG.extend_model AIG.outputs_congr AIG.pinned_iff AIG.sat_iff	circuit.assert circuit.graph circuit.project
+circuit.query	aig.lower_expr	supported formulas on a valid prefix	one or more asserted bits	equivalent existential query under fixed inputs	AIG.blast_cnf AIG.query_iff	circuit.blast circuit.sat
+circuit.unit	sat.check_clause_rup	active clause hints	unit propagation	no conflict under a consistent model	AIG.RUP.conflict_sound	circuit.polarity
+circuit.proof	sat.verify_drat_rup_proof	hinted RUP additions and deletions	trace with an active final empty clause	acceptance excludes every CNF model	AIG.RUP.check_sound	circuit.unit
+circuit.refute	sat.solve_pure_bv_certified	accepted trace for exactly the encoded roots	checked CNF contradiction	no satisfying AIG input under these assertions	AIG.RUP.no_inputs AIG.RUP.no_query	circuit.proof circuit.sat circuit.query
 structural.decline	rewrite_dag_op_existing	no match on typed input	typed operation	preserved candidate for analysis	Word.dispatch_eval Word.structural_sound	-
 known.decline	rewrite_with_known_bits	missing or inconclusive fact	candidate	candidate for range	Word.analyze_eval	-
 range.decline	rewrite_with_ranges	missing or inconclusive fact	candidate	candidate	Word.analyze_eval	-
@@ -98,6 +119,6 @@ dag.opaque	rewrite_dag_op_existing	wide, FP, array or opaque parent	original nod
 dag.ite_{true,false}	aig.intern_expr_iterative_mode	literal condition, dead width <= live width, scan bounded by 4096	Ite(c,t,f)	visit live arm	Word.early_sound Word.visitMux_eval	ite.live_true ite.live_false
 dag.lookup	expr_dag.lookup_with_alias	sound prior abstract root cache	lookup(root)	equivalent root on hit	Word.Cache.insert_sound Word.intern_sound	-
 dag.apply	aig.intern_rewrite_result	direct typed recipe construction	operation	equivalent node	Word.dispatch_eval Word.structural_sound	-
-dag.facts	aig.build_dag_node_fields	miss, production transfers and reduction	operation and child facts	sound cached facts	-	-
+dag.facts	aig.push_simplified_dag_node	canonical scalar insertion after earlier guards miss	typed operation and cached child facts	sound reduced facts and stable prior roots	Word.DAG.empty_sound Word.DAG.unique Word.DAG.read_sound Word.DAG.transfer_sound Word.DAG.finish_sound Word.DAG.analysis_sound Word.DAG.push_preserves Word.DAG.push_sound Word.DAG.hit_reused Word.DAG.miss_iff Word.DAG.insert_sound Word.DAG.result_sound Word.DAG.frozen Word.DAG.configure_sound Word.DAG.trace_sound Word.DAG.old_value Word.DAG.pass_after Word.DAG.run_after	interval.tree transfer.bounds dag.lookup pass.materialize pass.materialize_failure
 pass.materialize	simplify_expr	valid structural tree, analyses disabled	tree	equivalent valid tree	Word.structural_sound Word.pass_valid Word.checked_success	@structural
 pass.{intern_failure,materialize_failure}	simplify_expr	abstract budget failure, prior cache sound	original tree	unchanged tree	Word.run_sound Word.checked_sound	dag.lookup

@@ -38,6 +38,21 @@ case "$SUITE" in
     candidate|nightly|release) ;;
     *) echo "Unknown suite" >&2; exit 2 ;;
 esac
+check_base() {
+    local recovery="$out/base-revalidation" code=0
+    (cd "$base_dir" && python3 formal/registry/check.py --json) > "$out/base.json" || code=$?
+    if [[ "$code" == 0 ]]; then
+        return 0
+    fi
+    [[ "$code" == 1 ]] || return 1
+    mkdir "$recovery" || return 1
+    mv "$out/base.json" "$recovery/stale.json" || return 1
+    echo "Base audit failed. Checking the reviewed Cargo.lock recovery pin for $base." >> "$summary"
+    measure base-revalidation python3 scripts/ci/formal_base.py "$base_dir" "$recovery" "$base" || return 1
+    cp "$recovery/report.json" "$out/base.json" || return 1
+    echo "Compared against a fresh strict base replay and conformance run." >> "$summary"
+}
+
 formal=(cargo xtask formal)
 measure interface cargo test --locked -p xtask formal_interface_contract
 measure audit "${formal[@]}" audit --json > "$out/audit.json"
@@ -51,7 +66,7 @@ if [[ "$SUITE" == candidate ]]; then
     base_dir=$(mktemp -d "${RUNNER_TEMP:?}/formal-base.XXXXXXXX")
     if base=$(git rev-parse --verify --end-of-options "$BASE^{commit}") &&
         git worktree add --quiet --detach "$base_dir" "$base" &&
-        (cd "$base_dir" && python3 formal/registry/check.py --json) > "$out/base.json"; then
+        check_base; then
         compare=(--base-report "$out/base.json")
     else
         missing_base=1
@@ -65,6 +80,20 @@ else
     measure scalar "${formal[@]}" conformance --output "$out/scalar" --json > "$out/check.json"
 fi
 measure prove "${formal[@]}" prove "${replay[@]}" --json > "$out/prove.json"
+# The suites that compare the emulator: P-code programs and time travel.
+emulator() {
+    "${formal[@]}" conformance --output "$out/$1" --suite "$1" --timeout 1200 --json "${@:2}"
+}
+unless=()
+if [[ "$SUITE" == candidate ]]; then
+    # Unrelated changes skip the emulator build. An unavailable diff never does.
+    unless=(--base "$BASE")
+fi
+for suite in pcode replay; do
+    measure "$suite" emulator "$suite" "${unless[@]}" > "$out/$suite.json"
+    jq -r --arg suite "$suite" '"\($suite) conformance \(.status): \(.reason)"' "$out/$suite.json" |
+        tee -a "$summary"
+done
 evidence=()
 if [[ -d "$out/scalar" ]]; then
     evidence=(--evidence "$out/scalar")
@@ -81,9 +110,13 @@ if [[ "$SUITE" == release ]]; then
         cd "$repeat"
         unset CARGO_TARGET_DIR
         "${formal[@]}" conformance --output "$out/scalar" --json > /dev/null
+        emulator pcode > /dev/null
+        emulator replay > /dev/null
         "${formal[@]}" report --evidence "$out/scalar" --json
     ) > "$out/repeat.json"
     cmp "$out/report.json" "$out/repeat.json"
-    cmp "$out/scalar/results.jsonl" "$repeat/$out/scalar/results.jsonl"
+    for suite in scalar pcode replay; do
+        cmp "$out/$suite/results.jsonl" "$repeat/$out/$suite/results.jsonl"
+    done
 fi
 [[ "$missing_base" == 0 ]]

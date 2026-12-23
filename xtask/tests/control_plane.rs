@@ -118,8 +118,8 @@ import json, sys
 registry, plan = map(json.loads, sys.argv[1:])
 names = [spec['name'] for spec in registry['commands']]
 assert names == sorted(set(names))
-assert set(['bench', 'preflight', 'doctor', 'deps', 'docs', 'setup', 'record', 'impact', 'regress', 'contract', 'ci', 'arch', 'workspace', 'cache', 'corpus', 'qualify', 'dashboard', 'repro']) <= set(names)
-assert len(names) == 34
+assert set(['bench', 'preflight', 'doctor', 'deps', 'docs', 'setup', 'record', 'impact', 'regress', 'contract', 'ci', 'arch', 'workspace', 'cache', 'qualify', 'dashboard', 'repro']) <= set(names)
+assert len(names) == 36
 assert 'formal' in names
 assert plan['status'] == 'plan_only'
 assert plan['argv'] == ['deps', '-p', 'fission-solver']

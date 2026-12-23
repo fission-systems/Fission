@@ -6,6 +6,8 @@ Scope: `crates/fission-pcode/src/midend/builder/`
 
 Lift P-code blocks into HIR under `PreviewBuilder`: control flow, calls, memory, and unsupported surfaces. Telemetry for this stage flows into `NirBuildStats` (`crates/fission-midend-core/src/ir/build_stats.rs`); do not invent parallel counters.
 
+Scalar SSA construction (`scalar_ssa`), its dynamic guards and the analyses over the SSA form (value numbering, value facts, recurrences, live ranges, pointee layout) live in `crates/fission-midend-ssa/` (ADR 0035), which cannot see `PreviewBuilder`; `mod.rs` brings `scalar_ssa` and `ssa_live_ranges` in under their old names. An analysis that needs builder state stays here; one that reads only p-code and the SSA form goes there.
+
 ## Indirect control surfaces
 
 - `emit_unsupported_control_surface` materializes indirect call/branch/dispatcher surfaces when a target expression exists (or opaque `CallInd`), incrementing `indirect_surface_preserved_count` when the surface is preserved rather than collapsed to a single unsupported stub.

@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "fission-analysis-protocol-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-analysis-protocol = { path = ".." }
+serde_json = "1"
+
+[[bin]]
+name = "fuzz_response_json"
+path = "fuzz_targets/fuzz_response_json.rs"
+test = false
+doc = false
+bench = false
