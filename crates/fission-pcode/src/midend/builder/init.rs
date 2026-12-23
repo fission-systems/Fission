@@ -25,6 +25,24 @@ pub(super) fn op_is_lifted_return(block: &crate::PcodeBasicBlock, op_idx: usize)
         .is_some_and(|next| next.opcode == PcodeOpcode::Return)
 }
 
+/// Whether `op` is a `CALLOTHER` that enters the kernel (`syscall`, `svc`,
+/// ...). Like a call, it leaves a result in the integer return register that
+/// none of its p-code names. The kernel preserves the float registers.
+pub(super) fn op_is_supervisor_call(
+    options: &crate::midend::MlilPreviewOptions,
+    op: &PcodeOp,
+) -> bool {
+    op.opcode == PcodeOpcode::CallOther
+        && op.output.is_none()
+        && op
+            .inputs
+            .first()
+            .and_then(super::expr::callother_index)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| options.userops.get(&index))
+            .is_some_and(|name| fission_pcode_ir::is_supervisor_call_userop(name))
+}
+
 /// The registers a call's result is defined in: the primary integer return
 /// register (one spelling), and separately every seen width of the
 /// floating-point return register. Floating-point views are a call's result
@@ -252,6 +270,15 @@ impl<'a> PreviewBuilder<'a> {
                             .flatten(),
                     );
                     for vn in registers {
+                        record(
+                            VarnodeKey::from(vn),
+                            &mut block_def_map,
+                            &mut def_sites,
+                            &mut defs,
+                        );
+                    }
+                } else if op_is_supervisor_call(options, op) {
+                    for vn in &primary_result_registers {
                         record(
                             VarnodeKey::from(vn),
                             &mut block_def_map,

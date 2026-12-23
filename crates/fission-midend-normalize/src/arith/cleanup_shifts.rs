@@ -124,58 +124,58 @@ pub fn cleanup_arithmetic_wrappers(expr: &PreHirExpr) -> Option<PreHirExpr> {
             op: PreHirBinaryOp::Div,
             lhs,
             rhs,
-            ..
-        } if is_one_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_one_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Mod,
             lhs,
             rhs,
-            ..
+            ty,
         } if is_one_const(rhs.as_ref()) && !expr_has_side_effects(lhs) => {
-            Some(PreHirExpr::Const(0, expr_type(lhs)))
+            Some(PreHirExpr::Const(0, ty.clone()))
         }
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Shl,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_zero_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Shr,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_zero_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Sar,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_zero_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Or,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_zero_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Or,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(lhs.as_ref()) => Some((**rhs).clone()),
+            ty,
+        } if is_zero_const(lhs.as_ref()) => Some(identity_operand(rhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Xor,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_zero_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Xor,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(lhs.as_ref()) => Some((**rhs).clone()),
+            ty,
+        } if is_zero_const(lhs.as_ref()) => Some(identity_operand(rhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::And,
             lhs,
@@ -374,7 +374,7 @@ pub fn merge_consecutive_shifts(expr: &PreHirExpr) -> Option<PreHirExpr> {
         op: PreHirBinaryOp::Shr,
         lhs: x,
         rhs: rhs1,
-        ..
+        ty: inner_ty,
     } = lhs.as_ref()
     else {
         return None;
@@ -388,9 +388,28 @@ pub fn merge_consecutive_shifts(expr: &PreHirExpr) -> Option<PreHirExpr> {
     if *k1 < 0 || *k2 < 0 {
         return None;
     }
+    let width = match (ty, inner_ty) {
+        (
+            NirType::Int { bits, .. },
+            NirType::Int {
+                bits: inner_bits, ..
+            },
+        ) if *bits > 0 && bits == inner_bits => *bits,
+        _ => return None,
+    };
+    // A wider operand is shifted in its own width, and the nodes' width only
+    // truncates what comes out: neither form below holds then.
+    if let NirType::Int {
+        bits: operand_bits, ..
+    } = expr_type(x)
+        && operand_bits > width
+    {
+        return None;
+    }
     let total = k1.checked_add(*k2)?;
-    // Guard against degenerate total shifts ≥ 64 bits.
-    if total >= 64 {
+    // Shifting a logical shift by at least the operand width yields zero.
+    // The bound is the actual bit width, not a fixed 64.
+    if total >= i64::from(width) {
         return (!expr_has_side_effects(x)).then(|| PreHirExpr::Const(0, ty.clone()));
     }
     Some(PreHirExpr::Binary {
@@ -716,5 +735,143 @@ mod tests {
             ty: NirType::Bool,
         };
         assert!(cleanup_arithmetic_wrappers(&narrowing).is_none());
+    }
+}
+
+#[cfg(test)]
+mod shift_width_and_identity_tests {
+    use super::*;
+
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    fn shr(inner: PreHirExpr, amount: i64, ty: NirType) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(inner),
+            rhs: Box::new(PreHirExpr::Const(amount, int_ty(32, false))),
+            ty,
+        }
+    }
+
+    /// A shift over a wider operand is computed in the operand's width, and
+    /// the node's type only truncates what comes out.
+    #[test]
+    fn merge_consecutive_shifts_declines_over_a_wider_operand() {
+        let wide = PreHirExpr::Cast {
+            ty: int_ty(64, false),
+            expr: Box::new(PreHirExpr::Var("x".to_string())),
+        };
+        let narrow = int_ty(32, false);
+        for amount in [20, 4] {
+            let inner = shr(wide.clone(), amount, narrow.clone());
+            let expr = shr(inner, amount, narrow.clone());
+            assert_eq!(merge_consecutive_shifts(&expr), None, "{expr:?}");
+        }
+    }
+
+    #[test]
+    fn merge_consecutive_shifts_uses_operand_width() {
+        let x = PreHirExpr::Var("x".to_string());
+        for (bits, k1, k2) in [(8, 4, 4), (16, 8, 8), (32, 20, 20), (64, 40, 24)] {
+            let ty = int_ty(bits, false);
+            let expr = shr(shr(x.clone(), k1, ty.clone()), k2, ty.clone());
+            assert_eq!(
+                merge_consecutive_shifts(&expr),
+                Some(PreHirExpr::Const(0, ty)),
+                "width {bits}: {expr:?}"
+            );
+        }
+
+        let wide = int_ty(128, false);
+        let expr = shr(shr(x.clone(), 32, wide.clone()), 32, wide.clone());
+        assert_eq!(
+            merge_consecutive_shifts(&expr),
+            Some(shr(x.clone(), 64, wide.clone()))
+        );
+        let high_kept = shr(shr(x.clone(), 64, wide.clone()), 32, wide.clone());
+        assert_eq!(
+            merge_consecutive_shifts(&high_kept),
+            Some(shr(x.clone(), 96, wide.clone()))
+        );
+        let high = shr(shr(x.clone(), 64, wide.clone()), 64, wide.clone());
+        assert_eq!(
+            merge_consecutive_shifts(&high),
+            Some(PreHirExpr::Const(0, wide))
+        );
+    }
+
+    #[test]
+    fn merge_consecutive_shifts_keeps_side_effectful_zero_shift_and_unknown_width() {
+        let call = PreHirExpr::Call {
+            origin: None,
+            target: "f".to_string(),
+            args: vec![],
+            ty: int_ty(32, false),
+        };
+        let ty = int_ty(32, false);
+        let expr = shr(shr(call, 20, ty.clone()), 20, ty.clone());
+        assert!(merge_consecutive_shifts(&expr).is_none());
+
+        let unknown = NirType::Unknown;
+        let expr = shr(
+            shr(PreHirExpr::Var("x".to_string()), 20, unknown.clone()),
+            20,
+            unknown,
+        );
+        assert!(merge_consecutive_shifts(&expr).is_none());
+    }
+
+    #[test]
+    fn identity_wrappers_preserve_the_operation_result_type() {
+        let unsigned_view = PreHirExpr::Cast {
+            ty: int_ty(32, false),
+            expr: Box::new(PreHirExpr::Var("n".to_string())),
+        };
+        let expected = PreHirExpr::Cast {
+            ty: int_ty(64, true),
+            expr: Box::new(unsigned_view.clone()),
+        };
+        let cases = [
+            PreHirBinaryOp::Div,
+            PreHirBinaryOp::Shl,
+            PreHirBinaryOp::Shr,
+            PreHirBinaryOp::Sar,
+            PreHirBinaryOp::Or,
+            PreHirBinaryOp::Xor,
+        ];
+        for op in cases {
+            let identity = if op == PreHirBinaryOp::Div { 1 } else { 0 };
+            let expr = PreHirExpr::Binary {
+                op,
+                lhs: Box::new(unsigned_view.clone()),
+                rhs: Box::new(PreHirExpr::Const(identity, int_ty(64, true))),
+                ty: int_ty(64, true),
+            };
+            assert_eq!(
+                cleanup_arithmetic_wrappers(&expr),
+                Some(expected.clone()),
+                "{op:?}"
+            );
+        }
+        let left_zero_or = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Const(0, int_ty(64, true))),
+            rhs: Box::new(unsigned_view),
+            ty: int_ty(64, true),
+        };
+        assert_eq!(cleanup_arithmetic_wrappers(&left_zero_or), Some(expected));
+
+        let mod_one = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mod,
+            lhs: Box::new(PreHirExpr::Var("n".to_string())),
+            rhs: Box::new(PreHirExpr::Const(1, int_ty(64, true))),
+            ty: int_ty(64, true),
+        };
+        assert_eq!(
+            cleanup_arithmetic_wrappers(&mod_one),
+            Some(PreHirExpr::Const(0, int_ty(64, true)))
+        );
     }
 }

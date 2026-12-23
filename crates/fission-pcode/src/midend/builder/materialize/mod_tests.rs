@@ -10290,3 +10290,243 @@ fn non_dominating_phi_sibling_reuses_dominating_materialized_name() {
         "non-dominating sibling write `r3 = 100` must survive in rendered output:\n{rendered}"
     );
 }
+
+/// `rax = <number>; syscall; use eax`: the read after the kernel entry sees the
+/// kernel's result, not the syscall number. Both live in one register and no
+/// p-code of the `CALLOTHER` writes it.
+#[test]
+fn supervisor_call_result_replaces_the_syscall_number_it_overwrites() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(rax), vec![constant(218)]),
+        op(
+            1,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        ),
+        op(
+            2,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rdi, eax],
+        ),
+        op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_result", 0x1000, &options)
+        .expect("render syscall result");
+
+    assert!(
+        rendered.contains("= syscall("),
+        "the observed return register must take the syscall's result:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("= 218;"),
+        "the syscall number must not be read after the syscall:\n{rendered}"
+    );
+}
+
+/// The kernel preserves the float return register, so a value kept in `xmm0`
+/// across a syscall is not that syscall's result.
+#[test]
+fn supervisor_call_leaves_the_float_return_register_alone() {
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(
+            0,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        ),
+        op(
+            1,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rdi, xmm0],
+        ),
+        op(2, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_keeps_xmm0", 0x1000, &options)
+        .expect("render syscall beside a float register");
+
+    assert!(
+        rendered.contains("syscall(") && !rendered.contains("= syscall("),
+        "a syscall result must not be bound to the float return register:\n{rendered}"
+    );
+}
+
+/// A syscall on one arm of a branch and a constant on the other reach one
+/// return, so both writes have to carry the name the return reads.
+#[test]
+fn supervisor_call_result_merging_with_another_write_keeps_one_name() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let cond = register(UNIQUE_SPACE_ID, 0x9000, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![rdi, constant(0)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+        ],
+    );
+    entry.successors = vec![1, 2];
+    let mut plain = block_at(
+        0x1010,
+        1,
+        vec![
+            op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(5)]),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+        ],
+    );
+    plain.successors = vec![3];
+    let mut kernel = block_at(
+        0x1020,
+        2,
+        vec![
+            op(4, PcodeOpcode::Copy, Some(rax), vec![constant(39)]),
+            op(
+                5,
+                PcodeOpcode::CallOther,
+                None,
+                vec![Varnode::constant(5, 4)],
+            ),
+        ],
+    );
+    kernel.successors = vec![3];
+    let exit = block_at(
+        0x1030,
+        3,
+        vec![op(6, PcodeOpcode::Return, None, vec![constant(0)])],
+    );
+    let pcode = pcode_function(vec![entry, plain, kernel, exit]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_or_constant", 0x1000, &options)
+        .expect("render a merge of a syscall result");
+
+    let returned_directly = rendered.contains("return syscall(") && rendered.contains("return 5;");
+    let one_name = rendered
+        .lines()
+        .find_map(|line| line.trim().split_once(" = syscall("))
+        .is_some_and(|(name, _)| {
+            rendered.contains(&format!("{name} = 5;"))
+                && rendered.contains(&format!("return {name};"))
+        });
+    assert!(
+        returned_directly || one_name,
+        "both paths must return what they wrote:\n{rendered}"
+    );
+}
+
+fn render_sysv(name: &str, blocks: Vec<PcodeBasicBlock>) -> String {
+    let pcode = pcode_function(blocks);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    render_mlil_preview(&pcode, name, 0x1000, &options).expect("render")
+}
+
+/// `xor eax, eax` after a call is the value that path returns, not an update
+/// of what `eax` held before the call.
+#[test]
+fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let edi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 4);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let cond = register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x9000, 1);
+
+    // Block 0: if (edi == 8) -> b1 else fallthrough to b0_else (`rax = 2; -> b2`)
+    let b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![edi, Varnode::constant(8, 4)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+        ],
+    );
+    let b1 = block_at(
+        0x1010,
+        1,
+        vec![
+            op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(2)]),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
+        ],
+    );
+    // Block 2 (0x1020): EAX scratch write before call, ABI call, then `xor eax, eax; zext rax <- eax`.
+    let b2 = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                4,
+                PcodeOpcode::Copy,
+                Some(eax.clone()),
+                vec![Varnode::constant(42, 4)],
+            ),
+            op(
+                5,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 4), rdi, eax.clone()],
+            ),
+            op(6, PcodeOpcode::Call, None, vec![constant(0x3000)]),
+            op(
+                7,
+                PcodeOpcode::IntXor,
+                Some(eax.clone()),
+                vec![eax.clone(), eax.clone()],
+            ),
+            op(8, PcodeOpcode::IntZExt, Some(rax), vec![eax]),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
+        ],
+    );
+    // Epilogue join (0x1050): stack adjust + Return (implicit ABI primary return).
+    let b3 = block_at(
+        0x1050,
+        3,
+        vec![
+            op(
+                10,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(11, PcodeOpcode::Return, None, vec![constant(0)]),
+        ],
+    );
+
+    let rendered = render_sysv("post_call_xor_return", vec![b0, b1, b2, b3]);
+    assert!(
+        rendered.contains("return 0;") || rendered.contains("rax = 0;"),
+        "post-call `xor eax, eax` live-out return must update `rax` / return `0`:\n{rendered}"
+    );
+}

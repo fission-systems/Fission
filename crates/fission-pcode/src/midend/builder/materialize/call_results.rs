@@ -57,6 +57,17 @@ impl<'a> PreviewBuilder<'a> {
         self.register_namer().return_registers()
     }
 
+    /// The registers `op`, a call or a supervisor call, can leave its result
+    /// in. The kernel preserves the float return register, so a read of it
+    /// after a supervisor call is not that call's result.
+    fn call_result_registers_of(&self, op: &PcodeOp) -> Vec<Varnode> {
+        let mut registers = self.call_result_registers();
+        if op.opcode == PcodeOpcode::CallOther {
+            registers.retain(|register| !self.register_namer().is_float_return_register(register));
+        }
+        registers
+    }
+
     pub(super) fn callother_is_same_instruction_call_marker(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -139,7 +150,7 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
     ) -> bool {
-        let ret_regs = self.call_result_registers();
+        let ret_regs = self.call_result_registers_of(&block.ops[op_idx]);
         if ret_regs.is_empty() {
             return false;
         }
@@ -529,7 +540,7 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(name) = self.call_result_bindings.get(&site) {
             return name.clone();
         }
-        let ret_regs = self.call_result_registers();
+        let ret_regs = self.call_result_registers_of(op);
         let Some(ret_reg) = self
             .observed_call_result_register(self.pcode_block(site.block_idx), site.op_idx, &ret_regs)
             .or_else(|| ret_regs.first().cloned())
@@ -649,7 +660,9 @@ impl<'a> PreviewBuilder<'a> {
             for op_idx in 0..op_count {
                 let block = &self.pcode.blocks[block_idx];
                 let op = &block.ops[op_idx];
-                if !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                if !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    && !crate::midend::builder::init::op_is_supervisor_call(self.options, op)
+                {
                     continue;
                 }
                 if op.output.is_some() {
