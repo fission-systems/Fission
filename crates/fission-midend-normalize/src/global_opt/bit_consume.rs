@@ -48,20 +48,7 @@ pub fn apply_bit_consume_dead_code_pass(func: &mut PreHirFunction) -> bool {
             multi_def.insert(local.name.clone());
         }
     }
-    multi_def.extend(collect_address_taken_locals(&func.body));
-    let init_stmts: Vec<PreHirStmt> = func
-        .locals
-        .iter()
-        .filter_map(|local| {
-            local
-                .initializer
-                .clone()
-                .map(|expr| PreHirStmt::Expr(expr, Default::default()))
-        })
-        .collect();
-    if !init_stmts.is_empty() {
-        multi_def.extend(collect_address_taken_locals(&init_stmts));
-    }
+    multi_def.extend(crate::analysis::exposure::exposed_locals(func));
 
     // --- Phase 2: build initial consumed seeds from all use sites ---
     let mut consumed: HashMap<String, u64> = HashMap::default();
@@ -834,10 +821,17 @@ fn simplify_assign_rhs(
             (NirType::Int { signed: t_s, .. }, NirType::Int { signed: s_s, .. }) => t_s == s_s,
             _ => true,
         };
+        // The consumed mask stops at bit 63, so past that only an identity
+        // cast is known to be redundant. A widening one also has to stay
+        // where later copy propagation can see it: `x = rax` becomes `x = -1`,
+        // which in a 128-bit `x` is all ones.
         let can_remove = same_signedness
-            && type_width(ty)
-                .zip(type_width(&source_ty))
-                .is_some_and(|(target_bits, source_bits)| target_bits >= source_bits);
+            && type_width(ty).zip(type_width(&source_ty)).is_some_and(
+                |(target_bits, source_bits)| {
+                    target_bits >= source_bits
+                        && (target_bits <= u64::BITS || target_bits == source_bits)
+                },
+            );
         let source_mask = type_bitmask(&source_ty);
         if can_remove && source_mask != 0 && (out_consume & !source_mask) == 0 {
             // Consumer only needs bits within inner's natural width → remove cast
@@ -1000,6 +994,66 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Stripping a widening past bit 63 left `x = -1`, or `x = rax` for copy
+    /// propagation to turn into that, in a 128-bit variable.
+    #[test]
+    fn keeps_a_widening_cast_that_reaches_past_bit_63() {
+        let cast = |bits, inner| PreHirExpr::Cast {
+            ty: uint(bits),
+            expr: Box::new(inner),
+        };
+        let simplified = |target: u32, rhs: PreHirExpr| {
+            let binding = |name: &str, bits| PreHirBinding {
+                name: name.into(),
+                ty: uint(bits),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: None,
+            };
+            let mut func = PreHirFunction {
+                name: "wide_cast".into(),
+                locals: vec![
+                    binding("x", target),
+                    binding("y", 64),
+                    binding("z", 32),
+                    binding("low", 32),
+                ],
+                return_type: uint(32),
+                body: vec![
+                    PreHirStmt::Assign {
+                        origin: Default::default(),
+                        lhs: PreHirLValue::Var("x".into()),
+                        rhs,
+                    },
+                    // Only the low 32 bits of `x` are consumed.
+                    PreHirStmt::Assign {
+                        origin: Default::default(),
+                        lhs: PreHirLValue::Var("low".into()),
+                        rhs: cast(32, PreHirExpr::Var("x".into())),
+                    },
+                    PreHirStmt::Return(Some(PreHirExpr::Var("low".into())), Default::default()),
+                ],
+                ..Default::default()
+            };
+            apply_bit_consume_dead_code_pass(&mut func);
+            match &func.body[0] {
+                PreHirStmt::Assign { rhs, .. } => rhs.clone(),
+                other => panic!("the assignment survives: {other:?}"),
+            }
+        };
+
+        let all_ones = cast(128, PreHirExpr::Const(-1, uint(64)));
+        assert_eq!(simplified(128, all_ones.clone()), all_ones);
+        let from_register = cast(128, PreHirExpr::Var("y".into()));
+        assert_eq!(simplified(128, from_register.clone()), from_register);
+
+        // Control: the mask does cover a widening up to 64 bits.
+        assert_eq!(
+            simplified(64, cast(64, PreHirExpr::Var("z".into()))),
+            PreHirExpr::Var("z".into())
+        );
     }
 
     #[test]

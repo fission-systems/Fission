@@ -1351,6 +1351,16 @@ pub fn build_guarded_tail_execution_plan(
     let mut replacement_cache = GuardedTailReplacementCache::default();
     let mut exported_bindings = verification.exported_bindings.clone();
     exported_bindings.sort_by_key(|binding| binding.def_stmt_idx);
+    if !crate::guarded_tail::pure_hir::guarded_tail_merges_are_exact(
+        body,
+        idx,
+        &trial.witness,
+        &rewritten_middle,
+        &exported_bindings,
+    ) {
+        // The promoted `if` alone is already equivalent; keep every name.
+        exported_bindings.clear();
+    }
     let mut obsolete_defs = Vec::new();
 
     for binding_idx in 0..exported_bindings.len() {

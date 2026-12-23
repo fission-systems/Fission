@@ -167,7 +167,7 @@ impl EnvCapability {
                 ],
                 vec![
                     "crates/fission-emulator/src/interp.rs",
-                    "crates/fission-emulator/src/os/windows/hle.rs",
+                    "crates/fission-emulator/src/os/windows/hle/dispatch.rs",
                 ],
             ),
             _ => (
@@ -1290,7 +1290,7 @@ fn os_segment_capability(
         } else {
             (
                 "windows.dispatch_userop.segment",
-                "crates/fission-emulator/src/os/windows/hle.rs",
+                "crates/fission-emulator/src/os/windows/hle/dispatch.rs",
             )
         };
         let mut limitations = vec![
@@ -1487,7 +1487,11 @@ fn resolve_syscall_selection(language_id: &str, processor: &str) -> SyscallSelec
         || arch.name.starts_with("RISCV")
         || arch.name.starts_with("Loongarch")
         || arch.name.starts_with("LoongArch")
-        || arch.name.starts_with("ARM");
+        || arch.name.starts_with("ARM")
+        || arch.name.starts_with("s390x")
+        || arch.name.starts_with("PowerPC")
+        || arch.name.starts_with("MIPS")
+        || arch.name.starts_with("sparc");
     let explicit_x86 = is_x86_language
         && !is_compat32
         && matches!(bits, Some(32 | 64))
@@ -1621,7 +1625,7 @@ fn syscall_capability(
             ],
             evidence: vec![
                 "crates/fission-emulator/src/interp.rs",
-                "crates/fission-emulator/src/os/windows/hle.rs",
+                "crates/fission-emulator/src/os/windows/hle/dispatch.rs",
             ],
         },
     );
@@ -1913,22 +1917,22 @@ fn dispatch_catalog() -> Value {
         },
         "windows.dispatch_userop.segment": {
             "stage": "os_windows",
-            "source": "crates/fission-emulator/src/os/windows/hle.rs",
-            "function": "WindowsEnv::dispatch_userop",
+            "source": "crates/fission-emulator/src/os/windows/hle/dispatch.rs",
+            "function": "WindowsEnv::dispatch_userop_inner",
             "conditions": ["match userop_name in segment_fs | segment_gs | segment (any processor)"],
             "effect": "writes callother_result using TEB/segment base heuristic"
         },
         "windows.dispatch_userop.unhandled": {
             "stage": "os_windows",
-            "source": "crates/fission-emulator/src/os/windows/hle.rs",
-            "function": "WindowsEnv::dispatch_userop",
+            "source": "crates/fission-emulator/src/os/windows/hle/dispatch.rs",
+            "function": "WindowsEnv::dispatch_userop_inner",
             "conditions": ["no match after segment arm and processor handler returns false"],
             "effect": "logs unhandled, increments unhandled_userops; callother_result stays zero"
         },
         "windows.dispatch_hle.default_zero": {
             "stage": "os_windows",
-            "source": "crates/fission-emulator/src/os/windows/hle.rs",
-            "function": "WindowsEnv::dispatch_hle",
+            "source": "crates/fission-emulator/src/os/windows/hle/dispatch.rs",
+            "function": "WindowsEnv::dispatch_hle_inner",
             "conditions": ["unimplemented HLE name not handled by legacy/CRT dispatch"],
             "effect": "with strict_hle returns Unimplemented (converted to interpreter error); otherwise notes hle_miss, sets return value zero, and continues"
         },
@@ -2363,15 +2367,15 @@ mod tests {
         assert_eq!(x86.supported_domain["selected_abi"]["number_reg"], "RAX");
 
         let powerpc = classify_row(&row("PowerPC:BE:32:default", "PowerPC", "syscall"));
-        assert_eq!(powerpc.status, "unsupported");
-        assert_eq!(powerpc.environments["linux"].status, "unsupported");
+        assert_eq!(powerpc.status, "partial");
+        assert_eq!(powerpc.environments["linux"].status, "partial");
         assert!(powerpc.handler_present);
         assert_eq!(powerpc.fallback_reachability, "proven");
         assert_eq!(
             powerpc.supported_domain["abi_selection"],
-            "unsupported_syscall_abi"
+            "explicit_architecture"
         );
-        assert!(powerpc.supported_domain["selected_abi"].is_null());
+        assert_eq!(powerpc.supported_domain["selected_abi"]["number_reg"], "r0");
 
         let compat32 = classify_row(&row("x86:LE:64:compat32", "x86", "syscall"));
         assert_eq!(compat32.status, "unsupported");

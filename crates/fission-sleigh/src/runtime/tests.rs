@@ -631,6 +631,31 @@ fn powerpc_64_powerisa_lifts_iselgt_from_spec_template() {
     }
 }
 
+/// The ISA variants take `ldarx` from `ppc_isa.sinc`, which records the
+/// reservation's length and address; the classic `ldarx` in
+/// `ppc_instructions.sinc` must not replace it there.
+#[test]
+fn powerpc_64_powerisa_ldarx_records_the_reservation_length() {
+    for (language, bytes) in [
+        ("PowerPC:BE:64:A2ALT", [0x7c, 0x64, 0x28, 0xa8]),
+        ("PowerPC:LE:64:A2ALT", [0xa8, 0x28, 0x64, 0x7c]),
+    ] {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language(language).expect("PPC64 PowerISA runtime");
+        let (ops, length) = frontend
+            .decode_and_lift_with_len(&bytes, 0x1000)
+            .expect("PPC64 ldarx should lift from .sla ConstructTpl");
+        assert_eq!(length, 4, "{language}");
+        assert!(
+            ops.iter().any(|op| op
+                .inputs
+                .first()
+                .is_some_and(|input| input.is_constant && input.constant_val == 8)),
+            "{language}: RESERVE_LENGTH = 8 is missing: {ops:?}"
+        );
+    }
+}
+
 #[test]
 fn riscv_now_resolves_as_executable_candidate() {
     let frontend = RuntimeSleighFrontend::new_for_language("RISCV:LE:64:default")
@@ -1450,6 +1475,77 @@ fn cfg_blocks_preserve_terminal_return_delay_slot_and_internal_cbranch() {
     assert_eq!(blocks[0].ops[3].address, 0x204);
     assert_eq!(blocks[0].ops[4].opcode, PcodeOpcode::Return);
     assert!(blocks[0].successors.is_empty());
+}
+
+#[test]
+fn cfg_blocks_with_hosts_preserve_delay_slot_emitted_before_branch_and_at_block_start() {
+    // Models MIPS `j` / SPARC `ba` where the delay-slot op (at host + 4) is
+    // emitted BEFORE any op carrying the host PC:
+    //   block 0 (0x200): CBranch -> 0x218
+    //   block 1 (0x208): [0x20c delay slot] Copy r2 <- 7; [0x208 host] Branch -> 0x218
+    //   block 2 (0x210): [0x214 delay slot] Copy r2 <- 9; [0x210 host] Branch -> 0x218
+    //   block 3 (0x218): Return
+    // Without host addresses, both delay-slot ops are dropped (and at block
+    // start, 0x214 would even follow block 1's 0x208 terminator).
+    let ram = |offset: u64| Varnode {
+        space_id: 3,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ops = vec![
+        op(
+            0,
+            0x200,
+            PcodeOpcode::CBranch,
+            None,
+            vec![ram(0x210), var(0x20, 1)],
+        ),
+        op(
+            1,
+            0x20c,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![Varnode::constant(7, 4)],
+        ),
+        op(2, 0x208, PcodeOpcode::Branch, None, vec![ram(0x218)]),
+        op(
+            3,
+            0x214,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![Varnode::constant(9, 4)],
+        ),
+        op(4, 0x210, PcodeOpcode::Branch, None, vec![ram(0x218)]),
+        op(5, 0x218, PcodeOpcode::Return, None, vec![var(0x08, 4)]),
+    ];
+    let host_addresses = vec![0x200, 0x208, 0x208, 0x210, 0x210, 0x218];
+    let reachable = vec![0x200, 0x208, 0x210, 0x218];
+    let lengths = BTreeMap::from([(0x200, 8u64), (0x208, 8u64), (0x210, 8u64), (0x218, 4u64)]);
+    let blocks = build_cfg_blocks_with_hosts(
+        0x200,
+        &reachable,
+        &lengths,
+        ops,
+        &host_addresses,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &InstructionCfgHints::default(),
+    );
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert_eq!(blocks[1].start_address, 0x208);
+    assert_eq!(
+        blocks[1].ops.iter().map(|o| o.address).collect::<Vec<_>>(),
+        vec![0x20c, 0x208],
+        "delay slot before unconditional branch must stay in block 1"
+    );
+    assert_eq!(blocks[2].start_address, 0x210);
+    assert_eq!(
+        blocks[2].ops.iter().map(|o| o.address).collect::<Vec<_>>(),
+        vec![0x214, 0x210],
+        "delay slot at block entry must stay in block 2, not leak into block 1"
+    );
 }
 
 #[test]

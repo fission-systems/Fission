@@ -162,7 +162,6 @@ fn schema_list_and_capabilities_catalog_are_complete() {
         "info",
         "list",
         "decomp",
-        "quotient",
         "xrefs",
         "strings",
         "disasm",

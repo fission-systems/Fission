@@ -61,6 +61,79 @@ fn stdcall32_table_tells_zero_bytes_from_unknown() {
     assert!(Win64Cc.callee_pop_known("GetLogicalDriveStringsA"));
 }
 
+/// An stdcall API the table does not list is refused at run time, so every
+/// one the HLE implements for the unpacker states its size.
+#[test]
+fn stdcall32_table_lists_every_anti_analysis_api() {
+    for (bytes, names) in [
+        (
+            0,
+            &[
+                "GetForegroundWindow",
+                "GetVersion",
+                "GetTickCount",
+                "timeGetTime",
+            ][..],
+        ),
+        (
+            4,
+            &[
+                "CharLowerA",
+                "CharUpperA",
+                "GetVersionExA",
+                "GetVersionExW",
+                "RegCloseKey",
+                "RtlGetVersion",
+                "SetCurrentDirectoryA",
+                "SetCurrentDirectoryW",
+            ][..],
+        ),
+        (
+            8,
+            &[
+                "CharLowerBuffA",
+                "CharUpperBuffA",
+                "CreateToolhelp32Snapshot",
+                "FindWindowA",
+                "FindWindowW",
+                "GetCurrentDirectoryA",
+                "GetCurrentDirectoryW",
+                "IsBadReadPtr",
+                "IsBadWritePtr",
+                "Module32First",
+                "Module32Next",
+                "Process32First",
+                "Process32Next",
+                "lstrcmpiA",
+                "lstrcpy",
+            ][..],
+        ),
+        (
+            12,
+            &[
+                "GetClassNameA",
+                "GetClassNameW",
+                "GetWindowTextA",
+                "GetWindowTextW",
+                "LoadLibraryExA",
+                "LoadLibraryExW",
+                "RegOpenKeyA",
+                "RegOpenKeyW",
+            ][..],
+        ),
+        (
+            16,
+            &["FindWindowExA", "FindWindowExW", "NtQuerySystemInformation"][..],
+        ),
+        (20, &["RegOpenKeyExA", "RegOpenKeyExW"][..]),
+        (24, &["RegQueryValueExA", "RegQueryValueExW"][..]),
+    ] {
+        for name in names {
+            assert_eq!(win32_stdcall_pop_known(name), Some(bytes), "{name}");
+        }
+    }
+}
+
 #[test]
 fn from_language_id_selects_stdcall32_for_pe_and_cdecl32_for_elf() {
     let pe = LoadedBinaryBuilder::new("app.exe".into(), DataBuffer::Heap(Vec::new()))

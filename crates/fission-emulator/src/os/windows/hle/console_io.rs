@@ -3,21 +3,30 @@ use crate::core::Emulator;
 use crate::os::windows::files;
 use anyhow::Result;
 
-pub(in crate::os::windows) fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+/// How far a string that is copied or rewritten in guest memory is followed.
+pub(super) const STRING_BYTES_MAX: usize = 0x10_0000;
+
+/// The NUL-terminated string at `addr` as the guest stores it, without the
+/// NUL and cut at `limit` bytes. What is written back to the guest is taken
+/// from this: decoding it first would change its length.
+pub(super) fn read_string_bytes(emu: &mut Emulator, addr: u64, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut cur = addr;
-    loop {
+    while bytes.len() < limit {
         let b = emu.state.read_space(emu.state.ram_space(), cur, 1)?[0];
         if b == 0 {
             break;
         }
         bytes.push(b);
-        cur += 1;
-        if bytes.len() > 4096 {
-            break;
-        }
+        cur = cur.wrapping_add(1);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
+}
+
+pub(in crate::os::windows) fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+    Ok(String::from_utf8_lossy(&read_string_bytes(emu, addr, 4097)?).into_owned())
 }
 
 pub(in crate::os::windows) fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> {
@@ -344,20 +353,13 @@ pub(super) fn handle_read_console_a(emu: &mut Emulator) -> Result<()> {
     let p_chars_read = emu.read_arg(3)?;
     let _p_input_ctrl = emu.read_arg(4)?;
 
-    let data = emu.guest_stdin(chars_to_read);
+    let mut data = emu.guest_stdin(chars_to_read);
     let bytes_read = data.len();
 
     if bytes_read > 0 {
-        emu.hle_write(buf, &data[..bytes_read])?;
-        // Taint stdin bytes for symbolic execution
-        for i in 0..bytes_read {
-            let node = emu.solver.register_var(
-                format!("stdin_console_{}", buf + i as u64),
-                crate::bit_width_from_byte_size(1),
-            );
-            emu.state
-                .set_shadow_memory(emu.state.ram_space(), buf + i as u64, node);
-        }
+        emu.override_symbolic_stdin(0, &mut data);
+        emu.hle_write(buf, &data)?;
+        emu.mark_symbolic_stdin_range(buf, bytes_read, "stdin_console");
     }
     if p_chars_read != 0 {
         emu.hle_write(p_chars_read, &(bytes_read as u32).to_le_bytes())?;

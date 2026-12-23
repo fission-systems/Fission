@@ -13,12 +13,10 @@ pub(super) fn is_trivial_temp_name(name: &str) -> bool {
         || name.starts_with("bVar")
 }
 
-/// ABI primary-return register surface names used by materialize HW binding.
-pub(super) fn is_abi_return_register_name(name: &str) -> bool {
-    matches!(
-        name,
-        "al" | "ax" | "eax" | "rax" | "r0" | "x0" | "v0" | "a0" | "w0"
-    )
+/// Whether `name` is one of the convention's return-value registers
+/// (`PreHirFunction::abi_register_names.return_values`).
+pub(super) fn is_abi_return_register_name(name: &str, return_values: &[String]) -> bool {
+    fission_midend_core::abi_param::contains_name(return_values, name)
 }
 
 /// RHS safe to fold through `reg = rhs; return reg` → `return rhs`.

@@ -1,4 +1,4 @@
-use super::ArchInfo;
+use super::{ArchInfo, MipsNanMode};
 use anyhow::{Result, bail};
 use fission_loader::loader::LoadedBinary;
 
@@ -33,6 +33,14 @@ impl ArchInfo {
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
             s if s.contains("ARM:LE:32") => ArchInfo::arm32(),
             s if s.contains("ARM:BE:32") => ArchInfo::arm32be(),
+            // Release 6 fixes FCSR.NAN2008 to 1 (MD00083, FCSR).
+            s if s.starts_with("MIPS:") && s.contains("R6") => {
+                let base: Vec<&str> = s.split(':').take(3).collect();
+                ArchInfo {
+                    trunc_overflow: MipsNanMode::Nan2008.trunc_overflow(),
+                    ..Self::from_language_id(&base.join(":"), binary)?
+                }
+            }
             s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
             s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
             s if s.contains("MIPS:BE:64") => ArchInfo::mips64be(),

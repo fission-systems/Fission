@@ -1,3 +1,4 @@
+use super::lower_expr::constant_value;
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
@@ -109,7 +110,9 @@ impl<'a> PreviewBuilder<'a> {
                 .gpr_family_index_at(key.offset, key.size);
         }
         if is_unique_space_id(key.space_id) {
-            let name = crate::arch::x86::unique_x86_register_name(key.offset, key.size)?;
+            let name = self
+                .register_namer()
+                .x86_unique_register_name(key.offset, key.size)?;
             return crate::arch::x86::x86_gpr_family_index(name);
         }
         None
@@ -278,10 +281,10 @@ impl<'a> PreviewBuilder<'a> {
                 (1u64 << bits) - 1
             };
             let value = ((input.constant_val as u64) >> shift) & mask;
-            return Ok(Some(PreHirExpr::Const(
+            return Ok(Some(constant_value(&Varnode::constant(
                 value as i64,
-                type_from_size(requested.size, false),
-            )));
+                requested.size,
+            ))));
         }
         let input_storage_offset = if self.options.is_big_endian {
             input_size - input_lane_end

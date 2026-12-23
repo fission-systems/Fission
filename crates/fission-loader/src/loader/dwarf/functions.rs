@@ -9,6 +9,8 @@ use crate::loader::types::{
 use gimli::{DebuggingInformationEntry, DwAt, DwTag, EndianSlice, RunTimeEndian, UnitOffset};
 use std::collections::HashMap;
 
+use super::analyzer::referenced_die;
+
 /// Internal helper for building DwarfFunctionInfo during DFS
 struct FuncBuilder {
     address: u64,
@@ -99,10 +101,12 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         let mut chain = vec![entry.offset()];
         let mut current = entry.offset();
         for _ in 0..MAX_HOPS {
-            let Ok(die) = unit.entry(current) else { break };
-            let target = match die.attr_value(DwAt(0x47))? {
+            let Some(die) = referenced_die(unit, current)? else {
+                break;
+            };
+            let target = match die.attr_value(DwAt(0x47)) {
                 Some(gimli::AttributeValue::UnitRef(offset)) => Some(offset),
-                _ => match die.attr_value(DwAt(0x31))? {
+                _ => match die.attr_value(DwAt(0x31)) {
                     Some(gimli::AttributeValue::UnitRef(offset)) => Some(offset),
                     _ => None,
                 },
@@ -151,7 +155,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
     ) -> Result<DwarfFrameBase, gimli::Error> {
-        let Some(gimli::AttributeValue::Exprloc(expr)) = entry.attr_value(DwAt(0x40))? else {
+        let Some(gimli::AttributeValue::Exprloc(expr)) = entry.attr_value(DwAt(0x40)) else {
             return Ok(DwarfFrameBase::Unknown);
         };
         let mut ops = expr.operations(unit.encoding());
@@ -228,7 +232,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         let mut resolved_type = None;
         let mut byte_size = None;
         for offset in self.origin_chain(entry, unit)? {
-            let Ok(link) = unit.entry(offset) else {
+            let Some(link) = referenced_die(unit, offset)? else {
                 continue;
             };
             if name.is_empty() {
@@ -310,7 +314,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
         dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
     ) -> Result<DwarfLocation, gimli::Error> {
-        match entry.attr_value(DwAt(0x02))? {
+        match entry.attr_value(DwAt(0x02)) {
             Some(gimli::AttributeValue::Exprloc(expr)) => self.parse_location_expr(expr, unit),
             Some(
                 attr @ (gimli::AttributeValue::LocationListsRef(_)
@@ -497,7 +501,7 @@ mod location_list_tests {
         .build()
         .expect("build malformed-location fixture");
         let analyzer = DwarfAnalyzer::new(&binary);
-        let bytes = [0x50, 0xf0]; // DW_OP_reg0 followed by an invalid opcode.
+        let bytes = [0x50, 0x01]; // DW_OP_reg0 followed by an unassigned opcode.
         let expression = Expression(EndianSlice::new(&bytes, RunTimeEndian::Little));
         let encoding = Encoding {
             address_size: 8,
@@ -720,7 +724,8 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         // with EntriesTreeNode::children() consuming self
         let mut entries = unit.entries();
         let mut current_func: Option<FuncBuilder> = None;
-        let mut func_depth: isize = 0;
+        // The unit-relative depth of the current subprogram's own DIE.
+        let mut func_die_depth: isize = 0;
         // Stack of enclosing `DW_TAG_lexical_block` PC ranges, each tagged
         // with the `func_depth` value *at that block's own DIE* (mirrors
         // how `func_depth == 1` marks the subprogram's own depth below).
@@ -729,11 +734,11 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         // the stack is empty (declared directly under the function).
         let mut scope_stack: Vec<(isize, u64, u64)> = Vec::new();
 
-        while let Some((delta_depth, entry)) = entries.next_dfs()? {
+        while let Some(entry) = entries.next_dfs()? {
             if current_func.is_some() {
                 // We're inside a subprogram — track depth relative to the function DIE.
-                // `func_depth` was set to 1 *at* the subprogram's own tag (see below), so
-                // a direct child reports delta=+1 and lands at 2; staying at 1 means this
+                // `func_depth` is 1 at the subprogram's own tag, so a direct child
+                // is at 2; being at 1 means this
                 // entry is back at the subprogram's *own* depth -- a sibling, not a child
                 // (e.g. a trailing type DIE GCC places after a function's last real child,
                 // immediately followed by the next DW_TAG_subprogram). The threshold must
@@ -741,7 +746,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                 // wrongly treated as still "inside" the current subprogram, silently
                 // folding the next function's own tag (unmatched by any case in the
                 // children match below) and all of its params/locals into the current one.
-                func_depth += delta_depth;
+                let func_depth = entry.depth() - func_die_depth + 1;
 
                 if func_depth <= 1 {
                     // We've exited the subprogram — finalize it
@@ -825,7 +830,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                 let mut return_type = None;
                 let mut return_type_found = false;
                 for &offset in &chain {
-                    let Ok(link) = unit.entry(offset) else {
+                    let Some(link) = referenced_die(unit, offset)? else {
                         continue;
                     };
                     if raw_name.is_empty() {
@@ -834,7 +839,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                             .or(self.get_attr_string(&link, DwAt(0x03), &unit, &dwarf)?)
                             .unwrap_or_default();
                     }
-                    if !return_type_found && link.attr_value(DwAt(0x49))?.is_some() {
+                    if !return_type_found && link.attr_value(DwAt(0x49)).is_some() {
                         return_type = self.resolve_return_type_ref(&link, &unit, &type_cache)?;
                         return_type_found = true;
                     }
@@ -862,7 +867,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                     frame_base,
                     size,
                 });
-                func_depth = 1; // We're at depth 1 relative to this subprogram
+                func_die_depth = entry.depth();
             }
         }
 

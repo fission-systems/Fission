@@ -118,10 +118,9 @@ pub(super) fn scan_ghidra_patterns(
     // Phase 1: raw byte scan — collect (addr, (Option<usize>, bool)) where value is (min valid_code_min, requires_contiguous)
     let mut raw_hits: HashMap<(u64, bool), (Option<usize>, bool)> = HashMap::new();
 
-    // Build AhoCorasick automaton for the first contiguous block of fixed bytes
     let mut ac_patterns = Vec::new();
+    let mut prefix_to_index: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut pattern_map: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut current_ac_index = 0;
 
     for (i, pat) in patterns.iter().enumerate() {
         let mut prefix = Vec::new();
@@ -136,13 +135,13 @@ pub(super) fn scan_ghidra_patterns(
         if prefix.is_empty() {
             continue;
         }
-        // Find if this prefix already exists
-        if let Some(pos) = ac_patterns.iter().position(|p| p == &prefix) {
+        if let Some(&pos) = prefix_to_index.get(&prefix) {
             pattern_map.entry(pos).or_default().push(i);
         } else {
+            let pos = ac_patterns.len();
+            prefix_to_index.insert(prefix.clone(), pos);
             ac_patterns.push(prefix);
-            pattern_map.insert(current_ac_index, vec![i]);
-            current_ac_index += 1;
+            pattern_map.insert(pos, vec![i]);
         }
     }
 

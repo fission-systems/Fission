@@ -70,7 +70,7 @@ The emulator uses High-Level Emulation (HLE) rather than emulating an actual OS 
 | OS | HLE Handler | Key syscalls |
 |---|---|---|
 | Linux x86-64 | `os/linux/mod.rs` | `read`, `write`, `mmap`, `brk`, `exit_group`, `open`, `close`, `fstat`, `stat` |
-| Windows x86-64 | `os/windows/hle.rs` | `VirtualAlloc`, `HeapAlloc`, `WriteFile`, `ExitProcess`, and common NT stubs |
+| Windows x86-64 | `os/windows/hle.rs` and `os/windows/hle/` | `VirtualAlloc`, `HeapAlloc`, `WriteFile`, `ExitProcess`, and common NT stubs |
 | Bare Metal | `os/bare_metal/mod.rs` | Minimal: `semihosting` stubs only |
 
 HLE handlers can intercept function calls by name (via PLT/IAT hooks) or by recognized calling patterns.
@@ -264,13 +264,23 @@ pub struct SimulationManager {
 
 ### Current behavior and limits
 
-- `SimulationManager` solves each feasible fork and replays it from the
-  pre-step checkpoint with the solver model's input bytes installed (shadow is
-  preserved and Linux/Windows read paths apply replay overrides). If replay
-  does not stop at the same branch side/target, the forced-PC state is marked
-  unverified, parked in `unverified`, and never explored or reported as
-  `found`; `replay_fallbacks`/`reasons` count the event. Emulator run errors
-  are parked in `errored`, not `deadended`.
+- `SimulationManager` solves each feasible fork and replays it from the start
+  of the exploration with the solver model's input bytes (Linux and Windows
+  reads of standard input deliver them by position in the stream; bytes that
+  were symbolic before the start are written in place, shadow preserved). The
+  replay has to take every branch of the path in order. If it does not, the
+  forced-PC state is marked unverified, parked in `unverified`, and never
+  explored or reported as `found`; `replay_fallbacks`/`reasons` count the
+  event. Emulator run errors are parked in `errored`, not `deadended`. The
+  cost of a fork grows with the length of its path.
+- A symbolic branch inside an instruction (`bsf`, `cmpxchg`) is a branch like
+  any other, once per turn of a loop. A run stops at the end of the
+  instruction, after the rest of its p-code. One step tries at most 256 paths
+  for one state; the rest are parked in `undecided` and counted under
+  `fork_limit`.
+- A p-code op with no symbolic model gives a concrete result, and
+  `metrics.shadow_dependencies_dropped` counts it under its name: with an
+  entry there, path conditions may miss a dependency on the input.
 - `SymbolicAddressPolicy` (default `Concretize { max_targets: 16 }`) handles
   symbolic LOAD/STORE addresses by enumerating bounded solver candidates and
   building ITE memory expressions; too many candidates fall back to the

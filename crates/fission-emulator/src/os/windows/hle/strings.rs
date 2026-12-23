@@ -1,12 +1,11 @@
-use super::console_io::read_string;
+use super::console_io::{STRING_BYTES_MAX, read_string, read_string_bytes};
 use crate::core::Emulator;
 use anyhow::Result;
 
 pub(super) fn handle_lstrcpy_a(emu: &mut Emulator) -> Result<()> {
     let dst = emu.read_arg(0)?;
     let src = emu.read_arg(1)?;
-    let s = read_string(emu, src)?;
-    let mut bytes = s.into_bytes();
+    let mut bytes = read_string_bytes(emu, src, STRING_BYTES_MAX)?;
     bytes.push(0);
     emu.hle_write(dst, &bytes)?;
     emu.write_return_val(dst)?;
@@ -16,11 +15,10 @@ pub(super) fn handle_lstrcpy_a(emu: &mut Emulator) -> Result<()> {
 pub(super) fn handle_lstrcat_a(emu: &mut Emulator) -> Result<()> {
     let dst = emu.read_arg(0)?;
     let src = emu.read_arg(1)?;
-    let d = read_string(emu, dst)?;
-    let s = read_string(emu, src)?;
-    let mut bytes = format!("{}{}", d, s).into_bytes();
+    let end = read_string_bytes(emu, dst, STRING_BYTES_MAX)?.len() as u64;
+    let mut bytes = read_string_bytes(emu, src, STRING_BYTES_MAX)?;
     bytes.push(0);
-    emu.hle_write(dst, &bytes)?;
+    emu.hle_write(dst.wrapping_add(end), &bytes)?;
     emu.write_return_val(dst)?;
     Ok(())
 }
@@ -68,6 +66,38 @@ pub(super) fn handle_strcmp(emu: &mut Emulator, limit: Option<u64>) -> Result<()
     let limit = (limit != u64::MAX).then_some(limit);
     let symbolic = crate::os::linux::libc::symbolic_compare(emu, a, b, limit, true);
     crate::os::linux::libc::write_symbolic_or_concrete_return(emu, result as u64, symbolic)
+}
+
+/// `lstrcmpiA(a, b)` / `_stricmp(a, b)`: ASCII case-insensitive compare.
+pub(super) fn handle_stricmp(emu: &mut Emulator) -> Result<()> {
+    let a = emu.read_arg(0).unwrap_or(0);
+    let b = emu.read_arg(1).unwrap_or(0);
+    let space = emu.state.ram_space();
+    let mut result: i64 = 0;
+    let mut i = 0u64;
+    while i <= 0x10_0000 {
+        let left = emu
+            .state
+            .read_space(space, a.wrapping_add(i), 1)
+            .map(|v| v[0])
+            .unwrap_or(0)
+            .to_ascii_lowercase();
+        let right = emu
+            .state
+            .read_space(space, b.wrapping_add(i), 1)
+            .map(|v| v[0])
+            .unwrap_or(0)
+            .to_ascii_lowercase();
+        if left != right {
+            result = left as i64 - right as i64;
+            break;
+        }
+        if left == 0 {
+            break;
+        }
+        i += 1;
+    }
+    emu.write_return_val(result as u64)
 }
 
 /// `strrchr(s, c)` -- the *last* occurrence, which is what a path split uses.

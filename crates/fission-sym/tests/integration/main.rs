@@ -4,6 +4,7 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod concolic_state_isolation;
+mod exhaustive_inputs;
 mod explore;
 mod path_sat_prune;
 mod techniques;

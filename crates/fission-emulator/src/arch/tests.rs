@@ -62,6 +62,21 @@ fn hexagon_abi_registers_follow_its_cspec() {
 }
 
 #[test]
+fn mips_conversion_overflow_follows_the_release() {
+    for (lang_id, expected) in [
+        ("MIPS:BE:32:default", TruncOverflow::SignedMaximum),
+        ("MIPS:LE:32:micro", TruncOverflow::SignedMaximum),
+        ("MIPS:LE:64:default", TruncOverflow::SignedMaximum),
+        ("MIPS:BE:32:R6", TruncOverflow::SaturateSigned),
+        ("MIPS:LE:64:R6", TruncOverflow::SaturateSigned),
+        ("MIPS:BE:64:64-32R6addr", TruncOverflow::SaturateSigned),
+    ] {
+        let info = ArchInfo::from_language_id(lang_id, None).expect(lang_id);
+        assert_eq!(info.trunc_overflow, expected, "{lang_id}");
+    }
+}
+
+#[test]
 fn from_language_id_resolves_be_and_rare_architectures() {
     for (lang_id, expected_endian, expected_ptr) in [
         ("AARCH64:BE:64:v8A", Endianness::Big, 8),

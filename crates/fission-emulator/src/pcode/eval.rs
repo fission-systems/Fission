@@ -1,8 +1,9 @@
 use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
 use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_normal_or_zero};
 use crate::pcode::state::MachineState;
-use crate::softfloat::{self, Format};
+use crate::softfloat::{self, Format, IntegralRound};
 use anyhow::Result;
+use fission_pcode_ir::ExtendedOp;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 /// The flat op index a resolved intra-block branch names.
@@ -222,7 +223,8 @@ impl<'a> Evaluator<'a> {
     /// 64 -- goes through `try_step_wide_bytes` one little-endian byte at a time.
     pub(crate) fn read_varnode_u128(&mut self, vn: &Varnode) -> Result<u128> {
         if vn.is_constant {
-            return Ok(truncate_u128(vn.constant_val as i128 as u128, vn.size));
+            // A p-code constant is an unsigned 64-bit offset, zero-extended when the varnode is wider.
+            return Ok(truncate_u128(u128::from(vn.constant_val as u64), vn.size));
         }
         let data = self
             .state
@@ -585,6 +587,21 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// An operation of the extended set, on values of any width. The first
+    /// input of a `CALLOTHER` names the operation.
+    pub(crate) fn extended(&mut self, extended: ExtendedOp, op: &PcodeOp) -> Result<()> {
+        let operands = op.inputs.iter().skip(1);
+        let operands: Vec<Vec<u8>> = operands
+            .map(|vn| self.read_wide_le(vn))
+            .collect::<Result<_>>()?;
+        let operands: Vec<&[u8]> = operands.iter().map(Vec::as_slice).collect();
+        let Some(out) = &op.output else {
+            return Ok(()); // a value nobody asked for
+        };
+        let value = extended.evaluate(&operands, out.size as usize)?;
+        self.write_wide_le(out, &value)
+    }
+
     fn read_shift_count(&mut self, vn: &Varnode) -> Result<Option<usize>> {
         let bytes = self.read_wide_le(vn)?;
         if bytes.iter().skip(8).any(|&b| b != 0) {
@@ -805,7 +822,8 @@ impl<'a> Evaluator<'a> {
         let big_endian = self.state.spaces_layout.big_endian;
         let bytes = crate::pcode::state::encode_u64(val, size, big_endian);
         let offset = if big_endian {
-            vn.offset + u64::from(vn.size) - size as u64
+            // The skipped high bytes first: the varnode's own end can be 2^64.
+            vn.offset + (u64::from(vn.size) - size as u64)
         } else {
             vn.offset
         };
@@ -1475,6 +1493,69 @@ impl<'a> Evaluator<'a> {
         self.write_float_bits(out, res)
     }
 
+    /// `fused_multiply_add(a, b, c)`: `a * b + c` (`fused_multiply_sub`:
+    /// `a * b - c`) rounded once, to the output's format, refused where this architecture's NaN rules are
+    /// unchecked. `op` is the `CALLOTHER`, whose first input is the userop.
+    pub(crate) fn fused_multiply_add(&mut self, op: &PcodeOp, subtract: bool) -> Result<u128> {
+        let ([_, a, b, c], Some(out)) = (op.inputs.as_slice(), op.output.as_ref()) else {
+            anyhow::bail!("fused_multiply_add takes three operands and has a result");
+        };
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
+        let mut inputs = [(0, 0); 3];
+        for (slot, vn) in inputs.iter_mut().zip([a, b, c]) {
+            *slot = (vn.size, self.read_float_bits(vn)?);
+        }
+        self.refuse_an_unverified_nan_propagation(op.opcode, &inputs)?;
+        let same = inputs.iter().all(|&(size, _)| size == a.size);
+        let formats = Format::from_size(a.size).zip(Format::from_size(out.size));
+        // A NaN addend propagates with its own sign (Power ISA 4.6.6.2).
+        if let Some((src, _)) = formats
+            && subtract
+            && !softfloat::is_nan(src, inputs[2].1)
+        {
+            inputs[2].1 ^= 1 << (c.size * 8 - 1);
+        }
+        let res = formats
+            .filter(|_| same)
+            .and_then(|(src, dst)| {
+                let nans = (self.nan_policy, self.default_nan);
+                softfloat::fused_multiply_add(src, dst, nans, inputs.map(|i| i.1))
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "fused_multiply_add: no float format for {inputs:?} -> {}",
+                    out.size
+                )
+            })?;
+        self.refuse_an_unverified_default_nan(op.opcode, out.size, res, &inputs)?;
+        Ok(res)
+    }
+
+    /// `roundeven(x)` and `round_to_integral(x, mode)`: `x` rounded to an
+    /// integral value of its format, a NaN quieted. Mode 0 is nearest even,
+    /// 1 zero, 2 up, 3 down: the MIPS, LoongArch and Power ISA encoding.
+    pub(crate) fn round_to_integral(&mut self, op: &PcodeOp) -> Result<u128> {
+        let (x, mode) = match op.inputs.as_slice() {
+            [_, x] => (x, 0),
+            [_, x, mode] => (x, self.read_varnode_u64(mode)?),
+            _ => anyhow::bail!("rounding to integral takes a value and at most a mode"),
+        };
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
+        let mode = match mode {
+            0 => IntegralRound::NearestEven,
+            1 => IntegralRound::Truncate,
+            2 => IntegralRound::Ceil,
+            3 => IntegralRound::Floor,
+            _ => anyhow::bail!("round_to_integral: no rounding mode {mode}"),
+        };
+        let same = op.output.as_ref().is_some_and(|out| out.size == x.size);
+        let fmt = Format::from_size(x.size)
+            .filter(|_| same)
+            .ok_or_else(|| anyhow::anyhow!("rounding to integral: no float format for {op:?}"))?;
+        let bits = self.read_float_bits(x)?;
+        Ok(softfloat::round_integral(fmt, mode, bits))
+    }
+
     fn eval_float_unop(&mut self, op: &PcodeOp, fop: FloatUnOp) -> Result<()> {
         let out = op.output.as_ref().expect("Float unary op must have output");
         self.refuse_unmodelled_float_arithmetic(op.opcode)?;
@@ -1967,6 +2048,20 @@ fn x87_arithmetic_status(
 mod endian_tests {
     use super::*;
 
+    /// A constant's value is its 64 bits: a wider read adds zeros, as the byte-wise
+    /// reader does, whatever bit 63 is.
+    #[test]
+    fn a_wide_constant_read_is_zero_extended() {
+        let mut state = MachineState::new();
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+        let constant = Varnode::constant(i64::MIN | 5, 16);
+        assert_eq!(
+            eval.read_varnode_u128(&constant).unwrap(),
+            0x8000_0000_0000_0005
+        );
+    }
+
     /// A big-endian guest keeps a register's most significant byte at its
     /// lowest offset: the 4-byte varnode at the register's offset is the high
     /// half, the one at offset + 4 the low half.
@@ -2003,5 +2098,39 @@ mod endian_tests {
             eval.read_varnode_u64(&full).expect("read updated full"),
             0x0102_0304_aabb_ccdd
         );
+    }
+
+    /// The last eight bytes of a space are addressable: the varnode's end is
+    /// 2^64, which no `u64` holds, but none of its bytes is past it.
+    #[test]
+    fn big_endian_write_ends_at_the_top_of_a_space() {
+        let layout = MachineState::new().spaces_layout;
+        for (space_id, size) in [
+            (layout.register, 8),
+            (layout.unique, 3),
+            (layout.ram, 8),
+            (layout.ram, 1),
+        ] {
+            let mut state = MachineState::new();
+            state.spaces_layout.big_endian = true;
+            let mut solver = fission_solver::Solver::new();
+            let out = Varnode {
+                space_id,
+                offset: 0u64.wrapping_sub(u64::from(size)),
+                size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            Evaluator::new(&mut state, &mut solver)
+                .write_varnode_u64(&out, 0x1122_3344_5566_7788)
+                .expect("write the last bytes");
+            assert_eq!(
+                state
+                    .read_space(space_id, out.offset, size as usize)
+                    .expect("read back"),
+                0x1122_3344_5566_7788u64.to_be_bytes()[8 - size as usize..],
+                "space {space_id}, {size} bytes"
+            );
+        }
     }
 }

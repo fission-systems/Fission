@@ -2,6 +2,7 @@ mod console_io;
 mod dispatch;
 mod memory_and_crt;
 mod modules;
+mod seh;
 mod strings;
 #[cfg(test)]
 mod tests;
@@ -15,11 +16,13 @@ use crate::os::env::{HleResult, OsEnvironment};
 use crate::os::windows::crt_data::CrtGlobals;
 use crate::os::windows::heap::DummyHeap;
 use crate::os::windows::imports::{ImportTable, SharedImportTable};
+use crate::os::windows::ldr::MappedDlls;
 use crate::os::windows::legacy_api::LegacyState;
 use crate::os::windows::threads::{StartConvention, WindowsThreads};
 use crate::pcode::state::MachineState;
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
+use seh::{STATUS_ILLEGAL_INSTRUCTION, raise_x86_32_seh_at};
 use std::sync::Mutex;
 
 /// The one instant this process believes it started at: 2026-01-01T00:00:00Z.
@@ -92,6 +95,12 @@ struct InitTermCall {
 pub struct WindowsEnv {
     pub heap: Mutex<DummyHeap>,
     imports: SharedImportTable,
+    /// The synthetic system DLLs and where each is mapped: what a module
+    /// handle names.
+    dlls: Mutex<MappedDlls>,
+    /// What `SetCurrentDirectory*` last stored.
+    /// As `SetCurrentDirectoryA` was given it; UTF-8 when set by the wide call.
+    current_dir: Mutex<Vec<u8>>,
     /// `_initterm` calls in progress, innermost last.
     initterm: Mutex<Vec<InitTermCall>>,
     /// Built when imports are patched, because the IAT points into it.
@@ -102,6 +111,20 @@ pub struct WindowsEnv {
     threads: Mutex<WindowsThreads>,
     /// `Local*`/`Global*` lock counts. See `os::windows::legacy_api`.
     pub(super) legacy: Mutex<LegacyState>,
+    /// Active 32-bit SEH handler invocations waiting on `FissionSehReturn`.
+    seh_frames: Mutex<Vec<SehInvocation>>,
+}
+
+#[derive(Debug, Clone)]
+struct SehInvocation {
+    context_ptr: u64,
+    exc_record_ptr: u64,
+    /// Where the handler's arguments are, reused for the next handler.
+    frame_sp: u64,
+    /// The registration record after the one whose handler is running.
+    next_record: u32,
+    /// Handlers called for this exception so far.
+    depth: u32,
 }
 
 /// A 32-bit guest called an import the emulator has no handler for, and the
@@ -138,11 +161,14 @@ impl WindowsEnv {
         Self {
             heap: Mutex::new(DummyHeap::new(0x20000000)), // Dummy heap base
             imports: Mutex::new(ImportTable::default()),
+            dlls: Mutex::new(MappedDlls::default()),
+            current_dir: Mutex::new(b"C:\\".to_vec()),
             initterm: Mutex::new(Vec::new()),
             crt_globals: Mutex::new(None),
             image: Mutex::new(None),
             threads: Mutex::new(WindowsThreads::default()),
             legacy: Mutex::new(LegacyState::default()),
+            seh_frames: Mutex::new(Vec::new()),
         }
     }
 }
@@ -262,11 +288,14 @@ impl Default for WindowsEnv {
 struct WindowsEnvSnapshot {
     heap: DummyHeap,
     imports: ImportTable,
+    dlls: MappedDlls,
+    current_dir: Vec<u8>,
     initterm: Vec<InitTermCall>,
     crt_globals: Option<CrtGlobals>,
     image: Option<(u64, u64, bool, String)>,
     threads: WindowsThreads,
     legacy: LegacyState,
+    seh_frames: Vec<SehInvocation>,
 }
 
 impl OsEnvironment for WindowsEnv {
@@ -277,6 +306,12 @@ impl OsEnvironment for WindowsEnv {
             heap: self.heap.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             imports: self
                 .imports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            dlls: self.dlls.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            current_dir: self
+                .current_dir
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
@@ -297,6 +332,11 @@ impl OsEnvironment for WindowsEnv {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
+            seh_frames: self
+                .seh_frames
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         })))
     }
 
@@ -307,9 +347,12 @@ impl OsEnvironment for WindowsEnv {
                 std::mem::size_of::<WindowsEnvSnapshot>()
                     + saved.heap.allocations.len() * 48
                     + saved.imports.approx_bytes()
+                    + saved.dlls.approx_bytes()
+                    + saved.current_dir.len()
                     + saved.initterm.len() * std::mem::size_of::<InitTermCall>()
                     + saved.threads.approx_bytes()
                     + saved.legacy.locks.len() * 48
+                    + saved.seh_frames.len() * std::mem::size_of::<SehInvocation>()
             })
     }
 
@@ -332,11 +375,14 @@ impl OsEnvironment for WindowsEnv {
         };
         *self.heap.lock().unwrap_or_else(|e| e.into_inner()) = saved.heap.clone();
         *self.imports.lock().unwrap_or_else(|e| e.into_inner()) = saved.imports.clone();
+        *self.dlls.lock().unwrap_or_else(|e| e.into_inner()) = saved.dlls.clone();
+        *self.current_dir.lock().unwrap_or_else(|e| e.into_inner()) = saved.current_dir.clone();
         *self.initterm.lock().unwrap_or_else(|e| e.into_inner()) = saved.initterm.clone();
         *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = saved.crt_globals;
         *self.image.lock().unwrap_or_else(|e| e.into_inner()) = saved.image.clone();
         *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = saved.threads.clone();
         *self.legacy.lock().unwrap_or_else(|e| e.into_inner()) = saved.legacy.clone();
+        *self.seh_frames.lock().unwrap_or_else(|e| e.into_inner()) = saved.seh_frames.clone();
         Ok(())
     }
 
@@ -369,7 +415,7 @@ impl OsEnvironment for WindowsEnv {
             inner.is_64bit,
             exe_name.to_string(),
         ));
-        crate::os::windows::ldr::install(
+        let dlls = crate::os::windows::ldr::install(
             state,
             inner.is_64bit,
             inner.image_base,
@@ -377,7 +423,24 @@ impl OsEnvironment for WindowsEnv {
             inner.entry_point,
             exe_name,
             &mut imports,
-        )
+        )?;
+        *self.dlls.lock().unwrap_or_else(|e| e.into_inner()) = dlls;
+        Ok(())
+    }
+
+    fn prepare_emulated_unpack(
+        &self,
+        state: &mut MachineState,
+        binary: &LoadedBinary,
+    ) -> Result<std::collections::BTreeMap<u64, u64>> {
+        if binary.format != "PE" {
+            return Ok(Default::default());
+        }
+        let imports = self.imports.lock().unwrap_or_else(|e| e.into_inner());
+        self.dlls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .redirect_iat(state, binary, &imports)
     }
 
     fn resolve_stub(&self, _binary: &LoadedBinary, magic_addr: u64) -> Option<String> {
@@ -385,6 +448,17 @@ impl OsEnvironment for WindowsEnv {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .resolve(magic_addr)
+    }
+
+    fn describe_import_stub(
+        &self,
+        _binary: &LoadedBinary,
+        magic_addr: u64,
+    ) -> Option<(Option<String>, String)> {
+        self.imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .describe(magic_addr)
     }
 
     fn magic_range(&self) -> (u64, u64) {
@@ -396,6 +470,17 @@ impl OsEnvironment for WindowsEnv {
 
     fn dispatch_hle(&self, emu: &mut Emulator, func_name: &str) -> Result<HleResult> {
         self.dispatch_hle_inner(emu, func_name)
+    }
+
+    fn dispatch_illegal_instruction(
+        &self,
+        emu: &mut Emulator,
+        fault_pc: u64,
+    ) -> Result<Option<u64>> {
+        if emu.arch.pointer_size == 4 && emu.arch.name.starts_with("x86:") {
+            return raise_x86_32_seh_at(emu, self, STATUS_ILLEGAL_INSTRUCTION, fault_pc);
+        }
+        Ok(None)
     }
 
     fn dispatch_userop(

@@ -1278,6 +1278,35 @@ fn bitop_with_pointer_var_does_not_corrupt_member_or_prefixed_identifiers() {
 }
 
 #[test]
+fn reading_a_local_through_its_address_keeps_the_address_operator() {
+    let bits = HirExpr::Load {
+        ptr: Box::new(HirExpr::AddressOfLocal("x".to_string())),
+        ty: NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+    };
+    let function = HirFunction {
+        name: "float_bits".to_string(),
+        params: vec![NirBinding {
+            name: "x".to_string(),
+            ty: NirType::Float { bits: 32 },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        body: vec![HirStmt::Return(Some(bits), Default::default())],
+        ..Default::default()
+    };
+    let rendered = print_hir_function(&function);
+    assert!(rendered.contains("return *(uint *)(&x);"), "{rendered}");
+}
+
+#[test]
 fn float_typed_constants_render_as_round_tripping_floating_literals() {
     let f64_ty = NirType::Float { bits: 64 };
     let f32_ty = NirType::Float { bits: 32 };
@@ -1292,7 +1321,7 @@ fn float_typed_constants_render_as_round_tripping_floating_literals() {
         (
             (-9223372036854775808.0_f64).to_bits() as i64,
             &f64_ty,
-            "-9223372036854776000.0",
+            "-9.223372036854776e18",
         ),
         (0_i64, &f64_ty, "0.0"),
         (0x8000_0000_0000_0000_u64 as i64, &f64_ty, "-0.0"),
@@ -1322,6 +1351,12 @@ fn float_typed_constants_render_as_round_tripping_floating_literals() {
             &f64_ty,
             "__builtin_nans(\"0x2a\")",
         ),
+        // Magnitudes whose plain spelling is mostly zeros.
+        ((1e300_f64).to_bits() as i64, &f64_ty, "1e300"),
+        ((-2.5e-9_f64).to_bits() as i64, &f64_ty, "-2.5e-9"),
+        ((1e15_f64).to_bits() as i64, &f64_ty, "1000000000000000.0"),
+        ((0.00001_f64).to_bits() as i64, &f64_ty, "0.00001"),
+        ((1e30_f32).to_bits() as i64, &f32_ty, "1e30f"),
         ((1.5_f32).to_bits() as i64, &f32_ty, "1.5f"),
         (0_i64, &f32_ty, "0.0f"),
         (0x8000_0000_u32 as i64, &f32_ty, "-0.0f"),
@@ -1711,4 +1746,54 @@ fn signed_compare_casts_nothing_when_the_comparison_width_is_unknown() {
         printed.contains("(long long)(uint)narrow < wide"),
         "{printed}"
     );
+}
+
+/// `(unsigned __int128)-1` is all 128 bits; the constant widened here is the
+/// low 64.
+#[test]
+fn a_widened_unsigned_constant_is_not_spelled_as_a_negative_number() {
+    let u128 = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let cast = |to: &NirType| HirExpr::Cast {
+        ty: to.clone(),
+        expr: Box::new(HirExpr::Const(-1, u64_ty())),
+    };
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    for (ty, expected) in [
+        (u128, "(unsigned __int128)0xffffffffffffffffULL"),
+        (
+            NirType::Aggregate {
+                size: 32,
+                fields: Vec::new(),
+            },
+            "(undefined32)0xffffffffffffffffULL",
+        ),
+    ] {
+        let expr = cast(&ty);
+        assert_eq!(print_expr_prec(&expr, 0, 0), expected);
+        assert_eq!(print_expr_prec_ctx(&expr, 0, 0, &ctx), expected);
+    }
+    assert_eq!(print_expr(&cast(&u64_ty())), "(unsigned long long)-1");
+}
+
+#[test]
+fn a_shifted_wide_constant_keeps_its_width() {
+    let u128 = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let count = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let shift = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Const(0xffff_ffff, u128.clone())),
+        rhs: Box::new(HirExpr::Const(64, count)),
+        ty: u128,
+    };
+    assert_eq!(print_expr(&shift), "(unsigned __int128)4294967295 << 64");
 }

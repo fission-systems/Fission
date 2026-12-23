@@ -64,6 +64,36 @@ pub fn load_construct_templates_from_sla_stream(
     })
 }
 
+/// Register and userop tables decoded from a `.sla` image without decoding
+/// constructor templates or decision trees.
+pub struct CompiledSlaRuntimeMaps {
+    pub register_map:
+        std::collections::BTreeMap<String, crate::compiler::ir::CompiledResolvedVarnode>,
+    pub userops: std::collections::BTreeMap<u32, String>,
+}
+
+/// Decode only the register and userop tables from an already-inflated `.sla`
+/// element stream (the bytes after `sla\x04`).
+pub fn load_runtime_maps_from_sla_stream(
+    path: impl AsRef<Path>,
+    stream: &[u8],
+) -> Result<CompiledSlaRuntimeMaps> {
+    let path = path.as_ref();
+    if stream.is_empty() {
+        return Err(anyhow!("compiled SLEIGH stream is empty: {path:?}"));
+    }
+    decode_runtime_maps(path, GHIDRA_SLA_FORMAT_VERSION, stream)
+}
+
+/// Decode only the register and userop tables from raw `.sla` bytes.
+pub fn load_runtime_maps_from_sla_bytes(
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+) -> Result<CompiledSlaRuntimeMaps> {
+    let artifact = decode_compiled_sla(path.as_ref().to_path_buf(), bytes)?;
+    decode_runtime_maps(&artifact.path, artifact.version, &artifact.payload)
+}
+
 /// The packed element stream of a `.sla` image: its bytes after the
 /// `sla\x04` header, inflated.
 pub(crate) fn inflate_sla_image(image: &[u8]) -> Result<Vec<u8>> {

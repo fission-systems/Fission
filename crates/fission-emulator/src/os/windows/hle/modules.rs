@@ -1,5 +1,5 @@
 use super::WindowsEnv;
-use super::console_io::{read_string, read_wide_string};
+use super::console_io::{read_string, read_string_bytes, read_wide_string};
 use super::memory_and_crt::{heap_alloc_mapped, write_ptr};
 use crate::core::Emulator;
 use anyhow::Result;
@@ -26,7 +26,11 @@ pub(super) fn resolve_module_handle(env: &WindowsEnv, name: Option<&str>, is_64b
             return base;
         }
     }
-    crate::os::windows::ldr::module_base(raw, is_64bit).unwrap_or(0)
+    env.dlls
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .base_of(raw, is_64bit)
+        .unwrap_or(0)
 }
 
 /// The bytes the loader maps for an image whose last section ends at `size`:
@@ -43,7 +47,11 @@ pub(super) fn resolve_module_from_address(env: &WindowsEnv, address: u64, is_64b
     {
         return base;
     }
-    crate::os::windows::ldr::module_containing(address, is_64bit).unwrap_or(0)
+    env.dlls
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .containing(address, is_64bit)
+        .unwrap_or(0)
 }
 
 pub(super) fn handle_get_module_handle_a(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
@@ -155,11 +163,19 @@ pub(super) fn handle_get_proc_address(emu: &mut Emulator, env: &WindowsEnv) -> R
     } else {
         read_string(emu, name_ptr)?
     };
+    // The handle may come from `LoadLibrary*`, `GetModuleHandle*` or a walk
+    // of the loader's module list.
+    let module = env
+        .dlls
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .name_at(h_module, emu.arch.pointer_size >= 8)
+        .map(str::to_string);
     let magic = env
         .imports
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .alloc_stub(&proc_name);
+        .alloc_stub_with_module(&proc_name, module);
     tracing::info!(
         "GetProcAddress(0x{:X}, \"{}\") -> trampoline 0x{:X}",
         h_module,
@@ -317,6 +333,79 @@ pub(super) fn handle_directory_a(emu: &mut Emulator, path: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn handle_current_directory_a(emu: &mut Emulator, path: &[u8]) -> Result<()> {
+    let size = emu.read_arg(0)? as u32 as usize;
+    let buf = emu.read_arg(1)?;
+    let (bytes, ret) = directory_reply(path, size);
+    if buf != 0 && !bytes.is_empty() {
+        emu.hle_write(buf, &bytes)?;
+    }
+    emu.write_return_val(ret)?;
+    Ok(())
+}
+
+pub(super) fn handle_current_directory_w(emu: &mut Emulator, path: &str) -> Result<()> {
+    let size = emu.read_arg(0)? as u32 as usize;
+    let buf = emu.read_arg(1)?;
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    let (units, ret) = directory_reply(&wide, size);
+    if buf != 0 && !units.is_empty() {
+        let bytes: Vec<u8> = units.iter().flat_map(|c| c.to_le_bytes()).collect();
+        emu.hle_write(buf, &bytes)?;
+    }
+    emu.write_return_val(ret)?;
+    Ok(())
+}
+
+/// `SetCurrentDirectory*(path)`: only an absolute path is stored; a relative
+/// one is refused rather than reported as a change that did not happen.
+pub(super) fn handle_set_current_directory(
+    emu: &mut Emulator,
+    env: &WindowsEnv,
+    wide: bool,
+) -> Result<()> {
+    const ERROR_PATH_NOT_FOUND: u32 = 3;
+    const ERROR_FILENAME_EXCED_RANGE: u32 = 206;
+    const MAX_PATH: usize = 260;
+    let addr = emu.read_arg(0)?;
+    let path = if addr == 0 {
+        Vec::new()
+    } else if wide {
+        read_wide_string(emu, addr)?.into_bytes()
+    } else {
+        read_string_bytes(emu, addr, 4097)?
+    };
+    let drive_absolute = path.len() >= 3
+        && path[0].is_ascii_alphabetic()
+        && path[1] == b':'
+        && matches!(path[2], b'\\' | b'/');
+    if !drive_absolute && !path.starts_with(b"\\\\") {
+        emu.win_last_error = ERROR_PATH_NOT_FOUND;
+        return emu.write_return_val(0);
+    }
+    // ANSI paths are counted in bytes, wide ones in UTF-16 units.
+    let chars = if wide {
+        String::from_utf8_lossy(&path).encode_utf16().count()
+    } else {
+        path.len()
+    };
+    if chars >= MAX_PATH {
+        emu.win_last_error = ERROR_FILENAME_EXCED_RANGE;
+        return emu.write_return_val(0);
+    }
+    let end = path
+        .iter()
+        .rposition(|&b| b != b'\\' && b != b'/')
+        .map_or(0, |at| at + 1);
+    let mut stored = path[..end].to_vec();
+    if stored.len() == 2 {
+        stored.push(b'\\');
+    }
+    *env.current_dir.lock().unwrap_or_else(|e| e.into_inner()) = stored;
+    emu.win_last_error = 0;
+    emu.write_return_val(1)
+}
+
 pub(super) fn handle_directory_w(emu: &mut Emulator, path: &str) -> Result<()> {
     let buf = emu.read_arg(0)?;
     let size = emu.read_arg(1)? as u32 as usize;
@@ -364,4 +453,94 @@ pub(super) fn handle_get_system_info(emu: &mut Emulator) -> Result<()> {
     };
     emu.hle_write(pointer, &info)?;
     emu.write_return_val(0)
+}
+
+pub(super) fn handle_nt_query_system_information(emu: &mut Emulator) -> Result<()> {
+    const SYSTEM_MODULE_INFORMATION: u32 = 11;
+    const STATUS_SUCCESS: u64 = 0;
+    const STATUS_NOT_IMPLEMENTED: u64 = 0xC000_0002;
+    const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xC000_0004;
+
+    let class = emu.read_arg(0)? as u32;
+    let buf = emu.read_arg(1)?;
+    let len = emu.read_arg(2)? as u32;
+    let ret_len_ptr = emu.read_arg(3)?;
+    let is_64 = emu.arch.pointer_size >= 8;
+
+    match class {
+        SYSTEM_MODULE_INFORMATION => {
+            // RTL_PROCESS_MODULES { ULONG NumberOfModules; RTL_PROCESS_MODULE_INFORMATION Modules[1]; }
+            // Align Modules[0] to pointer size (offset 8 on 64-bit, 4 on 32-bit).
+            let hdr_size = if is_64 { 8usize } else { 4 };
+            let entry_size = if is_64 { 296usize } else { 284 };
+            let total = hdr_size + entry_size;
+            if ret_len_ptr != 0 {
+                let _ = emu.hle_write(ret_len_ptr, &(total as u32).to_le_bytes());
+            }
+            if buf == 0 || (len as usize) < total {
+                emu.write_return_val(STATUS_INFO_LENGTH_MISMATCH)?;
+                return Ok(());
+            }
+            let mut out = vec![0u8; total];
+            out[0..4].copy_from_slice(&1u32.to_le_bytes()); // NumberOfModules = 1
+            let e = &mut out[hdr_size..];
+            let (base_off, size_off, meta_off, name_off): (usize, usize, usize, usize) = if is_64 {
+                e[16..24].copy_from_slice(&0xFFFF_F800_0000_0000u64.to_le_bytes());
+                (16, 24, 32, 40)
+            } else {
+                e[8..12].copy_from_slice(&0x8040_0000u32.to_le_bytes());
+                (8, 12, 20, 28)
+            };
+            let _ = base_off;
+            e[size_off..size_off + 4].copy_from_slice(&0x0020_0000u32.to_le_bytes());
+            let path = b"\\SystemRoot\\system32\\ntoskrnl.exe\0";
+            let file_off: u16 = 21; // offset of "ntoskrnl.exe"
+            e[meta_off + 6..meta_off + 8].copy_from_slice(&file_off.to_le_bytes());
+            e[name_off..name_off + path.len()].copy_from_slice(path);
+            emu.hle_write(buf, &out)?;
+            emu.write_return_val(STATUS_SUCCESS)?;
+        }
+        _ => {
+            if ret_len_ptr != 0 {
+                let _ = emu.hle_write(ret_len_ptr, &0u32.to_le_bytes());
+            }
+            emu.write_return_val(STATUS_NOT_IMPLEMENTED)?;
+        }
+    }
+    Ok(())
+}
+
+/// Fill the caller's `OSVERSIONINFO[EX]`. `false`, with the call answered as
+/// failed, when there is no structure or its declared size is neither one.
+pub(super) fn handle_get_version_ex(emu: &mut Emulator, wide: bool) -> Result<bool> {
+    let ptr = emu.read_arg(0)?;
+    if ptr == 0 {
+        emu.win_last_error = 87; // ERROR_INVALID_PARAMETER
+        emu.write_return_val(0)?;
+        return Ok(false);
+    }
+    let sz_bytes = emu.state.read_space(emu.state.ram_space(), ptr, 4)?;
+    let cb_size = u32::from_le_bytes([sz_bytes[0], sz_bytes[1], sz_bytes[2], sz_bytes[3]]);
+    let info_len = if wide { 276usize } else { 148 };
+    let ex_len = if wide { 284usize } else { 156 };
+    let total = cb_size as usize;
+    if total != info_len && total != ex_len {
+        emu.win_last_error = 122; // ERROR_INSUFFICIENT_BUFFER
+        emu.write_return_val(0)?;
+        return Ok(false);
+    }
+    let mut buf = vec![0u8; total];
+    buf[0..4].copy_from_slice(&cb_size.to_le_bytes());
+    buf[4..8].copy_from_slice(&10u32.to_le_bytes()); // dwMajorVersion = 10
+    buf[8..12].copy_from_slice(&0u32.to_le_bytes()); // dwMinorVersion = 0
+    buf[12..16].copy_from_slice(&19045u32.to_le_bytes()); // dwBuildNumber = 19045 (matches KUSER_SHARED_DATA)
+    buf[16..20].copy_from_slice(&2u32.to_le_bytes()); // VER_PLATFORM_WIN32_NT
+    if total >= ex_len {
+        // wProductType = VER_NT_WORKSTATION (1) at offset ex_len - 2.
+        buf[ex_len - 2] = 1;
+    }
+    emu.hle_write(ptr, &buf)?;
+    emu.win_last_error = 0;
+    emu.write_return_val(1)?;
+    Ok(true)
 }

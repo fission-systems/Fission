@@ -3,6 +3,7 @@ pub mod calling_convention;
 pub mod cortex_m;
 mod elf_targets;
 mod factory;
+pub(crate) mod kvx;
 mod mcu_embedded;
 mod mcu_legacy;
 mod primary_isas;
@@ -82,7 +83,9 @@ pub enum DefaultNan {
 /// SPE conversions clip a value to `[0, 2^32 - 1]` first and let a four-byte
 /// `trunc` keep the low bits, so clamping at the output width breaks them
 /// (`efdctui` of 3e9, `evfsctsiz` of -3e9). An architecture leaves the default
-/// only for a manual-backed reason: x86 and AArch64 below.
+/// only for a manual-backed reason: x86, AArch64 and MIPS below. MIPS takes
+/// the rule of its release (R6 has only NaN2008, earlier ones the legacy rule);
+/// a pre-R6 guest that sets FCSR.NAN2008 still gets the legacy result.
 ///
 /// Guarded in p-code (the rule never decides them): AArch64 `FCVTZ*`, ARM32
 /// `VCVT` on the ARM8/ARM8m languages (ARM6/ARM7 lift the scalar `vcvt.u32.*`
@@ -93,7 +96,7 @@ pub enum DefaultNan {
 pub enum TruncOverflow {
     /// Saturate to the `i64` range (a NaN is 0), then keep the low bits of the
     /// output width. What the evaluator did before the per-arch rule; ARM32,
-    /// MIPS, PowerPC and every evaluator built without an architecture.
+    /// PowerPC and every evaluator built without an architecture.
     #[default]
     SaturateI64Mask,
     /// The "integer indefinite": the signed minimum of the output width
@@ -112,6 +115,12 @@ pub enum TruncOverflow {
     /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
     /// `FLOAT_TRUNC`.
     Modulo,
+    /// Saturate at the destination signed width; a NaN gives the signed
+    /// maximum. RISC-V `FCVT.{W,L}` (unprivileged ISA, "F", domains of the
+    /// float-to-integer conversions). Its unsigned forms have no p-code
+    /// operator: the spec calls `float_to_unsigned`, answered by
+    /// [`crate::float_ops::float_trunc_unsigned`].
+    SaturateNanMaximum,
 }
 
 /// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).

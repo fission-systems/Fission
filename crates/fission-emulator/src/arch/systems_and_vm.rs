@@ -9,9 +9,10 @@ impl ArchInfo {
             name: "s390x:BE:64:default",
             pointer_size: 8,
             endian: Endianness::Big,
-            nan_policy: NanPolicy::Unverified,
-            // Neither NaN rule checked against this ISA's manual yet: fail closed.
-            default_nan: DefaultNan::Unverified,
+            // Principles of Operation (SA22-7832-12), figures 19-13 and 19-24: an SNaN operand, quieted,
+            // before a QNaN, each kind in operand order; the default NaN "has a plus sign" (p. 9-3).
+            nan_policy: NanPolicy::SignalingFirst,
+            default_nan: DefaultNan::Positive,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,

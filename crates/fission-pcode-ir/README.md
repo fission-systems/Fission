@@ -34,7 +34,7 @@ lower-layer crate does not rebuild it
 (`fission_pcode::{Pcode*, Varnode, arch, cfg, ir}`); keep those re-exports
 compiling when a public item moves here. Other direct dependents are
 `fission-causal`, `fission-cspec`, `fission-dir`, `fission-emulator`,
-`fission-quotient`, `fission-sleigh` and `fission-static`.
+`fission-sleigh` and `fission-static`.
 
 ## Testing
 

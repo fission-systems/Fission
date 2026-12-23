@@ -5,8 +5,10 @@
 //! and Unicorn (`UC_ARCH_RISCV`).
 
 use fission_emulator::MachineState;
+use fission_emulator::TaintSource;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::{Emulator, RunOutcome};
+use fission_emulator::observe::ShadowMode;
 use fission_emulator::os::LinuxEnv;
 use fission_emulator::pcode::page_map::prot;
 use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
@@ -299,4 +301,73 @@ fn rv32imc_arith_div_branches_and_compressed_match_qemu_and_unicorn() {
     assert_eq!(emu.read_register_u64("a5").unwrap() as u32, u32::MAX);
     assert_eq!(emu.read_register_u64("s1").unwrap() as u32, (-5i32) as u32);
     assert_eq!(emu.read_register_u64("t2").unwrap() as u32, 77);
+}
+
+/// Run `fmv.d.x fa0,a0; fcvt.{wu,lu}.d a1,fa0,rtz; bnez a1,.+8; nop; ret` with
+/// `a0` holding the double 5.0 under a taint or symbolic shadow, for both
+/// conversions, and hand each finished run to `check`.
+///
+/// The conversion is the user operation `float_to_unsigned`, and its result
+/// still depends on its operand.
+fn check_unsigned_float_conversions(mode: ShadowMode, check: impl Fn(&mut Emulator, u32)) {
+    // fcvt.wu.d a1,fa0,rtz; fcvt.lu.d a1,fa0,rtz
+    for convert in [0xc215_15d3_u32, 0xc235_15d3] {
+        let code: Vec<u8> = [0xf205_0553, convert, 0x0005_9463, 0x0000_0013, 0x0000_8067]
+            .iter()
+            .flat_map(|insn| u32::to_le_bytes(*insn))
+            .collect();
+        let (mut emu, _) = build_rv64_emulator(&code, 64);
+        emu.set_shadow_mode(mode);
+        emu.write_register_u64("a0", 5.0f64.to_bits()).unwrap();
+        let source = if mode == ShadowMode::Taint {
+            emu.taint.add_source(TaintSource {
+                label: "a0".into(),
+                pc: 0,
+                addr: 0,
+                len: 8,
+            })
+        } else {
+            emu.solver.register_var("a0".into(), 64)
+        };
+        let &(space, offset, _) = emu
+            .register_map
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("a0"))
+            .map(|(_, location)| location)
+            .expect("a0");
+        for byte in 0..8 {
+            emu.state.set_shadow_memory(space, offset + byte, source);
+        }
+
+        let outcome = emu.run_until_pc(STOP_ADDR).expect("run");
+        assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+        assert_eq!(emu.read_register_u64("a1").unwrap(), 5);
+        check(&mut emu, convert);
+        assert!(
+            emu.metrics.shadow_dependencies_dropped.is_empty(),
+            "{:?}",
+            emu.metrics.shadow_dependencies_dropped
+        );
+    }
+}
+
+#[test]
+fn rv64_unsigned_float_conversion_keeps_the_operand_taint() {
+    check_unsigned_float_conversions(ShadowMode::Taint, |emu, convert| {
+        let set = emu.register_taint("a1");
+        assert!(set.is_some(), "{convert:#x}: a1 is clean");
+        assert_eq!(emu.taint.labels(set.unwrap()), ["a0"]);
+    });
+}
+
+#[test]
+fn rv64_unsigned_float_conversion_keeps_the_branch_symbolic() {
+    check_unsigned_float_conversions(ShadowMode::Symbolic, |emu, convert| {
+        let branches = emu
+            .sym_events
+            .iter()
+            .filter(|event| event.condition_node.is_some())
+            .count();
+        assert_eq!(branches, 1, "{convert:#x}: the branch on a1");
+    });
 }

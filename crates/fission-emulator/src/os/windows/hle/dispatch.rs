@@ -1,9 +1,10 @@
 use super::console_io::{
-    handle_console_screen_buffer_info, handle_create_file_a, handle_create_file_w,
-    handle_get_console_mode, handle_get_startup_info_a, handle_get_startup_info_w,
-    handle_get_std_handle, handle_multi_byte_to_wide_char, handle_read_console_a,
-    handle_read_console_w, handle_wide_char_to_multi_byte, handle_write_console_a,
-    handle_write_console_w, handle_write_file, is_console_or_stdout_handle, read_string,
+    STRING_BYTES_MAX, handle_console_screen_buffer_info, handle_create_file_a,
+    handle_create_file_w, handle_get_console_mode, handle_get_startup_info_a,
+    handle_get_startup_info_w, handle_get_std_handle, handle_multi_byte_to_wide_char,
+    handle_read_console_a, handle_read_console_w, handle_wide_char_to_multi_byte,
+    handle_write_console_a, handle_write_console_w, handle_write_file, is_console_or_stdout_handle,
+    read_string, read_string_bytes, read_wide_string,
 };
 use super::memory_and_crt::{
     crt_globals, handle_getmainargs, handle_heap_alloc, handle_heap_free, handle_heap_realloc,
@@ -12,16 +13,21 @@ use super::memory_and_crt::{
     handle_virtual_protect, handle_virtual_query, heap_alloc_mapped, segment_base,
 };
 use super::modules::{
-    SYSTEM_DIRECTORY, WINDOWS_DIRECTORY, guest_block, handle_directory_a, handle_directory_w,
-    handle_duplicate_handle, handle_get_command_line_a, handle_get_command_line_w,
-    handle_get_module_file_name_a, handle_get_module_file_name_w, handle_get_module_handle_a,
-    handle_get_module_handle_ex, handle_get_module_handle_w, handle_get_proc_address,
-    handle_get_system_info, handle_load_library_a, handle_load_library_w,
+    SYSTEM_DIRECTORY, WINDOWS_DIRECTORY, guest_block, handle_current_directory_a,
+    handle_current_directory_w, handle_directory_a, handle_directory_w, handle_duplicate_handle,
+    handle_get_command_line_a, handle_get_command_line_w, handle_get_module_file_name_a,
+    handle_get_module_file_name_w, handle_get_module_handle_a, handle_get_module_handle_ex,
+    handle_get_module_handle_w, handle_get_proc_address, handle_get_system_info,
+    handle_get_version_ex, handle_load_library_a, handle_load_library_w,
+    handle_nt_query_system_information, handle_set_current_directory,
+};
+use super::seh::{
+    SEH_RETURN_STUB, STATUS_PRIVILEGED_INSTRUCTION, handle_seh_return, raise_x86_32_seh,
 };
 use super::strings::{
     handle_case, handle_ctype, handle_lstrcat_a, handle_lstrcpy_a, handle_lstrlen_a, handle_strchr,
-    handle_strcmp, handle_strncpy, handle_strpbrk, handle_strrchr, handle_strspn, handle_strstr,
-    handle_wcscmp, handle_wcslen, handle_wcsrchr,
+    handle_strcmp, handle_stricmp, handle_strncpy, handle_strpbrk, handle_strrchr, handle_strspn,
+    handle_strstr, handle_wcscmp, handle_wcslen, handle_wcsrchr,
 };
 use super::{
     CREATE_EVENT_INITIAL_SET, CREATE_EVENT_MANUAL_RESET, CREATE_SUSPENDED, FIXED_EPOCH_SECONDS,
@@ -165,6 +171,20 @@ impl WindowsEnv {
             "GetSystemDirectoryW" => handle_directory_w(emu, SYSTEM_DIRECTORY)?,
             "GetWindowsDirectoryA" => handle_directory_a(emu, WINDOWS_DIRECTORY)?,
             "GetWindowsDirectoryW" => handle_directory_w(emu, WINDOWS_DIRECTORY)?,
+            "GetCurrentDirectoryA" | "GetCurrentDirectoryW" => {
+                let dir = self
+                    .current_dir
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if func_name == "GetCurrentDirectoryW" {
+                    handle_current_directory_w(emu, &String::from_utf8_lossy(&dir))?;
+                } else {
+                    handle_current_directory_a(emu, &dir)?;
+                }
+            }
+            "SetCurrentDirectoryA" => handle_set_current_directory(emu, self, false)?,
+            "SetCurrentDirectoryW" => handle_set_current_directory(emu, self, true)?,
             "FlsAlloc" => {
                 emu.write_return_val(1)?;
             }
@@ -219,6 +239,7 @@ impl WindowsEnv {
                 return self.lock_threads().exit_current(emu, code);
             }
             "_endthread" => return self.lock_threads().exit_current(emu, 0),
+            SEH_RETURN_STUB => return handle_seh_return(emu, self),
             THREAD_RETURN_STUB => {
                 // A start routine returned: its value is the exit code.
                 let code = emu.read_register_u64(emu.arch.cc.return_reg())? as u32;
@@ -414,6 +435,7 @@ impl WindowsEnv {
             "NtQueryInformationProcess" => {
                 crate::os::windows::nt_info::handle_query_information_process(emu, 1000)?
             }
+            "NtQuerySystemInformation" => handle_nt_query_system_information(emu)?,
             "GetCurrentThread" => {
                 // The pseudo-handle is -2; -1 is the process's.
                 emu.write_return_val(!1u64)?;
@@ -493,6 +515,146 @@ impl WindowsEnv {
             "IsDebuggerPresent" => {
                 emu.write_return_val(0)?;
             }
+            "IsBadReadPtr" | "IsBadWritePtr" => {
+                let ptr = emu.read_arg(0).unwrap_or(0);
+                let len = emu.read_arg(1).unwrap_or(0) as usize;
+                let kind = if func_name == "IsBadWritePtr" {
+                    crate::pcode::page_map::AccessKind::Write
+                } else {
+                    crate::pcode::page_map::AccessKind::Read
+                };
+                let bad = if len == 0 {
+                    false
+                } else if ptr == 0 {
+                    true
+                } else {
+                    // Walks mappings, not bytes, so the length can be anything.
+                    emu.state.page_map.check_range(ptr, len, kind).is_err()
+                };
+                emu.write_return_val(u64::from(bad))?;
+            }
+            "RegOpenKeyA" | "RegOpenKeyW" => {
+                let phk = emu.read_arg(2).unwrap_or(0);
+                if phk != 0 {
+                    let zeros = if emu.arch.pointer_size >= 8 {
+                        &0u64.to_le_bytes()[..8]
+                    } else {
+                        &0u32.to_le_bytes()[..4]
+                    };
+                    let _ = emu.hle_write(phk, zeros);
+                }
+                emu.write_return_val(2)?; // ERROR_FILE_NOT_FOUND
+            }
+            "RegOpenKeyExA" | "RegOpenKeyExW" => {
+                let phk = emu.read_arg(4).unwrap_or(0);
+                if phk != 0 {
+                    let zeros = if emu.arch.pointer_size >= 8 {
+                        &0u64.to_le_bytes()[..8]
+                    } else {
+                        &0u32.to_le_bytes()[..4]
+                    };
+                    let _ = emu.hle_write(phk, zeros);
+                }
+                emu.write_return_val(2)?; // ERROR_FILE_NOT_FOUND
+            }
+            "RegQueryValueExA" | "RegQueryValueExW" => {
+                emu.write_return_val(2)?; // ERROR_FILE_NOT_FOUND
+            }
+            "RegCloseKey" => {
+                emu.write_return_val(0)?; // ERROR_SUCCESS
+            }
+            "GetForegroundWindow" => {
+                emu.write_return_val(0)?; // No foreground window in headless emulation
+            }
+            "GetWindowTextA" | "GetClassNameA" => {
+                let buf = emu.read_arg(1).unwrap_or(0);
+                let max = emu.read_arg(2).unwrap_or(0) as i32;
+                if buf != 0 && max > 0 {
+                    let _ = emu.hle_write(buf, &[0u8]);
+                }
+                emu.win_last_error = 1400; // ERROR_INVALID_WINDOW_HANDLE
+                emu.write_return_val(0)?;
+            }
+            "GetWindowTextW" | "GetClassNameW" => {
+                let buf = emu.read_arg(1).unwrap_or(0);
+                let max = emu.read_arg(2).unwrap_or(0) as i32;
+                if buf != 0 && max > 0 {
+                    let _ = emu.hle_write(buf, &[0u8; 2]);
+                }
+                emu.win_last_error = 1400; // ERROR_INVALID_WINDOW_HANDLE
+                emu.write_return_val(0)?;
+            }
+            "FindWindowA" | "FindWindowW" | "FindWindowExA" | "FindWindowExW" => {
+                emu.win_last_error = 0;
+                emu.write_return_val(0)?; // No matching window in headless emulation
+            }
+            "CharLowerBuffA" | "CharUpperBuffA" => {
+                let ptr = emu.read_arg(0)?;
+                let len = emu.read_arg(1)? as usize;
+                let upper = func_name == "CharUpperBuffA";
+                if ptr != 0 && len > 0 {
+                    let cap = len.min(0x10_0000);
+                    let mut buf = emu.state.read_space(emu.state.ram_space(), ptr, cap)?;
+                    for b in &mut buf {
+                        *b = if upper {
+                            b.to_ascii_uppercase()
+                        } else {
+                            b.to_ascii_lowercase()
+                        };
+                    }
+                    emu.hle_write(ptr, &buf)?;
+                    emu.write_return_val(cap as u64)?;
+                } else {
+                    emu.write_return_val(0)?;
+                }
+            }
+            "CharLowerA" | "CharUpperA" => {
+                let arg = emu.read_arg(0)?;
+                let upper = func_name == "CharUpperA";
+                if arg < 0x1_0000 {
+                    let c = arg as u8;
+                    let out = if upper {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c.to_ascii_lowercase()
+                    };
+                    emu.write_return_val(u64::from(out))?;
+                } else {
+                    // In place: the guest's bytes, as many as it has.
+                    let mut s = read_string_bytes(emu, arg, STRING_BYTES_MAX)?;
+                    if upper {
+                        s.make_ascii_uppercase();
+                    } else {
+                        s.make_ascii_lowercase();
+                    }
+                    emu.hle_write(arg, &s)?;
+                    emu.write_return_val(arg)?;
+                }
+            }
+            "CreateToolhelp32Snapshot" => {
+                emu.win_last_error = 0;
+                emu.write_return_val(u64::MAX)?; // INVALID_HANDLE_VALUE
+            }
+            "Process32First" | "Process32Next" | "Module32First" | "Module32Next" => {
+                emu.win_last_error = 18; // ERROR_NO_MORE_FILES
+                emu.write_return_val(0)?;
+            }
+            "GetVersion" => {
+                // Windows 10.0 build 19045 packed as DWORD:
+                // low byte = major (10), next = minor (0), high word = build (19045).
+                emu.write_return_val(10 | (19045 << 16))?;
+            }
+            "GetVersionExA" => {
+                handle_get_version_ex(emu, false)?;
+            }
+            "GetVersionExW" => {
+                handle_get_version_ex(emu, true)?;
+            }
+            "RtlGetVersion" => {
+                const STATUS_INVALID_PARAMETER: u64 = 0xC000_000D;
+                let filled = handle_get_version_ex(emu, true)?;
+                emu.write_return_val(if filled { 0 } else { STATUS_INVALID_PARAMETER })?;
+            }
             "CheckRemoteDebuggerPresent" => {
                 let p = emu.read_arg(1).unwrap_or(0);
                 if p != 0 {
@@ -514,8 +676,9 @@ impl WindowsEnv {
             }
 
             // Str / Mem / codepage
-            "lstrcpyA" | "strcpy" => handle_lstrcpy_a(emu)?,
+            "lstrcpy" | "lstrcpyA" | "strcpy" => handle_lstrcpy_a(emu)?,
             "strcmp" | "lstrcmpA" => handle_strcmp(emu, None)?,
+            "lstrcmpiA" | "_stricmp" | "stricmp" => handle_stricmp(emu)?,
             "strncmp" => {
                 let limit = emu.read_arg(2).unwrap_or(0);
                 handle_strcmp(emu, Some(limit))?;
@@ -767,7 +930,7 @@ impl WindowsEnv {
                 tracing::debug!("Sleep({}ms) — tick_count now {}", ms, emu.tick_count);
                 emu.write_return_val(0)?;
             }
-            "GetTickCount" => {
+            "GetTickCount" | "timeGetTime" => {
                 advance_clock(emu, 15); // ~15ms per call
                 emu.write_return_val(uptime_ms(emu) & 0xFFFF_FFFF)?;
             }
@@ -810,6 +973,18 @@ impl WindowsEnv {
                 emu.write_return_val(1)?;
             }
             "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => {
+                let name_ptr = emu.read_arg(0).unwrap_or(0);
+                let name = if name_ptr != 0 {
+                    if func_name == "GetEnvironmentVariableW" {
+                        read_wide_string(emu, name_ptr).unwrap_or_default()
+                    } else {
+                        read_string(emu, name_ptr).unwrap_or_default()
+                    }
+                } else {
+                    String::new()
+                };
+                tracing::info!("{func_name}(\"{name}\")");
+                emu.win_last_error = 203; // ERROR_ENVVAR_NOT_FOUND
                 emu.write_return_val(0)?; // not found
             }
             other => {
@@ -864,6 +1039,34 @@ impl WindowsEnv {
                     "Win32 HLE: {userop_name} base=0x{base:X} off=0x{offset:X} -> 0x{:X}",
                     emu.callother_result
                 );
+            }
+            "LocalDescriptorTableRegister" => {
+                // On a standard Windows host, the LDT selector (`SLDT`) is 0.
+                emu.callother_result = 0;
+            }
+            "InterruptDescriptorTableRegister" => {
+                // Bare-metal Windows x86 IDT base (high-byte 0x80 avoids VM/sandbox
+                // RedPill ranges such as 0xE8xx/0xFFxx).
+                emu.callother_result = if emu.arch.pointer_size >= 8 {
+                    0xFFFF_F800_0000_F000
+                } else {
+                    0x8003_F400
+                };
+            }
+            "GlobalDescriptorTableRegister" => {
+                emu.callother_result = if emu.arch.pointer_size >= 8 {
+                    0xFFFF_F800_0000_E000
+                } else {
+                    0x8003_F000
+                };
+            }
+            "in" | "out" if emu.arch.pointer_size == 4 => {
+                if let Some(handler_va) =
+                    raise_x86_32_seh(emu, self, STATUS_PRIVILEGED_INSTRUCTION)?
+                {
+                    return Ok(HleResult::JumpTo(handler_va));
+                }
+                emu.note_unanswered_userop(userop_name);
             }
             // Processor semantics rather than OS services: barriers,
             // exclusive access, hints. The same answer under every

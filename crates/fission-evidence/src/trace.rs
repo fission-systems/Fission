@@ -135,19 +135,41 @@ impl RuntimeTrace {
         struct Header {
             schema: String,
         }
-        let header: Header = serde_json::from_str(text)?;
-        if header.schema != RUNTIME_TRACE_SCHEMA {
-            return Err(TraceError::Schema {
-                found: header.schema,
-            });
+        match serde_json::from_str::<Self>(text) {
+            Ok(trace) if trace.schema == RUNTIME_TRACE_SCHEMA => Ok(trace),
+            Ok(trace) => Err(TraceError::Schema {
+                found: trace.schema,
+            }),
+            // A trace of another schema need not have this one's fields: name
+            // the schema rather than the field that did not parse.
+            Err(error) => Err(match serde_json::from_str::<Header>(text) {
+                Ok(header) if header.schema != RUNTIME_TRACE_SCHEMA => TraceError::Schema {
+                    found: header.schema,
+                },
+                _ => TraceError::Json(error),
+            }),
         }
-        Ok(serde_json::from_str(text)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schema is checked before the fields: a trace of another schema is
+    /// reported as that, even when this build cannot read its fields.
+    #[test]
+    fn a_trace_of_another_schema_is_named_even_if_its_fields_differ() {
+        let error = RuntimeTrace::from_json(r#"{"schema":"fission-runtime-trace-v0"}"#)
+            .expect_err("another schema");
+        assert!(
+            matches!(&error, TraceError::Schema { found } if found == "fission-runtime-trace-v0"),
+            "{error}"
+        );
+        let error = RuntimeTrace::from_json(r#"{"schema":"fission-runtime-trace-v1"}"#)
+            .expect_err("missing fields");
+        assert!(matches!(error, TraceError::Json(_)), "{error}");
+    }
 
     #[test]
     fn hex_bytes_round_trip_and_reject_other_forms() {
