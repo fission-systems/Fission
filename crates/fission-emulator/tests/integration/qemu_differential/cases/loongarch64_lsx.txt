@@ -1,0 +1,746 @@
+# LoongArch LSX, every instruction.
+# `<name> vector [single|double]: <instruction>; ...`, one case per line (options: ../state.rs).
+# Operands in registers 2 to 4 and 5, which a case writes; $a0-$a3 are integers, memory at $a4, scratch
+# registers 6 and 7 and $t0. An immediate takes several values, and their results are combined by exclusive or.
+
+vfmadd.s vector single: vfmadd.s $vr5, $vr2, $vr3, $vr4
+vfmadd.d vector double: vfmadd.d $vr5, $vr2, $vr3, $vr4
+vfmsub.s vector single: vfmsub.s $vr5, $vr2, $vr3, $vr4
+vfmsub.d vector double: vfmsub.d $vr5, $vr2, $vr3, $vr4
+vfnmadd.s vector single: vfnmadd.s $vr5, $vr2, $vr3, $vr4
+vfnmadd.d vector double: vfnmadd.d $vr5, $vr2, $vr3, $vr4
+vfnmsub.s vector single: vfnmsub.s $vr5, $vr2, $vr3, $vr4
+vfnmsub.d vector double: vfnmsub.d $vr5, $vr2, $vr3, $vr4
+vfcmp.caf.s vector single: vfcmp.caf.s $vr5, $vr2, $vr3
+vfcmp.saf.s vector single: vfcmp.saf.s $vr5, $vr2, $vr3
+vfcmp.clt.s vector single: vfcmp.clt.s $vr5, $vr2, $vr3
+vfcmp.slt.s vector single: vfcmp.slt.s $vr5, $vr2, $vr3
+vfcmp.ceq.s vector single: vfcmp.ceq.s $vr5, $vr2, $vr3
+vfcmp.seq.s vector single: vfcmp.seq.s $vr5, $vr2, $vr3
+vfcmp.cle.s vector single: vfcmp.cle.s $vr5, $vr2, $vr3
+vfcmp.sle.s vector single: vfcmp.sle.s $vr5, $vr2, $vr3
+vfcmp.cun.s vector single: vfcmp.cun.s $vr5, $vr2, $vr3
+vfcmp.sun.s vector single: vfcmp.sun.s $vr5, $vr2, $vr3
+vfcmp.cult.s vector single: vfcmp.cult.s $vr5, $vr2, $vr3
+vfcmp.sult.s vector single: vfcmp.sult.s $vr5, $vr2, $vr3
+vfcmp.cueq.s vector single: vfcmp.cueq.s $vr5, $vr2, $vr3
+vfcmp.sueq.s vector single: vfcmp.sueq.s $vr5, $vr2, $vr3
+vfcmp.cule.s vector single: vfcmp.cule.s $vr5, $vr2, $vr3
+vfcmp.sule.s vector single: vfcmp.sule.s $vr5, $vr2, $vr3
+vfcmp.cne.s vector single: vfcmp.cne.s $vr5, $vr2, $vr3
+vfcmp.sne.s vector single: vfcmp.sne.s $vr5, $vr2, $vr3
+vfcmp.cor.s vector single: vfcmp.cor.s $vr5, $vr2, $vr3
+vfcmp.sor.s vector single: vfcmp.sor.s $vr5, $vr2, $vr3
+vfcmp.cune.s vector single: vfcmp.cune.s $vr5, $vr2, $vr3
+vfcmp.sune.s vector single: vfcmp.sune.s $vr5, $vr2, $vr3
+vfcmp.caf.d vector double: vfcmp.caf.d $vr5, $vr2, $vr3
+vfcmp.saf.d vector double: vfcmp.saf.d $vr5, $vr2, $vr3
+vfcmp.clt.d vector double: vfcmp.clt.d $vr5, $vr2, $vr3
+vfcmp.slt.d vector double: vfcmp.slt.d $vr5, $vr2, $vr3
+vfcmp.ceq.d vector double: vfcmp.ceq.d $vr5, $vr2, $vr3
+vfcmp.seq.d vector double: vfcmp.seq.d $vr5, $vr2, $vr3
+vfcmp.cle.d vector double: vfcmp.cle.d $vr5, $vr2, $vr3
+vfcmp.sle.d vector double: vfcmp.sle.d $vr5, $vr2, $vr3
+vfcmp.cun.d vector double: vfcmp.cun.d $vr5, $vr2, $vr3
+vfcmp.sun.d vector double: vfcmp.sun.d $vr5, $vr2, $vr3
+vfcmp.cult.d vector double: vfcmp.cult.d $vr5, $vr2, $vr3
+vfcmp.sult.d vector double: vfcmp.sult.d $vr5, $vr2, $vr3
+vfcmp.cueq.d vector double: vfcmp.cueq.d $vr5, $vr2, $vr3
+vfcmp.sueq.d vector double: vfcmp.sueq.d $vr5, $vr2, $vr3
+vfcmp.cule.d vector double: vfcmp.cule.d $vr5, $vr2, $vr3
+vfcmp.sule.d vector double: vfcmp.sule.d $vr5, $vr2, $vr3
+vfcmp.cne.d vector double: vfcmp.cne.d $vr5, $vr2, $vr3
+vfcmp.sne.d vector double: vfcmp.sne.d $vr5, $vr2, $vr3
+vfcmp.cor.d vector double: vfcmp.cor.d $vr5, $vr2, $vr3
+vfcmp.sor.d vector double: vfcmp.sor.d $vr5, $vr2, $vr3
+vfcmp.cune.d vector double: vfcmp.cune.d $vr5, $vr2, $vr3
+vfcmp.sune.d vector double: vfcmp.sune.d $vr5, $vr2, $vr3
+vbitsel.v vector: vbitsel.v $vr5, $vr2, $vr3, $vr4
+vshuf.b vector: vshuf.b $vr5, $vr2, $vr3, $vr4
+vld vector: vld $vr5, $a4, 16
+vst vector: vst $vr5, $a4, 16; vld $vr5, $a4, 0
+vldrepl.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vldrepl.d $vr7, $a4, 24; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vldrepl.d $vr7, $a4, -16; vxor.v $vr5, $vr5, $vr7
+vldrepl.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vldrepl.w $vr7, $a4, 12; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vldrepl.w $vr7, $a4, -8; vxor.v $vr5, $vr5, $vr7
+vldrepl.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vldrepl.h $vr7, $a4, 6; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vldrepl.h $vr7, $a4, -4; vxor.v $vr5, $vr5, $vr7
+vldrepl.b vector: vldrepl.b $vr5, $a4, 13
+vstelm.d vector: vstelm.d $vr5, $a4, 16, 0; vstelm.d $vr5, $a4, 16, 1; vld $vr5, $a4, 0
+vstelm.w vector: vstelm.w $vr5, $a4, 8, 0; vstelm.w $vr5, $a4, 8, 3; vld $vr5, $a4, 0
+vstelm.h vector: vstelm.h $vr5, $a4, 4, 0; vstelm.h $vr5, $a4, 4, 7; vld $vr5, $a4, 0
+vstelm.b vector: vstelm.b $vr5, $a4, 13, 0; vstelm.b $vr5, $a4, 13, 15; vld $vr5, $a4, 0
+vldx vector: ori $t0, $zero, 9; vldx $vr5, $a4, $t0
+vstx vector: ori $t0, $zero, 9; vstx $vr5, $a4, $t0; vld $vr5, $a4, 0
+vseq.b vector: vseq.b $vr5, $vr2, $vr3
+vseq.h vector: vseq.h $vr5, $vr2, $vr3
+vseq.w vector: vseq.w $vr5, $vr2, $vr3
+vseq.d vector: vseq.d $vr5, $vr2, $vr3
+vsle.b vector: vsle.b $vr5, $vr2, $vr3
+vsle.h vector: vsle.h $vr5, $vr2, $vr3
+vsle.w vector: vsle.w $vr5, $vr2, $vr3
+vsle.d vector: vsle.d $vr5, $vr2, $vr3
+vsle.bu vector: vsle.bu $vr5, $vr2, $vr3
+vsle.hu vector: vsle.hu $vr5, $vr2, $vr3
+vsle.wu vector: vsle.wu $vr5, $vr2, $vr3
+vsle.du vector: vsle.du $vr5, $vr2, $vr3
+vslt.b vector: vslt.b $vr5, $vr2, $vr3
+vslt.h vector: vslt.h $vr5, $vr2, $vr3
+vslt.w vector: vslt.w $vr5, $vr2, $vr3
+vslt.d vector: vslt.d $vr5, $vr2, $vr3
+vslt.bu vector: vslt.bu $vr5, $vr2, $vr3
+vslt.hu vector: vslt.hu $vr5, $vr2, $vr3
+vslt.wu vector: vslt.wu $vr5, $vr2, $vr3
+vslt.du vector: vslt.du $vr5, $vr2, $vr3
+vadd.b vector: vadd.b $vr5, $vr2, $vr3
+vadd.h vector: vadd.h $vr5, $vr2, $vr3
+vadd.w vector: vadd.w $vr5, $vr2, $vr3
+vadd.d vector: vadd.d $vr5, $vr2, $vr3
+vsub.b vector: vsub.b $vr5, $vr2, $vr3
+vsub.h vector: vsub.h $vr5, $vr2, $vr3
+vsub.w vector: vsub.w $vr5, $vr2, $vr3
+vsub.d vector: vsub.d $vr5, $vr2, $vr3
+vaddwev.h.b vector: vaddwev.h.b $vr5, $vr2, $vr3
+vaddwev.w.h vector: vaddwev.w.h $vr5, $vr2, $vr3
+vaddwev.d.w vector: vaddwev.d.w $vr5, $vr2, $vr3
+vaddwev.q.d vector: vaddwev.q.d $vr5, $vr2, $vr3
+vsubwev.h.b vector: vsubwev.h.b $vr5, $vr2, $vr3
+vsubwev.w.h vector: vsubwev.w.h $vr5, $vr2, $vr3
+vsubwev.d.w vector: vsubwev.d.w $vr5, $vr2, $vr3
+vsubwev.q.d vector: vsubwev.q.d $vr5, $vr2, $vr3
+vaddwod.h.b vector: vaddwod.h.b $vr5, $vr2, $vr3
+vaddwod.w.h vector: vaddwod.w.h $vr5, $vr2, $vr3
+vaddwod.d.w vector: vaddwod.d.w $vr5, $vr2, $vr3
+vaddwod.q.d vector: vaddwod.q.d $vr5, $vr2, $vr3
+vsubwod.h.b vector: vsubwod.h.b $vr5, $vr2, $vr3
+vsubwod.w.h vector: vsubwod.w.h $vr5, $vr2, $vr3
+vsubwod.d.w vector: vsubwod.d.w $vr5, $vr2, $vr3
+vsubwod.q.d vector: vsubwod.q.d $vr5, $vr2, $vr3
+vaddwev.h.bu vector: vaddwev.h.bu $vr5, $vr2, $vr3
+vaddwev.w.hu vector: vaddwev.w.hu $vr5, $vr2, $vr3
+vaddwev.d.wu vector: vaddwev.d.wu $vr5, $vr2, $vr3
+vaddwev.q.du vector: vaddwev.q.du $vr5, $vr2, $vr3
+vsubwev.h.bu vector: vsubwev.h.bu $vr5, $vr2, $vr3
+vsubwev.w.hu vector: vsubwev.w.hu $vr5, $vr2, $vr3
+vsubwev.d.wu vector: vsubwev.d.wu $vr5, $vr2, $vr3
+vsubwev.q.du vector: vsubwev.q.du $vr5, $vr2, $vr3
+vaddwod.h.bu vector: vaddwod.h.bu $vr5, $vr2, $vr3
+vaddwod.w.hu vector: vaddwod.w.hu $vr5, $vr2, $vr3
+vaddwod.d.wu vector: vaddwod.d.wu $vr5, $vr2, $vr3
+vaddwod.q.du vector: vaddwod.q.du $vr5, $vr2, $vr3
+vsubwod.h.bu vector: vsubwod.h.bu $vr5, $vr2, $vr3
+vsubwod.w.hu vector: vsubwod.w.hu $vr5, $vr2, $vr3
+vsubwod.d.wu vector: vsubwod.d.wu $vr5, $vr2, $vr3
+vsubwod.q.du vector: vsubwod.q.du $vr5, $vr2, $vr3
+vaddwev.h.bu.b vector: vaddwev.h.bu.b $vr5, $vr2, $vr3
+vaddwev.w.hu.h vector: vaddwev.w.hu.h $vr5, $vr2, $vr3
+vaddwev.d.wu.w vector: vaddwev.d.wu.w $vr5, $vr2, $vr3
+vaddwev.q.du.d vector: vaddwev.q.du.d $vr5, $vr2, $vr3
+vaddwod.h.bu.b vector: vaddwod.h.bu.b $vr5, $vr2, $vr3
+vaddwod.w.hu.h vector: vaddwod.w.hu.h $vr5, $vr2, $vr3
+vaddwod.d.wu.w vector: vaddwod.d.wu.w $vr5, $vr2, $vr3
+vaddwod.q.du.d vector: vaddwod.q.du.d $vr5, $vr2, $vr3
+vsadd.b vector: vsadd.b $vr5, $vr2, $vr3
+vsadd.h vector: vsadd.h $vr5, $vr2, $vr3
+vsadd.w vector: vsadd.w $vr5, $vr2, $vr3
+vsadd.d vector: vsadd.d $vr5, $vr2, $vr3
+vssub.b vector: vssub.b $vr5, $vr2, $vr3
+vssub.h vector: vssub.h $vr5, $vr2, $vr3
+vssub.w vector: vssub.w $vr5, $vr2, $vr3
+vssub.d vector: vssub.d $vr5, $vr2, $vr3
+vsadd.bu vector: vsadd.bu $vr5, $vr2, $vr3
+vsadd.hu vector: vsadd.hu $vr5, $vr2, $vr3
+vsadd.wu vector: vsadd.wu $vr5, $vr2, $vr3
+vsadd.du vector: vsadd.du $vr5, $vr2, $vr3
+vssub.bu vector: vssub.bu $vr5, $vr2, $vr3
+vssub.hu vector: vssub.hu $vr5, $vr2, $vr3
+vssub.wu vector: vssub.wu $vr5, $vr2, $vr3
+vssub.du vector: vssub.du $vr5, $vr2, $vr3
+vhaddw.h.b vector: vhaddw.h.b $vr5, $vr2, $vr3
+vhaddw.w.h vector: vhaddw.w.h $vr5, $vr2, $vr3
+vhaddw.d.w vector: vhaddw.d.w $vr5, $vr2, $vr3
+vhaddw.q.d vector: vhaddw.q.d $vr5, $vr2, $vr3
+vhsubw.h.b vector: vhsubw.h.b $vr5, $vr2, $vr3
+vhsubw.w.h vector: vhsubw.w.h $vr5, $vr2, $vr3
+vhsubw.d.w vector: vhsubw.d.w $vr5, $vr2, $vr3
+vhsubw.q.d vector: vhsubw.q.d $vr5, $vr2, $vr3
+vhaddw.hu.bu vector: vhaddw.hu.bu $vr5, $vr2, $vr3
+vhaddw.wu.hu vector: vhaddw.wu.hu $vr5, $vr2, $vr3
+vhaddw.du.wu vector: vhaddw.du.wu $vr5, $vr2, $vr3
+vhaddw.qu.du vector: vhaddw.qu.du $vr5, $vr2, $vr3
+vhsubw.hu.bu vector: vhsubw.hu.bu $vr5, $vr2, $vr3
+vhsubw.wu.hu vector: vhsubw.wu.hu $vr5, $vr2, $vr3
+vhsubw.du.wu vector: vhsubw.du.wu $vr5, $vr2, $vr3
+vhsubw.qu.du vector: vhsubw.qu.du $vr5, $vr2, $vr3
+vadda.b vector: vadda.b $vr5, $vr2, $vr3
+vadda.h vector: vadda.h $vr5, $vr2, $vr3
+vadda.w vector: vadda.w $vr5, $vr2, $vr3
+vadda.d vector: vadda.d $vr5, $vr2, $vr3
+vabsd.b vector: vabsd.b $vr5, $vr2, $vr3
+vabsd.h vector: vabsd.h $vr5, $vr2, $vr3
+vabsd.w vector: vabsd.w $vr5, $vr2, $vr3
+vabsd.d vector: vabsd.d $vr5, $vr2, $vr3
+vabsd.bu vector: vabsd.bu $vr5, $vr2, $vr3
+vabsd.hu vector: vabsd.hu $vr5, $vr2, $vr3
+vabsd.wu vector: vabsd.wu $vr5, $vr2, $vr3
+vabsd.du vector: vabsd.du $vr5, $vr2, $vr3
+vavg.b vector: vavg.b $vr5, $vr2, $vr3
+vavg.h vector: vavg.h $vr5, $vr2, $vr3
+vavg.w vector: vavg.w $vr5, $vr2, $vr3
+vavg.d vector: vavg.d $vr5, $vr2, $vr3
+vavg.bu vector: vavg.bu $vr5, $vr2, $vr3
+vavg.hu vector: vavg.hu $vr5, $vr2, $vr3
+vavg.wu vector: vavg.wu $vr5, $vr2, $vr3
+vavg.du vector: vavg.du $vr5, $vr2, $vr3
+vavgr.b vector: vavgr.b $vr5, $vr2, $vr3
+vavgr.h vector: vavgr.h $vr5, $vr2, $vr3
+vavgr.w vector: vavgr.w $vr5, $vr2, $vr3
+vavgr.d vector: vavgr.d $vr5, $vr2, $vr3
+vavgr.bu vector: vavgr.bu $vr5, $vr2, $vr3
+vavgr.hu vector: vavgr.hu $vr5, $vr2, $vr3
+vavgr.wu vector: vavgr.wu $vr5, $vr2, $vr3
+vavgr.du vector: vavgr.du $vr5, $vr2, $vr3
+vmax.b vector: vmax.b $vr5, $vr2, $vr3
+vmax.h vector: vmax.h $vr5, $vr2, $vr3
+vmax.w vector: vmax.w $vr5, $vr2, $vr3
+vmax.d vector: vmax.d $vr5, $vr2, $vr3
+vmin.b vector: vmin.b $vr5, $vr2, $vr3
+vmin.h vector: vmin.h $vr5, $vr2, $vr3
+vmin.w vector: vmin.w $vr5, $vr2, $vr3
+vmin.d vector: vmin.d $vr5, $vr2, $vr3
+vmax.bu vector: vmax.bu $vr5, $vr2, $vr3
+vmax.hu vector: vmax.hu $vr5, $vr2, $vr3
+vmax.wu vector: vmax.wu $vr5, $vr2, $vr3
+vmax.du vector: vmax.du $vr5, $vr2, $vr3
+vmin.bu vector: vmin.bu $vr5, $vr2, $vr3
+vmin.hu vector: vmin.hu $vr5, $vr2, $vr3
+vmin.wu vector: vmin.wu $vr5, $vr2, $vr3
+vmin.du vector: vmin.du $vr5, $vr2, $vr3
+vmul.b vector: vmul.b $vr5, $vr2, $vr3
+vmul.h vector: vmul.h $vr5, $vr2, $vr3
+vmul.w vector: vmul.w $vr5, $vr2, $vr3
+vmul.d vector: vmul.d $vr5, $vr2, $vr3
+vmuh.b vector: vmuh.b $vr5, $vr2, $vr3
+vmuh.h vector: vmuh.h $vr5, $vr2, $vr3
+vmuh.w vector: vmuh.w $vr5, $vr2, $vr3
+vmuh.d vector: vmuh.d $vr5, $vr2, $vr3
+vmuh.bu vector: vmuh.bu $vr5, $vr2, $vr3
+vmuh.hu vector: vmuh.hu $vr5, $vr2, $vr3
+vmuh.wu vector: vmuh.wu $vr5, $vr2, $vr3
+vmuh.du vector: vmuh.du $vr5, $vr2, $vr3
+vmulwev.h.b vector: vmulwev.h.b $vr5, $vr2, $vr3
+vmulwev.w.h vector: vmulwev.w.h $vr5, $vr2, $vr3
+vmulwev.d.w vector: vmulwev.d.w $vr5, $vr2, $vr3
+vmulwev.q.d vector: vmulwev.q.d $vr5, $vr2, $vr3
+vmulwod.h.b vector: vmulwod.h.b $vr5, $vr2, $vr3
+vmulwod.w.h vector: vmulwod.w.h $vr5, $vr2, $vr3
+vmulwod.d.w vector: vmulwod.d.w $vr5, $vr2, $vr3
+vmulwod.q.d vector: vmulwod.q.d $vr5, $vr2, $vr3
+vmulwev.h.bu vector: vmulwev.h.bu $vr5, $vr2, $vr3
+vmulwev.w.hu vector: vmulwev.w.hu $vr5, $vr2, $vr3
+vmulwev.d.wu vector: vmulwev.d.wu $vr5, $vr2, $vr3
+vmulwev.q.du vector: vmulwev.q.du $vr5, $vr2, $vr3
+vmulwod.h.bu vector: vmulwod.h.bu $vr5, $vr2, $vr3
+vmulwod.w.hu vector: vmulwod.w.hu $vr5, $vr2, $vr3
+vmulwod.d.wu vector: vmulwod.d.wu $vr5, $vr2, $vr3
+vmulwod.q.du vector: vmulwod.q.du $vr5, $vr2, $vr3
+vmulwev.h.bu.b vector: vmulwev.h.bu.b $vr5, $vr2, $vr3
+vmulwev.w.hu.h vector: vmulwev.w.hu.h $vr5, $vr2, $vr3
+vmulwev.d.wu.w vector: vmulwev.d.wu.w $vr5, $vr2, $vr3
+vmulwev.q.du.d vector: vmulwev.q.du.d $vr5, $vr2, $vr3
+vmulwod.h.bu.b vector: vmulwod.h.bu.b $vr5, $vr2, $vr3
+vmulwod.w.hu.h vector: vmulwod.w.hu.h $vr5, $vr2, $vr3
+vmulwod.d.wu.w vector: vmulwod.d.wu.w $vr5, $vr2, $vr3
+vmulwod.q.du.d vector: vmulwod.q.du.d $vr5, $vr2, $vr3
+vmadd.b vector: vmadd.b $vr5, $vr2, $vr3
+vmadd.h vector: vmadd.h $vr5, $vr2, $vr3
+vmadd.w vector: vmadd.w $vr5, $vr2, $vr3
+vmadd.d vector: vmadd.d $vr5, $vr2, $vr3
+vmsub.b vector: vmsub.b $vr5, $vr2, $vr3
+vmsub.h vector: vmsub.h $vr5, $vr2, $vr3
+vmsub.w vector: vmsub.w $vr5, $vr2, $vr3
+vmsub.d vector: vmsub.d $vr5, $vr2, $vr3
+vmaddwev.h.b vector: vmaddwev.h.b $vr5, $vr2, $vr3
+vmaddwev.w.h vector: vmaddwev.w.h $vr5, $vr2, $vr3
+vmaddwev.d.w vector: vmaddwev.d.w $vr5, $vr2, $vr3
+vmaddwev.q.d vector: vmaddwev.q.d $vr5, $vr2, $vr3
+vmaddwod.h.b vector: vmaddwod.h.b $vr5, $vr2, $vr3
+vmaddwod.w.h vector: vmaddwod.w.h $vr5, $vr2, $vr3
+vmaddwod.d.w vector: vmaddwod.d.w $vr5, $vr2, $vr3
+vmaddwod.q.d vector: vmaddwod.q.d $vr5, $vr2, $vr3
+vmaddwev.h.bu vector: vmaddwev.h.bu $vr5, $vr2, $vr3
+vmaddwev.w.hu vector: vmaddwev.w.hu $vr5, $vr2, $vr3
+vmaddwev.d.wu vector: vmaddwev.d.wu $vr5, $vr2, $vr3
+vmaddwev.q.du vector: vmaddwev.q.du $vr5, $vr2, $vr3
+vmaddwod.h.bu vector: vmaddwod.h.bu $vr5, $vr2, $vr3
+vmaddwod.w.hu vector: vmaddwod.w.hu $vr5, $vr2, $vr3
+vmaddwod.d.wu vector: vmaddwod.d.wu $vr5, $vr2, $vr3
+vmaddwod.q.du vector: vmaddwod.q.du $vr5, $vr2, $vr3
+vmaddwev.h.bu.b vector: vmaddwev.h.bu.b $vr5, $vr2, $vr3
+vmaddwev.w.hu.h vector: vmaddwev.w.hu.h $vr5, $vr2, $vr3
+vmaddwev.d.wu.w vector: vmaddwev.d.wu.w $vr5, $vr2, $vr3
+vmaddwev.q.du.d vector: vmaddwev.q.du.d $vr5, $vr2, $vr3
+vmaddwod.h.bu.b vector: vmaddwod.h.bu.b $vr5, $vr2, $vr3
+vmaddwod.w.hu.h vector: vmaddwod.w.hu.h $vr5, $vr2, $vr3
+vmaddwod.d.wu.w vector: vmaddwod.d.wu.w $vr5, $vr2, $vr3
+vmaddwod.q.du.d vector: vmaddwod.q.du.d $vr5, $vr2, $vr3
+vdiv.b vector: vdiv.b $vr5, $vr2, $vr3
+vdiv.h vector: vdiv.h $vr5, $vr2, $vr3
+vdiv.w vector: vdiv.w $vr5, $vr2, $vr3
+vdiv.d vector: vdiv.d $vr5, $vr2, $vr3
+vmod.b vector: vmod.b $vr5, $vr2, $vr3
+vmod.h vector: vmod.h $vr5, $vr2, $vr3
+vmod.w vector: vmod.w $vr5, $vr2, $vr3
+vmod.d vector: vmod.d $vr5, $vr2, $vr3
+vdiv.bu vector: vdiv.bu $vr5, $vr2, $vr3
+vdiv.hu vector: vdiv.hu $vr5, $vr2, $vr3
+vdiv.wu vector: vdiv.wu $vr5, $vr2, $vr3
+vdiv.du vector: vdiv.du $vr5, $vr2, $vr3
+vmod.bu vector: vmod.bu $vr5, $vr2, $vr3
+vmod.hu vector: vmod.hu $vr5, $vr2, $vr3
+vmod.wu vector: vmod.wu $vr5, $vr2, $vr3
+vmod.du vector: vmod.du $vr5, $vr2, $vr3
+vsll.b vector: vsll.b $vr5, $vr2, $vr3
+vsll.h vector: vsll.h $vr5, $vr2, $vr3
+vsll.w vector: vsll.w $vr5, $vr2, $vr3
+vsll.d vector: vsll.d $vr5, $vr2, $vr3
+vsrl.b vector: vsrl.b $vr5, $vr2, $vr3
+vsrl.h vector: vsrl.h $vr5, $vr2, $vr3
+vsrl.w vector: vsrl.w $vr5, $vr2, $vr3
+vsrl.d vector: vsrl.d $vr5, $vr2, $vr3
+vsra.b vector: vsra.b $vr5, $vr2, $vr3
+vsra.h vector: vsra.h $vr5, $vr2, $vr3
+vsra.w vector: vsra.w $vr5, $vr2, $vr3
+vsra.d vector: vsra.d $vr5, $vr2, $vr3
+vrotr.b vector: vrotr.b $vr5, $vr2, $vr3
+vrotr.h vector: vrotr.h $vr5, $vr2, $vr3
+vrotr.w vector: vrotr.w $vr5, $vr2, $vr3
+vrotr.d vector: vrotr.d $vr5, $vr2, $vr3
+vsrlr.b vector: vsrlr.b $vr5, $vr2, $vr3
+vsrlr.h vector: vsrlr.h $vr5, $vr2, $vr3
+vsrlr.w vector: vsrlr.w $vr5, $vr2, $vr3
+vsrlr.d vector: vsrlr.d $vr5, $vr2, $vr3
+vsrar.b vector: vsrar.b $vr5, $vr2, $vr3
+vsrar.h vector: vsrar.h $vr5, $vr2, $vr3
+vsrar.w vector: vsrar.w $vr5, $vr2, $vr3
+vsrar.d vector: vsrar.d $vr5, $vr2, $vr3
+vsrln.b.h vector: vsrln.b.h $vr5, $vr2, $vr3
+vsrln.h.w vector: vsrln.h.w $vr5, $vr2, $vr3
+vsrln.w.d vector: vsrln.w.d $vr5, $vr2, $vr3
+vsran.b.h vector: vsran.b.h $vr5, $vr2, $vr3
+vsran.h.w vector: vsran.h.w $vr5, $vr2, $vr3
+vsran.w.d vector: vsran.w.d $vr5, $vr2, $vr3
+vsrlrn.b.h vector: vsrlrn.b.h $vr5, $vr2, $vr3
+vsrlrn.h.w vector: vsrlrn.h.w $vr5, $vr2, $vr3
+vsrlrn.w.d vector: vsrlrn.w.d $vr5, $vr2, $vr3
+vsrarn.b.h vector: vsrarn.b.h $vr5, $vr2, $vr3
+vsrarn.h.w vector: vsrarn.h.w $vr5, $vr2, $vr3
+vsrarn.w.d vector: vsrarn.w.d $vr5, $vr2, $vr3
+vssrln.b.h vector: vssrln.b.h $vr5, $vr2, $vr3
+vssrln.h.w vector: vssrln.h.w $vr5, $vr2, $vr3
+vssrln.w.d vector: vssrln.w.d $vr5, $vr2, $vr3
+vssran.b.h vector: vssran.b.h $vr5, $vr2, $vr3
+vssran.h.w vector: vssran.h.w $vr5, $vr2, $vr3
+vssran.w.d vector: vssran.w.d $vr5, $vr2, $vr3
+vssrlrn.b.h vector: vssrlrn.b.h $vr5, $vr2, $vr3
+vssrlrn.h.w vector: vssrlrn.h.w $vr5, $vr2, $vr3
+vssrlrn.w.d vector: vssrlrn.w.d $vr5, $vr2, $vr3
+vssrarn.b.h vector: vssrarn.b.h $vr5, $vr2, $vr3
+vssrarn.h.w vector: vssrarn.h.w $vr5, $vr2, $vr3
+vssrarn.w.d vector: vssrarn.w.d $vr5, $vr2, $vr3
+vssrln.bu.h vector: vssrln.bu.h $vr5, $vr2, $vr3
+vssrln.hu.w vector: vssrln.hu.w $vr5, $vr2, $vr3
+vssrln.wu.d vector: vssrln.wu.d $vr5, $vr2, $vr3
+vssran.bu.h vector: vssran.bu.h $vr5, $vr2, $vr3
+vssran.hu.w vector: vssran.hu.w $vr5, $vr2, $vr3
+vssran.wu.d vector: vssran.wu.d $vr5, $vr2, $vr3
+vssrlrn.bu.h vector: vssrlrn.bu.h $vr5, $vr2, $vr3
+vssrlrn.hu.w vector: vssrlrn.hu.w $vr5, $vr2, $vr3
+vssrlrn.wu.d vector: vssrlrn.wu.d $vr5, $vr2, $vr3
+vssrarn.bu.h vector: vssrarn.bu.h $vr5, $vr2, $vr3
+vssrarn.hu.w vector: vssrarn.hu.w $vr5, $vr2, $vr3
+vssrarn.wu.d vector: vssrarn.wu.d $vr5, $vr2, $vr3
+vbitclr.b vector: vbitclr.b $vr5, $vr2, $vr3
+vbitclr.h vector: vbitclr.h $vr5, $vr2, $vr3
+vbitclr.w vector: vbitclr.w $vr5, $vr2, $vr3
+vbitclr.d vector: vbitclr.d $vr5, $vr2, $vr3
+vbitset.b vector: vbitset.b $vr5, $vr2, $vr3
+vbitset.h vector: vbitset.h $vr5, $vr2, $vr3
+vbitset.w vector: vbitset.w $vr5, $vr2, $vr3
+vbitset.d vector: vbitset.d $vr5, $vr2, $vr3
+vbitrev.b vector: vbitrev.b $vr5, $vr2, $vr3
+vbitrev.h vector: vbitrev.h $vr5, $vr2, $vr3
+vbitrev.w vector: vbitrev.w $vr5, $vr2, $vr3
+vbitrev.d vector: vbitrev.d $vr5, $vr2, $vr3
+vpackev.b vector: vpackev.b $vr5, $vr2, $vr3
+vpackev.h vector: vpackev.h $vr5, $vr2, $vr3
+vpackev.w vector: vpackev.w $vr5, $vr2, $vr3
+vpackev.d vector: vpackev.d $vr5, $vr2, $vr3
+vpackod.b vector: vpackod.b $vr5, $vr2, $vr3
+vpackod.h vector: vpackod.h $vr5, $vr2, $vr3
+vpackod.w vector: vpackod.w $vr5, $vr2, $vr3
+vpackod.d vector: vpackod.d $vr5, $vr2, $vr3
+vilvl.b vector: vilvl.b $vr5, $vr2, $vr3
+vilvl.h vector: vilvl.h $vr5, $vr2, $vr3
+vilvl.w vector: vilvl.w $vr5, $vr2, $vr3
+vilvl.d vector: vilvl.d $vr5, $vr2, $vr3
+vilvh.b vector: vilvh.b $vr5, $vr2, $vr3
+vilvh.h vector: vilvh.h $vr5, $vr2, $vr3
+vilvh.w vector: vilvh.w $vr5, $vr2, $vr3
+vilvh.d vector: vilvh.d $vr5, $vr2, $vr3
+vpickev.b vector: vpickev.b $vr5, $vr2, $vr3
+vpickev.h vector: vpickev.h $vr5, $vr2, $vr3
+vpickev.w vector: vpickev.w $vr5, $vr2, $vr3
+vpickev.d vector: vpickev.d $vr5, $vr2, $vr3
+vpickod.b vector: vpickod.b $vr5, $vr2, $vr3
+vpickod.h vector: vpickod.h $vr5, $vr2, $vr3
+vpickod.w vector: vpickod.w $vr5, $vr2, $vr3
+vpickod.d vector: vpickod.d $vr5, $vr2, $vr3
+vreplve.b vector: vreplve.b $vr5, $vr2, $a1
+vreplve.h vector: vreplve.h $vr5, $vr2, $a1
+vreplve.w vector: vreplve.w $vr5, $vr2, $a1
+vreplve.d vector: vreplve.d $vr5, $vr2, $a1
+vand.v vector: vand.v $vr5, $vr2, $vr3
+vor.v vector: vor.v $vr5, $vr2, $vr3
+vxor.v vector: vxor.v $vr5, $vr2, $vr3
+vnor.v vector: vnor.v $vr5, $vr2, $vr3
+vandn.v vector: vandn.v $vr5, $vr2, $vr3
+vorn.v vector: vorn.v $vr5, $vr2, $vr3
+vfrstp.b vector: vfrstp.b $vr5, $vr2, $vr3
+vfrstp.h vector: vfrstp.h $vr5, $vr2, $vr3
+vadd.q vector: vadd.q $vr5, $vr2, $vr3
+vsub.q vector: vsub.q $vr5, $vr2, $vr3
+vsigncov.b vector: vsigncov.b $vr5, $vr2, $vr3
+vsigncov.h vector: vsigncov.h $vr5, $vr2, $vr3
+vsigncov.w vector: vsigncov.w $vr5, $vr2, $vr3
+vsigncov.d vector: vsigncov.d $vr5, $vr2, $vr3
+vfadd.s vector single: vfadd.s $vr5, $vr2, $vr3
+vfadd.d vector double: vfadd.d $vr5, $vr2, $vr3
+vfsub.s vector single: vfsub.s $vr5, $vr2, $vr3
+vfsub.d vector double: vfsub.d $vr5, $vr2, $vr3
+vfmul.s vector single: vfmul.s $vr5, $vr2, $vr3
+vfmul.d vector double: vfmul.d $vr5, $vr2, $vr3
+vfdiv.s vector single: vfdiv.s $vr5, $vr2, $vr3
+vfdiv.d vector double: vfdiv.d $vr5, $vr2, $vr3
+vfmax.s vector single: vfmax.s $vr5, $vr2, $vr3
+vfmax.d vector double: vfmax.d $vr5, $vr2, $vr3
+vfmin.s vector single: vfmin.s $vr5, $vr2, $vr3
+vfmin.d vector double: vfmin.d $vr5, $vr2, $vr3
+vfmaxa.s vector single: vfmaxa.s $vr5, $vr2, $vr3
+vfmaxa.d vector double: vfmaxa.d $vr5, $vr2, $vr3
+vfmina.s vector single: vfmina.s $vr5, $vr2, $vr3
+vfmina.d vector double: vfmina.d $vr5, $vr2, $vr3
+vfcvt.h.s vector single: vfcvt.h.s $vr5, $vr2, $vr3
+vfcvt.s.d vector double: vfcvt.s.d $vr5, $vr2, $vr3
+vffint.s.l vector: vffint.s.l $vr5, $vr2, $vr3
+vftint.w.d vector double: vftint.w.d $vr5, $vr2, $vr3
+vftintrm.w.d vector double: vftintrm.w.d $vr5, $vr2, $vr3
+vftintrp.w.d vector double: vftintrp.w.d $vr5, $vr2, $vr3
+vftintrz.w.d vector double: vftintrz.w.d $vr5, $vr2, $vr3
+vftintrne.w.d vector double: vftintrne.w.d $vr5, $vr2, $vr3
+vshuf.h vector: vshuf.h $vr5, $vr2, $vr3
+vshuf.w vector: vshuf.w $vr5, $vr2, $vr3
+vshuf.d vector: vshuf.d $vr5, $vr2, $vr3
+vseqi.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vseqi.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.b $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.b $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.b $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vseqi.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vseqi.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.h $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.h $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vseqi.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vseqi.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.w $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.w $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.w $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vseqi.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vseqi.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.d $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.d $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.d $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vseqi.d $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslei.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.b $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.b $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.b $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslei.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.h $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.h $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslei.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.w $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.w $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.w $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslei.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.d $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.d $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.d $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.d $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslei.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.bu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.bu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.bu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslei.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.hu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.hu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslei.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslei.du vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslei.du $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslei.du $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.du $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.du $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslei.du $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslti.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.b $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.b $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.b $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslti.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.h $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.h $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslti.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.w $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.w $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.w $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslti.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.d $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.d $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.d $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.d $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslti.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.bu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.bu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.bu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslti.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.hu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.hu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslti.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslti.du vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslti.du $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslti.du $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.du $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.du $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslti.du $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vaddi.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vaddi.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.bu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.bu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.bu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vaddi.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vaddi.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.hu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.hu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vaddi.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vaddi.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vaddi.du vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vaddi.du $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.du $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.du $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.du $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vaddi.du $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsubi.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsubi.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.bu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.bu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.bu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsubi.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsubi.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.hu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.hu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsubi.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsubi.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsubi.du vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsubi.du $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.du $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.du $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.du $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsubi.du $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vbsll.v vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbsll.v $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbsll.v $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsll.v $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsll.v $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsll.v $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsll.v $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vbsrl.v vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbsrl.v $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbsrl.v $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsrl.v $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsrl.v $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsrl.v $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbsrl.v $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmaxi.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.b $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.b $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.b $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmaxi.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.h $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.h $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmaxi.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.w $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.w $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.w $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmaxi.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.d $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.d $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.d $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.d $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmini.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.b $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.b $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.b $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmini.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.h $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.h $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmini.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.w $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.w $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.w $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmini.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.d $vr7, $vr2, -1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.d $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.d $vr7, $vr2, -16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.d $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vmaxi.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.bu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.bu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.bu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmaxi.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.hu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.hu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmaxi.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmaxi.du vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmaxi.du $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.du $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.du $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.du $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmaxi.du $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmini.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.bu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.bu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.bu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmini.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.hu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.hu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmini.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vmini.du vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vmini.du $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vmini.du $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.du $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.du $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vmini.du $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vfrstpi.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vfrstpi.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.b $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.b $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.b $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vfrstpi.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vfrstpi.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.h $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vfrstpi.h $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vclo.b vector: vclo.b $vr5, $vr2
+vclo.h vector: vclo.h $vr5, $vr2
+vclo.w vector: vclo.w $vr5, $vr2
+vclo.d vector: vclo.d $vr5, $vr2
+vclz.b vector: vclz.b $vr5, $vr2
+vclz.h vector: vclz.h $vr5, $vr2
+vclz.w vector: vclz.w $vr5, $vr2
+vclz.d vector: vclz.d $vr5, $vr2
+vpcnt.b vector: vpcnt.b $vr5, $vr2
+vpcnt.h vector: vpcnt.h $vr5, $vr2
+vpcnt.w vector: vpcnt.w $vr5, $vr2
+vpcnt.d vector: vpcnt.d $vr5, $vr2
+vneg.b vector: vneg.b $vr5, $vr2
+vneg.h vector: vneg.h $vr5, $vr2
+vneg.w vector: vneg.w $vr5, $vr2
+vneg.d vector: vneg.d $vr5, $vr2
+vmskltz.b vector: vmskltz.b $vr5, $vr2
+vmskltz.h vector: vmskltz.h $vr5, $vr2
+vmskltz.w vector: vmskltz.w $vr5, $vr2
+vmskltz.d vector: vmskltz.d $vr5, $vr2
+vmskgez.b vector: vmskgez.b $vr5, $vr2
+vmsknz.b vector: vmsknz.b $vr5, $vr2
+vseteqz.v vector: vseteqz.v $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetnez.v vector: vsetnez.v $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetanyeqz.b vector: vsetanyeqz.b $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetanyeqz.h vector: vsetanyeqz.h $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetanyeqz.w vector: vsetanyeqz.w $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetanyeqz.d vector: vsetanyeqz.d $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetallnez.b vector: vsetallnez.b $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetallnez.h vector: vsetallnez.h $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetallnez.w vector: vsetallnez.w $fcc1, $vr2; movcf2gr $a0, $fcc1
+vsetallnez.d vector: vsetallnez.d $fcc1, $vr2; movcf2gr $a0, $fcc1
+vflogb.s vector single: vflogb.s $vr5, $vr2
+vflogb.d vector double: vflogb.d $vr5, $vr2
+vfclass.s vector single: vfclass.s $vr5, $vr2
+vfclass.d vector double: vfclass.d $vr5, $vr2
+vfsqrt.s vector single: vfsqrt.s $vr5, $vr2
+vfsqrt.d vector double: vfsqrt.d $vr5, $vr2
+vfrecip.s vector single: vfrecip.s $vr5, $vr2
+vfrecip.d vector double: vfrecip.d $vr5, $vr2
+vfrsqrt.s vector single: vfrsqrt.s $vr5, $vr2
+vfrsqrt.d vector double: vfrsqrt.d $vr5, $vr2
+vfrint.s vector single: vfrint.s $vr5, $vr2
+vfrint.d vector double: vfrint.d $vr5, $vr2
+vfrintrm.s vector single: vfrintrm.s $vr5, $vr2
+vfrintrm.d vector double: vfrintrm.d $vr5, $vr2
+vfrintrp.s vector single: vfrintrp.s $vr5, $vr2
+vfrintrp.d vector double: vfrintrp.d $vr5, $vr2
+vfrintrz.s vector single: vfrintrz.s $vr5, $vr2
+vfrintrz.d vector double: vfrintrz.d $vr5, $vr2
+vfrintrne.s vector single: vfrintrne.s $vr5, $vr2
+vfrintrne.d vector double: vfrintrne.d $vr5, $vr2
+vfcvtl.s.h vector single: vfcvtl.s.h $vr5, $vr2
+vfcvth.s.h vector single: vfcvth.s.h $vr5, $vr2
+vfcvtl.d.s vector single: vfcvtl.d.s $vr5, $vr2
+vfcvth.d.s vector single: vfcvth.d.s $vr5, $vr2
+vffint.s.w vector: vffint.s.w $vr5, $vr2
+vffint.s.wu vector: vffint.s.wu $vr5, $vr2
+vffint.d.l vector: vffint.d.l $vr5, $vr2
+vffint.d.lu vector: vffint.d.lu $vr5, $vr2
+vffintl.d.w vector: vffintl.d.w $vr5, $vr2
+vffinth.d.w vector: vffinth.d.w $vr5, $vr2
+vftint.w.s vector single: vftint.w.s $vr5, $vr2
+vftint.l.d vector double: vftint.l.d $vr5, $vr2
+vftintrm.w.s vector single: vftintrm.w.s $vr5, $vr2
+vftintrm.l.d vector double: vftintrm.l.d $vr5, $vr2
+vftintrp.w.s vector single: vftintrp.w.s $vr5, $vr2
+vftintrp.l.d vector double: vftintrp.l.d $vr5, $vr2
+vftintrz.w.s vector single: vftintrz.w.s $vr5, $vr2
+vftintrz.l.d vector double: vftintrz.l.d $vr5, $vr2
+vftintrne.w.s vector single: vftintrne.w.s $vr5, $vr2
+vftintrne.l.d vector double: vftintrne.l.d $vr5, $vr2
+vftint.wu.s vector single: vftint.wu.s $vr5, $vr2
+vftint.lu.d vector double: vftint.lu.d $vr5, $vr2
+vftintrz.wu.s vector single: vftintrz.wu.s $vr5, $vr2
+vftintrz.lu.d vector double: vftintrz.lu.d $vr5, $vr2
+vftintl.l.s vector single: vftintl.l.s $vr5, $vr2
+vftinth.l.s vector single: vftinth.l.s $vr5, $vr2
+vftintrml.l.s vector single: vftintrml.l.s $vr5, $vr2
+vftintrmh.l.s vector single: vftintrmh.l.s $vr5, $vr2
+vftintrpl.l.s vector single: vftintrpl.l.s $vr5, $vr2
+vftintrph.l.s vector single: vftintrph.l.s $vr5, $vr2
+vftintrzl.l.s vector single: vftintrzl.l.s $vr5, $vr2
+vftintrzh.l.s vector single: vftintrzh.l.s $vr5, $vr2
+vftintrnel.l.s vector single: vftintrnel.l.s $vr5, $vr2
+vftintrneh.l.s vector single: vftintrneh.l.s $vr5, $vr2
+vexth.h.b vector: vexth.h.b $vr5, $vr2
+vexth.w.h vector: vexth.w.h $vr5, $vr2
+vexth.d.w vector: vexth.d.w $vr5, $vr2
+vexth.q.d vector: vexth.q.d $vr5, $vr2
+vexth.hu.bu vector: vexth.hu.bu $vr5, $vr2
+vexth.wu.hu vector: vexth.wu.hu $vr5, $vr2
+vexth.du.wu vector: vexth.du.wu $vr5, $vr2
+vexth.qu.du vector: vexth.qu.du $vr5, $vr2
+vreplgr2vr.b vector: vreplgr2vr.b $vr5, $a0
+vreplgr2vr.h vector: vreplgr2vr.h $vr5, $a0
+vreplgr2vr.w vector: vreplgr2vr.w $vr5, $a0
+vreplgr2vr.d vector: vreplgr2vr.d $vr5, $a0
+vrotri.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vrotri.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vrotri.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vrotri.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vrotri.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vrotri.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vrotri.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vrotri.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrlri.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsrlri.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlri.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrlri.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlri.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrlri.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlri.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlri.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrari.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsrari.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrari.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrari.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrari.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrari.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrari.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrari.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vinsgr2vr.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vinsgr2vr.b $vr7, $a0, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.b $vr7, $a0, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.b $vr7, $a0, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.b $vr7, $a0, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.b $vr7, $a0, 15; vxor.v $vr5, $vr5, $vr7
+vinsgr2vr.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.h $vr7, $a0, 7; vxor.v $vr5, $vr5, $vr7
+vinsgr2vr.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vinsgr2vr.w $vr7, $a0, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.w $vr7, $a0, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.w $vr7, $a0, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.w $vr7, $a0, 3; vxor.v $vr5, $vr5, $vr7
+vinsgr2vr.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vinsgr2vr.d $vr7, $a0, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vinsgr2vr.d $vr7, $a0, 1; vxor.v $vr5, $vr5, $vr7
+vpickve2gr.b vector: vpickve2gr.b $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.b $t0, $vr2, 1; xor $a0, $a0, $t0; vpickve2gr.b $t0, $vr2, 7; xor $a0, $a0, $t0; vpickve2gr.b $t0, $vr2, 8; xor $a0, $a0, $t0; vpickve2gr.b $t0, $vr2, 15; xor $a0, $a0, $t0
+vpickve2gr.h vector: vpickve2gr.h $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.h $t0, $vr2, 1; xor $a0, $a0, $t0; vpickve2gr.h $t0, $vr2, 2; xor $a0, $a0, $t0; vpickve2gr.h $t0, $vr2, 3; xor $a0, $a0, $t0; vpickve2gr.h $t0, $vr2, 4; xor $a0, $a0, $t0; vpickve2gr.h $t0, $vr2, 5; xor $a0, $a0, $t0; vpickve2gr.h $t0, $vr2, 6; xor $a0, $a0, $t0; vpickve2gr.h $t0, $vr2, 7; xor $a0, $a0, $t0
+vpickve2gr.w vector: vpickve2gr.w $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.w $t0, $vr2, 1; xor $a0, $a0, $t0; vpickve2gr.w $t0, $vr2, 2; xor $a0, $a0, $t0; vpickve2gr.w $t0, $vr2, 3; xor $a0, $a0, $t0
+vpickve2gr.d vector: vpickve2gr.d $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.d $t0, $vr2, 1; xor $a0, $a0, $t0
+vpickve2gr.bu vector: vpickve2gr.bu $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.bu $t0, $vr2, 1; xor $a0, $a0, $t0; vpickve2gr.bu $t0, $vr2, 7; xor $a0, $a0, $t0; vpickve2gr.bu $t0, $vr2, 8; xor $a0, $a0, $t0; vpickve2gr.bu $t0, $vr2, 15; xor $a0, $a0, $t0
+vpickve2gr.hu vector: vpickve2gr.hu $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.hu $t0, $vr2, 1; xor $a0, $a0, $t0; vpickve2gr.hu $t0, $vr2, 2; xor $a0, $a0, $t0; vpickve2gr.hu $t0, $vr2, 3; xor $a0, $a0, $t0; vpickve2gr.hu $t0, $vr2, 4; xor $a0, $a0, $t0; vpickve2gr.hu $t0, $vr2, 5; xor $a0, $a0, $t0; vpickve2gr.hu $t0, $vr2, 6; xor $a0, $a0, $t0; vpickve2gr.hu $t0, $vr2, 7; xor $a0, $a0, $t0
+vpickve2gr.wu vector: vpickve2gr.wu $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.wu $t0, $vr2, 1; xor $a0, $a0, $t0; vpickve2gr.wu $t0, $vr2, 2; xor $a0, $a0, $t0; vpickve2gr.wu $t0, $vr2, 3; xor $a0, $a0, $t0
+vpickve2gr.du vector: vpickve2gr.du $t0, $vr2, 0; or $a0, $t0, $zero; vpickve2gr.du $t0, $vr2, 1; xor $a0, $a0, $t0
+vreplvei.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vreplvei.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.b $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.b $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vreplvei.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vreplvei.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vreplvei.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.w $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.w $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7
+vreplvei.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vreplvei.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vreplvei.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7
+vsllwil.h.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.h.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsllwil.w.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsllwil.w.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.w.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.w.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.w.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.w.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsllwil.d.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsllwil.d.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.d.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.d.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.d.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.d.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vextl.q.d vector: vextl.q.d $vr5, $vr2
+vsllwil.hu.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.hu.bu $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsllwil.wu.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsllwil.wu.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.wu.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.wu.hu $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.wu.hu $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.wu.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsllwil.du.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsllwil.du.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.du.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.du.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.du.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsllwil.du.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vextl.qu.du vector: vextl.qu.du $vr5, $vr2
+vbitclri.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vbitclri.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitclri.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vbitclri.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitclri.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vbitclri.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitclri.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitclri.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vbitseti.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vbitseti.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitseti.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vbitseti.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitseti.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vbitseti.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitseti.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseti.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vbitrevi.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vbitrevi.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitrevi.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vbitrevi.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitrevi.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vbitrevi.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitrevi.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitrevi.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsat.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsat.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsat.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsat.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsat.bu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.bu $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsat.hu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.hu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.hu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.hu $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.hu $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.hu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsat.wu vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.wu $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.wu $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.wu $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.wu $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.wu $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsat.du vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsat.du $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsat.du $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.du $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.du $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsat.du $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vslli.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vslli.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslli.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslli.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vslli.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslli.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslli.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vslli.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vslli.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vslli.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vslli.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrli.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsrli.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrli.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrli.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrli.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrli.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrli.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrli.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrai.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 2; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 3; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 4; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 5; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 6; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.b $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7
+vsrai.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrai.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrai.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrai.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrai.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrai.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrai.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrlni.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlni.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrlni.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlni.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrlni.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlni.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrlni.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlni.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlni.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vsrlrni.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlrni.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrlrni.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlrni.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrlrni.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlrni.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrlrni.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrlrni.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrlrni.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrlni.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrlni.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrlni.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrlni.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrlni.bu.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.bu.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.bu.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.bu.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.bu.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.bu.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrlni.hu.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.hu.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.hu.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.hu.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.hu.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.hu.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrlni.wu.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.wu.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.wu.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.wu.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.wu.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.wu.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrlni.du.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlni.du.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.du.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.du.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.du.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlni.du.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrlrni.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrlrni.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrlrni.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrlrni.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrlrni.bu.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.bu.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.bu.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.bu.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.bu.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.bu.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrlrni.hu.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.hu.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.hu.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.hu.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.hu.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.hu.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrlrni.wu.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.wu.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.wu.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.wu.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.wu.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.wu.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrlrni.du.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrlrni.du.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.du.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.du.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.du.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrlrni.du.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vsrani.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrani.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrani.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrani.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrani.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrani.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrani.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrani.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrani.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vsrarni.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrarni.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vsrarni.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrarni.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vsrarni.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrarni.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vsrarni.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vsrarni.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vsrarni.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrani.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrani.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrani.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrani.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrani.bu.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.bu.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.bu.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.bu.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.bu.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.bu.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrani.hu.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.hu.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.hu.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.hu.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.hu.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.hu.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrani.wu.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.wu.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.wu.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.wu.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.wu.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.wu.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrani.du.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrani.du.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.du.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.du.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.du.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrani.du.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrarni.b.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.b.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.b.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.b.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.b.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.b.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrarni.h.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.h.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.h.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.h.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.h.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.h.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrarni.w.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.w.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.w.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.w.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.w.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.w.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrarni.d.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.d.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.d.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.d.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.d.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.d.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vssrarni.bu.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.bu.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.bu.h $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.bu.h $vr7, $vr2, 7; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.bu.h $vr7, $vr2, 8; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.bu.h $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7
+vssrarni.hu.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.hu.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.hu.w $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.hu.w $vr7, $vr2, 15; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.hu.w $vr7, $vr2, 16; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.hu.w $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7
+vssrarni.wu.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.wu.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.wu.d $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.wu.d $vr7, $vr2, 31; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.wu.d $vr7, $vr2, 32; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.wu.d $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7
+vssrarni.du.q vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vssrarni.du.q $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.du.q $vr7, $vr2, 1; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.du.q $vr7, $vr2, 63; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.du.q $vr7, $vr2, 64; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vssrarni.du.q $vr7, $vr2, 127; vxor.v $vr5, $vr5, $vr7
+vextrins.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vextrins.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.d $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.d $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.d $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.d $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.d $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vextrins.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vextrins.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.w $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.w $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.w $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.w $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.w $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vextrins.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vextrins.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.h $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.h $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.h $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.h $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.h $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vextrins.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vextrins.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.b $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.b $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.b $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.b $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vextrins.b $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vshuf4i.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vshuf4i.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.b $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.b $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.b $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.b $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.b $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vshuf4i.h vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vshuf4i.h $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.h $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.h $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.h $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.h $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.h $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vshuf4i.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vshuf4i.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.w $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.w $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.w $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.w $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.w $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vshuf4i.d vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vshuf4i.d $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.d $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.d $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.d $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.d $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vshuf4i.d $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vbitseli.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vbitseli.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vbitseli.b $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseli.b $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseli.b $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseli.b $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vbitseli.b $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vandi.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vandi.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vandi.b $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vandi.b $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vandi.b $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vandi.b $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vandi.b $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vori.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vori.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vori.b $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vori.b $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vori.b $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vori.b $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vori.b $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vxori.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vxori.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vxori.b $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vxori.b $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vxori.b $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vxori.b $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vxori.b $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vnori.b vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vnori.b $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vnori.b $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vnori.b $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vnori.b $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vnori.b $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vnori.b $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7
+vldi0 vector: vldi $vr5, 0
+vldi1 vector: vldi $vr5, 165
+vldi2 vector: vldi $vr5, 90
+vldi3 vector: vldi $vr5, 1409
+vldi4 vector: vldi $vr5, 1701
+vldi5 vector: vldi $vr5, 2389
+vldi6 vector: vldi $vr5, 2815
+vldi7 vector: vldi $vr5, 3363
+vldi8 vector: vldi $vr5, 4094
+vldi9 vector: vldi $vr5, -3931
+vldi10 vector: vldi $vr5, -3675
+vldi11 vector: vldi $vr5, -3419
+vldi12 vector: vldi $vr5, -3163
+vldi13 vector: vldi $vr5, -2907
+vldi14 vector: vldi $vr5, -2651
+vldi15 vector: vldi $vr5, -2395
+vldi16 vector: vldi $vr5, -2139
+vldi17 vector: vldi $vr5, -1883
+vldi18 vector: vldi $vr5, -1627
+vldi19 vector: vldi $vr5, -1680
+vldi20 vector: vldi $vr5, -1729
+vldi21 vector: vldi $vr5, -1371
+vldi22 vector: vldi $vr5, -1424
+vldi23 vector: vldi $vr5, -1473
+vldi24 vector: vldi $vr5, -1115
+vldi25 vector: vldi $vr5, -1168
+vldi26 vector: vldi $vr5, -1217
+vldi27 vector: vldi $vr5, -859
+vldi28 vector: vldi $vr5, -912
+vldi29 vector: vldi $vr5, -961
+vpermi.w vector: vor.v $vr6, $vr5, $vr5; vor.v $vr7, $vr6, $vr6; vpermi.w $vr7, $vr2, 0; vor.v $vr5, $vr7, $vr7; vor.v $vr7, $vr6, $vr6; vpermi.w $vr7, $vr2, 27; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vpermi.w $vr7, $vr2, 57; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vpermi.w $vr7, $vr2, 198; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vpermi.w $vr7, $vr2, 228; vxor.v $vr5, $vr5, $vr7; vor.v $vr7, $vr6, $vr6; vpermi.w $vr7, $vr2, 255; vxor.v $vr5, $vr5, $vr7

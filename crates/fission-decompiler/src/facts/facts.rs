@@ -310,18 +310,18 @@ fn cached_base_nir_type_context(
         fact_store_revision: fact_store.cache_revision(),
         binary_shape_fingerprint: binary_shape_fingerprint(binary),
     };
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock()
-        && let Some(hit) = cache.get(&key)
-    {
+    // Hold the lock across the build (matching `BINARY_SCOPED_RULES` above) so
+    // concurrent `--all` workers do not all miss and rebuild the same context.
+    // Lock order is strictly `BASE_TYPE_CONTEXTS` -> `BINARY_SCOPED_RULES`.
+    let mut cache = match BASE_TYPE_CONTEXTS.lock() {
+        Ok(cache) => cache,
+        Err(_) => return Arc::new(build_base_nir_type_context_uncached(binary, fact_store)),
+    };
+    if let Some(hit) = cache.get(&key) {
         return Arc::clone(hit);
     }
     let built = Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock() {
-        if let Some(hit) = cache.get(&key) {
-            return Arc::clone(hit);
-        }
-        cache.put(key, Arc::clone(&built));
-    }
+    cache.put(key, Arc::clone(&built));
     built
 }
 
