@@ -1,3 +1,4 @@
+use crate::cleanup::expr_reads_memory;
 use crate::cleanup::utils::{
     count_uses_in_stmt_list, count_var_uses, expr_has_side_effects, replace_var_in_expr,
     replace_var_in_stmt,
@@ -68,7 +69,7 @@ fn nan_flag(stmt: &PreHirStmt) -> Option<(&str, &PreHirExpr)> {
             lhs: PreHirLValue::Var(name),
             rhs,
             ..
-        } if tests_nan(rhs) && is_nan_fold_effect_free(rhs) => Some((name, rhs)),
+        } if tests_nan(rhs) && !expr_has_side_effects(rhs) => Some((name, rhs)),
         _ => None,
     }
 }
@@ -138,7 +139,7 @@ fn move_nan_flags(
             .and_then(|(name, value)| {
                 let mut value = value.clone();
                 read_through_copies(&stmts[..at], &mut value, types);
-                let reader = flag_reader(&stmts[at + 1..], name, &value)?;
+                let reader = flag_reader(&stmts[at + 1..], name, &value, read_once)?;
                 Some((at + 1 + reader, name.to_string(), value))
             });
         if let Some((reader, name, value)) = moved {
@@ -158,8 +159,14 @@ fn move_nan_flags(
 /// The statement of `rest` that reads the flag `name`, when `value` still
 /// means there what it meant where it was stored. Only assignments of
 /// effect-free values to other variables that `value` does not read may lie
-/// between.
-fn flag_reader(rest: &[PreHirStmt], name: &str, value: &PreHirExpr) -> Option<usize> {
+/// between, and only to other flags when `value` reads memory: any other
+/// local may be what one of its pointers points at.
+fn flag_reader(
+    rest: &[PreHirStmt],
+    name: &str,
+    value: &PreHirExpr,
+    flags: &HashSet<String>,
+) -> Option<usize> {
     for (index, stmt) in rest.iter().enumerate() {
         // What the statement evaluates before it does anything else.
         let first = match stmt {
@@ -185,7 +192,9 @@ fn flag_reader(rest: &[PreHirStmt], name: &str, value: &PreHirExpr) -> Option<us
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(written),
                 ..
-            } if written != name && count_var_uses(value, written) == 0 => {}
+            } if written != name
+                && count_var_uses(value, written) == 0
+                && (flags.contains(written.as_str()) || !expr_reads_memory(value)) => {}
             _ => return None,
         }
     }
@@ -392,8 +401,9 @@ fn restate_predicate(expr: &PreHirExpr) -> Option<PreHirExpr> {
         _ => return None,
     };
     let (x, y) = first_comparison(expr)?;
-    // The restatement may read an operand twice and in another order.
-    if x == y || !is_nan_fold_effect_free(expr) {
+    // The restatement may read an operand twice and in another order. That
+    // changes nothing for a memory read, and everything for a call.
+    if x == y || expr_has_side_effects(expr) {
         return None;
     }
     let pair = OperandPair::new(x, y);
@@ -1454,6 +1464,45 @@ mod unordered_predicate_tests {
         let mut func = function(vec![copy(), overwrite(), pf(), zf(), read()]);
         fold_unordered_predicates(&mut func);
         assert_ne!(func.body.last(), Some(&assign("r", cmp(Eq))));
+    }
+
+    fn load(name: &str) -> PreHirExpr {
+        PreHirExpr::Load {
+            ptr: Box::new(var(name)),
+            ty: NirType::Float { bits: 32 },
+        }
+    }
+
+    /// `PF` for a value read from memory against `y`.
+    fn unordered_load() -> PreHirExpr {
+        bin(LogicalOr, call("__isnan", vec![load("p")]), isnan("y"))
+    }
+
+    /// A memory read is not an effect: every reading of it in one expression
+    /// sees the same value.
+    #[test]
+    fn restates_a_comparison_of_a_memory_read() {
+        let before = bin(Or, unordered_load(), bin(Lt, load("p"), var("y")));
+        assert_eq!(run(before), not(bin(Ge, load("p"), var("y"))));
+    }
+
+    #[test]
+    fn a_flag_that_reads_memory_crosses_only_other_flags() {
+        let pf = || assign("pf", unordered_load());
+        let zf = || {
+            let equal = bin(Eq, load("p"), var("y"));
+            assign("zf", bin(Or, unordered_load(), equal))
+        };
+        let read = || assign("r", bin(LogicalAnd, var("zf"), not(var("pf"))));
+
+        let mut func = function(vec![pf(), zf(), read()]);
+        fold_unordered_predicates(&mut func);
+        assert_eq!(func.body, vec![assign("r", bin(Eq, load("p"), var("y")))]);
+
+        // `a` may be what `p` points at.
+        let mut func = function(vec![pf(), assign("a", var("z")), zf(), read()]);
+        fold_unordered_predicates(&mut func);
+        assert_eq!(func.body.first(), Some(&pf()));
     }
 
     #[test]
