@@ -254,6 +254,12 @@ impl<'a> PreviewBuilder<'a> {
         u32::try_from(self.nir_type_byte_size(&param.ty)?).ok()
     }
 
+    /// How wide the temporary or parameter `name` is.
+    pub(crate) fn variable_bits(&self, name: &str) -> Option<u32> {
+        let bytes = self.temp_width(name).or_else(|| self.param_width(name));
+        bytes.map(|bytes| 8 * bytes)
+    }
+
     /// The temporary the blocks were lowered with under `name`.
     fn lowered_temp(&self, name: &str) -> Option<&PreHirBinding> {
         let renamed = self.join_web.renamed_temps.get(name);

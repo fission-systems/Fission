@@ -1,0 +1,792 @@
+//! `switch`es of the FCS view (ADR 0036, P2) over a mock `StructuringHost`:
+//! blocks that compare one value with constants, and jump tables.
+//!
+//! The CFG is run on a value of `x`, and so is the emitted body, by an
+//! interpreter that shares no code with either the recognizer or the checker.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fission_midend_core::ir::{
+    DispatcherCaseMapSource, DispatcherLegality, DispatcherProofScope, DispatcherProofUnit,
+    NirType, StmtOrigin,
+};
+use fission_midend_prehir::{
+    PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
+};
+use fission_midend_structuring::fcs::cfg::{Cfg, Term};
+use fission_midend_structuring::fcs::check::{Clause, check_view};
+use fission_midend_structuring::fcs::dispatch::{Original, Widths};
+use fission_midend_structuring::fcs::emit::{CaseTable, Tables};
+use fission_midend_structuring::fcs::host::{
+    HostConfig, HostDecline, HostOutcome, structure_by_fcs_detailed,
+};
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
+use fission_midend_structuring::linear_types::LoweredTerminator;
+
+use super::virtual_goto_soundness::{MockVirtualGotoHost, assign_const};
+
+const U32: NirType = NirType::Int {
+    bits: 32,
+    signed: false,
+};
+
+/// One block. All but `Do`, `Ret` and `Busy` have no effect.
+#[derive(Clone, Debug)]
+enum B {
+    /// `b<i> = i`, then on.
+    Do(usize),
+    /// `b<i> = i`, then `return`.
+    Ret,
+    /// `if ((x + add) op k)`.
+    Test(Op, i64, i64, usize, usize),
+    /// The same, as `t<i> = (x + add) op k; if (t<i>)`.
+    Named(Op, i64, i64, usize, usize),
+    /// `b<i> = i`, then a test.
+    Busy(Op, i64, usize, usize),
+    /// A jump table: block of each value from `min` on, and the default.
+    Table(i64, Vec<usize>, Option<usize>),
+}
+
+fn var(name: &str) -> PreHirExpr {
+    PreHirExpr::Var(name.into())
+}
+
+fn binary(op: Op, lhs: PreHirExpr, k: i64, ty: NirType) -> PreHirExpr {
+    PreHirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(PreHirExpr::Const(k, U32)),
+        ty,
+    }
+}
+
+fn test(op: Op, add: i64, k: i64) -> PreHirExpr {
+    test_name("x", (op, add, k))
+}
+
+/// `name + add op k`. The host states no type for a zero a value is tested
+/// against.
+fn test_name(name: &str, (op, add, k): (Op, i64, i64)) -> PreHirExpr {
+    let lhs = match add {
+        0 => var(name),
+        _ => binary(Op::Add, var(name), add, U32),
+    };
+    let mut test = binary(op, lhs, k, NirType::Bool);
+    if let (0, 0, PreHirExpr::Binary { rhs, .. }) = (add, k, &mut test) {
+        **rhs = PreHirExpr::Const(0, NirType::Unknown);
+    }
+    test
+}
+
+fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+    PreHirStmt::Assign {
+        origin: StmtOrigin::NONE,
+        lhs: PreHirLValue::Var(name.into()),
+        rhs,
+    }
+}
+
+fn addr(b: usize) -> u64 {
+    0x1000 + 0x10 * b as u64
+}
+
+fn table_terminator(min: i64, to: &[usize], default: Option<usize>) -> LoweredTerminator {
+    let cases = (min..).zip(to).map(|(value, &b)| (value, addr(b)));
+    let proof = DispatcherProofUnit {
+        selector_expr: "x".into(),
+        rendered_selector_expr: None,
+        candidate_targets: to.iter().map(|&b| addr(b)).collect(),
+        recovered_cases: cases.collect(),
+        selector_cardinality: to.len(),
+        target_cardinality: to.len(),
+        case_map_source: DispatcherCaseMapSource::JumpTableRecovered,
+        default_target: default.map(addr),
+        guard_set: vec![],
+        follow_block: None,
+        normalization: None,
+        legality_witness: Some(DispatcherLegality {
+            follow_block: None,
+            postdom_ok: true,
+            side_effect_free_selector: true,
+            ordinal_domain_complete: true,
+            shared_tail_conflict: false,
+            valid: true,
+        }),
+        proof_scope: DispatcherProofScope::TerminatorLocal,
+        proof_complete: true,
+        failure_family: None,
+    };
+    LoweredTerminator::Switch {
+        expr: var("x"),
+        targets: to.iter().map(|&b| addr(b)).collect(),
+        default_target: default.map(addr),
+        min_val: min,
+        proof: Some(proof),
+        origin: StmtOrigin::NONE,
+    }
+}
+
+fn host_of(blocks: &[B]) -> MockVirtualGotoHost {
+    let mark = |b: usize| assign_const(&format!("b{b}"), b as i64);
+    let (mut succ, mut stmts, mut terms) = (vec![], vec![], vec![]);
+    for (b, block) in blocks.iter().enumerate() {
+        let (body, term, to) = match block {
+            B::Do(x) => (vec![mark(b)], LoweredTerminator::Goto(addr(*x)), vec![*x]),
+            B::Ret => (
+                vec![mark(b)],
+                LoweredTerminator::Return(None, StmtOrigin::NONE),
+                vec![],
+            ),
+            B::Test(op, add, k, t, f) => {
+                (vec![], branch(test(*op, *add, *k), *t, *f), vec![*t, *f])
+            }
+            B::Named(op, add, k, t, f) => {
+                let (copy, flag) = (format!("c{b}"), format!("t{b}"));
+                let test = test_name(&copy, (*op, *add, *k));
+                (
+                    vec![assign(&copy, var("x")), assign(&flag, test)],
+                    branch(var(&flag), *t, *f),
+                    vec![*t, *f],
+                )
+            }
+            B::Busy(op, k, t, f) => (
+                vec![mark(b)],
+                branch(test(*op, 0, *k), *t, *f),
+                vec![*t, *f],
+            ),
+            B::Table(min, to, default) => {
+                let all: BTreeSet<usize> = to.iter().chain(default).copied().collect();
+                (
+                    vec![],
+                    table_terminator(*min, to, *default),
+                    all.into_iter().collect(),
+                )
+            }
+        };
+        succ.push(to);
+        stmts.push(body);
+        terms.push(term);
+    }
+    let addrs = (0..blocks.len()).map(addr).collect();
+    let mut host = MockVirtualGotoHost::new(succ, addrs, stmts, terms);
+    host.computing_blocks = (0..blocks.len())
+        .filter(|&b| matches!(blocks[b], B::Named(..) | B::Table(..) | B::Test(..)))
+        .collect();
+    host.variable_bits = Some(32);
+    host
+}
+
+fn branch(cond: PreHirExpr, t: usize, f: usize) -> LoweredTerminator {
+    LoweredTerminator::Cond {
+        origin: StmtOrigin::NONE,
+        cond,
+        true_target: addr(t),
+        false_target: Some(addr(f)),
+    }
+}
+
+// ---- running both ----------------------------------------------------------
+
+fn compare(op: Op, a: u32, b: u32) -> bool {
+    match op {
+        Op::Eq => a == b,
+        Op::Ne => a != b,
+        Op::Lt => a < b,
+        Op::Le => a <= b,
+        Op::Gt => a > b,
+        Op::Ge => a >= b,
+        Op::SLt => (a as i32) < b as i32,
+        Op::SLe => a as i32 <= b as i32,
+        Op::SGt => a as i32 > b as i32,
+        Op::SGe => a as i32 >= b as i32,
+        other => panic!("not a comparison: {other:?}"),
+    }
+}
+
+/// The marked blocks the CFG visits for `x`; `None` when a table does not list
+/// the value.
+fn cfg_trace(blocks: &[B], x: u32) -> Option<Vec<usize>> {
+    let (mut out, mut b) = (vec![], 0);
+    let holds = |op: Op, add: i64, k: i64| compare(op, x.wrapping_add(add as u32), k as u32);
+    loop {
+        match &blocks[b] {
+            B::Do(to) => {
+                out.push(b);
+                b = *to;
+            }
+            B::Ret => {
+                out.push(b);
+                return Some(out);
+            }
+            B::Test(op, add, k, t, f) | B::Named(op, add, k, t, f) => {
+                b = if holds(*op, *add, *k) { *t } else { *f };
+            }
+            B::Busy(op, k, t, f) => {
+                out.push(b);
+                b = if holds(*op, 0, *k) { *t } else { *f };
+            }
+            B::Table(min, to, default) => {
+                let index = i64::from(x as i32) - min;
+                let listed = usize::try_from(index).ok().and_then(|i| to.get(i));
+                b = *listed.or(default.as_ref())?;
+            }
+        }
+    }
+}
+
+struct Run {
+    vars: BTreeMap<String, u32>,
+    trace: Vec<usize>,
+}
+
+enum Flow {
+    Done,
+    Ret,
+    Goto(String),
+}
+
+impl Run {
+    fn eval(&self, e: &PreHirExpr) -> u32 {
+        match e {
+            PreHirExpr::Var(name) => self.vars[name],
+            PreHirExpr::Const(value, _) => *value as u32,
+            PreHirExpr::Unary {
+                op: PreHirUnaryOp::Not,
+                expr,
+                ..
+            } => u32::from(self.eval(expr) == 0),
+            PreHirExpr::Binary {
+                op: Op::Add,
+                lhs,
+                rhs,
+                ..
+            } => self.eval(lhs).wrapping_add(self.eval(rhs)),
+            PreHirExpr::Binary { op, lhs, rhs, .. } => {
+                u32::from(compare(*op, self.eval(lhs), self.eval(rhs)))
+            }
+            other => panic!("unexpected expression {other:?}"),
+        }
+    }
+
+    fn step(&mut self, stmt: &PreHirStmt) -> Flow {
+        match stmt {
+            PreHirStmt::Label(_) => Flow::Done,
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } => {
+                let value = self.eval(rhs);
+                if let Some(b) = name.strip_prefix('b') {
+                    self.trace.push(b.parse().unwrap());
+                }
+                self.vars.insert(name.clone(), value);
+                Flow::Done
+            }
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => match self.eval(cond) {
+                0 => self.exec(else_body),
+                _ => self.exec(then_body),
+            },
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                let value = i64::from(self.eval(expr) as i32);
+                let taken: Vec<_> = cases.iter().filter(|c| c.values.contains(&value)).collect();
+                assert!(taken.len() <= 1, "two cases for {value}");
+                self.exec(taken.first().map_or(default, |case| &case.body))
+            }
+            PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
+            PreHirStmt::Return(..) => Flow::Ret,
+            other => panic!("unexpected statement {other:?}"),
+        }
+    }
+
+    fn exec(&mut self, list: &[PreHirStmt]) -> Flow {
+        let mut pc = 0;
+        while let Some(stmt) = list.get(pc) {
+            match self.step(stmt) {
+                Flow::Done => pc += 1,
+                Flow::Ret => return Flow::Ret,
+                Flow::Goto(l) => {
+                    let is_it = |s: &PreHirStmt| matches!(s, PreHirStmt::Label(x) if *x == l);
+                    match list.iter().position(is_it) {
+                        Some(at) => pc = at,
+                        None => return Flow::Goto(l),
+                    }
+                }
+            }
+        }
+        Flow::Done
+    }
+}
+
+fn body_trace(body: &[PreHirStmt], x: u32) -> Vec<usize> {
+    let mut run = Run {
+        vars: BTreeMap::from([("x".into(), x)]),
+        trace: vec![],
+    };
+    assert!(matches!(run.exec(body), Flow::Ret), "ran off the end");
+    run.trace
+}
+
+/// Values on both sides of everything the tests below compare with.
+fn inputs() -> impl Iterator<Item = u32> {
+    let around = |v: u32| (v.wrapping_sub(20)..=v).chain(v..v.saturating_add(20));
+    (0..60)
+        .chain(around(1 << 31))
+        .chain((0..60).map(|v| u32::MAX - v))
+}
+
+fn structured(blocks: &[B]) -> Vec<PreHirStmt> {
+    let outcome = structure_by_fcs_detailed(&mut host_of(blocks), &HostConfig::default()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("{blocks:?}: {outcome:?}");
+    };
+    assert_follows(blocks, &body);
+    body
+}
+
+fn assert_follows(blocks: &[B], body: &[PreHirStmt]) {
+    for x in inputs() {
+        if let Some(want) = cfg_trace(blocks, x) {
+            assert_eq!(body_trace(body, x), want, "x = {x}, {blocks:?}: {body:#?}");
+        }
+    }
+}
+
+/// Every `switch` in `list`: the labels of each case, then whether there is a
+/// default with something in it.
+fn switches(list: &[PreHirStmt]) -> Vec<(Vec<Vec<i64>>, bool)> {
+    let mut out = vec![];
+    for stmt in list {
+        match stmt {
+            PreHirStmt::Switch { cases, default, .. } => {
+                let labels = cases.iter().map(|c| c.values.clone()).collect();
+                out.push((labels, !default.is_empty()));
+                cases.iter().for_each(|c| out.extend(switches(&c.body)));
+                out.extend(switches(default));
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                out.extend(switches(then_body));
+                out.extend(switches(else_body));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// ---- what becomes a `switch` -----------------------------------------------
+
+#[test]
+fn a_chain_of_equalities_is_a_switch() {
+    let body = structured(&[
+        B::Test(Op::Eq, 0, 3, 3, 1),
+        B::Named(Op::Eq, 0, 7, 4, 2),
+        B::Test(Op::Ne, 0, 9, 5, 3),
+        B::Do(5),
+        B::Do(5),
+        B::Ret,
+    ]);
+    assert_eq!(switches(&body), [(vec![vec![3, 9], vec![7]], false)]);
+}
+
+#[test]
+fn a_search_tree_of_comparisons_is_the_same_switch() {
+    // x > 7 ? (x == 9 ? A : -) : (x == 7 ? B : x == 3 ? A : -)
+    let body = structured(&[
+        B::Test(Op::Gt, 0, 7, 1, 2),
+        B::Test(Op::Eq, 0, 9, 4, 6),
+        B::Test(Op::Eq, 0, 7, 5, 3),
+        B::Test(Op::Eq, 0, 3, 4, 6),
+        B::Do(6),
+        B::Do(6),
+        B::Ret,
+    ]);
+    assert_eq!(switches(&body), [(vec![vec![3, 9], vec![7]], false)]);
+}
+
+#[test]
+fn a_range_of_a_few_values_is_listed_and_a_wide_one_is_not() {
+    let blocks = |last: i64| {
+        [
+            B::Test(Op::Eq, 0, 40, 2, 1),
+            // 5 <= x <= last
+            B::Test(Op::Le, -5, last - 5, 3, 4),
+            B::Do(4),
+            B::Do(4),
+            B::Ret,
+        ]
+    };
+    let few = structured(&blocks(7));
+    assert_eq!(switches(&few), [(vec![vec![5, 6, 7], vec![40]], false)]);
+    assert!(switches(&structured(&blocks(30))).is_empty());
+}
+
+#[test]
+fn a_range_check_in_front_of_a_table_is_the_default() {
+    let body = structured(&[
+        B::Test(Op::Gt, 0, 3, 5, 1),
+        B::Table(0, vec![2, 3, 5, 4], None),
+        B::Do(6),
+        B::Do(6),
+        B::Do(6),
+        B::Do(6),
+        B::Ret,
+    ]);
+    assert_eq!(
+        switches(&body),
+        [(vec![vec![0], vec![1], vec![3]], true)],
+        "{body:#?}"
+    );
+}
+
+#[test]
+fn a_table_that_does_not_list_every_value_let_through_stays_apart() {
+    // Nothing says where 4 goes, so the check is not the table's default.
+    let blocks = [
+        B::Test(Op::Gt, 0, 4, 4, 1),
+        B::Table(0, vec![2, 3, 4, 3], None),
+        B::Do(5),
+        B::Do(5),
+        B::Do(5),
+        B::Ret,
+    ];
+    let body = structured(&blocks);
+    assert!(matches!(body[0], PreHirStmt::If { .. }), "{body:#?}");
+    assert_eq!(switches(&body).len(), 1);
+}
+
+#[test]
+fn a_block_that_does_something_starts_its_own_dispatch() {
+    let body = structured(&[
+        B::Test(Op::Eq, 0, 1, 4, 1),
+        B::Test(Op::Eq, 0, 2, 5, 2),
+        B::Busy(Op::Eq, 3, 4, 3),
+        B::Test(Op::Eq, 0, 4, 5, 6),
+        B::Do(6),
+        B::Do(6),
+        B::Ret,
+    ]);
+    let labels = |values: [i64; 2]| (vec![vec![values[0]], vec![values[1]]], true);
+    let found = switches(&body);
+    assert_eq!(found.len(), 2, "{body:#?}");
+    assert_eq!(found[0].0, labels([1, 2]).0);
+    assert_eq!(found[1].0, labels([3, 4]).0);
+}
+
+/// What a comparison block computes may be read later; then the block stays.
+#[test]
+fn a_comparison_whose_result_is_read_later_is_not_folded() {
+    let blocks = [
+        B::Test(Op::Eq, 0, 1, 3, 1),
+        B::Named(Op::Eq, 0, 2, 4, 2),
+        B::Do(5),
+        B::Do(5),
+        B::Do(5),
+        B::Ret,
+    ];
+    assert_eq!(switches(&structured(&blocks)).len(), 1);
+    let mut host = host_of(&blocks);
+    host.stmts[2].push(assign("y", var("t1")));
+    let outcome = structure_by_fcs_detailed(&mut host, &HostConfig::default()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(switches(&body).is_empty(), "{body:#?}");
+    assert!(format!("{body:?}").contains("Var(\"t1\")"));
+}
+
+/// A way in with a `return` of its own is an arm like any other: the values
+/// that take it return its value, and the shared `return` is gone.
+#[test]
+fn an_arm_with_a_return_of_its_own_returns_its_value() {
+    let blocks = [
+        B::Test(Op::Eq, 0, 1, 3, 1),
+        B::Test(Op::Eq, 0, 2, 3, 2),
+        B::Do(3),
+        B::Ret,
+    ];
+    let mut host = host_of(&blocks);
+    host.stmts[3].clear();
+    for (pred, value) in [(0, "one"), (1, "two"), (2, "other")] {
+        host.return_values.insert((pred, 3), var(value));
+    }
+    let outcome = structure_by_fcs_detailed(&mut host, &HostConfig::default()).unwrap();
+    let HostOutcome::Emitted { body, plan } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(plan.cost.g, 0);
+    let PreHirStmt::Switch { cases, default, .. } = &body[0] else {
+        panic!("{body:#?}");
+    };
+    // An arm with nothing in it goes on after the `switch`.
+    let returned = |arm: &[PreHirStmt]| {
+        let last = arm.last().or(body.last());
+        match last {
+            Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) => name.clone(),
+            _ => panic!("{body:#?}"),
+        }
+    };
+    assert_eq!(cases[0].values, [1]);
+    assert_eq!(cases[1].values, [2]);
+    let arms = [&cases[0].body, &cases[1].body, default];
+    assert_eq!(arms.map(|arm| returned(arm)), ["one", "two", "other"]);
+}
+
+#[test]
+fn a_table_with_one_way_out_is_declined() {
+    let blocks = [B::Table(0, vec![1, 1], None), B::Ret];
+    let outcome = structure_by_fcs_detailed(&mut host_of(&blocks), &HostConfig::default()).unwrap();
+    assert!(
+        matches!(
+            outcome,
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(0))
+        ),
+        "{outcome:?}"
+    );
+}
+
+// ---- campaign --------------------------------------------------------------
+
+fn next(rng: &mut u64) -> u64 {
+    *rng = rng
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *rng >> 33
+}
+
+/// Random forward-only blocks, most of them comparisons of `x`; with `chain`,
+/// one of them is what every comparison is tried in front of.
+fn random_blocks(rng: &mut u64, n: usize, chain: bool) -> Vec<B> {
+    const OPS: [Op; 10] = [
+        Op::Eq,
+        Op::Eq,
+        Op::Ne,
+        Op::Eq,
+        Op::Lt,
+        Op::Le,
+        Op::Gt,
+        Op::SLt,
+        Op::SGt,
+        Op::SGe,
+    ];
+    let mut one = |b: usize| {
+        let mut pick = |from: usize| from + next(rng) as usize % (n - from);
+        if b + 1 == n {
+            return B::Ret;
+        }
+        let (t, f) = (pick(b + 1), pick(b + 1));
+        let k = [0, 1, 2, 3, 5, 8, -1, -2][pick(0) * 5 % 8] + pick(0) as i64;
+        let op = OPS[(pick(0) * 7 + pick(0)) % 10];
+        let add = [0, 0, 0, -2, 3][pick(0) % 5];
+        match pick(0) * 3 % 10 {
+            // Two arms and the exit close a chain, most of whose tests are of
+            // single values.
+            _ if chain && b + 3 < n => {
+                let one = if pick(0) == 0 { op } else { Op::Eq };
+                let arm = if b + 4 == n {
+                    n - 2
+                } else {
+                    n - 3 + pick(0) % 2
+                };
+                B::Test(one, 0, k + b as i64, arm, b + 1)
+            }
+            _ if chain => B::Do(n - 1),
+            0 | 1 => B::Do(t),
+            _ if t == f => B::Do(t),
+            2 => B::Busy(op, k, t, f),
+            3 if b + 3 < n => B::Table(k, vec![t, f, pick(b + 1)], Some(f)),
+            4 | 5 => B::Named(op, add, k, t, f),
+            _ => B::Test(op, add, k, t, f),
+        }
+    };
+    (0..n).map(&mut one).collect()
+}
+
+fn is_admitted(blocks: &[B]) -> bool {
+    let host = host_of(blocks);
+    let succ = fission_midend_structuring::host::StructuringHost::successors(&host).to_vec();
+    let mut seen = vec![false; blocks.len()];
+    seen[0] = true;
+    for b in 0..blocks.len() {
+        if seen[b] {
+            succ[b].iter().for_each(|&to| seen[to] = true);
+        }
+    }
+    seen.iter().all(|&s| s)
+}
+
+/// Mechanical evidence: every body does on every input what the CFG does.
+#[test]
+fn random_dispatches_go_where_the_blocks_do() {
+    let mut rng = 0x7b1d_33c0_5e2f_9a41u64;
+    let (mut graphs, mut with_switch, mut labels, mut declined) = (0, 0, 0, 0);
+    while graphs < 600 {
+        let blocks = random_blocks(&mut rng, 7, graphs % 6 == 0);
+        if !is_admitted(&blocks) {
+            continue;
+        }
+        graphs += 1;
+        let mut host = host_of(&blocks);
+        let outcome = structure_by_fcs_detailed(&mut host, &HostConfig::default()).unwrap();
+        let body = match outcome {
+            HostOutcome::Emitted { body, .. } => body,
+            HostOutcome::Rejected { .. } | HostOutcome::Declined(HostDecline::ViewMismatch(_)) => {
+                panic!("{blocks:?}: {outcome:?}")
+            }
+            _ => {
+                declined += 1;
+                continue;
+            }
+        };
+        assert_follows(&blocks, &body);
+        let found = switches(&body);
+        with_switch += usize::from(!found.is_empty());
+        labels += usize::from(found.iter().any(|(cases, _)| cases.concat().len() >= 3));
+    }
+    eprintln!(
+        "{graphs} graphs, {with_switch} with a switch, {labels} of three labels or more, {declined} declined"
+    );
+    assert!(with_switch >= 280 && labels >= 50 && declined <= 6);
+}
+
+// ---- the check of the view -------------------------------------------------
+
+struct Fixture {
+    cfg: Cfg,
+    tables: HostTables,
+    own: EdgeReturns,
+    widths: Widths,
+}
+
+impl Fixture {
+    fn original(&self) -> Original<'_> {
+        Original {
+            cfg: &self.cfg,
+            tables: &self.tables,
+            own: &self.own,
+            computes_only: &[true, true, true, false, false, false],
+            widths: &self.widths,
+        }
+    }
+}
+
+/// `x == 1 ? 3 : x == 2 ? 4 : x == 5 ? 3 : 5`, block 1 naming its result.
+fn fixture() -> Fixture {
+    let cond = |e| Some(HostTerm::Cond(e, StmtOrigin::NONE));
+    let mark = |b: usize| vec![assign_const(&format!("b{b}"), b as i64)];
+    let end = || Some(HostTerm::Ret(None, StmtOrigin::NONE));
+    Fixture {
+        cfg: Cfg::new(vec![
+            Term::Cond(3, 1),
+            Term::Cond(4, 2),
+            Term::Cond(3, 5),
+            Term::Ret,
+            Term::Ret,
+            Term::Ret,
+        ])
+        .unwrap(),
+        tables: Tables {
+            bodies: vec![
+                vec![],
+                vec![assign("t1", test(Op::Eq, 0, 2))],
+                vec![],
+                mark(3),
+                mark(4),
+                mark(5),
+            ],
+            terms: vec![
+                cond(test(Op::Eq, 0, 1)),
+                cond(var("t1")),
+                cond(test(Op::Eq, 0, 5)),
+                end(),
+                end(),
+                end(),
+            ],
+            cases: vec![None; 6],
+        },
+        own: EdgeReturns::new(),
+        widths: Widths::new(),
+    }
+}
+
+#[test]
+fn the_checker_rejects_a_view_whose_switch_sends_a_value_elsewhere() {
+    let fixture = fixture();
+    let good = rewrite(fixture.original()).unwrap();
+    assert_eq!(good.blocks, [0, 3, 4, 5]);
+    assert_eq!(check_view(fixture.original(), &good), Ok(()));
+    let rejects = |what: &str, change: &dyn Fn(&mut View)| {
+        let mut view = good.clone();
+        change(&mut view);
+        let e = check_view(fixture.original(), &view).expect_err(what);
+        assert_eq!(e.clause, Clause::Case, "{what}: {e:?}");
+    };
+    let table = |v: &mut View, values: &[(i64, usize)], default| {
+        v.tables.cases[0] = Some(CaseTable::new(values.to_vec(), default));
+    };
+    rejects("two values swapped", &|v| {
+        table(v, &[(1, 2), (2, 1), (5, 1)], Some(3))
+    });
+    rejects("a value that is gone", &|v| {
+        table(v, &[(1, 1), (2, 2)], Some(3))
+    });
+    rejects("a value too many", &|v| {
+        table(v, &[(1, 1), (2, 2), (5, 1), (6, 1)], Some(3))
+    });
+    rejects("no default", &|v| {
+        table(v, &[(1, 1), (2, 2), (5, 1), (9, 3)], None)
+    });
+    rejects("another selector", &|v| {
+        v.tables.terms[0] = Some(HostTerm::Switch(var("y"), StmtOrigin::NONE))
+    });
+}
+
+/// The same `switch` over blocks that may not go: one that is read later, one
+/// with another way in, one that acts.
+#[test]
+fn the_checker_rejects_a_folded_block_that_is_still_needed() {
+    let good = rewrite(fixture().original()).unwrap();
+    let mut read_later = fixture();
+    read_later.tables.bodies[5].push(assign("y", var("t1")));
+    let mut view = good.clone();
+    view.tables.bodies[3].push(assign("y", var("t1")));
+    let e = check_view(read_later.original(), &view).expect_err("read later");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+
+    let mut acts = fixture();
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "f".into(),
+        args: vec![],
+        ty: NirType::Unknown,
+    };
+    acts.tables.bodies[2].push(assign("z", call));
+    let e = check_view(acts.original(), &good).expect_err("acts");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+}
+
+/// The original compares after the selector has changed: not the same value.
+#[test]
+fn a_selector_written_on_the_way_is_not_the_same_selector() {
+    let mut fixture = fixture();
+    let bumped = binary(Op::Add, var("x"), 1, U32);
+    fixture.tables.bodies[1].insert(0, assign("x", bumped));
+    let good = rewrite(self::fixture().original()).unwrap();
+    assert!(check_view(fixture.original(), &good).is_err());
+    let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+}

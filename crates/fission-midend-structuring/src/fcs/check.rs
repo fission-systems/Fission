@@ -12,7 +12,9 @@
 
 use super::cert::{Arm, Edge, Exit, Region};
 use super::cfg::{Cfg, Term};
-use super::emit::{Stmt, Tables};
+use super::check_dispatch::DispatchCheck;
+use super::dispatch::Original;
+use super::emit::{Case, CaseTable, Stmt, Tables};
 use super::view::{EdgeReturns, HostTables, HostTerm, View};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
@@ -22,6 +24,8 @@ pub enum Clause {
     Own,
     Edge,
     Pol,
+    /// The case values of a `switch` do not lead where the host's table says.
+    Case,
     Eval,
     Scope,
     Cont,
@@ -60,6 +64,8 @@ enum Tail {
         then_: Vec<Item>,
         else_: Vec<Item>,
     },
+    /// The arm of each distinct target, in slot order.
+    Switch(Vec<(usize, Vec<Item>)>),
 }
 
 /// The pseudo block index of a one-statement `goto` list.
@@ -75,18 +81,16 @@ fn note_target(cfg: &Cfg, e: Edge, set: &mut u64) -> Result<(), CheckError> {
     }
 }
 
-fn goto_edge(a: &Arm) -> Option<Edge> {
-    match a {
-        Arm::Transfer(Exit::Goto(e)) => Some(*e),
-        _ => None,
-    }
-}
-
-fn nested_arm(a: &Arm) -> Option<&Region> {
-    match a {
-        Arm::Nested(n) => Some(n),
-        _ => None,
-    }
+fn scan_arms<'a>(
+    cfg: &Cfg,
+    arms: impl IntoIterator<Item = &'a Arm>,
+    set: &mut u64,
+) -> Result<(), CheckError> {
+    arms.into_iter().try_for_each(|arm| match arm {
+        Arm::Transfer(Exit::Goto(e)) => note_target(cfg, *e, set),
+        Arm::Transfer(Exit::Fallthrough(_)) => Ok(()),
+        Arm::Nested(nested) => scan_targets(cfg, nested, set),
+    })
 }
 
 /// Every block that some `goto` targets, so those blocks get a label.
@@ -97,15 +101,8 @@ fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> 
             ..
         } => note_target(cfg, *e, set),
         Region::Basic { .. } | Region::Return(_) => Ok(()),
-        Region::Conditional { t, f, .. } => {
-            for e in [t, f].into_iter().filter_map(goto_edge) {
-                note_target(cfg, e, set)?;
-            }
-            for n in [t, f].into_iter().filter_map(nested_arm) {
-                scan_targets(cfg, n, set)?;
-            }
-            Ok(())
-        }
+        Region::Conditional { t, f, .. } => scan_arms(cfg, [t, f], set),
+        Region::Switch { arms, .. } => scan_arms(cfg, arms, set),
         Region::Sequence(a, b) => {
             scan_targets(cfg, a, set)?;
             scan_targets(cfg, b, set)
@@ -161,7 +158,7 @@ struct Expander<'a> {
 }
 
 impl Expander<'_> {
-    /// One arm of a `Conditional`: `None` is the omitted (fallthrough) arm.
+    /// One arm: `None` is the omitted (fallthrough) arm.
     fn arm(&self, block: usize, a: &Arm, slot: u8) -> Result<Option<Vec<Item>>, CheckError> {
         let edge = Edge { src: block, slot };
         let want = self.cfg.edge_target(edge).unwrap();
@@ -219,12 +216,34 @@ impl Expander<'_> {
         }])
     }
 
+    fn switch(&self, block: usize, arms: &[Arm], label: bool) -> Result<Vec<Item>, CheckError> {
+        let Term::Switch(targets) = self.cfg.term(block) else {
+            return err(Clause::Malformed, format!("block {block} is not a Switch"));
+        };
+        if arms.len() != targets.count_ones() as usize {
+            return err(
+                Clause::Case,
+                format!("block {block} has {} arms", arms.len()),
+            );
+        }
+        let mut lists = Vec::with_capacity(arms.len());
+        for ((slot, arm), target) in (0u8..).zip(arms).zip(super::cfg::bits(targets)) {
+            lists.push((target, self.arm(block, arm, slot)?.unwrap_or_default()));
+        }
+        Ok(vec![Item {
+            b: block,
+            label,
+            term: Tail::Switch(lists),
+        }])
+    }
+
     fn region(&self, r: &Region) -> Result<Vec<Item>, CheckError> {
         let label = |b: usize| self.targeted & (1 << b) != 0;
         match r {
             Region::Basic { block, exit } => expand_basic(self.cfg, *block, exit, label(*block)),
             Region::Return(b) => expand_return(self.cfg, *b, label(*b)),
             Region::Conditional { block, t, f } => self.cond(*block, (t, f), label(*block)),
+            Region::Switch { block, arms } => self.switch(*block, arms, label(*block)),
             Region::Sequence(a, b) => {
                 let mut v = self.region(a)?;
                 v.extend(self.region(b)?);
@@ -295,6 +314,65 @@ fn compare_if<B: PartialEq, T: PartialEq>(
     compare(else_, tables, e2)
 }
 
+/// The one block that every label of `case` leads to in `table`.
+fn case_target<B, T>(table: &CaseTable, case: &Case<B, T>) -> Option<usize> {
+    let listed = |v: &i64| {
+        let mut entries = table.values.iter().filter(|(value, _)| value == v);
+        entries.next().map(|&(_, block)| block)
+    };
+    let mut leads_to: Vec<Option<usize>> = case.values.iter().map(listed).collect();
+    if case.is_default {
+        leads_to.push(table.default);
+    }
+    let first = *leads_to.first()?;
+    leads_to.iter().all(|to| *to == first).then_some(first)?
+}
+
+/// C-case: the emitted values and `default` are the table's, each once.
+fn same_labels<B, T>(table: &CaseTable, cases: &[Case<B, T>]) -> bool {
+    let mut emitted: Vec<i64> = cases.iter().flat_map(|c| c.values.clone()).collect();
+    emitted.sort_unstable();
+    let defaults = cases.iter().filter(|c| c.is_default).count();
+    emitted
+        .iter()
+        .eq(table.values.iter().map(|(value, _)| value))
+        && defaults == usize::from(table.default.is_some())
+}
+
+fn compare_switch<B: PartialEq, T: PartialEq>(
+    b: usize,
+    arms: &[(usize, Vec<Item>)],
+    tables: &Tables<B, T>,
+    cur: &mut Cursor<B, T>,
+) -> Result<(), CheckError> {
+    let Stmt::Switch { selector, cases } = cur.next("a switch")? else {
+        return err(
+            Clause::Eval,
+            format!("block {b} has no switch after its body"),
+        );
+    };
+    if tables.terms[b].as_ref() != Some(selector) {
+        return err(
+            Clause::Eval,
+            format!("selector of block {b} is not the host's"),
+        );
+    }
+    let table = match &tables.cases[b] {
+        Some(table) if same_labels(table, cases) && cases.len() == arms.len() => table,
+        _ => return err(Clause::Case, format!("case labels of block {b}")),
+    };
+    for (target, items) in arms {
+        let mut own = cases
+            .iter()
+            .filter(|c| case_target(table, c) == Some(*target));
+        match (own.next(), own.next()) {
+            (Some(case), None) => compare(items, tables, &case.body)?,
+            _ => return err(Clause::Case, format!("cases of block {b} for {target}")),
+        }
+    }
+    Ok(())
+}
+
 /// The optional label and the body of one block.
 fn compare_head<B: PartialEq, T: PartialEq>(
     item: &Item,
@@ -345,6 +423,7 @@ fn compare_item<B: PartialEq, T: PartialEq>(
             then_,
             else_,
         } => compare_if(item.b, (*negated, then_, else_), tables, cur),
+        Tail::Switch(arms) => compare_switch(item.b, arms, tables, cur),
     }
 }
 
@@ -398,6 +477,15 @@ impl Realized {
         }
     }
 
+    fn case(src: usize, slot: u8, to: Option<usize>) -> Realized {
+        Realized {
+            edge: Edge { src, slot },
+            to,
+            fall: false,
+            in_if: false,
+        }
+    }
+
     fn in_if(src: usize, slot: u8, to: Option<usize>) -> Realized {
         Realized {
             edge: Edge { src, slot },
@@ -426,18 +514,32 @@ fn flow(list: &[Item], after: Option<usize>, out: &mut Vec<Realized>) {
                 flow(then_, rest, out);
                 flow(else_, rest, out);
             }
+            Tail::Switch(arms) => {
+                for (slot, (_, arm)) in (0u8..).zip(arms) {
+                    out.push(Realized::case(item.b, slot, first(arm, rest)));
+                    flow(arm, rest, out);
+                }
+            }
         }
     }
 }
 
 // ---- C-own and C-scope ---------------------------------------------------
 
+/// The lists nested in one item.
+fn nested_lists(term: &Tail) -> Vec<&[Item]> {
+    match term {
+        Tail::If { then_, else_, .. } => vec![then_, else_],
+        Tail::Switch(arms) => arms.iter().map(|(_, arm)| arm.as_slice()).collect(),
+        Tail::Fall | Tail::Goto(_) | Tail::Ret => Vec::new(),
+    }
+}
+
 fn count(list: &[Item], seen: &mut Vec<usize>) {
     for item in list.iter().filter(|i| i.b != GOTO_ITEM) {
         seen.push(item.b);
-        if let Tail::If { then_, else_, .. } = &item.term {
-            count(then_, seen);
-            count(else_, seen);
+        for nested in nested_lists(&item.term) {
+            count(nested, seen);
         }
     }
 }
@@ -449,18 +551,16 @@ fn scope(list: &[Item], visible: &mut Vec<u64>) -> Result<(), CheckError> {
         .fold(0u64, |m, i| m | (1 << i.b));
     visible.push(here);
     for item in list {
-        match &item.term {
-            Tail::Goto(l) if !visible.iter().any(|m| m & (1 << l) != 0) => {
-                return err(
-                    Clause::Scope,
-                    format!("goto {l} has no label in an enclosing or equal list"),
-                );
-            }
-            Tail::If { then_, else_, .. } => {
-                scope(then_, visible)?;
-                scope(else_, visible)?;
-            }
-            _ => {}
+        if let Tail::Goto(l) = &item.term
+            && !visible.iter().any(|m| m & (1 << l) != 0)
+        {
+            return err(
+                Clause::Scope,
+                format!("goto {l} has no label in an enclosing or equal list"),
+            );
+        }
+        for nested in nested_lists(&item.term) {
+            scope(nested, visible)?;
         }
     }
     visible.pop();
@@ -551,7 +651,8 @@ pub fn check<B: PartialEq, T: PartialEq>(
     cert: &Region,
     emitted: &[Stmt<B, T>],
 ) -> Result<(), CheckError> {
-    if tables.bodies.len() != cfg.n() || tables.terms.len() != cfg.n() {
+    let sizes = [tables.bodies.len(), tables.terms.len(), tables.cases.len()];
+    if sizes != [cfg.n(); 3] {
         return err(Clause::Prov, "the body table does not cover every block");
     }
     let mut targeted = 0u64;
@@ -570,6 +671,7 @@ pub fn check<B: PartialEq, T: PartialEq>(
 
 /// A view next to the original function, as [`check_view`] compares them.
 struct Comparison<'a> {
+    from: Original<'a>,
     view: &'a View,
     cfg: &'a Cfg,
     tables: &'a HostTables,
@@ -655,14 +757,51 @@ impl Comparison<'_> {
             }
             (Term::Cond(t, f), _) => self.is_guarded(at, b, [t, f]),
             (Term::Ret, is) => is == Term::Ret && self.same_body_and_term(at, b),
+            // A dispatch, checked by itself.
+            (Term::Switch(_), _) => false,
         }
     }
 
-    /// Block `b` may be missing only if nothing enters it any more.
+    /// Node `at` is block `b` ending in a `switch`.
+    fn check_dispatch(&self, at: usize, b: usize) -> Result<(), CheckError> {
+        if !self.same_body(at, b) {
+            return err(
+                Clause::Own,
+                format!("node {at} has not the body of block {b}"),
+            );
+        }
+        let dispatch = DispatchCheck {
+            from: self.from,
+            view: self.view,
+            root: b,
+            at,
+        };
+        (dispatch.run()).or_else(|why| err(Clause::Case, format!("block {b}: {why}")))
+    }
+
+    /// Block `b` may be missing only if nothing enters it any more: it is a
+    /// `return` whose every way in has its own, or one of the comparisons that a
+    /// `switch` stands for. The check of that `switch` follows every edge into
+    /// it, so here it is enough that some block leads to it.
     fn may_be_absent(&self, b: usize) -> bool {
-        b != 0
-            && self.cfg.term(b) == Term::Ret
-            && super::cfg::bits(self.cfg.pred(b)).all(|p| self.own.contains_key(&(p, b)))
+        let mut into = super::cfg::bits(self.cfg.pred(b));
+        let is_left_by_returns = |p: usize| self.own.contains_key(&(p, b));
+        match self.cfg.term(b) {
+            Term::Ret => b != 0 && into.all(is_left_by_returns),
+            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|p| self.dispatches(p)),
+            Term::Br(_) => false,
+        }
+    }
+
+    /// Block `b` ends in a `switch` in the view, or is folded into one.
+    fn dispatches(&self, b: usize) -> bool {
+        match self.view.blocks.iter().position(|&x| x == b) {
+            Some(at) => matches!(self.view.cfg.term(at), Term::Switch(_)),
+            None => {
+                self.cfg.term(b).is_decision()
+                    && super::cfg::bits(self.cfg.pred(b)).any(|p| self.dispatches(p))
+            }
+        }
     }
 
     /// Block `b` stands at one node that is it, or is rightly missing.
@@ -670,6 +809,9 @@ impl Comparison<'_> {
         let nodes = self.view.blocks.iter().enumerate();
         let places: Vec<usize> = nodes.filter(|&(_, x)| *x == b).map(|(i, _)| i).collect();
         match places.as_slice() {
+            &[at] if matches!(self.view.cfg.term(at), Term::Switch(_)) => {
+                self.check_dispatch(at, b)
+            }
             &[at] if self.is_block(at, b) => Ok(()),
             &[at] => err(Clause::Edge, format!("node {at} is not block {b}")),
             [] if self.may_be_absent(b) => Ok(()),
@@ -680,27 +822,36 @@ impl Comparison<'_> {
 }
 
 /// Accept iff `view` is the original CFG with exactly the edges in `own`
-/// replaced by a `return` where they leave: every block once with its body and
-/// terminator, every edge realized once.
-pub fn check_view(
-    cfg: &Cfg,
-    tables: &HostTables,
-    own: &EdgeReturns,
-    view: &View,
-) -> Result<(), CheckError> {
-    let n = view.blocks.len();
+/// replaced by a `return` where they leave, and comparisons of one value
+/// replaced by the `switch` that sends every value the same way: every other
+/// block once with its body and terminator, every edge realized once.
+pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
+    let Original {
+        cfg, tables, own, ..
+    } = from;
+    let n = view.cfg.n();
     let sizes = [
-        view.cfg.n(),
         view.tables.bodies.len(),
         view.tables.terms.len(),
+        view.tables.cases.len(),
     ];
-    if sizes != [n; 3] {
+    if sizes != [n; 3] || view.blocks.len() > n {
         return err(Clause::Prov, "the view's table does not cover every node");
     }
-    if view.blocks[0] != 0 {
+    if view.blocks.first() != Some(&0) {
         return err(Clause::Edge, "the view does not start at block 0");
     }
+    // A node that is no block is one arm's `return`; which one, the check of
+    // the `switch` says, so it may be entered from nowhere else.
+    let entered_by_a_switch = |node: usize| {
+        let mut into = super::cfg::bits(view.cfg.pred(node));
+        into.all(|p| matches!(view.cfg.term(p), Term::Switch(_)))
+    };
+    if !(view.blocks.len()..n).all(entered_by_a_switch) {
+        return err(Clause::Own, "a node stands for no block");
+    }
     let compared = Comparison {
+        from,
         view,
         cfg,
         tables,

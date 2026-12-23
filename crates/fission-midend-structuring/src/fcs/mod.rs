@@ -15,6 +15,7 @@
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
 //! - [`census`]: every decline reason of a function (diagnostics only);
+//! - [`dispatch`]: the blocks that choose one way by one value (ADR 0036, P2);
 //! - [`view`]: the abstract graph and every question put to the host (ADR 0036);
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
@@ -24,6 +25,8 @@ pub mod cert;
 pub mod cfg;
 pub mod chart;
 pub mod check;
+mod check_dispatch;
+pub mod dispatch;
 pub mod emit;
 pub mod host;
 pub mod oracle;
@@ -34,7 +37,7 @@ pub use cert::{Arm, Cost, Edge, Exit, Region};
 pub use cfg::{Cfg, Decline, Term};
 pub use chart::{Config, Family, Label, Mode, Outcome, Plan, plan};
 pub use check::{CheckError, Clause, check};
-pub use emit::{Stmt, Tables, materialize};
+pub use emit::{Case, CaseTable, Stmt, Tables, materialize};
 pub use oracle::{OracleResult, oracle};
 pub use rules::Scope;
 

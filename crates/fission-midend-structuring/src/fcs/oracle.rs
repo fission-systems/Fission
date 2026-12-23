@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 
 use super::cert::{Cost, pareto};
 use super::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
-use super::rules::{ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seq};
+use super::rules::{ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seq, switch, switch_sets};
 
 /// COND: every test block, every ordered split of the rest into arms.
 fn walk_cond(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
@@ -37,6 +37,64 @@ fn walk_cond(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
     }
 }
 
+/// An arm the walk has settled on, for as long as the later arms are chosen.
+#[derive(Clone)]
+enum Settled {
+    Nested(Cand),
+    Fall,
+    Goto,
+}
+
+impl Settled {
+    fn of(arm: &ArmIn) -> Settled {
+        match arm {
+            ArmIn::Nested(c) => Settled::Nested((*c).clone()),
+            ArmIn::Fall => Settled::Fall,
+            ArmIn::Goto => Settled::Goto,
+        }
+    }
+
+    fn as_arm(&self) -> ArmIn<'_> {
+        match self {
+            Settled::Nested(c) => ArmIn::Nested(c),
+            Settled::Fall => ArmIn::Fall,
+            Settled::Goto => ArmIn::Goto,
+        }
+    }
+}
+
+/// Every choice for the arms `sets`, one after the other.
+fn walk_arms(
+    ctx: &Ctx,
+    sets: &[(usize, u64)],
+    chosen: &mut Vec<Settled>,
+    g: &mut dyn FnMut(&[Settled]),
+) {
+    let Some((&(target, set), rest)) = sets.split_first() else {
+        return g(chosen);
+    };
+    walk_arm(ctx, set, target, &mut |arm| {
+        chosen.push(Settled::of(&arm));
+        walk_arms(ctx, rest, chosen, g);
+        chosen.pop();
+    });
+}
+
+/// SWITCH: every dispatching block, every choice for each of its arms.
+fn walk_switch(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
+    for b in bits(r) {
+        let Some(sets) = switch_sets(ctx, b, r & !(1 << b)) else {
+            continue;
+        };
+        walk_arms(ctx, &sets, &mut Vec::new(), &mut |chosen| {
+            let arms: Vec<ArmIn> = chosen.iter().map(Settled::as_arm).collect();
+            if let Some(c) = switch(ctx, b, &arms) {
+                f(&c);
+            }
+        });
+    }
+}
+
 /// SEQ: every ordered split into two non-empty parts.
 fn walk_seq(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
     for r1 in proper_submasks(r) {
@@ -54,6 +112,7 @@ fn walk_seq(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
 /// Visit every candidate whose owned set is exactly `r`.
 pub fn walk(ctx: &Ctx, r: u64, f: &mut dyn FnMut(&Cand)) {
     walk_cond(ctx, r, f);
+    walk_switch(ctx, r, f);
     if r.count_ones() == 1 {
         for c in leaves(ctx, r.trailing_zeros() as usize) {
             f(&c);
@@ -108,7 +167,7 @@ fn beats_best(c: &Cand, best: &Option<(Cost, String)>) -> bool {
 
 /// Enumerate every closed derivation of `cfg` with height at most `h_max`.
 pub fn oracle(cfg: &Cfg, h_max: u32, scope: Scope) -> Result<OracleResult, Decline> {
-    if h_max == 0 && (0..cfg.n()).any(|b| matches!(cfg.term(b), Term::Cond(..))) {
+    if h_max == 0 && (0..cfg.n()).any(|b| cfg.term(b).is_decision()) {
         return Err(Decline::HeightCapZero);
     }
     let ctx = Ctx { cfg, h_max, scope };

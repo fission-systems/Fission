@@ -1,31 +1,44 @@
 //! The abstract CFG FCS plans over (RFC §2: input domain and admission).
 //!
 //! FCS never sees `PreHirStmt` while planning. It sees one terminator per
-//! block (`Br`, `Cond`, `Ret`) and nothing else; the host-lowered bodies and
-//! conditions are carried opaquely by [`super::emit::Tables`].
+//! block (`Br`, `Cond`, `Switch`, `Ret`) and nothing else; the host-lowered
+//! bodies, conditions and case values are carried opaquely by
+//! [`super::emit::Tables`].
 
 use super::cert::Edge;
 
-/// Hard limit of the bitset representation (`u64` block sets, `u128` edge sets).
+/// Hard limit of the bitset representation (`u64` block sets).
 pub const MAX_BLOCKS: usize = 64;
 
+/// Hard limit of the bitset representation (`u128` edge sets).
+const MAX_EDGES: usize = 128;
+
 /// One terminator (RFC §2, A4/A5). Targets are block indices; `Cond(t, f)`
-/// carries the true and the false successor.
+/// carries the true and the false successor, `Switch(targets)` the set of its
+/// distinct targets, whatever number of case values each has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Term {
     Br(usize),
     Cond(usize, usize),
+    Switch(u64),
     Ret,
 }
 
 impl Term {
-    /// The successor blocks, true edge first.
+    /// The successor blocks in slot order: true edge first, `switch` targets
+    /// ascending.
     pub fn targets(&self) -> Vec<usize> {
         match *self {
             Term::Br(x) => vec![x],
             Term::Cond(t, f) => vec![t, f],
+            Term::Switch(targets) => bits(targets).collect(),
             Term::Ret => vec![],
         }
+    }
+
+    /// Whether the block chooses between arms.
+    pub fn is_decision(&self) -> bool {
+        matches!(self, Term::Cond(..) | Term::Switch(_))
     }
 }
 
@@ -36,11 +49,11 @@ impl Term {
 pub enum Decline {
     /// No blocks.
     Empty,
-    /// More blocks than the bitset representation holds.
+    /// More blocks or edges than the bitset representation holds.
     TooManyBlocks,
     /// A terminator names a block that does not exist.
     BadTarget,
-    /// `Cond` with equal successors (A4).
+    /// `Cond` or `Switch` with one successor (A4).
     DegenerateCond,
     /// A cycle, including a self edge (A1).
     Cyclic,
@@ -48,7 +61,7 @@ pub enum Decline {
     Unreachable,
     /// Block 0 has a predecessor (A3).
     EntryHasPredecessor,
-    /// `h_max = 0` with a `Cond` block (A8).
+    /// `h_max = 0` with a `Cond` or `Switch` block (A8).
     HeightCapZero,
     /// More blocks than the mode's limit (A7).
     TooLargeForMode { n: usize, max: usize },
@@ -60,11 +73,18 @@ pub struct Cfg {
     terms: Vec<Term>,
     succ: Vec<u64>,
     pred: Vec<u64>,
+    /// Every edge, by source then slot; an edge set is a set of positions here.
+    edges: Vec<Edge>,
 }
 
 /// Why block `b`'s terminator (one of `n` blocks) is not admissible.
 fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
-    if matches!(*t, Term::Cond(x, y) if x == y) {
+    let one_way = match *t {
+        Term::Cond(x, y) => x == y,
+        Term::Switch(targets) => targets.count_ones() < 2,
+        Term::Br(_) | Term::Ret => false,
+    };
+    if one_way {
         return Some(Decline::DegenerateCond);
     }
     t.targets().into_iter().find_map(|x| {
@@ -148,7 +168,16 @@ impl Cfg {
         if reachable_from_entry(&succ) != Self::mask_of(n) {
             return Err(Decline::Unreachable);
         }
-        Ok(Cfg { terms, succ, pred })
+        let edges: Vec<Edge> = (0..n).flat_map(|b| edges_leaving(&terms, b)).collect();
+        if edges.len() > MAX_EDGES {
+            return Err(Decline::TooManyBlocks);
+        }
+        Ok(Cfg {
+            terms,
+            succ,
+            pred,
+            edges,
+        })
     }
 
     fn mask_of(n: usize) -> u64 {
@@ -175,22 +204,30 @@ impl Cfg {
             (Term::Br(x), 0) => Some(*x),
             (Term::Cond(t, _), 0) => Some(*t),
             (Term::Cond(_, f), 1) => Some(*f),
+            (Term::Switch(targets), slot) => bits(*targets).nth(slot as usize),
             _ => None,
         }
     }
 
     /// Edges leaving `b`, in slot order.
     pub fn edges_of(&self, b: usize) -> Vec<Edge> {
-        match self.terms[b] {
-            Term::Br(_) => vec![Edge { src: b, slot: 0 }],
-            Term::Cond(..) => vec![Edge { src: b, slot: 0 }, Edge { src: b, slot: 1 }],
-            Term::Ret => vec![],
-        }
+        edges_leaving(&self.terms, b).collect()
     }
 
     /// Every edge, by source then slot.
-    pub fn all_edges(&self) -> Vec<Edge> {
-        (0..self.n()).flat_map(|b| self.edges_of(b)).collect()
+    pub fn all_edges(&self) -> &[Edge] {
+        &self.edges
+    }
+
+    /// The edge set holding only `e`, which must be an edge of this CFG.
+    pub fn edge_bit(&self, e: Edge) -> u128 {
+        let at = self.edges.binary_search(&e).expect("an edge of this CFG");
+        1 << at
+    }
+
+    /// The edges of an edge set, by source then slot.
+    pub fn edges_in(&self, set: u128) -> impl Iterator<Item = Edge> + '_ {
+        ones(set).map(|at| self.edges[at])
     }
 
     /// Successor set of one block.
@@ -244,9 +281,10 @@ pub fn bits(set: u64) -> impl Iterator<Item = usize> {
     ones(u128::from(set))
 }
 
-/// Edges of an edge set, ascending by bit.
-pub fn edges(set: u128) -> impl Iterator<Item = Edge> {
-    ones(set).map(Edge::from_index)
+/// The edges leaving `b`, in slot order.
+fn edges_leaving(terms: &[Term], b: usize) -> impl Iterator<Item = Edge> + use<> {
+    let slots = terms[b].targets().len() as u8;
+    (0..slots).map(move |slot| Edge { src: b, slot })
 }
 
 /// Every submask of `mask`, descending, `mask` and `0` included.

@@ -2080,6 +2080,8 @@ mod cmov_merge_select_tests;
 #[cfg(test)]
 mod fcs_host_tests;
 #[cfg(test)]
+mod fcs_switch_tests;
+#[cfg(test)]
 mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;

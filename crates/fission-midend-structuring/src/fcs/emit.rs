@@ -2,21 +2,48 @@
 //!
 //! Generic over the opaque host-lowered pieces so the planner and checker can
 //! be tested without a host: `B` is a block body, `T` a lowered terminator
-//! (the snapshot condition of a `Cond`, the value of a `Ret`). FCS adds only
-//! `Label`, `Goto`, `If`, and `Return` around them and never re-lowers either.
+//! (the snapshot condition of a `Cond`, the selector of a `Switch`, the value of
+//! a `Ret`). FCS adds only `Label`, `Goto`, `If`, `Switch` and `Return` around
+//! them and never re-lowers either.
 
 use std::collections::BTreeSet;
 
 use super::cert::{Arm, Edge, Exit, Region};
 use super::cfg::{Cfg, Term};
 
+/// Which block a `switch` goes to for each value of its selector: the listed
+/// value's, else `default`. Without a `default` the selector is known to have
+/// one of the listed values. Taken from the host, never recomputed here.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CaseTable {
+    /// Each value once, ascending, none of them leading to `default`.
+    pub values: Vec<(i64, usize)>,
+    pub default: Option<usize>,
+}
+
+impl CaseTable {
+    pub fn new(mut values: Vec<(i64, usize)>, default: Option<usize>) -> CaseTable {
+        values.retain(|&(_, block)| Some(block) != default);
+        values.sort_unstable();
+        CaseTable { values, default }
+    }
+
+    /// The distinct blocks it leads to.
+    pub fn targets(&self) -> u64 {
+        let listed = self.values.iter().map(|&(_, block)| block);
+        listed.chain(self.default).fold(0, |set, b| set | 1 << b)
+    }
+}
+
 /// The body table of decision Q4: the host-lowered `(body, terminator)` per
 /// block index, captured once before materialization. `terms[b]` is `Some`
-/// for `Cond` (the condition) and `Ret` (the return) blocks.
+/// for `Cond` (the condition), `Switch` (the selector) and `Ret` (the return)
+/// blocks, `cases[b]` for `Switch` blocks.
 #[derive(Clone, Debug)]
 pub struct Tables<B, T> {
     pub bodies: Vec<B>,
     pub terms: Vec<Option<T>>,
+    pub cases: Vec<Option<CaseTable>>,
 }
 
 /// An emitted statement. Labels are named after the block they precede.
@@ -30,8 +57,22 @@ pub enum Stmt<B, T> {
         then_: Vec<Stmt<B, T>>,
         else_: Vec<Stmt<B, T>>,
     },
+    /// Control never runs from one case into the next: a case that reaches its
+    /// end goes on after the `switch`.
+    Switch {
+        selector: T,
+        cases: Vec<Case<B, T>>,
+    },
     Goto(usize),
     Return(T),
+}
+
+/// `case v: case w: default: { body }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Case<B, T> {
+    pub values: Vec<i64>,
+    pub is_default: bool,
+    pub body: Vec<Stmt<B, T>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,22 +85,25 @@ pub enum EmitError {
     MissingTerm(usize),
 }
 
-fn goto_edge(a: &Arm) -> Option<Edge> {
-    match a {
-        Arm::Transfer(Exit::Goto(e)) => Some(*e),
-        _ => None,
-    }
-}
-
-fn nested_arm(a: &Arm) -> Option<&Region> {
-    match a {
-        Arm::Nested(r) => Some(r),
-        _ => None,
-    }
-}
-
 fn note_target(cfg: &Cfg, e: Edge, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
     out.insert(cfg.edge_target(e).ok_or(EmitError::BadEdge(e))?);
+    Ok(())
+}
+
+/// In arm order: a nested arm's own targets come before the next arm.
+fn arm_targets<'a>(
+    cfg: &Cfg,
+    arms: impl IntoIterator<Item = &'a Arm>,
+    out: &mut BTreeSet<usize>,
+) -> Result<(), EmitError> {
+    for arm in arms {
+        if let Some(e) = arm.goto_edge() {
+            note_target(cfg, e, out)?;
+        }
+        if let Some(nested) = arm.nested() {
+            goto_targets(cfg, nested, out)?;
+        }
+    }
     Ok(())
 }
 
@@ -70,18 +114,8 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
             ..
         } => note_target(cfg, *e, out),
         Region::Basic { .. } | Region::Return(_) => Ok(()),
-        Region::Conditional { t, f, .. } => {
-            // In arm order: a nested arm's own targets come before the next arm.
-            for a in [t, f] {
-                if let Some(e) = goto_edge(a) {
-                    note_target(cfg, e, out)?;
-                }
-                if let Some(n) = nested_arm(a) {
-                    goto_targets(cfg, n, out)?;
-                }
-            }
-            Ok(())
-        }
+        Region::Conditional { t, f, .. } => arm_targets(cfg, [t, f], out),
+        Region::Switch { arms, .. } => arm_targets(cfg, arms, out),
         Region::Sequence(a, b) => {
             goto_targets(cfg, a, out)?;
             goto_targets(cfg, b, out)
@@ -209,11 +243,46 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         Ok(())
     }
 
+    /// One `case` per target, those with the smallest value first and the
+    /// `default` last.
+    fn switch(
+        &self,
+        block: usize,
+        arms: &[Arm],
+        out: &mut Vec<Stmt<B, T>>,
+    ) -> Result<(), EmitError> {
+        let targets = self.cfg.term(block).targets();
+        let table = match (self.cfg.term(block), &self.tables.cases[block]) {
+            (Term::Switch(set), Some(table)) if set == table.targets() => table,
+            _ => return Err(EmitError::BadBlock(block)),
+        };
+        if targets.len() != arms.len() {
+            return Err(EmitError::BadBlock(block));
+        }
+        self.head(block, out);
+        let mut cases = Vec::with_capacity(arms.len());
+        for (arm, target) in arms.iter().zip(targets) {
+            let listed = table.values.iter().filter(|(_, to)| *to == target);
+            cases.push(Case {
+                values: listed.map(|&(value, _)| value).collect(),
+                is_default: table.default == Some(target),
+                body: self.arm(arm)?,
+            });
+        }
+        cases.sort_by_key(|case| (case.is_default, case.values.first().copied()));
+        out.push(Stmt::Switch {
+            selector: self.term_of(block)?,
+            cases,
+        });
+        Ok(())
+    }
+
     fn region(&self, r: &Region, out: &mut Vec<Stmt<B, T>>) -> Result<(), EmitError> {
         match r {
             Region::Basic { block, exit } => self.basic(*block, exit, out),
             Region::Return(b) => self.ret(*b, out),
             Region::Conditional { block, t, f } => self.conditional(*block, (t, f), out),
+            Region::Switch { block, arms } => self.switch(*block, arms, out),
             Region::Sequence(a, b) => {
                 self.region(a, out)?;
                 self.region(b, out)

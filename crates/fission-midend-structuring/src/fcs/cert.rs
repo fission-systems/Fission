@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 /// A CFG edge named by `(source block, slot)`: slot 0 is the `Br` edge or the
-/// true edge of a `Cond`, slot 1 the false edge.
+/// true edge of a `Cond`, slot 1 the false edge; a `Switch` has one slot per
+/// distinct target, in ascending order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Edge {
     pub src: usize,
@@ -12,20 +13,11 @@ pub struct Edge {
 }
 
 impl Edge {
-    /// Position in an edge set (`u128`).
-    pub fn index(self) -> usize {
-        self.src * 2 + self.slot as usize
-    }
-
-    pub fn from_index(i: usize) -> Edge {
-        Edge {
-            src: i / 2,
-            slot: (i % 2) as u8,
-        }
-    }
-
-    pub fn bit(self) -> u128 {
-        1u128 << self.index()
+    fn write_canon(self, s: &mut String) {
+        let _ = match self.slot {
+            0 | 1 => write!(s, ">{}", self.src * 2 + self.slot as usize),
+            slot => write!(s, ">{}.{slot}", self.src),
+        };
     }
 }
 
@@ -36,20 +28,56 @@ pub enum Exit {
     Goto(Edge),
 }
 
-/// One arm of a `Conditional`. The edge a nested arm realizes is the arm's
-/// position (true arm: slot 0, false arm: slot 1).
+/// One arm of a `Conditional` or a `Switch`. The edge a nested arm realizes is
+/// the arm's position (true arm: slot 0, false arm: slot 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Arm {
     Nested(Rc<Region>),
     Transfer(Exit),
 }
 
+impl Arm {
+    fn own(&self) -> u64 {
+        match self {
+            Arm::Nested(r) => r.own(),
+            Arm::Transfer(_) => 0,
+        }
+    }
+
+    /// The edge an explicit `goto` arm takes.
+    pub fn goto_edge(&self) -> Option<Edge> {
+        match self {
+            Arm::Transfer(Exit::Goto(e)) => Some(*e),
+            _ => None,
+        }
+    }
+
+    pub fn nested(&self) -> Option<&Region> {
+        match self {
+            Arm::Nested(r) => Some(r),
+            Arm::Transfer(_) => None,
+        }
+    }
+}
+
 /// The stratified grammar of RFC §3. Labels are a property, not an expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Region {
-    Basic { block: usize, exit: Exit },
+    Basic {
+        block: usize,
+        exit: Exit,
+    },
     Return(usize),
-    Conditional { block: usize, t: Arm, f: Arm },
+    Conditional {
+        block: usize,
+        t: Arm,
+        f: Arm,
+    },
+    /// One arm per distinct target, in slot order.
+    Switch {
+        block: usize,
+        arms: Vec<Arm>,
+    },
     Sequence(Rc<Region>, Rc<Region>),
 }
 
@@ -59,7 +87,7 @@ impl Region {
         match self {
             Region::Basic { block, .. } => *block,
             Region::Return(b) => *b,
-            Region::Conditional { block, .. } => *block,
+            Region::Conditional { block, .. } | Region::Switch { block, .. } => *block,
             Region::Sequence(a, _) => a.entry(),
         }
     }
@@ -76,8 +104,11 @@ impl Region {
             Region::Basic { block, exit } => {
                 let _ = match exit {
                     Exit::Fallthrough(_) => write!(s, "B{block}"),
-                    Exit::Goto(e) => write!(s, "G{block}>{}", e.src * 2 + e.slot as usize),
+                    Exit::Goto(_) => write!(s, "G{block}"),
                 };
+                if let Exit::Goto(e) = exit {
+                    e.write_canon(s);
+                }
             }
             Region::Return(b) => {
                 let _ = write!(s, "R{b}");
@@ -87,6 +118,14 @@ impl Region {
                 Self::write_arm(t, s);
                 s.push(',');
                 Self::write_arm(f, s);
+                s.push(')');
+            }
+            Region::Switch { block, arms } => {
+                let _ = write!(s, "W{block}(");
+                for arm in arms {
+                    Self::write_arm(arm, s);
+                    s.push(',');
+                }
                 s.push(')');
             }
             Region::Sequence(a, b) => {
@@ -107,9 +146,7 @@ impl Region {
                 s.push('}');
             }
             Arm::Transfer(Exit::Fallthrough(_)) => s.push('~'),
-            Arm::Transfer(Exit::Goto(e)) => {
-                let _ = write!(s, ">{}", e.src * 2 + e.slot as usize);
-            }
+            Arm::Transfer(Exit::Goto(e)) => e.write_canon(s),
         }
     }
 
@@ -118,12 +155,9 @@ impl Region {
         match self {
             Region::Basic { block, .. } => 1 << block,
             Region::Return(b) => 1 << b,
-            Region::Conditional { block, t, f } => {
-                let arm = |a: &Arm| match a {
-                    Arm::Nested(r) => r.own(),
-                    Arm::Transfer(_) => 0,
-                };
-                (1 << block) | arm(t) | arm(f)
+            Region::Conditional { block, t, f } => (1 << block) | t.own() | f.own(),
+            Region::Switch { block, arms } => {
+                arms.iter().fold(1 << block, |own, arm| own | arm.own())
             }
             Region::Sequence(a, b) => a.own() | b.own(),
         }

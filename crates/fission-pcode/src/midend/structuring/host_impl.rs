@@ -529,6 +529,9 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
             .get(pcode_idx)
             .is_some_and(|block| block.ops.iter().all(|op| op.output.is_none()))
     }
+    fn variable_bits(&self, name: &str) -> Option<u32> {
+        PreviewBuilder::variable_bits(self, name)
+    }
     fn block_only_computes(&self, block_idx: usize) -> bool {
         let pcode_idx = PreviewBuilder::pcode_block_idx(self, block_idx);
         self.pcode.blocks.get(pcode_idx).is_some_and(|block| {

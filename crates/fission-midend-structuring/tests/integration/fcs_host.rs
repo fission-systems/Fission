@@ -18,10 +18,11 @@ use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::chart::{Config, Mode};
 use fission_midend_structuring::fcs::check::check_view;
+use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs, structure_by_fcs_detailed,
 };
-use fission_midend_structuring::fcs::view::{EdgeReturns, HostTerm, View, split_returns};
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTerm, View, rewrite};
 use fission_midend_structuring::fcs::{Cfg, Clause, Tables, Term};
 use fission_midend_structuring::linear_types::LoweredTerminator;
 
@@ -705,16 +706,26 @@ fn the_checker_rejects_a_view_that_changes_the_function() {
     let tables = Tables {
         bodies: (0..5).map(|b| vec![assign_const("b", b)]).collect(),
         terms: vec![test(0), test(1), None, None, Some(ret("r"))],
+        cases: vec![None; 5],
+    };
+    let widths = Default::default();
+    let original = |own| Original {
+        cfg: &cfg,
+        tables: &tables,
+        own,
+        computes_only: &[false; 5],
+        widths: &widths,
     };
     let own = EdgeReturns::from([((1, 4), ret("v1")), ((2, 4), ret("v2"))]);
-    let good = split_returns(&cfg, &tables, &own).unwrap();
-    assert_eq!(check_view(&cfg, &tables, &own, &good), Ok(()));
-    let verdict =
-        |own: &EdgeReturns, view: &View| check_view(&cfg, &tables, own, view).map_err(|e| e.clause);
+    let good = rewrite(original(&own)).unwrap();
+    assert_eq!(check_view(original(&own), &good), Ok(()));
+    fn clause_of(from: Original, view: &View) -> Result<(), Clause> {
+        check_view(from, view).map_err(|e| e.clause)
+    }
     let rejects = |what: &str, clause: Clause, change: &dyn Fn(&mut View)| {
         let mut view = good.clone();
         change(&mut view);
-        assert_eq!(verdict(&own, &view), Err(clause), "{what}");
+        assert_eq!(clause_of(original(&own), &view), Err(clause), "{what}");
     };
     let swap_guard = |view: &mut View, cond: PreHirExpr, value: &str| {
         let leaf = PreHirStmt::Return(Some(PreHirExpr::Var(value.into())), StmtOrigin::NONE);
@@ -754,6 +765,6 @@ fn the_checker_rejects_a_view_that_changes_the_function() {
     // An edge that returns on its own although the host gave it no value.
     let mut more = own.clone();
     more.insert((3, 4), ret("r"));
-    let view = split_returns(&cfg, &tables, &more).unwrap();
-    assert_eq!(verdict(&own, &view), Err(Clause::Edge));
+    let view = rewrite(original(&more)).unwrap();
+    assert_eq!(clause_of(original(&own), &view), Err(Clause::Edge));
 }

@@ -12,7 +12,7 @@ use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
 use super::cfg::MAX_BLOCKS;
 use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
-use super::view::{edges_with_own_return, host_term, leaves_function};
+use super::view::{case_table, edges_with_own_return, host_term, leaves_function};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 
@@ -95,7 +95,7 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
         for (b, pred) in preds.iter().enumerate() {
             let t = h.lower_block_terminator(b)?;
             let leaves = leaves_function(h, b, &t);
-            if !leaves {
+            if !leaves && case_table(h, b, &t).is_none() {
                 out.extend(terminator_reason(&t));
             }
             let is_leaf = leaves || matches!(t, LoweredTerminator::Return(..));

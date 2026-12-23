@@ -1,13 +1,14 @@
 //! The region chart (RFC §5): memoized by `(owned set, key)` with only safe
 //! prunings, in Exact, Restricted and Bounded modes.
 
-use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use super::cert::{Cost, Region, pareto};
 use super::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
-use super::rules::{ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seed, seq};
+use super::rules::{
+    ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seed, seq, switch, switch_sets,
+};
 
 /// Largest `n` the dense table supports (`2^n` owned sets).
 pub const MAX_CHART_N: usize = 20;
@@ -89,11 +90,12 @@ pub enum Outcome {
     Closed(Plan),
 }
 
-/// Total order `(G, D, A, h, certificate)`; the last key makes it deterministic.
-fn better(a: &Cand, b: &Cand) -> Ordering {
-    let k = |c: &Cand| (c.cost.g, c.cost.d, c.cost.a, c.cost.h);
-    k(a).cmp(&k(b))
-        .then_with(|| a.expr.canon().cmp(&b.expr.canon()))
+/// Total order `(G, D, A, h, certificate)`; the last part makes it
+/// deterministic. Writing a certificate out is most of what sorting costs, so
+/// sort with a cached key.
+fn rank(c: &Cand) -> ((u32, u32, u32, u32), String) {
+    let cost = (c.cost.g, c.cost.d, c.cost.a, c.cost.h);
+    (cost, c.expr.canon())
 }
 
 /// Same `(entry, cont, ext)`, offers at least `y`'s labels, and costs no more.
@@ -108,7 +110,7 @@ fn weakly_dominates(x: &Cand, y: &Cand) -> bool {
 /// S1 and S2 within one owned set. Deterministic: the list is sorted first and
 /// of two mutually dominating candidates the later one is dropped.
 fn prune(mut list: Vec<Cand>) -> Vec<Cand> {
-    list.sort_by(|a, b| better(a, b).then_with(|| a.key().cmp(&b.key())));
+    list.sort_by_cached_key(|c| (rank(c), c.key()));
     let keep: Vec<bool> = (0..list.len())
         .map(|i| {
             !(0..list.len()).any(|j| {
@@ -170,7 +172,8 @@ struct CondSplit {
 /// The work budget ran out.
 struct Exhausted;
 
-/// One arm of a COND: an index into the arm's owned-set list, or a transfer.
+/// One arm: an index into the arm's owned-set list, or a transfer.
+#[derive(Clone, Copy)]
 enum ArmChoice {
     Fall,
     Goto,
@@ -184,6 +187,30 @@ impl ArmChoice {
             ArmChoice::Goto => ArmIn::Goto,
             ArmChoice::Nested(i) => ArmIn::Nested(&list[*i]),
         }
+    }
+}
+
+/// The arms of a SWITCH chosen so far. What a further arm adds to the cost and
+/// to the pending gotos does not depend on them, so of two with the same
+/// pending gotos the one that costs no more is enough.
+#[derive(Clone)]
+struct SomeArms {
+    ext: u128,
+    cost: Cost,
+    chosen: Vec<ArmChoice>,
+}
+
+impl SomeArms {
+    fn weakly_dominates(&self, other: &SomeArms) -> bool {
+        self.ext == other.ext && self.cost.le(&other.cost)
+    }
+}
+
+/// Add `next` unless something kept already does as well.
+fn keep_undominated(kept: &mut Vec<SomeArms>, next: SomeArms) {
+    if !kept.iter().any(|k| k.weakly_dominates(&next)) {
+        kept.retain(|k| !next.weakly_dominates(k));
+        kept.push(next);
     }
 }
 
@@ -255,6 +282,95 @@ impl Chart<'_> {
         Ok(())
     }
 
+    /// How the arm `(target, set)` can be filled when `cont` follows the
+    /// `switch`, each with the gotos it leaves pending and its cost.
+    fn switch_arm(&self, cont: Option<usize>, (target, set): (usize, u64)) -> Vec<SomeArms> {
+        let one = |choice, ext, cost| SomeArms {
+            ext,
+            cost,
+            chosen: vec![choice],
+        };
+        if set == 0 {
+            // The edge itself is counted by the rule: every way to fill the
+            // other arms has it alike.
+            let choice = match cont == Some(target) {
+                true => ArmChoice::Fall,
+                false => ArmChoice::Goto,
+            };
+            return vec![one(choice, 0, Cost::default())];
+        }
+        let list = self.table[set as usize].iter().enumerate();
+        let fits = |c: &Cand| c.entry == target && (c.cont.is_none() || c.cont == cont);
+        list.filter(|(_, c)| fits(c))
+            .map(|(i, c)| one(ArmChoice::Nested(i), c.ext, c.cost))
+            .collect()
+    }
+
+    /// The best ways to fill every arm in `sets` when `cont` follows.
+    fn switch_arms(
+        &mut self,
+        cont: Option<usize>,
+        sets: &[(usize, u64)],
+    ) -> Result<Vec<SomeArms>, Exhausted> {
+        let mut kept = vec![SomeArms {
+            ext: 0,
+            cost: Cost::default(),
+            chosen: Vec::new(),
+        }];
+        for &set in sets {
+            let choices = self.switch_arm(cont, set);
+            let mut next = Vec::new();
+            for (so_far, arm) in product(&kept, &choices) {
+                if !self.work.tick() {
+                    return Err(Exhausted);
+                }
+                let mut chosen = so_far.chosen.clone();
+                chosen.extend(&arm.chosen);
+                let joined = SomeArms {
+                    ext: so_far.ext | arm.ext,
+                    cost: so_far.cost.add(&arm.cost),
+                    chosen,
+                };
+                keep_undominated(&mut next, joined);
+            }
+            kept = next;
+        }
+        Ok(kept)
+    }
+
+    /// Every block that can follow a `switch` with these arms, and "none".
+    fn switch_conts(&self, sets: &[(usize, u64)]) -> BTreeSet<Option<usize>> {
+        let mut conts = BTreeSet::from([None]);
+        for &(target, set) in sets {
+            match set {
+                0 => drop(conts.insert(Some(target))),
+                _ => conts.extend(self.table[set as usize].iter().map(|c| c.cont)),
+            }
+        }
+        conts
+    }
+
+    fn switch_candidates(&mut self, r: u64, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
+        for b in bits(r) {
+            let Some(sets) = switch_sets(&self.ctx, b, r & !(1 << b)) else {
+                continue;
+            };
+            if !sets.iter().all(|&(_, set)| set == 0 || self.in_family(set)) {
+                continue;
+            }
+            for cont in self.switch_conts(&sets) {
+                let kept = self.switch_arms(cont, &sets)?;
+                formed.extend(kept.iter().filter_map(|arms| {
+                    let filled = arms.chosen.iter().zip(&sets);
+                    let filled = filled.map(|(c, &(_, set))| c.resolve(&self.table[set as usize]));
+                    let made = switch(&self.ctx, b, &filled.collect::<Vec<_>>())?;
+                    (made.cont == cont).then_some(made)
+                }));
+            }
+        }
+        Ok(())
+    }
+
     fn seq_candidates(&mut self, r: u64, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
         let splits: Vec<u64> = proper_submasks(r)
             .filter(|&r1| self.in_family(r1) && self.in_family(r ^ r1))
@@ -278,6 +394,7 @@ impl Chart<'_> {
             formed.extend(leaves(&self.ctx, r.trailing_zeros() as usize));
         }
         self.cond_candidates(r, &mut formed)?;
+        self.switch_candidates(r, &mut formed)?;
         if r.count_ones() >= 2 {
             self.seq_candidates(r, &mut formed)?;
         }
@@ -309,7 +426,7 @@ fn admit(cfg: &Cfg, config: &Config) -> Result<u32, Decline> {
         return Err(Decline::TooLargeForMode { n, max });
     }
     let h_max = config.h_max.unwrap_or(n as u32);
-    if h_max == 0 && (0..n).any(|b| matches!(cfg.term(b), Term::Cond(..))) {
+    if h_max == 0 && (0..n).any(|b| cfg.term(b).is_decision()) {
         return Err(Decline::HeightCapZero);
     }
     Ok(h_max)
@@ -374,8 +491,7 @@ fn finish(chart: &Chart, exhausted: bool, label: Label, seed_cand: Option<Cand>)
     if label != Label::Exact {
         closed.extend(seed_cand);
     }
-    closed.sort_by(better);
-    let Some(best) = closed.into_iter().next() else {
+    let Some(best) = closed.into_iter().min_by_key(rank) else {
         return Outcome::Inconclusive { work };
     };
     let chose_seed = label != Label::Exact && seed_expr.is_some_and(|e| e == best.expr);

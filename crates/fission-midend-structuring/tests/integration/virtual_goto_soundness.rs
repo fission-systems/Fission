@@ -61,6 +61,10 @@ pub(crate) struct MockVirtualGotoHost {
     next_temp: usize,
     /// The value the edge `(pred, join)` carries into the `return` at `join`.
     pub(crate) return_values: std::collections::HashMap<(usize, usize), PreHirExpr>,
+    /// Blocks that store nothing and call nothing.
+    pub(crate) computing_blocks: FxHashSet<usize>,
+    /// What [`StructuringHost::variable_bits`] says of every name.
+    pub(crate) variable_bits: Option<u32>,
 }
 
 impl MockVirtualGotoHost {
@@ -107,6 +111,8 @@ impl MockVirtualGotoHost {
             cache_terminators: true,
             next_temp: 0,
             return_values: Default::default(),
+            computing_blocks: FxHashSet::default(),
+            variable_bits: None,
         }
     }
 }
@@ -397,8 +403,11 @@ impl StructuringHost for MockVirtualGotoHost {
     fn block_writes_nothing(&self, _block_idx: usize) -> bool {
         false
     }
-    fn block_only_computes(&self, _block_idx: usize) -> bool {
-        false
+    fn variable_bits(&self, _name: &str) -> Option<u32> {
+        self.variable_bits
+    }
+    fn block_only_computes(&self, block_idx: usize) -> bool {
+        self.computing_blocks.contains(&block_idx)
     }
     fn head_has_only_discardable_pure_ops(&self, _block_idx: usize) -> bool {
         false

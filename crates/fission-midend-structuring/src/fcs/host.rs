@@ -14,16 +14,20 @@
 //!   `lower_isolated`, which commits only on `Ok(Some(_))`, and this adapter
 //!   returns `Some` only after the independent checker accepted the output.
 
-use fission_midend_core::ir::MlilPreviewError;
-use fission_midend_prehir::{PreHirStmt, negate_expr};
+use std::rc::Rc;
 
-use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term};
+use fission_midend_core::ir::MlilPreviewError;
+use fission_midend_prehir::{PreHirStmt, PreHirSwitchCase, negate_expr};
+
+use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term, bits};
 use super::chart::{Config, Outcome, Plan, plan};
 use super::check::{CheckError, check, check_view};
-use super::emit::{Stmt, materialize};
+use super::dispatch::Original;
+use super::emit::{Case, Stmt, materialize};
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
 use super::view::{
-    View, capture, edge_returns, shared_returns, split_returns, successors_agree, terms_of,
+    View, capture, drop_jump_targets, edge_returns, rewrite, shared_returns, successors_agree,
+    terms_of,
 };
 use crate::helpers::block_label;
 use crate::host::StructuringHost;
@@ -34,8 +38,9 @@ use crate::host::StructuringHost;
 pub enum HostDecline {
     /// The abstract CFG was not admitted (cycle, unreachable block, size...).
     Admission(Decline),
-    /// A block ends in a `Switch`, an unsupported transfer that is not a
-    /// branch out of the function, or has no successor and no return (A5).
+    /// A block ends in a `Switch` whose table the host does not have whole, an
+    /// unsupported transfer that is not a branch out of the function, or has no
+    /// successor and no return (A5).
     /// Carries the block index.
     UnsupportedTerminator(usize),
     /// Virtual blocks, feedback-arc or irreducible edges (A2).
@@ -227,23 +232,29 @@ fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
 }
 
 /// Statements of the abstract program, as `PreHirStmt`s.
+///
+/// `None` when a `goto` goes to a node that is no block: a `return` of one arm
+/// of a `switch` has no address to name it by. It has one way in, so no best
+/// plan jumps there.
 fn to_pre_hir(
     host: &impl StructuringHost,
     blocks: &[usize],
     stmts: &[Stmt<HostBody, HostTerm>],
-) -> Vec<PreHirStmt> {
-    let label = |node: usize| block_label(host.block_target_key(blocks[node]));
+) -> Option<Vec<PreHirStmt>> {
+    let label = |node: usize| Some(block_label(host.block_target_key(*blocks.get(node)?)));
+    let nested =
+        |stmts: &[Stmt<HostBody, HostTerm>]| Some(Rc::new(to_pre_hir(host, blocks, stmts)?));
     let mut out = Vec::new();
     for s in stmts {
         match s {
-            Stmt::Label(b) => out.push(PreHirStmt::Label(label(*b))),
+            Stmt::Label(b) => out.push(PreHirStmt::Label(label(*b)?)),
             Stmt::Body(body) => out.extend(body.iter().cloned()),
-            Stmt::Goto(b) => out.push(PreHirStmt::Goto(label(*b))),
+            Stmt::Goto(b) => out.push(PreHirStmt::Goto(label(*b)?)),
             Stmt::Return(HostTerm::Ret(expr, origin)) => {
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }
             Stmt::Return(HostTerm::Leave(stmt)) => out.push(stmt.clone()),
-            Stmt::Return(HostTerm::Cond(..)) => {
+            Stmt::Return(HostTerm::Cond(..) | HostTerm::Switch(..)) => {
                 unreachable!("a Return statement carries a Ret or Leave terminator")
             }
             Stmt::If {
@@ -257,14 +268,35 @@ fn to_pre_hir(
                 } else {
                     expr.clone()
                 },
-                then_body: std::rc::Rc::new(to_pre_hir(host, blocks, then_)),
-                else_body: std::rc::Rc::new(to_pre_hir(host, blocks, else_)),
+                then_body: nested(then_)?,
+                else_body: nested(else_)?,
                 origin: *origin,
             }),
+            Stmt::Switch {
+                selector: HostTerm::Switch(expr, origin),
+                cases,
+            } => {
+                let is_default = |case: &&Case<_, _>| case.is_default;
+                let default = cases.iter().find(is_default);
+                let listed = cases.iter().filter(|case| !case.is_default);
+                let listed = listed.map(|case| {
+                    Some(PreHirSwitchCase {
+                        values: case.values.clone(),
+                        body: nested(&case.body)?,
+                    })
+                });
+                out.push(PreHirStmt::Switch {
+                    expr: expr.clone(),
+                    cases: listed.collect::<Option<_>>()?,
+                    default: nested(default.map_or(&[], |case| &case.body))?,
+                    origin: *origin,
+                })
+            }
+            Stmt::Switch { .. } => unreachable!("a Switch statement carries a selector"),
             Stmt::If { .. } => unreachable!("an If statement carries a Cond terminator"),
         }
     }
-    out
+    Some(out)
 }
 
 /// Read every terminator once on a fork that is thrown away, and admit the
@@ -292,7 +324,7 @@ fn view_of<H: StructuringHost>(
     cfg: &Cfg,
     order: CaptureOrder,
 ) -> Result<View, HostDecline> {
-    let captured = capture(host, cfg, order).map_err(|_| HostDecline::LoweringFailed)?;
+    let mut captured = capture(host, cfg, order).map_err(|_| HostDecline::LoweringFailed)?;
     match terms_of(host, &captured.lowered) {
         Ok(t) if (0..cfg.n()).all(|b| t[b] == cfg.term(b)) => {}
         _ => return Err(HostDecline::TableDrift),
@@ -302,8 +334,16 @@ fn view_of<H: StructuringHost>(
         return Err(HostDecline::UnsupportedTerminator(b));
     }
     let own = edge_returns(&captured)?;
-    let view = split_returns(cfg, &captured.tables, &own)?;
-    check_view(cfg, &captured.tables, &own, &view).map_err(HostDecline::ViewMismatch)?;
+    drop_jump_targets(&mut captured, cfg, &own);
+    let original = Original {
+        cfg,
+        tables: &captured.tables,
+        own: &own,
+        computes_only: &captured.computes_only,
+        widths: &captured.widths,
+    };
+    let view = rewrite(original)?;
+    check_view(original, &view).map_err(HostDecline::ViewMismatch)?;
     Ok(view)
 }
 
@@ -322,12 +362,12 @@ fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, config: &HostConfig) -> 
     let Ok(stmts) = materialize(&view.cfg, &plan.cert, &view.tables) else {
         return HostOutcome::Declined(HostDecline::TableDrift);
     };
-    match check(&view.cfg, &view.tables, &plan.cert, &stmts) {
-        Ok(()) => HostOutcome::Emitted {
-            body: to_pre_hir(host, &view.blocks, &stmts),
-            plan,
-        },
-        Err(error) => HostOutcome::Rejected { plan, error },
+    if let Err(error) = check(&view.cfg, &view.tables, &plan.cert, &stmts) {
+        return HostOutcome::Rejected { plan, error };
+    }
+    match to_pre_hir(host, &view.blocks, &stmts) {
+        Some(body) => HostOutcome::Emitted { plan, body },
+        None => HostOutcome::Declined(HostDecline::TableDrift),
     }
 }
 
@@ -341,10 +381,17 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
 
 /// Whether the view of `cfg` is certain to exceed the planner's size limit.
 /// Every edge into a shared `return` may take its own, which removes at most
-/// the join, so lowering anything for a larger function would be wasted.
+/// the join, and a decision reached from one other decision only may fold into
+/// it, so lowering anything for a larger function would be wasted.
 fn too_large(cfg: &Cfg, config: &HostConfig) -> Option<Decline> {
     let (n, max) = (cfg.n(), config.fcs.max_n);
-    (n - shared_returns(cfg) > max).then_some(Decline::TooLargeForMode { n, max })
+    let may_fold = |&b: &usize| {
+        let mut preds = bits(cfg.pred(b));
+        let above = (preds.next(), preds.next());
+        cfg.term(b).is_decision() && matches!(above, (Some(p), None) if cfg.term(p).is_decision())
+    };
+    let foldable = (0..cfg.n()).filter(may_fold).count();
+    (n - shared_returns(cfg) - foldable > max).then_some(Decline::TooLargeForMode { n, max })
 }
 
 /// The attempt itself. `commit` picks the fork that keeps its host state on

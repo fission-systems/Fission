@@ -8,10 +8,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use fission_midend_structuring::fcs::cert::{Arm, Cost, Edge, Exit, Region, pareto};
-use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term, proper_submasks, submasks};
+use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
 use fission_midend_structuring::fcs::chart::{Config, Family, Label, Mode, Outcome, plan};
 use fission_midend_structuring::fcs::check::{Clause, check};
-use fission_midend_structuring::fcs::emit::{Stmt, Tables, materialize};
+use fission_midend_structuring::fcs::emit::{Case, CaseTable, Stmt, Tables, materialize};
 use fission_midend_structuring::fcs::oracle::{oracle, walk};
 use fission_midend_structuring::fcs::rules::{
     ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seed, seq,
@@ -33,7 +33,28 @@ fn tables_with(n: usize, body: impl Fn(usize) -> u32) -> Tables<u32, u32> {
     Tables {
         bodies: (0..n).map(&body).collect(),
         terms: (0..n).map(|b| Some(100 + b as u32)).collect(),
+        cases: vec![None; n],
     }
+}
+
+/// `tables` with a case table for every `Switch`: its first target has two
+/// values and its last one is the default.
+fn tables_of(cfg: &Cfg) -> Tables<u32, u32> {
+    let mut out = tables(cfg.n());
+    for b in 0..cfg.n() {
+        if let Term::Switch(set) = cfg.term(b) {
+            let mut values: Vec<(i64, usize)> = (10..).zip(bits(set)).collect();
+            let (first, last) = (values[0].1, values[values.len() - 1].1);
+            values.push((-1, first));
+            out.cases[b] = Some(CaseTable::new(values, Some(last)));
+        }
+    }
+    out
+}
+
+/// The set of targets of a `Switch`.
+fn switch_to(targets: &[usize]) -> Term {
+    Term::Switch(targets.iter().fold(0, |set, b| set | 1 << b))
 }
 
 fn exact(cfg: &Cfg, s3: bool, h_max: Option<u32>) -> Outcome {
@@ -113,6 +134,109 @@ fn t03() -> Cfg {
         Term::Br(4),      // 3 Y
         Term::Ret,        // 4 Z
     ])
+}
+
+/// A dense `switch` with a default; every arm meets at 4.
+fn s01() -> Cfg {
+    cfg_of(&[
+        switch_to(&[1, 2, 3]),
+        Term::Br(4),
+        Term::Br(4),
+        Term::Br(4),
+        Term::Ret,
+    ])
+}
+
+/// Arm 1 runs on into arm 2; 3 is entered straight from the `switch`.
+fn s02() -> Cfg {
+    cfg_of(&[switch_to(&[1, 2, 3]), Term::Br(2), Term::Br(3), Term::Ret])
+}
+
+fn the_switch(stmts: &[St]) -> &[Case<u32, u32>] {
+    let found = stmts.iter().find_map(|s| match s {
+        Stmt::Switch { cases, .. } => Some(cases),
+        _ => None,
+    });
+    found.expect("a switch")
+}
+
+#[test]
+fn a_switch_whose_arms_meet_needs_no_goto() {
+    let cfg = s01();
+    let p = closed(exact(&cfg, true, None));
+    assert_eq!(p.cost.g, 0);
+    let stmts = materialize(&cfg, &p.cert, &tables_of(&cfg)).unwrap();
+    let labels: Vec<_> = the_switch(&stmts)
+        .iter()
+        .map(|c| (c.values.clone(), c.is_default, c.body.len()))
+        .collect();
+    // Block 1 has two values, block 3 is the default and comes last.
+    assert_eq!(
+        labels,
+        [
+            (vec![-1, 10], false, 1),
+            (vec![11], false, 1),
+            (vec![], true, 1)
+        ]
+    );
+    assert_exact_equals_oracle(&cfg, None);
+}
+
+#[test]
+fn a_case_never_runs_into_the_next_one() {
+    let cfg = s02();
+    let p = closed(exact(&cfg, true, None));
+    // 2 is entered by the `switch` and by 1, and only one of them can be a
+    // plain way in; what follows the `switch` is an arm with nothing in it.
+    assert_eq!(p.cost.g, 1, "{}", p.cert.canon());
+    let stmts = materialize(&cfg, &p.cert, &tables_of(&cfg)).unwrap();
+    check(&cfg, &tables_of(&cfg), &p.cert, &stmts).unwrap();
+    assert!(the_switch(&stmts).iter().any(|c| c.body.is_empty()));
+    assert_exact_equals_oracle(&cfg, None);
+}
+
+#[test]
+fn the_checker_rejects_a_switch_that_sends_a_value_elsewhere() {
+    let cfg = s01();
+    let t = tables_of(&cfg);
+    let p = closed(exact(&cfg, true, None));
+    let good = materialize(&cfg, &p.cert, &t).unwrap();
+    check(&cfg, &t, &p.cert, &good).expect("the plan itself is accepted");
+    let rejects = |what: &str, change: &dyn Fn(&mut Vec<Case<u32, u32>>)| {
+        let mut bad = good.clone();
+        let cases = bad.iter_mut().find_map(|s| match s {
+            Stmt::Switch { cases, .. } => Some(cases),
+            _ => None,
+        });
+        change(cases.expect("a switch"));
+        assert!(check(&cfg, &t, &p.cert, &bad).is_err(), "{what}");
+    };
+    rejects("two cases with each other's values", &|c| {
+        let taken = std::mem::take(&mut c[0].values);
+        c[0].values = std::mem::replace(&mut c[1].values, taken);
+    });
+    rejects("two bodies swapped", &|c| {
+        let taken = std::mem::take(&mut c[0].body);
+        c[0].body = std::mem::replace(&mut c[1].body, taken);
+    });
+    rejects("a value that is gone", &|c| {
+        c[0].values.pop();
+    });
+    rejects("a value listed twice", &|c| c[1].values.push(10));
+    rejects("a value the table lacks", &|c| c[1].values.push(99));
+    rejects("a default that is gone", &|c| c[2].is_default = false);
+    rejects("a second default", &|c| c[1].is_default = true);
+    rejects("a case that is gone", &|c| {
+        c.remove(1);
+    });
+    let mut other = good.clone();
+    for s in &mut other {
+        if let Stmt::Switch { selector, .. } = s {
+            *selector = 9999;
+        }
+    }
+    let e = check(&cfg, &t, &p.cert, &other).expect_err("another selector");
+    assert_eq!(e.clause, Clause::Eval);
 }
 
 #[test]
@@ -210,7 +334,7 @@ fn assert_candidate_invariants(cfg: &Cfg, c: &Cand) {
     for v in fission_midend_structuring::fcs::cfg::bits(c.own & !c.top) {
         assert_eq!(cfg.pred(v) & !c.own, 0, "I2 for block {v}");
     }
-    for e in fission_midend_structuring::fcs::cfg::edges(c.ext) {
+    for e in cfg.edges_in(c.ext) {
         let t = cfg.edge_target(e).unwrap();
         assert_eq!(
             c.own & (1 << t),
@@ -238,6 +362,9 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
                 check_nested(*block, r, t);
                 check_nested(*block, r, f);
             }
+            Region::Switch { block, arms } => {
+                arms.iter().for_each(|arm| check_nested(*block, r, arm));
+            }
             Region::Sequence(a, b) => {
                 assert!(a.own().count_ones() >= 1 && b.own().count_ones() >= 1);
                 assert_eq!(a.own() & b.own(), 0);
@@ -246,7 +373,7 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
             }
         }
     }
-    for cfg in [t01(), t02(), t03()] {
+    for cfg in [t01(), t02(), t03(), s01(), s02()] {
         walk(&ctx_of(&cfg), cfg.all(), &mut |c| {
             assert_eq!(c.expr.own(), c.own);
             check_region(&c.expr);
@@ -466,7 +593,8 @@ impl Rng {
 }
 
 /// Forward-only terminators on `n` blocks: block `i` targets blocks after it.
-fn random_forward_terms(rng: &mut Rng, n: usize) -> Vec<Term> {
+/// With `switches`, one in three decisions with three blocks to go to is one.
+fn random_forward_terms(rng: &mut Rng, n: usize, switches: bool) -> Vec<Term> {
     (0..n)
         .map(|i| {
             let later = n - 1 - i;
@@ -481,6 +609,10 @@ fn random_forward_terms(rng: &mut Rng, n: usize) -> Vec<Term> {
             let mut b = i + 1 + rng.below(later);
             while b == a {
                 b = i + 1 + rng.below(later);
+            }
+            if switches && later >= 3 && rng.below(3) == 0 {
+                let more = (i + 1..n).filter(|_| rng.below(2) == 0);
+                return Term::Switch(more.fold(1 << a | 1 << b, |set, x| set | 1 << x));
             }
             Term::Cond(a, b)
         })
@@ -500,6 +632,7 @@ fn relabel(rng: &mut Rng, terms: &[Term]) -> Vec<Term> {
         out[perm[i]] = match *t {
             Term::Br(x) => Term::Br(perm[x]),
             Term::Cond(x, y) => Term::Cond(perm[x], perm[y]),
+            Term::Switch(set) => switch_to(&bits(set).map(|x| perm[x]).collect::<Vec<_>>()),
             Term::Ret => Term::Ret,
         };
     }
@@ -509,8 +642,12 @@ fn relabel(rng: &mut Rng, terms: &[Term]) -> Vec<Term> {
 /// A random admitted acyclic CFG with `n` blocks (rejection sampling on
 /// reachability), relabeled by a random permutation that keeps block 0.
 fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
+    random_cfg_with(rng, n, false)
+}
+
+fn random_cfg_with(rng: &mut Rng, n: usize, switches: bool) -> Cfg {
     loop {
-        let terms = random_forward_terms(rng, n);
+        let terms = random_forward_terms(rng, n, switches);
         if let Ok(cfg) = Cfg::new(relabel(rng, &terms)) {
             return cfg;
         }
@@ -520,11 +657,12 @@ fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
 #[test]
 fn campaign_exact_equals_oracle_and_every_derivation_passes_the_checker() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let mut graphs = 0;
+    let (mut graphs, mut with_switch) = (0, 0);
     let mut derivations = 0u64;
     for n in 2..=5 {
         for _ in 0..40 {
-            let cfg = random_cfg(&mut rng, n);
+            let cfg = random_cfg_with(&mut rng, n, graphs % 2 == 0);
+            with_switch += u32::from((0..n).any(|b| matches!(cfg.term(b), Term::Switch(_))));
             for h_max in [None, Some(1), Some(2)] {
                 assert_exact_equals_oracle(&cfg, h_max);
             }
@@ -532,13 +670,16 @@ fn campaign_exact_equals_oracle_and_every_derivation_passes_the_checker() {
             graphs += 1;
         }
     }
-    eprintln!("campaign: {graphs} graphs, {derivations} closed derivations checked");
+    eprintln!(
+        "campaign: {graphs} graphs ({with_switch} with a switch), {derivations} closed derivations checked"
+    );
+    assert!(with_switch >= 10, "{with_switch}");
 }
 
 /// Every closed derivation the rules allow is accepted by the checker; the
 /// number checked.
 fn check_every_closed_derivation(cfg: &Cfg) -> u64 {
-    let t = tables(cfg.n());
+    let t = tables_of(cfg);
     let mut checked = 0;
     let mut bad = None;
     walk(&ctx_of(cfg), cfg.all(), &mut |c| {
@@ -559,12 +700,13 @@ fn check_every_closed_derivation(cfg: &Cfg) -> u64 {
 fn campaign_checker_accepts_exactly_the_derivable_programs() {
     // Mutate certificates and compare the checker's verdict with membership in
     // the Oracle's closed set. A mismatch is either a rule that is stricter
-    // than policy E or a checker hole; the first one is reported as a count.
+    // than policy E or a checker hole; the first one is reported as a count
+    // (an arm of a `switch` never gotos what follows the `switch`).
     let mut rng = Rng(0xD1B5_4A32_D192_ED03);
     let mut total = Verdicts::default();
     for n in 3..=5 {
-        for _ in 0..25 {
-            let cfg = random_cfg(&mut rng, n);
+        for i in 0..50 {
+            let cfg = random_cfg_with(&mut rng, n, i % 2 == 0);
             let (derivable, certs) = closed_derivations(&cfg);
             for cert in certs {
                 total.add(judge_mutants(&cfg, &derivable, &cert, &mut rng));
@@ -614,7 +756,7 @@ fn closed_derivations(cfg: &Cfg) -> (HashSet<String>, Vec<Rc<Region>>) {
 
 /// Six random mutants of `cert`, each judged by the checker against `derivable`.
 fn judge_mutants(cfg: &Cfg, derivable: &HashSet<String>, cert: &Region, rng: &mut Rng) -> Verdicts {
-    let t = tables(cfg.n());
+    let t = tables_of(cfg);
     let mut out = Verdicts::default();
     for _ in 0..6 {
         let mutant = mutate(cert, rng);
@@ -660,6 +802,19 @@ fn mutate(r: &Region, rng: &mut Rng) -> Region {
                 block: *block,
                 t: t3,
                 f: f3,
+            }
+        }
+        Region::Switch { block, arms } => {
+            let mutated = (0u8..).zip(arms);
+            let mut arms: Vec<Arm> = mutated
+                .map(|(i, a)| mutate_arm(a, *block, i, rng))
+                .collect();
+            if pick < 1 {
+                arms.rotate_left(1);
+            }
+            Region::Switch {
+                block: *block,
+                arms,
             }
         }
         Region::Sequence(a, b) => {

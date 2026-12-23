@@ -8,6 +8,8 @@
 //!   harness must catch;
 //! - `fcs`: the experimental FCS planner, Oracle and local checker (RFC
 //!   `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`);
+//! - `fcs_dispatch`: `switch`es of the FCS host adapter, run against the
+//!   comparisons and tables they stand for;
 //! - `fcs_host`: the FCS host adapter over a mock `StructuringHost`
 //!   (admission, decline, emission, and an interpreter-based trace check);
 //! - `virtual_goto_soundness`: regression tests for virtualized `Cond` and
@@ -15,5 +17,6 @@
 
 mod collapse_graph_property;
 mod fcs;
+mod fcs_dispatch;
 mod fcs_host;
 mod virtual_goto_soundness;
