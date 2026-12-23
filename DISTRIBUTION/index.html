@@ -2306,6 +2306,13 @@ change, and only <code>release-tag.yml</code> attaches the results to a release.
 <td>Releases page (Claude Desktop and other MCPB clients); the official MCP Registry</td>
 <td><a href="https://github.com/fission-systems/fission-mcp-registry">fission-mcp-registry</a> <code>publish.yml</code>, which pulls the latest release</td>
 </tr>
+<tr>
+<td>npm</td>
+<td>archives</td>
+<td><a href="https://github.com/fission-systems/npm-fission">npm-fission</a>: installed and run on macOS, Linux and Windows</td>
+<td><code>npx -y @fission-systems/cli</code></td>
+<td>npm-fission <code>publish.yml</code> (trusted publishing)</td>
+</tr>
 </tbody>
 </table>
 <h3 id="cargo-binstall">cargo binstall<a class="headerlink" href="#cargo-binstall" title="Permanent link">&para;</a></h3>
@@ -2429,11 +2436,9 @@ unpacked under <code>~/.cargo/share/fission</code>:</p>
 </span></code></pre></div>
 <p><code>cargo binstall</code> from a pre-v0.8.0 release needs the same resources step.</p>
 <h2 id="not-built">Not built<a class="headerlink" href="#not-built" title="Permanent link">&para;</a></h2>
-<p><strong>PyPI and npm wrappers.</strong> Each archive is about 106 MB, past PyPI's default
-100 MB file limit, and an npm wrapper would download the same archive in a
-postinstall script. MCP clients that would launch Fission through <code>uvx</code> or
-<code>npx</code> install the MCP bundle above instead, or run <code>fission_cli mcp</code> from
-any channel in this table.</p>
+<p><strong>A PyPI wrapper.</strong> MCP clients that launch servers with <code>uvx</code> can use the npm
+package, the MCP bundle above, or run <code>fission_cli mcp</code> from any channel in
+this table.</p>
 
 
 

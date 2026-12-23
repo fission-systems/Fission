@@ -2302,8 +2302,17 @@
 <td>릴리스의 <code>fission-mcp.mcpb</code>를 <code>SHA256SUMS</code>로 확인하고 <code>server.json</code>을 만들어 공식 MCP Registry에 <code>io.github.fission-systems/fission</code>으로 게시(GitHub OIDC, 저장된 자격 증명 없음) → 게시된 버전 확인</td>
 <td>Registry 항목</td>
 </tr>
+<tr>
+<td><code>npm</code></td>
+<td><code>npm-fission</code> / <code>publish.yml</code></td>
+<td>릴리스 아카이브를 <code>SHA256SUMS</code>로 확인해 <code>@fission-systems/cli</code>와 플랫폼 패키지 5개를 만들고, macOS·Linux(x86-64·arm64)와 Windows에서 설치해 <code>--version</code>과 MCP 응답을 확인한 뒤 게시(npm Trusted Publishing, 저장된 토큰 없음)</td>
+<td>npm 패키지</td>
+</tr>
 </tbody>
 </table>
+<p><code>npm</code>: npm은 새 버전을 검사한 뒤에야 레지스트리에 보여 줍니다(보통 5분, 길게는 15분 이상). 그래서
+<code>npm-fission</code>은 플랫폼 패키지 5개가 보인 뒤에 <code>@fission-systems/cli</code>를 게시하며, 이 실행은 그만큼 더 걸립니다.
+게시 직후 검사가 끝나기 전에 이 대상을 다시 실행하면 같은 버전을 다시 올리려다 실패할 수 있으니, 잠시 뒤에 실행합니다.</p>
 <p><code>vscode</code>, <code>setup-action</code>, <code>asdf</code>는 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
 저장소에서 사람이 새 버전을 냅니다.</p>
 <p>모든 대상 워크플로는 같은 입력을 받습니다: <code>tag</code>, <code>sha</code>, <code>dry_run</code>, <code>request_id</code>,
@@ -2321,7 +2330,7 @@
 <thead>
 <tr>
 <th>상황</th>
-<th>최신 추적 대상 (<code>studio</code>, <code>homebrew</code>, <code>homepage</code>, <code>profile</code>, <code>integrations</code>, <code>orca</code>, <code>scoop</code>, <code>mcp-registry</code>)</th>
+<th>최신 추적 대상 (<code>studio</code>, <code>homebrew</code>, <code>homepage</code>, <code>profile</code>, <code>integrations</code>, <code>orca</code>, <code>scoop</code>, <code>mcp-registry</code>, <code>npm</code>)</th>
 <th>검증 대상 (<code>vscode</code>, <code>setup-action</code>, <code>asdf</code>)</th>
 </tr>
 </thead>
@@ -2373,7 +2382,7 @@
 <li><strong>설치</strong>: App 페이지 → Install App → fission-systems → <em>Only select repositories</em>로
    <code>studio</code>, <code>homebrew-tap</code>, <code>fission-systems.github.io</code>, <code>.github</code>, <code>vscode-fission</code>,
    <code>setup-fission</code>, <code>fission-integrations</code>, <code>orca-fission</code>, <code>scoop-bucket</code>, <code>asdf-fission</code>,
-   <code>fission-mcp-registry</code> 열한 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.</li>
+   <code>fission-mcp-registry</code>, <code>npm-fission</code> 열두 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.</li>
 <li><strong>Client ID</strong>: App 설정의 Client ID를 Fission 저장소 변수로 등록합니다.
    <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>gh<span class="w"> </span>variable<span class="w"> </span><span class="nb">set</span><span class="w"> </span>FISSION_RELEASE_APP_CLIENT_ID<span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>--body<span class="w"> </span><span class="s1">'&lt;Client ID&gt;'</span>
 </span></code></pre></div></li>
@@ -2502,6 +2511,10 @@
 <td>Registry는 게시한 항목을 지우지 않습니다. <code>mcp-publisher status --status deprecated</code>(또는 <code>deleted</code>)로 그 버전을 숨기거나 경고를 붙이고, 고친 릴리스를 새 버전으로 게시합니다</td>
 </tr>
 <tr>
+<td><code>npm</code></td>
+<td>npm은 게시한 버전을 다시 쓸 수 없습니다. <code>npm deprecate @fission-systems/cli@&lt;버전&gt; "&lt;이유&gt;"</code>로 경고를 붙이고(플랫폼 패키지도 같이), 고친 릴리스를 새 버전으로 게시합니다</td>
+</tr>
+<tr>
 <td><code>vscode</code>, <code>setup-action</code>, <code>asdf</code></td>
 <td>쓰는 것이 없어 되돌릴 것이 없습니다. 호환성 실패는 해당 저장소의 이슈로 다룹니다</td>
 </tr>
@@ -2521,6 +2534,7 @@
 <li><code>fission-integrations</code>·<code>scoop-bucket</code>의 주간 실행, <code>orca-fission</code>의 일간 실행: 최신 릴리스에
   뒤처져 있으면 같은 검사를 거쳐 따라잡습니다. <code>asdf-fission</code>은 주간으로 설치만 확인합니다.</li>
 <li><code>fission-mcp-registry</code>의 6시간 간격 실행: Registry에 최신 릴리스가 없으면 같은 검사를 거쳐 게시합니다.</li>
+<li><code>npm-fission</code>의 주간 실행: npm에 최신 릴리스가 없으면 같은 검사를 거쳐 게시합니다.</li>
 </ul>
 <h2 id="_11">검증 기록<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h2>
 <ul>
