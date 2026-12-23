@@ -1,19 +1,19 @@
 [package]
 name = "fission-loader"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Binary format loader and parser for Fission"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["binary", "loader", "pe", "elf", "mach-o"]
 categories = ["development-tools", "parser-implementations"]
 
 [dependencies]
 fission-core = { path = "../fission-core" }
 fission-signatures = { path = "../fission-signatures" }
-gimli = "0.32"
+gimli = "0.34"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -30,3 +30,10 @@ crc32fast = "1.5"
 
 [dev-dependencies]
 fission-util = { path = "../fission-util" }
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

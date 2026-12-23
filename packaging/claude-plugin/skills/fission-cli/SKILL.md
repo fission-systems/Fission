@@ -10,8 +10,10 @@ most of its commands as MCP tools (`info`, `list_functions`, `decompile`, `xrefs
 `verify`, `disassemble`, `strings`, `search`, `call`, `sandbox`, `fuzz`, `patch` and
 more; `tools/list` has the full set), each returning the same `--contract v1`
 envelope. `call`, `sandbox` and `fuzz` run guest code only in the emulator, under an
-instruction budget. `debug`, `script`, `quotient`, `fid build` and the editing
-`db`/`evidence` commands are not tools. This guide covers the whole CLI. It holds no
+instruction budget. `fission_cli mcp --tools static` serves only the tools that
+inspect and decompile (no `verify`, `call`, `sandbox`, `fuzz` or `patch`). `debug`,
+`script`, `fid build` and the editing `db`/`evidence` commands are not
+tools. This guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to
 4,200 functions (PE and Mach-O were not measured), so many small calls are cheap;
@@ -68,7 +70,8 @@ fission_cli --contract v1 strings ./target.bin --contains 'password' --context -
 - `info --detections` names packers and compilers. Entries marked `(Low)` are weak
   matches and often wrong: a plain GCC binary showed "Ezuri" and "Zig" at Low.
   Believe a detection only when it is not Low or other evidence agrees.
-- `list` gives `address` (hex string), `name`, `size`, `kind`, `origin`. On a
+- `list` gives `address` (hex string), `name`, `size`, `kind`, `origin` (add
+  `--facts` for `is_noreturn`, `provenance`, and `control_flow_facts`). On a
   stripped binary names are empty and the entries come from the unwind tables
   (`kind: eh_frame`, `origin: elf-eh_frame`), so select by `size` and address, not
   by name or `kind: code`. Filter with a script, not by eye:
@@ -109,8 +112,9 @@ fission_cli --contract v1 types ./target.bin --json
   the cipher or hash behind a table (a hit means the constants are present, not that
   the code is that algorithm).
 - `whatis` names the function (and offset), section, symbols and relocations at an
-  address, and the source line when the binary has DWARF; `disasm --json` rows
-  carry the same `source`.
+  address, and the source line when the binary has DWARF (`--facts` adds the
+  function's `is_noreturn`, `provenance`, and `control_flow_facts`); `disasm --json`
+  rows carry the same `source`.
 - `types` lists the classes and structs the loader recovered from metadata, with
   fields. Types marked `"verified": false` (Objective-C, Swift, Rust vtables) come
   from untested recovery: confirm them before relying on a layout.
@@ -135,16 +139,20 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
   reloads the binary (about 0.1 s on the larger ELFs measured), which adds up over
   hundreds of functions, and a saved file can be searched again for free.
   `--addresses-file` takes one hex address per line.
-- `--all` is bounded batch output; use `--limit`. For whole-binary facts use
+- `--all` is bounded batch output; use `--limit`, and add `--jobs N` to parallelize
+  `decomp --all` or `--addresses-file` across worker threads. For whole-binary facts use
   `fission_cli inventory function-facts` (JSONL plus a summary), which is a
   different workflow from `decomp --all`.
 - Each item has `code`, `variables` (name, type, size, stack offset), `line_mappings`
   (printed line to instruction addresses, only where provable), `globals` (name, C
   type, address), `frame` (stack slots by frame offset), `declared_callees`,
+  `return_type` (the signature's return type, as printed),
   `engine_used`, `fell_back` and `fallback_reason`. A failed item carries an `error` string and
   `fell_back: true`; do not read its `code` as a result.
 - `--timeout-ms` sets a per-call time limit. A function that hits it is reported as
   a timeout; retry that address alone with a larger value.
+- For scripted or agent use, add `--no-stats` (alias `--brief`) to omit the large
+  `preview_build_stats` and `preview_hint_stats` telemetry objects from JSON rows.
 
 ### Treat the C as an estimate
 
@@ -188,7 +196,13 @@ fission_cli --contract v1 sandbox ./target.bin --stdin-mock X --sym-explore --fi
 fission_cli --contract v1 call ./target.bin --name check --arg 7 --json
 fission_cli --contract v1 call ./target.bin --addr 0x401230 --stub-calls 0 --json
 ```
-- `raw-pcode`, `pcode-stages` and `nir-stats` show the lift beneath a suspect line.
+- `raw-pcode` (`--optimize` for optimized Sleigh p-code), `pcode-stages`, and `nir-stats`
+  show the lift beneath a suspect line.
+- Use `sandbox --taint-range ADDR:SIZE` (implies `--taint`) to trace untrusted guest
+  memory through emulated execution, or `fuzz --minidump crash.dmp` to snapshot-fuzz
+  a 32-bit Windows full-memory minidump without reconstructing an executable loader image.
+- `script run` accepts `--max-ops`, `--max-output-bytes`, and `--max-findings` to cap
+  Rhai script runs alongside `--timeout-ms`.
 - To see where an indirect call went, record a run with `sandbox
   --indirect-trace-out run.json`, then `evidence import <bin> run.json --store
   ev.json` and `evidence explain <bin> --addr 0x... --store ev.json --json`.
@@ -211,6 +225,8 @@ fission_cli db ./target.bin note 0x401230 'xors input with 0x24' --json
 fission_cli db ./target.bin show --json
 fission_cli db ./target.bin undo --json
 fission_cli db ./target.bin watch 0x404010 --size 4 --json   # restored by debug sessions
+fission_cli db ./target.bin apply-report --json
+fission_cli db ./target.bin recover --dry-run --json
 ```
 
 Keep solver scripts, derived keys and useful addresses in your own notes as well; a
@@ -232,7 +248,9 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
   statically linked binaries; on dynamically linked ones there is little to match.
   A miss on `--function` reports the function's hashes, or that it could not be
   hashed.
-- `fission_cli api CreateFileW` prints a known API's prototype; no binary needed.
+- `fission_cli api CreateFileW` prints a known API's prototype; add `--const`
+  (`GENERIC_ACCESS:0x80000000`) for constant/enum decoding or `--struct`
+  (`UNICODE_STRING`) for bundled Windows struct layouts; no binary needed.
 - `similar` builds a structural index across binaries
   (`--update-index functions.json`, then `--index functions.json --function 0x...`).
   Its fingerprints are opaque hashes: a high score is a lead, not proof that two
@@ -243,7 +261,7 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 | Input | What to do |
 |-------|------------|
 | Fat Mach-O | `--arch x86_64\|arm64\|arm64e` picks the slice; `info` marks the default. |
-| Headerless or firmware image | `--language ID --base ADDR` (and `--entry ADDR`) loads it as a raw image; `fission_cli languages` lists the IDs. `--language` alone only relabels a file that has a header. |
+| Headerless or firmware image | `--language ID --base ADDR` (and `--entry ADDR`) loads it as a raw image; `fission_cli languages` lists the IDs (`--registers --json` includes SLEIGH registers). `--language` alone only relabels a file that has a header. |
 | Archive (`.zip`, `.tgz`) | Extract it and analyse the executable inside. |
 | Packed binary | Fission has no unpacker. Unpack with another tool first, then analyse the output. |
 | Missing signatures/detectors | `--resource-root DIR` or `FISSION_RESOURCE_ROOT`. |
@@ -254,9 +272,10 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 
 - Say what was observed (address, instruction, bytes, sandbox output) and what was
   inferred from pseudocode. Summarise; do not paste large C or assembly blocks.
-- If a command fails after you applied the hint, record the exact command and error,
-  fall back to `disasm` or dynamic analysis, and suggest filing an issue at the end
-  of the task rather than working around the tool silently.
+- If Fission itself looks wrong (crash, failed decode, wrong output or lift), report
+  it like a game bug report and open a PR (or issue) with the exact command,
+  input/arch, and expected vs actual result:
+  <https://github.com/fission-systems/Fission/pulls>. Do not silently work around it.
 
 ## Reference
 

@@ -55,7 +55,7 @@ The most mature product surface today is the CLI. Rust crate integration is poss
 ## Evaluation Sample Set
 
 Use the checked-in Windows x64 PE fixture
-[`x64_pdb_struct_test.exe`](https://github.com/fission-systems/Fission/blob/main/crates/fission-loader/testdata/x64_pdb_struct_test.exe).
+[`x64_pdb_struct_test.exe`](https://github.com/fission-systems/Fission/blob/main/crates/fission-loader/fixtures/x64_pdb_struct_test.exe).
 Use the entry at `0x140001040` for the first disassembly and decompilation.
 These commands inspect the file from any supported host.
 
@@ -75,7 +75,7 @@ From the repository root, set these paths in your shell:
 
 ```bash
 cli=${FISSION_DOC_CLI:-./target/release/fission_cli}
-sample=crates/fission-loader/testdata/x64_pdb_struct_test.exe
+sample=crates/fission-loader/fixtures/x64_pdb_struct_test.exe
 ```
 
 On Windows, use the `fission_cli.exe` suffix.
@@ -242,15 +242,18 @@ Sleigh spec -> Fission lift to p-code -> Rust-native NIR/HIR -> structuring/rend
 
 ### Can teams use it as a library?
 
-Yes, at the Rust crate level.
-
-That said, the most mature supported product surface today is still the CLI, not a stable public library API contract.
+Yes, at the Rust crate level, but the workspace crates are internal
+implementation details with no stable Rust library API contract
+([ADR 0001](adr/0001-cli-first-external-surface.md); see
+[Versioning: supported external surfaces](VERSIONING.md#supported-external-surfaces)).
+The supported external product surface today is the CLI and its versioned
+`--contract v1` JSON contract.
 
 ### Is Python binding a primary supported surface today?
 
 No.
 
-Treat Python binding as a future or experimental direction unless it is explicitly documented as supported in a later release.
+Treat Python binding as a future or experimental direction unless it is explicitly documented as supported in a later release (see [Versioning: supported external surfaces](VERSIONING.md#supported-external-surfaces)).
 
 ## Known Limitations
 

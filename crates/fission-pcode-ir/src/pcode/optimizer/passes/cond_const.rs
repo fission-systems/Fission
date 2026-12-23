@@ -565,12 +565,12 @@ impl ConditionalConstantAnalysis {
 }
 
 /// The register and unique spaces of one numbering scheme.
-struct TrackedSpaces {
+pub(super) struct TrackedSpaces {
     spaces: [Option<u64>; 3],
 }
 
 impl TrackedSpaces {
-    fn for_unique_space(unique_space: u64) -> Self {
+    pub(super) fn for_unique_space(unique_space: u64) -> Self {
         let spaces = if unique_space == RUST_SLEIGH_UNIQUE_SPACE_ID {
             [
                 Some(RUST_SLEIGH_UNIQUE_SPACE_ID),
@@ -584,7 +584,7 @@ impl TrackedSpaces {
         Self { spaces }
     }
 
-    fn contains(&self, space_id: u64) -> bool {
+    pub(super) fn contains(&self, space_id: u64) -> bool {
         self.spaces.contains(&Some(space_id))
     }
 }
@@ -635,7 +635,7 @@ fn block_shape(
     }
 }
 
-fn mask(size: u32) -> u64 {
+pub(super) fn mask(size: u32) -> u64 {
     if size >= 8 {
         u64::MAX
     } else {
@@ -643,13 +643,13 @@ fn mask(size: u32) -> u64 {
     }
 }
 
-fn const_value(vn: &Varnode) -> Option<u64> {
+pub(super) fn const_value(vn: &Varnode) -> Option<u64> {
     (1..=8)
         .contains(&vn.size)
         .then(|| (vn.constant_val as u64) & mask(vn.size))
 }
 
-fn byte_position(index: u32, size: u32, order: ByteOrder) -> u64 {
+pub(super) fn byte_position(index: u32, size: u32, order: ByteOrder) -> u64 {
     match order {
         ByteOrder::Little => u64::from(index),
         ByteOrder::Big => u64::from(size - 1 - index),
@@ -700,7 +700,7 @@ fn sext(value: u64, size: u32) -> i64 {
 /// Returns `None` for unsupported opcodes, mismatched widths, and faulting
 /// inputs. Shift counts at or beyond the operand width saturate (logical:
 /// zero, arithmetic: sign fill) rather than wrapping.
-fn eval_pure(opcode: PcodeOpcode, ins: &[(u64, u32)], out_size: u32) -> Option<u64> {
+pub(super) fn eval_pure(opcode: PcodeOpcode, ins: &[(u64, u32)], out_size: u32) -> Option<u64> {
     use PcodeOpcode::*;
     let m = mask(out_size);
     let bits = 8 * out_size;

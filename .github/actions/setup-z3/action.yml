@@ -1,7 +1,7 @@
 name: Z3 oracle
 description: "Install the pinned z3 binary (a CI-only oracle, never a Rust dependency) and export FISSION_Z3"
 
-# z3 checks Fission's own solver (fission-solver's differential_z3 test). It is
+# z3 checks Fission's own solver (fission-solver's `differential` test). It is
 # an external binary the tests shell out to, not a crate: Fission never links it.
 #
 # Every solver run used to download the 51 MB release zip. The cache holds only

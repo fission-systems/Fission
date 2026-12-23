@@ -190,6 +190,9 @@ impl<'a> PreviewBuilder<'a> {
             | PcodeOpcode::IntSCarry
             | PcodeOpcode::IntSBorrow => MergeBindingCandidateIncomingKind::Predicate,
             PcodeOpcode::Load => MergeBindingCandidateIncomingKind::LoadLike,
+            PcodeOpcode::CallOther if op.output.is_some() => {
+                MergeBindingCandidateIncomingKind::UserOpValue
+            }
             PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {
                 MergeBindingCandidateIncomingKind::CallLike
             }
@@ -411,6 +414,7 @@ impl<'a> PreviewBuilder<'a> {
                 MergeBindingCandidateIncomingKind::VarOrConst
                     | MergeBindingCandidateIncomingKind::Predicate
                     | MergeBindingCandidateIncomingKind::Arithmetic
+                    | MergeBindingCandidateIncomingKind::UserOpValue
             )
         });
         let consumer_safe = matches!(

@@ -247,7 +247,7 @@ fn realloc(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     }
     let ram = emu.state.ram_space();
     let data = emu.state.read_space(ram, ptr, old)?;
-    emu.state.write_space(ram, new, &data)?;
+    emu.hle_write(new, &data)?;
     if flags & MEM_ZEROINIT != 0 {
         emu.state.zero_range(new + old as u64, (bytes - old) as u64);
     }
@@ -326,8 +326,7 @@ fn open_file(emu: &mut Emulator) -> Result<()> {
         let name = path.as_bytes();
         let len = name.len().min(127);
         record[8..8 + len].copy_from_slice(&name[..len]);
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, ofstruct, &record)?;
+        emu.hle_write(ofstruct, &record)?;
     }
     match handle {
         Some(handle) if style & OF_EXIST != 0 => {
@@ -357,8 +356,7 @@ fn lread(emu: &mut Emulator) -> Result<()> {
     }
     let chunk = emu.vfs.read(fd, want.min(MAX_TRANSFER)).unwrap_or_default();
     if !chunk.is_empty() {
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, buffer, &chunk)?;
+        emu.hle_write(buffer, &chunk)?;
         if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint) {
             emu.taint_range(buffer, chunk.len() as u64, "_lread");
         }
@@ -480,8 +478,7 @@ fn write_truncated(emu: &mut Emulator, buffer: u64, capacity: usize, text: &[u8]
     let len = text.len().min(capacity - 1);
     let mut bytes = text[..len].to_vec();
     bytes.push(0);
-    let ram = emu.state.ram_space();
-    emu.state.write_space(ram, buffer, &bytes)?;
+    emu.hle_write(buffer, &bytes)?;
     Ok(len)
 }
 
@@ -520,8 +517,7 @@ fn profile_string(emu: &mut Emulator) -> Result<()> {
         let len = bytes.len().min(capacity.saturating_sub(2));
         let mut out = bytes[..len].to_vec();
         out.extend_from_slice(&[0, 0][..(capacity - len).min(2)]);
-        let ram = emu.state.ram_space();
-        emu.state.write_space(ram, buffer, &out)?;
+        emu.hle_write(buffer, &out)?;
         emu.win_last_error = 0;
         return emu.write_return_val(len as u64);
     }
@@ -690,8 +686,7 @@ fn wsprintf_a(emu: &mut Emulator) -> Result<()> {
     let len = bytes.len().min(WSPRINTF_LIMIT - 1);
     let mut out = bytes[..len].to_vec();
     out.push(0);
-    let ram = emu.state.ram_space();
-    emu.state.write_space(ram, buffer, &out)?;
+    emu.hle_write(buffer, &out)?;
     emu.win_last_error = 0;
     emu.write_return_val(len as u64)
 }

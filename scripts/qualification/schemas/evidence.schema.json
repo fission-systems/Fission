@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission-systems.dev/schemas/caqp-evidence.schema.json",
+  "title": "Fission CAQP evidence record (JSON Lines)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "level",
+    "verdict",
+    "evidence",
+    "source",
+    "scope"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "enum": [1, 2] },
+    "level": { "type": "integer", "minimum": 0, "maximum": 7 },
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "fail", "xfail", "skip", "refused", "na", "unknown"]
+    },
+    "evidence": { "type": "array", "items": { "type": "string" } },
+    "source": { "type": "string" },
+    "scope": { "type": "string", "enum": ["row", "entry", "cell", "profile"] },
+    "row_id": { "type": ["string", "null"] },
+    "entry": { "type": ["string", "null"] },
+    "language": { "type": ["string", "null"] },
+    "command": { "type": ["string", "null"] },
+    "exit_code": { "type": ["integer", "null"] },
+    "note": { "type": ["string", "null"] },
+    "revision": { "type": ["string", "null"] },
+    "fixture_digest": { "type": ["string", "null"] },
+    "toolchain_fingerprint": { "type": ["string", "null"] }
+  }
+}

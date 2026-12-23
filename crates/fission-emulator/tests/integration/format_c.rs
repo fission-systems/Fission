@@ -20,7 +20,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn emulator() -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let load_spec = binary.load_spec().expect("spec").clone();
     let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)

@@ -137,6 +137,9 @@ const SIGNALS: [i32; 6] = [
 const WATCHDOG_US: i64 = 500_000;
 
 unsafe fn arm_watchdog(us: i64) {
+    // SAFETY: `t` is a fully initialised `itimerval` that lives across the call, and a null old-
+    // value pointer is allowed by `setitimer`. This is `unsafe` only because it is an FFI call; the
+    // caller has no further obligation.
     unsafe {
         let t = libc::itimerval {
             it_interval: libc::timeval {
@@ -154,6 +157,13 @@ unsafe fn arm_watchdog(us: i64) {
 static mut OLD_ACTIONS: [Option<libc::sigaction>; 32] = [None; 32];
 
 unsafe extern "C" fn handler(sig: i32, _info: *mut libc::siginfo_t, ctx: *mut c_void) {
+    // SAFETY: installed only through `sigaction` with `SA_SIGINFO`, so `ctx` is the kernel's
+    // `ucontext_t` for the interrupted thread and is valid for the whole handler. `OUT_PTR` and
+    // `HOST_SP_SLOT` are dereferenced only on the `ours` path, i.e. on the stub thread with the
+    // stub running; `NativeRunner::run` points them at its `output` and `host_sp` boxes before
+    // entering the stub, and the stub prologue has stored the host stack pointer through the second
+    // one. `OLD_ACTIONS` is written only in `NativeRunner::new`. Everything else called here
+    // (`pthread_*`, `sigaction`, atomics) is async-signal-safe.
     unsafe {
         let pc = arch::ctx_pc(ctx);
         let start = CODE_START.load(Ordering::Relaxed);
@@ -205,6 +215,11 @@ unsafe extern "C" fn handler(sig: i32, _info: *mut libc::siginfo_t, ctx: *mut c_
 /// mmap `len` bytes at `addr`, or panic. macOS treats the address as a hint
 /// (and places `MAP_JIT` regions itself), so there it may land elsewhere.
 unsafe fn map_at(addr: u64, len: usize, exec: bool) -> *mut u8 {
+    // SAFETY: `mmap` is never handed memory that is already mapped: on Linux `MAP_FIXED_NOREPLACE`
+    // makes it fail instead of replacing a mapping, and elsewhere `addr` is only a hint (no
+    // `MAP_FIXED`). The mapping is anonymous (fd -1, offset 0). Failure, and a wrong address where
+    // an exact one is required, are asserted below, so the returned pointer is a fresh `len`-byte
+    // mapping.
     unsafe {
         #[allow(unused_mut)]
         let mut flags = libc::MAP_PRIVATE | libc::MAP_ANON;
@@ -245,6 +260,12 @@ pub struct NativeRunner {
 
 impl NativeRunner {
     pub fn new() -> Self {
+        // SAFETY: `map_at` returns fresh `REGION_LEN` mappings that this runner owns until `Drop`.
+        // `stack_t` and `sigaction` are plain C structs for which all-zero is a valid value.
+        // `altstack` is moved into `Self`, and moving a `Vec` does not move its heap buffer, so the
+        // alternate stack stays valid until `Drop` has restored the previous one. `handler` has the
+        // `SA_SIGINFO` signature. `OLD_ACTIONS` is written only here, and callers hold `EXCLUSIVE`
+        // for the runner's whole life, so no other runner and no handler for one exists meanwhile.
         unsafe {
             let code = map_at(CODE_ADDR, REGION_LEN, true);
             let buf = map_at(BUF_ADDR, REGION_LEN, false);
@@ -307,6 +328,18 @@ impl NativeRunner {
         exit_pc: u64,
         input: &CpuState,
     ) -> Result<CpuState, NativeFault> {
+        // SAFETY: `self.code` and `self.buf` are the `REGION_LEN` mappings made in `new`. Caller
+        // contract, not checked here: `page` is at most `REGION_LEN` bytes (`page_for` pads it to
+        // `STUB_MAX`), `input.buf` holds `BUF_LEN` bytes (`CpuState::new` allocates it so, but the
+        // field is public), and `end_pc` and `exit_pc` come from `page_for` for this same `page`.
+        // The page begins with the stub prologue, which has the `extern "C" fn(*mut RawState, *mut
+        // u64)` ABI that `entry` is transmuted to. The statics the handler reads point into
+        // `self.output` and `self.host_sp`, which outlive the call. The watchdog bounds a looping
+        // instruction and the handler turns any other fault in the stub into `STATUS`. The
+        // instruction itself is not sandboxed: the case generator and instruction filters aim its
+        // memory operands at `buf`, and a stray access shows up as a signal if it faults. That
+        // containment belongs to the generator, not to this function. `EXCLUSIVE` is held by the
+        // caller.
         unsafe {
             arch::write_code(self.code, page);
             std::ptr::copy_nonoverlapping(input.buf.as_ptr(), self.buf, BUF_LEN);
@@ -344,6 +377,10 @@ impl NativeRunner {
 
 impl Drop for NativeRunner {
     fn drop(&mut self) {
+        // SAFETY: restores the actions saved in `new` and the previous alternate stack, then unmaps
+        // the two regions this runner mapped; `self` is being dropped, so nothing uses them
+        // afterwards. Callers hold `EXCLUSIVE` for the runner's whole life, so no handler can run
+        // against the unmapped code page.
         unsafe {
             for &sig in &SIGNALS {
                 if let Some(old) = (*std::ptr::addr_of!(OLD_ACTIONS))[sig as usize] {

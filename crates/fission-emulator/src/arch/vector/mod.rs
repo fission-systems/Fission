@@ -82,6 +82,7 @@ pub(crate) fn answer_vector_userop_checked(
     Ok(if name.starts_with("NEON_") {
         aarch64::answer(emu, &name, op, &out)
     } else {
+        x86::refuse_unmodelled_flush_mode(emu, &name, op)?;
         x86::answer(emu, &name, op, &out)
     })
 }

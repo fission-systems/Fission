@@ -32,7 +32,7 @@
 //! the commit, and bump that command's `schema_version` if it has one):
 //!
 //! ```text
-//! FISSION_UPDATE_JSON_CONTRACTS=1 cargo nextest run -p fission-cli --test json_contract_cli
+//! FISSION_UPDATE_JSON_CONTRACTS=1 cargo nextest run -p fission-cli --test integration -E 'test(/^json_contract_cli::/)'
 //! ```
 //!
 //! That rewrites every file under `tests/json_contracts/` from the current
@@ -46,13 +46,12 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
-const GROUND_TRUTH: &str = "crates/fission-dir/testdata/ground_truth_fixture.elf";
-const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
-const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
-const PDB_EXE: &str = "crates/fission-loader/testdata/x64_pdb_struct_test.exe";
-const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
-const QUOTIENT: &str = "crates/fission-quotient/testdata/quotient_fixture.elf";
+const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
+const GROUND_TRUTH: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
+const CONCOLIC: &str = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf";
+const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
+const PDB_EXE: &str = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe";
+const WIN_EXE: &str = "crates/fission-emulator/fixtures/win_x64_write.exe";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -671,10 +670,6 @@ contract!(
         "5",
         "--json"
     ]
-);
-contract!(
-    quotient,
-    ["quotient", QUOTIENT, "--name", "auth_step", "--json"]
 );
 contract!(
     call_stubbed,

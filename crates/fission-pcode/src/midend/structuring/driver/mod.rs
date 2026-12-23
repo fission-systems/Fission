@@ -190,12 +190,13 @@ pub(crate) fn promote_single_entry_guarded_tail_regions_for_test(
         relocation_names: Default::default(),
         declared_signatures: Default::default(),
         function_type_aliases: Default::default(),
-        calling_convention: Default::default(),
+        calling_convention: crate::midend::support::CallingConvention::WindowsX64,
         language_id: None,
         compiler_spec_id: None,
         userops: Default::default(),
         cspec_param_offsets: None,
         cspec_float_param_offsets: None,
+        cspec_float_param_regs: None,
         cspec_float_shares_int_slots: false,
         cspec_stack_arg_base: None,
         cspec_stack_pointer_offset: None,
@@ -210,6 +211,10 @@ pub(crate) fn promote_single_entry_guarded_tail_regions_for_test(
         pspec_programcounter: None,
         pspec_tracked_context: Vec::new(),
         pspec_hidden_registers: Default::default(),
+        pspec_incidental_copy_registers: Default::default(),
+        cspec_callother_noops: Default::default(),
+        cspec_entry_register_bits: Default::default(),
+        cspec_call_return_register_bits: Default::default(),
     };
     let mut builder = PreviewBuilder::new(&dummy, &options, None);
     builder.promote_guarded_tail_regions_until_stable(body);
@@ -244,12 +249,13 @@ pub(crate) fn discover_guarded_tail_candidates_for_stats(body: &[PreHirStmt]) ->
         relocation_names: Default::default(),
         declared_signatures: Default::default(),
         function_type_aliases: Default::default(),
-        calling_convention: Default::default(),
+        calling_convention: crate::midend::support::CallingConvention::WindowsX64,
         language_id: None,
         compiler_spec_id: None,
         userops: Default::default(),
         cspec_param_offsets: None,
         cspec_float_param_offsets: None,
+        cspec_float_param_regs: None,
         cspec_float_shares_int_slots: false,
         cspec_stack_arg_base: None,
         cspec_stack_pointer_offset: None,
@@ -264,6 +270,10 @@ pub(crate) fn discover_guarded_tail_candidates_for_stats(body: &[PreHirStmt]) ->
         pspec_programcounter: None,
         pspec_tracked_context: Vec::new(),
         pspec_hidden_registers: Default::default(),
+        pspec_incidental_copy_registers: Default::default(),
+        cspec_callother_noops: Default::default(),
+        cspec_entry_register_bits: Default::default(),
+        cspec_call_return_register_bits: Default::default(),
     };
     let mut builder = PreviewBuilder::new(&dummy, &options, None);
     builder.discover_guarded_tail_candidates(body);
@@ -386,12 +396,13 @@ mod tests {
             relocation_names: Default::default(),
             declared_signatures: Default::default(),
             function_type_aliases: Default::default(),
-            calling_convention: Default::default(),
+            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
             language_id: None,
             compiler_spec_id: None,
             userops: Default::default(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             cspec_float_shares_int_slots: false,
             cspec_stack_arg_base: None,
             cspec_stack_pointer_offset: None,
@@ -406,6 +417,10 @@ mod tests {
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: Default::default(),
+            pspec_incidental_copy_registers: Default::default(),
+            cspec_callother_noops: Default::default(),
+            cspec_entry_register_bits: Default::default(),
+            cspec_call_return_register_bits: Default::default(),
         }));
         PreviewBuilder::new(dummy, options, None)
     }

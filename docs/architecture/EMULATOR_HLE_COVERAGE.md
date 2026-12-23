@@ -9,7 +9,7 @@ does not erase an unsupported operation observed earlier.
 
 ## Safe corpus report
 
-`crates/fission-emulator/tests/corpus_dev_sweep.rs` is the full measurement
+`crates/fission-emulator/tests/integration/corpus_dev_sweep.rs` is the full measurement
 lane. It only executes Fission's source-built dev binaries. Do not point it at
 FreshBench, evalkit, malware, or another corpus that is intended for static
 analysis only.
@@ -17,8 +17,8 @@ analysis only.
 ```sh
 FISSION_SWEEP_ROOT=~/fission-benchmark/corpus/dev/binaries \
 FISSION_HLE_REPORT_PATH=/tmp/fission-hle-coverage.json \
-cargo test --release -p fission-emulator --test corpus_dev_sweep \
-  -- --ignored --nocapture
+cargo test --release -p fission-emulator --test integration \
+  -- corpus_dev_sweep:: --ignored --nocapture
 ```
 
 `FISSION_HLE_REPORT_PATH` writes deterministic JSON with schema version 1.
@@ -30,7 +30,7 @@ same input and emulator revision produce byte-stable JSON.
 
 ## Bounded CI smoke
 
-`crates/fission-emulator/testdata/hle_smoke_manifest.json` defines the small
+`crates/fission-emulator/fixtures/hle_smoke_manifest.json` defines the small
 CI lane and per-binary limits for instructions, unknown syscalls, and API
 misses. The AArch64 fixture calls generic-table `readlinkat(78)` for
 `/proc/self/exe`, checks its return value, and stores the result buffer for the

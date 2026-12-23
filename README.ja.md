@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
-  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
 **エージェントとスクリプトのために作られたバイナリ解析ツールキット。**
@@ -11,7 +11,10 @@ ELF・PE・Mach-O · 逆アセンブル、逆コンパイル、エミュレー�
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/fission-systems/Fission/total?color=7059F6)](https://github.com/fission-systems/Fission/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux_%7C_macOS_%7C_Windows_%7C_Android-informational)](https://github.com/fission-systems/Fission/releases/latest)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fission-systems/Fission/badge)](https://scorecard.dev/viewer/?uri=github.com/fission-systems/Fission)
 [![ブラウザで試す](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
@@ -76,29 +79,39 @@ Sleigh プロセッサ仕様で lift し、それ以降はすべて Fission 自�
 逆コンパイルされた C、`verify` の判定が見られます。ファイルはタブの中にとどまり、
 何もアップロードされません。ファイルを実行するのは Fission 自身のエミュレータだけです。
 
+> **信頼できないバイナリの扱い。** Fission は入力ファイルをデータとして扱います。
+> `call`、`sandbox`、`fuzz`、`verify` はゲストコードをホスト上で直接実行せず、
+> Fission 自身のエミュレータ内で命令予算付きで実行し、`patch` は元のファイルを
+> 上書きせず新しいファイルを書き出します。サンプルの取り扱いルールは
+> [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md)、脆弱性は
+> [`SECURITY.md`](SECURITY.md) に従って非公開で報告してください。
+
 ## インストール
 
-**Homebrew**(macOS、Linux):
+すべてのインストール方法とプラットフォーム別の選択ツールは
+<https://fission-systems.dev/install/> にあります。
 
-```bash
-brew install fission-systems/tap/fission-cli
-```
+- **Homebrew**(macOS、Linux): `brew install fission-systems/tap/fission-cli`
+- **インストールスクリプト**(macOS、Linux、Android/Termux): `curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh`。`~/.local` にインストールしダウンロードの SHA-256 を検証します。`FISSION_PREFIX` でインストール先を、`FISSION_VERSION` でリリースタグを指定できます。
+- **リリースアーカイブ**(下記 6 ターゲット): 任意の場所に展開し `bin/fission_cli` を実行します。
+- **Linux パッケージ**(x86-64、arm64): [最新リリース](https://github.com/fission-systems/Fission/releases/latest)の `.deb` と `.rpm`。下記を参照してください。
+- **Cargo**(ソース): `cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli`。
+- **Nix**(flakes、ソース): `nix run github:fission-systems/Fission -- --version` または `nix profile install github:fission-systems/Fission`。
 
-**インストールスクリプト**(macOS、Linux、Android/Termux)。`~/.local` に
-インストールし、ダウンロードの SHA-256 を検証します。`FISSION_PREFIX` で
-インストール先を、`FISSION_VERSION` でリリースタグを指定できます。
+[リリースページ](https://github.com/fission-systems/Fission/releases/latest)の**リリースターゲット**:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
-```
+| ターゲット | アーカイブ / パッケージ |
+|---|---|
+| Linux x86-64 | `.tar.gz`、`fission-cli_amd64.deb`、`fission-cli.x86_64.rpm` |
+| Linux arm64 | `.tar.gz`、`fission-cli_arm64.deb`、`fission-cli.aarch64.rpm` |
+| Android arm64(Termux) | `.tar.gz` またはインストールスクリプト |
+| macOS Apple silicon | `.tar.gz`、Homebrew またはインストールスクリプト |
+| macOS Intel | `.tar.gz`、Homebrew またはインストールスクリプト |
+| Windows x64 | `.zip` |
 
-**リリースアーカイブ**は 6 ターゲット分が
-[リリースページ](https://github.com/fission-systems/Fission/releases/latest)に
-あります:Linux x86-64・arm64、Android arm64(Termux)、macOS Apple silicon・Intel、
-Windows x64。任意の場所に展開して `bin/fission_cli` を実行します。v0.8.0 からは
-バイナリがリソースを内蔵しています。それ以前のリリースは隣の `share/fission/` を
-見つけて使い、Android では見つけられないため `--resource-root <prefix>/share/fission`
-を渡してください。
+v0.8.0 からバイナリがリソースを内蔵しています。v0.8.0 より前のリリースについては
+[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#releases-before-v080)を参照してください。
+`fission_cli resources status` で、リソースをどこで見つけたかを確認できます。
 
 **Linux パッケージ**:v0.5.0 より後のリリースには x86-64・arm64 用の `.deb` と
 `.rpm` が添付され、`/usr` 以下にインストールされます(glibc 2.35 以上:Debian 12、
@@ -112,10 +125,19 @@ sudo apt install ./fission-cli_amd64.deb
 sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
 ```
 
+**ダウンロードの検証。** すべてのリリースは各アセットの SHA-256 を `SHA256SUMS`
+に記載し、リリースワークフローがビルド来歴(コミットとワークフロー実行)に署名した
+証明を添付します。手動で取得したアーカイブやパッケージはインストール前に両方を
+確認してください:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+gh attestation verify fission-x86_64-unknown-linux-gnu.tar.gz --repo fission-systems/Fission
+```
+
 その他の配布チャネルと状況:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 
-**Cargo** はソースからビルドします。v0.8.0 からリソースはバイナリに組み込まれ、
-タグでリリースを選びます:
+**Cargo** はソースからビルドし、`TAG` でリリースを選びます:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
@@ -123,29 +145,11 @@ TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/l
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
 ```
 
-v0.8.0 より前のタグでは、そのリリースのリソースも必要です:
-
-```bash
-mkdir -p ~/.cargo/share/fission
-curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
-  | tar -xz -C ~/.cargo/share/fission
-```
-
-**cargo binstall** はコンパイルせずにリリースアーカイブをダウンロードします。
-v0.8.0 より前は、リソースを上と同じ `fission-resources.tar.gz` の手順で取得します:
+**cargo binstall** はコンパイルせずにリリースアーカイブをダウンロードします:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
-
-**Nix**(flakes)はソースからビルドします:
-
-```bash
-nix run github:fission-systems/Fission -- --version
-nix profile install github:fission-systems/Fission
-```
-
-`fission_cli resources status` で、リソースをどこで見つけたかを確認できます。
 
 ## クイックスタート
 
@@ -174,10 +178,18 @@ zig 0.15.2。どのコンパイラでも動き、アドレスは環境によっ�
 
 ```text
 $ fission_cli info hello
-║ Format:     ELF64                                          ║
-║ Arch:       x86 64-bit (default)                           ║
-║ Language:   x86:LE:64:default  /  gcc                      ║
-║ Entry:      0x10014b0                                      ║
+Binary information
+  Path:        hello
+  Format:      ELF64
+  Arch:        x86 64-bit (default)
+  Language:    x86:LE:64:default  /  gcc
+  Entry:       0x10014b0
+  Image Base:  0x1000000
+  Sections:    32
+  Functions:   5
+  IAT:         3
+  Imports:     5
+  Exports:     5
 
 $ fission_cli list hello
 Functions (5):
@@ -193,7 +205,7 @@ $ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
-        return (uint)((n - 1) * n >> 1) + n;
+        return (uint)((int)(n - 1) * (unsigned long long)(uint)n >> 1) + n;
     } else {
         return 0;
     }
@@ -202,6 +214,14 @@ int sum_to(int n)
 
 コンパイラはループを閉じた式に置き換えており、出力はソースではなくバイナリが実際に
 行うことを示します。`decomp hello --all` で全関数を、`disasm` で命令を表示します。
+
+`verify` は逆コンパイルされた C と元の機械語を Fission のエミュレータで同じ入力に
+対して実行し、結果を比較します:
+
+```text
+$ fission_cli verify hello --addr 0x10014e0 --tier ground-truth
+ground_truth: Equivalent { checked: 256 } (256/256 checked)
+```
 
 相互参照、コールグラフ、パッチ、スクリプト、エミュレータのサンドボックス、
 デバッグ、そして逆コンパイル結果をエミュレートした機械語と照合する `verify` まで、
@@ -215,6 +235,30 @@ int sum_to(int n)
 
 ```bash
 fission_cli --contract v1 decomp hello --name sum_to --json
+```
+
+コマンドの完全な応答は 1 つのエンベロープです。`jq` で安定したフィールドだけを
+抜き出すと次のようになります:
+
+```bash
+$ fission_cli --contract v1 info hello --json | jq '{contract, command, ok, data}'
+{
+  "contract": "fission-cli/1",
+  "command": "info",
+  "ok": true,
+  "data": {
+    "arch": "x86_64",
+    "bits": 64,
+    "entry": "0x10014b0",
+    "exports": 5,
+    "format": "ELF64",
+    "functions": 5,
+    "image_base": "0x1000000",
+    "imports": 5,
+    "path": "hello",
+    "sections": 32
+  }
+}
 ```
 
 `fission_cli schema` はエンベロープの JSON Schema を、`fission_cli schema
@@ -257,7 +301,10 @@ MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_funct
 `sandbox`、`fuzz`、`patch` など 27 個で（`call`、`sandbox`、`fuzz` はゲストコードを
 エミュレータ内だけで実行します）、それぞれ同名のコマンドを
 `--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
-同じ答えを受け取ります。サーバーだけを追加するには:
+同じ答えを受け取ります。`fission_cli mcp --tools static` は静的な検査と
+デコンパイルの 22 ツールだけを提供します。`verify`、`call`、`sandbox`、`fuzz`、
+`patch` を除くため、どのツールもバイナリのコードを（エミュレータ内でも）実行せず、
+ファイルも書きません。サーバーだけを追加するには:
 
 ```bash
 claude mcp add fission -- fission_cli mcp
@@ -278,15 +325,56 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 それ以外のエージェントには、`AGENTS.md` に「fission_cli を使う前に
 `fission_cli skill` を実行する」と書いてください。
 
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python) は、同じ Rust
+エンジンを Python 3.9 以上から利用するための公式 SDK です。型付きオブジェクトで
+バイナリの読み込み、逆アセンブル、p-code IR、CFG、逆コンパイルを提供し、
+セッションはスレッドセーフでキャッシュは容量制限されます:
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+SDK は CLI の出力を解析せず、Fission の Rust ライブラリを直接呼び出します。
+インストール方法、API の詳細、例については
+[SDK README](https://github.com/fission-systems/fission-python#readme) と
+[API リファレンス](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)を
+参照してください。
+
 ## 対応フォーマット
 
-ELF、PE、Mach-O、および `--language` と `--base` で読む raw イメージ
-(ファームウェア、シェルコード)。ELF x86-64・x86-32・ARM32 と PE x64・x86 は
-テスト済みで、AArch64 も FreshBench のコーパスに含まれます。Sleigh が記述する
-その他のアーキテクチャはベストエフォートで
-読み込み・逆コンパイルできます。計測したサポート表は
+Fission は ELF、PE、Mach-O バイナリと、`--language`・`--base` で読む raw イメージ
+(ファームウェア、シェルコード)を読み込みます。`fission_cli languages` は
+`--language` が受け付ける SLEIGH 言語 ID を一覧表示します。計測したサポート表と方法は
 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)
 にあります。
+
+| コンテナ | 対応 |
+|---|---|
+| ELF | 読み込み・解析 |
+| PE | 読み込み・解析 |
+| Mach-O | 読み込み・解析 |
+| raw イメージ | ファームウェアおよびシェルコード (`--language`, `--base`) |
+
+| アーキテクチャ | ターゲット |
+|---|---|
+| テスト済み (1.0 の約束) | ELF x86-64, x86-32, ARM32/Thumb; PE x64, x86 |
+| FreshBench コーパス | ELF x86-64, x86-32, ARM32/Thumb, AArch64 |
+| 計測済みベストエフォート | ELF MIPS32 (BE/LE), PPC32, PPC64 LE, RISC-V 64; PE ARM64; Mach-O x86-64, arm64 |
+| その他の SLEIGH アーキテクチャ | ベストエフォートで読み込み・逆コンパイル |
+
+ベストエフォートは、計測プローブで読み込みと逆コンパイルができたという意味で、
+正しさを保証するものではありません。正しさとエミュレータの根拠は
+[`docs/EVALUATION.md`](docs/EVALUATION.md)に別途まとめています。
 
 ## 仕組みと計測
 
@@ -322,12 +410,6 @@ cargo fmt --all --check
 確認されると Hall of Fame に名前が載ります。
 Fission が役に立ったら [Patreon](https://www.patreon.com/c/Fissionsystem) で支援できます。支援の有無にかかわらず、
 すべての機能は無料のオープンソースのままです。
-
-Android arm64(Termux)ビルドを提供してくれた [@cingxcong](https://github.com/cingxcong) に感謝します([#1458](https://github.com/fission-systems/Fission/pull/1458))。
-
-Fission は信頼できないバイナリを読みます。サンプルの取り扱いルールは
-[`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md) にあり、
-脆弱性は [`SECURITY.md`](SECURITY.md) に従って非公開で報告してください。
 
 ## ライセンス
 

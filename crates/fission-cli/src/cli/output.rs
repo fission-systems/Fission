@@ -145,6 +145,7 @@ mod tests {
 
     fn make_pipe() -> (i32, i32) {
         let mut fds = [0i32; 2];
+        // SAFETY: `fds` is a live array of two `c_int`s, which is what `pipe` fills in.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         (fds[0], fds[1])
     }
@@ -158,10 +159,16 @@ mod tests {
         assert_eq!(err.raw_os_error(), Some(libc::EBADF));
 
         let msg = b"restored";
+        // SAFETY: `write_fd` is the pipe's open write end, still owned by this test, and `msg` is a
+        // live buffer of `msg.len()` bytes.
         let written = unsafe { libc::write(write_fd, msg.as_ptr().cast(), msg.len()) };
         assert_eq!(written, msg.len() as isize);
+        // SAFETY: `write_fd` is open and is closed only here; the silencer above borrowed it and
+        // has already failed and restored stdout.
         unsafe { libc::close(write_fd) };
 
+        // SAFETY: `read_fd` is the pipe's open read end from `make_pipe`; nothing else closes it,
+        // so the `File` takes sole ownership.
         let mut reader = unsafe { std::fs::File::from_raw_fd(read_fd) };
         let mut buf = Vec::new();
         reader.read_to_end(&mut buf).expect("read pipe");
@@ -174,6 +181,7 @@ mod tests {
         let (err_r, err_w) = make_pipe();
         let silencer = OutputSilencer::new_for_fds(out_w, err_w).expect("create silencer");
         for saved in [&silencer.saved_stdout, &silencer.saved_stderr] {
+            // SAFETY: `F_GETFD` takes no pointer; `saved` owns an open descriptor.
             let flags = unsafe { libc::fcntl(saved.as_raw_fd(), libc::F_GETFD) };
             assert!(flags >= 0);
             assert_ne!(
@@ -183,6 +191,8 @@ mod tests {
             );
         }
         drop(silencer);
+        // SAFETY: All four descriptors came from `make_pipe`, the silencer that borrowed them was
+        // dropped above, and each is closed once, here.
         unsafe {
             libc::close(out_r);
             libc::close(out_w);
@@ -199,10 +209,13 @@ mod tests {
         let silencer = OutputSilencer::new_for_fds(out_w, err_w).expect("create silencer");
         let silenced = b"dropped";
         assert_eq!(
+            // SAFETY: `out_w` is the open write end of a pipe owned by this test, and `silenced` is
+            // a live buffer of its stated length.
             unsafe { libc::write(out_w, silenced.as_ptr().cast(), silenced.len()) },
             silenced.len() as isize
         );
         assert_eq!(
+            // SAFETY: As above, for `err_w`.
             unsafe { libc::write(err_w, silenced.as_ptr().cast(), silenced.len()) },
             silenced.len() as isize
         );
@@ -210,13 +223,17 @@ mod tests {
 
         let after = b"after";
         assert_eq!(
+            // SAFETY: `out_w` is still open and owned by this test; `after` is a live buffer of its
+            // stated length.
             unsafe { libc::write(out_w, after.as_ptr().cast(), after.len()) },
             after.len() as isize
         );
         assert_eq!(
+            // SAFETY: As above, for `err_w`.
             unsafe { libc::write(err_w, after.as_ptr().cast(), after.len()) },
             after.len() as isize
         );
+        // SAFETY: Both write ends are open and closed once, here; the silencer is gone.
         unsafe {
             libc::close(out_w);
             libc::close(err_w);
@@ -224,9 +241,12 @@ mod tests {
 
         let mut out_buf = Vec::new();
         let mut err_buf = Vec::new();
+        // SAFETY: `out_r` is the open read end of a pipe from `make_pipe`; nothing else closes it,
+        // so the `File` takes sole ownership.
         unsafe { std::fs::File::from_raw_fd(out_r) }
             .read_to_end(&mut out_buf)
             .unwrap();
+        // SAFETY: As above, for `err_r`.
         unsafe { std::fs::File::from_raw_fd(err_r) }
             .read_to_end(&mut err_buf)
             .unwrap();

@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -84,7 +84,7 @@ jobs:
 
       - name: Setup Android SDK/NDK
         if: matrix.target == 'aarch64-linux-android'
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'ndk;26.3.11579264'
 
@@ -215,7 +215,7 @@ jobs:
           ext=tar.gz
           if [[ "${TARGET}" == *windows* ]]; then ext=zip; fi
           bash scripts/release/smoke_package.sh "dist/fission-${TARGET}.${ext}" \
-            crates/fission-sleigh/testdata/a64_csel_select.so
+            crates/fission-sleigh/fixtures/a64_csel_select.so
 
       - name: install.sh smoke (Unix)
         if: runner.os != 'Windows' && matrix.target != 'aarch64-linux-android'
@@ -236,7 +236,7 @@ jobs:
           assert data["resources"]["patterns_dir"] == "embedded:signatures/patterns", data
           ')
           (cd "$(mktemp -d)" && env -u FISSION_ROOT "${prefix}/bin/fission_cli" \
-            decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/testdata/a64_csel_select.so" --all \
+            decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/fixtures/a64_csel_select.so" --all \
             | grep -q "Function:")
 
       - name: Bare Linux CLI asset (benchmark consumers)
@@ -250,7 +250,7 @@ jobs:
           (cd dist && sha256sum "${name}" > "${name}.sha256")
 
       - name: Upload packaged artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
           path: dist/
@@ -283,7 +283,7 @@ jobs:
       # Multi-arch manifest digests, so each runner pulls its own architecture.
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
       FEDORA_IMAGE: fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
-      FIXTURE: /src/crates/fission-sleigh/testdata/a64_csel_select.so
+      FIXTURE: /src/crates/fission-sleigh/fixtures/a64_csel_select.so
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -291,7 +291,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            crates/fission-sleigh/testdata
+            crates/fission-sleigh/fixtures
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -333,7 +333,7 @@ jobs:
               test ! -e /usr/share/fission
             ' "$FIXTURE"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-pkg-${{ matrix.target }}
           path: dist/
@@ -358,7 +358,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            crates/fission-sleigh/testdata
+            crates/fission-sleigh/fixtures
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -384,7 +384,7 @@ jobs:
           grep -q "pkgver = " aur/fission-cli-bin.SRCINFO
           (cd aur && for f in fission-cli-bin.PKGBUILD fission-cli-bin.SRCINFO; do sha256sum "$f" > "$f.sha256"; done)
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-aur
           path: aur/
@@ -409,7 +409,7 @@ jobs:
       # It installs Scoop itself from Scoop's master branch.
       SCOOP_INSTALLER_COMMIT: e983215f03f87e63e341337fe106fb5fc9c35bd1
       SCOOP_INSTALLER_SHA256: 4d2e09ddc6deba5268dc8125f5234c16327cc3f39b104172e91fe3838ac9c639
-      FIXTURE: crates/fission-sleigh/testdata/a64_csel_select.so
+      FIXTURE: crates/fission-sleigh/fixtures/a64_csel_select.so
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -417,7 +417,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            crates/fission-sleigh/testdata
+            crates/fission-sleigh/fixtures
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -536,7 +536,7 @@ jobs:
           sh scripts/release/smoke_installed.sh "$(cygpath -u "$WINGET_LINKS")/fission_cli.exe" "$FIXTURE" \
             "$(cygpath -u "$WINGET_PKG")/fission-x86_64-pc-windows-msvc/share/fission"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-windows-manifests
           path: dist/
@@ -570,7 +570,7 @@ jobs:
           sparse-checkout: |
             scripts/release
             packaging/container
-            crates/fission-sleigh/testdata
+            crates/fission-sleigh/fixtures
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -592,12 +592,12 @@ jobs:
         run: |
           set -euo pipefail
           # As a user runs it: the caller's files mounted read-only at /work.
-          docker run --rm -v "$PWD/crates/fission-sleigh/testdata:/work:ro" fission:dryrun \
+          docker run --rm -v "$PWD/crates/fission-sleigh/fixtures:/work:ro" fission:dryrun \
             decomp a64_csel_select.so --name sel_two | tee decomp.txt
           grep -q "sel_two" decomp.txt
           docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" --entrypoint sh fission:dryrun \
             /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
-            /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
+            /src/crates/fission-sleigh/fixtures/a64_csel_select.so /usr/local/share/fission
 
   # fission-mcp.mcpb: `fission_cli mcp` as an MCP bundle, which Claude Desktop
   # and other MCPB clients install in one step and through which the official
@@ -619,7 +619,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            image/icon.png
+            docs/assets/branding/icon.png
             LICENSE
           sparse-checkout-cone-mode: false
 
@@ -643,7 +643,7 @@ jobs:
             "$bins/fission-aarch64-apple-darwin/bin/fission_cli" \
             "$bins/fission-x86_64-apple-darwin/bin/fission_cli"
           lipo "$bins/fission_cli-universal" -verify_arch arm64 x86_64
-          sips -Z 512 image/icon.png --out "$bins/icon.png" >/dev/null
+          sips -Z 512 docs/assets/branding/icon.png --out "$bins/icon.png" >/dev/null
           mkdir -p dist
           python3 scripts/release/build_mcpb.py bundle "$tag" \
             --darwin "$bins/fission_cli-universal" \
@@ -669,7 +669,7 @@ jobs:
             print([t["name"] for t in build_mcpb.list_tools(sys.argv[1])])' \
             "$check/server/darwin/fission_cli"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-mcp-bundle
           path: dist/
@@ -704,7 +704,7 @@ jobs:
           # upload/download-artifact does not keep the executable bit.
           chmod +x "${root}/fission_cli"
           (cd "$(mktemp -d)" && env -u FISSION_ROOT HOME="$(mktemp -d)" "${root}/fission_cli" \
-            decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/testdata/a64_csel_select.so" --all \
+            decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/fixtures/a64_csel_select.so" --all \
             | grep -q "Function:")
           (cd "$(mktemp -d)" && env -u FISSION_ROOT HOME="$(mktemp -d)" "${root}/fission_cli" resources status --json) \
             | python3 scripts/release/check_identity.py status --tag "$RELEASE_TAG" --sha "$SOURCE_SHA"
@@ -753,7 +753,7 @@ jobs:
           sha256sum "${targets[@]}" ./*.sha256 > SHA256SUMS
           jq -n --arg sha "$SOURCE_SHA" --arg tag "$RELEASE_TAG"             '{sha: $sha, tag: $tag}' > release.json
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate-dist
           path: dist/

@@ -17,7 +17,7 @@
 //! no-return in the next round, so this iterates rather than running once
 //! (same shape kuna's own `noreturn_propagate` fixpoint uses).
 
-mod scoped_decode;
+pub(crate) mod scoped_decode;
 
 use std::collections::BTreeSet;
 use std::collections::hash_map::HashMap as StdHashMap;
@@ -68,7 +68,7 @@ pub(super) fn no_return_scan_max_bytes(
     next.saturating_sub(entry_address).max(1) as usize
 }
 
-pub(super) fn no_return_scan_max_bytes_indexed(
+pub(crate) fn no_return_scan_max_bytes_indexed(
     binary: &LoadedBinary,
     sorted_func_addrs: &[u64],
     entry_address: u64,

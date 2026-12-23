@@ -51,7 +51,7 @@ error that comes from the shared SLEIGH input, Ghidra cannot.
    3. **Source-level ground truth**: DWARF, PDB, and the published source CFGs
       that are DecBench's answer key.
    4. **Independent implementations**: for example, z3 for the solver
-      (`tests/differential_z3.rs`). The emulator's JIT-versus-interpreter
+      (`crates/fission-solver/tests/differential.rs`). The emulator's JIT-versus-interpreter
       comparison checks only execution; both engines run the same p-code.
 
    Ghidra stays a **reference**: for algorithms, file formats, invariants and

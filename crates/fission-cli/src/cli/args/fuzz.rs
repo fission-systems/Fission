@@ -21,9 +21,9 @@ pub enum FuzzFeedbackArg {
 
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[command(group(clap::ArgGroup::new("function").args(["addr", "name"])))]
-#[command(group(clap::ArgGroup::new("target").args(["binary", "snapshot"]).required(true)))]
+#[command(group(clap::ArgGroup::new("target").args(["binary", "snapshot", "minidump"]).required(true)))]
 #[command(
-    long_about = "Fuzz a function or a whole program inside Fission's emulator, guided by block-edge coverage.\n\nWith --addr or --name one function is called per execution: the input is placed in guest memory with an unmapped page right after its last byte, and the function's integer arguments come from --arg (`ptr` the input's address, `len` its length, or a number; default `--arg ptr --arg len`). Without them the whole program runs from its entry point and reads the input from stdin, or from the guest file --file names.\n\nWith --snapshot the target is a Windows process captured just before a parser runs (a 32-bit PE process; tools/winsnap/snapimg.c writes the file): every execution restores it and binds the input to the file the parser opens, a system-DLL import is answered by a model of the Win32 calls a parser uses, and an API nobody modelled stops the run as an emulator stop, never as a crash.\n\nEach execution restores one checkpoint of the loaded (or --snapshot-at, or --snapshot) state, so executions do not see each other. Inputs that reach new edges join the corpus; the operands of the comparisons an admitted input made are tried in its bytes (cmp-log). A crash is a guest fault -- an access to unmapped or protected memory, an abort, a fatal signal or an undecodable instruction -- and is minimized and replayed. A timeout is an instruction budget (--max-inst), never wall-clock time; with one --seed every result is the same on every run.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary and the `--file` input exist for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute. Builds include it only with the `fuzz` cargo feature.",
+    long_about = "Fuzz a function or a whole program inside Fission's emulator, guided by block-edge coverage.\n\nWith --addr or --name one function is called per execution: the input is placed in guest memory with an unmapped page right after its last byte, and the function's integer arguments come from --arg (`ptr` the input's address, `len` its length, or a number; default `--arg ptr --arg len`). Without them the whole program runs from its entry point and reads the input from stdin, or from the guest file --file names.\n\nWith --snapshot the target is a Windows process captured just before a parser runs (a 32-bit PE process; crates/fission-fuzz/fixtures/src/snapimg.c writes the file): every execution restores it and binds the input to the file the parser opens, a system-DLL import is answered by a model of the Win32 calls a parser uses, and an API nobody modelled stops the run as an emulator stop, never as a crash.\n\nEach execution restores one checkpoint of the loaded (or --snapshot-at, or --snapshot) state, so executions do not see each other. Inputs that reach new edges join the corpus; the operands of the comparisons an admitted input made are tried in its bytes (cmp-log). A crash is a guest fault -- an access to unmapped or protected memory, an abort, a fatal signal or an undecodable instruction -- and is minimized and replayed. A timeout is an instruction budget (--max-inst), never wall-clock time; with one --seed every result is the same on every run.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary and the `--file` input exist for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute. Builds include it only with the `fuzz` cargo feature.",
     after_help = "Examples:\n  fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json\n  fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json\n  fission_cli fuzz app.elf --stdin --execs 20000 --json\n  fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json\n  fission_cli fuzz --snapshot parser.snap --corpus seeds --out fuzz-out --json"
 )]
 pub struct FuzzArgs {
@@ -34,9 +34,41 @@ pub struct FuzzArgs {
     #[arg(
         long,
         value_name = "FILE",
-        conflicts_with_all = ["function", "stdin", "file", "argv", "snapshot_at", "binary"]
+        conflicts_with_all = ["function", "stdin", "file", "argv", "snapshot_at", "binary", "minidump"]
     )]
     pub snapshot: Option<PathBuf>,
+
+    /// Fuzz a 32-bit x86 Windows full-memory minidump (`MDMP`, `.dump /ma`)
+    /// instead of a binary
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["function", "stdin", "file", "argv", "snapshot_at", "binary", "snapshot"]
+    )]
+    pub minidump: Option<PathBuf>,
+
+    /// Minidump: thread ID to enter from (default: first thread in the dump)
+    #[arg(long, value_name = "TID", requires = "minidump")]
+    pub thread_id: Option<u32>,
+
+    /// Minidump: override entry address to call instead of the thread's EIP
+    #[arg(long, value_name = "ADDR", value_parser = parse_hex_address, requires = "minidump")]
+    pub minidump_entry: Option<u64>,
+
+    /// Minidump: override stdcall dword arguments above ESP (repeatable)
+    #[arg(
+        long = "minidump-arg",
+        value_name = "VALUE",
+        value_parser = parse_call_argument,
+        allow_hyphen_values = true,
+        requires = "minidump"
+    )]
+    pub minidump_args: Vec<u64>,
+
+    /// Minidump: address of the ANSI path string the parser opens (replaced by
+    /// the fuzz input; 0 if supplied another way)
+    #[arg(long, value_name = "ADDR", value_parser = parse_hex_address, requires = "minidump")]
+    pub filespec_path: Option<u64>,
 
     /// Snapshot: a module whose own code is the target besides the one the
     /// snapshot enters (its imports of the other target modules stay as the

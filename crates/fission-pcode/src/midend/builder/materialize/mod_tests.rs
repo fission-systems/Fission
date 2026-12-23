@@ -15,6 +15,46 @@ fn register(space_id: u64, offset: u64, size: u32) -> Varnode {
     }
 }
 
+/// A register-named local declared by a narrower write of the register is
+/// widened when a wider read goes through it, and never narrowed.
+#[test]
+fn a_register_binding_is_declared_as_wide_as_its_widest_read() {
+    let rbx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let pcode = pcode_function(vec![block(vec![op(
+        0,
+        PcodeOpcode::Copy,
+        Some(rbx.clone()),
+        vec![rbx],
+    )])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.temps.insert(
+        "rbx".to_string(),
+        PreHirBinding {
+            name: "rbx".to_string(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        },
+    );
+    assert_eq!(builder.ensure_live_register_binding("rbx", 8), "rbx");
+    assert!(
+        matches!(builder.temps["rbx"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["rbx"].ty
+    );
+    builder.ensure_live_register_binding("rbx", 4);
+    assert!(
+        matches!(builder.temps["rbx"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["rbx"].ty
+    );
+}
+
 #[test]
 fn escaped_fixed_frame_accesses_share_one_byte_backing_object() {
     let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
@@ -864,6 +904,56 @@ fn same_block_register_binding_never_skips_unmaterialized_definition() {
         builder.same_block_prior_register_binding_name(&block, 2, &rax),
         None
     );
+}
+
+fn int_temp(name: &str, bits: u32) -> PreHirBinding {
+    PreHirBinding {
+        name: name.to_string(),
+        ty: NirType::Int { bits, signed: true },
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    }
+}
+
+#[test]
+fn a_binding_a_wider_definition_joins_is_widened_to_hold_it() {
+    // A name a merge or loop shares cannot be replaced by a fresh one, so a
+    // wider definition joining it widens the declaration; a narrower one
+    // leaves it alone.
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let al = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 1);
+    let first = op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(1)]);
+    let second = op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(2)]);
+    let third = op(3, PcodeOpcode::Copy, Some(al.clone()), vec![constant(3)]);
+    let pcode = pcode_function(vec![block(vec![
+        first.clone(),
+        second.clone(),
+        third.clone(),
+    ])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .temps
+        .insert("shared".to_string(), int_temp("shared", 32));
+
+    builder.bind_materialized_output_to_existing_name(&first, &eax, "shared", false);
+    assert!(matches!(
+        builder.temps["shared"].ty,
+        NirType::Int { bits: 32, .. }
+    ));
+    builder.bind_materialized_output_to_existing_name(&second, &rax, "shared", false);
+    assert!(
+        matches!(builder.temps["shared"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["shared"].ty
+    );
+    builder.bind_materialized_output_to_existing_name(&third, &al, "shared", false);
+    assert!(matches!(
+        builder.temps["shared"].ty,
+        NirType::Int { bits: 64, .. }
+    ));
 }
 
 #[test]
@@ -5944,6 +6034,7 @@ fn ssa_conditional_edge_initializes_skipped_redefinition_from_immutable_formal()
             name: "Node".into(),
             size: 16,
             fields: Vec::new(),
+            knowledge_id: None,
         },
     );
     let mut declined = PreviewBuilder::new(&pcode, &options, Some(&context));
@@ -7518,7 +7609,19 @@ fn implicit_return_diamond(join_prefix: Vec<PcodeOp>) -> PcodeFunction {
 /// The diamond joining the `size`-byte register at `offset` in a phi that
 /// only the operand-less Return reads.
 fn implicit_return_diamond_at(offset: u64, size: u32, join_prefix: Vec<PcodeOp>) -> PcodeFunction {
-    let rax = register(REGISTER_SPACE_ID, offset, size);
+    implicit_return_diamond_in(REGISTER_SPACE_ID, offset, size, join_prefix)
+}
+
+/// The same diamond with the joined register in `space_id`. A lift numbers its
+/// registers in `RUST_SLEIGH_REGISTER_SPACE_ID`; the legacy numbering is only
+/// what the register model lists first for x86.
+fn implicit_return_diamond_in(
+    space_id: u64,
+    offset: u64,
+    size: u32,
+    join_prefix: Vec<PcodeOp>,
+) -> PcodeFunction {
+    let rax = register(space_id, offset, size);
     let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
     let mut entry = block_at(
         0x1000,
@@ -7621,29 +7724,82 @@ fn ssa_admission_ignores_return_target_callother_bookkeeping() {
     );
 }
 
+/// The plan names the joined value, but a call replaced the register before the
+/// Return of `implicit_return_diamond` reads it: the plan must not answer that
+/// read with the value from before the call. The storage has to be in the
+/// lifted register space, the only one a Return's implicit read looks in.
+fn assert_the_return_reads_past_the_plan(builder: &mut PreviewBuilder, storage: SsaStorageKey) {
+    assert!(
+        builder.ssa_emission.storages.contains(&storage),
+        "no value crosses the call, so the storage is admitted: {:?}",
+        builder.ssa_emission.storages
+    );
+    assert_eq!(storage.space_id, RUST_SLEIGH_REGISTER_SPACE_ID);
+    let vn = register(storage.space_id, storage.offset, storage.size);
+    let mut read_before = |op_idx| {
+        builder.with_lowering_site(
+            LoweringSite {
+                block_idx: 3,
+                op_idx,
+            },
+            |builder| builder.ssa_emitted_read(&vn),
+        )
+    };
+    assert!(read_before(0).is_some(), "in front of the call");
+    assert_eq!(read_before(1), None, "at the Return");
+}
+
+/// One arm leaves a call's result in the return register, the other a value
+/// the plan has. The Return merges the two and the plan can name only one.
 #[test]
-fn ssa_admission_still_rejects_return_register_across_a_real_call() {
-    let pcode =
-        implicit_return_diamond(vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])]);
+fn ssa_admission_rejects_a_return_register_merging_a_call_result_with_a_value() {
+    let mut pcode = implicit_return_diamond_in(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8, Vec::new());
+    pcode.blocks[2]
+        .ops
+        .push(op(4, PcodeOpcode::Call, None, vec![constant(0x9000)]));
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
     assert!(
-        !builder
-            .ssa_emission
-            .storages
-            .contains(&return_register_storage()),
-        "a real call keeps the admission restriction"
+        !builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            ..return_register_storage()
+        }),
+        "{:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+#[test]
+fn a_return_register_a_real_call_replaced_is_not_read_from_the_plan() {
+    let pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
+        0,
+        8,
+        vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
+    );
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert_the_return_reads_past_the_plan(
+        &mut builder,
+        SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            ..return_register_storage()
+        },
     );
 }
 
 /// A `CallOther` that is not return-target bookkeeping may clobber ABI
-/// slots, so it keeps the return-register restriction (hunk (b) must not
-/// widen into "every CallOther is ignored").
+/// slots, so the Return behind it does not read the value in front of it.
 #[test]
-fn ssa_admission_rejects_return_register_across_a_non_artifact_callother_in_the_join() {
-    let mut pcode =
-        implicit_return_diamond(vec![op(4, PcodeOpcode::CallOther, None, vec![constant(7)])]);
+fn a_return_register_a_non_artifact_callother_replaced_is_not_read_from_the_plan() {
+    let mut pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
+        0,
+        8,
+        vec![op(4, PcodeOpcode::CallOther, None, vec![constant(7)])],
+    );
     // A different instruction than the Return's.
     pcode.blocks[3].ops[0].address = 0x3ff8;
     let options = crate::midend::builder::materialize::test_support::test_options();
@@ -7653,13 +7809,12 @@ fn ssa_admission_rejects_return_register_across_a_non_artifact_callother_in_the_
         "a CallOther at another address is not return-target bookkeeping"
     );
     builder.prepare_ssa_emission();
-    assert!(
-        !builder
-            .ssa_emission
-            .storages
-            .contains(&return_register_storage()),
-        "a real CallOther keeps the admission restriction: {:?}",
-        builder.ssa_emission.storages
+    assert_the_return_reads_past_the_plan(
+        &mut builder,
+        SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            ..return_register_storage()
+        },
     );
 }
 
@@ -7694,10 +7849,11 @@ fn ah_storage() -> SsaStorageKey {
 
 /// `ah` is a return piece at a non-zero offset, so the offset-equality test
 /// `is_primary_return_register` does not cover it. A real call in the join,
-/// between the phi and the Return's implicit read, must still reject it.
+/// between the phi and the Return's implicit read, must still hide it.
 #[test]
-fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
-    let mut pcode = implicit_return_diamond_at(
+fn implicitly_returned_piece_a_call_in_the_join_replaced_is_not_read_from_the_plan() {
+    let mut pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
         1,
         1,
         vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
@@ -7706,7 +7862,10 @@ fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
     pcode.blocks[3].ops[0].address = 0x3ff8;
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    let ah = ah_storage();
+    let ah = SsaStorageKey {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..ah_storage()
+    };
     assert!(
         builder.ssa_storage_is_return_piece(ah)
             && !builder
@@ -7724,10 +7883,220 @@ fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
         "the diamond must join the piece in a phi"
     );
     builder.prepare_ssa_emission();
+    assert_the_return_reads_past_the_plan(&mut builder, ah);
+}
+
+/// #2072: the lifted-space twin of the call-in-the-join rejection. The Return
+/// of an x86 lift reads the call's result in `eax`, which the scalar SSA
+/// cannot see, so it must not be answered with the joined piece.
+#[test]
+fn lifted_space_return_piece_a_call_replaced_is_not_read_from_the_plan() {
+    let mut pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
+        4,
+        4,
+        vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
+    );
+    pcode.blocks[3].ops[0].address = 0x3ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert_the_return_reads_past_the_plan(
+        &mut builder,
+        SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 4,
+            size: 4,
+        },
+    );
+}
+
+/// #2072: a call before the join does not reach the Return when the join
+/// writes the register first, so the piece stays in the plan.
+#[test]
+fn lifted_space_return_piece_rewritten_after_a_call_is_admitted() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 4, 4);
+    let mut pcode = implicit_return_diamond_in(RUST_SLEIGH_REGISTER_SPACE_ID, 4, 4, Vec::new());
+    // The call sits in the first arm, ahead of that arm's write of `eax`.
+    pcode.blocks[1]
+        .ops
+        .insert(0, op(7, PcodeOpcode::Call, None, vec![constant(0x9000)]));
+    pcode.blocks[1].ops[0].address = 0x1ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
     assert!(
-        !builder.ssa_emission.storages.contains(&ah),
-        "a piece the Return reads after a call must not be admitted: {:?}",
+        builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: eax.space_id,
+            offset: 4,
+            size: 4,
+        }),
+        "the call is overwritten before the Return: {:?}",
         builder.ssa_emission.storages
+    );
+}
+
+/// #2072: a register that is the target of an indirect branch stays out of
+/// the plan, so switch recovery still sees the expression that computes it.
+#[test]
+fn indirect_branch_target_register_is_not_admitted() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x3000), cond],
+        )],
+    );
+    entry.successors = vec![1, 2];
+    let mut arm_a = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![constant(0x5000)],
+            ),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x4000)]),
+        ],
+    );
+    arm_a.successors = vec![3];
+    let mut arm_b = block_at(
+        0x3000,
+        2,
+        vec![op(
+            2,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0x6000)],
+        )],
+    );
+    arm_b.successors = vec![3];
+    let join = block_at(
+        0x4000,
+        3,
+        vec![op(3, PcodeOpcode::BranchInd, None, vec![rax])],
+    );
+    let pcode = pcode_function(vec![entry, arm_a, arm_b, join]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        builder
+            .ssa_emission
+            .storages
+            .iter()
+            .all(
+                |storage| !(storage.space_id == RUST_SLEIGH_REGISTER_SPACE_ID
+                    && storage.offset < 8)
+            ),
+        "the dispatch target register must stay on the expression path: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// #2072: the lift's own register space. The Return reads `eax` through a
+/// varnode the register model spells in another space id; the plan must still
+/// find the joined storage, or the Return reads a binding that no path wrote.
+#[test]
+fn implicit_return_read_finds_the_lifted_register_space_storage() {
+    let pcode = implicit_return_diamond_in(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4, Vec::new());
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let storage = SsaStorageKey {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0,
+        size: 4,
+    };
+    assert!(
+        builder.ssa_storage_is_return_piece(storage),
+        "a lifted-space piece of the return register is a return piece"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        builder.ssa_emission.storages.contains(&storage),
+        "the joined return register must be admitted: {:?}",
+        builder.ssa_emission.storages
+    );
+    let code = render_mlil_preview(&pcode, "diamond", 0x1000, &options).expect("render");
+    let returns: Vec<&str> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("return"))
+        .collect();
+    assert_eq!(returns, ["return 1;", "return 2;"], "{code}");
+}
+
+/// #2072: a counter written as `EAX = EAX + 1; RAX = zext(EAX)` and read only
+/// by the operand-less Return. The update must stay in the loop, and the bytes
+/// above `EAX` (zero by the zero-extension) must not reach the returned value.
+#[test]
+fn counter_read_only_by_the_return_keeps_its_update_and_stays_32_bits() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(0)]),
+            op(
+                2,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![eax.clone()],
+            ),
+        ],
+    );
+    entry.successors = vec![1];
+    let mut header = block_at(
+        0x1010,
+        1,
+        vec![op(
+            3,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1030), cond],
+        )],
+    );
+    header.successors = vec![2, 3];
+    let mut body = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                4,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), constant(1)],
+            ),
+            op(
+                5,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![eax.clone()],
+            ),
+            op(6, PcodeOpcode::Branch, None, vec![constant(0x1010)]),
+        ],
+    );
+    body.successors = vec![1];
+    let exit = block_at(0x1030, 3, vec![op(7, PcodeOpcode::Return, None, vec![])]);
+    let pcode = pcode_function(vec![entry, header, body, exit]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let code = render_mlil_preview(&pcode, "counter", 0x1000, &options).expect("render");
+    assert!(
+        code.contains("+ 1") || code.contains("++"),
+        "the loop must keep its update: {code}"
+    );
+    assert!(
+        !code.contains("<< 32"),
+        "bytes the zero-extension fixes at zero are not part of the value: {code}"
     );
 }
 
@@ -8293,249 +8662,901 @@ fn movt_definition_a_reader_already_named_is_assigned_under_that_name() {
     );
 }
 
-fn sysv_options() -> MlilPreviewOptions {
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::SystemVAmd64;
-    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
-    options
-}
-
+/// Issue #2092: a `CBranch`-guarded same-block `cmov` overriding `RAX` before
+/// `Return` must not be treated as an unconditional kill of the preceding
+/// `CALL`'s return register; on the `cmov`-not-taken path the call result still
+/// reaches `Return`.
 #[test]
-fn contiguous_lane_copies_recover_common_aggregate_for_xmm_store() {
-    let xmm0_all = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
-    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
-    let mut ops = vec![op(
-        0,
-        PcodeOpcode::Load,
-        Some(register(UNIQUE_SPACE_ID, 0x16_3800, 16)),
-        vec![constant(3), rsi],
-    )];
-    for lane in 0..4u64 {
-        ops.push(op(
-            (lane + 1) as u32,
-            PcodeOpcode::Copy,
-            Some(register(
-                RUST_SLEIGH_REGISTER_SPACE_ID,
-                0x1200 + lane * 4,
-                4,
-            )),
-            vec![register(UNIQUE_SPACE_ID, 0x16_3800 + lane * 4, 4)],
-        ));
-    }
-    let pcode = pcode_function(vec![block(ops)]);
-    let (recovered, _) =
-        crate::midend::builder::memory::aggregate_recovery::recover_wide_register_source_from_block(
-            &pcode.blocks[0],
-            5,
-            &xmm0_all,
-        )
-        .expect("recover 16-byte unique source from 4 contiguous 4-byte lane copies");
-    assert_eq!(recovered.space_id, UNIQUE_SPACE_ID);
-    assert_eq!(recovered.offset, 0x16_3800);
-    assert_eq!(recovered.size, 16);
-}
+fn call_result_preserved_across_same_block_cmov_override() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
 
-#[test]
-fn mid_function_lea_rbp_without_prologue_is_not_frame_base() {
-    let rbp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x28, 8);
-    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
-    let pcode = pcode_function(vec![block(vec![
-        op(
-            0,
-            PcodeOpcode::IntSub,
-            Some(rsp.clone()),
-            vec![rsp.clone(), constant(0x40)],
-        ),
-        op(1, PcodeOpcode::IntAdd, Some(rbp), vec![rsp, constant(0x14)]),
-    ])]);
-    let options = sysv_options();
-    let builder = PreviewBuilder::new(&pcode, &options, None);
-    assert!(
-        !builder.frame_pointer_holds_frame,
-        "without entry `mov rbp, rsp`, mid-function `lea rbp, [rsp+0x14]` must not be treated as frame base"
-    );
-}
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let rsi_lo = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 4);
+    let zf = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x206, 1);
 
-#[test]
-fn same_block_register_join_refuses_binding_wide_write_to_narrow_temp() {
-    let r14d = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xb0, 4);
-    let r14 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xb0, 8);
-    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
-    let pcode = pcode_function(vec![block(vec![
-        op(
-            0,
-            PcodeOpcode::IntXor,
-            Some(r14d.clone()),
-            vec![r14d.clone(), r14d.clone()],
-        ),
-        op(1, PcodeOpcode::IntZExt, Some(r14.clone()), vec![r14d]),
-        op(
-            2,
-            PcodeOpcode::IntSub,
-            Some(r14.clone()),
-            vec![r14.clone(), constant(16)],
-        ),
-        op(3, PcodeOpcode::Copy, Some(rax.clone()), vec![r14]),
-        op(4, PcodeOpcode::Return, None, vec![rax]),
-    ])]);
-    let options = sysv_options();
-    let rendered = render_mlil_preview(&pcode, "copy_tls_like", 0x1000, &options)
-        .expect("render wider write after 32-bit xor zero");
-    assert!(
-        !rendered.contains("int copy_tls_like") && !rendered.contains("uint copy_tls_like"),
-        "64-bit register arithmetic after `xor r14d, r14d` must keep 64-bit width:\n{rendered}"
-    );
-}
-
-#[test]
-fn no_consumer_keeps_primary_return_live_out_zero_before_branch() {
-    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
-    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
-    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
-    let b0 = block_at(
+    let block = block_at(
         0x1000,
         0,
-        vec![op(
-            0,
-            PcodeOpcode::CBranch,
-            None,
-            vec![
-                constant(0x1020),
-                register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x206, 1),
-            ],
-        )],
-    );
-    let b1 = block_at(
-        0x1010,
-        1,
         vec![
+            op(0, PcodeOpcode::Call, None, vec![constant(0x2000)]),
             op(
                 1,
-                PcodeOpcode::IntXor,
-                Some(eax.clone()),
-                vec![eax.clone(), eax.clone()],
+                PcodeOpcode::IntEqual,
+                Some(zf.clone()),
+                vec![rsi_lo, Varnode::constant(0, 4)],
             ),
-            op(2, PcodeOpcode::IntZExt, Some(rax.clone()), vec![eax]),
-            op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            // Relative skip over op 3 (seq 2 -> seq 4).
+            op(
+                2,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(2, 4), zf],
+            ),
+            op(3, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(4, PcodeOpcode::Return, None, vec![constant(0), rax]),
         ],
     );
-    let b2 = block_at(
-        0x1020,
-        2,
-        vec![
-            op(4, PcodeOpcode::Copy, Some(rax.clone()), vec![rdi]),
-            op(5, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
-        ],
-    );
-    let b3 = block_at(0x1030, 3, vec![op(6, PcodeOpcode::Return, None, vec![rax])]);
-    let pcode = pcode_function(vec![b0, b1, b2, b3]);
-    let options = sysv_options();
-    let rendered = render_mlil_preview(&pcode, "ret_zero_branch", 0x1000, &options)
-        .expect("render return zero before epilogue branch");
+    let pcode = pcode_function(vec![block.clone()]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
     assert!(
-        rendered.contains("0;") || rendered.contains("return 0"),
-        "primary-return live-out zero before epilogue branch must not be dropped:\n{rendered}"
+        builder.call_result_is_observed(&block, 0),
+        "guarded cmov override must not kill observation of the preceding call result"
+    );
+
+    let func = builder
+        .build_hir("call_cmov", 0x1000)
+        .expect("build PreHirFunction for call+cmov");
+
+    let mut call_lhs: Option<String> = None;
+    let mut cmov_lhs: Option<String> = None;
+    let mut bare_call = false;
+    fn inspect_stmts(
+        stmts: &[PreHirStmt],
+        call_lhs: &mut Option<String>,
+        cmov_lhs: &mut Option<String>,
+        bare_call: &mut bool,
+    ) {
+        for stmt in stmts {
+            match stmt {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    rhs: PreHirExpr::Call { .. },
+                    ..
+                } => *call_lhs = Some(name.clone()),
+                PreHirStmt::Expr(PreHirExpr::Call { .. }, _) => *bare_call = true,
+                PreHirStmt::If { then_body, .. } => {
+                    for inner in then_body.iter() {
+                        if let PreHirStmt::Assign {
+                            lhs: PreHirLValue::Var(name),
+                            ..
+                        } = inner
+                        {
+                            *cmov_lhs = Some(name.clone());
+                        }
+                    }
+                }
+                PreHirStmt::Block(inner) => inspect_stmts(inner, call_lhs, cmov_lhs, bare_call),
+                _ => {}
+            }
+        }
+    }
+    inspect_stmts(&func.body, &mut call_lhs, &mut cmov_lhs, &mut bare_call);
+    assert!(
+        !bare_call && call_lhs.is_some(),
+        "call result must be assigned to a carrier instead of discarded: {func:?}"
+    );
+    assert_eq!(
+        call_lhs, cmov_lhs,
+        "cmov override must write the same carrier variable as the call result: {func:?}"
+    );
+}
+
+/// Negative control for #2092: an *unconditional* overwrite of `RAX` before
+/// `Return` still kills observation of the preceding call's return register.
+#[test]
+fn call_result_unconditional_overwrite_still_kills_return_reg() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let block = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op(1, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(2, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![block.clone()]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        !builder.call_result_is_observed(&block, 0),
+        "unconditional overwrite of RAX must still suppress call-result observation"
+    );
+    let func = builder
+        .build_hir("call_killed", 0x1000)
+        .expect("build PreHirFunction for killed call");
+    assert!(
+        func.body.iter().any(|s| matches!(
+            s,
+            fission_midend_prehir::PreHirStmt::Expr(
+                fission_midend_prehir::PreHirExpr::Call { .. },
+                _
+            )
+        )),
+        "unconditional overwrite of RAX should still emit the call as a bare expression: {func:?}"
+    );
+}
+
+/// Issue #2092: when a widening op (`RDX = IntZExt(EDX)`) shares a narrower
+/// 32-bit materialized binding (`u32`) under same-block register joining,
+/// reading the wider `RDX` varnode via `name_emitted_for_definition` must
+/// re-state the widening `Cast` rather than returning a bare 32-bit `Var`.
+/// Reading an already-64-bit carrier (`rax: u64`) stays a bare `Var`.
+#[test]
+fn widening_zext_read_of_narrow_materialized_binding_preserves_cast() {
+    use fission_midend_core::ir::{NirBindingOrigin, NirType};
+    use fission_midend_prehir::{PreHirBinding, PreHirExpr};
+
+    let edx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+
+    let block = block(vec![
+        op(0, PcodeOpcode::Copy, Some(edx.clone()), vec![constant(1)]),
+        op(
+            1,
+            PcodeOpcode::IntZExt,
+            Some(rdx.clone()),
+            vec![edx.clone()],
+        ),
+        op(2, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(2)]),
+        op(
+            3,
+            PcodeOpcode::IntZExt,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ),
+    ]);
+    let pcode = pcode_function(vec![block.clone()]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rdx, &block.ops[1]),
+        "uVar6".to_string(),
+    );
+    builder.temps.insert(
+        "uVar6".to_string(),
+        PreHirBinding {
+            name: "uVar6".to_string(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        },
+    );
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &block.ops[3]),
+        "rax".to_string(),
+    );
+    builder.temps.insert(
+        "rax".to_string(),
+        PreHirBinding {
+            name: "rax".to_string(),
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        },
+    );
+
+    assert_eq!(
+        builder.name_emitted_for_definition(
+            &rdx,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 1,
+            },
+            &block.ops[1],
+        ),
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            expr: Box::new(PreHirExpr::Var("uVar6".to_string())),
+        }),
+        "8-byte RDX = IntZExt(EDX) bound to 32-bit uVar6 must emit an explicit 64-bit unsigned cast"
+    );
+    assert_eq!(
+        builder.name_emitted_for_definition(
+            &rax,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 3,
+            },
+            &block.ops[3],
+        ),
+        Some(PreHirExpr::Var("rax".to_string())),
+        "8-byte RAX = IntZExt(EAX) bound to 64-bit carrier rax should stay a bare Var"
+    );
+}
+
+/// Issue #2092 end-to-end: when a function calls a helper (`CALL`), computes
+/// a 32-bit hash in `EDX` retyped to `int` via signed flag inspection
+/// (`IntSLess(EDX, 0)`) alongside x86-64's implicit `RDX = IntZExt(EDX)`, and
+/// conditionally overrides `RAX` in a same-block `cmov` (`CBranch` + `RAX = Copy(RDX)`),
+/// rendered C must both keep the call result assignment (`= sub_2000(...)`)
+/// and cast the 32-bit `int` carrier as `(uint)` before zero-extending to
+/// 64-bit `unsigned long long` (`(unsigned long long)(uint)`).
+#[test]
+fn call_cmov_zext_preserves_call_result_and_unsigned_widening() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x8, 4);
+    let edx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let esi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 4);
+    let sf = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x207, 1);
+
+    let op_addr = |seq: u32, addr: u64, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: addr,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op_addr(0, 0x1000, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op_addr(
+                1,
+                0x1005,
+                PcodeOpcode::IntMult,
+                Some(ecx.clone()),
+                vec![esi.clone(), Varnode::constant(0x9e37_79b1, 4)],
+            ),
+            op_addr(
+                2,
+                0x1008,
+                PcodeOpcode::IntRight,
+                Some(edx.clone()),
+                vec![esi, Varnode::constant(7, 4)],
+            ),
+            op_addr(
+                3,
+                0x100b,
+                PcodeOpcode::IntXor,
+                Some(edx.clone()),
+                vec![edx.clone(), ecx],
+            ),
+            op_addr(
+                4,
+                0x100b,
+                PcodeOpcode::IntZExt,
+                Some(rdx.clone()),
+                vec![edx.clone()],
+            ),
+            op_addr(
+                5,
+                0x100b,
+                PcodeOpcode::IntSLess,
+                Some(sf.clone()),
+                vec![edx, Varnode::constant(0, 4)],
+            ),
+            // Relative skip over op 6 (seq 6 -> seq 8).
+            op_addr(
+                6,
+                0x100e,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(2, 4), sf],
+            ),
+            op_addr(7, 0x100e, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op_addr(8, 0x1012, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    )]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "call_cmov_zext", 0x1000, &options).expect("preview");
+    assert!(
+        code.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.contains("= sub_2000(") || trimmed.contains("=sub_2000(")
+        }),
+        "call result must be assigned to a carrier instead of discarded:\n{code}"
+    );
+    assert!(
+        code.contains("(unsigned long long)(uint)"),
+        "64-bit cmov override of a signed-retyped 32-bit IntZExt source must zero-extend via (unsigned long long)(uint):\n{code}"
     );
 }
 
 #[test]
-fn entry_param_update_on_branch_arm_preserves_param_across_nondominated_loop() {
-    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
-    let edi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 4);
-    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
-    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
-    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x206, 1);
-    let tmp = crate::midend::builder::materialize::test_support::varnode(0x500);
-    let b0 = block_at(
+fn prove_definition_reaches_return_follows_cbranch_past_return_artifact() {
+    let v0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    let a0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let a1 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x14, 4);
+    let ra = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x7c, 4);
+    let cond = crate::midend::builder::materialize::test_support::varnode(0x100);
+    let make_op = |seq_num: u32,
+                   address: u64,
+                   opcode: PcodeOpcode,
+                   output: Option<Varnode>,
+                   inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let pcode = pcode_function(vec![block(vec![
+        make_op(
+            0,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(cond.clone()),
+            vec![a0.clone(), a1.clone()],
+        ),
+        make_op(
+            1,
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(v0.clone()),
+            vec![a0, Varnode::constant(3, 4)],
+        ),
+        make_op(
+            2,
+            0x1004,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4), ra.clone()],
+        ),
+        make_op(
+            3,
+            0x1008,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(2, 4), cond],
+        ),
+        make_op(4, 0x1008, PcodeOpcode::Copy, Some(v0.clone()), vec![a1]),
+        make_op(5, 0x1004, PcodeOpcode::Return, None, vec![ra]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::Mips32;
+    options.is_64bit = false;
+    options.pointer_size = 4;
+    options.pe_x64_only = false;
+    options.format = "ELF32".to_string();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let proof = builder.prove_definition_reaches_return(0, 1, &v0);
+    assert!(
+        proof.is_some(),
+        "definition before a return artifact CallOther and intra-block CBranch should still reach Return"
+    );
+
+    let rendered = render_mlil_preview(&pcode, "pick_like", 0x1000, &options)
+        .expect("render mips32 pick_like");
+    assert!(
+        rendered.contains("+ 3"),
+        "pre-cmov default addition must survive normalization:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("uVar"),
+        "both cmov arms must share the return binding without leaving an unassigned temp:\n{rendered}"
+    );
+}
+
+#[test]
+fn loongarch32_fib_entry_param_bypass_preserves_loop_accumulator_over_ret() {
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::LoongArch32;
+    options.is_64bit = false;
+    options.pointer_size = 4;
+    options.pe_x64_only = false;
+    options.format = "ELF32".to_string();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let reg_map = options.sla_register_map.as_ref().expect("sla_register_map");
+    let reg = |name: &str| {
+        let (&(off, size), _) = reg_map
+            .iter()
+            .find(|(_, reg_name)| reg_name.eq_ignore_ascii_case(name))
+            .expect(name);
+        register(
+            fission_pcode_ir::space::RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+            off,
+            size,
+        )
+    };
+    let ra = reg("ra");
+    let a0 = reg("a0");
+    let a1 = reg("a1");
+    let a2 = reg("a2");
+    let a3 = reg("a3");
+    let cond0 = Varnode {
+        space_id: 2,
+        offset: 0x18600,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond1 = Varnode {
+        space_id: 2,
+        offset: 0x18a00,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let make_op = |seq_num: u32, address: u64, opcode, output, inputs| PcodeOp {
+        seq_num,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+        opcode,
+    };
+
+    let mut b0 = block_at(
+        0x201c0,
+        0,
+        vec![
+            make_op(
+                0,
+                0x201c0,
+                PcodeOpcode::IntOr,
+                Some(a1.clone()),
+                vec![Varnode::constant(0, 4), Varnode::constant(2, 4)],
+            ),
+            make_op(
+                1,
+                0x201c4,
+                PcodeOpcode::IntSLess,
+                Some(cond0.clone()),
+                vec![a0.clone(), a1.clone()],
+            ),
+            make_op(
+                2,
+                0x201c4,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x201f4, 4), cond0],
+            ),
+        ],
+    );
+    b0.successors = vec![3, 1];
+
+    let mut b1 = block_at(
+        0x201c8,
+        1,
+        vec![
+            make_op(
+                3,
+                0x201c8,
+                PcodeOpcode::Copy,
+                Some(a2.clone()),
+                vec![Varnode::constant(0, 4)],
+            ),
+            make_op(
+                4,
+                0x201cc,
+                PcodeOpcode::IntAdd,
+                Some(a1.clone()),
+                vec![a0.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                5,
+                0x201d0,
+                PcodeOpcode::IntOr,
+                Some(a0.clone()),
+                vec![Varnode::constant(0, 4), Varnode::constant(1, 4)],
+            ),
+        ],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
+        0x201e0,
+        2,
+        vec![
+            make_op(
+                6,
+                0x201e0,
+                PcodeOpcode::Copy,
+                Some(a3.clone()),
+                vec![a2.clone()],
+            ),
+            make_op(
+                7,
+                0x201e4,
+                PcodeOpcode::Copy,
+                Some(a2.clone()),
+                vec![a0.clone()],
+            ),
+            make_op(
+                8,
+                0x201e8,
+                PcodeOpcode::IntAdd,
+                Some(a1.clone()),
+                vec![a1.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                9,
+                0x201ec,
+                PcodeOpcode::IntAdd,
+                Some(a0.clone()),
+                vec![a0.clone(), a3],
+            ),
+            make_op(
+                10,
+                0x201f0,
+                PcodeOpcode::IntNotEqual,
+                Some(cond1.clone()),
+                vec![a1, Varnode::constant(0, 4)],
+            ),
+            make_op(
+                11,
+                0x201f0,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x201e0, 4), cond1],
+            ),
+        ],
+    );
+    b2.successors = vec![2, 3];
+
+    let b3 = block_at(
+        0x201f4,
+        3,
+        vec![make_op(12, 0x201f4, PcodeOpcode::Return, None, vec![ra])],
+    );
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3]);
+    let rendered =
+        render_mlil_preview(&pcode, "fib", 0x201c0, &options).expect("render loongarch32 fib");
+    assert!(
+        rendered.contains("+=") || rendered.contains(" + "),
+        "loop-carried Fibonacci addition must survive at return join:\n{rendered}"
+    );
+}
+
+#[test]
+fn powerpc64_be_fib_subregister_entry_param_bypass_preserves_loop_accumulator() {
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::PowerPc64;
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.is_big_endian = true;
+    options.pe_x64_only = false;
+    options.format = "ELF64".to_string();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let reg =
+        |offset: u64, size: u32| register(fission_pcode_ir::space::REGISTER_SPACE_ID, offset, size);
+    let r3 = reg(0x18, 8);
+    let r3_low = reg(0x1c, 4);
+    let r4_low = reg(0x24, 4);
+    let r5_low = reg(0x2c, 4);
+    let r6_low = reg(0x34, 4);
+    let lr = reg(0x1040, 8);
+    let cond0 = Varnode {
+        space_id: 2,
+        offset: 0x18600,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond1 = Varnode {
+        space_id: 2,
+        offset: 0x18a00,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let make_op = |seq_num: u32, address: u64, opcode, output, inputs| PcodeOp {
+        seq_num,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+        opcode,
+    };
+
+    let mut b0 = block_at(
+        0x10010,
+        0,
+        vec![
+            make_op(
+                0,
+                0x10010,
+                PcodeOpcode::IntSLess,
+                Some(cond0.clone()),
+                vec![r3_low.clone(), Varnode::constant(2, 4)],
+            ),
+            make_op(
+                1,
+                0x10014,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x10050, 4), cond0],
+            ),
+        ],
+    );
+    b0.successors = vec![3, 1];
+
+    let mut b1 = block_at(
+        0x10020,
+        1,
+        vec![
+            make_op(
+                2,
+                0x10020,
+                PcodeOpcode::Copy,
+                Some(r5_low.clone()),
+                vec![Varnode::constant(0, 4)],
+            ),
+            make_op(
+                3,
+                0x10024,
+                PcodeOpcode::IntAdd,
+                Some(r4_low.clone()),
+                vec![r3_low.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                4,
+                0x10028,
+                PcodeOpcode::Copy,
+                Some(r3_low.clone()),
+                vec![Varnode::constant(1, 4)],
+            ),
+            make_op(
+                5,
+                0x1002c,
+                PcodeOpcode::IntSExt,
+                Some(r3.clone()),
+                vec![r3_low.clone()],
+            ),
+        ],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
+        0x10030,
+        2,
+        vec![
+            make_op(
+                6,
+                0x10030,
+                PcodeOpcode::Copy,
+                Some(r6_low.clone()),
+                vec![r5_low.clone()],
+            ),
+            make_op(
+                7,
+                0x10034,
+                PcodeOpcode::Copy,
+                Some(r5_low.clone()),
+                vec![r3_low.clone()],
+            ),
+            make_op(
+                8,
+                0x10038,
+                PcodeOpcode::IntAdd,
+                Some(r4_low.clone()),
+                vec![r4_low.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                9,
+                0x1003c,
+                PcodeOpcode::IntAdd,
+                Some(r3_low.clone()),
+                vec![r3_low.clone(), r6_low],
+            ),
+            make_op(10, 0x10040, PcodeOpcode::IntSExt, Some(r3), vec![r3_low]),
+            make_op(
+                11,
+                0x10044,
+                PcodeOpcode::IntNotEqual,
+                Some(cond1.clone()),
+                vec![r4_low, Varnode::constant(0, 4)],
+            ),
+            make_op(
+                12,
+                0x10048,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x10030, 4), cond1],
+            ),
+        ],
+    );
+    b2.successors = vec![2, 3];
+
+    let b3 = block_at(
+        0x10050,
+        3,
+        vec![make_op(13, 0x10050, PcodeOpcode::Return, None, vec![lr])],
+    );
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3]);
+    let rendered =
+        render_mlil_preview(&pcode, "fib", 0x10010, &options).expect("render powerpc64 BE fib");
+    assert!(
+        rendered.contains("+=") || rendered.contains(" + "),
+        "loop-carried Fibonacci addition on BE subregister must survive at return join:\n{rendered}"
+    );
+}
+
+#[test]
+fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
+    use crate::midend::builder::materialize::test_support;
+
+    let x8 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x4040, 8);
+    let w8 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x4044, 4);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(x8.clone()), vec![constant(7)]),
+        op(
+            1,
+            PcodeOpcode::Copy,
+            Some(test_support::varnode(0x100)),
+            vec![w8],
+        ),
+    ])]);
+    let mut options = test_support::test_options();
+    options.calling_convention = CallingConvention::AArch64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.is_big_endian = true;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let lane_assigns = builder.wide_register_lane_assignments(&x8, "x8");
+    assert!(
+        lane_assigns.is_empty(),
+        "no exact high-half register exists, got {lane_assigns:?}"
+    );
+}
+
+#[test]
+fn non_dominating_phi_sibling_reuses_dominating_materialized_name() {
+    // Models two consecutive conditional skips (PPC64 BE `clamp_add` shape):
+    //   block_0: r4 = r4 + r3; r3 = r4 | r4; if (r4 <u 100) goto block_2
+    //   block_1: r3 = 100
+    //   block_2: r4 = 0; if (cond2) goto block_4
+    //   block_3: r4 = r3 | r3
+    //   block_4: return r4
+    // `block_3` reads `r3` at a merged read whose dominating write is
+    // `block_0`'s `r3 = r4 | r4`. `block_1`'s `r3 = 100` must reuse that same
+    // name so the clamped constant `100` is not deleted as dead.
+    let r3 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let r4 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let c1 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x100, 1);
+    let c2 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x101, 1);
+
+    let mut b0 = block_at(
         0x1000,
         0,
         vec![
             op(
                 0,
-                PcodeOpcode::IntEqual,
-                Some(cond.clone()),
-                vec![edi, Varnode::constant(0, 4)],
+                PcodeOpcode::IntAdd,
+                Some(r4.clone()),
+                vec![r4.clone(), r3.clone()],
             ),
             op(
                 1,
-                PcodeOpcode::CBranch,
-                None,
-                vec![constant(0x1020), cond.clone()],
+                PcodeOpcode::IntLess,
+                Some(c1.clone()),
+                vec![r4.clone(), constant(100)],
             ),
-        ],
-    );
-    let b1 = block_at(
-        0x1010,
-        1,
-        vec![
             op(
                 2,
-                PcodeOpcode::IntAdd,
-                Some(rdi.clone()),
-                vec![rdi.clone(), constant(8)],
+                PcodeOpcode::IntOr,
+                Some(r3.clone()),
+                vec![r4.clone(), r4.clone()],
             ),
-            op(3, PcodeOpcode::Branch, None, vec![constant(0x1020)]),
+            op(3, PcodeOpcode::CBranch, None, vec![constant(0x1020), c1]),
         ],
     );
-    let b2 = block_at(
+    b0.successors = vec![1, 2];
+
+    let mut b1 = block_at(
+        0x1010,
+        1,
+        vec![op(
+            4,
+            PcodeOpcode::Copy,
+            Some(r3.clone()),
+            vec![constant(100)],
+        )],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
         0x1020,
         2,
         vec![
             op(
-                4,
-                PcodeOpcode::IntEqual,
-                Some(cond.clone()),
-                vec![rsi.clone(), constant(0)],
+                5,
+                PcodeOpcode::IntSLess,
+                Some(c2.clone()),
+                vec![r4.clone(), constant(0)],
             ),
-            op(5, PcodeOpcode::CBranch, None, vec![constant(0x1040), cond]),
+            op(6, PcodeOpcode::Copy, Some(r4.clone()), vec![constant(0)]),
+            op(7, PcodeOpcode::CBranch, None, vec![constant(0x1040), c2]),
         ],
     );
-    let b3 = block_at(
+    b2.successors = vec![3, 4];
+
+    let mut b3 = block_at(
         0x1030,
         3,
-        vec![
-            op(6, PcodeOpcode::Copy, Some(tmp.clone()), vec![rdi.clone()]),
-            op(
-                7,
-                PcodeOpcode::Store,
-                None,
-                vec![constant(3), tmp, constant(0xaa)],
-            ),
-            op(
-                8,
-                PcodeOpcode::IntAdd,
-                Some(rdi.clone()),
-                vec![rdi, constant(8)],
-            ),
-            op(
-                9,
-                PcodeOpcode::IntSub,
-                Some(rsi.clone()),
-                vec![rsi, constant(1)],
-            ),
-            op(10, PcodeOpcode::Branch, None, vec![constant(0x1020)]),
-        ],
+        vec![op(
+            8,
+            PcodeOpcode::IntOr,
+            Some(r4.clone()),
+            vec![r3.clone(), r3.clone()],
+        )],
     );
-    let b4 = block_at(
-        0x1040,
-        4,
-        vec![op(11, PcodeOpcode::Return, None, vec![rax])],
-    );
+    b3.successors = vec![4];
+
+    let b4 = block_at(0x1040, 4, vec![op(9, PcodeOpcode::Return, None, vec![r4])]);
+
     let pcode = pcode_function(vec![b0, b1, b2, b3, b4]);
-    let options = sysv_options();
-    let rendered = render_mlil_preview(&pcode, "split_param_update", 0x1000, &options)
-        .expect("render split param update before loop");
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _ = builder.lower_block_stmts(&pcode.blocks[0]).expect("b0");
+    let dom_name = builder
+        .materialized_vns
+        .get(&MaterializedVarnodeKey::new(&r3, &pcode.blocks[0].ops[2]))
+        .cloned();
+    assert_eq!(
+        builder.merge_binding_name_from_dominating_phi_operand(1, 0, &r3),
+        dom_name,
+        "non-dominating sibling write must reuse dominating phi operand's materialized name"
+    );
     assert!(
-        (rendered.contains("param_1 =")
-            || rendered.contains("param_1 +=")
-            || (rendered.contains("ptr =") && rendered.contains("+ 8")))
-            && !rendered.contains("xVar"),
-        "branch arm update to entry param before downstream loop must update param_1/ptr:\n{rendered}"
+        dom_name.is_some(),
+        "dominating write `block_0:2` should be materialized"
+    );
+    let rendered = render_mlil_preview(&pcode, "clamp_like", 0x1000, &options).expect("render");
+    assert!(
+        rendered.contains("100"),
+        "non-dominating sibling write `r3 = 100` must survive in rendered output:\n{rendered}"
     );
 }
 
+/// `rax = <number>; syscall; use eax`: the read after the kernel entry sees the
+/// kernel's result, not the syscall number. Both live in one register and no
+/// p-code of the `CALLOTHER` writes it.
 #[test]
-fn syscall_callother_blocks_stale_rax_propagation() {
+fn supervisor_call_result_replaces_the_syscall_number_it_overwrites() {
     let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
     let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
     let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
@@ -8555,31 +9576,67 @@ fn syscall_callother_blocks_stale_rax_propagation() {
         ),
         op(3, PcodeOpcode::Return, None, vec![constant(0)]),
     ])]);
-    let mut options = sysv_options();
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     options.userops.insert(5, "syscall".to_string());
-    let rendered = render_mlil_preview(&pcode, "syscall_ret", 0x1000, &options)
-        .expect("render syscall return value");
+
+    let rendered = render_mlil_preview(&pcode, "syscall_result", 0x1000, &options)
+        .expect("render syscall result");
+
     assert!(
         rendered.contains("= syscall("),
-        "observed return register after `syscall` CallOther must capture syscall result instead of stale 218:\n{rendered}"
+        "the observed return register must take the syscall's result:\n{rendered}"
     );
     assert!(
         !rendered.contains("= 218;"),
-        "pre-syscall rax constant 218 must not propagate across syscall:\n{rendered}"
+        "the syscall number must not be read after the syscall:\n{rendered}"
     );
 }
 
+/// The kernel preserves the float return register, so a value kept in `xmm0`
+/// across a syscall is not that syscall's result.
 #[test]
-fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
-    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
-    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
-    let edi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 4);
+fn supervisor_call_leaves_the_float_return_register_alone() {
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 8);
     let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
-    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
-    let cond = register(UNIQUE_SPACE_ID, 0x9000, 1);
+    let pcode = pcode_function(vec![block(vec![
+        op(
+            0,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        ),
+        op(
+            1,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rdi, xmm0],
+        ),
+        op(2, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
 
-    // Block 0: if (edi == 8) -> b1 else fallthrough to b0_else (`rax = 2; -> b2`)
-    let b0 = block_at(
+    let rendered = render_mlil_preview(&pcode, "syscall_keeps_xmm0", 0x1000, &options)
+        .expect("render syscall beside a float register");
+
+    assert!(
+        rendered.contains("syscall(") && !rendered.contains("= syscall("),
+        "a syscall result must not be bound to the float return register:\n{rendered}"
+    );
+}
+
+/// A syscall on one arm of a branch and a constant on the other reach one
+/// return, so both writes have to carry the name the return reads.
+#[test]
+fn supervisor_call_result_merging_with_another_write_keeps_one_name() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let cond = register(UNIQUE_SPACE_ID, 0x9000, 1);
+    let mut entry = block_at(
         0x1000,
         0,
         vec![
@@ -8587,68 +9644,200 @@ fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
                 0,
                 PcodeOpcode::IntEqual,
                 Some(cond.clone()),
-                vec![edi, Varnode::constant(8, 4)],
+                vec![rdi, constant(0)],
             ),
             op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
         ],
     );
-    let b1 = block_at(
+    entry.successors = vec![1, 2];
+    let mut plain = block_at(
         0x1010,
         1,
         vec![
-            op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(2)]),
-            op(3, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
+            op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(5)]),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
         ],
     );
-    // Block 2 (0x1020): EAX scratch write before call, ABI call, then `xor eax, eax; zext rax <- eax`.
-    let b2 = block_at(
+    plain.successors = vec![3];
+    let mut kernel = block_at(
         0x1020,
         2,
         vec![
-            op(
-                4,
-                PcodeOpcode::Copy,
-                Some(eax.clone()),
-                vec![Varnode::constant(42, 4)],
-            ),
+            op(4, PcodeOpcode::Copy, Some(rax), vec![constant(39)]),
             op(
                 5,
-                PcodeOpcode::Store,
+                PcodeOpcode::CallOther,
                 None,
-                vec![Varnode::constant(3, 4), rdi, eax.clone()],
+                vec![Varnode::constant(5, 4)],
             ),
-            op(6, PcodeOpcode::Call, None, vec![constant(0x3000)]),
-            op(
-                7,
-                PcodeOpcode::IntXor,
-                Some(eax.clone()),
-                vec![eax.clone(), eax.clone()],
-            ),
-            op(8, PcodeOpcode::IntZExt, Some(rax), vec![eax]),
-            op(9, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
         ],
     );
-    // Epilogue join (0x1050): stack adjust + Return (implicit ABI primary return).
-    let b3 = block_at(
-        0x1050,
+    kernel.successors = vec![3];
+    let exit = block_at(
+        0x1030,
         3,
-        vec![
-            op(
-                10,
-                PcodeOpcode::IntAdd,
-                Some(rsp.clone()),
-                vec![rsp, constant(8)],
-            ),
-            op(11, PcodeOpcode::Return, None, vec![constant(0)]),
-        ],
+        vec![op(6, PcodeOpcode::Return, None, vec![constant(0)])],
     );
+    let pcode = pcode_function(vec![entry, plain, kernel, exit]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
 
-    let pcode = pcode_function(vec![b0, b1, b2, b3]);
-    let options = sysv_options();
-    let rendered = render_mlil_preview(&pcode, "post_call_xor_return", 0x1000, &options)
-        .expect("render post-call xor zero return");
+    let rendered = render_mlil_preview(&pcode, "syscall_or_constant", 0x1000, &options)
+        .expect("render a merge of a syscall result");
+
+    let returned_directly = rendered.contains("return syscall(") && rendered.contains("return 5;");
+    let one_name = rendered
+        .lines()
+        .find_map(|line| line.trim().split_once(" = syscall("))
+        .is_some_and(|(name, _)| {
+            rendered.contains(&format!("{name} = 5;"))
+                && rendered.contains(&format!("return {name};"))
+        });
     assert!(
-        rendered.contains("return 0;") || rendered.contains("rax = 0;"),
-        "post-call `xor eax, eax` live-out return must update `rax` / return `0`:\n{rendered}"
+        returned_directly || one_name,
+        "both paths must return what they wrote:\n{rendered}"
+    );
+}
+
+/// `movups xmm0, [rsi]`, `between`, `movups [rdi], xmm0` as SLEIGH lifts them:
+/// the load goes through two temporaries into four lanes, and the store reads
+/// the whole register.
+fn sse_copy_ops(between: Vec<PcodeOp>) -> Vec<PcodeOp> {
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+    let loaded = register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0xd600, 16);
+    let moved = register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x16_9c00, 16);
+    let mut ops = vec![
+        op(
+            0,
+            PcodeOpcode::Load,
+            Some(loaded.clone()),
+            vec![Varnode::constant(3, 4), rsi],
+        ),
+        op(1, PcodeOpcode::Copy, Some(moved), vec![loaded.clone()]),
+    ];
+    for lane in 0..4u64 {
+        ops.push(op(
+            2 + lane as u32,
+            PcodeOpcode::Copy,
+            Some(register(
+                RUST_SLEIGH_REGISTER_SPACE_ID,
+                0x1200 + lane * 4,
+                4,
+            )),
+            vec![register(
+                RUST_SLEIGH_UNIQUE_SPACE_ID,
+                0x16_9c00 + lane * 4,
+                4,
+            )],
+        ));
+    }
+    ops.extend(between);
+    ops.push(op(20, PcodeOpcode::Copy, Some(loaded.clone()), vec![xmm0]));
+    ops.push(op(
+        21,
+        PcodeOpcode::Store,
+        None,
+        vec![Varnode::constant(3, 4), rdi, loaded],
+    ));
+    ops
+}
+
+fn render_sysv(name: &str, blocks: Vec<PcodeBasicBlock>) -> String {
+    let pcode = pcode_function(blocks);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    render_mlil_preview(&pcode, name, 0x1000, &options).expect("render")
+}
+
+#[test]
+fn vector_register_filled_by_lanes_is_read_back_as_its_source() {
+    let mut ops = sse_copy_ops(Vec::new());
+    ops.push(op(22, PcodeOpcode::Return, None, vec![constant(0)]));
+
+    let rendered = render_sysv("lane_copy", vec![block(ops)]);
+
+    assert!(
+        !rendered.contains("xmm0") && rendered.contains("*ptr = *p;"),
+        "the store must take the loaded value, not an unassigned register:\n{rendered}"
+    );
+}
+
+/// Each guard of the lane recovery: it repeats the load at the read, so
+/// anything that could change what the load would return refuses it.
+#[test]
+fn lane_copied_register_source_refuses_what_it_cannot_prove() {
+    use crate::midend::builder::memory::aggregate_recovery::lane_copied_register_source;
+
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+    let lane_one = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1204, 4);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let recovered = |between: Vec<PcodeOp>| {
+        let block = block(sse_copy_ops(between));
+        let read = block.ops.len() - 2;
+        lane_copied_register_source(&block, read, &xmm0).map(|(source, _)| source)
+    };
+
+    assert_eq!(
+        recovered(Vec::new()),
+        Some(register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x16_9c00, 16))
+    );
+    let store = op(
+        10,
+        PcodeOpcode::Store,
+        None,
+        vec![Varnode::constant(3, 4), rdx, constant(7)],
+    );
+    assert_eq!(
+        recovered(vec![store]),
+        None,
+        "a store may change the source"
+    );
+    let call = op(10, PcodeOpcode::Call, None, vec![constant(0x3000)]);
+    assert_eq!(
+        recovered(vec![call]),
+        None,
+        "a call clobbers vector registers"
+    );
+    let advance = op(
+        10,
+        PcodeOpcode::IntAdd,
+        Some(rsi.clone()),
+        vec![rsi, constant(16)],
+    );
+    assert_eq!(recovered(vec![advance]), None, "the address register moved");
+    let rewrite = op(
+        10,
+        PcodeOpcode::IntXor,
+        Some(lane_one.clone()),
+        vec![lane_one.clone(), lane_one],
+    );
+    assert_eq!(
+        recovered(vec![rewrite]),
+        None,
+        "one lane is no longer a copy"
+    );
+}
+
+/// `mov rax, rdi` and a 16-byte copy through `xmm0`: the vector write is a data
+/// mover, so the function returns the destination pointer.
+#[test]
+fn vector_move_through_the_float_return_register_is_not_the_return_value() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let mut ops = vec![op(30, PcodeOpcode::Copy, Some(rax), vec![rdi])];
+    ops.extend(sse_copy_ops(Vec::new()));
+    ops.push(op(22, PcodeOpcode::Return, None, vec![constant(0)]));
+
+    let rendered = render_sysv("lane_copy_returning_destination", vec![block(ops)]);
+
+    assert!(
+        rendered.contains("return ptr;"),
+        "rax holds the destination at the return:\n{rendered}"
     );
 }

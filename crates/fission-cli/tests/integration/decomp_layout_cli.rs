@@ -3,14 +3,14 @@
 //! and the callees it calls through a declared prototype -- and `verify --json`
 //! carries each tier's result as fields beside the original strings.
 //!
-//! The fixture's source is `crates/fission-dir/testdata/ground_truth_fixture.c`.
+//! The fixture's source is `crates/fission-dir/fixtures/ground_truth_fixture.c`.
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
 
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-dir/testdata/ground_truth_fixture.elf")
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf")
         .to_string_lossy()
         .into_owned()
 }

@@ -12,9 +12,11 @@ use fission_pcode_ir::{
     IntrinsicControlEffect, IntrinsicDeclaration, IntrinsicEffects, IntrinsicEnvironmentEffect,
     IntrinsicIdentity, IntrinsicMemoryEffect, IntrinsicOrderingEffect, IntrinsicRegisterEffect,
     IntrinsicRegistry, IntrinsicScope, IntrinsicSignature, IntrinsicValueKind,
-    IntrinsicWidthConstraint, OperandDecl, SemanticProvenance,
+    IntrinsicWidthConstraint, OperandDecl, SemanticBackend, SemanticProvenance,
 };
 use std::collections::BTreeMap;
+
+pub use fission_pcode_ir::is_supervisor_call_userop;
 
 /// x86 `CRC32` instruction polynomial (Castagnoli, normal form), fixed by the instruction.
 pub const X86_CRC32_POLY: u32 = 0x1EDC_6F41;
@@ -25,34 +27,18 @@ pub const AARCH64_CRC32_POLY: u32 = 0x04C1_1DB7;
 /// `AARCH64base.sinc` `crcpoly: "c" is b_12=1`.
 pub const AARCH64_CRC32C_POLY: u32 = 0x1EDC_6F41;
 
-/// Does this `CALLOTHER` enter the kernel?
-///
-/// Every architecture's SLEIGH spec names its own: x86 has `syscall` and
-/// `sysenter`, aarch64's `svc` lifts to `CallSupervisor`, and ARM32's to
-/// `software_interrupt`. A supervisor call reads its arguments from registers
-/// the p-code never names as inputs, so anything that asks which registers an
-/// op consumes -- the emulator's syscall router, the decompiler's parameter
-/// count -- must read this one list.
-#[must_use]
-pub fn is_supervisor_call_userop(name: &str) -> bool {
-    name == "sysenter"
-        || name == "CallSupervisor"
-        || name == "software_interrupt"
-        || name.eq_ignore_ascii_case("syscall")
-        || name.contains("syscall")
-}
-
 fn promote_with_backend(
     language_id: &str,
     name: &str,
-    backend: &BackendIntrinsicCapabilities,
+    backend: SemanticBackend,
+    capabilities: &BackendIntrinsicCapabilities,
     documented_ref: &str,
 ) -> (SemanticProvenance, ImplementationAvailability) {
-    let avail = backend.availability_for(language_id, name);
+    let avail = capabilities.availability_on(backend, language_id, name);
     match &avail {
         ImplementationAvailability::Verified { backend: b } => (
             SemanticProvenance::VerifiedImplementation {
-                backend: b.clone(),
+                backend: *b,
                 witness: documented_ref.to_string(),
             },
             avail,
@@ -72,11 +58,12 @@ fn promote_with_backend(
 /// resolves cleanly to [`CheckedIntrinsicOutcome::OpaqueBarrier`].
 #[must_use]
 pub fn build_default_intrinsic_registry(
+    backend: SemanticBackend,
     scope: IntrinsicScope,
     userops: &BTreeMap<u32, String>,
-    backend: &BackendIntrinsicCapabilities,
+    capabilities: &BackendIntrinsicCapabilities,
 ) -> IntrinsicRegistry {
-    let mut registry = IntrinsicRegistry::new(scope.clone(), userops.clone());
+    let mut registry = IntrinsicRegistry::new(backend, scope.clone(), userops.clone());
     let family = language_family(&scope.language_id);
 
     for (&id, name) in userops {
@@ -86,6 +73,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     &format!(
                         "Intel SDM Vol. 2 CRC32: fixed Castagnoli polynomial {X86_CRC32_POLY:#010x}"
                     ),
@@ -125,6 +113,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "Intel SDM Vol. 2 RDTSC",
                 );
                 Some(IntrinsicDeclaration {
@@ -157,6 +146,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "Intel SDM Vol. 2 LOCK/UNLOCK bus serialization",
                 );
                 Some(IntrinsicDeclaration {
@@ -185,6 +175,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "x86 SYSCALL supervisor transition",
                 );
                 Some(IntrinsicDeclaration {
@@ -213,6 +204,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     &format!(
                         "ARMv8-A CRC32{{B,W}}/CRC32C{{B,W}}: the polynomial is the third operand \
                          (`crcpoly`: {AARCH64_CRC32_POLY:#010x} for CRC32, \
@@ -259,6 +251,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "ARMv8-A DMB DataMemoryBarrier",
                 );
                 Some(IntrinsicDeclaration {
@@ -298,6 +291,7 @@ pub fn build_default_intrinsic_registry(
                     &scope.language_id,
                     name,
                     backend,
+                    capabilities,
                     "ARMv8-A SVC supervisor exception",
                 );
                 Some(IntrinsicDeclaration {

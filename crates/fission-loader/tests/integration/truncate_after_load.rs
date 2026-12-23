@@ -35,7 +35,7 @@ fn child(mode: &str) {
     let path = scratch_file();
     let mut bytes = std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join("arm_dyn_plt_arm.elf"),
     )
     .expect("read fixture");

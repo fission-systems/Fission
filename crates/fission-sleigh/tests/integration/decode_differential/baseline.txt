@@ -124,9 +124,6 @@ x86_64 rejects vsubsd c50f5c1db7e8f73a03bc83aaaf3299 AVX-512 (EVEX), AMD XOP, or
 # i386 rejects: AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode; extension gap or candidate spec bug, not triaged per encoding
 i386 rejects vpshld 8f89a8967c2629fef9857b9d6e34b8 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
 
-# i386 rejects: 3DNow! is not in the spec. Extension gap
-i386 rejects pf* 0f0f3a9098c565b2a5267954e7e777 3DNow! is not in the spec. Extension gap
-
 # i386 rejects: SYSCALL in 32-bit mode (AMD only; #UD on Intel); the spec rejects it
 i386 rejects syscall 0f05d6e482342b744579ab74ec7658 SYSCALL in 32-bit mode is AMD only (#UD on Intel)
 
@@ -828,7 +825,6 @@ riscv64 accepts pktt16 bf91dc2f draft extension the spec still decodes (P, Zbp/Z
 riscv64 accepts pktt32 bfa8222e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts radd32 bfa6fe00 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts radd8 3f00a009 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
-riscv64 accepts rori 93dd4865 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts rstsa16 3f23c4b7 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts rsub32 bf2e2302 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts rsub64 3f15ca82 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
@@ -840,12 +836,8 @@ riscv64 accepts saes32.encsm 2b27c040 draft extension the spec still decodes (P,
 riscv64 accepts saes64.decsm db216613 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts saes64.encs 5bab3311 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts saes64.encsm 5bac030f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
-riscv64 accepts sbclri 93956c4f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
-riscv64 accepts sbexti 93d9be4f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts sbextw 3b51c848 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
-riscv64 accepts sbinvi 1398a96e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts sbinvw 3b1ebe69 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
-riscv64 accepts sbseti 1392bc2c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts sbsetw bb1bee28 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts scmplt16 3f8f070c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts scmplt8 3f80990e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
@@ -853,7 +845,6 @@ riscv64 accepts shfli 939d480a draft extension the spec still decodes (P, Zbp/Zb
 riscv64 accepts shflw bb1a4508 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts sll16 3f087f54 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts sll8 bf098a5d draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
-riscv64 accepts slliu.w 1b99900f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts sloi 931c7521 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts smalbb bf116388 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
 riscv64 accepts smalbt bf13a399 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
@@ -992,8 +983,6 @@ ppc64be rejects hashchkp 7cd6b564 ISA 2.06+ instruction the spec does not have (
 ppc64be rejects hashst 7c635da5 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects hashstp 7f462d24 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects icbtls 7d17dbcc ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
-ppc64be rejects isel 7d62bc5e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
-ppc64be rejects iselgt 7cec485e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects lbzcix 7de2f6aa ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects lfdepx 7d37b4be ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects lfiwax 7fc7e6ae ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)

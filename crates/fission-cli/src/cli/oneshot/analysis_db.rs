@@ -19,6 +19,19 @@ use fission_loader::loader::LoadedBinary;
 use fission_project::{Project, ProjectLock};
 
 pub fn run(args: DbArgs) -> Result<()> {
+    let path = args
+        .project_path
+        .clone()
+        .unwrap_or_else(|| Project::default_path(&args.binary));
+
+    if let DbCommand::Recover {
+        remove_stale_lock,
+        dry_run,
+    } = args.command
+    {
+        return recover(&path, remove_stale_lock, dry_run, args.json);
+    }
+
     // The same image every other command analyses (unpacked when packed),
     // so the project is keyed by the hash `list`/`decomp` see.
     let mut binary = crate::cli::unpack::load_analysed(&args.binary)?;
@@ -26,14 +39,10 @@ pub fn run(args: DbArgs) -> Result<()> {
     // the functions the container's symbol table names, and refuses to name
     // one that `list` had just printed -- which is how this was found.
     let _ = fission_static::analysis::discover_functions_with_runtime(&mut binary);
-    let path = args
-        .project_path
-        .clone()
-        .unwrap_or_else(|| Project::default_path(&args.binary));
 
     let read_only = matches!(
         &args.command,
-        DbCommand::Show | DbCommand::History | DbCommand::Diff { .. }
+        DbCommand::Show | DbCommand::History | DbCommand::Diff { .. } | DbCommand::ApplyReport
     );
     let lock = if read_only {
         None
@@ -90,6 +99,38 @@ pub fn run(args: DbArgs) -> Result<()> {
             );
             return Ok(());
         }
+        DbCommand::ApplyReport => {
+            let report = project
+                .apply(&mut binary)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "project_path": path.display().to_string(),
+                        "names_applied": report.names_applied,
+                        "signatures_applied": report.signatures_applied,
+                        "comments_applied": report.comments_applied,
+                        "breakpoints_applied": report.breakpoints_applied,
+                        "watchpoints_applied": report.watchpoints_applied,
+                        "total_applied": report.total_applied(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "{}: {} total ({} names, {} signatures, {} comments, {} breakpoints, {} watchpoints)",
+                    escape_for_terminal(&path.display().to_string()),
+                    report.total_applied(),
+                    report.names_applied,
+                    report.signatures_applied,
+                    report.comments_applied,
+                    report.breakpoints_applied,
+                    report.watchpoints_applied,
+                );
+            }
+            return Ok(());
+        }
+        DbCommand::Recover { .. } => unreachable!("handled before lock acquisition"),
         command => command,
     };
 
@@ -126,8 +167,12 @@ pub(crate) fn edit(
     let history_move = matches!(&command, DbCommand::Undo | DbCommand::Redo);
     let mut reports = Vec::new();
     match command {
-        DbCommand::Show | DbCommand::History | DbCommand::Diff { .. } => {
-            bail!("`show`, `history` and `diff` read the project; they do not edit it")
+        DbCommand::Show
+        | DbCommand::History
+        | DbCommand::Diff { .. }
+        | DbCommand::ApplyReport
+        | DbCommand::Recover { .. } => {
+            bail!("`show`, `history`, `diff`, `apply-report` and `recover` do not edit the project")
         }
         command @ (DbCommand::Undo | DbCommand::Redo) => {
             let (action, revision) = if matches!(command, DbCommand::Undo) {
@@ -341,6 +386,62 @@ fn require_function(binary: &LoadedBinary, address: u64) -> Result<()> {
             bail!("no function starts at 0x{address:x}; `fission_cli list` shows the ones that do")
         }
     }
+}
+
+fn recover(
+    path: &std::path::Path,
+    remove_stale_lock: bool,
+    dry_run: bool,
+    json_out: bool,
+) -> Result<()> {
+    let before = fission_project::inspect_recovery(path)?;
+    let mut removed_stale_lock = false;
+    let cleanup = if dry_run {
+        None
+    } else {
+        if remove_stale_lock && let Some(lock) = &before.lock {
+            let confirmation = fission_project::StaleLockConfirmation {
+                expected_content_blake3: lock.content_blake3.clone(),
+                operator_confirmed: true,
+            };
+            removed_stale_lock = fission_project::remove_stale_lock(path, &confirmation)?;
+        }
+        Some(fission_project::recover_abandoned_temps(path)?)
+    };
+    let after = if dry_run {
+        before.clone()
+    } else {
+        fission_project::inspect_recovery(path)?
+    };
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "action": "recover",
+                "dry_run": dry_run,
+                "removed_stale_lock": removed_stale_lock,
+                "cleanup": cleanup,
+                "inspection": after,
+            }))?
+        );
+    } else {
+        let removed_temps = cleanup
+            .as_ref()
+            .map_or(0, |report| report.removed_temp_files.len());
+        let skipped_temps = cleanup
+            .as_ref()
+            .map_or(0, |report| report.skipped_temp_files.len());
+        println!(
+            "{}  lock_present={}  stale_lock_removed={}  temps_removed={}  temps_skipped={}  remaining_temps={}",
+            escape_for_terminal(&path.display().to_string()),
+            after.lock.is_some(),
+            removed_stale_lock,
+            removed_temps,
+            skipped_temps,
+            after.temp_files.len(),
+        );
+    }
+    Ok(())
 }
 
 fn show(project: &Project, path: &std::path::Path, json_out: bool) -> Result<()> {

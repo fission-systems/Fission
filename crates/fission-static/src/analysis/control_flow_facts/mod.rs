@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::noreturn::{DecodeSeeds, no_return_functions_with_seeds};
 use crate::analysis::xrefs::{XrefType, visit_code_flow_xrefs_reusing};
 
-pub use decode_context::{decode_memory_context_for, function_max_bytes};
+pub use decode_context::{
+    decode_memory_context_for, function_control_flow_facts_batch, function_max_bytes,
+};
 
 const FACTS_CACHE_CAPACITY: usize = 8;
 
@@ -40,7 +42,7 @@ pub struct ControlFlowFacts {
     pub lsda_landing_pads: Vec<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionControlFlowFacts {
     pub function_address: u64,
     pub labels: Vec<u64>,
@@ -282,13 +284,17 @@ impl ControlFlowFacts {
         max_bytes: usize,
     ) -> FunctionControlFlowFacts {
         let ctx = self.decode_context_for(binary, entry_address, max_bytes);
-        FunctionControlFlowFacts {
+        let mut facts = FunctionControlFlowFacts {
             function_address: entry_address,
             labels: ctx.block_entry_hints,
             flow_edges: ctx.flow_edges,
             indirect_targets: ctx.jump_table_targets,
             noreturn_callsites: ctx.noreturn_callsites,
-        }
+        };
+        let limit = function_limit_addr(binary, entry_address, max_bytes);
+        let scan = crate::analysis::jump_tables::jump_table_scan_for(binary);
+        decode_context::merge_jump_table_targets(&mut facts, &scan.edges, entry_address, limit);
+        facts
     }
 }
 
@@ -301,13 +307,12 @@ struct AssembledControlFlowFacts<'a> {
 }
 
 impl AssembledControlFlowFacts<'_> {
-    fn decode_context_for(
+    fn slices_and_relocs(
         &self,
         binary: &LoadedBinary,
         entry_address: u64,
-        max_bytes: usize,
-    ) -> DecodeMemoryContext {
-        let limit_addr = function_limit_addr(binary, entry_address, max_bytes);
+        limit_addr: u64,
+    ) -> (FlowFactSlices<'_>, Vec<u64>) {
         let facts = self.facts;
         let slices = FlowFactSlices {
             label_leaders: sorted_range(&facts.label_leaders, entry_address, limit_addr, |v| *v),
@@ -341,7 +346,30 @@ impl AssembledControlFlowFacts<'_> {
             // entry must keep the old query's reads from the current bytes.
             collect_relocation_targets_in_range(binary, entry_address, limit_addr)
         };
+        (slices, relocation_targets)
+    }
+
+    fn decode_context_for(
+        &self,
+        binary: &LoadedBinary,
+        entry_address: u64,
+        max_bytes: usize,
+    ) -> DecodeMemoryContext {
+        let limit_addr = function_limit_addr(binary, entry_address, max_bytes);
+        let (slices, relocation_targets) =
+            self.slices_and_relocs(binary, entry_address, limit_addr);
         slices.decode_context_for(binary, entry_address, limit_addr, relocation_targets)
+    }
+
+    pub(super) fn facts_for_function_with_limit(
+        &self,
+        binary: &LoadedBinary,
+        entry_address: u64,
+        limit_addr: u64,
+    ) -> FunctionControlFlowFacts {
+        let (slices, relocation_targets) =
+            self.slices_and_relocs(binary, entry_address, limit_addr);
+        slices.facts_for_function(binary, entry_address, limit_addr, relocation_targets)
     }
 }
 
@@ -370,13 +398,12 @@ impl<'a> FlowFactSlices<'a> {
         }
     }
 
-    fn decode_context_for(
+    fn block_entry_hints_for(
         &self,
         binary: &LoadedBinary,
         entry_address: u64,
         limit_addr: u64,
-        relocation_targets: Vec<u64>,
-    ) -> DecodeMemoryContext {
+    ) -> Vec<u64> {
         let mut block_entry_hints: Vec<u64> = self
             .label_leaders
             .iter()
@@ -386,29 +413,11 @@ impl<'a> FlowFactSlices<'a> {
         if block_entry_hints.is_empty() {
             block_entry_hints = binary.cfg_block_entry_hints_in_range(entry_address, limit_addr);
         }
+        block_entry_hints
+    }
 
-        let mut flow_leaders: BTreeSet<u64> = self
-            .flow_edges
-            .iter()
-            .filter_map(|(from, to)| {
-                if *from >= entry_address
-                    && *from < limit_addr
-                    && *to >= entry_address
-                    && *to < limit_addr
-                {
-                    Some(*to)
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        for leader in &block_entry_hints {
-            flow_leaders.remove(leader);
-        }
-
-        let flow_edges: Vec<(u64, u64)> = self
-            .flow_edges
+    fn flow_edges_in_range(&self, entry_address: u64, limit_addr: u64) -> Vec<(u64, u64)> {
+        self.flow_edges
             .iter()
             .copied()
             .filter(|(from, to)| {
@@ -417,8 +426,15 @@ impl<'a> FlowFactSlices<'a> {
                     && *to >= entry_address
                     && *to < limit_addr
             })
-            .collect();
+            .collect()
+    }
 
+    fn jump_table_targets_in_range(
+        &self,
+        entry_address: u64,
+        limit_addr: u64,
+        relocation_targets: Vec<u64>,
+    ) -> Vec<u64> {
         let mut jump_table_targets: Vec<u64> = self
             .indirect_targets
             .iter()
@@ -428,6 +444,54 @@ impl<'a> FlowFactSlices<'a> {
         jump_table_targets.extend(relocation_targets);
         jump_table_targets.sort_unstable();
         jump_table_targets.dedup();
+        jump_table_targets
+    }
+
+    fn noreturn_callsites_in_range(&self, entry_address: u64, limit_addr: u64) -> Vec<u64> {
+        self.noreturn_callsites
+            .iter()
+            .copied()
+            .filter(|addr| (entry_address..limit_addr).contains(addr))
+            .collect()
+    }
+
+    fn facts_for_function(
+        &self,
+        binary: &LoadedBinary,
+        entry_address: u64,
+        limit_addr: u64,
+        relocation_targets: Vec<u64>,
+    ) -> FunctionControlFlowFacts {
+        FunctionControlFlowFacts {
+            function_address: entry_address,
+            labels: self.block_entry_hints_for(binary, entry_address, limit_addr),
+            flow_edges: self.flow_edges_in_range(entry_address, limit_addr),
+            indirect_targets: self.jump_table_targets_in_range(
+                entry_address,
+                limit_addr,
+                relocation_targets,
+            ),
+            noreturn_callsites: self.noreturn_callsites_in_range(entry_address, limit_addr),
+        }
+    }
+
+    fn decode_context_for(
+        &self,
+        binary: &LoadedBinary,
+        entry_address: u64,
+        limit_addr: u64,
+        relocation_targets: Vec<u64>,
+    ) -> DecodeMemoryContext {
+        let block_entry_hints = self.block_entry_hints_for(binary, entry_address, limit_addr);
+        let flow_edges = self.flow_edges_in_range(entry_address, limit_addr);
+        let mut flow_leaders: BTreeSet<u64> = flow_edges.iter().map(|&(_, to)| to).collect();
+
+        for leader in &block_entry_hints {
+            flow_leaders.remove(leader);
+        }
+
+        let jump_table_targets =
+            self.jump_table_targets_in_range(entry_address, limit_addr, relocation_targets);
 
         let additional_decode_entries: Vec<u64> = self
             .lsda_landing_pads
@@ -436,12 +500,7 @@ impl<'a> FlowFactSlices<'a> {
             .filter(|addr| (entry_address..limit_addr).contains(addr))
             .collect();
 
-        let noreturn_callsites: Vec<u64> = self
-            .noreturn_callsites
-            .iter()
-            .copied()
-            .filter(|addr| (entry_address..limit_addr).contains(addr))
-            .collect();
+        let noreturn_callsites = self.noreturn_callsites_in_range(entry_address, limit_addr);
 
         DecodeMemoryContext {
             relative_address_bases: relative_address_bases(binary, entry_address),
@@ -590,7 +649,7 @@ static READONLY_WINDOWS_CACHE: OnceLock<Mutex<LruCache<String, CachedReadOnlyWin
 /// the function's own window, and offering them twice would let a run of
 /// instructions be read as a table. Cached and `Arc`-shared because a decode
 /// context is built per function and these are whole sections.
-fn readonly_windows_for(binary: &LoadedBinary) -> Vec<(u64, std::sync::Arc<[u8]>)> {
+pub(crate) fn readonly_windows_for(binary: &LoadedBinary) -> Vec<(u64, std::sync::Arc<[u8]>)> {
     let cache = READONLY_WINDOWS_CACHE.get_or_init(|| {
         Mutex::new(LruCache::new(
             NonZeroUsize::new(FACTS_CACHE_CAPACITY).expect("non-zero cache capacity"),
@@ -706,7 +765,7 @@ fn collect_relocation_targets_in_range(binary: &LoadedBinary, start: u64, end: u
     targets
 }
 
-fn relative_address_bases(binary: &LoadedBinary, entry_address: u64) -> Vec<u64> {
+pub(crate) fn relative_address_bases(binary: &LoadedBinary, entry_address: u64) -> Vec<u64> {
     let inner = binary.inner();
     let mut relative_address_bases = Vec::new();
     for section in &inner.sections {
@@ -1336,7 +1395,7 @@ mod tests {
                 })
                 .build()
                 .expect("build");
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             fission_loader::loader::gcc_lsda::LsdaInfo {
                 lp_start: 0x1000,
@@ -1585,5 +1644,65 @@ mod tests {
         let bin2 = make_binary(0x22);
         let w2 = readonly_windows_for(&bin2);
         assert_eq!(w2[0].1[0], 0x22);
+    }
+
+    #[test]
+    fn function_control_flow_facts_batch_matches_single_queries() {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+
+        let functions = vec![
+            FunctionInfo {
+                address: 0x1000,
+                size: 0x40,
+                name: "sized_fn".into(),
+                ..Default::default()
+            },
+            FunctionInfo {
+                address: 0x1100,
+                size: 0,
+                name: "unsized_a".into(),
+                ..Default::default()
+            },
+            FunctionInfo {
+                address: 0x1120,
+                size: 0,
+                name: "unsized_b".into(),
+                ..Default::default()
+            },
+        ];
+        let binary = LoadedBinaryBuilder::new(
+            "batch_facts.elf".to_string(),
+            DataBuffer::Heap(vec![0x90; 0x300]),
+        )
+        .format("ELF")
+        .is_64bit(true)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 0x300,
+            file_offset: 0,
+            file_size: 0x300,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_functions(functions)
+        .build()
+        .expect("build");
+
+        let addrs = [0x1000u64, 0x1100, 0x1120];
+        let full = super::control_flow_facts_for(&binary);
+        let expected: Vec<_> = addrs
+            .iter()
+            .map(|&addr| {
+                full.facts_for_function(
+                    &binary,
+                    addr,
+                    super::function_max_bytes(&binary, addr, 0x4000),
+                )
+            })
+            .collect();
+        let actual = super::function_control_flow_facts_batch(&binary, &addrs, 0x4000);
+        assert_eq!(actual, expected);
     }
 }

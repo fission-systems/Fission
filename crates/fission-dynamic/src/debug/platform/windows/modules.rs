@@ -31,6 +31,9 @@ pub fn enumerate_modules(process: HANDLE) -> Result<Vec<ModuleInfo>, String> {
         // windows-rs 0.54 returns `Result` where this was written against a
         // `BOOL`.
         let ok =
+            // SAFETY: `buf` is a live `Vec<HMODULE>` of `capacity` entries and `cb` is its size in
+            // bytes, as EnumProcessModules requires; `cb_needed` is a live local. `process` is the
+            // caller's handle: an invalid one makes the call fail.
             unsafe { EnumProcessModules(process, buf.as_mut_ptr(), cb, &mut cb_needed).is_ok() };
         if !ok {
             return Err("EnumProcessModules failed".to_string());
@@ -52,14 +55,20 @@ pub fn enumerate_modules(process: HANDLE) -> Result<Vec<ModuleInfo>, String> {
         let base = h_mod.0 as u64;
 
         let mut name_buf = [0u16; 260];
+        // SAFETY: `name_buf` is a live `[u16; 260]` and the slice passed bounds what
+        // GetModuleBaseNameW may write; `h_mod` came from EnumProcessModules above.
         let name_len = unsafe { GetModuleBaseNameW(process, h_mod, &mut name_buf) };
         let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
 
         let mut path_buf = [0u16; 260];
+        // SAFETY: `path_buf` is a live `[u16; 260]` and the slice passed bounds what
+        // GetModuleFileNameExW may write; `h_mod` came from EnumProcessModules above.
         let path_len = unsafe { GetModuleFileNameExW(process, h_mod, &mut path_buf) };
         let path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
 
         let mut mod_info = windows::Win32::System::ProcessStatus::MODULEINFO::default();
+        // SAFETY: `mod_info` is a live local and the size passed is that of `MODULEINFO`; `h_mod`
+        // came from EnumProcessModules above, and the result is checked.
         unsafe {
             if GetModuleInformation(
                 process,

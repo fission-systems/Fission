@@ -90,6 +90,7 @@ pub(crate) fn debug_decomp_bundle_json(
     });
 
     let quality_evidence = build_stats.map(quality_evidence_subset);
+    let pass_report = build_stats.map(pass_report_json);
 
     let owner_buckets: Vec<String> = build_stats
         .map(owner_buckets_from_stats)
@@ -109,6 +110,9 @@ pub(crate) fn debug_decomp_bundle_json(
     if let Some(v) = quality_evidence {
         root["quality_evidence"] = v;
     }
+    if let Some(v) = pass_report {
+        root["pass_report"] = v;
+    }
     if let Some(h) = hint_stats {
         if let Ok(v) = serde_json::to_value(h) {
             root["preview_hint_stats"] = v;
@@ -126,6 +130,49 @@ pub(crate) fn debug_decomp_bundle_json(
     debug_bundle_extra::attach_static_analysis_facts(&mut root, binary, func);
 
     root
+}
+
+/// Where one function's time went, by phase and by pass.
+///
+/// `phase_ms` splits the stage durations into four disjoint phases that sum to
+/// `total`: the raw `NirBuildStats` durations nest (`build_duration_ms`
+/// contains both structuring and normalization), so adding them up would count
+/// that time twice. `passes` lists every normalize pass that ran, by name, as
+/// an array so pass names never become schema keys. Pass times nest as well
+/// (a stage pass such as `merge` includes the passes it runs), so they do not
+/// add up to `normalize`. All times are wall-clock and vary from run to run;
+/// the counts do not.
+fn pass_report_json(s: &NirBuildStats) -> serde_json::Value {
+    let build_only = s
+        .build_duration_ms
+        .saturating_sub(s.normalize_duration_ms)
+        .saturating_sub(s.structuring_duration_ms);
+    let total =
+        build_only + s.structuring_duration_ms + s.normalize_duration_ms + s.render_duration_ms;
+    let passes: Vec<serde_json::Value> = s
+        .pass_metrics
+        .iter()
+        .map(|(name, agg)| {
+            serde_json::json!({
+                "pass": name,
+                "invocations": agg.total_invocations,
+                "changed": agg.changed_count,
+                "total_ms": agg.total_time_ms,
+                "stmts_reduced": agg.stmts_reduced,
+                "locals_reduced": agg.locals_reduced,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "phase_ms": {
+            "build": build_only,
+            "structuring": s.structuring_duration_ms,
+            "normalize": s.normalize_duration_ms,
+            "render": s.render_duration_ms,
+            "total": total,
+        },
+        "passes": passes,
+    })
 }
 
 fn derive_stage_status(
@@ -398,6 +445,52 @@ mod tests {
         let mut s = NirBuildStats::default();
         s.forced_linear_structuring_count = 1;
         assert!(structuring_is_partial(&s));
+    }
+
+    #[test]
+    fn pass_report_phases_are_disjoint_and_sum_to_the_total() {
+        let mut s = NirBuildStats {
+            build_duration_ms: 100,
+            normalize_duration_ms: 30,
+            structuring_duration_ms: 20,
+            render_duration_ms: 7,
+            ..NirBuildStats::default()
+        };
+        let zeta = s.pass_metrics.entry("zeta".to_string()).or_default();
+        zeta.total_time_ms = 1.5;
+        zeta.total_invocations = 3;
+        zeta.changed_count = 1;
+        zeta.stmts_reduced = 2;
+        s.pass_metrics.entry("alpha".to_string()).or_default();
+
+        let report = pass_report_json(&s);
+        let phases = &report["phase_ms"];
+        // build_duration_ms nests structuring and normalization.
+        assert_eq!(phases["build"], 50);
+        assert_eq!(phases["structuring"], 20);
+        assert_eq!(phases["normalize"], 30);
+        assert_eq!(phases["render"], 7);
+        assert_eq!(phases["total"], 107);
+
+        let passes = report["passes"].as_array().expect("passes is an array");
+        let names: Vec<&str> = passes.iter().map(|p| p["pass"].as_str().unwrap()).collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+        assert_eq!(passes[1]["invocations"], 3);
+        assert_eq!(passes[1]["changed"], 1);
+        assert_eq!(passes[1]["total_ms"], 1.5);
+    }
+
+    #[test]
+    fn pass_report_never_goes_negative_on_inconsistent_durations() {
+        let s = NirBuildStats {
+            build_duration_ms: 5,
+            normalize_duration_ms: 9,
+            structuring_duration_ms: 2,
+            ..NirBuildStats::default()
+        };
+        let report = pass_report_json(&s);
+        assert_eq!(report["phase_ms"]["build"], 0);
+        assert_eq!(report["phase_ms"]["total"], 11);
     }
 
     #[test]

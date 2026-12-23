@@ -10,7 +10,7 @@ use fission_loader::loader::LoadedBinary;
 use serde::{Deserialize, Serialize};
 
 /// Process image facts after PE load (user-mode).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PeImageInfo {
     pub image_base: u64,
     pub entry: u64,
@@ -89,7 +89,7 @@ pub fn load_pe_image(
         let file = inner.data.as_slice();
         let headers = &file[..len.min(file.len())];
         state
-            .write_space(state.ram_space(), image_base, headers)
+            .write_ram_unwatched(image_base, headers)
             .context("map PE headers")?;
         state
             .page_map
@@ -198,7 +198,7 @@ pub fn load_pe_image(
     let path_va = heap_base.saturating_add(0x10000);
     let mut path_bytes = args.module_path.as_bytes().to_vec();
     path_bytes.push(0);
-    state.write_space(state.ram_space(), path_va, &path_bytes)?;
+    state.write_ram_unwatched(path_va, &path_bytes)?;
 
     // Initial RSP: top of stack minus shadow (x64) / alignment.
     let start_stack = if is_64bit {

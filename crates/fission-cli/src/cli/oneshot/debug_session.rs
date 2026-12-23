@@ -149,16 +149,11 @@ fn execute(
                 MemoryBpKindArg::Access => MemoryBpKind::Access,
             };
             backend.set_memory_breakpoint(a.addr, a.size, kind)?;
-            json!({
-                "action": "set_memory_breakpoint",
-                "address": format!("0x{:x}", a.addr),
-                "size": a.size,
-                "kind": format!("{:?}", a.kind).to_lowercase(),
-            })
+            fission_dynamic::debug::session_json::memory_breakpoint_json(a.addr, a.size, kind)
         }
         DebugCommand::RmMemBp(a) => {
             backend.remove_memory_breakpoint(a.addr)?;
-            json!({ "action": "remove_memory_breakpoint", "address": format!("0x{:x}", a.addr) })
+            fission_dynamic::debug::session_json::remove_memory_breakpoint_json(a.addr)
         }
         DebugCommand::Continue => {
             backend.continue_execution()?;
@@ -186,6 +181,17 @@ fn execute(
             backend.seek_step(now - 1)?;
             execution_progress(backend, thread_id, "back_step")?
         }
+        DebugCommand::Backtrace(_) => {
+            fission_dynamic::debug::session_json::backtrace_payload(backend)?
+        }
+        DebugCommand::Output(_) => fission_dynamic::debug::session_json::output_payload(backend)?,
+        DebugCommand::Maps(_) => fission_dynamic::debug::session_json::maps_payload(backend)?,
+        DebugCommand::ReverseContinue(_) => {
+            let outcome = backend.reverse_continue()?;
+            fission_dynamic::debug::session_json::reverse_continue_json(
+                backend, thread_id, &outcome,
+            )?
+        }
         DebugCommand::Seek(a) => {
             backend.seek_step(a.step)?;
             execution_progress(backend, thread_id, "seek")?
@@ -204,13 +210,7 @@ fn execute(
             json!({ "action": "set_reg", "name": a.name, "value": format!("0x{:x}", a.value) })
         }
         DebugCommand::Read(a) => {
-            let bytes = backend.read_memory(a.addr, a.size)?;
-            json!({
-                "action": "read",
-                "address": format!("0x{:x}", a.addr),
-                "size": bytes.len(),
-                "bytes": bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            })
+            fission_dynamic::debug::session_json::read_payload(backend, a.addr, a.size, a.partial)?
         }
         DebugCommand::Write(a) => {
             let bytes = super::debug::hex_bytes_from_str(&a.data)?;
@@ -280,10 +280,79 @@ fn execute(
     Ok(value)
 }
 
+/// The bytes `--stdin FILE` names, or `None` without the flag.
+///
+/// Standard input is the guest's only on the emulator, and a session reads its
+/// own commands from this process's stdin, so `-` cannot also be the guest's.
+pub(super) fn read_guest_stdin(
+    stdin: Option<&std::path::Path>,
+    use_emulator: bool,
+) -> Result<Option<Vec<u8>>> {
+    let Some(path) = stdin else {
+        return Ok(None);
+    };
+    if !use_emulator {
+        bail!(
+            "--stdin needs the emulator backend (`debug --emulator ...`); a native process reads the real standard input"
+        );
+    }
+    if path == std::path::Path::new("-") {
+        bail!(
+            "--stdin - is not supported: give a file; standard input carries the session's own commands"
+        );
+    }
+    std::fs::read(path)
+        .map(Some)
+        .with_context(|| format!("failed to read --stdin file {}", path.display()))
+}
+
 fn start_session(
     args: &DebugSessionArgs,
     use_emulator: bool,
+    remote_target: Option<&fission_dynamic::debug::GdbRemoteTarget>,
 ) -> Result<(fission_dynamic::debug::DebugSession, u32, u32)> {
+    if let Some(target) = remote_target {
+        if args.attach.is_some() {
+            bail!("--target cannot be combined with --attach");
+        }
+        if args.path.is_some() {
+            bail!("--target cannot be combined with a binary launch path");
+        }
+        if args.stdin.is_some() {
+            bail!("--stdin is only supported with `debug --emulator session`");
+        }
+        if args.rhai.is_some() {
+            bail!("--rhai requires a launched binary path and cannot be used with --target");
+        }
+        if !args.args.is_empty() {
+            bail!(
+                "--arg launches a binary with arguments and cannot be used with --target; \
+                 the remote stub already owns the program it debugs"
+            );
+        }
+        if args.record {
+            eprintln!(
+                "warning: `--record` is accepted but ignored by gdb-remote sessions; \
+                 it records only with `debug --emulator session`"
+            );
+        }
+        let mut backend = fission_dynamic::debug::GdbRemoteBackend::new();
+        backend
+            .connect(target)
+            .with_context(|| format!("failed to connect to {}", target.display_label()))?;
+        let state = backend.get_state();
+        let pid = state.attached_pid.unwrap_or(1);
+        let thread_id = state.selected_thread_id().unwrap_or(1);
+        return Ok((
+            fission_dynamic::debug::DebugSession {
+                debugger: Box::new(backend),
+                timeline: None,
+            },
+            pid,
+            thread_id,
+        ));
+    }
+
     if use_emulator && args.attach.is_some() {
         bail!(
             "--attach requires a native debugger backend; it cannot attach to an emulator session"
@@ -293,9 +362,13 @@ fn start_session(
         bail!("--rhai requires a launched binary path and cannot be used with --attach");
     }
 
+    let guest_stdin = read_guest_stdin(args.stdin.as_deref(), use_emulator)?;
     let mut builder = fission_dynamic::debug::DebugSession::new();
     if use_emulator {
         builder = builder.with_emulator();
+        if let Some(bytes) = guest_stdin {
+            builder = builder.with_emulator_stdin(bytes);
+        }
         if args.record {
             builder = builder.with_emulator_recording(args.record_interval);
         }
@@ -318,10 +391,10 @@ fn start_session(
         let path = args
             .path
             .as_deref()
-            .context("a binary path is required unless --attach is used")?;
+            .context("a binary path is required unless --attach or --target is used")?;
         session
             .debugger
-            .launch(path, &[])
+            .launch(path, &args.args)
             .with_context(|| format!("failed to launch {path}"))?
     };
     let thread_id = session.debugger.get_state().main_thread_id.unwrap_or(pid);
@@ -478,32 +551,51 @@ fn interactive_end_frame(
     })
 }
 
-fn run_interactive_session(args: DebugSessionArgs, use_emulator: bool) -> Result<()> {
+fn run_interactive_session(
+    args: DebugSessionArgs,
+    use_emulator: bool,
+    remote_target: Option<fission_dynamic::debug::GdbRemoteTarget>,
+) -> Result<()> {
     if args.script.is_some() || args.rhai.is_some() || args.keep_going {
         bail!(
             "--interactive reads commands from stdin and cannot be combined with --script, --rhai, or --keep-going"
         );
     }
-    let (mut session, pid, thread_id) = match start_session(&args, use_emulator) {
-        Ok(session) => session,
-        Err(error) => {
-            let stdout = std::io::stdout();
-            let mut output = stdout.lock();
-            let frame = json!({
-                "schema_version": 1,
-                "type": "session_start_failed",
-                "backend": if use_emulator { "emulator" } else { "native" },
-                "target": { "path": args.path, "pid": args.attach },
-                "status": "error",
-                "error": format!("{error:#}"),
-            });
-            write_json_frame(&mut output, &frame)?;
-            return Err(error);
-        }
+    let backend_name = if remote_target.is_some() {
+        "gdb_remote"
+    } else if use_emulator {
+        "emulator"
+    } else {
+        "native"
     };
-    let backend_name = if use_emulator { "emulator" } else { "native" };
+    let (mut session, pid, thread_id) =
+        match start_session(&args, use_emulator, remote_target.as_ref()) {
+            Ok(session) => session,
+            Err(error) => {
+                let stdout = std::io::stdout();
+                let mut output = stdout.lock();
+                let frame = json!({
+                    "schema_version": 1,
+                    "type": "session_start_failed",
+                    "backend": backend_name,
+                    "target": {
+                        "path": args.path,
+                        "pid": args.attach,
+                        "url": remote_target.as_ref().map(|t| t.display_label()),
+                    },
+                    "status": "error",
+                    "error": format!("{error:#}"),
+                });
+                write_json_frame(&mut output, &frame)?;
+                return Err(error);
+            }
+        };
     let session_id = format!("{}-{pid}", std::process::id());
-    let target = json!({ "path": args.path, "pid": pid });
+    let target = json!({
+        "path": args.path,
+        "pid": pid,
+        "url": remote_target.as_ref().map(|t| t.display_label()),
+    });
     let restored = restore_saved_breakpoints(session.debugger.as_mut(), &args);
 
     let stdout = std::io::stdout();
@@ -622,12 +714,24 @@ fn run_interactive_session(args: DebugSessionArgs, use_emulator: bool) -> Result
     }
 }
 
-pub fn run_session(args: DebugSessionArgs, use_emulator: bool) -> Result<()> {
+pub fn run_session(
+    args: DebugSessionArgs,
+    use_emulator: bool,
+    remote_target: Option<fission_dynamic::debug::GdbRemoteTarget>,
+) -> Result<()> {
     if args.interactive {
-        return run_interactive_session(args, use_emulator);
+        return run_interactive_session(args, use_emulator, remote_target);
     }
+    let backend_name = if remote_target.is_some() {
+        "gdb_remote"
+    } else if use_emulator {
+        "emulator"
+    } else {
+        "native"
+    };
+    let target_url = remote_target.as_ref().map(|t| t.display_label());
     let commands = collect_commands(&args)?;
-    let (mut session, pid, thread_id) = start_session(&args, use_emulator)?;
+    let (mut session, pid, thread_id) = start_session(&args, use_emulator, remote_target.as_ref())?;
     let restored = restore_saved_breakpoints(session.debugger.as_mut(), &args);
 
     let mut results: Vec<Value> = Vec::new();
@@ -695,7 +799,7 @@ pub fn run_session(args: DebugSessionArgs, use_emulator: bool) -> Result<()> {
         "binary": args.path,
         "pid": pid,
         "restored": restored,
-        "backend": if use_emulator { "emulator" } else { "native" },
+        "backend": backend_name,
         "results": results,
         "final": {
             "status": format!("{:?}", state.status),
@@ -703,6 +807,11 @@ pub fn run_session(args: DebugSessionArgs, use_emulator: bool) -> Result<()> {
             "stop": session.debugger.stop_reason(),
         },
     });
+    if let (Some(url), Some(map)) = (target_url, report.as_object_mut()) {
+        map.insert("target".into(), json!(url));
+        // Detach cleanly so remote stubs (QEMU/gdbserver) are not left hung on a dead socket.
+        let _ = session.debugger.detach();
+    }
 
     if let (Some(script), Some(map)) = (script_result, report.as_object_mut()) {
         map.insert("script".into(), script);

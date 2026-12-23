@@ -1,12 +1,12 @@
 [package]
 name = "fission-crypto"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Known cryptographic constants (S-boxes, round constants, CRC tables) and a byte scanner that finds them"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["reverse-engineering", "cryptography", "signatures"]
 categories = ["development-tools"]
 
@@ -15,3 +15,7 @@ name = "fission_crypto"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false

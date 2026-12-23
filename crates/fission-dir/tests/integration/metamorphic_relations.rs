@@ -26,7 +26,7 @@ use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Var
 use fission_static::analysis::decomp::facts::FactStore;
 
 fn testdata_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
 fn load_fixture_elf(name: &str) -> (PathBuf, LoadedBinary) {
@@ -1729,7 +1729,7 @@ fn build_smoke_manifest() -> MetamorphicManifest {
         manifest.artifacts.push(ArtifactDigest {
             name: name.to_string(),
             isa: isa.to_string(),
-            rel_path: format!("crates/fission-dir/testdata/{file}"),
+            rel_path: format!("crates/fission-dir/fixtures/{file}"),
             sha256: sha256_file(&p).expect("hash artifact"),
         });
     }

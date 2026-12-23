@@ -17,6 +17,24 @@ pub(crate) fn binary_info_value(
     include_identity: bool,
     include_xrefs: bool,
 ) -> io::Result<Value> {
+    binary_info_value_with_detection(
+        binary,
+        archive_member,
+        include_detections,
+        include_identity,
+        include_xrefs,
+        None,
+    )
+}
+
+pub(super) fn binary_info_value_with_detection(
+    binary: &LoadedBinary,
+    archive_member: Option<&ArchiveMember>,
+    include_detections: bool,
+    include_identity: bool,
+    include_xrefs: bool,
+    cached_detection: Option<&detector::DetectionResult>,
+) -> io::Result<Value> {
     let (arch_json, bits) = binary
         .architecture
         .as_ref()
@@ -64,17 +82,24 @@ pub(crate) fn binary_info_value(
         .as_ref()
         .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
     {
-        payload["packing"] = serde_json::to_value(report).map_err(|e| {
+        payload["packing"] = serde_json::to_value(report.as_ref()).map_err(|e| {
             io::Error::new(io::ErrorKind::Other, format!("packing JSON failed: {e}"))
         })?;
     }
     if let Some(origin) = &binary.unpacked_from {
-        payload["unpacked_from"] = serde_json::to_value(origin).map_err(|e| {
+        payload["unpacked_from"] = serde_json::to_value(origin.as_ref()).map_err(|e| {
             io::Error::new(io::ErrorKind::Other, format!("unpack JSON failed: {e}"))
         })?;
     }
     if include_detections {
-        let dr = detector::detect(binary);
+        let owned;
+        let dr = match cached_detection {
+            Some(dr) => dr,
+            None => {
+                owned = detector::detect(binary);
+                &owned
+            }
+        };
         let detections: Vec<Value> = dr
             .detections
             .iter()
@@ -94,7 +119,7 @@ pub(crate) fn binary_info_value(
     }
     if include_identity {
         if let Some(ref rep) = binary.identity_report {
-            let id_json = serde_json::to_value(rep).map_err(|e| {
+            let id_json = serde_json::to_value(rep.as_ref()).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::Other,
                     format!("identity JSON serialization failed: {e}"),
@@ -126,15 +151,17 @@ pub(super) fn print_binary_info(
     include_detections: bool,
     include_identity: bool,
     include_xrefs: bool,
+    cached_detection: Option<&detector::DetectionResult>,
 ) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     if json {
-        let payload = binary_info_value(
+        let payload = binary_info_value_with_detection(
             binary,
             archive_member,
             include_detections,
             include_identity,
             include_xrefs,
+            cached_detection,
         )?;
         writeln!(
             stdout,
@@ -241,7 +268,14 @@ pub(super) fn print_binary_info(
         write_info_rows(&mut stdout, &rows)?;
 
         if include_detections {
-            let dr = detector::detect(binary);
+            let owned;
+            let dr = match cached_detection {
+                Some(dr) => dr,
+                None => {
+                    owned = detector::detect(binary);
+                    &owned
+                }
+            };
             writeln!(stdout)?;
             writeln!(
                 stdout,
@@ -792,6 +826,7 @@ mod info_rows_tests {
 /// for `--member` without extracting the archive first.
 pub(super) fn print_archive_info(
     path: &std::path::Path,
+    container: &str,
     members: &[ArchiveMember],
     universal: &[fission_loader::loader::macho::UniversalSlice],
     archive_size: usize,
@@ -836,7 +871,7 @@ pub(super) fn print_archive_info(
             .collect();
         let mut payload = serde_json::json!({
             "path": path.display().to_string(),
-            "format": "ar archive",
+            "format": container,
             "size": archive_size,
             "symbol_index": has_symbol_index,
             "member_counts": {
@@ -864,7 +899,7 @@ pub(super) fn print_archive_info(
         );
     }
     writeln!(stdout, "Path:     {}", path.display())?;
-    writeln!(stdout, "Format:   ar archive ({archive_size} bytes)")?;
+    writeln!(stdout, "Format:   {container} ({archive_size} bytes)")?;
     if !universal.is_empty() {
         let carried: Vec<&str> = universal.iter().map(|slice| slice.arch.as_str()).collect();
         writeln!(stdout, "Universal: {}", carried.join(", "))?;

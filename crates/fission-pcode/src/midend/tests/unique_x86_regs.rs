@@ -188,7 +188,7 @@ fn unique_rsp_cross_block_is_named() {
                         address: 0x140003008,
                         output: None,
                         inputs: vec![Varnode {
-                            space_id: 1,
+                            space_id: 0,
                             offset: 0x140003010,
                             size: 8,
                             is_constant: false,
@@ -272,4 +272,45 @@ fn unique_xmm0_is_named_xmm0() {
         !code.contains("tmp_a868"),
         "should not see tmp_a868xxxx; got:\n{code}"
     );
+}
+
+/// The x86 lifter places registers in the UNIQUE space at `X86_REG_BASE`;
+/// another ISA's UNIQUE varnodes there are ordinary temporaries. A MIPS
+/// temporary at the offset x86 uses for `esp` is not printed as `esp`.
+#[test]
+fn unique_space_temp_is_not_named_as_x86_register_on_mips() {
+    let temp = arch_reg(gpr_offset(4), 4);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(temp.clone()),
+                    inputs: vec![cst(0, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![cst(0, 4), temp],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = preview_options_for(CallingConvention::Mips32);
+    let code = render_mlil_preview(&func, "mips_temp", 0x1000, &options).expect("preview render");
+    for x86_name in ["esp", "rsp", "sp_"] {
+        assert!(
+            !code.contains(x86_name),
+            "{x86_name} in MIPS output:\n{code}"
+        );
+    }
 }

@@ -21,7 +21,7 @@ fn build(stdin: &[u8]) -> Emulator {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf")
 }
 
 fn build_with_inserted_code(stdin: &[u8], offset: usize, code: &[u8], suffix: &str) -> Emulator {
@@ -347,4 +347,51 @@ fn taint_range_marks_guest_memory_as_a_source() {
         .expect("marking a range left it clean");
     assert_eq!(emu.taint.sources().len(), 1, "one call, one source");
     assert_eq!(emu.taint.labels(set), vec!["test source"]);
+}
+
+/// Every labelled register byte: its sources, and whether they reach it as
+/// data and as control.
+fn register_provenance(emu: &mut Emulator) -> Vec<(u64, Vec<String>, bool, bool)> {
+    let registers = emu.state.register_space();
+    let labelled: Vec<(u64, u32)> = (0..0x400)
+        .filter_map(|at| Some((at, emu.state.get_shadow_memory(registers, at)?)))
+        .collect();
+    labelled
+        .into_iter()
+        .map(|(at, set)| {
+            let data = emu.taint.data_projection(set).is_some();
+            let control = emu.taint.control_projection(set).is_some();
+            (at, emu.taint.labels(set), data, control)
+        })
+        .collect()
+}
+
+/// A branch on the input opens a control scope, which labels every write until
+/// the paths meet. A seek back to before the branch has to close it, or the
+/// replay labels registers from an input the guest has not read yet.
+#[test]
+fn a_seek_back_before_a_tainted_branch_closes_its_scope() {
+    let run_to = |step: u64| {
+        let mut emu = build(b"A").with_ttd(1 << 20);
+        emu.set_shadow_mode(ShadowMode::Taint);
+        emu.record_ttd_snapshot();
+        emu.max_inst = Some(step);
+        let _ = emu.run();
+        emu
+    };
+    let mut open_scopes = 0;
+    for end in 1..14 {
+        let mut traveler = run_to(end);
+        open_scopes += usize::from(traveler.taint.active_control_set().is_some());
+        for step in 1..end {
+            traveler.ttd_seek(0).expect("seek to the start");
+            traveler.ttd_seek(step).expect("replay");
+            assert_eq!(
+                register_provenance(&mut traveler),
+                register_provenance(&mut run_to(step)),
+                "at step {step} after a run to {end}"
+            );
+        }
+    }
+    assert!(open_scopes > 0, "no run stopped inside a control scope");
 }

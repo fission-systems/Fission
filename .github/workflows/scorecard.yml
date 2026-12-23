@@ -1,0 +1,63 @@
+name: OpenSSF Scorecard
+
+# Scores the repository's supply-chain practices (pinned actions, token
+# permissions, branch protection, signed releases...) and publishes the result
+# to api.scorecard.dev, which serves the README badge. Results also go to the
+# Security tab as SARIF. Publishing requires the restrictions the action
+# imposes: no workflow-level env, defaults or write permissions, an Ubuntu
+# runner, and only the steps the action allows in its job.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+  branch_protection_rule:
+  workflow_dispatch:
+
+# Results are published; a started analysis finishes.
+concurrency:
+  group: scorecard
+  cancel-in-progress: false
+
+permissions: read-all
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: results.sarif

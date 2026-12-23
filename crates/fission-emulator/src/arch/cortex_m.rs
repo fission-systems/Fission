@@ -29,7 +29,7 @@
 //! selected, and the saved bank when it is not.
 
 /// The ARMv7-M system registers this emulator models.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CortexMState {
     /// The stack pointer that is *not* in `sp` right now.
     pub banked_sp: u64,

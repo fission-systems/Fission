@@ -1,7 +1,7 @@
 use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
 use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_normal_or_zero};
 use crate::pcode::state::MachineState;
-use crate::softfloat::{self, Format};
+use crate::softfloat::{self, Format, IntegralRound};
 use anyhow::Result;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
@@ -74,6 +74,19 @@ pub struct Evaluator<'a> {
     /// there, a taint set id was read as a solver node: a store through a
     /// tainted pointer panicked looking it up.
     pub track_shadow: bool,
+    /// The program's constant pool, which `CPOOLREF` is answered from
+    /// (ADR 0030). `None` for a caller with no program: every `CPOOLREF` is
+    /// then unresolved.
+    pub cpool: Option<CpoolContext<'a>>,
+}
+
+/// What `CPOOLREF` needs of the loaded program: the SLEIGH language (whose
+/// tag numbers the op uses) and the loader's pool records.
+#[derive(Debug, Clone, Copy)]
+pub struct CpoolContext<'a> {
+    pub language_id: &'a str,
+    /// In `LoadedBinary::pool_records` order (sorted by `(space, token)`).
+    pub records: &'a [fission_loader::loader::PoolRecord],
 }
 
 impl<'a> Evaluator<'a> {
@@ -89,6 +102,7 @@ impl<'a> Evaluator<'a> {
             trunc_overflow: crate::arch::TruncOverflow::default(),
             float_arithmetic: crate::arch::FloatArithmetic::default(),
             track_shadow: true,
+            cpool: None,
         }
     }
 
@@ -118,6 +132,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_float_arithmetic(mut self, arithmetic: crate::arch::FloatArithmetic) -> Self {
         self.float_arithmetic = arithmetic;
+        self
+    }
+
+    pub fn with_cpool(mut self, cpool: Option<CpoolContext<'a>>) -> Self {
+        self.cpool = cpool;
         self
     }
 
@@ -786,7 +805,8 @@ impl<'a> Evaluator<'a> {
         let big_endian = self.state.spaces_layout.big_endian;
         let bytes = crate::pcode::state::encode_u64(val, size, big_endian);
         let offset = if big_endian {
-            vn.offset + u64::from(vn.size) - size as u64
+            // The skipped high bytes first: the varnode's own end can be 2^64.
+            vn.offset + (u64::from(vn.size) - size as u64)
         } else {
             vn.offset
         };
@@ -908,6 +928,18 @@ impl<'a> Evaluator<'a> {
 
             PcodeOpcode::Load => {
                 let space_id = op.inputs[0].constant_val as u64;
+                if space_id == self.state.spaces_layout.const_space {
+                    // SLEIGH's dynamic `*[const]:N ptr` (Alpha `lda`, PPC
+                    // `rldic`/`rldimi`, ...) is the pointer value itself. The
+                    // lifter owns that rule and lowers it to a COPY / ZEXT /
+                    // SUBPIECE, so every consumer reads the same p-code. A LOAD
+                    // from the const space reaching here broke that contract,
+                    // and the constant space has no storage to read.
+                    anyhow::bail!(
+                        "LOAD from the const space at 0x{:x}: the lifter lowers `*[const]` dereferences",
+                        op.address
+                    );
+                }
                 let addr_node = self.read_varnode_shadow(&op.inputs[1]);
                 let out = op.output.as_ref().expect("LOAD must have output");
 
@@ -915,47 +947,38 @@ impl<'a> Evaluator<'a> {
                 // is concolic execution, and a symbolic pointer still has a
                 // concrete value. It used to load zero instead.
                 let addr = self.read_varnode_u64(&op.inputs[1])?;
-                if space_id == self.state.spaces_layout.const_space {
-                    // SLEIGH dynamic `*[const]:N ptr` (Alpha `lda`, PPC `rldic`/`rldimi`, ...)
-                    // materializes the pointer integer directly into `out`.
-                    self.write_varnode_u64(out, addr)?;
-                    if let Some(id) = addr_node {
-                        self.write_varnode_shadow(out, id);
-                    }
+                // Eight bytes or less into a stack buffer: `read_space`
+                // allocates, and this is every guest load.
+                let mut small = [0u8; 8];
+                let wide;
+                let raw: &[u8] = if out.size as usize <= small.len() {
+                    let raw = &mut small[..out.size as usize];
+                    self.state.read_into(space_id, addr, raw)?;
+                    raw
                 } else {
-                    // Eight bytes or less into a stack buffer: `read_space`
-                    // allocates, and this is every guest load.
-                    let mut small = [0u8; 8];
-                    let wide;
-                    let raw: &[u8] = if out.size as usize <= small.len() {
-                        let raw = &mut small[..out.size as usize];
-                        self.state.read_into(space_id, addr, raw)?;
-                        raw
-                    } else {
-                        wide = self.state.read_space(space_id, addr, out.size as usize)?;
-                        &wide
-                    };
-                    let node = if !self.track_shadow {
-                        None
-                    } else if let Some(ptr_node) = addr_node {
-                        // Symbolic pointer: the angr-style mixin.
-                        Some(
-                            crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
-                                self.state,
-                                self.solver,
-                                space_id,
-                                ptr_node,
-                                out.size,
-                            )?,
-                        )
-                    } else {
-                        self.state.get_shadow_memory(space_id, addr)
-                    };
-                    self.state.write_space(out.space_id, out.offset, raw)?;
-                    // After the concrete bytes, which clear the shadow they cover.
-                    if let Some(id) = node {
-                        self.write_varnode_shadow(out, id);
-                    }
+                    wide = self.state.read_space(space_id, addr, out.size as usize)?;
+                    &wide
+                };
+                let node = if !self.track_shadow {
+                    None
+                } else if let Some(ptr_node) = addr_node {
+                    // Symbolic pointer: the angr-style mixin.
+                    Some(
+                        crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
+                            self.state,
+                            self.solver,
+                            space_id,
+                            ptr_node,
+                            out.size,
+                        )?,
+                    )
+                } else {
+                    self.state.get_shadow_memory(space_id, addr)
+                };
+                self.state.write_space(out.space_id, out.offset, raw)?;
+                // After the concrete bytes, which clear the shadow they cover.
+                if let Some(id) = node {
+                    self.write_varnode_shadow(out, id);
                 }
             }
 
@@ -1270,14 +1293,23 @@ impl<'a> Evaluator<'a> {
                 }
             }
             PcodeOpcode::CPoolRef => {
-                // Constant pool reference — return 0 (stub; real JVM analysis
-                // unsupported). A stub is not semantics: count it, so a run
-                // that went through one says so.
-                tracing::warn!("CPOOLREF not supported; returning 0");
-                self.unimplemented = Some(op.opcode);
-                if let Some(out) = &op.output {
-                    let out = out.clone();
-                    self.write_varnode_u64(&out, 0)?;
+                // `out = cpool(ref, token, TAG)` (ADR 0030). With a constant
+                // `ref` the answer is the declared pool entry, returned as its
+                // opaque nonzero handle (never an address, never a fabricated
+                // `0`). With a runtime `ref` the value depends on the run, and
+                // an entry the pool does not hold has no value; both are left
+                // unwritten and counted, so a run that went through one says
+                // so rather than carrying a made-up number.
+                let handle = self.cpool_handle(op)?;
+                match (handle, op.output.as_ref()) {
+                    (Some(handle), Some(out)) if handle <= size_mask_u64(out.size) => {
+                        let out = out.clone();
+                        self.write_varnode_u64(&out, handle)?;
+                    }
+                    _ => {
+                        tracing::debug!("CPOOLREF left unresolved");
+                        self.unimplemented = Some(op.opcode);
+                    }
                 }
             }
             PcodeOpcode::New => {
@@ -1322,6 +1354,29 @@ impl<'a> Evaluator<'a> {
         Ok(StepResult::Next)
     }
 
+    /// The handle `op` (a `CPOOLREF`) resolves to, or `None` when the pool
+    /// does not answer it.
+    fn cpool_handle(&mut self, op: &PcodeOp) -> Result<Option<u64>> {
+        use fission_loader::loader::cpool::{CpoolOutcome, resolve_cpool};
+        let Some(ctx) = self.cpool else {
+            return Ok(None);
+        };
+        let [reference, token, tag] = op.inputs.as_slice() else {
+            return Ok(None);
+        };
+        let (reference, token, tag) = (
+            self.read_varnode_u64(reference)?,
+            self.read_varnode_u64(token)?,
+            self.read_varnode_u64(tag)?,
+        );
+        Ok(
+            match resolve_cpool(ctx.language_id, ctx.records, reference, token, tag) {
+                CpoolOutcome::Entry { handle, .. } => Some(handle),
+                CpoolOutcome::RuntimeDependent { .. } | CpoolOutcome::Unresolved(_) => None,
+            },
+        )
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// Read two binary inputs + output varnode reference.
@@ -1352,13 +1407,18 @@ impl<'a> Evaluator<'a> {
         let result = if let Some(env) = self.fp_environment {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
+            let (a_in, b_in) = (a, b);
+            let (a, b) = (
+                env.flush_input(op.inputs[0].size, a),
+                env.flush_input(op.inputs[1].size, b),
+            );
             if env.registers == FpRegisters::X87Arithmetic {
                 anyhow::ensure!(
                     is_x87_normal_or_zero(a) && is_x87_normal_or_zero(b),
                     "x87 arithmetic of a non-normal operand not implemented"
                 );
             }
-            let bits = softfloat::binop_with_context(
+            let mut bits = softfloat::binop_with_context(
                 fop,
                 fmt,
                 self.nan_policy,
@@ -1371,9 +1431,13 @@ impl<'a> Evaluator<'a> {
                 let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
                 self.fp_status = Some(x87_arithmetic_status(env, &ctx, result)?);
             } else {
+                if let Some(res) = bits {
+                    bits = Some(env.flush_result(out.size, res, &mut ctx.flags)?);
+                }
                 self.fp_status = Some(env.finish(
                     ctx.flags,
-                    is_subnormal(out.size, a) || is_subnormal(out.size, b),
+                    env.raises_denormal_operand(out.size, a_in)
+                        || env.raises_denormal_operand(out.size, b_in),
                 )?);
             }
             bits
@@ -1412,6 +1476,68 @@ impl<'a> Evaluator<'a> {
         self.write_float_bits(out, res)
     }
 
+    /// `fused_multiply_add(a, b, c)`: `a * b + c` (`fused_multiply_sub`:
+    /// `a * b - c`) rounded once, to the output's format, refused where this architecture's NaN rules are
+    /// unchecked. `op` is the `CALLOTHER`, whose first input is the userop.
+    pub(crate) fn fused_multiply_add(&mut self, op: &PcodeOp, subtract: bool) -> Result<u128> {
+        let ([_, a, b, c], Some(out)) = (op.inputs.as_slice(), op.output.as_ref()) else {
+            anyhow::bail!("fused_multiply_add takes three operands and has a result");
+        };
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
+        let mut inputs = [(0, 0); 3];
+        for (slot, vn) in inputs.iter_mut().zip([a, b, c]) {
+            *slot = (vn.size, self.read_float_bits(vn)?);
+        }
+        self.refuse_an_unverified_nan_propagation(op.opcode, &inputs)?;
+        let same = inputs.iter().all(|&(size, _)| size == a.size);
+        let formats = Format::from_size(a.size).zip(Format::from_size(out.size));
+        // A NaN addend propagates with its own sign (Power ISA 4.6.6.2).
+        if let Some((src, _)) = formats
+            && subtract
+            && !softfloat::is_nan(src, inputs[2].1)
+        {
+            inputs[2].1 ^= 1 << (c.size * 8 - 1);
+        }
+        let res = formats
+            .filter(|_| same)
+            .and_then(|(src, dst)| {
+                softfloat::fused_multiply_add(src, dst, self.default_nan, inputs.map(|i| i.1))
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "fused_multiply_add: no float format for {inputs:?} -> {}",
+                    out.size
+                )
+            })?;
+        self.refuse_an_unverified_default_nan(op.opcode, out.size, res, &inputs)?;
+        Ok(res)
+    }
+
+    /// `roundeven(x)` and `round_to_integral(x, mode)`: `x` rounded to an
+    /// integral value of its format, a NaN quieted. Mode 0 is nearest even,
+    /// 1 zero, 2 up, 3 down: the MIPS, LoongArch and Power ISA encoding.
+    pub(crate) fn round_to_integral(&mut self, op: &PcodeOp) -> Result<u128> {
+        let (x, mode) = match op.inputs.as_slice() {
+            [_, x] => (x, 0),
+            [_, x, mode] => (x, self.read_varnode_u64(mode)?),
+            _ => anyhow::bail!("rounding to integral takes a value and at most a mode"),
+        };
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
+        let mode = match mode {
+            0 => IntegralRound::NearestEven,
+            1 => IntegralRound::Truncate,
+            2 => IntegralRound::Ceil,
+            3 => IntegralRound::Floor,
+            _ => anyhow::bail!("round_to_integral: no rounding mode {mode}"),
+        };
+        let same = op.output.as_ref().is_some_and(|out| out.size == x.size);
+        let fmt = Format::from_size(x.size)
+            .filter(|_| same)
+            .ok_or_else(|| anyhow::anyhow!("rounding to integral: no float format for {op:?}"))?;
+        let bits = self.read_float_bits(x)?;
+        Ok(softfloat::round_integral(fmt, mode, bits))
+    }
+
     fn eval_float_unop(&mut self, op: &PcodeOp, fop: FloatUnOp) -> Result<()> {
         let out = op.output.as_ref().expect("Float unary op must have output");
         self.refuse_unmodelled_float_arithmetic(op.opcode)?;
@@ -1430,6 +1556,13 @@ impl<'a> Evaluator<'a> {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
             let in_size = op.inputs[0].size;
+            let a_in = a;
+            // Integer sources are not FP encodings and are never flushed.
+            let a = if fop == FloatUnOp::Int2Float {
+                a
+            } else {
+                env.flush_input(in_size, a)
+            };
             if env.registers == FpRegisters::X87Arithmetic {
                 anyhow::ensure!(
                     is_x87_normal_or_zero(a),
@@ -1442,11 +1575,28 @@ impl<'a> Evaluator<'a> {
                     let src = Format::from_size(in_size).expect("validated FP source format");
                     softfloat::convert_with_context(src, fmt, a, &mut ctx)
                 }
-                FloatUnOp::Int2Float => softfloat::int_to_float_with_context(
-                    fmt,
-                    sign_extend(a as u64, in_size),
-                    &mut ctx,
-                ),
+                FloatUnOp::Int2Float => {
+                    if in_size <= 8 {
+                        softfloat::int_to_float_with_context(
+                            fmt,
+                            sign_extend(a as u64, in_size),
+                            &mut ctx,
+                        )
+                    } else {
+                        // Ghidra spells unsigned 64-bit -> float as
+                        // `zext:9` followed by `int2float`; keep the value's
+                        // full 72+ bit signed width instead of truncating to
+                        // the low 64 bits (AArch64 UCVTF Xd, #1799).
+                        let bits = (in_size as u32).saturating_mul(8).min(128);
+                        let value = if bits >= 128 {
+                            a as i128
+                        } else {
+                            let shift = 128 - bits;
+                            ((a << shift) as i128) >> shift
+                        };
+                        softfloat::int128_to_float_with_context(fmt, value, &mut ctx)
+                    }
+                }
                 _ => anyhow::bail!("unsupported FP environment unary operation {fop:?}"),
             };
             if env.registers == FpRegisters::X87Store {
@@ -1475,9 +1625,15 @@ impl<'a> Evaluator<'a> {
                 Some(result)
             } else {
                 // A signed integer bit pattern is not a floating-point denormal.
+                let bits = match bits {
+                    Some(res) if fop != FloatUnOp::Int2Float => {
+                        Some(env.flush_result(out.size, res, &mut ctx.flags)?)
+                    }
+                    other => other,
+                };
                 self.fp_status = Some(env.finish(
                     ctx.flags,
-                    fop != FloatUnOp::Int2Float && is_subnormal(in_size, a),
+                    fop != FloatUnOp::Int2Float && env.raises_denormal_operand(in_size, a_in),
                 )?);
                 bits
             }
@@ -1868,4 +2024,81 @@ fn x87_arithmetic_status(
         "x87 exceptional arithmetic result not implemented"
     );
     Ok(env.finish(ctx.flags, false)? | (u64::from(ctx.rounded_up) << 9))
+}
+
+#[cfg(test)]
+mod endian_tests {
+    use super::*;
+
+    /// A big-endian guest keeps a register's most significant byte at its
+    /// lowest offset: the 4-byte varnode at the register's offset is the high
+    /// half, the one at offset + 4 the low half.
+    #[test]
+    fn big_endian_subregister_reads_and_writes_align_on_msb() {
+        let mut state = MachineState::new();
+        state.spaces_layout.big_endian = true;
+        let reg_space = state.spaces_layout.register;
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: reg_space,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let full = reg(0x00, 8);
+        let high = reg(0x00, 4);
+        let low = reg(0x04, 4);
+
+        eval.write_varnode_u64(&full, 0x0102_0304_0506_0708)
+            .expect("write full 64-bit reg");
+        assert_eq!(
+            eval.read_varnode_u64(&high).expect("read high"),
+            0x0102_0304
+        );
+        assert_eq!(eval.read_varnode_u64(&low).expect("read low"), 0x0506_0708);
+
+        eval.write_varnode_u64(&low, 0xaabb_ccdd)
+            .expect("write low 32-bit subreg");
+        assert_eq!(
+            eval.read_varnode_u64(&full).expect("read updated full"),
+            0x0102_0304_aabb_ccdd
+        );
+    }
+
+    /// The last eight bytes of a space are addressable: the varnode's end is
+    /// 2^64, which no `u64` holds, but none of its bytes is past it.
+    #[test]
+    fn big_endian_write_ends_at_the_top_of_a_space() {
+        let layout = MachineState::new().spaces_layout;
+        for (space_id, size) in [
+            (layout.register, 8),
+            (layout.unique, 3),
+            (layout.ram, 8),
+            (layout.ram, 1),
+        ] {
+            let mut state = MachineState::new();
+            state.spaces_layout.big_endian = true;
+            let mut solver = fission_solver::Solver::new();
+            let out = Varnode {
+                space_id,
+                offset: 0u64.wrapping_sub(u64::from(size)),
+                size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            Evaluator::new(&mut state, &mut solver)
+                .write_varnode_u64(&out, 0x1122_3344_5566_7788)
+                .expect("write the last bytes");
+            assert_eq!(
+                state
+                    .read_space(space_id, out.offset, size as usize)
+                    .expect("read back"),
+                0x1122_3344_5566_7788u64.to_be_bytes()[8 - size as usize..],
+                "space {space_id}, {size} bytes"
+            );
+        }
+    }
 }

@@ -1,6 +1,6 @@
 use fission_core::{DISASM_MAX_INSTRUCTION_BYTES, DISASM_MAX_READ_WINDOW, DISASM_READ_WINDOW};
 use fission_loader::loader::LoadedBinary;
-use fission_sleigh::runtime::{DecodedInstruction, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{DecodedFlowKind, DecodedInstruction, RuntimeSleighFrontend};
 use std::io::{self, Write};
 
 /// Thin CLI-side wrapper over the shared `fission_decompiler::disasm`
@@ -84,7 +84,52 @@ pub(super) fn render_function_disassembly_text(
     Ok(out)
 }
 
-/// Decode up to `count` instructions at `addr`: `(address, bytes, text)`.
+/// Direct branch, jump and call targets in a decoded window that land strictly
+/// inside another instruction of the same window.
+///
+/// A linear listing prints those bytes once, as part of the covering
+/// instruction. Control flow, though, resumes at the target and decodes from
+/// there: an overlapping-instruction trick (a conditional jump over a junk
+/// byte, an always-true opaque predicate) hides the real code in the middle of
+/// a decoy. Returns `(index of the jumping instruction, target, address of the
+/// instruction it lands inside)`.
+fn targets_inside_decoded_instructions(decoded: &[DecodedInstruction]) -> Vec<(usize, u64, u64)> {
+    let mut found = Vec::new();
+    for (index, instr) in decoded.iter().enumerate() {
+        let Some(target) = instr.direct_target else {
+            continue;
+        };
+        if !matches!(
+            instr.flow_kind,
+            DecodedFlowKind::Jump | DecodedFlowKind::ConditionalJump | DecodedFlowKind::Call
+        ) {
+            continue;
+        }
+        // Instructions are in address order; the one that could cover `target`
+        // is the last one starting at or before it.
+        let covering = decoded.partition_point(|other| other.address <= target);
+        let Some(inside) = covering.checked_sub(1).and_then(|i| decoded.get(i)) else {
+            continue;
+        };
+        if inside.address < target && target < inside.address.saturating_add(inside.length as u64) {
+            found.push((index, target, inside.address));
+        }
+    }
+    found
+}
+
+fn overlap_note(target: u64, inside: u64) -> String {
+    format!(
+        "target 0x{target:x} is inside the instruction at 0x{inside:x}; \
+         decode from 0x{target:x} to follow this branch"
+    )
+}
+
+/// One decoded row: `(address, bytes, text, note)`. The note is set when the
+/// row jumps into the middle of another instruction of the window.
+type DisasmRow = (u64, String, String, Option<String>);
+
+/// Decode up to `count` instructions at `addr`.
 /// An address outside the image is an `InvalidInput` error whose message is
 /// what the CLI reports.
 fn decode_at_address(
@@ -92,7 +137,7 @@ fn decode_at_address(
     data: &[u8],
     addr: u64,
     count: usize,
-) -> io::Result<Vec<(u64, String, String)>> {
+) -> io::Result<Vec<DisasmRow>> {
     let frontend = runtime_frontend_for_binary(binary)?;
     let address_state = frontend.normalize_low_bit_code_address(addr);
     let decode_addr = address_state.address;
@@ -157,13 +202,19 @@ fn decode_at_address(
             why.describe()
         );
     }
+    let mut notes: Vec<Option<String>> = vec![None; decoded.len()];
+    for (index, target, inside) in targets_inside_decoded_instructions(&decoded) {
+        notes[index] = Some(overlap_note(target, inside));
+    }
     Ok(decoded
         .into_iter()
-        .map(|instr| {
+        .zip(notes)
+        .map(|(instr, note)| {
             (
                 instr.address,
                 format_instruction_bytes(&instr),
                 instr.instruction_text(),
+                note,
             )
         })
         .collect())
@@ -180,19 +231,19 @@ pub(crate) fn disasm_value(
     Ok(disasm_rows_value(binary, &instructions))
 }
 
-fn disasm_rows_value(
-    binary: &LoadedBinary,
-    instructions: &[(u64, String, String)],
-) -> serde_json::Value {
+fn disasm_rows_value(binary: &LoadedBinary, instructions: &[DisasmRow]) -> serde_json::Value {
     serde_json::Value::Array(
         instructions
             .iter()
-            .map(|(ip, bytes, mnemonic)| {
+            .map(|(ip, bytes, mnemonic, note)| {
                 let mut row = serde_json::json!({
                     "address": format!("0x{:x}", ip),
                     "bytes": bytes,
                     "instruction": mnemonic,
                 });
+                if let Some(note) = note {
+                    row["note"] = serde_json::Value::String(note.clone());
+                }
                 if let Some(source) = source_line(binary, *ip) {
                     row["source"] = source;
                 }
@@ -237,8 +288,15 @@ pub(super) fn disassemble(
         writeln!(stdout, "Disassembly at 0x{:x}:", addr)?;
         writeln!(stdout, "{:>18}  {:24}  Instruction", "Address", "Bytes")?;
         writeln!(stdout, "{:─<70}", "")?;
-        for (ip, bytes, mnemonic) in &instructions {
-            writeln!(stdout, "  0x{:012x}  {:24}  {}", ip, bytes, mnemonic)?;
+        for (ip, bytes, mnemonic, note) in &instructions {
+            match note {
+                Some(note) => writeln!(
+                    stdout,
+                    "  0x{:012x}  {:24}  {}  ; {}",
+                    ip, bytes, mnemonic, note
+                )?,
+                None => writeln!(stdout, "  0x{:012x}  {:24}  {}", ip, bytes, mnemonic)?,
+            }
         }
     }
     Ok(())
@@ -453,6 +511,68 @@ pub fn to_disasm_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decoded(
+        address: u64,
+        length: usize,
+        flow: DecodedFlowKind,
+        target: Option<u64>,
+    ) -> DecodedInstruction {
+        DecodedInstruction {
+            address,
+            bytes: vec![0x90; length],
+            length,
+            mnemonic: "x".into(),
+            operands_text: String::new(),
+            flow_kind: flow,
+            direct_target: target,
+            references: Vec::new(),
+            pending_context_commits: Vec::new(),
+            deferred_call_prefix: false,
+        }
+    }
+
+    /// `jz +3` over the first bytes of a 7-byte `xor`: the target is the
+    /// middle of the `xor`, where the real code starts.
+    #[test]
+    fn a_jump_into_the_middle_of_a_decoded_instruction_is_found() {
+        let window = [
+            decoded(0x10, 2, DecodedFlowKind::ConditionalJump, Some(0x15)),
+            decoded(0x12, 7, DecodedFlowKind::None, None),
+            decoded(0x19, 1, DecodedFlowKind::Return, None),
+        ];
+        assert_eq!(
+            targets_inside_decoded_instructions(&window),
+            vec![(0, 0x15, 0x12)]
+        );
+        let text = overlap_note(0x15, 0x12);
+        assert!(text.contains("0x15") && text.contains("0x12"), "{text}");
+    }
+
+    #[test]
+    fn targets_on_a_boundary_or_outside_the_window_are_not_overlaps() {
+        let window = [
+            decoded(0x10, 2, DecodedFlowKind::ConditionalJump, Some(0x12)),
+            decoded(0x12, 7, DecodedFlowKind::Jump, Some(0x19)),
+            decoded(0x19, 1, DecodedFlowKind::Call, Some(0x1000)),
+            // The covering instruction was not decoded in this window.
+            decoded(0x1a, 2, DecodedFlowKind::Jump, Some(0x5)),
+        ];
+        assert!(targets_inside_decoded_instructions(&window).is_empty());
+    }
+
+    #[test]
+    fn only_branch_kinds_with_a_direct_target_are_considered() {
+        let window = [
+            decoded(0x10, 4, DecodedFlowKind::None, Some(0x11)),
+            decoded(0x14, 2, DecodedFlowKind::Return, Some(0x11)),
+            decoded(0x16, 2, DecodedFlowKind::Call, Some(0x11)),
+        ];
+        assert_eq!(
+            targets_inside_decoded_instructions(&window),
+            vec![(2, 0x11, 0x10)]
+        );
+    }
     use fission_loader::loader::{BinaryLoadSpec, DataBuffer, LoadedBinaryBuilder, SectionInfo};
 
     #[test]

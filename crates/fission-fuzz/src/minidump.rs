@@ -5,7 +5,7 @@
 //! page protections) all write this container. [`snapshot_from_minidump`]
 //! turns one into the [`SnapImage`] the harness already restores, so a real
 //! application can be snapshotted without the Windows-side capture tool
-//! (`tools/winsnap/snapimg.c`): break at the function that parses the input,
+//! (`crates/fission-fuzz/fixtures/src/snapimg.c`): break at the function that parses the input,
 //! write the dump, and point the harness at it.
 //!
 //! The dump supplies the memory (every captured range, with its

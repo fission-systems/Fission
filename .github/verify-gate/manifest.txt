@@ -15,7 +15,40 @@
 #
 # runs=<n> sets the ground-truth tier's runs per function (default 256).
 
-# Slowest fixtures first so long static-musl / loop runs start immediately.
+# fission-dir's own verification fixtures (sources in crates/fission-dir/fixtures/)
+crates/fission-dir/fixtures/ground_truth_fixture.elf x86_64
+crates/fission-dir/fixtures/metamorphic_x64_layout.elf x86_64
+crates/fission-dir/fixtures/metamorphic_x64_o2.elf x86_64
+crates/fission-dir/fixtures/metamorphic_aarch64_layout.elf aarch64
+crates/fission-dir/fixtures/metamorphic_aarch64_o2.elf aarch64
+crates/fission-dir/fixtures/metamorphic_x64_o0.elf x86_64
+crates/fission-dir/fixtures/metamorphic_aarch64_o0.elf aarch64
+crates/fission-dir/fixtures/ground_truth_fixture_o0.elf x86_64
+crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_o2.elf x86_64
+crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_layout.elf x86_64
+
+# Return-width and HLE-guard shapes (sources: fission-dir/fixtures/return_width_fixture.c,
+# fission-emulator/fixtures/src/linux_hle_guard.S). Both are small and both
+# verify without a baseline entry: return_width_x64_o2 has 6 equivalent / 2
+# inconclusive of 8 functions in 3 s, and linux_hle_guard has 2 equivalent / 2
+# unsupported of 4 in 1 s.
+crates/fission-dir/fixtures/return_width_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-emulator/fixtures/linux_hle_guard.elf x86_64 tier=ground-truth
+
+# Lift and structuring regressions (sources in crates/fission-sleigh/fixtures/)
+crates/fission-sleigh/fixtures/x64_stale_arg_register.elf x86_64
+crates/fission-sleigh/fixtures/a64_csel_select.so aarch64
+crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf x86_64
+crates/fission-sleigh/fixtures/x64_dense_switch_300.so x86_64
+crates/fission-sleigh/fixtures/riscv64_llvm_local_labels.elf riscv64
+crates/fission-sleigh/fixtures/i686_cmov_default.elf x86
+crates/fission-sleigh/fixtures/loongarch32_select.elf loongarch32
+crates/fission-sleigh/fixtures/loongarch64_bitops.elf loongarch64
+
+# Indirect dispatch (sources in crates/fission-emulator/fixtures/src/)
+crates/fission-emulator/fixtures/indirect_dispatch_x64.elf x86_64
+crates/fission-emulator/fixtures/indirect_dispatch_aarch64.elf aarch64
+
 # libc-shaped runtime fixture (source: testdata/src/printf_malloc.c, rebuild
 # command at the top of that file; zig cc, musl, static). String, malloc and
 # printf paths: the shapes where the ground-truth tier's call, frame and
@@ -23,50 +56,13 @@
 # not gated while carrying live divergences -- 30 diverged, 7 equivalent, 14
 # inconclusive, 11 unsupported and 6 suspect of its 68 functions on a macOS
 # x86-64 host at the default run count, and nothing watched them.
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf x86_64 tier=ground-truth
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf x86_64 tier=ground-truth
 
-# Static musl -O2 fixtures (sources in crates/fission-causal/testdata/)
-crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
-crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
+# Static musl -O2 fixtures (sources in crates/fission-causal/fixtures/)
+crates/fission-causal/fixtures/x64_rfc_auth_o2.elf x86_64
+crates/fission-causal/fixtures/x64_xor_gate_o2.elf x86_64
 
-# #1986: clang's unroll-by-8 remainder loop (`xor edx, edx` zeroing on two
-# paths into the join); built from unrolled_remainder_clang18.c.
-crates/fission-dir/testdata/unrolled_remainder_clang18_x64_o2.elf x86_64 tier=ground-truth
-crates/fission-dir/testdata/unrolled_remainder_clang18_x86_o2.elf x86 tier=ground-truth
-
-# fission-dir's own verification fixtures (sources in crates/fission-dir/testdata/)
-crates/fission-dir/testdata/ground_truth_fixture.elf x86_64
-crates/fission-dir/testdata/metamorphic_x64_layout.elf x86_64
-crates/fission-dir/testdata/metamorphic_x64_o2.elf x86_64
-crates/fission-dir/testdata/metamorphic_aarch64_layout.elf aarch64
-crates/fission-dir/testdata/metamorphic_aarch64_o2.elf aarch64
-crates/fission-dir/testdata/metamorphic_x64_o0.elf x86_64
-crates/fission-dir/testdata/metamorphic_aarch64_o0.elf aarch64
-crates/fission-dir/testdata/ground_truth_fixture_o0.elf x86_64
-crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf x86_64
-crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf x86_64
-
-# Return-width and HLE-guard shapes (sources: fission-dir/testdata/return_width_fixture.c,
-# fission-emulator/testdata/src/linux_hle_guard.S). Both are small and both mix
-# equivalents with one live divergence, so the gate protects six functions that
-# verify today and pins the two it does not: return_width_x64_o2 has 5
-# equivalent / 1 diverged / 2 inconclusive of 8 functions in 3 s, and
-# linux_hle_guard has 1 equivalent / 1 diverged / 2 unsupported of 4 in 1 s.
-crates/fission-dir/testdata/return_width_x64_o2.elf x86_64 tier=ground-truth
-crates/fission-emulator/testdata/linux_hle_guard.elf x86_64 tier=ground-truth
-
-# Lift and structuring regressions (sources in crates/fission-sleigh/testdata/)
-crates/fission-sleigh/testdata/x64_stale_arg_register.elf x86_64
-crates/fission-sleigh/testdata/a64_csel_select.so aarch64
-crates/fission-sleigh/testdata/x64_pie_relative_switch.elf x86_64
-crates/fission-sleigh/testdata/x64_dense_switch_300.so x86_64
-crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
-
-# Indirect dispatch (sources in crates/fission-emulator/testdata/src/)
-crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64
-crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64
-
-# Unsymbolized globals (source in crates/fission-dir/testdata/global_access_fixture.c).
+# Unsymbolized globals (source in crates/fission-dir/fixtures/global_access_fixture.c).
 # On aarch64 the accesses are loads/stores through constant addresses, which
 # the C names `DAT_<hex>`; on x86-64 the builder names them `tmp_<hex>`. Of
 # the source's four presentation shapes, two reach their guards through these
@@ -76,5 +72,59 @@ crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64
 # x86-64 build runs the ground-truth tier only: its concrete tier reports a
 # PreHIR-only `undefined_or_unmapped_memory` error on `write_state`'s store
 # (0x201330), on main as well -- a harness asymmetry, not a decompiler fault.
-crates/fission-dir/testdata/global_access_fixture_aarch64.elf aarch64
-crates/fission-dir/testdata/global_access_fixture.elf x86_64 tier=ground-truth
+crates/fission-dir/fixtures/global_access_fixture_aarch64.elf aarch64
+crates/fission-dir/fixtures/global_access_fixture.elf x86_64 tier=ground-truth
+# #1986: clang's unroll-by-8 remainder loop (`xor edx, edx` zeroing on two
+# paths into the join); built from unrolled_remainder_clang18.c.
+crates/fission-dir/fixtures/unrolled_remainder_clang18_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-dir/fixtures/unrolled_remainder_clang18_x86_o2.elf x86 tier=ground-truth
+# #1986: the same unrolled inner loop with the counter zeroed at the top of each
+# outer iteration (the zeroing reaches the join through a phi); built from
+# nested_loop_clang18.c (the x86-64 build adds -fno-vectorize).
+crates/fission-dir/fixtures/nested_loop_clang18_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-dir/fixtures/nested_loop_clang18_x86_o2.elf x86 tier=ground-truth
+
+# Multi-architecture ground-truth regression guards (source: multi_arch_core.c,
+# built with zig cc 0.15.2). The 12 cross-compiled targets below have no
+# divergence.
+crates/fission-dir/fixtures/multi_arch_core_arm32_o2.elf arm32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_thumbv7_o2.elf thumbv7 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_riscv32_o2.elf riscv32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_loongarch64_o2.elf loongarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_s390x_o2.elf s390x tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc64le_o2.elf ppc64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc64_o2.elf ppc64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc32_o2.elf ppc32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_mips32be_o2.elf mips32be tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_mips32le_o2.elf mips32le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_mips64le_o2.elf mips64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_sparc64_o2.elf sparc64 tier=ground-truth runs=64
+# The same source built for the x86 and 64-bit reference targets, so each
+# row of docs/validation/multi-arch-parity.md has an x86-64 counterpart
+# (scripts/test/build_multi_arch_fixtures.sh).
+crates/fission-dir/fixtures/multi_arch_core_x86_64_o2.elf x86_64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_i686_o2.elf x86 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_aarch64_o2.elf aarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_riscv64_o2.elf riscv64 tier=ground-truth runs=64
+
+# Call shapes that pass arguments on the stack on 32-bit ABIs (source:
+# multi_arch_calls.c, built by scripts/test/build_multi_arch_fixtures.sh with
+# zig cc 0.15.2). The zero-x86-fallback plan
+# (docs/superpowers/plans/2026-12-21-multi-arch-no-x86-fallback-decompiler.md)
+# measures against them; their divergences are in baseline.txt.
+crates/fission-dir/fixtures/multi_arch_calls_x86_64_o2.elf x86_64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_i686_o2.elf x86 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_aarch64_o2.elf aarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_arm32_o2.elf arm32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_thumbv7_o2.elf thumbv7 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_riscv32_o2.elf riscv32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_riscv64_o2.elf riscv64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_loongarch64_o2.elf loongarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf s390x tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_ppc32_o2.elf ppc32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_ppc64_o2.elf ppc64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_ppc64le_o2.elf ppc64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_mips32be_o2.elf mips32be tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_mips32le_o2.elf mips32le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_mips64le_o2.elf mips64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_sparc64_o2.elf sparc64 tier=ground-truth runs=64

@@ -10,6 +10,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+/// Does this `CALLOTHER` enter the kernel?
+///
+/// Every architecture's SLEIGH spec names its own: x86 has `syscall` and
+/// `sysenter`, aarch64's `svc` lifts to `CallSupervisor`, and ARM32's to
+/// `software_interrupt`. A supervisor call reads its arguments from registers
+/// the p-code never names as inputs, so anything that asks which registers an
+/// op consumes -- the emulator's syscall router, the decompiler's parameter
+/// count -- must read this one list.
+#[must_use]
+pub fn is_supervisor_call_userop(name: &str) -> bool {
+    name == "sysenter"
+        || name == "CallSupervisor"
+        || name == "software_interrupt"
+        || name.eq_ignore_ascii_case("syscall")
+        || name.contains("syscall")
+}
+
 /// Immutable language + specification version identifying the table a `CallOther` index belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct IntrinsicScope {
@@ -431,28 +448,117 @@ impl IntrinsicEffects {
     }
 }
 
+/// A backend that executes or analyzes p-code and so answers `CALLOTHER` for itself.
+///
+/// The set is closed and matches the P-code+ capability audits one to one, so an audit row and a
+/// capability entry name the same thing. Backends are **independent**: what one of them implements
+/// or has verified says nothing about another. Nothing here derives one backend's availability from
+/// another's, and [`BackendIntrinsicCapabilities`] has no lookup that crosses backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SemanticBackend {
+    /// The emulator's concrete interpreter.
+    Concrete,
+    /// Symbolic shadow over the emulator.
+    Symbolic,
+    /// Concolic path exploration (`fission-sym`).
+    Concolic,
+    /// Abstract interpretation (value sets, known bits).
+    Abstract,
+    /// P-code to NIR/HIR lowering.
+    NirLowering,
+    /// The raw p-code optimizer.
+    PcodeOptimizer,
+    /// NIR/HIR normalization and structuring.
+    NirNormalization,
+    /// The verification driver (`fission-dir`).
+    Dir,
+    /// The constraint solver.
+    Solver,
+}
+
+impl SemanticBackend {
+    pub const ALL: [Self; 9] = [
+        Self::Concrete,
+        Self::Symbolic,
+        Self::Concolic,
+        Self::Abstract,
+        Self::NirLowering,
+        Self::PcodeOptimizer,
+        Self::NirNormalization,
+        Self::Dir,
+        Self::Solver,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Concrete => "concrete",
+            Self::Symbolic => "symbolic",
+            Self::Concolic => "concolic",
+            Self::Abstract => "abstract",
+            Self::NirLowering => "nir_lowering",
+            Self::PcodeOptimizer => "pcode_optimizer",
+            Self::NirNormalization => "nir_normalization",
+            Self::Dir => "dir",
+            Self::Solver => "solver",
+        }
+    }
+}
+
+impl fmt::Display for SemanticBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// How an intrinsic contract's semantics were established.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SemanticProvenance {
     Declared,
-    ExternallyDocumented { reference: String },
-    Inferred { source: String },
-    VerifiedImplementation { backend: String, witness: String },
+    ExternallyDocumented {
+        reference: String,
+    },
+    Inferred {
+        source: String,
+    },
+    /// Verified on `backend` only; `witness` is the independent evidence.
+    VerifiedImplementation {
+        backend: SemanticBackend,
+        witness: String,
+    },
 }
 
-/// Whether a backend provides an executable/semantic implementation for the intrinsic.
+/// Whether one backend provides an executable/semantic implementation for the intrinsic.
+///
+/// A value always describes a single backend (the one it names, or the one the table it sits in
+/// belongs to); it is never a statement about the others.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ImplementationAvailability {
     Unimplemented,
     DeclaredOnly,
-    AvailableUnverified { backend: String },
-    Verified { backend: String },
+    AvailableUnverified { backend: SemanticBackend },
+    Verified { backend: SemanticBackend },
 }
 
-/// Backend-reported implementation capabilities used to verify or downgrade declarations.
+impl ImplementationAvailability {
+    /// The backend this availability names, if it names one.
+    #[must_use]
+    pub fn named_backend(&self) -> Option<SemanticBackend> {
+        match self {
+            Self::AvailableUnverified { backend } | Self::Verified { backend } => Some(*backend),
+            Self::Unimplemented | Self::DeclaredOnly => None,
+        }
+    }
+}
+
+/// Backend-reported implementation capabilities, kept **per backend**.
+///
+/// Entries are keyed by `(backend, language id or family, userop name)`. Every query names the
+/// backend it asks about and sees only that backend's entries; a `Verified` entry for
+/// [`SemanticBackend::Concrete`] leaves every other backend at [`ImplementationAvailability::DeclaredOnly`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackendIntrinsicCapabilities {
-    capabilities: BTreeMap<(String, String), ImplementationAvailability>,
+    capabilities: BTreeMap<(SemanticBackend, String, String), ImplementationAvailability>,
 }
 
 impl BackendIntrinsicCapabilities {
@@ -461,55 +567,70 @@ impl BackendIntrinsicCapabilities {
         Self::default()
     }
 
+    /// Record `availability` of `name` on `backend`. An availability that names a backend must
+    /// name `backend`: a table entry cannot speak for a different one.
     pub fn register(
         &mut self,
+        backend: SemanticBackend,
         language_family_or_id: impl Into<String>,
         name: impl Into<String>,
         availability: ImplementationAvailability,
-    ) {
-        self.capabilities
-            .insert((language_family_or_id.into(), name.into()), availability);
-    }
-
-    /// Whether any entry claims `Verified` support. With none, no declaration can be proof
-    /// eligible, so consumers may skip building a registry whose answer is already known.
-    #[must_use]
-    pub fn any_verified(&self) -> bool {
-        self.capabilities
-            .values()
-            .any(|a| matches!(a, ImplementationAvailability::Verified { .. }))
-    }
-
-    #[must_use]
-    pub fn availability_for(&self, language_id: &str, name: &str) -> ImplementationAvailability {
-        if let Some(exact) = self
-            .capabilities
-            .get(&(language_id.to_string(), name.to_string()))
+    ) -> Result<(), ContractViolation> {
+        let name = name.into();
+        if let Some(named) = availability.named_backend()
+            && named != backend
         {
-            return exact.clone();
+            return Err(ContractViolation::BackendMismatch {
+                name,
+                expected: backend,
+                found: named,
+            });
         }
-        let family = language_family(language_id);
-        if let Some(by_family) = self
-            .capabilities
-            .get(&(family.to_string(), name.to_string()))
-        {
-            return by_family.clone();
-        }
-        ImplementationAvailability::DeclaredOnly
+        self.capabilities
+            .insert((backend, language_family_or_id.into(), name), availability);
+        Ok(())
+    }
+
+    /// Whether `backend` has any entry claiming `Verified` support. With none, no declaration on
+    /// that backend can be proof eligible, so consumers may skip building a registry whose answer
+    /// is already known.
+    #[must_use]
+    pub fn any_verified_on(&self, backend: SemanticBackend) -> bool {
+        self.capabilities.iter().any(|((b, _, _), a)| {
+            *b == backend && matches!(a, ImplementationAvailability::Verified { .. })
+        })
+    }
+
+    /// What `backend` provides for `name` under `language_id` (exact id first, then its family),
+    /// or `DeclaredOnly` when that backend has no entry.
+    #[must_use]
+    pub fn availability_on(
+        &self,
+        backend: SemanticBackend,
+        language_id: &str,
+        name: &str,
+    ) -> ImplementationAvailability {
+        let get = |lang: &str| {
+            self.capabilities
+                .get(&(backend, lang.to_string(), name.to_string()))
+        };
+        get(language_id)
+            .or_else(|| get(language_family(language_id)))
+            .cloned()
+            .unwrap_or(ImplementationAvailability::DeclaredOnly)
     }
 
     #[must_use]
-    pub fn supports_verified(&self, language_id: &str, name: &str) -> Option<&str> {
-        match self
-            .capabilities
-            .get(&(language_id.to_string(), name.to_string()))
-            .or_else(|| {
-                self.capabilities
-                    .get(&(language_family(language_id).to_string(), name.to_string()))
-            }) {
-            Some(ImplementationAvailability::Verified { backend }) => Some(backend.as_str()),
-            _ => None,
-        }
+    pub fn supports_verified_on(
+        &self,
+        backend: SemanticBackend,
+        language_id: &str,
+        name: &str,
+    ) -> bool {
+        matches!(
+            self.availability_on(backend, language_id, name),
+            ImplementationAvailability::Verified { .. }
+        )
     }
 }
 
@@ -657,6 +778,12 @@ pub enum ContractViolation {
     UnsupportedForProof {
         name: String,
     },
+    /// A capability or declaration for one backend names another.
+    BackendMismatch {
+        name: String,
+        expected: SemanticBackend,
+        found: SemanticBackend,
+    },
 }
 
 impl fmt::Display for ContractViolation {
@@ -726,6 +853,14 @@ impl fmt::Display for ContractViolation {
             Self::UnsupportedForProof { name } => {
                 write!(f, "userop '{name}' is unsupported for proof")
             }
+            Self::BackendMismatch {
+                name,
+                expected,
+                found,
+            } => write!(
+                f,
+                "userop '{name}' is recorded for backend '{expected}' but names backend '{found}'"
+            ),
         }
     }
 }
@@ -756,6 +891,10 @@ pub enum CheckedIntrinsicOutcome {
 /// Scoped, immutable-at-query-time table mapping userop IDs/names to checked contracts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntrinsicRegistry {
+    /// The backend this table's availability and provenance are about. A declaration that names
+    /// another backend is rejected at [`Self::register`]; capabilities are read for this backend
+    /// only ([`Self::validate_against_backend`]).
+    backend: SemanticBackend,
     scope: IntrinsicScope,
     userop_names: BTreeMap<u32, String>,
     by_id: BTreeMap<u32, IntrinsicDeclaration>,
@@ -765,14 +904,24 @@ pub struct IntrinsicRegistry {
 
 impl IntrinsicRegistry {
     #[must_use]
-    pub fn new(scope: IntrinsicScope, userop_names: BTreeMap<u32, String>) -> Self {
+    pub fn new(
+        backend: SemanticBackend,
+        scope: IntrinsicScope,
+        userop_names: BTreeMap<u32, String>,
+    ) -> Self {
         Self {
+            backend,
             scope,
             userop_names,
             by_id: BTreeMap::new(),
             by_name: HashMap::new(),
             ambiguous_names: HashMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn backend(&self) -> SemanticBackend {
+        self.backend
     }
 
     #[must_use]
@@ -797,6 +946,22 @@ impl IntrinsicRegistry {
 
     pub fn register(&mut self, decl: IntrinsicDeclaration) -> Result<(), ContractViolation> {
         decl.validate()?;
+        let provenance_backend = match &decl.provenance {
+            SemanticProvenance::VerifiedImplementation { backend, .. } => Some(*backend),
+            _ => None,
+        };
+        for named in [decl.availability.named_backend(), provenance_backend]
+            .into_iter()
+            .flatten()
+        {
+            if named != self.backend {
+                return Err(ContractViolation::BackendMismatch {
+                    name: decl.identity.name,
+                    expected: self.backend,
+                    found: named,
+                });
+            }
+        }
         if decl.identity.scope.language_id != self.scope.language_id {
             return Err(ContractViolation::LanguageMismatch {
                 expected: self.scope.language_id.clone(),
@@ -844,7 +1009,10 @@ impl IntrinsicRegistry {
         Ok(())
     }
 
-    /// Re-check every declaration against actual backend capabilities.
+    /// Re-check every declaration against this registry's backend's capabilities.
+    ///
+    /// Only entries for [`Self::backend`] are consulted: another backend being `Verified` for the
+    /// same userop never supports (or downgrades) this one.
     ///
     /// Absence of a verified backend implementation can never upgrade assurance: any declaration
     /// claiming `VerifiedImplementation` without matching `Verified` backend support is downgraded
@@ -855,8 +1023,11 @@ impl IntrinsicRegistry {
     ) -> Vec<ContractViolation> {
         let mut issues = Vec::new();
         for decl in self.by_id.values_mut() {
-            let backend_avail =
-                capabilities.availability_for(&self.scope.language_id, &decl.identity.name);
+            let backend_avail = capabilities.availability_on(
+                self.backend,
+                &self.scope.language_id,
+                &decl.identity.name,
+            );
             let claims_verified = matches!(
                 (&decl.provenance, &decl.availability),
                 (

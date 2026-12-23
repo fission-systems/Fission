@@ -71,6 +71,11 @@ impl WindowsDebugger {
         }
         let mut buf = [0u8; 8];
         let mut read = 0usize;
+        // SAFETY: `h_process` is the open process handle the caller passes in. The destination is
+        // the local 8-byte array `buf`, and `8` is its length; `read` is a local `usize`. The
+        // address names memory in the debuggee, is passed as an integer-cast pointer and is never
+        // dereferenced in this process; a failed or short read comes back as an error or a small
+        // `read`, both handled below.
         let ok = unsafe {
             ReadProcessMemory(
                 h_process,
@@ -89,6 +94,10 @@ impl WindowsDebugger {
         }
         let mut raw = [0u8; 512];
         let mut read2 = 0usize;
+        // SAFETY: As above: `h_process` is the open handle passed in, the destination is the local
+        // array `raw` and `512` is its length, `read2` is a local `usize`. `name_addr` is an
+        // address in the debuggee and is never dereferenced here. Only `raw[..read2]` is used
+        // afterwards.
         let ok2 = unsafe {
             ReadProcessMemory(
                 h_process,
@@ -180,6 +189,9 @@ impl WindowsDebugger {
 
     /// Suspend a thread by ID. Returns the previous suspend count.
     pub fn suspend_thread(&mut self, thread_id: u32) -> FissionResult<u32> {
+        // SAFETY: `OpenThread` takes no pointers and its handle `h` is used only inside this block:
+        // it is passed to `SuspendThread` and then closed by `CloseHandle` on every path after the
+        // `?` (when `OpenThread` fails there is no handle to close).
         unsafe {
             let h = OpenThread(THREAD_ALL_ACCESS, false, thread_id)
                 .map_err(|e| FissionError::debug(format!("OpenThread failed: {:?}", e)))?;
@@ -200,6 +212,8 @@ impl WindowsDebugger {
 
     /// Resume a thread by ID. Returns the previous suspend count.
     pub fn resume_thread(&mut self, thread_id: u32) -> FissionResult<u32> {
+        // SAFETY: Same as `suspend_thread`: the handle `h` comes from `OpenThread`, is used only
+        // for `ResumeThread` and is closed by `CloseHandle` on every path after the `?`.
         unsafe {
             let h = OpenThread(THREAD_ALL_ACCESS, false, thread_id)
                 .map_err(|e| FissionError::debug(format!("OpenThread failed: {:?}", e)))?;
@@ -230,7 +244,13 @@ impl WindowsDebugger {
         let mut total: usize = 0;
         let mut addr = base_address;
         loop {
+            // SAFETY: `MEMORY_BASIC_INFORMATION` holds only integers and raw pointers, so the all-
+            // zero bit pattern is a valid value.
             let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: `h_process` is the open handle held in `self.process_handle`. `mbi` is a
+            // local out-structure and the length passed is `size_of::<MEMORY_BASIC_INFORMATION>()`.
+            // `addr` names memory in the debuggee and is passed as an integer-cast pointer, never
+            // dereferenced here.
             let ret = unsafe {
                 VirtualQueryEx(
                     h_process,

@@ -70,6 +70,7 @@ mod tests {
             global_symbols: HashMap::new(),
             global_symbol_sizes: HashMap::new(),
             relocation_symbols: HashMap::new(),
+            pool_records: Vec::new(),
             loader_symbols: Vec::new(),
             user_signatures: Default::default(),
             user_comments: Default::default(),

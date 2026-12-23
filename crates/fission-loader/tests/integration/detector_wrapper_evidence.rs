@@ -222,7 +222,7 @@ fn packer_names_as_data_are_not_evidence_of_packing() {
 
 fn upx_fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/upx")
+        .join("fixtures/upx")
         .join(name)
 }
 

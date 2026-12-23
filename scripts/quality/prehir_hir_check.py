@@ -52,7 +52,7 @@ This script's first real run (2026-07-19) caught exactly this class of
 bug for real: `pre_c_init` (mingw CRT startup, present in every corpus
 binary) had a `goto` into a labeled block that structuring's HIR
 *printer*-facing presentation pass (`prune_unreachable_after_total_
-return` in `fission-pcode/src/render/presentation/mod.rs`) discarded
+return` in `fission-presentation/src/lib.rs`) discarded
 because the block was laid out textually after an unconditional
 `return` -- correct for genuinely dead code, wrong when a `goto`
 elsewhere still targets it. Fixed by making that pass keep any trailing

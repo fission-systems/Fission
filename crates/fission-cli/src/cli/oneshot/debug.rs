@@ -364,6 +364,11 @@ fn print_hex_dump(addr: u64, data: &[u8], json: bool) {
 
 pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
     let emulator = args.emulator;
+    let remote_target = args
+        .target
+        .as_deref()
+        .map(fission_dynamic::debug::GdbRemoteTarget::parse_url)
+        .transpose()?;
     let build_session = || {
         let mut builder = fission_dynamic::debug::DebugSession::new();
         if emulator {
@@ -387,6 +392,10 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
     };
     let attach_active = || -> Result<(DebugStateFile, fission_dynamic::debug::DebugSession)> {
         anyhow::ensure!(
+            remote_target.is_none(),
+            "Remote gdb-remote sessions exist only inside one `debug --target <url> session` invocation"
+        );
+        anyhow::ensure!(
             !emulator,
             "Emulated debug sessions exist only in the process that launched them"
         );
@@ -395,12 +404,28 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         Ok((state, session))
     };
 
+    if remote_target.is_some()
+        && !matches!(
+            args.command,
+            DebugCommand::Capabilities(_) | DebugCommand::Session(_)
+        )
+    {
+        anyhow::bail!(
+            "`--target` requires `debug --target <url> session` (or `capabilities`): \
+             remote RSP connections live for the duration of one session"
+        );
+    }
+
     match args.command {
         DebugCommand::Capabilities(capability_args) => {
             // Constructing a backend is side-effect free. In particular, this
-            // path never launches or attaches to a target.
-            let session = build_session();
-            let report = session.debugger.capabilities();
+            // path never launches, attaches, or opens a network socket.
+            let report = if remote_target.is_some() {
+                use fission_dynamic::debug::ExecutionBackend;
+                fission_dynamic::debug::GdbRemoteBackend::new().capabilities()
+            } else {
+                build_session().debugger.capabilities()
+            };
             if capability_args.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -547,6 +572,12 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         }
 
         DebugCommand::Read(args) => {
+            if args.partial {
+                anyhow::bail!(
+                    "`read --partial` names the unmapped ranges of an emulated machine, which \
+                     exists only inside one session: run it in `debug --emulator session`"
+                );
+            }
             let (_, session) = attach_active()?;
             let mem = session.debugger.read_memory(args.addr, args.size)?;
             print_hex_dump(args.addr, &mem, args.json);
@@ -635,7 +666,18 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         }
 
         DebugCommand::Init(args) => {
-            let mut session = build_session();
+            let guest_stdin =
+                super::debug_session::read_guest_stdin(args.stdin.as_deref(), emulator)?;
+            let mut session = {
+                let mut builder = fission_dynamic::debug::DebugSession::new();
+                if emulator {
+                    builder = builder.with_emulator();
+                    if let Some(bytes) = guest_stdin {
+                        builder = builder.with_emulator_stdin(bytes);
+                    }
+                }
+                builder.build()
+            };
             let pid = session.launch(&args.path, &args.args)?;
 
             let state = DebugStateFile {
@@ -1125,7 +1167,27 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
             "`back-step` and `seek` move a recorded execution, which exists only inside \
              one session: run them in `debug --emulator session --record`"
         ),
-        DebugCommand::Session(args) => super::debug_session::run_session(args, emulator),
+        // The shadow call stack is the emulated machine's, and that machine
+        // lives only inside one session.
+        DebugCommand::Backtrace(_) => anyhow::bail!(
+            "`backtrace` reads the call stack of a live emulated machine, which exists only \
+             inside one session: run it in `debug --emulator session`"
+        ),
+        DebugCommand::Output(_) => anyhow::bail!(
+            "`output` reads what the emulated program wrote, which exists only inside one \
+             session: run it in `debug --emulator session`"
+        ),
+        DebugCommand::Maps(_) => anyhow::bail!(
+            "`maps` lists the emulated machine's mappings, which exist only inside one \
+             session: run it in `debug --emulator session`"
+        ),
+        DebugCommand::ReverseContinue(_) => anyhow::bail!(
+            "`reverse-continue` searches a recorded execution, which exists only inside one \
+             session: run it in `debug --emulator session --record`"
+        ),
+        DebugCommand::Session(args) => {
+            super::debug_session::run_session(args, emulator, remote_target)
+        }
 
         DebugCommand::Imports(args) => {
             let (_, session) = attach_active()?;

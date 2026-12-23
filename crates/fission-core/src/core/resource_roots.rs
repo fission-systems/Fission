@@ -488,8 +488,35 @@ pub fn resolve_signatures_base_from_roots(
 ) -> Option<PathBuf> {
     roots
         .into_iter()
-        .filter(|root| root.exists())
         .find_map(|root| signatures_base_from_bundle_root(&root))
+}
+
+#[must_use]
+pub fn functions_dir_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
+    let dir = bundle_root.join("databases").join("functions");
+    dir.is_dir().then_some(dir)
+}
+
+#[must_use]
+pub fn resolve_functions_dir_from_roots(
+    roots: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    roots
+        .into_iter()
+        .find_map(|root| functions_dir_from_bundle_root(&root))
+}
+
+#[must_use]
+pub fn types_dir_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
+    let dir = bundle_root.join("databases").join("types");
+    dir.is_dir().then_some(dir)
+}
+
+#[must_use]
+pub fn resolve_types_dir_from_roots(roots: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    roots
+        .into_iter()
+        .find_map(|root| types_dir_from_bundle_root(&root))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -508,6 +535,10 @@ pub struct ResourceAvailability {
     pub win32_typeinfo_present: bool,
     pub fid_dir: Option<String>,
     pub fid_present: bool,
+    pub functions_dir: Option<String>,
+    pub functions_present: bool,
+    pub types_dir: Option<String>,
+    pub types_present: bool,
     pub fidb_java_dir: Option<String>,
     pub fidb_java_present: bool,
     pub die_dir: Option<String>,
@@ -539,6 +570,10 @@ pub struct ResourceStatusSnapshot {
     pub resources: ResourceAvailability,
     /// Directories named by `--signature-path` / `FISSION_SIGNATURE_PATH`.
     pub signature_paths: Vec<SignaturePathStatus>,
+    /// Active `fission.toml` path (`FISSION_CONFIG` or standard search), if any.
+    pub config_file: Option<String>,
+    /// User cache directory used by Fission (`XDG_CACHE_HOME` / platform cache).
+    pub cache_dir: Option<String>,
 }
 
 /// One user-supplied signature directory and what was found in it.
@@ -548,6 +583,9 @@ pub struct SignaturePathStatus {
     pub exists: bool,
     /// FID databases the loaders would open from it.
     pub fid_databases: usize,
+    /// IDA FLIRT `.sig` files in it. Counted by extension; whether each one
+    /// parses and applies to a program is decided when a program is analysed.
+    pub flirt_signatures: usize,
 }
 
 #[must_use]
@@ -632,6 +670,10 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         win32_typeinfo_dir,
         fid_dir: cfg.fid_dir.as_ref().map(path_display),
         fid_present: cfg.fid_dir.as_ref().is_some_and(|p| p.exists()),
+        functions_dir: cfg.functions_dir.as_ref().map(path_display),
+        functions_present: cfg.functions_dir.as_ref().is_some_and(|p| p.exists()),
+        types_dir: cfg.types_dir.as_ref().map(path_display),
+        types_present: cfg.types_dir.as_ref().is_some_and(|p| p.exists()),
         fidb_java_dir: cfg.fidb_java_dir.as_ref().map(path_display),
         fidb_java_present: cfg.fidb_java_dir.as_ref().is_some_and(|p| p.exists()),
         die_dir: cfg.die_dir.as_ref().map(path_display),
@@ -655,9 +697,12 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
             path: path_display(&dir),
             exists: dir.is_dir(),
             fid_databases: PathConfig::fid_databases_in_dir(&dir).len(),
+            flirt_signatures: PathConfig::flirt_signatures_in_dir(&dir).len(),
         })
         .collect();
     let resource_manifest = manifest_status(resolved_bundle_root().as_deref(), &build);
+    let config_file = crate::core::toml_config::TomlConfig::config_file_path().map(path_display);
+    let cache_dir = fission_cache_dir().map(path_display);
     ResourceStatusSnapshot {
         build,
         resource_manifest,
@@ -665,6 +710,8 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         resource_roots: roots,
         resources,
         signature_paths,
+        config_file,
+        cache_dir,
     }
 }
 
@@ -823,6 +870,22 @@ mod resource_bundle_tests {
         for name in names {
             fs::write(dir.join(name), b"x").unwrap();
         }
+    }
+
+    #[test]
+    fn a_directory_lists_flirt_signature_files_by_extension_in_order() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        touch(
+            dir.path(),
+            &["z.sig", "a.sig", "M.SIG", "notes.sig.txt", "sig", "b.fidbf"],
+        );
+        fs::create_dir(dir.path().join("dir.sig")).unwrap();
+        let names: Vec<String> = PathConfig::flirt_signatures_in_dir(dir.path())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Case-insensitive extension; a directory or a longer suffix is not a `.sig`.
+        assert_eq!(names, ["M.SIG", "a.sig", "z.sig"]);
     }
 
     #[test]
@@ -1035,7 +1098,7 @@ mod resource_bundle_tests {
         let ghidra = dir.path().join("ghidra-data");
         fs::create_dir_all(specs.join("languages")).unwrap();
         fs::create_dir_all(&ghidra).unwrap();
-        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of these env vars in tests.
+        // SAFETY: serialized by `resource_env_lock()`; no concurrent readers of these env vars in tests.
         unsafe {
             std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &specs);
             std::env::set_var("FISSION_GHIDRA_DATA_DIR", &ghidra);
@@ -1046,6 +1109,8 @@ mod resource_bundle_tests {
         fs::create_dir_all(specs.join("compiled")).unwrap();
         crate::core::resources::write_embedded_ghidra_data(&ghidra);
         let complete = require_runtime_resources();
+        // SAFETY: same test, still holding `resource_env_lock()`; no other test changes these
+        // variables meanwhile.
         unsafe {
             std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
             std::env::remove_var("FISSION_GHIDRA_DATA_DIR");
@@ -1147,7 +1212,7 @@ mod resource_bundle_tests {
         let stale = dir.path().join("fission").join("resources");
         fs::create_dir_all(stale.join("ghidra-data").join("Ghidra").join("Features")).unwrap();
         let previous = std::env::var_os("XDG_DATA_HOME");
-        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of this env var in tests.
+        // SAFETY: serialized by `resource_env_lock()`; no concurrent readers of this env var in tests.
         unsafe {
             std::env::set_var("XDG_DATA_HOME", dir.path());
             std::env::remove_var("FISSION_GHIDRA_DATA_DIR");
@@ -1159,6 +1224,8 @@ mod resource_bundle_tests {
         set_cli_resource_bundle_root(Some(stale.clone()));
         let explicit = find_ghidra_data_dir();
         set_cli_resource_bundle_root(None);
+        // SAFETY: same test, still holding `resource_env_lock()`, which every test that changes
+        // these variables takes.
         unsafe {
             match previous {
                 Some(v) => std::env::set_var("XDG_DATA_HOME", v),
@@ -1184,13 +1251,14 @@ mod resource_bundle_tests {
         let sig = dir.path().join("signatures");
         fs::create_dir_all(&sig).unwrap();
 
-        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of this env var in tests.
+        // SAFETY: serialized by `resource_env_lock()`; no concurrent readers of this env var in tests.
         unsafe {
             std::env::set_var("FISSION_RESOURCE_ROOT", dir.path());
         }
         let cfg = PathConfig::detect();
         assert_eq!(cfg.signatures_base.as_ref(), Some(&sig));
 
+        // SAFETY: same test, still holding `resource_env_lock()`.
         unsafe {
             std::env::remove_var("FISSION_RESOURCE_ROOT");
         }
@@ -1335,7 +1403,7 @@ mod resource_bundle_tests {
         fs::create_dir_all(stale.join("languages")).unwrap();
         fs::create_dir_all(stale.join("compiled")).unwrap();
         set_cli_resource_bundle_root(None);
-        // SAFETY: serialized by `DETECT_LOCK`.
+        // SAFETY: serialized by `resource_env_lock()`.
         unsafe {
             std::env::remove_var("FISSION_RESOURCE_ROOT");
             std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
@@ -1346,6 +1414,7 @@ mod resource_bundle_tests {
             "the stale bundle is an ambient root"
         );
         let resolved = find_sleigh_specs_root();
+        // SAFETY: same test, still holding `resource_env_lock()`.
         unsafe { std::env::remove_var("XDG_DATA_HOME") };
         assert_ne!(
             resolved, stale,

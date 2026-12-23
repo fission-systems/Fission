@@ -229,7 +229,11 @@ impl PeLoader {
             ),
         };
         ensure_image_base_is_mappable(image_base)?;
-        let entry_point = image_base + u64::from(entry_rva);
+        let entry_point = if entry_rva == 0 {
+            0
+        } else {
+            image_base + u64::from(entry_rva)
+        };
 
         let spec_started = std::time::Instant::now();
         let (architecture, load_spec) =
@@ -273,13 +277,13 @@ impl PeLoader {
                 .unwrap_or((0, 0)),
         };
 
-        let mut export_forwarders = Vec::new();
+        let mut export_symbols = Vec::new();
         if export_dir_rva != 0 {
             if let Ok((mut exports, forwarders)) =
                 loader.parse_exports(export_dir_rva, export_dir_size, image_base)
             {
                 functions_info.append(&mut exports);
-                export_forwarders = forwarders;
+                export_symbols = forwarders;
             }
         }
         tracing::debug!(
@@ -588,6 +592,16 @@ impl PeLoader {
             &mingw_facts.relocation_use_sites,
         ));
 
+        // Preserve data export names in the global lookup as well as the
+        // loader symbol inventory; prefer more specific existing symbols.
+        for symbol in &export_symbols {
+            if symbol.kind == crate::loader::types::LoaderSymbolKind::Data {
+                global_symbols
+                    .entry(symbol.address)
+                    .or_insert_with(|| symbol.name.clone());
+            }
+        }
+
         let build_started = std::time::Instant::now();
         let mut builder = LoadedBinaryBuilder::new(path, data)
             .format("PE")
@@ -602,7 +616,7 @@ impl PeLoader {
             .add_iat_symbols(iat_symbols)
             .add_global_symbols(global_symbols)
             .add_loader_symbols(loader_symbols)
-            .add_loader_symbols(export_forwarders)
+            .add_loader_symbols(export_symbols)
             .add_inferred_types(header_types)
             .add_relocations(relocations)
             .add_relocation_symbols(relocation_symbols)
@@ -615,7 +629,7 @@ impl PeLoader {
         let mut res = builder.build()?;
         function_candidates
             .retain(|candidate| !res.function_addr_index.contains_key(&candidate.address));
-        res.function_candidates = function_candidates;
+        res.function_candidates = std::sync::Arc::new(function_candidates);
         tracing::debug!(
             "[PE Profiler] LoadedBinaryBuilder::build took: {:?}",
             build_started.elapsed()
@@ -959,8 +973,8 @@ impl<'a> PeLoaderImpl<'a> {
         None
     }
 
-    /// Every export of the image, named or by ordinal: code exports as
-    /// functions, forwarders as loader symbols.
+    /// Every mapped export of the image, named or by ordinal: executable
+    /// exports as functions, data and forwarders as loader symbols.
     ///
     /// `dir_size` is the export data directory's size: an address-table entry
     /// that points back *inside* the directory is a forwarder (a string naming
@@ -1002,18 +1016,35 @@ impl<'a> PeLoaderImpl<'a> {
         };
 
         let mut functions = Vec::new();
-        let mut forwarders = Vec::new();
-        let mut push_forwarder = |name: String, func_rva: u32| {
-            forwarders.push(crate::loader::types::LoaderSymbolInfo {
-                address: image_base + u64::from(func_rva),
-                name,
-                kind: crate::loader::types::LoaderSymbolKind::ExportForwarder,
-                origin: "pe-export-table".to_string(),
-            });
-        };
+        let mut export_symbols = Vec::new();
         // Indices (into the address table) that a name points at.
         let mut named = std::collections::HashSet::new();
         let mut push_export = |this: &Self, name: String, func_rva: u32| {
+            let address = image_base + u64::from(func_rva);
+            let kind = if is_forwarder(func_rva) {
+                Some(crate::loader::types::LoaderSymbolKind::ExportForwarder)
+            } else if !this.executable_section_contains(address) {
+                // An EAT entry can name data, including zero-filled storage.
+                // An unmapped RVA does not establish a symbol or a function.
+                if !this.sections.iter().any(|section| {
+                    address >= section.virtual_address
+                        && address - section.virtual_address < section.virtual_size
+                }) {
+                    return;
+                }
+                Some(crate::loader::types::LoaderSymbolKind::Data)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                export_symbols.push(crate::loader::types::LoaderSymbolInfo {
+                    address,
+                    name,
+                    kind,
+                    origin: "pe-export-table".to_string(),
+                });
+                return;
+            }
             let thunk_target = this.exact_relative_jump_export_target(func_rva, image_base);
             let is_thunk_like = thunk_target.is_some();
             functions.push(crate::loader::types::FunctionInfo {
@@ -1079,10 +1110,6 @@ impl<'a> PeLoaderImpl<'a> {
                     if func_rva == 0 {
                         continue;
                     }
-                    if is_forwarder(func_rva) {
-                        push_forwarder(name, func_rva);
-                        continue;
-                    }
                     push_export(self, name, func_rva);
                 }
             }
@@ -1101,14 +1128,10 @@ impl<'a> PeLoaderImpl<'a> {
                 continue;
             }
             let ordinal = export_dir.ordinal_base.wrapping_add(func_idx);
-            if is_forwarder(func_rva) {
-                push_forwarder(format!("Ordinal_{ordinal}"), func_rva);
-                continue;
-            }
             push_export(self, format!("Ordinal_{ordinal}"), func_rva);
         }
 
-        Ok((functions, forwarders))
+        Ok((functions, export_symbols))
     }
 
     fn parse_imports(
@@ -1841,6 +1864,12 @@ mod tests {
             panic!("PE parsing should succeed")
         };
         assert_eq!(bin.format, "PE");
+        assert_eq!(bin.declared_entry_point(), None);
+        assert!(
+            !bin.functions
+                .iter()
+                .any(|function| function.origin.as_deref() == Some("pe-entry"))
+        );
         assert_eq!(bin.sections.len(), 1);
         assert_eq!(bin.sections[0].name, ".text");
         assert_eq!(bin.sections[0].is_executable, true);
@@ -2006,16 +2035,28 @@ mod tests {
             let at = file(name_rva);
             data[at..at + name.len()].copy_from_slice(name.as_bytes());
         }
-        let sections = vec![SectionInfo {
-            name: ".edata".to_string(),
-            virtual_address: image_base + 0x1000,
-            virtual_size: 0x400,
-            file_offset: 0x200,
-            file_size: 0x400,
-            is_executable: false,
-            is_readable: true,
-            is_writable: false,
-        }];
+        let sections = vec![
+            SectionInfo {
+                name: ".edata".to_string(),
+                virtual_address: image_base + 0x1000,
+                virtual_size: 0x400,
+                file_offset: 0x200,
+                file_size: 0x400,
+                is_executable: false,
+                is_readable: true,
+                is_writable: false,
+            },
+            SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: image_base + 0x2000,
+                virtual_size: 0x200,
+                file_offset: 0x600,
+                file_size: 0x200,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            },
+        ];
         (data, sections)
     }
 
@@ -2080,6 +2121,34 @@ mod tests {
                     0x1_4000_10b0,
                     LoaderSymbolKind::ExportForwarder
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn pe_data_exports_are_not_functions() {
+        let (data, sections) =
+            export_fixture(5, &[0x2000, 0x1200, 0x1210], &[("Code", 0), ("Value", 1)]);
+        let loader = PeLoaderImpl {
+            data: &data,
+            sections: &sections,
+            is_64bit: true,
+            language_id: "x86:LE:64:default".to_string(),
+        };
+        let (functions, symbols) = loader
+            .parse_exports(0x1000, 0x100, 0x1_4000_0000)
+            .expect("parse exports");
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].name, "Code");
+        let data_exports: Vec<_> = symbols
+            .iter()
+            .map(|symbol| (symbol.name.as_str(), symbol.address, symbol.kind))
+            .collect();
+        assert_eq!(
+            data_exports,
+            [
+                ("Value", 0x1_4000_1200, LoaderSymbolKind::Data),
+                ("Ordinal_7", 0x1_4000_1210, LoaderSymbolKind::Data),
             ]
         );
     }

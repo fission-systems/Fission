@@ -12,12 +12,14 @@
 #![cfg(feature = "interactive_runtime")]
 
 use fission_dynamic::debug::emulator_backend::EmulatorBackend;
+use fission_dynamic::debug::session_json::{backtrace_json, backtrace_payload};
 use fission_dynamic::debug::traits::ExecutionBackend;
+use fission_emulator::call_stack::{CallFrame, FrameOrigin};
 
 fn fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_static_printf_malloc.elf"
+        "/../fission-emulator/fixtures/x64_static_printf_malloc.elf"
     )
     .to_string()
 }
@@ -230,10 +232,11 @@ fn a_failed_step_over_leaves_no_breakpoint_behind() {
     backend.launch(&fixture(), &[]).expect("launch");
     let pc = walk_to_a_call(&mut backend).address;
 
-    // A direct call whose target nothing maps: `call rel32` to 0x7000_0000_0000.
-    let unmapped: u64 = 0x7000_0000_0000;
-    assert!(backend.read_memory(unmapped, 1).is_err());
-    let rel = (unmapped as i64 - (pc as i64 + 5)) as i32;
+    // A direct call to bytes that do not decode (`push es`, invalid in 64-bit
+    // mode) just past it: the run fails inside the callee. (A callee nothing
+    // maps is no longer a failure: the guest gets SIGSEGV, as on Linux.)
+    let target = pc + 16;
+    let rel = (target as i64 - (pc as i64 + 5)) as i32;
     let mut call = vec![0xE8];
     call.extend_from_slice(&rel.to_le_bytes());
     // The code page is read-only to the guest; this is the test planting an
@@ -245,8 +248,11 @@ fn a_failed_step_over_leaves_no_breakpoint_behind() {
         emu.state
             .write_space(ram, pc, &call)
             .expect("patch the call");
+        emu.state
+            .write_space(ram, target, &[0x06, 0x06])
+            .expect("patch the callee");
         emu.state.enforce_page_faults = enforce;
-        emu.invalidate_translations(pc, call.len());
+        emu.invalidate_translations(pc, 18);
     }
     let shape = backend
         .emulator
@@ -266,7 +272,7 @@ fn a_failed_step_over_leaves_no_breakpoint_behind() {
     let result = backend.step_over();
     assert!(
         result.is_err(),
-        "a call into unmapped memory completed: {result:?}"
+        "a call into undecodable code completed: {result:?}"
     );
     assert!(
         !breakpoints(&backend).contains(&fall_through),
@@ -436,7 +442,7 @@ fn sparse_emulator_read_preserves_observed_bytes_and_tags_unmapped_and_budget_ga
 fn aarch64_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/aarch64_control_flow.elf"
+        "/../fission-emulator/fixtures/aarch64_control_flow.elf"
     )
     .to_string()
 }
@@ -741,4 +747,443 @@ fn set_registers_atomic_failure_and_ttd_future_invalidation_after_rewind() {
         ttd.get_snapshot(max_recorded).is_none(),
         "stale snapshot at step {max_recorded} survived invalidation"
     );
+}
+
+/// A debug session stops at a call no stub answers, names it, and stops at
+/// it again on the next `continue` instead of making up a return value.
+#[test]
+fn backend_stop_reason_names_unimplemented_call() {
+    use fission_dynamic::debug::session_json::event_json;
+    use fission_dynamic::debug::types::DebugEvent;
+    const MISSING: &str = "no_such_libc_function";
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
+    );
+    let mut backend = EmulatorBackend::new();
+    backend.launch(fixture, &[]).expect("launch");
+    // No stub answers the program's `puts` once it is renamed.
+    let emu = backend.emulator.as_mut().expect("emulator");
+    let slot = emu
+        .binary
+        .inner()
+        .iat_symbols
+        .iter()
+        .find(|(_, name)| name.as_str() == "puts")
+        .map(|(slot, _)| *slot)
+        .expect("puts import");
+    emu.binary
+        .inner_mut()
+        .iat_symbols
+        .insert(slot, MISSING.to_string());
+    drain_events(&mut backend);
+
+    backend.continue_execution().expect("continue");
+    assert_eq!(
+        backend.stop_reason().as_deref(),
+        Some("unimplemented:no_such_libc_function")
+    );
+    let events = drain_events(&mut backend);
+    let call = events
+        .iter()
+        .find(|e| matches!(e, DebugEvent::UnimplementedCall { .. }))
+        .unwrap_or_else(|| panic!("no unimplemented_call event in {events:?}"));
+    let json = event_json(call);
+    assert_eq!(json["event"], "unimplemented_call");
+    assert_eq!(json["name"], MISSING);
+    // The `call` instruction itself (`objdump -d`: `call 1001490 <puts@plt>`
+    // at 0x1001456), not the PLT `jmp` at 0x1001490 the call went through.
+    assert_eq!(json["address"], "0x1001456");
+
+    backend.continue_execution().expect("continue again");
+    assert_eq!(
+        backend.stop_reason().as_deref(),
+        Some("unimplemented:no_such_libc_function"),
+        "the same call stops again"
+    );
+}
+
+/// A return through an overwritten return address ends the session with
+/// `SIGSEGV`, as the program does natively, not with an emulator error.
+#[test]
+fn backend_stop_reason_is_sigsegv_after_a_fetch_fault() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/compress_o2_stripped.elf"
+    );
+    let mut backend = EmulatorBackend::new();
+    backend
+        .launch(fixture, &["A".repeat(1500)])
+        .expect("launch");
+    backend.continue_execution().expect("continue");
+    assert_eq!(backend.stop_reason().as_deref(), Some("signal:11"));
+}
+
+fn frame(callee: u64, call_site: u64, procedure: Option<&str>) -> CallFrame {
+    CallFrame {
+        callee,
+        call_site,
+        return_address: call_site + 5,
+        sp_after_call: 0x7000_0000 - call_site,
+        procedure: procedure.map(str::to_string),
+        origin: FrameOrigin::Call,
+    }
+}
+
+fn fixture_binary(path: &str) -> fission_loader::loader::LoadedBinary {
+    let bytes = std::fs::read(path).expect("read fixture");
+    fission_loader::loader::LoadedBinary::from_bytes(bytes, path.to_string()).expect("load fixture")
+}
+
+/// The innermost call is frame 0; a symbol is named only when one starts
+/// exactly at the callee.
+#[test]
+fn backtrace_json_innermost_first() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
+    );
+    let binary = fixture_binary(path);
+    let start = binary
+        .inner()
+        .functions
+        .iter()
+        .find(|f| !f.name.is_empty() && !f.is_scan_inferred())
+        .expect("a named function");
+    let frames = [
+        frame(start.address, 0x10, None),
+        frame(start.address + 1, 0x20, Some("strcpy")),
+    ];
+    let json = backtrace_json(&frames, 0, &binary);
+    assert_eq!(json["action"], "backtrace");
+    assert_eq!(json["total"], 2);
+    let listed = json["frames"].as_array().expect("frames");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["index"], 0);
+    assert_eq!(listed[0]["call_site"], "0x20");
+    assert_eq!(listed[0]["callee"], format!("0x{:x}", start.address + 1));
+    assert_eq!(listed[0]["return_address"], "0x25");
+    assert_eq!(listed[0]["procedure"], "strcpy");
+    assert_eq!(listed[0]["origin"], "call");
+    assert!(
+        listed[0]["symbol"].is_null(),
+        "a symbol starting one byte earlier is not the callee's: {json:#}"
+    );
+    assert_eq!(listed[1]["index"], 1);
+    assert_eq!(listed[1]["symbol"], start.name);
+    assert!(listed[1]["procedure"].is_null());
+}
+
+/// 100,000 nested calls list 256 frames, innermost first, and `total` counts
+/// every live call, the ones the stack no longer holds included.
+#[test]
+fn backtrace_is_capped_with_total() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
+    );
+    let binary = fixture_binary(path);
+    let frames: Vec<CallFrame> = (0..100_000u64)
+        .map(|i| frame(0x4000 + i, 0x1000 + i, None))
+        .collect();
+    let json = backtrace_json(&frames, 7, &binary);
+    assert_eq!(json["total"], 100_007);
+    let listed = json["frames"].as_array().expect("frames");
+    assert_eq!(listed.len(), 256);
+    assert_eq!(listed[0]["call_site"], format!("0x{:x}", 0x1000 + 99_999));
+    assert_eq!(listed[255]["index"], 255);
+    assert_eq!(
+        listed[255]["call_site"],
+        format!("0x{:x}", 0x1000 + 99_999 - 255)
+    );
+}
+
+/// Stopped inside a stub reached through the PLT, the real backend's top
+/// frame is the stub's: its call site is the `call`, `procedure` its name.
+#[test]
+fn backtrace_names_the_stub_a_session_stopped_in() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
+    );
+    let mut backend = EmulatorBackend::new();
+    backend.launch(fixture, &[]).expect("launch");
+    let emu = backend.emulator.as_mut().expect("emulator");
+    let slot = emu
+        .binary
+        .inner()
+        .iat_symbols
+        .iter()
+        .find(|(_, name)| name.as_str() == "puts")
+        .map(|(slot, _)| *slot)
+        .expect("puts import");
+    emu.binary
+        .inner_mut()
+        .iat_symbols
+        .insert(slot, "no_such_libc_function".to_string());
+    backend.continue_execution().expect("continue");
+    let json = backtrace_payload(&backend).expect("backtrace");
+    let top = &json["frames"][0];
+    assert_eq!(top["procedure"], "no_such_libc_function", "{json:#}");
+    assert_eq!(top["call_site"], "0x1001456", "{json:#}");
+}
+
+/// Stopped just after a call, a write watch on the return address the call
+/// pushed, reverse-continue: the last write to that slot is the call's own
+/// push, the machine is where the call left it, and the session reports the
+/// write as a watchpoint stop. The payload carries the hit.
+#[test]
+fn reverse_continue_lands_on_the_call_that_pushed_the_return_slot() {
+    use fission_dynamic::debug::session_json::reverse_continue_json;
+    use fission_dynamic::debug::types::DebugEvent;
+    use fission_emulator::reverse::ReverseOutcome;
+
+    let mut backend = EmulatorBackend::new();
+    backend.set_ttd_recording(64);
+    backend.launch(&fixture(), &[]).expect("launch");
+    // Into the fourth call the program makes, so the search starts past a
+    // few snapshots.
+    for _ in 0..3 {
+        walk_to_a_call(&mut backend);
+        backend.single_step().expect("step");
+    }
+    walk_to_a_call(&mut backend);
+    backend.single_step().expect("step into the call");
+    let slot = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    let entered = backend.execution_step().unwrap();
+    // Run on past the call, then watch the slot.
+    for _ in 0..200 {
+        backend.single_step().expect("step");
+    }
+    backend
+        .set_memory_breakpoint(slot, 8, fission_dynamic::debug::types::MemoryBpKind::Write)
+        .expect("watch");
+    let _ = drain_events(&mut backend);
+
+    let outcome = backend.reverse_continue().expect("reverse-continue");
+    let ReverseOutcome::Hit(hit) = &outcome else {
+        panic!("no write found: {outcome:?}");
+    };
+    // The callee may have written the slot again (it is below its frame once
+    // it returns); whatever wrote it last, the machine is at that write.
+    assert!(hit.step >= entered, "landed before the call: {hit:?}");
+    assert_eq!(backend.execution_step(), Some(hit.step));
+    let events = drain_events(&mut backend);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            DebugEvent::WatchpointHit { address, .. } if *address == hit.address
+        )),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, DebugEvent::OutputString { .. })),
+        "the search's replays reported guest output again: {events:?}"
+    );
+
+    let json = reverse_continue_json(&mut backend, 1, &outcome).expect("payload");
+    assert_eq!(json["action"], "reverse_continue");
+    assert_eq!(json["outcome"], "hit");
+    assert_eq!(json["step"], hit.step);
+    assert_eq!(json["hit"]["step"], hit.step);
+    assert_eq!(json["hit"]["address"], format!("0x{:x}", hit.address));
+    assert_eq!(json["hit"]["pc"], format!("0x{:x}", hit.pc));
+    assert_eq!(json["hit"]["size"], hit.size);
+    assert!(json["first_step"].is_null());
+}
+
+#[test]
+fn reverse_continue_needs_a_recording_session() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    backend.single_step().expect("step");
+    let sp = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    backend
+        .set_memory_breakpoint(sp, 8, fission_dynamic::debug::types::MemoryBpKind::Write)
+        .expect("watch");
+    let error = backend.reverse_continue().expect_err("no recording");
+    assert!(error.to_string().contains("--record"), "{error}");
+}
+
+/// No write in a recording that starts at step 0: `no_write`, nothing landed.
+#[test]
+fn reverse_continue_payload_for_no_write() {
+    use fission_dynamic::debug::session_json::reverse_continue_json;
+    use fission_emulator::reverse::ReverseOutcome;
+    let json = |outcome: ReverseOutcome| {
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(64);
+        backend.launch(&fixture(), &[]).expect("launch");
+        backend.single_step().expect("step");
+        reverse_continue_json(&mut backend, 1, &outcome).expect("payload")
+    };
+    let none = json(ReverseOutcome::NoWrite { searched_from: 1 });
+    assert_eq!(none["outcome"], "no_write");
+    assert!(none["hit"].is_null());
+    assert!(none["first_step"].is_null());
+    assert_eq!(none["searched_from"], 1, "where the search started");
+    let cut = json(ReverseOutcome::HistoryTruncated { first_step: 4096 });
+    assert_eq!(cut["outcome"], "history_truncated");
+    assert_eq!(cut["first_step"], 4096);
+    assert!(cut["hit"].is_null());
+    assert!(cut["searched_from"].is_null());
+}
+
+fn dyn_puts_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
+    )
+    .to_string()
+}
+
+/// A range that begins on a mapped page and runs off the end of the highest
+/// mapping: the bytes before the edge are the machine's, the rest are named
+/// as unmapped rather than zero-filled or dropped.
+#[test]
+fn read_partial_marks_unmapped_bytes() {
+    use fission_dynamic::debug::session_json::partial_read_json;
+
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    let maps = backend.maps().expect("maps");
+    let top = maps.last().expect("a mapping").end;
+    let (bytes, unmapped) = backend
+        .read_memory_masked(top - 4, 12)
+        .expect("a partly mapped range");
+    assert_eq!(bytes.len(), 12);
+    assert_eq!(unmapped, vec![(top, top + 8)]);
+    let exact = backend.read_memory(top - 4, 4).expect("the mapped part");
+    assert_eq!(&bytes[..4], &exact[..]);
+
+    let json = partial_read_json(top - 4, 12, &bytes, &unmapped);
+    assert_eq!(json["action"], "read");
+    assert_eq!(json["address"], format!("0x{:x}", top - 4));
+    assert_eq!(json["size"], 12);
+    let hex = json["bytes"].as_str().expect("hex");
+    assert_eq!(hex.len(), 24);
+    assert!(hex.ends_with("????????????????"), "{hex}");
+    assert_eq!(
+        json["unmapped"],
+        serde_json::json!([[format!("0x{:x}", top), format!("0x{:x}", top + 8)]])
+    );
+}
+
+/// Unmapped space at the start and in the middle, not only the tail.
+#[test]
+fn read_partial_of_a_fully_mapped_range_matches_a_plain_read() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    let sp = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    let plain = backend.read_memory(sp, 64).expect("read");
+    let (bytes, unmapped) = backend.read_memory_masked(sp, 64).expect("masked");
+    assert_eq!(bytes, plain);
+    assert!(unmapped.is_empty());
+    let (_, nothing) = backend.read_memory_masked(0x10, 16).expect("all unmapped");
+    assert_eq!(nothing, vec![(0x10, 0x20)]);
+}
+
+/// Output is the VFS at the current step: after a seek back to before the
+/// program wrote, it is empty again, and a seek forward restores it.
+#[test]
+fn output_after_seek_excludes_later_writes() {
+    let mut backend = EmulatorBackend::new();
+    backend.set_ttd_recording(64);
+    backend.launch(&dyn_puts_fixture(), &[]).expect("launch");
+    backend.continue_execution().expect("run to the end");
+    let end = backend.execution_step().expect("a step count");
+    let (out, err) = backend.output().expect("output");
+    assert!(!out.is_empty(), "the fixture prints with puts");
+    assert!(err.is_empty());
+
+    backend.seek_step(1).expect("seek to the start");
+    let (early, _) = backend.output().expect("output");
+    assert!(
+        early.is_empty(),
+        "later writes leaked into step 1: {early:?}"
+    );
+
+    backend.seek_step(end).expect("seek forward again");
+    assert_eq!(backend.output().expect("output").0, out);
+}
+
+#[test]
+fn output_hex_round_trips_binary() {
+    use fission_dynamic::debug::session_json::output_json;
+    let stdout = [0x68, 0x69, 0x00, 0xff, 0xfe, 0x0a];
+    let json = output_json(&stdout, b"oops");
+    assert_eq!(json["action"], "output");
+    assert_eq!(json["stdout"]["bytes"], 6);
+    assert_eq!(json["stdout"]["hex"], "686900fffe0a");
+    assert!(json["stdout"]["text"].as_str().unwrap().starts_with("hi\0"));
+    assert_eq!(json["stderr"]["text"], "oops");
+    assert_eq!(json["stderr"]["hex"], "6f6f7073");
+    assert_eq!(json["stderr"]["bytes"], 4);
+}
+
+#[test]
+fn maps_lists_image_stack_sorted_with_perms() {
+    use fission_dynamic::debug::session_json::maps_json;
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    let json = maps_json(&backend.maps().expect("maps"));
+    assert_eq!(json["action"], "maps");
+    let maps = json["mappings"].as_array().expect("mappings");
+    assert!(maps.len() >= 2, "{json:#}");
+    let starts: Vec<u64> = maps
+        .iter()
+        .map(|m| {
+            u64::from_str_radix(m["start"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+        })
+        .collect();
+    assert!(
+        starts.windows(2).all(|w| w[0] < w[1]),
+        "unsorted: {starts:?}"
+    );
+    assert!(maps.iter().all(|m| m["perms"].as_str().unwrap().len() == 3));
+    assert!(
+        maps.iter().any(|m| m["perms"] == "r-x"),
+        "no code: {json:#}"
+    );
+    let sp = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    let stack = maps
+        .iter()
+        .find(|m| {
+            let s = u64::from_str_radix(m["start"].as_str().unwrap().trim_start_matches("0x"), 16)
+                .unwrap();
+            let e = u64::from_str_radix(m["end"].as_str().unwrap().trim_start_matches("0x"), 16)
+                .unwrap();
+            s <= sp && sp < e
+        })
+        .expect("a mapping holds the stack pointer");
+    assert_eq!(stack["perms"], "rw-");
+    assert_eq!(stack["anon"], true);
+}
+
+#[test]
+fn capabilities_list_new_ops() {
+    use fission_dynamic::debug::{DebugOperation, OperationSupport};
+    let report = EmulatorBackend::new().capabilities();
+    for op in [
+        DebugOperation::Backtrace,
+        DebugOperation::ReverseContinue,
+        DebugOperation::Output,
+        DebugOperation::Maps,
+        DebugOperation::MemBp,
+    ] {
+        let support = &report.operation(op).expect("listed").support;
+        assert_eq!(support, &OperationSupport::Supported, "{op:?}");
+    }
+    let json = serde_json::to_value(&report).unwrap();
+    let names: Vec<&str> = json["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["operation"].as_str().unwrap())
+        .collect();
+    for name in ["backtrace", "reverse_continue", "output", "maps", "mem_bp"] {
+        assert!(names.contains(&name), "{name} missing: {names:?}");
+    }
 }

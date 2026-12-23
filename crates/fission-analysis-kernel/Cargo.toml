@@ -1,12 +1,12 @@
 [package]
 name = "fission-analysis-kernel"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Thin orchestration over Fission engines: runtime evidence capture, import and evidence-aware views"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 
 # Only surfaces depend on this crate; engines never do (ADR 0020).
 [features]
@@ -29,3 +29,10 @@ thiserror = "2.0"
 fission-analysis-kernel = { path = ".", features = ["emulator"] }
 fission-emulator = { path = "../fission-emulator" }
 fission-util = { path = "../fission-util" }
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

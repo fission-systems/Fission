@@ -1,4 +1,4 @@
-//! `ar` archives written by real tools (`testdata/build_archives.sh`): every
+//! `ar` archives written by real tools (`fixtures/build_archives.sh`): every
 //! naming convention enumerates, and each object member loads through the
 //! same pipeline a loose object does.
 
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }

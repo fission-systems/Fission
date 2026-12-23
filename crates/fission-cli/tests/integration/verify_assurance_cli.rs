@@ -9,7 +9,7 @@ use std::process::Command;
 
 const GROUND_TRUTH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 
 /// `pick(b, x)` is `b ? x : -x` (see `ground_truth_fixture.c`): two return
@@ -20,7 +20,7 @@ const PICK: &str = "0x2014e0";
 fn verify_all_checks_the_same_discovered_functions_as_decomp_all() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-decompiler/testdata/fid_program_stripped.elf"
+        "/../fission-decompiler/fixtures/fid_program_stripped.elf"
     );
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
@@ -213,4 +213,50 @@ fn cross_check_oracle_reports_agreement_with_its_runs() {
         oracle["compared_registers"].as_array().unwrap().len() > 8,
         "{oracle}"
     );
+}
+
+/// A batch verifies functions on several workers, and the rows come out as
+/// they would from one: same function order, same verdicts, same run
+/// accounting. Every tier runs, so each worker builds its own emulator and
+/// decompiles its own functions.
+#[test]
+fn verify_all_prints_the_same_rows_for_any_number_of_jobs() {
+    let run = |jobs: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+            .args(["verify", GROUND_TRUTH, "--all", "--json", "--runs", "16"])
+            .args(["--jobs", jobs])
+            .env("FISSION_BENCHMARK_NO_CACHE", "1")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .output()
+            .expect("run fission_cli");
+        assert!(out.status.success(), "{out:?}");
+        let summary = String::from_utf8(out.stderr).expect("UTF-8 summary");
+        let counts: Vec<&str> = summary
+            .lines()
+            .skip_while(|line| !line.starts_with("verified "))
+            .take_while(|line| !line.starts_with("most common reasons"))
+            .collect();
+        (
+            String::from_utf8(out.stdout).expect("UTF-8 JSON"),
+            counts.join("\n"),
+        )
+    };
+    let (sequential, sequential_counts) = run("1");
+    let (parallel, parallel_counts) = run("3");
+    assert!(
+        sequential.lines().count() > 3,
+        "the fixture should have several functions:\n{sequential}"
+    );
+    assert_eq!(parallel, sequential);
+    assert_eq!(parallel_counts, sequential_counts);
+}
+
+/// `--jobs 0` is not a number of workers.
+#[test]
+fn verify_rejects_zero_jobs() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(["verify", GROUND_TRUTH, "--all", "--jobs", "0"])
+        .output()
+        .expect("run fission_cli");
+    assert!(!out.status.success());
 }

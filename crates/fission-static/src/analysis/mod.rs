@@ -10,6 +10,7 @@ pub mod decomp;
 pub mod external_symbol;
 pub mod function_discovery;
 pub mod function_provenance;
+pub mod jump_tables;
 pub mod noreturn;
 pub mod patch;
 pub mod prototype_hint;
@@ -31,7 +32,7 @@ pub use call_leads::{LeadsError, LeadsQuery, LeadsReport, analyze_call_leads};
 pub use callgraph::{CallEdge, CallGraph, CallSiteRef, NamedCallGraphView};
 pub use control_flow_facts::{
     ControlFlowFacts, FunctionControlFlowFacts, control_flow_facts_for, decode_memory_context_for,
-    function_max_bytes,
+    function_control_flow_facts_batch, function_max_bytes,
 };
 pub use external_symbol::{
     ExternalSymbolIdentity, ExternalSymbolIndex, build_external_symbol_index,

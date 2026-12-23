@@ -35,7 +35,7 @@ const INSERT_AT: usize = 0x96;
 
 fn build(code: &[u8]) -> (Emulator, u64) {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
     // Right after the fixture's `read` syscall; see `taint_flow.rs`.
     bytes.splice(INSERT_AT..INSERT_AT, code.iter().copied());

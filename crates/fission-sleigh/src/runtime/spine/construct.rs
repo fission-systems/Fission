@@ -159,6 +159,10 @@ pub struct RuntimeConstructState {
     /// Context register after this constructor's context changes have been applied.
     pub context_register: crate::packed_context::ContextWords,
     pub context_known_mask: crate::packed_context::ContextWords,
+    /// Captured value for each constructor `context_commits` entry, snapshotted
+    /// when that commit was applied during the walk (Ghidra `addCommit`), in the
+    /// same order as the constructor's `context_commits`.
+    pub context_commit_values: Vec<u32>,
     /// Absolute byte offset of this constructor state from the instruction start.
     /// Mirrors Ghidra ConstructState.offset.
     pub absolute_offset: usize,
@@ -277,6 +281,7 @@ impl std::fmt::Debug for RuntimeConstructState {
             .field("operands", &self.operands)
             .field("context_register", &self.context_register)
             .field("context_known_mask", &self.context_known_mask)
+            .field("context_commit_values", &self.context_commit_values)
             .field("absolute_offset", &self.absolute_offset)
             .field("relative_length", &self.relative_length)
             .field("length", &self.length)

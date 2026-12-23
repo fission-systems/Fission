@@ -58,7 +58,7 @@ fn host_binary() -> Option<PathBuf> {
     // Any x86-64 image will do: it is only here to give the frontend a load
     // spec to resolve a language from. The code that runs is written in below.
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     path.is_file().then_some(path)
 }
 

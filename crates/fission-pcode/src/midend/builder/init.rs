@@ -25,6 +25,24 @@ pub(super) fn op_is_lifted_return(block: &crate::PcodeBasicBlock, op_idx: usize)
         .is_some_and(|next| next.opcode == PcodeOpcode::Return)
 }
 
+/// Whether `op` is a `CALLOTHER` that enters the kernel (`syscall`, `svc`,
+/// ...). Like a call, it leaves a result in the integer return register that
+/// none of its p-code names. The kernel preserves the float registers.
+pub(super) fn op_is_supervisor_call(
+    options: &crate::midend::MlilPreviewOptions,
+    op: &PcodeOp,
+) -> bool {
+    op.opcode == PcodeOpcode::CallOther
+        && op.output.is_none()
+        && op
+            .inputs
+            .first()
+            .and_then(super::expr::callother_index)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| options.userops.get(&index))
+            .is_some_and(|name| fission_pcode_ir::is_supervisor_call_userop(name))
+}
+
 /// The registers a call's result is defined in: the primary integer return
 /// register (one spelling), and separately every seen width of the
 /// floating-point return register. Floating-point views are a call's result
@@ -259,6 +277,15 @@ impl<'a> PreviewBuilder<'a> {
                             &mut defs,
                         );
                     }
+                } else if op_is_supervisor_call(options, op) {
+                    for vn in &primary_result_registers {
+                        record(
+                            VarnodeKey::from(vn),
+                            &mut block_def_map,
+                            &mut def_sites,
+                            &mut defs,
+                        );
+                    }
                 }
             }
             block_defs.push(block_def_map);
@@ -335,39 +362,44 @@ impl<'a> PreviewBuilder<'a> {
         let mut register_param_aliases =
             entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
-        let mut stack_pointer_walk_gated = entry_analysis::unproven_call_pop_reaches_stack_pointer(
-            pcode,
-            options,
-            type_context,
-            &heritage_successors,
-        );
+        let mut stack_pointer_walk_gated =
+            entry_analysis::unproven_call_pop_reaches_stack_pointer_with_namer(
+                pcode,
+                options,
+                &register_namer,
+                type_context,
+                &heritage_successors,
+            );
         let (
             stack_frame_size,
             entry_frame_pointer_established,
             rbp_frame_bias,
             mut rsp_prologue_delta_table,
-        ) = entry_analysis::infer_entry_stack_layout(
+        ) = entry_analysis::infer_entry_stack_layout_with_namer(
             pcode,
             options,
             type_context,
             stack_pointer_walk_gated,
+            &register_namer,
         );
-        let frame_pointer_holds_frame = (entry_frame_pointer_established
-            || !entry_analysis::writes_frame_pointer(pcode, options))
-            && entry_analysis::frame_pointer_holds_frame(pcode, options);
+        let frame_pointer_holds_frame =
+            entry_analysis::frame_pointer_holds_frame_with_namer(pcode, options, &register_namer);
         // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
         // same fact the block walk and the `[rbp+k]` slots read.
-        let rsp_frame_coordinate_table = entry_analysis::infer_frame_relative_rsp_offsets(
+        let rsp_frame_coordinate_table =
+            entry_analysis::infer_frame_relative_rsp_offsets_with_namer(
+                pcode,
+                options,
+                &register_namer,
+                &heritage_successors,
+                stack_frame_size,
+                entry_frame_pointer_established && frame_pointer_holds_frame,
+                rbp_frame_bias,
+            );
+        let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table_with_namer(
             pcode,
             options,
-            &heritage_successors,
-            stack_frame_size,
-            entry_frame_pointer_established && frame_pointer_holds_frame,
-            rbp_frame_bias,
-        );
-        let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table(
-            pcode,
-            options,
+            &register_namer,
             type_context,
             &heritage_successors,
             stack_frame_size,
@@ -379,8 +411,14 @@ impl<'a> PreviewBuilder<'a> {
         // included, as an unproven pop does.
         if block_stack_pointer_table.lost_before_a_read {
             stack_pointer_walk_gated = true;
-            rsp_prologue_delta_table =
-                entry_analysis::infer_entry_stack_layout(pcode, options, type_context, true).3;
+            rsp_prologue_delta_table = entry_analysis::infer_entry_stack_layout_with_namer(
+                pcode,
+                options,
+                type_context,
+                true,
+                &register_namer,
+            )
+            .3;
         }
         if preview_builder_diag_enabled() {
             let duplicate_starts = duplicate_block_start_count(pcode);
@@ -403,6 +441,7 @@ impl<'a> PreviewBuilder<'a> {
             def_sites,
             use_counts,
             materialized_output_names: HashMap::default(),
+            merged_read_name_claims: HashMap::default(),
             block_defs,
             lookup_site_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
             peel_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -424,6 +463,7 @@ impl<'a> PreviewBuilder<'a> {
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
             cmov_body_spans: std::cell::RefCell::new(BuilderCacheMap::default()),
             gpr_family_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
+            entry_float_registers: std::cell::RefCell::new(BuilderCacheMap::default()),
             cfg_facts,
             dom_tree,
             irreducible_edges,
@@ -440,6 +480,7 @@ impl<'a> PreviewBuilder<'a> {
             used_param_local_names: HashSet::default(),
             temp_next_id: 0,
             materialized_vns: HashMap::default(),
+            early_named_definitions: HashSet::default(),
             active_materialized_rhs_keys: BuilderCacheSet::default(),
             runtime_space_numbering: std::cell::Cell::new(None),
             x86_32_frame_address_escapes: std::cell::Cell::new(None),
@@ -510,8 +551,12 @@ impl<'a> PreviewBuilder<'a> {
             failed_loop_subgraphs: HashSet::default(),
             lower_varnode_cache: Default::default(),
             structured_body: None,
-            register_namer_cache: std::cell::OnceCell::new(),
+            // The namer built above from the same `options`; the lazy cache
+            // would build an identical one on first use.
+            register_namer_cache: std::cell::OnceCell::from(register_namer),
+            incidental_copy_rotation_cache: std::cell::OnceCell::new(),
             block_redefinition_index: Default::default(),
+            pcode_space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode),
             space_op_index: std::rc::Rc::new(super::materialize::SpaceOpIndex::build(
                 &pcode.blocks,
             )),

@@ -9,7 +9,7 @@ use fission_loader::loader::packers::unpack_static;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/tests/fixtures/upx")
+        .join("../fission-loader/fixtures/upx")
         .join(name)
 }
 

@@ -1,0 +1,243 @@
+# The ordered SLEIGH spec patch series (crates/fission-sleigh/specs/README.md,
+# "Local deviations from upstream Ghidra 12.2").
+#
+# `scripts/sleigh/patch_series.py` is the only runner. Order matters: a later patch
+# matches text an earlier one wrote, or an earlier one's anchor is gone once a later one ran
+# (the AArch64 CASP and W-destination edits touch the same constructors). `replay` applies
+# the whole series to the pristine snapshot named below and requires the result to equal the
+# checked-in specs; a new patch is added at the end, with its script, and `replay` proves it.
+#
+# Fields of a [[patch]]:
+#   id           short name; also the suffix of the script, apply_<id>.py
+#   args         paths under crates/fission-sleigh/specs/languages the script is given
+#   form         "in-out"   one file: the script gets  FILE FILE  (read, then rewrite)
+#                "in-place" the script gets the paths as they are (files or a language dir)
+#   needs_sleigh true if the script also takes `--sleigh COMPILER` (a SLEIGH compiler)
+
+[series]
+# The tree before the first patch script landed: the upstream Ghidra 12.2 specs, as
+# `git archive <base_rev> <base_path>` gives them. `replay` reads them from git history.
+base_rev = "13a2ffe460e4dea88051ecc5a737a15c104ed630"  # parent of ab68fecea, the first apply_*.py
+base_path = "utils/sleigh-specs/languages"
+
+[[patch]]
+id = "aarch64_w_dest_zero_extend"
+form = "in-out"
+args = ["AARCH64/AARCH64base.sinc"]
+
+[[patch]]
+id = "aarch64_casp_pair_order"
+form = "in-out"
+args = ["AARCH64/AARCH64base.sinc"]
+
+[[patch]]
+id = "aarch64_lse_minmax_width"
+form = "in-out"
+args = ["AARCH64/AARCH64base.sinc"]
+
+[[patch]]
+id = "aarch64_w_signed_loads"
+form = "in-out"
+args = ["AARCH64/AARCH64base.sinc"]
+
+[[patch]]
+id = "aarch64_msr_mrs_nzcv"
+form = "in-out"
+args = ["AARCH64/AARCH64base.sinc"]
+
+[[patch]]
+id = "aarch64_fcvt_rounding"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+needs_sleigh = true
+
+[[patch]]
+id = "aarch64_fcvt_saturate"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_fmax_fmin_scalar"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_fmlal_fp16_convert"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64instructions.sinc"]
+
+[[patch]]
+id = "aarch64_fpneg_faddp"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_fpmuladd_nans3"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_fpmuladd_fused"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_fpmuladd_pcodeops"
+form = "in-out"
+args = ["AARCH64/AARCH64instructions.sinc"]
+
+[[patch]]
+id = "aarch64_frint_rounding"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_frint_exact"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_ld_vpr64_zero_upper"
+form = "in-out"
+args = ["AARCH64/AARCH64ldst.sinc"]
+
+[[patch]]
+id = "aarch64_neon_saturate"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_vector_fp_fixes"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64instructions.sinc"]
+
+[[patch]]
+id = "aarch64_sve_dataflow_and_while_flags"
+form = "in-place"
+args = ["AARCH64"]
+
+[[patch]]
+id = "arm_architectural_state_and_coprocessor"
+form = "in-place"
+args = ["ARM"]
+
+[[patch]]
+id = "thumb2_logical_carry"
+form = "in-out"
+args = ["ARM/ARMTHUMBinstructions.sinc"]
+
+[[patch]]
+id = "thumb_stm_writeback"
+form = "in-out"
+args = ["ARM/ARMTHUMBinstructions.sinc"]
+
+[[patch]]
+id = "arm_vcvt_to_int_guards"
+form = "in-place"
+args = ["ARM/ARMv8.sinc", "ARM/ARMneon.sinc"]
+
+[[patch]]
+id = "x86_af_and_cvt"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_prefix_and_flag_fixes"
+form = "in-out"
+args = ["x86/ia.sinc"]
+
+[[patch]]
+id = "x86_extractps_memory_form"
+form = "in-out"
+args = ["x86/ia.sinc"]
+
+[[patch]]
+id = "x86_xadd_xchg_memory_forms"
+form = "in-out"
+args = ["x86/lockable.sinc"]
+
+[[patch]]
+id = "x86_kuna_parity"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_vex_scalar_preserve"
+form = "in-place"
+args = ["x86/avx.sinc"]
+
+[[patch]]
+id = "x86_x87_stack_state"
+form = "in-out"
+args = ["x86/ia.sinc"]
+
+[[patch]]
+id = "x86_x87_stack_faults"
+form = "in-out"
+args = ["x86/ia.sinc"]
+
+[[patch]]
+id = "x86_x87_mmx_alias"
+form = "in-place"
+args = ["x86/ia.sinc"]
+
+[[patch]]
+id = "x86_x87_cspec_facts"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "ppc64_isel"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "ppc_fcti_guards"
+form = "in-place"
+args = ["PowerPC/ppc_instructions.sinc"]
+
+[[patch]]
+id = "loongarch_rotate_shift_bitfield_fixes"
+form = "in-place"
+args = ["Loongarch"]
+
+[[patch]]
+id = "sparcv9_window_local_registers"
+form = "in-place"
+args = ["Sparc/SparcV9.sinc"]
+
+[[patch]]
+id = "loongarch_dwarf_register_mapping"
+form = "in-place"
+args = ["Loongarch"]
+
+[[patch]]
+id = "sparcv9_delay_slot_and_pairs"
+form = "in-place"
+args = ["Sparc/SparcV9.sinc"]
+
+[[patch]]
+id = "riscv_float_moves_rounding_bitmanip"
+form = "in-place"
+args = ["RISCV"]
+
+[[patch]]
+id = "loongarch_fma_sc_bytepick"
+form = "in-place"
+args = ["Loongarch"]
+
+[[patch]]
+id = "ppc_reservation_xer_byte_reverse"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "mips_word_count_and_fcc"
+form = "in-place"
+args = ["MIPS"]
+
+[[patch]]
+id = "fused_multiply_add_and_rounding"
+script = "apply_fused_multiply_add_and_rounding.py"
+form = "in-place"
+args = ["RISCV", "Loongarch", "PowerPC", "MIPS"]

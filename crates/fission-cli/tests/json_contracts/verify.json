@@ -1,7 +1,7 @@
 {
   "command": [
     "verify",
-    "crates/fission-dir/testdata/ground_truth_fixture.elf",
+    "crates/fission-dir/fixtures/ground_truth_fixture.elf",
     "--addr",
     "0x2014e0",
     "--name",

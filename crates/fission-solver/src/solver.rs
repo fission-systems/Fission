@@ -192,6 +192,9 @@ pub struct Solver {
 
     bv_theory: crate::theory::bitvector::BvTheorySolver,
     array_theory: crate::theory::array::ArrayTheory,
+    /// Linear arithmetic decided inside the search; set only while
+    /// [`crate::arith::check_sat`] runs.
+    arith_hook: Option<crate::arith::ArithHook>,
     sat: crate::sat::SatSolver,
     /// How many leading assertions are validated into `identity` and lowered
     /// into the backend. Only `assert` advances it; only a rebuild lowers it.
@@ -212,6 +215,16 @@ pub struct Solver {
     restart_unit: Option<u64>,
     /// Per-lowering-call bounds applied to every backend this solver builds.
     lowering_budget: crate::aig::LoweringBudget,
+    /// Whether each fresh backend computes context-independent known bits.
+    known_bits_enabled: bool,
+    /// Whether each fresh backend computes context-independent modular ranges.
+    range_enabled: bool,
+    /// Whether each fresh backend uses abstract-analysis-guided adaptive lowering.
+    adaptive_lowering_enabled: bool,
+    /// Whether scoped modular linear equation solving runs before lowering.
+    equation_solving_enabled: bool,
+    /// Persistent-assertion equation substitutions and query-local clones.
+    equation_scope: crate::equations::EquationScope,
     /// Lemma cap for every array theory this solver builds.
     max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
@@ -281,14 +294,48 @@ fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
 
 impl Solver {
     pub fn new() -> Self {
+        Self::with_abstract_analysis(true, true)
+    }
+
+    /// Build a solver with context-independent known-bits analysis enabled or
+    /// disabled from the start (range analysis stays enabled).
+    pub fn with_known_bits_enabled(enabled: bool) -> Self {
+        Self::with_abstract_analysis(enabled, true)
+    }
+
+    /// Build a solver with known-bits and range analysis configured directly,
+    /// without a post-construction backend rebuild.
+    pub fn with_abstract_analysis(known_bits: bool, range: bool) -> Self {
+        Self::with_modes(known_bits, range, true, true)
+    }
+
+    /// Build a solver with adaptive lowering enabled or disabled from the
+    /// start (known-bits and range analysis stay enabled).
+    pub fn with_adaptive_lowering_enabled(enabled: bool) -> Self {
+        Self::with_modes(true, true, enabled, true)
+    }
+
+    /// Build a solver with word-level modular equation solving enabled or
+    /// disabled from the start.
+    pub fn with_equation_solving_enabled(enabled: bool) -> Self {
+        Self::with_modes(true, true, true, enabled)
+    }
+
+    fn with_modes(
+        known_bits: bool,
+        range: bool,
+        adaptive_lowering: bool,
+        equation_solving: bool,
+    ) -> Self {
         let sat = crate::sat::SatSolver::new();
         let restart_unit = sat.restart_unit();
-        Self {
+        let mut solver = Self {
             assertions: Vec::new(),
             model: HashMap::new(),
             nodes: HashMap::new(),
             bv_theory: Self::fresh_bv_theory(crate::aig::LoweringBudget::default()),
             array_theory: crate::theory::array::ArrayTheory::new(),
+            arith_hook: None,
             sat,
             lowered_assertions: 0,
             identity: VarSortEnv::new(),
@@ -298,6 +345,11 @@ impl Solver {
             conflict_budget: None,
             restart_unit,
             lowering_budget: crate::aig::LoweringBudget::default(),
+            known_bits_enabled: known_bits,
+            range_enabled: range,
+            adaptive_lowering_enabled: adaptive_lowering,
+            equation_solving_enabled: equation_solving,
+            equation_scope: crate::equations::EquationScope::default(),
             max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
@@ -306,7 +358,18 @@ impl Solver {
             published_model: None,
             nodes_revision: 0,
             declared_var_sorts: None,
-        }
+        };
+        let known_applied = solver.bv_theory.aig.set_known_bits_enabled(known_bits);
+        let range_applied = solver.bv_theory.aig.set_range_enabled(range);
+        let adaptive_applied = solver
+            .bv_theory
+            .aig
+            .set_adaptive_lowering_enabled(adaptive_lowering);
+        debug_assert!(
+            known_applied && range_applied && adaptive_applied,
+            "a fresh backend accepts every lowering mode"
+        );
+        solver
     }
 
     fn fresh_bv_theory(
@@ -357,6 +420,78 @@ impl Solver {
     #[must_use]
     pub fn lowering_budget(&self) -> crate::aig::LoweringBudget {
         self.lowering_budget
+    }
+
+    /// Enable or disable context-independent known-bits analysis and its
+    /// rewrites. The setting is kept across backend rebuilds; disabling does
+    /// no analysis work and never changes a verdict or model. Changing the
+    /// setting rebuilds the backend so every assertion and cached lowering
+    /// uses one consistent canonicalization mode.
+    pub fn set_known_bits_enabled(&mut self, enabled: bool) {
+        if self.known_bits_enabled == enabled {
+            return;
+        }
+        self.known_bits_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn known_bits_enabled(&self) -> bool {
+        self.known_bits_enabled
+    }
+
+    /// Enable or disable context-independent modular range analysis. Changing
+    /// the setting always rebuilds the backend so assertions, assumptions and
+    /// cached lowerings stay in one mode.
+    pub fn set_range_enabled(&mut self, enabled: bool) {
+        if self.range_enabled == enabled {
+            return;
+        }
+        self.range_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn range_enabled(&self) -> bool {
+        self.range_enabled
+    }
+
+    /// Enable or disable abstract-analysis-guided adaptive lowering. Changing
+    /// the setting rebuilds the backend so assertions, assumptions and cached
+    /// lowerings stay in one mode; the canonical DAG and its analysis results
+    /// are unchanged.
+    pub fn set_adaptive_lowering_enabled(&mut self, enabled: bool) {
+        if self.adaptive_lowering_enabled == enabled {
+            return;
+        }
+        self.adaptive_lowering_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn adaptive_lowering_enabled(&self) -> bool {
+        self.adaptive_lowering_enabled
+    }
+
+    /// Enable or disable scoped modular linear equation solving. Changing the
+    /// setting rebuilds the backend so assertions and cached lowerings stay in
+    /// one mode; the equation scope is reset with the rebuild.
+    pub fn set_equation_solving_enabled(&mut self, enabled: bool) {
+        if self.equation_solving_enabled == enabled {
+            return;
+        }
+        self.equation_solving_enabled = enabled;
+        self.rebuild_backend();
+    }
+
+    #[must_use]
+    pub fn equation_solving_enabled(&self) -> bool {
+        self.equation_solving_enabled
+    }
+
+    #[must_use]
+    pub fn equation_stats(&self) -> crate::equations::EquationStats {
+        self.equation_scope.stats()
     }
 
     /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
@@ -454,6 +589,19 @@ impl Solver {
     /// from a removed or replaced assertion must not outlive it.
     fn rebuild_backend(&mut self) {
         self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
+        let known_applied = self
+            .bv_theory
+            .aig
+            .set_known_bits_enabled(self.known_bits_enabled);
+        let range_applied = self.bv_theory.aig.set_range_enabled(self.range_enabled);
+        let adaptive_applied = self
+            .bv_theory
+            .aig
+            .set_adaptive_lowering_enabled(self.adaptive_lowering_enabled);
+        debug_assert!(
+            known_applied && range_applied && adaptive_applied,
+            "a fresh backend accepts every lowering mode"
+        );
         self.array_theory = self.fresh_array_theory();
         let analysis_profiling = self.sat.analysis_profiling();
         self.sat = crate::sat::SatSolver::new();
@@ -462,6 +610,7 @@ impl Solver {
         self.sat.set_restart_unit(self.restart_unit);
         self.lowered_assertions = 0;
         self.has_false_assertion = false;
+        self.equation_scope = crate::equations::EquationScope::default();
         self.persistent_error = None;
         self.identity = VarSortEnv::new();
         self.identity
@@ -546,12 +695,27 @@ impl Solver {
                 return Err(err);
             }
             self.lowered_assertions += 1;
-            let expr = &self.assertions[index];
-            if matches!(expr, SymExpr::Const { val: 0, size: 1 }) {
+            let original = self.assertions[index].clone();
+            let rewritten = if self.equation_solving_enabled {
+                self.equation_scope.rewrite_constraint(&original)
+            } else {
+                original.clone()
+            };
+            if matches!(original, SymExpr::Const { val: 0, size: 1 }) {
                 self.has_false_assertion = true;
             }
-            self.bv_theory.assert_expr(expr);
-            self.array_theory.add_expr(expr);
+            if rewritten != original {
+                match rewritten {
+                    SymExpr::Const { val: 0, size: 1 } => {
+                        self.has_false_assertion = true;
+                        continue;
+                    }
+                    SymExpr::Const { val: 1, size: 1 } => continue,
+                    _ => {}
+                }
+            }
+            self.bv_theory.assert_expr(&rewritten);
+            self.array_theory.add_expr(&rewritten);
             for lemma in self.array_theory.take_lemmas() {
                 self.bv_theory.assert_expr(&lemma);
             }
@@ -720,13 +884,27 @@ impl Solver {
         if !self.bv_theory.unsupported().is_empty() {
             return Err(SatResult::Unknown);
         }
-        let assumptions = self.lower_temporary_expressions(extra)?;
-        if extra
+        let scoped_extra: Vec<SymExpr> = if self.equation_solving_enabled {
+            let mut scope = self.equation_scope.clone();
+            let mut rewritten = Vec::with_capacity(extra.len());
+            for expression in extra {
+                let constraint = scope.rewrite_constraint(expression);
+                if matches!(constraint, SymExpr::Const { val: 0, size: 1 }) {
+                    return Err(SatResult::Unsat);
+                }
+                rewritten.push(constraint);
+            }
+            rewritten
+        } else {
+            extra.to_vec()
+        };
+        let assumptions = self.lower_temporary_expressions(&scoped_extra)?;
+        if scoped_extra
             .iter()
             .any(|expr| self.array_theory.has_new_terms(expr))
         {
             let mut array_theory = self.array_theory.clone();
-            for expr in extra {
+            for expr in &scoped_extra {
                 array_theory.add_expr(expr);
             }
             if array_theory.budget_exceeded() {
@@ -743,6 +921,25 @@ impl Solver {
             self.array_theory = array_theory;
         }
         Ok(assumptions)
+    }
+
+    /// The SAT literal of a one-bit expression, once it is lowered. `None`
+    /// when lowering cannot give one (it folded to a constant, or it is not
+    /// supported).
+    pub(crate) fn literal_of(&mut self, expr: &SymExpr) -> Option<Lit> {
+        if self.sync_backend().is_err() {
+            return None;
+        }
+        match self.bv_theory.lower_to_literal(expr, &mut self.sat) {
+            LoweredAssumption::Literal(lit) => Some(lit),
+            _ => None,
+        }
+    }
+
+    /// Install (or remove) the arithmetic theory that the next queries run
+    /// inside the search.
+    pub(crate) fn set_arith_hook(&mut self, hook: Option<crate::arith::ArithHook>) {
+        self.arith_hook = hook;
     }
 
     /// Why the most recent query answered `Unknown`; `None` if it reached a
@@ -1109,8 +1306,19 @@ impl Solver {
             }
 
             // 3. Solve pure boolean SAT problem under query-scoped assumptions only.
+            let mut combined;
+            let theory: &mut dyn crate::theory::Theory = match self.arith_hook.as_mut() {
+                Some(arith) => {
+                    combined = CombinedTheory {
+                        array: &mut self.array_theory,
+                        arith,
+                    };
+                    &mut combined
+                }
+                None => &mut self.array_theory,
+            };
             match self.sat.solve_with_remaining_budget(
-                Some(&mut self.array_theory),
+                Some(theory),
                 &query_assumptions,
                 &mut remaining_conflicts,
             ) {
@@ -1858,5 +2066,28 @@ mod configuration_survives_rebuilds {
             assert_eq!(solver.is_true(&c), truth, "{val}");
             assert_eq!(solver.is_false(&c), !truth, "{val}");
         }
+    }
+}
+
+/// The array theory and the arithmetic theory, asked in turn.
+struct CombinedTheory<'a> {
+    array: &'a mut crate::theory::array::ArrayTheory,
+    arith: &'a mut crate::arith::ArithHook,
+}
+
+impl crate::theory::Theory for CombinedTheory<'_> {
+    fn check(&mut self, assignments: &[Lit]) -> crate::theory::TheoryStatus {
+        match self.array.check(assignments) {
+            crate::theory::TheoryStatus::Satisfied => self.arith.check(assignments),
+            lemmas => lemmas,
+        }
+    }
+
+    fn propagate(&mut self, assignments: &[Lit]) -> Vec<Vec<Lit>> {
+        let array = self.array.propagate(assignments);
+        if !array.is_empty() {
+            return array;
+        }
+        self.arith.propagate(assignments)
     }
 }

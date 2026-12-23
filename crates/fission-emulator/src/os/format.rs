@@ -370,11 +370,8 @@ pub fn format_c(emu: &mut Emulator, fmt: &str, args: &mut dyn ArgSource) -> Resu
                 // answered with nothing.
                 let pointer = args.next_word(emu);
                 if pointer != 0 {
-                    let space = emu.state.ram_space();
                     let written = out.len() as u32;
-                    let _ = emu
-                        .state
-                        .write_space(space, pointer, &written.to_le_bytes());
+                    let _ = emu.hle_write(pointer, &written.to_le_bytes());
                 }
                 continue;
             }

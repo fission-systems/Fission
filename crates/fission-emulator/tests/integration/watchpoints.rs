@@ -18,7 +18,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn build(max_inst: u64) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -69,7 +69,7 @@ fn a_write_to_a_watched_address_stops_the_run() {
     // exists to give.
     assert_ne!(hit.pc, 0, "the access was reported with no instruction");
     assert_eq!(
-        emu.last_watch_hit().copied(),
+        emu.last_watch_hit().cloned(),
         Some(hit),
         "the hit is not readable after the run"
     );
@@ -213,5 +213,29 @@ fn arming_a_watchpoint_does_not_change_blocks_for_anyone_else() {
         again.block_cache.len(),
         unarmed_blocks,
         "a run with no watchpoint cached a different number of blocks"
+    );
+}
+
+/// A store the guest's own code makes names no stub.
+#[test]
+fn pcode_store_hit_has_no_procedure() {
+    let address = an_address_the_program_writes();
+    let mut emu = build(200_000);
+    emu.set_watchpoint(address, 8, false, true);
+    let outcome = emu.resume().expect("run");
+    let RunOutcome::HitWatchpoint(hit) = outcome else {
+        panic!("nothing stopped the run at a watched address: {outcome:?}");
+    };
+    assert_eq!(
+        hit.procedure, None,
+        "a p-code store was attributed to a stub"
+    );
+    assert_ne!(hit.pc, 0, "the store was reported with no instruction");
+    // The store's own instruction, not the call that entered its function.
+    assert!(!emu.call_stack().is_empty(), "no frame to tell apart");
+    assert!(
+        emu.call_stack().iter().all(|f| f.call_site != hit.pc),
+        "a p-code store was attributed to a call site: 0x{:X}",
+        hit.pc
     );
 }

@@ -6,6 +6,12 @@ impl WindowsDebugger {
         &self,
         thread_id: u32,
     ) -> FissionResult<crate::debug::types::RegisterState> {
+        // SAFETY: `h_thread` is opened here and closed exactly once on every path that continues
+        // past OpenThread; the only `?` before it is OpenThread's own, when no handle exists, and
+        // each later `?` runs after CloseHandle. `CONTEXT` and `WOW64_CONTEXT` are plain C structs
+        // for which all-zero is valid, `ContextFlags` is set before the call, and `&mut ctx` is a
+        // live local of the type the API expects (`CONTEXT`'s 16-byte alignment is part of its Rust
+        // type).
         unsafe {
             let h_thread = OpenThread(THREAD_ALL_ACCESS, false, thread_id)
                 .map_err(|e| FissionError::debug(format!("OpenThread failed: {:?}", e)))?;
@@ -74,6 +80,12 @@ impl WindowsDebugger {
         thread_id: u32,
         regs: &crate::debug::types::RegisterState,
     ) -> FissionResult<()> {
+        // SAFETY: `h_thread` is opened here and closed exactly once after `result` is computed;
+        // nothing between OpenThread and CloseHandle returns early. `CONTEXT` and `WOW64_CONTEXT`
+        // are plain C structs for which all-zero is valid, `ContextFlags` is set before the call,
+        // and `&mut ctx` is a live local of the type the API expects (`CONTEXT`'s 16-byte alignment
+        // is part of its Rust type). SetThreadContext needs the thread suspended, a Win32
+        // precondition on the target, not on memory this process owns.
         unsafe {
             let h_thread = OpenThread(THREAD_ALL_ACCESS, false, thread_id)
                 .map_err(|e| FissionError::debug(format!("OpenThread failed: {:?}", e)))?;
@@ -207,6 +219,10 @@ impl WindowsDebugger {
         if self.hw_breakpoints.is_empty() {
             return None;
         }
+        // SAFETY: `h_thread` is opened here and closed on both paths before `ctx` is read.
+        // `CONTEXT` and `WOW64_CONTEXT` are plain C structs for which all-zero is valid,
+        // `ContextFlags` is set before the call, and `&mut ctx` is a live local of the type the API
+        // expects (`CONTEXT`'s 16-byte alignment is part of its Rust type).
         unsafe {
             let h_thread = OpenThread(THREAD_ALL_ACCESS, false, thread_id).ok()?;
             let mut ctx: CONTEXT = std::mem::zeroed();
@@ -259,6 +275,10 @@ impl WindowsDebugger {
             .or(self.state.main_thread_id)
             .ok_or_else(|| FissionError::debug("No thread id"))?;
 
+        // SAFETY: `h_thread` is an `OwnedHandle`, so it is closed once on every path including the
+        // `?` returns. `CONTEXT` and `WOW64_CONTEXT` are plain C structs for which all-zero is
+        // valid, `ContextFlags` is set before the call, and `&mut ctx` is a live local of the type
+        // the API expects (`CONTEXT`'s 16-byte alignment is part of its Rust type).
         unsafe {
             let h_thread = super::super::OwnedHandle(
                 OpenThread(THREAD_ALL_ACCESS, false, tid)
@@ -317,6 +337,10 @@ impl WindowsDebugger {
             .or(self.state.main_thread_id)
             .ok_or_else(|| FissionError::debug("No thread id"))?;
 
+        // SAFETY: `h_thread` is an `OwnedHandle`, so it is closed once on every path including the
+        // `?` returns. `CONTEXT` and `WOW64_CONTEXT` are plain C structs for which all-zero is
+        // valid, `ContextFlags` is set before the call, and `&mut ctx` is a live local of the type
+        // the API expects (`CONTEXT`'s 16-byte alignment is part of its Rust type).
         unsafe {
             let h_thread = super::super::OwnedHandle(
                 OpenThread(THREAD_ALL_ACCESS, false, tid)

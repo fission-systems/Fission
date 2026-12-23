@@ -61,6 +61,23 @@ impl<V: Clone> SingleFlightMap<V> {
 static RUNTIME_FRONTEND_ARTIFACT_CACHE: OnceLock<SingleFlightMap<RuntimeFrontendArtifacts>> =
     OnceLock::new();
 
+/// Frontends of language variants whose default context is not their entry's,
+/// keyed by entry id and processor spec.
+static LANGUAGE_VARIANT_FRONTEND_CACHE: OnceLock<SingleFlightMap<Arc<CompiledFrontend>>> =
+    OnceLock::new();
+
+/// Per entry path and language id, the language's own `.pspec` when it is not
+/// the one its entry is compiled with, `None` when it is the same or the
+/// language names none.
+///
+/// Every frontend built for a language id asks this, and the batch decompiler
+/// builds one for each function it lifts. Answering it reads and parses
+/// `ghidra_language_manifest.json` twice and the processor's `.ldefs` files,
+/// about 6 M instructions a time and 7.7% of a 40-function `decomp --all`
+/// before this cache. The answer depends only on those files, which are read
+/// once per process like the compiled frontend itself.
+static LANGUAGE_VARIANT_SPEC_CACHE: OnceLock<SingleFlightMap<Option<PathBuf>>> = OnceLock::new();
+
 pub(super) fn entry_matches_language_name(entry: &EntrySpec, language_name: &str) -> bool {
     entry.entry_id == language_name
         || entry.entry_spec == format!("{language_name}.slaspec")
@@ -77,18 +94,98 @@ pub(super) fn entry_matches_language_name(entry: &EntrySpec, language_name: &str
 }
 
 impl RuntimeSleighFrontend {
-    pub(super) fn from_entry(entry: EntrySpec, language: String) -> Result<Self> {
+    /// `language_id` is the `.ldefs` language the caller asked for, when it
+    /// is one of `entry`'s: languages that share an entry's `.slaspec` differ
+    /// in their `.pspec`, and with it in the context an instruction starts
+    /// decoding with (x86 Real Mode is 16-bit; the entry's own is 32-bit).
+    pub(super) fn from_entry(
+        entry: EntrySpec,
+        language: String,
+        language_id: Option<&str>,
+    ) -> Result<Self> {
         let status = registry::status_for_entry(&entry);
         let engine = registry::executable_engine_key_for_entry(&entry);
         let artifacts = Self::runtime_artifacts_for_entry(&entry, status)?;
+        let compiled = match (artifacts.compiled, language_id) {
+            (Some(compiled), Some(language_id)) => Some(Self::language_variant_frontend(
+                &entry,
+                compiled,
+                language_id,
+            )?),
+            (compiled, _) => compiled,
+        };
 
         Ok(Self {
             language,
             entry,
             status,
             engine,
-            compiled: artifacts.compiled,
+            compiled,
         })
+    }
+
+    /// `compiled` with the default context of `language_id`'s own `.pspec`,
+    /// when that is not the `.pspec` `compiled` was built with; `compiled`
+    /// itself otherwise.
+    fn language_variant_frontend(
+        entry: &EntrySpec,
+        compiled: Arc<CompiledFrontend>,
+        language_id: &str,
+    ) -> Result<Arc<CompiledFrontend>> {
+        let Some(variant_spec) = Self::cached_language_variant_spec(
+            LANGUAGE_VARIANT_SPEC_CACHE.get_or_init(SingleFlightMap::new),
+            entry,
+            language_id,
+            Self::language_variant_spec,
+        )?
+        else {
+            return Ok(compiled);
+        };
+        let key = format!("{}|{}", entry.entry_id, variant_spec.display());
+        LANGUAGE_VARIANT_FRONTEND_CACHE
+            .get_or_init(SingleFlightMap::new)
+            .get_or_load(&key, || {
+                let context = crate::compiler::default_context_from_layout_and_pspec(
+                    &entry.path,
+                    &variant_spec,
+                    &compiled.language_layout.context_fields,
+                )?;
+                // The variant's `.pspec` replaces the entry's rather than
+                // adding to it: a bit only the entry's sets is not set here.
+                Ok(Arc::new(CompiledFrontend {
+                    default_context: context.context(),
+                    default_context_known_mask: context.mask(),
+                    ..(*compiled).clone()
+                }))
+            })
+    }
+
+    /// [`Self::language_variant_spec`] through `cache`, keyed by entry path
+    /// and language id.
+    fn cached_language_variant_spec(
+        cache: &SingleFlightMap<Option<PathBuf>>,
+        entry: &EntrySpec,
+        language_id: &str,
+        resolve: impl FnOnce(&EntrySpec, &str) -> Result<Option<PathBuf>>,
+    ) -> Result<Option<PathBuf>> {
+        let key = format!("{}|{language_id}", entry.path.display());
+        cache.get_or_load(&key, || resolve(entry, language_id))
+    }
+
+    /// `language_id`'s own `.pspec`, when `.ldefs` gives it one that is not
+    /// the `.pspec` of `entry` itself.
+    fn language_variant_spec(entry: &EntrySpec, language_id: &str) -> Result<Option<PathBuf>> {
+        let Some(variant_spec) =
+            crate::compiler::processor_spec_for_language_id(&entry.path, language_id)?
+        else {
+            return Ok(None);
+        };
+        if crate::compiler::processor_spec_for_entry_spec(&entry.path)?.as_ref()
+            == Some(&variant_spec)
+        {
+            return Ok(None);
+        }
+        Ok(Some(variant_spec))
     }
 
     fn runtime_artifacts_for_entry(
@@ -150,14 +247,19 @@ impl RuntimeSleighFrontend {
             .ok_or_else(|| {
                 anyhow!("Sleigh runtime frontend not registered for '{language_name}'")
             })?;
-        Self::from_entry(entry, language_name.to_string())
+        let language_id = entry
+            .language_ids
+            .iter()
+            .find(|id| id.eq_ignore_ascii_case(language_name))
+            .cloned();
+        Self::from_entry(entry, language_name.to_string(), language_id.as_deref())
     }
 
     pub fn new_for_load_spec(load_spec: &BinaryLoadSpec) -> Result<Self> {
         let registry = CompiledRuntimeRegistry::discover()?;
         let selection = registry.resolve_from_load_spec(load_spec)?;
         let entry = Self::exact_entry_for_id(&selection.entry_id)?;
-        Self::from_entry(entry, selection.entry_id)
+        Self::from_entry(entry, selection.entry_id, Some(&selection.language_id))
     }
 
     pub fn new_candidate_frontends_for_load_spec(load_spec: &BinaryLoadSpec) -> Result<Vec<Self>> {
@@ -167,7 +269,12 @@ impl RuntimeSleighFrontend {
             .into_iter()
             .map(|entry_id| {
                 let entry = Self::exact_entry_for_id(&entry_id)?;
-                Self::from_entry(entry, entry_id)
+                let language_id = entry
+                    .language_ids
+                    .iter()
+                    .find(|id| id.eq_ignore_ascii_case(load_spec.pair.language_id.as_str()))
+                    .cloned();
+                Self::from_entry(entry, entry_id, language_id.as_deref())
             })
             .collect()
     }
@@ -263,5 +370,127 @@ mod single_flight_tests {
             .get_or_load("k", || Err(anyhow::anyhow!("boom")))
             .is_err());
         assert_eq!(map.get_or_load("k", || Ok(1)).unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
+mod language_variant_spec_tests {
+    use super::{EntrySpec, RuntimeSleighFrontend, SingleFlightMap};
+    use std::cell::Cell;
+    use std::path::PathBuf;
+
+    fn entry(path: &str) -> EntrySpec {
+        EntrySpec {
+            arch: "x86".to_string(),
+            path: PathBuf::from(path),
+            entry_spec: "x86.slaspec".to_string(),
+            entry_id: "x86".to_string(),
+            language_ids: Vec::new(),
+            language_aliases: Vec::new(),
+            processor_spec: None,
+        }
+    }
+
+    /// The lookup reads the manifest and `.ldefs` files; a frontend is built
+    /// for every function lifted, so it must run once per entry and
+    /// language, not once per frontend. A failure is asked again.
+    #[test]
+    fn resolves_once_per_entry_and_language_id() {
+        let cache = SingleFlightMap::new();
+        let resolves = Cell::new(0);
+        let resolve = |_: &EntrySpec, id: &str| {
+            resolves.set(resolves.get() + 1);
+            Ok((id == "x86:LE:16:Real Mode").then(|| PathBuf::from("x86-16-real.pspec")))
+        };
+        let x86 = entry("languages/x86/x86.slaspec");
+        for _ in 0..3 {
+            assert_eq!(
+                RuntimeSleighFrontend::cached_language_variant_spec(
+                    &cache,
+                    &x86,
+                    "x86:LE:16:Real Mode",
+                    resolve,
+                )
+                .unwrap(),
+                Some(PathBuf::from("x86-16-real.pspec"))
+            );
+            assert_eq!(
+                RuntimeSleighFrontend::cached_language_variant_spec(
+                    &cache,
+                    &x86,
+                    "x86:LE:32:default",
+                    resolve,
+                )
+                .unwrap(),
+                None
+            );
+        }
+        assert_eq!(resolves.get(), 2);
+
+        // Another entry path is another key.
+        let other = entry("other-root/x86/x86.slaspec");
+        RuntimeSleighFrontend::cached_language_variant_spec(
+            &cache,
+            &other,
+            "x86:LE:32:default",
+            resolve,
+        )
+        .unwrap();
+        assert_eq!(resolves.get(), 3);
+
+        let failed = entry("languages/missing/missing.slaspec");
+        assert!(RuntimeSleighFrontend::cached_language_variant_spec(
+            &cache,
+            &failed,
+            "x86:LE:32:default",
+            |_, _| Err(anyhow::anyhow!("no ldefs")),
+        )
+        .is_err());
+        assert_eq!(
+            RuntimeSleighFrontend::cached_language_variant_spec(
+                &cache,
+                &failed,
+                "x86:LE:32:default",
+                resolve,
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(resolves.get(), 4);
+    }
+
+    /// The cached answer is the lookup's own answer for every language of
+    /// every registered entry, asked twice.
+    #[test]
+    fn cached_answer_matches_the_lookup_for_registered_languages() {
+        let cache = SingleFlightMap::new();
+        let mut checked = 0;
+        for entry in crate::compiler::runtime_entry_specs()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.arch == "x86")
+        {
+            for language_id in &entry.language_ids {
+                let direct = RuntimeSleighFrontend::language_variant_spec(entry, language_id);
+                for _ in 0..2 {
+                    let cached = RuntimeSleighFrontend::cached_language_variant_spec(
+                        &cache,
+                        entry,
+                        language_id,
+                        RuntimeSleighFrontend::language_variant_spec,
+                    );
+                    assert_eq!(
+                        cached.as_ref().ok(),
+                        direct.as_ref().ok(),
+                        "{} {language_id}",
+                        entry.entry_id
+                    );
+                }
+                checked += 1;
+            }
+        }
+        // x86 has languages that share one `.slaspec` and differ in `.pspec`
+        // (16-bit Real Mode beside 32-bit): the case the lookup exists for.
+        assert!(checked >= 2, "checked {checked} x86 languages");
     }
 }

@@ -49,7 +49,7 @@ impl<'a> PreviewBuilder<'a> {
                     scan_end
                 ));
             }
-            if is_register_space_id(current.space_id) && current.size >= 16 {
+            if current.space_id == REGISTER_SPACE_ID && current.size >= 16 {
                 if let Some((source_block_idx, source, earliest_idx)) = self
                     .recover_wide_register_source_from_linear_chain(
                         current_block_idx,
@@ -155,11 +155,9 @@ impl<'a> PreviewBuilder<'a> {
                         }
                         return Ok(None);
                     }
-                    let def_op_owned = def_op.clone();
-                    let load_ptr = def_op_owned.inputs[1].clone();
                     if let Some((slot_name, _)) = self.try_stack_slot_lvalue_for_memory_op(
-                        &def_op_owned,
-                        &load_ptr,
+                        def_op,
+                        &def_op.inputs[1],
                         type_from_size(current.size, false),
                     ) {
                         if debug {
@@ -170,25 +168,6 @@ impl<'a> PreviewBuilder<'a> {
                             ));
                         }
                         return Ok(Some(PreHirExpr::Var(slot_name)));
-                    }
-                    let load_site = LoweringSite {
-                        block_idx: current_block_idx,
-                        op_idx: def_idx,
-                    };
-                    if let Ok(load_expr) =
-                        self.lower_def_op_at(load_site, &def_op_owned, &mut HashSet::default())
-                    {
-                        if debug {
-                            eprintln!(
-                                "[mlil-preview][agg] resolved general load -> {}",
-                                print_prehir_expr(&load_expr)
-                            );
-                            append_preview_debug_trace(&format!(
-                                "[mlil-preview][agg] resolved general load -> {}",
-                                print_prehir_expr(&load_expr)
-                            ));
-                        }
-                        return Ok(Some(load_expr));
                     }
                     if debug {
                         eprintln!("[mlil-preview][agg] load did not resolve stack slot");
@@ -384,7 +363,7 @@ pub(in crate::midend::builder) fn recover_wide_register_source_from_block(
     reg_vn: &Varnode,
 ) -> Option<(Varnode, usize)> {
     let debug = preview_debug_enabled();
-    if !is_register_space_id(reg_vn.space_id) || reg_vn.size < 16 || reg_vn.size % 4 != 0 {
+    if reg_vn.space_id != REGISTER_SPACE_ID || reg_vn.size < 16 || reg_vn.size % 4 != 0 {
         return None;
     }
 
@@ -422,6 +401,145 @@ pub(in crate::midend::builder) fn recover_wide_register_source_from_block(
     recover_common_subpiece_source_for_register(block, scan_end, reg_vn, debug)
 }
 
+/// The source a vector register's value was moved from, lane by lane, as SLEIGH
+/// spells `movups`/`movdqu`: `tmp = *p; xmm0[0..4] = tmp[0..4]; ...`. A read
+/// of the whole register then has no single definition. Returns the source and
+/// the index of the first lane copy, where it has to be evaluated.
+///
+/// The read may come after the lanes, and lowering the source there repeats its
+/// load. So nothing between the value's definition and `scan_end` may store,
+/// call, or write another register (an address register, say).
+pub(in crate::midend::builder) fn lane_copied_register_source(
+    block: &crate::pcode::PcodeBasicBlock,
+    scan_end: usize,
+    reg_vn: &Varnode,
+) -> Option<(Varnode, usize)> {
+    if !is_register_space_id(reg_vn.space_id) || reg_vn.size < 16 {
+        return None;
+    }
+    let end_of = |vn: &Varnode| vn.offset.saturating_add(u64::from(vn.size));
+    let overlaps = |a: &Varnode, b: &Varnode| {
+        a.space_id == b.space_id && a.offset < end_of(b) && b.offset < end_of(a)
+    };
+    let writes_register = |op: &PcodeOp| {
+        op.output.as_ref().is_some_and(|output| {
+            is_register_space_id(output.space_id)
+                && output.offset < end_of(reg_vn)
+                && reg_vn.offset < end_of(output)
+        })
+    };
+    let is_call = |op: &PcodeOp| {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        )
+    };
+
+    // Every byte's last write has to be a same-position lane of one value.
+    let mut covered = vec![false; reg_vn.size as usize];
+    let mut source: Option<Varnode> = None;
+    let mut first_lane = scan_end;
+    let mut last_lane = 0;
+    for (idx, op) in block.ops.iter().enumerate().take(scan_end).rev() {
+        if is_call(op) {
+            return None;
+        }
+        if !writes_register(op) {
+            continue;
+        }
+        let output = op.output.as_ref()?;
+        if output.offset < reg_vn.offset || end_of(output) > end_of(reg_vn) {
+            return None;
+        }
+        let start = (output.offset - reg_vn.offset) as usize;
+        let lane = start..start + output.size as usize;
+        if covered[lane.clone()].iter().all(|&byte| byte) {
+            continue;
+        }
+        if covered[lane.clone()].iter().any(|&byte| byte) {
+            return None;
+        }
+        let [input] = op.inputs.as_slice() else {
+            return None;
+        };
+        if op.opcode != PcodeOpcode::Copy
+            || !is_unique_space_id(input.space_id)
+            || input.is_constant
+            || input.size != output.size
+        {
+            return None;
+        }
+        let whole = Varnode {
+            space_id: input.space_id,
+            offset: input.offset.checked_sub(start as u64)?,
+            size: reg_vn.size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        if source
+            .replace(whole.clone())
+            .is_some_and(|other| VarnodeKey::from(&other) != VarnodeKey::from(&whole))
+        {
+            return None;
+        }
+        covered[lane].fill(true);
+        first_lane = idx;
+        last_lane = last_lane.max(idx);
+        if covered.iter().all(|&byte| byte) {
+            break;
+        }
+    }
+    if !covered.iter().all(|&byte| byte) {
+        return None;
+    }
+    let source = source?;
+    let rewrites = |op: &PcodeOp, value: &Varnode| {
+        op.output
+            .as_ref()
+            .is_some_and(|output| overlaps(output, value))
+    };
+    if block.ops[first_lane..=last_lane]
+        .iter()
+        .any(|op| rewrites(op, &source))
+    {
+        return None;
+    }
+
+    // Follow the temporaries back to where the value was computed.
+    let mut value = source.clone();
+    let mut root = first_lane;
+    loop {
+        let (def_idx, def) = block.ops[..root]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, op)| rewrites(op, &value))?;
+        if VarnodeKey::from(def.output.as_ref()?) != VarnodeKey::from(&value) {
+            return None;
+        }
+        root = def_idx;
+        match (def.opcode, def.inputs.as_slice()) {
+            (PcodeOpcode::Copy, [input]) if is_unique_space_id(input.space_id) => {
+                value = input.clone();
+            }
+            _ => break,
+        }
+    }
+    let disturbs = |op: &PcodeOp| {
+        is_call(op)
+            || op.opcode == PcodeOpcode::Store
+            || (!writes_register(op)
+                && op
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| is_register_space_id(output.space_id)))
+    };
+    if block.ops[root + 1..scan_end].iter().any(disturbs) {
+        return None;
+    }
+    Some((source, first_lane))
+}
+
 fn recover_common_subpiece_source_for_register(
     block: &crate::pcode::PcodeBasicBlock,
     scan_end: usize,
@@ -440,7 +558,7 @@ fn recover_common_subpiece_source_for_register(
         let Some(output) = &op.output else {
             continue;
         };
-        if !is_register_space_id(output.space_id) {
+        if output.space_id != REGISTER_SPACE_ID {
             continue;
         }
         let within_reg = output.offset >= reg_vn.offset
@@ -448,68 +566,27 @@ fn recover_common_subpiece_source_for_register(
         if !within_reg {
             continue;
         }
-        let disp;
-        let (start, end, source) =
-            if matches!(op.opcode, PcodeOpcode::SubPiece | PcodeOpcode::IntSub)
-                && op.inputs.len() >= 2
-            {
-                let Some(source) = op.inputs.first() else {
-                    continue;
-                };
-                if source.size < reg_vn.size {
-                    continue;
-                }
-                let Some(parsed_disp) = const_offset(&op.inputs[1]) else {
-                    continue;
-                };
-                if parsed_disp < 0 {
-                    continue;
-                }
-                disp = parsed_disp;
-                let start = disp as usize;
-                let end = start + output.size as usize;
-                if end > reg_size {
-                    continue;
-                }
-                (start, end, source.clone())
-            } else if op.opcode == PcodeOpcode::Copy
-                && op.inputs.len() == 1
-                && output.size < reg_vn.size
-            {
-                let input = &op.inputs[0];
-                if input.is_constant || input.size != output.size {
-                    continue;
-                }
-                let start = (output.offset - reg_vn.offset) as usize;
-                let end = start + output.size as usize;
-                if end > reg_size {
-                    continue;
-                }
-                disp = start as i64;
-                let Some(base_offset) = input.offset.checked_sub(start as u64) else {
-                    continue;
-                };
-                let candidate = Varnode {
-                    space_id: input.space_id,
-                    offset: base_offset,
-                    size: reg_vn.size,
-                    is_constant: false,
-                    constant_val: 0,
-                };
-                if !block.ops[..idx].iter().any(|prior| {
-                    prior.output.as_ref().is_some_and(|prior_out| {
-                        prior_out.space_id == candidate.space_id
-                            && prior_out.offset == candidate.offset
-                            && prior_out.size >= candidate.size
-                    })
-                }) {
-                    continue;
-                }
-                (start, end, candidate)
-            } else {
-                continue;
-            };
-        let source = &source;
+        if !matches!(op.opcode, PcodeOpcode::SubPiece | PcodeOpcode::IntSub) || op.inputs.len() < 2
+        {
+            continue;
+        }
+        let Some(source) = op.inputs.first() else {
+            continue;
+        };
+        if source.size < reg_vn.size {
+            continue;
+        }
+        let Some(disp) = const_offset(&op.inputs[1]) else {
+            continue;
+        };
+        if disp < 0 {
+            continue;
+        }
+        let start = disp as usize;
+        let end = start + output.size as usize;
+        if end > reg_size {
+            continue;
+        }
         if covered[start..end].iter().all(|covered_byte| *covered_byte) {
             continue;
         }
@@ -624,7 +701,7 @@ fn format_varnode_opt(vn: Option<&Varnode>) -> String {
 }
 
 fn xmm_register_index(vn: &Varnode) -> Option<u64> {
-    if !is_register_space_id(vn.space_id) || vn.size < 16 || vn.offset < 0x1200 {
+    if vn.space_id != REGISTER_SPACE_ID || vn.size < 16 || vn.offset < 0x1200 {
         return None;
     }
     let delta = vn.offset - 0x1200;
@@ -665,7 +742,7 @@ fn dump_block_register_defs(block: &crate::pcode::PcodeBasicBlock, label: &str, 
         let Some(out) = &op.output else {
             continue;
         };
-        if !is_register_space_id(out.space_id) {
+        if out.space_id != REGISTER_SPACE_ID {
             continue;
         }
         let line = format!(
@@ -697,7 +774,7 @@ fn dump_block_register_defs(block: &crate::pcode::PcodeBasicBlock, label: &str, 
         let Some(out) = &op.output else {
             continue;
         };
-        if !is_register_space_id(out.space_id) {
+        if out.space_id != REGISTER_SPACE_ID {
             continue;
         }
         let lo = out.offset;

@@ -139,6 +139,8 @@ impl MachoLoader {
         let mut dysymtab_info: Option<DysymtabCommand> = None;
         // GAP-8: LC_FUNCTION_STARTS blob location (file_offset, size)
         let mut function_starts_info: Option<(u32, u32)> = None;
+        // vmaddr of the first `LC_SEGMENT_64`: the base of `LC_DYSYMTAB` relocation offsets.
+        let mut first_segment_vmaddr: Option<u64> = None;
 
         // First pass: collect segment/section info and load commands
         let mut cursor = 32usize;
@@ -149,6 +151,7 @@ impl MachoLoader {
 
             if cmd_header.cmd == LC_SEGMENT_64 {
                 let seg = SegmentCommand64::parse(&reader, cmd_start)?;
+                first_segment_vmaddr.get_or_insert(seg.vmaddr);
                 ensure_sections_fit(
                     SegmentCommand64::SIZE,
                     Section64::SIZE,
@@ -285,6 +288,19 @@ impl MachoLoader {
                 &mut iat_symbols,
                 &mut functions_info,
             );
+            // A kext is linked without dyld info: the slots it imports through
+            // (`__got`, vtable pointers) are bound by `LC_DYSYMTAB` relocations.
+            if header.filetype == MH_KEXT_BUNDLE {
+                parse_macho_external_relocation_symbols(
+                    bytes,
+                    &symtab,
+                    &dysymtab,
+                    endian,
+                    first_segment_vmaddr.unwrap_or(0),
+                    |idx| Self::get_symbol_name(bytes, &symtab, idx, endian),
+                    &mut relocation_symbols,
+                );
+            }
         }
 
         // GAP-8: Decode LC_FUNCTION_STARTS ULEB128 address table.
@@ -980,6 +996,58 @@ fn parse_macho_relocation_symbols<F>(
                 out.entry(reloc_addr).or_insert(name);
             }
             index += step;
+        }
+    }
+}
+
+/// `MH_KEXT_BUNDLE`.
+const MH_KEXT_BUNDLE: u32 = 0xb;
+
+/// Names the slots that `LC_DYSYMTAB` external relocations (`extreloff`,
+/// `nextrel`) bind to a symbol. In a kext the relocation offset is counted from
+/// the first segment's address (measured on a real x86-64 kext, Lilu 1.7.2: the
+/// first entry, offset `0x1f000`, is the first `__got` slot, and the first
+/// writable segment starts there too, so a base of "first writable segment"
+/// would put it outside the image). Non-extern (local) entries name no symbol.
+/// Other file types are not read: their base rule was not measured.
+fn parse_macho_external_relocation_symbols<F>(
+    data: &[u8],
+    symtab: &SymtabCommand,
+    dysymtab: &DysymtabCommand,
+    endian: Endian,
+    base: u64,
+    symbol_name: F,
+    out: &mut HashMap<u64, String>,
+) where
+    F: Fn(u32) -> String,
+{
+    let reader = ByteReader::new(data, endian);
+    let start = dysymtab.extreloff as usize;
+    let Some(end) = (dysymtab.nextrel as usize)
+        .checked_mul(8)
+        .and_then(|n| start.checked_add(n))
+    else {
+        return;
+    };
+    if dysymtab.nextrel == 0 || end > data.len() {
+        return;
+    }
+    for index in 0..dysymtab.nextrel as usize {
+        let offset = start + index * 8;
+        let (Ok(r_address), Ok(r_info)) = (reader.u32(offset), reader.u32(offset + 4)) else {
+            continue;
+        };
+        if (r_address & MACHO_R_SCATTERED) != 0 {
+            continue;
+        }
+        let (r_symbolnum, r_extern, _) = decode_macho_relocation_info(r_info, endian);
+        if !r_extern || r_symbolnum >= symtab.nsyms {
+            continue;
+        }
+        let name = symbol_name(r_symbolnum);
+        if !name.is_empty() {
+            out.entry(base.saturating_add(u64::from(r_address)))
+                .or_insert(name);
         }
     }
 }

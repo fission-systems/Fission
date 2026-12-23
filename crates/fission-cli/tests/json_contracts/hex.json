@@ -1,7 +1,7 @@
 {
   "command": [
     "hex",
-    "crates/fission-sleigh/testdata/a64_csel_select.so",
+    "crates/fission-sleigh/fixtures/a64_csel_select.so",
     "--addr",
     "0x10414",
     "--count",

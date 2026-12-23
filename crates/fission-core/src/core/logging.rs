@@ -417,12 +417,17 @@ mod native {
 
         #[test]
         fn env_filter_falls_back_when_rust_log_empty() {
+            // SAFETY: The only test in this crate that writes `RUST_LOG`; its readers in Rust go
+            // through `std::env::var`, which `std` serializes with `set_var`. This does not exclude
+            // a C-level `getenv` on another test thread, and no test here is known to make one.
             unsafe { std::env::set_var("RUST_LOG", "") };
             let filter = env_filter_from_rust_log_or_default("warn");
             assert_eq!(
                 format!("{filter:?}"),
                 format!("{:?}", EnvFilter::new("warn"))
             );
+            // SAFETY: Same as the `set_var` above: the only writer of `RUST_LOG` in this crate's
+            // tests.
             unsafe { std::env::remove_var("RUST_LOG") };
         }
 

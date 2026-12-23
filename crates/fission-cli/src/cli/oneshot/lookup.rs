@@ -17,6 +17,7 @@ pub enum LookupQuery {
     },
     Whatis {
         address: u64,
+        facts: bool,
     },
 }
 
@@ -32,6 +33,7 @@ const TYPE_SOURCES: &[&str] = &[
     "pe_header",
     "elf_header",
     "te_header",
+    "mz_header",
     "user_sidecar",
 ];
 
@@ -59,7 +61,7 @@ pub(crate) fn run(cli: &OneShotArgs, binary: &LoadedBinary, query: &LookupQuery)
         LookupQuery::Types { source, name } => {
             types_json(binary, source.as_deref(), name.as_deref())
         }
-        LookupQuery::Whatis { address } => whatis_json(binary, *address),
+        LookupQuery::Whatis { address, facts } => whatis_json(binary, *address, *facts),
     };
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&value)?);
@@ -147,13 +149,14 @@ fn print_types(types: &Value) {
     }
 }
 
-pub(crate) fn whatis_json(binary: &LoadedBinary, address: u64) -> Value {
+pub(crate) fn whatis_json(binary: &LoadedBinary, address: u64, include_facts: bool) -> Value {
     let mut out = json!({ "address": hex(address) });
     let outcome =
         fission_analysis_db::ProgramSnapshot::publish_loaded_binary_quarantining_rows(binary);
     if !outcome.rejected_rows.is_empty() {
         out["rejected_rows"] = serde_json::to_value(&outcome.rejected_rows).unwrap_or(Value::Null);
     }
+    let mut function_entry = None;
     match outcome.publication.into_result() {
         Ok(snapshot) => {
             out["function"] = snapshot
@@ -161,6 +164,7 @@ pub(crate) fn whatis_json(binary: &LoadedBinary, address: u64) -> Value {
                 .map(|f| {
                     let mut f = serde_json::to_value(f).unwrap_or(Value::Null);
                     if let Some(entry) = f["entry"].as_u64() {
+                        function_entry = Some(entry);
                         f["offset"] = json!(address - entry);
                     }
                     f
@@ -187,12 +191,31 @@ pub(crate) fn whatis_json(binary: &LoadedBinary, address: u64) -> Value {
             ));
         }
     }
+    if include_facts
+        && let Some(entry) = function_entry
+        && let Some(obj) = out.as_object_mut()
+    {
+        let cf_slices =
+            fission_static::analysis::function_control_flow_facts_batch(binary, &[entry], 0x4000);
+        let noreturn = fission_static::analysis::noreturn::no_return_functions_for(binary);
+        let provenance = fission_static::analysis::build_function_provenance_index(binary, None);
+        if let Some(slice) = cf_slices.first() {
+            super::functions::insert_function_facts(obj, entry, slice, &noreturn, &provenance);
+        }
+    }
     out["source"] = super::disasm::source_line(binary, address).unwrap_or(Value::Null);
     out
 }
 
-/// `fission_cli api NAME`: the prototype the bundled type library holds.
+/// `fission_cli api NAME`: the prototype, constant/enum, or struct layout
+/// the bundled type library holds.
 pub(crate) fn run_api(args: &ApiArgs) -> Result<()> {
+    if args.structure {
+        return run_api_struct(args);
+    }
+    if args.constant {
+        return run_api_const(args);
+    }
     let resources = &fission_signatures::SIGNATURE_RESOURCES;
     let Some(signature) = resources.api_signature_for_bitness(&args.name, !args.bits32) else {
         anyhow::bail!(
@@ -218,6 +241,169 @@ pub(crate) fn run_api(args: &ApiArgs) -> Result<()> {
             signature.name,
             params.join(", ")
         );
+    }
+    Ok(())
+}
+
+fn run_api_struct(args: &ApiArgs) -> Result<()> {
+    let structs = fission_signatures::win_types::WindowsStructures::new();
+    let Some(def) = structs.get(&args.name) else {
+        anyhow::bail!("`{}` is not in the bundled structure corpus", args.name);
+    };
+    let bits = if args.bits32 { 32u32 } else { 64u32 };
+    let size = if args.bits32 {
+        def.size_32
+    } else {
+        def.size_64
+    };
+    if args.json {
+        let fields: Vec<Value> = def
+            .fields
+            .iter()
+            .map(|f| {
+                json!({
+                    "name": f.name,
+                    "type_name": f.type_name,
+                    "offset": if args.bits32 { f.offset_32 } else { f.offset_64 },
+                    "size": if args.bits32 { f.size_32 } else { f.size_64 },
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "kind": "struct",
+                "name": def.name,
+                "bits": bits,
+                "size": size,
+                "fields": fields,
+            }))?
+        );
+    } else {
+        println!("struct {} /* {bits}-bit, size {size} */ {{", def.name);
+        for f in &def.fields {
+            let offset = if args.bits32 {
+                f.offset_32
+            } else {
+                f.offset_64
+            };
+            let fsize = if args.bits32 { f.size_32 } else { f.size_64 };
+            println!(
+                "  /* +0x{offset:03x} ({fsize}) */ {} {};",
+                f.type_name, f.name
+            );
+        }
+        println!("}};");
+    }
+    Ok(())
+}
+
+fn parse_const_value(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Some(hex_digits) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex_digits, 16).ok()
+    } else if let Ok(v) = s.parse::<u64>() {
+        Some(v)
+    } else {
+        s.parse::<i64>().ok().map(|v| v as u64)
+    }
+}
+
+fn run_api_const(args: &ApiArgs) -> Result<()> {
+    let db = &*fission_signatures::win_constants::WIN_CONSTANTS_DB;
+    if let Some((group_name, raw_val)) = args.name.split_once(':') {
+        let value = parse_const_value(raw_val).ok_or_else(|| {
+            anyhow::anyhow!("invalid constant value `{raw_val}` (expected decimal or 0x hex)")
+        })?;
+        let Some(group) = db.get_group(group_name) else {
+            anyhow::bail!("`{group_name}` is not a known Windows constant group");
+        };
+        let resolved = group.resolve(value).ok_or_else(|| {
+            anyhow::anyhow!("0x{value:x} does not resolve in constant group `{group_name}`")
+        })?;
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "kind": "constant_resolution",
+                    "group": group.name,
+                    "flags": group.flags,
+                    "value": value,
+                    "hex": hex(value),
+                    "resolved": resolved,
+                }))?
+            );
+        } else {
+            println!("{} (0x{value:x} in {})", resolved, group.name);
+        }
+        return Ok(());
+    }
+
+    if let Some(group) = db.get_group(&args.name) {
+        if args.json {
+            let members: Vec<Value> = group
+                .values
+                .iter()
+                .map(|(name, value)| {
+                    json!({
+                        "name": name,
+                        "value": value,
+                        "hex": hex(*value),
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "kind": "constant_group",
+                    "group": group.name,
+                    "flags": group.flags,
+                    "members": members,
+                }))?
+            );
+        } else {
+            println!(
+                "group {} ({}):",
+                group.name,
+                if group.flags { "flags" } else { "enum" }
+            );
+            for (name, value) in &group.values {
+                println!("  {name} = 0x{value:x} ({value})");
+            }
+        }
+        return Ok(());
+    }
+
+    let matches = db.find_by_name(&args.name);
+    if matches.is_empty() {
+        anyhow::bail!(
+            "`{}` is not a Windows constant or constant group",
+            args.name
+        );
+    }
+    if args.json {
+        let entries: Vec<Value> = matches
+            .iter()
+            .map(|(group, value)| {
+                json!({
+                    "group": group,
+                    "value": value,
+                    "hex": hex(*value),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "kind": "constant",
+                "name": args.name,
+                "matches": entries,
+            }))?
+        );
+    } else {
+        for (group, value) in matches {
+            println!("{} = 0x{value:x} ({value}) [group {group}]", args.name);
+        }
     }
     Ok(())
 }

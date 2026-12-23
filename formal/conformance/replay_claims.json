@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "domain": "x86-64 programs of register stores of 1, 2, 4 and 8 bytes, 8-byte loads and adds to memory in one loop, at fixed addresses of one mapped page. Changes by hand to registers, memory and labels between instructions. No files, input, signals, mapping changes or self-modifying code. See README.md.",
+  "claims": {
+    "straight": {
+      "statement": "After any order of runs, records, changes by hand, seeks and evictions, the machine is that of a run from the start that made the same changes at their steps.",
+      "theorems": [
+        "Fission.Replay.travel"
+      ]
+    },
+    "arrive": {
+      "statement": "A seek that is not refused arrives at its target, with the machine of the straight run there.",
+      "theorems": [
+        "Fission.Replay.seek_lands"
+      ]
+    },
+    "refuse": {
+      "statement": "A seek is refused exactly when its target is before the oldest snapshot.",
+      "theorems": [
+        "Fission.Replay.seek_refused"
+      ]
+    },
+    "return": {
+      "statement": "After a seek, a seek back to the step before it is not refused and gives the same machine.",
+      "theorems": [
+        "Fission.Replay.seek_back"
+      ]
+    },
+    "leave": {
+      "statement": "A run past a change that was made before going back leaves that change and later ones out, as does a record or a new change.",
+      "theorems": [
+        "Fission.Replay.travel"
+      ]
+    },
+    "untouched": {
+      "statement": "Without a change by hand, the machine is that of the program alone at that step.",
+      "theorems": [
+        "Fission.Replay.untouched"
+      ]
+    },
+    "snapshots": {
+      "statement": "Neighbouring snapshots are in order, hold the registers of their steps, and the writes of the later one lead from one memory to the other and back.",
+      "theorems": [
+        "Fission.Replay.snapshots"
+      ]
+    },
+    "bounded": {
+      "statement": "The recorder never holds more snapshots than its limit.",
+      "theorems": [
+        "Fission.Replay.bounded"
+      ]
+    },
+    "labels": {
+      "statement": "Memory and label writes, taken back or made again as two lists, give the same as in the order they were made.",
+      "theorems": [
+        "Fission.Replay.undo_split",
+        "Fission.Replay.redo_split"
+      ]
+    },
+    "checkpoint": {
+      "statement": "After going back to a checkpoint, the machine has every effect up to it and none of the abandoned branch.",
+      "theorems": [
+        "Fission.Replay.checkpoints"
+      ]
+    }
+  },
+  "statements": {
+    "Fission.Replay.bounded": "19f276a9a918edc8a664a797644cd033cbaf8167fbbb2fbeee58d4ed4e05b183",
+    "Fission.Replay.checkpoints": "ec7e7578852d10e5e00bcc5faaebaffb900d79287a83c5003d405efcfa0363ee",
+    "Fission.Replay.redo_split": "d15ee7088384c958705dbf41c0a18bd5d954ba1ba2a4ba7efacbc3cada9c61f8",
+    "Fission.Replay.seek_back": "2f57a771de10afa70b4fcc26566f2dd01cbe6e349718534a184075a1f6310b1e",
+    "Fission.Replay.seek_lands": "024253f6f128bca1cf72561079b817032849b162aebafc80e2f07ca6f41ad30d",
+    "Fission.Replay.seek_refused": "86a672e71983a5822c96c1194d4e145421bdf4568e085d23dc9677d9dea05526",
+    "Fission.Replay.snapshots": "f51f610185d8639227fe240514225f5232c5a5b38760e628fc191545a83ea456",
+    "Fission.Replay.travel": "7a763ed74dd38f3913e6810e51e6ff1dbb4566ab6ac5a09c7249f3a9b42b4c87",
+    "Fission.Replay.undo_split": "e62808cc698010fca92f45713d9d9852e4b8df53709acef35b9c62e2008972e6",
+    "Fission.Replay.untouched": "66cbb7b6914e6ca471e118c84e540142e0325df1b4ea8a4b14604b1dc1c05ea1"
+  }
+}

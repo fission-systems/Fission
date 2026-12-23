@@ -155,7 +155,7 @@ impl<'a> PreviewBuilder<'a> {
     /// cubically to answer a question whose answer never changes. Measured on
     /// `bzip2`'s `sendMTFValues` (112 blocks): a `sample` profile put
     /// essentially all of that function's 55 seconds here.
-    pub(super) fn same_block_forward_cmov_spans(
+    pub(in crate::midend::builder) fn same_block_forward_cmov_spans(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
     ) -> std::rc::Rc<Vec<(usize, usize)>> {

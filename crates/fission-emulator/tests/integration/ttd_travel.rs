@@ -14,11 +14,11 @@
 
 use std::path::PathBuf;
 
+use fission_emulator::ConcolicPathState;
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 use fission_emulator::os::{LinuxEnv, WindowsEnv};
-use fission_emulator::sym::ConcolicPathState;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
@@ -29,16 +29,16 @@ const GP: [&str; 16] = [
 
 fn build(max_inst: u64, ttd_interval: u64) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     build_at(&path, max_inst, ttd_interval)
 }
 
-/// The static AArch64 fixture built from `testdata/src/control_flow.c`: this
+/// The static AArch64 fixture built from `fixtures/src/control_flow.c`: this
 /// architecture is the whole point of the test below. It read a dev-corpus
 /// binary and skipped when that was absent -- which was everywhere, CI
 /// included, so the test had never run.
 fn build_aarch64(max_inst: u64, ttd_interval: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     build_at(&path, max_inst, ttd_interval)
 }
 
@@ -164,24 +164,31 @@ fn seeking_stops_at_a_breakpoint_and_reports_its_position() {
 fn seeking_after_an_execution_error_reports_the_error_and_position() {
     let mut emu = build(200, 4);
     let _ = emu.run();
-    emu.pc = 0xdead_beef;
+    // Bytes that do not decode in 64-bit mode (`push es`) where the run
+    // stands: the emulator stops on them with an error. (A jump to an
+    // unmapped address no longer is one: a Linux guest gets SIGSEGV for it.)
+    let pc = emu.pc;
+    emu.state
+        .write_ram_unprotected(pc, &[0x06, 0x06])
+        .expect("patch ud2");
+    emu.invalidate_translations(pc, 2);
 
     let error = emu
         .ttd_seek(300)
-        .expect_err("seek reported success after decode failed");
+        .expect_err("seek reported success after an execution error");
     let incomplete = error
         .downcast_ref::<TtdSeekIncomplete>()
         .expect("execution error should be a typed incomplete seek");
     assert_eq!(incomplete.requested_step, 300);
     assert_eq!(incomplete.reached_step, 200);
-    assert_eq!(incomplete.pc, 0xdead_beef);
+    assert_eq!(incomplete.pc, pc);
     assert_eq!(incomplete.outcome, None);
     assert!(incomplete.reason.starts_with("execution failed:"));
 }
 
 #[test]
 fn seeking_past_a_finite_guest_exit_reports_process_exit() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
     let target = 10_000;
     let mut emu = build_at(&path, target, 4);
 
@@ -1040,7 +1047,7 @@ fn runtime_facts(emu: &mut Emulator) -> RuntimeFacts {
 }
 
 fn printf_fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf")
 }
 
 /// A machine that ran `steps` instructions and never travelled: the answer a
@@ -1521,7 +1528,7 @@ fn every_path_to_the_halted_step_gives_the_one_halted_machine() {
 }
 
 fn build_pe(max_inst: u64, ttd_interval: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/win_x64_exit.exe");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/win_x64_exit.exe");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");
@@ -1966,7 +1973,7 @@ fn build_with_chain_deadline(
     expire_deadline: bool,
 ) -> (Emulator, u64) {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -2193,7 +2200,7 @@ fn build_stub_jump_guest(ttd_interval: u64) -> (Emulator, u64, u64) {
     program.extend_from_slice(&[0x31, 0xFF]); // xor edi, edi
     program.extend_from_slice(&[0x0F, 0x05]); // syscall (exit)
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
     bytes.splice(0x96..0x96, program.iter().copied());
     for field in [0x60, 0x68] {
@@ -2228,6 +2235,48 @@ fn build_stub_jump_guest(ttd_interval: u64) -> (Emulator, u64, u64) {
     emu.apply_linux_image(info).expect("image");
     emu.seed_stdin(b"A");
     (emu, stub, slot)
+}
+
+/// The forward form of the test below: a seek with nothing recorded past
+/// the current step executes anew, and a breakpoint on the stub at the target
+/// or a watchpoint the jump tripped still must not end it with the stub
+/// undispatched; a second seek to the step answers the same machine.
+#[test]
+fn a_hit_at_a_step_on_a_stub_does_not_end_a_forward_seek_unsettled() {
+    use crate::signal_delivery_point::CODE;
+    let (mut probe, stub, slot) = build_stub_jump_guest(0);
+    probe.set_breakpoint(CODE);
+    let _ = probe.resume().expect("run to the jump");
+    let n = probe.inst_count + 1;
+    let (mut fresh, _, _) = build_stub_jump_guest(1000);
+    fresh.record_ttd_snapshot();
+    fresh.ttd_seek(n).expect("reference seek");
+    let want = runtime_facts(&mut fresh);
+
+    for arm in ["watchpoint", "breakpoint"] {
+        let (mut emu, _, _) = build_stub_jump_guest(1000);
+        emu.record_ttd_snapshot();
+        match arm {
+            "watchpoint" => emu.set_watchpoint(slot, 8, true, false),
+            _ => emu.set_breakpoint(stub),
+        }
+        for attempt in ["first", "second"] {
+            let outcome = emu
+                .ttd_seek(n)
+                .unwrap_or_else(|e| panic!("{arm}, {attempt} seek: {e:#}"));
+            assert_eq!(
+                (emu.inst_count, emu.pc),
+                (n, CODE + 14),
+                "{arm}, {attempt} seek ({outcome:?}) answered with the stub undispatched"
+            );
+            assert_eq!(outcome, RunOutcome::Stepped, "{arm}, {attempt} seek");
+            assert_same_facts(
+                &runtime_facts(&mut emu),
+                &want,
+                &format!("{arm}, {attempt} seek"),
+            );
+        }
+    }
 }
 
 /// A step that ends on an HLE stub is answered with the machine after the

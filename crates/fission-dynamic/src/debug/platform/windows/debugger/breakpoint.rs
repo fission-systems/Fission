@@ -81,6 +81,11 @@ impl WindowsDebugger {
         let h_process = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Process handle not available"))?;
+        // SAFETY: `h_process` is the open process handle from `self.process_handle`. `buffer` is a
+        // `Vec` of `size` bytes and `size` is the length passed, so the API writes at most `size`
+        // bytes into it; `bytes_read` is a local. `address` names memory in the debuggee and is
+        // passed as an integer-cast pointer, never dereferenced here. The count is checked against
+        // `size` after the call.
         unsafe {
             let mut buffer = vec![0u8; size];
             let mut bytes_read = 0;
@@ -148,6 +153,12 @@ impl WindowsDebugger {
         }
 
         let h_process = self.ensure_process_handle()?;
+        // SAFETY: `h_process` is the open handle returned by `ensure_process_handle`. `address`
+        // names memory in the debuggee, passed as an integer-cast pointer and never dereferenced
+        // here. `data` is a live slice and `data.len()` is the length passed to `VirtualProtectEx`
+        // and `WriteProcessMemory`, so the API reads at most `data.len()` bytes from it.
+        // `old_protect` and `bytes_written` are locals, and the protection is put back on every
+        // path.
         unsafe {
             let mut old_protect = PAGE_PROTECTION_FLAGS::default();
             VirtualProtectEx(

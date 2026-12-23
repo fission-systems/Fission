@@ -78,8 +78,10 @@ python3 scripts/audit/ai_prompt_leak_scan.py --root .
 python3 scripts/audit/nir_boundary_scan.py --root .
 ```
 
-Rerun the motivating row and compare full FreshBench M1 runs (`freshbench sweep
-run`, then `sweep diff`) before making a quality claim; a `--builds` / `--only`
+Every change runs the before/after sweep of each frozen FreshBench M2 corpus's
+sample set (`AGENTS.md`; until one is frozen there is no sweep and no quality
+claim). Rerun the motivating row and compare whole M2 corpus runs (`freshbench
+sweep run`, then `sweep diff`) before making a quality claim; a `--builds` / `--only`
 slice is only a pre-check. Check per-row output hashes before score deltas.
 Report status and failure changes, GED perfect count with distance, and type
 results. Follow the [FreshBench guide](docs/BENCHMARK_FRESHBENCH.md).
@@ -94,3 +96,7 @@ Reject a proposed fix if it:
 - increases owner-to-owner dependency debt without justification,
 - claims success from one targeted test only,
 - copies reference implementation code instead of cleanroom reasoning.
+
+## Bug Reports
+
+If Fission itself misbehaves (crash, failed decode/lift, wrong output), report it like a game bug report and open a PR (or issue) with the exact command, input/arch, and expected vs actual result: <https://github.com/fission-systems/Fission/pulls>.

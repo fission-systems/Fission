@@ -2,45 +2,74 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fission.sh/schemas/cli-api-data.v1.schema.json",
   "title": "fission_cli api data (v1)",
-  "description": "The prototype the bundled API type library holds for the name.",
-  "type": "object",
-  "required": [
-    "is_variadic",
-    "name",
-    "params",
-    "return_type"
-  ],
-  "properties": {
-    "is_variadic": {
-      "type": "boolean"
-    },
-    "name": {
-      "type": "string"
-    },
-    "params": {
-      "description": "Fixed parameters in order; a variadic tail is `is_variadic`, not a parameter.",
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "name",
-          "type_name"
-        ],
-        "properties": {
-          "name": {
-            "description": "Parameter name; may be empty.",
-            "type": "string"
-          },
-          "type_name": {
-            "type": "string"
+  "description": "The prototype, constant/enum, or struct layout the bundled type library holds for the name.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "is_variadic",
+        "name",
+        "params",
+        "return_type"
+      ],
+      "properties": {
+        "is_variadic": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "description": "Fixed parameters in order; a variadic tail is `is_variadic`, not a parameter.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "type_name"
+            ],
+            "properties": {
+              "name": {
+                "description": "Parameter name; may be empty.",
+                "type": "string"
+              },
+              "type_name": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
           }
         },
-        "additionalProperties": true
-      }
+        "return_type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
     },
-    "return_type": {
-      "type": "string"
+    {
+      "type": "object",
+      "description": "Structure layout emitted by `api --struct`.",
+      "required": ["bits", "fields", "kind", "name", "size"],
+      "properties": {
+        "bits": { "type": "integer" },
+        "fields": { "type": "array" },
+        "kind": { "const": "struct" },
+        "name": { "type": "string" },
+        "size": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "description": "Constant or constant group lookup emitted by `api --const`.",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["constant", "constant_group", "constant_resolution"]
+        }
+      },
+      "additionalProperties": true
     }
-  },
-  "additionalProperties": true
+  ]
 }

@@ -67,10 +67,6 @@ pub(crate) fn render_mechanical_preview_with_context(
         .expect("a successful render records its mechanical print"))
 }
 
-pub fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    super::builder::test_refine_partitions(accesses)
-}
-
 /// Typed result for one successful NIR/MLIL render.
 ///
 /// The legacy render functions still return only their primary code for API
@@ -100,6 +96,10 @@ pub struct NirDecompileOutput {
     /// The callees `code` calls with a declared, not recovered, prototype.
     pub declared_callees: std::collections::BTreeSet<String>,
     pub recovered_variables: Option<Vec<crate::render::RecoveredVariable>>,
+    /// The return type as the printed signature spells it, read from
+    /// `printed_hir`. `None` when the output was produced without the tree
+    /// (the out-of-process worker returns text only).
+    pub recovered_return_type: Option<String>,
     pub build_stats: Option<PreviewBuildStats>,
     pub hint_stats: Option<PreviewHintStats>,
 }
@@ -125,6 +125,14 @@ pub fn build_raw_hir(
     binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> Result<super::PreHirFunction, MlilPreviewError> {
+    let plain = super::float_userops::with_plain_float_userops(pcode, options);
+    let pcode = plain.as_ref().unwrap_or(pcode);
+    let without_noops = super::cfg::without_callother_noops(pcode, options);
+    let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let casts = super::cfg::with_unsigned_float_truncs(pcode, options);
+    let pcode = casts.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let prepared = super::cfg::with_landing_pad_entry_definitions(pcode, binary, options);
     let (pcode, options) = match &prepared {
         Some((pcode, options)) => (pcode, options),
@@ -132,6 +140,9 @@ pub fn build_raw_hir(
     };
     let split = super::cfg::split_complex_instruction_local_cfg(pcode);
     let pcode = split.as_ref().unwrap_or(pcode);
+    let external_exits =
+        super::cfg::split_external_conditional_branches(pcode, binary, type_context);
+    let pcode = external_exits.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
         // Only call arities and parameter types are read from this build.
@@ -259,6 +270,14 @@ fn render_mlil_preview_with_binary_and_context_output(
     if let Some(type_context) = type_context {
         effective_options.function_type_aliases = type_context.function_type_aliases.clone();
     }
+    let plain = super::float_userops::with_plain_float_userops(pcode, &effective_options);
+    let pcode = plain.as_ref().unwrap_or(pcode);
+    let without_noops = super::cfg::without_callother_noops(pcode, &effective_options);
+    let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let casts = super::cfg::with_unsigned_float_truncs(pcode, &effective_options);
+    let pcode = casts.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let landing_pads =
         super::cfg::with_landing_pad_entry_definitions(pcode, binary, &effective_options);
     let (pcode, options) = match &landing_pads {
@@ -267,6 +286,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     };
     let split = super::cfg::split_complex_instruction_local_cfg(pcode);
     let pcode = split.as_ref().unwrap_or(pcode);
+    let external_exits =
+        super::cfg::split_external_conditional_branches(pcode, binary, type_context);
+    let pcode = external_exits.as_ref().unwrap_or(pcode);
     let debug = RenderDebugFlags::from_env();
     let debug_log = |stage: &str| {
         if debug.preview_debug {
@@ -560,12 +582,14 @@ fn render_mlil_preview_with_binary_and_context_output(
     // builder-free and uses the same terminality, loop-control, label, and
     // growth admission as the first invocation.
     // What the binary's own no-return fixpoint proved, so the `else` unwrap
-    // can recognize a `sub_XXXX` wrapper around `exit` for what it is.
+    // can recognize a `sub_XXXX` wrapper around `exit` for what it is. Only a
+    // proof: a callee preview's `may_exit` is "might not return", and the
+    // unwrap runs the lifted arm after the call whenever the call returns.
     let proven_no_return = |target: &str| {
         type_context.is_some_and(|ctx| {
             ctx.call_effect_summaries
                 .get(target)
-                .is_some_and(|summary| summary.may_exit == Some(true))
+                .is_some_and(fission_midend_core::ir::NirCallEffectSummary::proves_no_return)
         })
     };
     let body = fission_midend_structuring::cleanup::finalize_post_layout_body_with(
@@ -700,6 +724,10 @@ fn render_mlil_preview_with_binary_and_context_output(
     // The types reported beside the code are spelled the way the code spells
     // them: a function's same-sized layouts that cannot share a definition
     // are named by the printed tree.
+    let recovered_return_type =
+        crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
+            crate::render::recovered_return_type(&printed_hir, names)
+        });
     let recovered_variables =
         crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
             let mut variables = crate::render::recovered_variables_with_instruction_addresses(
@@ -714,7 +742,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     // default. A language this build cannot print is an error, not C.
     let (rendered, line_mappings) =
         crate::render::render_final_surface(&printed_hir, options, type_context, &definitions)
-            .map_err(|_| MlilPreviewError::UnsupportedPattern("output language not available"))?;
+            .map_err(crate::render::RenderSurfaceError::into_preview_error)?;
     #[cfg(test)]
     MECHANICAL_PRINT.with(|slot| {
         *slot.borrow_mut() = Some(
@@ -786,6 +814,7 @@ fn render_mlil_preview_with_binary_and_context_output(
         declared_callees: crate::render::printed_declared_callees(&printed_hir, options),
         printed_hir: Some(printed_hir),
         recovered_variables: Some(recovered_variables),
+        recovered_return_type: Some(recovered_return_type),
         build_stats: Some(build_stats),
         hint_stats,
     })

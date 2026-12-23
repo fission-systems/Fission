@@ -79,6 +79,18 @@
       },
       "isa_mode": {
         "type": "string"
+      },
+      "is_noreturn": {
+        "type": "boolean"
+      },
+      "provenance": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "control_flow_facts": {
+        "type": "object"
       }
     }
   }

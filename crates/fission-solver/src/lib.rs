@@ -1,12 +1,18 @@
 #![forbid(unsafe_code)]
 pub mod aig;
+pub mod arith;
 pub mod ast;
 pub mod cnf;
+pub mod equations;
+mod expr_dag;
+pub mod known_bits;
 pub mod oracle;
 pub mod preprocess;
+pub mod range;
 pub mod record;
 pub mod sat;
 pub mod simd;
+pub mod simplify;
 pub mod smtlib;
 pub mod solver;
 pub mod theory;

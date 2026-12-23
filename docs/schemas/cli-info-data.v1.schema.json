@@ -264,6 +264,93 @@
           }
         }
       }
+    },
+    {
+      "type": "object",
+      "description": "`info` on a container of files (no --member): the members it holds. `--member NAME[@N]` selects one, which then loads as a program and is described by the first branch.",
+      "required": [
+        "path",
+        "format",
+        "size",
+        "members"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "ar archive",
+            "ZIP archive",
+            "gzip file",
+            "cabinet",
+            "xz file",
+            "7z archive",
+            "compound file",
+            "WebAssembly component"
+          ],
+          "description": "What holds the members. Readers that assumed `ar archive` for every listing must accept the other values."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The container's size in bytes."
+        },
+        "symbol_index": {
+          "type": "boolean"
+        },
+        "member_counts": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "offset",
+              "size",
+              "kind"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "offset": {
+                "type": "string",
+                "description": "Hex offset where the member's stored bytes begin in the container."
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The member's size once expanded."
+              },
+              "kind": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string"
+              },
+              "import": {
+                "type": "object"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "universal": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
     }
   ]
 }

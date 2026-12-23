@@ -21,7 +21,7 @@ on:
     paths:
       - flake.nix
       - flake.lock
-      - nix/**
+      - packaging/nix/**
       - crates/fission-cli/Cargo.toml
       - scripts/release/smoke_installed.sh
       - .github/workflows/distribution-smoke.yml
@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FIXTURE: crates/fission-sleigh/testdata/a64_csel_select.so
+  FIXTURE: crates/fission-sleigh/fixtures/a64_csel_select.so
 
 jobs:
   changes:
@@ -65,7 +65,7 @@ jobs:
             exit 0
           fi
           changed=$(git diff --name-only "${BASE}...HEAD")
-          if grep -qE '^(flake\.nix|flake\.lock|nix/|scripts/release/smoke_installed\.sh|\.github/workflows/distribution-smoke\.yml)' <<<"${changed}"; then
+          if grep -qE '^(flake\.nix|flake\.lock|packaging/nix/|scripts/release/smoke_installed\.sh|\.github/workflows/distribution-smoke\.yml)' <<<"${changed}"; then
             echo "nix=true" >> "$GITHUB_OUTPUT"
           else
             echo "nix=false" >> "$GITHUB_OUTPUT"
@@ -169,7 +169,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes

@@ -5,19 +5,33 @@ use crate::prelude::*;
 use fission_core::architecture::select_coff_load_spec;
 use fission_core::core_constants::{
     IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM, IMAGE_FILE_MACHINE_ARM64,
-    IMAGE_FILE_MACHINE_I386,
+    IMAGE_FILE_MACHINE_ARMNT, IMAGE_FILE_MACHINE_I386,
 };
+
+mod relocations;
 
 pub struct CoffLoader;
 
 const COFF_HEADER_SIZE: usize = 20;
 const COFF_SECTION_HEADER_SIZE: usize = 40;
 const COFF_SYMBOL_SIZE: usize = 18;
+const COFF_BIGOBJ_HEADER_SIZE: usize = 56;
+const COFF_BIGOBJ_SYMBOL_SIZE: usize = 20;
+const COFF_RELOCATION_SIZE: usize = 10;
 const COFF_OBJECT_IMAGE_BASE: u64 = 0x2000;
-const COFF_EXTERNAL_IMAGE_BASE: u64 = 0xffff_1000_0000_0000;
+/// Undefined externals get one pointer-sized slot each, in a block after the
+/// last section, so a `rel32` from the object's code reaches them (a block
+/// far above the image cannot be reached by a 32-bit displacement).
+const COFF_EXTERNAL_SLOT_SIZE: u64 = 8;
+const COFF_EXTERNAL_BLOCK_ALIGN: u64 = 0x1000;
+/// `ClassID` of an `ANON_OBJECT_HEADER_BIGOBJ` (`0x0000 0xFFFF`, version >= 2).
+const COFF_BIGOBJ_CLASS_ID: [u8; 16] = [
+    0xC7, 0xA1, 0xBA, 0xD1, 0xEE, 0xBA, 0xA9, 0x4B, 0xAF, 0x20, 0xFA, 0xF6, 0x6A, 0xA4, 0xDC, 0xB8,
+];
 
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080;
+const IMAGE_SCN_LNK_NRELOC_OVFL: u32 = 0x0100_0000;
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
@@ -30,10 +44,31 @@ const DT_FCN: u16 = 2;
 #[derive(Clone, Copy, Debug)]
 struct CoffHeader {
     machine: u16,
-    number_of_sections: u16,
+    number_of_sections: u32,
     pointer_to_symbol_table: u32,
     number_of_symbols: u32,
     size_of_optional_header: u16,
+    /// `ANON_OBJECT_HEADER_BIGOBJ`: a 56-byte header, 32-bit section numbers
+    /// and 20-byte symbol records.
+    bigobj: bool,
+}
+
+impl CoffHeader {
+    fn header_size(&self) -> usize {
+        if self.bigobj {
+            COFF_BIGOBJ_HEADER_SIZE
+        } else {
+            COFF_HEADER_SIZE
+        }
+    }
+
+    fn symbol_size(&self) -> usize {
+        if self.bigobj {
+            COFF_BIGOBJ_SYMBOL_SIZE
+        } else {
+            COFF_SYMBOL_SIZE
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -44,13 +79,18 @@ struct CoffSection {
     pointer_to_raw_data: u32,
     characteristics: u32,
     assigned_address: u64,
+    pointer_to_relocations: u32,
+    number_of_relocations: u32,
 }
 
 #[derive(Clone, Debug)]
 struct CoffSymbol {
+    /// Index in the symbol table, counting auxiliary records; what an
+    /// `IMAGE_RELOCATION` names.
+    index: u32,
     name: String,
     value: u32,
-    section_number: i16,
+    section_number: i32,
     symbol_type: u16,
     storage_class: u8,
     number_of_aux_symbols: u8,
@@ -73,11 +113,14 @@ impl CoffLoader {
             IMAGE_FILE_MACHINE_AMD64
                 | IMAGE_FILE_MACHINE_I386
                 | IMAGE_FILE_MACHINE_ARM
+                | IMAGE_FILE_MACHINE_ARMNT
                 | IMAGE_FILE_MACHINE_ARM64
         ) {
             return false;
         }
-        if header.number_of_sections == 0 || header.number_of_sections > 512 {
+        // The section table must fit in the file (checked below), which bounds
+        // a bigobj's count; a plain object's count is a 16-bit field anyway.
+        if header.number_of_sections == 0 || (!header.bigobj && header.number_of_sections > 512) {
             return false;
         }
         let Some(section_table_bytes) =
@@ -85,7 +128,8 @@ impl CoffLoader {
         else {
             return false;
         };
-        let Some(section_table_end) = COFF_HEADER_SIZE
+        let Some(section_table_end) = header
+            .header_size()
             .checked_add(header.size_of_optional_header as usize)
             .and_then(|start| start.checked_add(section_table_bytes))
         else {
@@ -96,7 +140,8 @@ impl CoffLoader {
         }
         if header.pointer_to_symbol_table != 0 || header.number_of_symbols != 0 {
             let sym_start = header.pointer_to_symbol_table as usize;
-            let Some(sym_size) = (header.number_of_symbols as usize).checked_mul(COFF_SYMBOL_SIZE)
+            let Some(sym_size) =
+                (header.number_of_symbols as usize).checked_mul(header.symbol_size())
             else {
                 return false;
             };
@@ -134,7 +179,10 @@ impl CoffLoader {
             .collect();
 
         let symbols = parse_symbols(bytes, &header, &string_table);
-        let functions = classify_symbols(&symbols, &sections);
+        let external_slots = relocations::ExternalSlots::assign(&symbols, &sections);
+        let functions = classify_symbols(&symbols, &sections, &external_slots);
+        let (relocs, patches) =
+            relocations::plan(bytes, &header, &sections, &symbols, &external_slots);
         let cfg_label_leaders = parse_cfg_label_leaders(&symbols, &sections);
         let entry_point = functions
             .iter()
@@ -145,6 +193,26 @@ impl CoffLoader {
             select_coff_load_spec(header.machine, is_64bit, COFF_OBJECT_IMAGE_BASE)
                 .map_err(|e| err!(loader, "{}", e))?;
 
+        // The relocated fields now hold their linked values, so a call or a
+        // `lea` decodes with the symbol it names as its target.
+        let mut data = data;
+        let patched = data.to_mut_vec();
+        for patch in &patches {
+            patch.apply(patched);
+        }
+
+        // ARMNT is Thumb-2 only: every function entry decodes in the low-bit
+        // mode, though a COFF symbol value carries no mode bit.
+        let low_bit_mode_starts: Vec<u64> = if header.machine == IMAGE_FILE_MACHINE_ARMNT {
+            functions
+                .iter()
+                .filter(|function| !function.is_import)
+                .map(|function| function.address)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         LoadedBinaryBuilder::new(path, data)
             .format("COFF Object")
             .architecture(architecture)
@@ -154,6 +222,8 @@ impl CoffLoader {
             .is_64bit(is_64bit)
             .add_sections(section_infos)
             .add_functions(functions)
+            .add_relocations(relocs)
+            .low_bit_mode_starts(low_bit_mode_starts)
             .cfg_label_leaders(cfg_label_leaders)
             .build()
     }
@@ -177,13 +247,34 @@ fn parse_header(bytes: &[u8]) -> Option<CoffHeader> {
     if bytes.len() < COFF_HEADER_SIZE {
         return None;
     }
+    if is_bigobj_header(bytes) {
+        return Some(CoffHeader {
+            machine: read_u16(bytes, 6)?,
+            number_of_sections: read_u32(bytes, 44)?,
+            pointer_to_symbol_table: read_u32(bytes, 48)?,
+            number_of_symbols: read_u32(bytes, 52)?,
+            size_of_optional_header: 0,
+            bigobj: true,
+        });
+    }
     Some(CoffHeader {
         machine: read_u16(bytes, 0)?,
-        number_of_sections: read_u16(bytes, 2)?,
+        number_of_sections: u32::from(read_u16(bytes, 2)?),
         pointer_to_symbol_table: read_u32(bytes, 8)?,
         number_of_symbols: read_u32(bytes, 12)?,
         size_of_optional_header: read_u16(bytes, 16)?,
+        bigobj: false,
     })
+}
+
+/// `Sig1 = 0`, `Sig2 = 0xFFFF`, version 2 or later, and the bigobj `ClassID`.
+/// A plain header cannot begin so: its first field is a machine type.
+fn is_bigobj_header(bytes: &[u8]) -> bool {
+    bytes.len() >= COFF_BIGOBJ_HEADER_SIZE
+        && read_u16(bytes, 0) == Some(0)
+        && read_u16(bytes, 2) == Some(0xffff)
+        && read_u16(bytes, 4).is_some_and(|version| version >= 2)
+        && bytes[12..28] == COFF_BIGOBJ_CLASS_ID
 }
 
 fn parse_sections(
@@ -192,7 +283,8 @@ fn parse_sections(
     string_table: &[u8],
 ) -> Result<Vec<CoffSection>> {
     let mut sections = Vec::new();
-    let mut offset = COFF_HEADER_SIZE
+    let mut offset = header
+        .header_size()
         .checked_add(header.size_of_optional_header as usize)
         .ok_or_else(|| err!(loader, "COFF section table out of bounds"))?;
     for _ in 0..header.number_of_sections {
@@ -207,6 +299,14 @@ fn parse_sections(
         let size_of_raw_data = read_u32(bytes, offset + 16).unwrap_or(0);
         let pointer_to_raw_data = read_u32(bytes, offset + 20).unwrap_or(0);
         let characteristics = read_u32(bytes, offset + 36).unwrap_or(0);
+        let pointer_to_relocations = read_u32(bytes, offset + 24).unwrap_or(0);
+        let number_of_relocations = if (characteristics & IMAGE_SCN_LNK_NRELOC_OVFL) != 0 {
+            // The 16-bit count overflowed: the real count is in the first
+            // record's `VirtualAddress`, which that record then counts itself.
+            read_u32(bytes, pointer_to_relocations as usize).unwrap_or(0)
+        } else {
+            u32::from(read_u16(bytes, offset + 32).unwrap_or(0))
+        };
         let is_uninitialized = (characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0
             && (pointer_to_raw_data == 0 || size_of_raw_data == 0);
         let virtual_size =
@@ -231,6 +331,8 @@ fn parse_sections(
             },
             characteristics,
             assigned_address: 0,
+            pointer_to_relocations,
+            number_of_relocations,
         });
         offset = end;
     }
@@ -258,8 +360,9 @@ fn parse_symbols(bytes: &[u8], header: &CoffHeader, string_table: &[u8]) -> Vec<
     let mut symbols = Vec::new();
     let mut index = 0u32;
     let mut offset = header.pointer_to_symbol_table as usize;
+    let symbol_size = header.symbol_size();
     while index < header.number_of_symbols {
-        let Some(entry_end) = offset.checked_add(COFF_SYMBOL_SIZE) else {
+        let Some(entry_end) = offset.checked_add(symbol_size) else {
             break;
         };
         if entry_end > bytes.len() {
@@ -267,10 +370,15 @@ fn parse_symbols(bytes: &[u8], header: &CoffHeader, string_table: &[u8]) -> Vec<
         }
         let name = parse_coff_name(&bytes[offset..offset + 8], string_table);
         let value = read_u32(bytes, offset + 8).unwrap_or(0);
-        let section_number = read_i16(bytes, offset + 12).unwrap_or(0);
-        let symbol_type = read_u16(bytes, offset + 14).unwrap_or(0);
-        let storage_class = bytes[offset + 16];
-        let number_of_aux_symbols = bytes[offset + 17];
+        // A bigobj symbol has a 32-bit section number, which moves the rest.
+        let (section_number, type_at, class_at) = if header.bigobj {
+            (read_i32(bytes, offset + 12).unwrap_or(0), 16, 18)
+        } else {
+            (i32::from(read_i16(bytes, offset + 12).unwrap_or(0)), 14, 16)
+        };
+        let symbol_type = read_u16(bytes, offset + type_at).unwrap_or(0);
+        let storage_class = bytes[offset + class_at];
+        let number_of_aux_symbols = bytes[offset + class_at + 1];
         let is_function_definition = section_number > 0
             && ((symbol_type >> 4) & 0x0f) == DT_FCN
             && matches!(storage_class, C_EXT | C_STAT);
@@ -284,6 +392,7 @@ fn parse_symbols(bytes: &[u8], header: &CoffHeader, string_table: &[u8]) -> Vec<
             total_size = read_u32(bytes, entry_end + 4).unwrap_or(0);
         }
         symbols.push(CoffSymbol {
+            index,
             name,
             value,
             section_number,
@@ -296,7 +405,7 @@ fn parse_symbols(bytes: &[u8], header: &CoffHeader, string_table: &[u8]) -> Vec<
         let Some(next_index) = index.checked_add(advance) else {
             break;
         };
-        let Some(advance_bytes) = (advance as usize).checked_mul(COFF_SYMBOL_SIZE) else {
+        let Some(advance_bytes) = (advance as usize).checked_mul(symbol_size) else {
             break;
         };
         let Some(next_offset) = offset.checked_add(advance_bytes) else {
@@ -308,9 +417,12 @@ fn parse_symbols(bytes: &[u8], header: &CoffHeader, string_table: &[u8]) -> Vec<
     symbols
 }
 
-fn classify_symbols(symbols: &[CoffSymbol], sections: &[CoffSection]) -> Vec<FunctionInfo> {
+fn classify_symbols(
+    symbols: &[CoffSymbol],
+    sections: &[CoffSection],
+    slots: &relocations::ExternalSlots,
+) -> Vec<FunctionInfo> {
     let mut functions = Vec::new();
-    let mut external_index = 0u64;
     for symbol in symbols {
         if symbol.name.is_empty() || symbol.name.starts_with('.') {
             continue;
@@ -326,9 +438,12 @@ fn classify_symbols(symbols: &[CoffSymbol], sections: &[CoffSection]) -> Vec<Fun
             if symbol.value > 0 {
                 continue;
             }
+            let Some(address) = slots.address(symbol.index) else {
+                continue;
+            };
             functions.push(FunctionInfo {
                 name: symbol.name.clone(),
-                address: COFF_EXTERNAL_IMAGE_BASE.saturating_add(external_index.saturating_mul(8)),
+                address,
                 size: 0,
                 is_export: false,
                 is_import: true,
@@ -339,7 +454,6 @@ fn classify_symbols(symbols: &[CoffSymbol], sections: &[CoffSection]) -> Vec<Fun
                 is_thunk_like: false,
                 thunk_target: None,
             });
-            external_index += 1;
             continue;
         }
         if symbol.section_number <= 0 {
@@ -400,7 +514,7 @@ fn parse_string_table<'a>(bytes: &'a [u8], header: &CoffHeader) -> &'a [u8] {
     if header.pointer_to_symbol_table == 0 {
         return &[];
     }
-    let Some(symtab_size) = (header.number_of_symbols as usize).checked_mul(COFF_SYMBOL_SIZE)
+    let Some(symtab_size) = (header.number_of_symbols as usize).checked_mul(header.symbol_size())
     else {
         return &[];
     };
@@ -473,6 +587,11 @@ fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
 fn read_i16(bytes: &[u8], offset: usize) -> Option<i16> {
     let end = offset.checked_add(2)?;
     Some(i16::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+fn read_i32(bytes: &[u8], offset: usize) -> Option<i32> {
+    let end = offset.checked_add(4)?;
+    Some(i32::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {

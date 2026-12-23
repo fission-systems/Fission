@@ -77,6 +77,30 @@ impl MachineHost {
         binary: &fission_loader::loader::LoadedBinary,
     ) -> Result<Self, String> {
         let mut backend = EmulatorBackend::new();
+        // The machine runs the file at `path`, not `binary`: that is the
+        // analysis image, which for a packed input is the program rebuilt
+        // from it and is not what runs.
+        backend
+            .launch(path, &[])
+            .map_err(|e| format!("could not launch {path}: {e}"))?;
+        Ok(Self::adopt(Box::new(backend), binary))
+    }
+
+    /// Launch `path` under the emulator, recording its execution.
+    ///
+    /// A snapshot is kept every `interval` instructions (the same knob as
+    /// `debug --emulator session --record`), which is what lets [`Self::seek`]
+    /// and [`Self::back_step`] move the machine backwards. Recording has to
+    /// start at launch: the step-0 snapshot every seek can fall back to is
+    /// taken there, so it cannot be switched on later. `interval == 0`
+    /// records nothing, as [`Self::launch`] does.
+    pub fn launch_recording(
+        path: &str,
+        binary: &fission_loader::loader::LoadedBinary,
+        interval: u64,
+    ) -> Result<Self, String> {
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(interval);
         backend
             .launch(path, &[])
             .map_err(|e| format!("could not launch {path}: {e}"))?;
@@ -231,6 +255,46 @@ impl MachineHost {
         self.with("step out", |b| {
             b.step_out().map_err(fail)?;
             Ok(b.stop_reason().unwrap_or_else(|| "stepped".into()))
+        })
+    }
+
+    /// How many instructions the machine has executed since launch: the unit
+    /// [`Self::seek`] takes. Fails on a backend that does not count them.
+    pub fn step_count(&mut self) -> ScriptResult<i64> {
+        self.with("read the step count", |b| {
+            b.execution_step()
+                .map(|n| n as i64)
+                .ok_or_else(|| fail("this machine does not count execution steps"))
+        })
+    }
+
+    /// Move the machine to execution step `step`, backwards or forwards, with
+    /// registers and memory as they were there.
+    ///
+    /// The same backend call as the CLI session's `seek`, so it carries the
+    /// same refusals: a machine launched without recording, a step the
+    /// recorded history does not reach, or a replay that cannot be made exact
+    /// is an error, never a quiet success. On success the result says what
+    /// was asked and what was reached (`#{ requested, reached, reason }`); a
+    /// caller compares the two rather than assuming a seek landed where it
+    /// was sent.
+    pub fn seek(&mut self, step: i64) -> ScriptResult<Map> {
+        let requested = u64::try_from(step)
+            .map_err(|_| fail(format!("cannot seek to a negative step ({step})")))?;
+        self.with("seek", |b| seek_to(b, requested))
+    }
+
+    /// Move the machine back one instruction. An error at step 0, where there
+    /// is nothing before it; otherwise as [`Self::seek`].
+    pub fn back_step(&mut self) -> ScriptResult<Map> {
+        self.with("step back", |b| {
+            let now = b
+                .execution_step()
+                .ok_or_else(|| fail("this machine does not count execution steps"))?;
+            let target = now.checked_sub(1).ok_or_else(|| {
+                fail("already at the first instruction; there is no step before it")
+            })?;
+            seek_to(b, target)
         })
     }
 
@@ -497,6 +561,23 @@ impl MachineHost {
     }
 }
 
+fn seek_to(b: &mut dyn ExecutionBackend, requested: u64) -> ScriptResult<Map> {
+    b.seek_step(requested).map_err(fail)?;
+    let mut out = Map::new();
+    out.insert("requested".into(), Dynamic::from(requested as i64));
+    out.insert(
+        "reached".into(),
+        b.execution_step()
+            .map(|n| Dynamic::from(n as i64))
+            .unwrap_or(Dynamic::UNIT),
+    );
+    out.insert(
+        "reason".into(),
+        Dynamic::from(b.stop_reason().unwrap_or_else(|| "stopped".into())),
+    );
+    Ok(out)
+}
+
 fn apply_register_write(
     regs: &mut fission_dynamic::debug::types::RegisterState,
     name: &str,
@@ -605,6 +686,11 @@ fn event_map(event: &DebugEvent) -> Map {
             set("event", Dynamic::from("dll_unloaded".to_string()));
             set("base", Dynamic::from(*base_address as i64));
         }
+        DebugEvent::UnimplementedCall { name, address } => {
+            set("event", Dynamic::from("unimplemented_call".to_string()));
+            set("name", Dynamic::from(name.clone()));
+            set("address", Dynamic::from(*address as i64));
+        }
     }
     m
 }
@@ -621,6 +707,9 @@ pub fn register(engine: &mut rhai::Engine) {
         .register_fn("step", MachineHost::step)
         .register_fn("step_over", MachineHost::step_over)
         .register_fn("step_out", MachineHost::step_out)
+        .register_fn("step_count", MachineHost::step_count)
+        .register_fn("seek", MachineHost::seek)
+        .register_fn("back_step", MachineHost::back_step)
         .register_fn("finished", MachineHost::finished)
         .register_fn("stop_reason", MachineHost::stop_reason)
         .register_fn("pc", MachineHost::pc)

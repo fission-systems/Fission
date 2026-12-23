@@ -272,6 +272,12 @@ pub(crate) enum MergeBindingCandidateIncomingKind {
     Arithmetic,
     LoadLike,
     CallLike,
+    /// A user-defined p-code op (`CallOther`) with an output: one value,
+    /// computed at its own site. Naming that site's assignment after the merge
+    /// keeps the op's effects where and as often as they were; rebuilding the
+    /// value elsewhere (a synthesized select) would not, so only the
+    /// predecessor-assignment path accepts it.
+    UserOpValue,
     Unknown,
 }
 

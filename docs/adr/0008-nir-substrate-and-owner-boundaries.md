@@ -48,7 +48,7 @@ Module dependency direction is now part of the design:
 **Physical progress (in-crate, not yet multi-crate):**
 
 - Dual-layer print lives at crate-root `src/render/` (not nested under `nir/`).
-- HIR polish is `render/presentation/`; shared sentinels in `nir/labels.rs`.
+- HIR polish is the `fission-presentation` crate (ADR 0028; was `render/presentation/`); shared sentinels in `nir/labels.rs`.
 - Structured IR substrate is `nir/ir/` (compat alias `nir::types`).
 - Preview entrypoints live in `nir/orchestrate.rs`.
 - Smoke scan: `scripts/check/owner_boundaries.sh`.

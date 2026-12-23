@@ -711,7 +711,9 @@ mod tests {
             name: "test".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),
@@ -762,7 +764,9 @@ mod tests {
             name: "shape".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_u8(),
@@ -843,7 +847,9 @@ mod tests {
             name: "typed_fields".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "node".to_string(),
                 ty: NirType::Ptr(Box::new(NirType::Aggregate {
@@ -1003,7 +1009,9 @@ mod tests {
             name: "preserve_known_field".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "node".to_string(),
                 ty: NirType::Ptr(Box::new(NirType::Aggregate {
@@ -1082,7 +1090,9 @@ mod tests {
                 name: "homogeneous_scalar_offsets".to_string(),
                 int_param_offsets: Vec::new(),
                 float_param_offsets: Vec::new(),
+                float_param_regs: Vec::new(),
                 float_shares_int_slots: false,
+                abi_register_names: Default::default(),
                 params: vec![PreHirBinding {
                     name: "values".to_string(),
                     ty: NirType::Ptr(Box::new(u32_ty.clone())),
@@ -1152,7 +1162,9 @@ mod tests {
             name: "rect_shape".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),
@@ -1248,7 +1260,9 @@ mod tests {
             name: "process_info_infer".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),
@@ -1353,7 +1367,9 @@ mod tests {
             name: "process_info_hint".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),

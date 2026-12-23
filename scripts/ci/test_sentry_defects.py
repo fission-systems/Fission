@@ -201,8 +201,8 @@ class SchemaTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad):
                 self.assertRejected("repro_id", repro_id=bad)
-        for good in ("fixture:crates/fission-loader/testdata/x64_password.elf@0x401000",
-                     "fixture:crates/fission-dir/testdata/ground_truth_fixture.elf",
+        for good in ("fixture:crates/fission-loader/fixtures/x64_password.elf@0x401000",
+                     "fixture:crates/fission-dir/fixtures/ground_truth_fixture.elf",
                      f"run:{RUN_ID}/defect-evidence-native-diff-ubuntu-24.04"):
             sd.build_event(defect(repro_id=good, kind="verify_diverged", category="confirmed_semantic_defect"), CTX)
 
@@ -416,7 +416,7 @@ class FuzzTests(unittest.TestCase):
 
 
 class VerifyTests(unittest.TestCase):
-    FIXTURE = "crates/fission-dir/testdata/ground_truth_fixture.elf"
+    FIXTURE = "crates/fission-dir/fixtures/ground_truth_fixture.elf"
 
     def parse(self, text, binary=FIXTURE, arch="x86_64", address=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -440,7 +440,35 @@ class VerifyTests(unittest.TestCase):
         for d in ledger.defects:
             self.assertEqual((d.kind, d.component, d.stage, d.category),
                              ("verify_diverged", "fission-dir", "verify", "confirmed_semantic_defect"))
-            self.assertRegex(d.repro_id, r"^fixture:crates/fission-dir/testdata/ground_truth_fixture\.elf@0x[0-9a-f]+$")
+            self.assertRegex(d.repro_id, r"^fixture:crates/fission-dir/fixtures/ground_truth_fixture\.elf@0x[0-9a-f]+$")
+
+    def test_manifest_arch_labels_map_to_contract_arches(self):
+        # Every label the verify gate manifest uses must reach a contract arch, or the
+        # whole defect is rejected ("not a contract arch") and never reaches Sentry.
+        manifest = Path(__file__).resolve().parents[2] / ".github/verify-gate/manifest.txt"
+        labels = {line.split()[1] for line in manifest.read_text().splitlines()
+                  if line.strip() and not line.startswith("#")}
+        self.assertTrue({"arm32", "thumbv7", "riscv32", "loongarch64", "s390x", "ppc32", "ppc64le"} <= labels)
+        for label in labels:
+            self.assertIn(sd.contract_arch(label), sd.ARCHES, label)
+        self.assertEqual([sd.contract_arch(a) for a in ("arm32", "thumbv7", "ppc32", "ppc64le", "x86_64", "riscv64")],
+                         ["arm", "thumb", "ppc", "ppc", "x86_64", "riscv64"])
+        # No contract family: never borrow a neighbour's name.
+        self.assertEqual([sd.contract_arch(a) for a in ("riscv32", "loongarch64", "s390x", "nonsense")],
+                         ["unknown"] * 4)
+
+    def test_scan_reports_a_non_contract_manifest_label_as_a_defect(self):
+        line = json.dumps({"address": "0x10", "ground_truth": {"category": "diverged", "counterexamples": [
+            {"hir_result": None, "emulator_result": 4, "detail": "x"}]}})
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / "verify-gate-results"
+            artifact.mkdir()
+            (artifact / "f.verify.jsonl").write_text(line)
+            (artifact / "f.verify.meta.json").write_text(json.dumps(
+                {"binary": self.FIXTURE, "arch": "s390x", "tier": "ground-truth"}))
+            ledger = sd.scan(Path(tmp), CTX)
+        self.assertEqual(ledger.rejected, [])
+        self.assertEqual([d.arch for d in ledger.defects], ["unknown"])
 
     def test_diverged_tiers(self):
         line = {"address": "0x401136", "name": "anything at all", "seed": 1,
@@ -486,7 +514,7 @@ class VerifyTests(unittest.TestCase):
     def test_external_binaries_are_rejected(self):
         line = json.dumps({"address": "0x401000", "ground_truth": {"category": "diverged", "counterexamples": []}})
         for binary in ("/opt/freshbench/m1/stripped/gcc-O2/p/curl", "../Fission-other/x.elf",
-                       "crates/fission-dir/testdata/does_not_exist.elf", ""):
+                       "crates/fission-dir/fixtures/does_not_exist.elf", ""):
             with self.subTest(binary=binary):
                 ledger = self.parse(line, binary=binary)
                 self.assertEqual(ledger.defects, [])
@@ -511,7 +539,7 @@ class TriageAcceptsTests(unittest.TestCase):
             ledger.extend(parse(path, CTX, "defect-evidence-x"))
         ledger.extend(sd.scan_fuzz_dir(DATA / FUZZ_ARTIFACT, "fuzz_coff_object", CTX))
         ledger.extend(sd.parse_verify(DATA / "verify-batch.verify.jsonl", CTX,
-                                      "crates/fission-dir/testdata/ground_truth_fixture.elf", "x86_64"))
+                                      "crates/fission-dir/fixtures/ground_truth_fixture.elf", "x86_64"))
         events = [sd.build_event(d, ctx) for d in ledger.defects
                   for ctx in (CTX, ctx_for(event="schedule"))]
         self.assertEqual({e["tags"]["kind"] for e in events}, set(sd.KINDS))
@@ -720,7 +748,7 @@ class NoAnalyzedTextTests(unittest.TestCase):
                 "ground_truth": {"category": "diverged", "detail": s, "reason": s,
                                  "counterexamples": [{"hir_result": 1, "emulator_result": 2, "detail": s}]}}))
             (verify / "fixture.verify.meta.json").write_text(json.dumps({
-                "binary": "crates/fission-dir/testdata/ground_truth_fixture.elf", "arch": "x86_64"}))
+                "binary": "crates/fission-dir/fixtures/ground_truth_fixture.elf", "arch": "x86_64"}))
 
             ledger = sd.scan(evidence, CTX)
             kept, _, _ = sd.apply_caps(ledger.defects)

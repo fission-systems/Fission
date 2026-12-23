@@ -24,6 +24,7 @@
 //! zeroed memory, or a call that fails while its argument is a real pointer,
 //! is rare in drawn runs and certain in these.
 
+use fission_midend_core::CallingConvention;
 use fission_midend_core::ir::NirType;
 
 /// Runs per function unless the caller says otherwise.
@@ -274,6 +275,36 @@ impl InitialState {
         let _ = ty;
         w & slot_mask
     }
+
+    /// Whether `abi` requires 32-bit scalar integer arguments in 64-bit GPRs
+    /// to arrive sign-extended to 64 bits (LoongArch64 LP64, MIPS64 N64,
+    /// RISC-V64 LP64).
+    pub fn abi_sign_extends_32bit_in_64(abi: CallingConvention) -> bool {
+        matches!(
+            abi,
+            CallingConvention::LoongArch64 | CallingConvention::Mips64 | CallingConvention::RiscV64
+        )
+    }
+
+    /// ABI-aware [`Self::argument_word`]: applies 64-bit sign-extension for
+    /// 32-bit (and narrower) integer parameters on LP64 ABIs that require it.
+    pub fn argument_word_for_abi(
+        &self,
+        index: usize,
+        ty: &NirType,
+        slot_bits: u32,
+        abi: CallingConvention,
+    ) -> u64 {
+        let mut word = self.argument_word(index, ty, slot_bits);
+        if slot_bits >= 64
+            && Self::abi_sign_extends_32bit_in_64(abi)
+            && (matches!(ty, NirType::Bool)
+                || matches!(ty, NirType::Int { bits, .. } if *bits > 0 && *bits <= 32))
+        {
+            word = i64::from(word as i32) as u64;
+        }
+        word
+    }
 }
 
 /// Whether `ty` is a parameter type the ABI's 32-bit extension convention
@@ -282,6 +313,14 @@ impl InitialState {
 pub fn is_extended_narrow(ty: &NirType) -> bool {
     matches!(ty, NirType::Bool)
         || matches!(ty, NirType::Int { bits, .. } if *bits > 0 && *bits < 32)
+}
+
+/// ABI-aware [`is_extended_narrow`]: also includes 32-bit integer parameters on
+/// 64-bit LP64 ABIs where the caller sign-extends 32-bit arguments to 64 bits.
+pub fn is_extended_narrow_for_abi(ty: &NirType, abi: CallingConvention) -> bool {
+    is_extended_narrow(ty)
+        || (InitialState::abi_sign_extends_32bit_in_64(abi)
+            && matches!(ty, NirType::Int { bits: 32, .. }))
 }
 
 /// Whether run `run` hands the machine unextended narrow arguments
@@ -783,5 +822,46 @@ mod tests {
             "synthetic_model"
         );
         assert_eq!(StateAdmissibility::Unknown.as_str(), "unknown");
+    }
+
+    #[test]
+    fn lp64_abis_sign_extend_32bit_argument_words_to_64_bits() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        // Find a run whose drawn 32-bit word has bit 31 = 1 while bit 63 = 0 (or vice versa),
+        // so raw `argument_word` disagrees with 64-bit sign-extension.
+        let sample = (4..64u32)
+            .map(|r| InitialState::new(DEFAULT_SEED, r))
+            .find(|s| {
+                let raw = s.argument_word(0, &i32_ty, 64);
+                raw != (i64::from(raw as i32) as u64)
+            })
+            .expect("drawn sample should find non-sign-extended 64-bit word");
+        let raw = sample.argument_word(0, &i32_ty, 64);
+        assert_eq!(
+            sample.argument_word_for_abi(0, &i32_ty, 64, CallingConvention::SystemVAmd64),
+            raw
+        );
+        for abi in [
+            CallingConvention::LoongArch64,
+            CallingConvention::Mips64,
+            CallingConvention::RiscV64,
+        ] {
+            assert!(is_extended_narrow_for_abi(&i32_ty, abi));
+            assert!(is_extended_narrow_for_abi(&u32_ty, abi));
+            let expected = i64::from(raw as i32) as u64;
+            assert_eq!(sample.argument_word_for_abi(0, &i32_ty, 64, abi), expected);
+            assert_eq!(sample.argument_word_for_abi(0, &u32_ty, 64, abi), expected);
+        }
+        assert!(!is_extended_narrow_for_abi(
+            &i32_ty,
+            CallingConvention::SystemVAmd64
+        ));
     }
 }

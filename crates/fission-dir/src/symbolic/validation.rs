@@ -564,11 +564,7 @@ pub(super) fn map_lowering_error(
             )
         }
         LowerSymError::UnsupportedConstruct(detail) => {
-            let reason = UnsupportedReason::Construct(if side == "PreHIR" {
-                "PreHIR side uses a construct the symbolic tier doesn't model (see debug logs)"
-            } else {
-                "HIR side uses a construct the symbolic tier doesn't model (see debug logs)"
-            });
+            let reason = UnsupportedReason::Lowering(format!("{side} side: {detail}"));
             unsupported_report(
                 None,
                 path_obligations,

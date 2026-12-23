@@ -274,7 +274,7 @@ fn a_run_that_reaches_the_userop_does_not_pass_for_its_siblings() {
 #[test]
 fn an_elf_run_on_an_unanswered_userop_is_not_equivalent() {
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata/ground_truth_fixture.elf");
+        .join("fixtures/ground_truth_fixture.elf");
     let mut bytes = std::fs::read(&source).expect("fixture");
     // The text segment maps file offset 0x470 at 0x201470; `sum_bytes` is 34
     // bytes and `list_len` 38.

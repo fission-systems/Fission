@@ -26,7 +26,7 @@ const INPUT: u64 = 0x7000_0000;
 fn machine(code: &[u8]) -> Emulator {
     // Only here to give the frontend a load spec to resolve x86-64 from.
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("committed fixture loads");
     let load_spec = binary.load_spec().expect("load spec").clone();
     let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
@@ -172,6 +172,91 @@ fn a_symbolic_load_reaches_the_store_and_the_branch_gate() {
     assert_eq!(emu.sym_events[0].pc, BRANCH);
 }
 
+/// `jmp rax` with a symbolic target expression enumerates bounded targets and
+/// records them on the symbolic branch event.
+#[test]
+fn a_symbolic_indirect_jump_records_candidate_targets() {
+    let mut emu = machine(&[0xFF, 0xE0]); // jmp rax
+    emu.concolic_stop_on_branch = true;
+    let target_a = CODE + 0x40;
+    let target_b = CODE + 0x80;
+    let p = emu.solver.register_var("p".to_string(), 64);
+    let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+    let constraint = fission_solver::SymExpr::Or(
+        Box::new(fission_solver::SymExpr::new_eq(
+            p_expr.clone(),
+            fission_solver::SymExpr::new_const(target_a, 64),
+        )),
+        Box::new(fission_solver::SymExpr::new_eq(
+            p_expr,
+            fission_solver::SymExpr::new_const(target_b, 64),
+        )),
+    );
+    emu.solver.try_assert(constraint).unwrap();
+    emu.write_register_u64("RAX", target_a).unwrap();
+    let &(space, offset, size) = emu
+        .register_map
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("RAX"))
+        .map(|(_, location)| location)
+        .expect("RAX");
+    for i in 0..u64::from(size) {
+        emu.state.set_shadow_memory(space, offset + i, p);
+    }
+    let outcome = emu.resume().expect("run");
+    assert_eq!(outcome, RunOutcome::SymGate);
+    assert_eq!(emu.pc, target_a);
+    assert_eq!(emu.sym_events.len(), 1);
+    let event = &emu.sym_events[0];
+    assert_eq!(event.pc, CODE);
+    assert_eq!(event.indirect_targets, vec![target_a, target_b]);
+    assert_eq!(event.target_node, Some(p));
+}
+
+/// The same jump with RAX holding the target's eight byte slices: the
+/// targets come from the whole value, not from byte 0 alone.
+#[test]
+fn a_symbolic_indirect_jump_takes_the_targets_whole_value() {
+    use fission_solver::SymExpr;
+    let mut emu = machine(&[0xFF, 0xE0]); // jmp rax
+    emu.concolic_stop_on_branch = true;
+    let target_a = CODE + 0x40;
+    let target_b = CODE + 0x80;
+    let p = emu.solver.register_var("p".to_string(), 64);
+    let p_expr = emu.solver.nodes().get(&p).unwrap().clone();
+    emu.solver
+        .try_assert(SymExpr::Or(
+            Box::new(SymExpr::new_eq(
+                p_expr.clone(),
+                SymExpr::new_const(target_a, 64),
+            )),
+            Box::new(SymExpr::new_eq(
+                p_expr.clone(),
+                SymExpr::new_const(target_b, 64),
+            )),
+        ))
+        .unwrap();
+    emu.write_register_u64("RAX", target_a).unwrap();
+    let &(space, offset, size) = emu
+        .register_map
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("RAX"))
+        .map(|(_, location)| location)
+        .expect("RAX");
+    for i in 0..u64::from(size) {
+        let slice = emu.solver.register_node(SymExpr::Extract {
+            expr: Box::new(p_expr.clone()),
+            lsb: (i * 8) as u32,
+            size: 8,
+        });
+        emu.state.set_shadow_memory(space, offset + i, slice);
+    }
+    let outcome = emu.resume().expect("run");
+    assert_eq!(outcome, RunOutcome::SymGate);
+    assert_eq!(emu.sym_events.len(), 1);
+    assert_eq!(emu.sym_events[0].indirect_targets, vec![target_a, target_b]);
+}
+
 /// ```text
 /// 00: 48 BB 00 00 00 70 00 00 00 00  movabs rbx, 0x70000000
 /// 0a: 48 8B 03                       mov rax, [rbx]          ; LOAD
@@ -185,11 +270,14 @@ const LOAD_COPY: &[u8] = &[
     0xEB, 0xFE,
 ];
 
-/// A COPY of a value whose bytes carry different symbolic nodes keeps each
-/// byte's node: taint is per byte, so byte 1 of the copy is byte 1 of the
-/// source, not a repeat of byte 0.
+/// A value loaded from bytes that carry different symbolic nodes, then
+/// copied, keeps each byte's own source: byte 1 of the copy is byte 1 of
+/// the input, not a repeat of byte 0, and a concrete byte stays its
+/// concrete value. The LOAD builds the value from its bytes; the COPY
+/// carries it whole.
 #[test]
 fn shadow_copy_keeps_each_bytes_own_node() {
+    use fission_solver::{SatResult, SymExpr};
     let mut emu = machine(LOAD_COPY);
     let ram = emu.state.ram_space();
     emu.state
@@ -200,13 +288,25 @@ fn shadow_copy_keeps_each_bytes_own_node() {
     let _ = emu.resume().expect("run");
     assert_eq!(emu.pc, CODE + 0x10);
 
-    let rdx = register_shadow(&emu, "RDX", 4);
-    assert_eq!(rdx[0], Some(nodes[0]));
-    assert_eq!(rdx[1], Some(nodes[1]));
-    assert_eq!(rdx[2], Some(nodes[2]));
+    let rdx = register_shadow(&emu, "RDX", 8);
+    let value = rdx[0].expect("RDX is symbolic");
+    assert!(rdx.iter().all(|node| *node == Some(value)));
+    let value = emu.solver.nodes().get(&value).expect("node").clone();
+    assert_eq!(value.get_bit_width(), 64);
+    let input = |i: usize, byte: u64| {
+        let var = emu.solver.nodes().get(&nodes[i]).expect("input").clone();
+        SymExpr::new_eq(var, SymExpr::new_const(byte, 8))
+    };
+    let constraints = [
+        input(0, 0x11),
+        input(1, 0x22),
+        input(2, 0x33),
+        SymExpr::new_neq(value, SymExpr::new_const(0x0807_0605_0433_2211, 64)),
+    ];
     assert_eq!(
-        rdx[3],
-        Some(nodes[0]),
-        "a clean byte next to a tainted byte 0 is still filled from byte 0, as LOAD does"
+        emu.solver
+            .check_sat_with_oracle(None, &constraints)
+            .expect("solver"),
+        SatResult::Unsat
     );
 }

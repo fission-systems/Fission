@@ -134,12 +134,12 @@ fn build_x86_64_elf_with_bss(tag: &str, code: &[u8], bss: Option<(u64, u64)>) ->
 }
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/ground_truth_fixture.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ground_truth_fixture.elf")
 }
 
 fn win64_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/x64_mingw_control_flow.exe")
+        .join("../fission-emulator/fixtures/x64_mingw_control_flow.exe")
 }
 
 fn symbol_address(binary: &LoadedBinary, name: &str) -> u64 {

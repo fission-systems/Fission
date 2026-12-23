@@ -31,11 +31,15 @@ collect() {
   # Rust sources only: a manifest edit (a version bump, a dependency
   # drop) changes no NIR semantics, and counting it blocked release
   # PRs for want of a test there is nothing to write for.
-  if printf '%s\n' "$CHANGED" | grep '\.rs$' | grep -e "^crates/fission-pcode/src/midend/" \
+  # Benchmark targets (`<crate>/benches/`) measure a crate from outside
+  # and change no NIR semantics, so they need no targeted test.
+  if printf '%s\n' "$CHANGED" | grep '\.rs$' | grep -v '/benches/' | grep -e "^crates/fission-pcode/src/midend/" \
       -e "^crates/fission-pcode/src/render/" \
       -e "^crates/fission-midend-structuring/" \
+      -e "^crates/fission-midend-ssa/" \
       -e "^crates/fission-midend-normalize/" \
-      -e "^crates/fission-midend-core/" >/dev/null; then
+      -e "^crates/fission-midend-core/" \
+      -e "^crates/fission-presentation/" >/dev/null; then
     NIR_RENDER_MIDEND_CHANGED=true
     # Lines of code the change adds there, blank lines and comments
     # aside. A change that only removes code (a duplicate definition,
@@ -44,7 +48,9 @@ collect() {
     ADDED_CODE=$(git diff --unified=0 "$BASE_SHA" HEAD -- \
         crates/fission-pcode/src/midend/ crates/fission-pcode/src/render/ \
         crates/fission-midend-structuring/ crates/fission-midend-normalize/ \
-        crates/fission-midend-core/ \
+        crates/fission-midend-ssa/ \
+        crates/fission-midend-core/ crates/fission-presentation/ \
+        ':(exclude,glob)**/benches/**' \
         | grep '^+[^+]' | grep -cvE '^\+[[:space:]]*(//.*)?$' || true)
     if [ "$ADDED_CODE" -eq 0 ]; then
       echo "INFO: NIR/render/midend change adds no code; no targeted test required." >&2
@@ -54,7 +60,8 @@ collect() {
     elif git diff "$BASE_SHA" HEAD -- \
         crates/fission-pcode/src/midend/ crates/fission-pcode/src/render/ \
         crates/fission-midend-structuring/ crates/fission-midend-normalize/ \
-        crates/fission-midend-core/ \
+        crates/fission-midend-ssa/ \
+        crates/fission-midend-core/ crates/fission-presentation/ \
         | grep "+.*#\[test\]" >/dev/null; then
       HAS_TARGETED_TEST=true
     fi

@@ -40,7 +40,53 @@ fn arm32_callable_target_expr(expr: &PreHirExpr) -> PreHirExpr {
     }
 }
 
-fn is_arm32_callable_mask(value: i64) -> bool {
+/// Rewrite `return expr;` as `return;` throughout `body`, keeping the effects
+/// of `expr` as a statement when it has any.
+fn drop_returned_values(body: &mut Vec<PreHirStmt>) {
+    use std::rc::Rc;
+    fn recurse(body: &mut Rc<Vec<PreHirStmt>>) {
+        drop_returned_values(Rc::make_mut(body));
+    }
+    let mut index = 0;
+    while index < body.len() {
+        match &mut body[index] {
+            PreHirStmt::Block(inner) => recurse(inner),
+            PreHirStmt::While { body: inner, .. }
+            | PreHirStmt::DoWhile { body: inner, .. }
+            | PreHirStmt::For { body: inner, .. } => recurse(inner),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                recurse(then_body);
+                recurse(else_body);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases.iter_mut() {
+                    recurse(&mut case.body);
+                }
+                recurse(default);
+            }
+            PreHirStmt::Return(value @ Some(_), origin) => {
+                let origin = *origin;
+                let Some(expr) = value.take() else {
+                    unreachable!("matched `Some` above")
+                };
+                if crate::midend::expr_has_side_effecting_call(&expr) {
+                    body.insert(index, PreHirStmt::Expr(expr, origin));
+                    index += 1;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+}
+
+/// `~1` at 32 or 64 bits: the mask an ARM/Thumb or MIPS/microMIPS jump
+/// applies to its target to clear the ISA-mode bit.
+fn is_mode_bit_mask(value: i64) -> bool {
     value == 0xffff_fffe || value == -2
 }
 
@@ -276,6 +322,19 @@ impl<'a> PreviewBuilder<'a> {
         switch_var: &Varnode,
         switch_expr: &PreHirExpr,
     ) -> Option<PreHirExpr> {
+        // A jump whose target its own instruction computes from constants
+        // (RISC-V `auipc` + `jr`) is a direct jump, and one out of the
+        // function to a known entry is a tail call like `jmp f`.
+        let jump = LoweringSite {
+            block_idx: block.index as usize,
+            op_idx: term_idx,
+        };
+        if let Some(target_addr) = self.constant_value_at(switch_var, jump)
+            && let Some(expr) =
+                self.recover_external_tail_call_expr_at(block_idx, block, term_idx, target_addr)
+        {
+            return Some(expr);
+        }
         if let Some(target_expr) =
             self.recover_branchind_callable_target(block.index as usize, term_idx, switch_var)
         {
@@ -316,8 +375,8 @@ impl<'a> PreviewBuilder<'a> {
             && op.opcode == PcodeOpcode::IntAnd
             && op.inputs.len() == 2
         {
-            let lhs_mask = const_offset(&op.inputs[0]).is_some_and(is_arm32_callable_mask);
-            let rhs_mask = const_offset(&op.inputs[1]).is_some_and(is_arm32_callable_mask);
+            let lhs_mask = const_offset(&op.inputs[0]).is_some_and(is_mode_bit_mask);
+            let rhs_mask = const_offset(&op.inputs[1]).is_some_and(is_mode_bit_mask);
             let source = match (lhs_mask, rhs_mask) {
                 (true, false) => op.inputs[1].clone(),
                 (false, true) => op.inputs[0].clone(),
@@ -385,14 +444,26 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
         target_vn: &Varnode,
     ) -> Option<PreHirExpr> {
-        let target_addr = branch_target_address(target_vn)?;
+        let target_addr = self.branch_target_address(target_vn)?;
+        self.recover_external_tail_call_expr_at(block_idx, block, term_idx, target_addr)
+    }
+
+    /// A jump to `target_addr`, outside this function, as a tail call to the
+    /// function there, when that address has a known identity.
+    fn recover_external_tail_call_expr_at(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+        target_addr: u64,
+    ) -> Option<PreHirExpr> {
         if self.address_to_index.contains_key(&target_addr) {
             return None;
         }
         // The same lookup an ordinary `call` uses: an ELF PLT stub is named by
         // `call_targets` / `iat_target_refs`, not always by `call_target_refs`, so
         // asking only the latter left `jmp puts@plt` as an opaque indirect branch.
-        let resolved_target = match super::super::dynamic_guards::resolve_call_target_address(
+        let resolved_target = match crate::midend::support::resolve_call_target_address(
             target_addr,
             self.type_context,
         ) {
@@ -527,19 +598,127 @@ impl<'a> PreviewBuilder<'a> {
                     .filter(|output| {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
-                            // A SIMD/float register write (e.g. `movups ..., xmm0`
-                            // in a block copy) whose value is immediately stored
-                            // to memory is a copy scratch, not a scalar float return.
-                            && !(matches!(
-                                self.options.calling_convention,
-                                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
-                            ) && self.register_namer().is_float_return_register(output)
-                                && self.primary_return_value_flows_to_later_store(
-                                    block, op_idx, term_idx, output,
-                                ))
+                            && !self.is_unproduced_incidental_copy_register(output)
+                            && !self
+                                .float_return_write_is_vector_move(block, op_idx, term_idx, output)
                     })
                     .map(|output| (op_idx, output.clone()))
             })
+    }
+
+    /// Whether the float return register write at `op_idx` only carries a
+    /// vector to memory. SSE copies and fills use `xmm0` as a data mover, and
+    /// a value 16 bytes wide is not a scalar result.
+    fn float_return_write_is_vector_move(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        term_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        self.register_namer().is_float_return_register(output)
+            && block
+                .ops
+                .iter()
+                .enumerate()
+                .take(term_idx)
+                .skip(op_idx + 1)
+                .any(|(store_idx, store)| {
+                    store.opcode == PcodeOpcode::Store
+                        && store.inputs.get(2).is_some_and(|value| {
+                            value.size >= 16
+                                && self.varnode_derives_from_varnode_before(
+                                    block, store_idx, value, output, 0,
+                                )
+                        })
+                })
+    }
+
+    /// True when `vn` names a pspec `<incidentalcopy>` register and nothing in
+    /// the function gives any such register a value of its own.
+    ///
+    /// Ghidra's `<incidentalcopy>` contract: a COPY into one of these registers
+    /// is not evidence that the register carries a function output. x86 lists
+    /// the x87 stack `ST0`..`ST7`, which the physical-stack model rotates on
+    /// every push, pop, `FINCSTP` and `FNINIT`. When every write to the family
+    /// is such a rotation, `ST0` at the return holds some entry value of the
+    /// x87 stack, which this function did not produce and so is not its
+    /// return value. One real producer anywhere (a load, an arithmetic op, a
+    /// call that may leave a result) keeps today's behavior.
+    pub(in crate::midend::builder) fn is_unproduced_incidental_copy_register(
+        &self,
+        vn: &Varnode,
+    ) -> bool {
+        self.names_incidental_copy_register(vn)
+            && *self
+                .incidental_copy_rotation_cache
+                .get_or_init(|| self.incidental_copy_registers_only_rotate())
+    }
+
+    fn names_incidental_copy_register(&self, vn: &Varnode) -> bool {
+        let registers = &self.options.pspec_incidental_copy_registers;
+        if registers.is_empty() || !is_register_varnode(vn) {
+            return false;
+        }
+        // `hw_name_at` lowercases; the pspec keeps the spec's case.
+        self.sla_hw_name(vn.offset, vn.size)
+            .is_some_and(|name| registers.iter().any(|r| r.eq_ignore_ascii_case(&name)))
+    }
+
+    /// Every write to an incidental-copy register is a COPY whose source is
+    /// another one, directly or through a unique temp that is only ever such a
+    /// copy, and no call can leave a value in one.
+    fn incidental_copy_registers_only_rotate(&self) -> bool {
+        let ops = || self.pcode.blocks.iter().flat_map(|block| block.ops.iter());
+        if ops().any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)) {
+            return false;
+        }
+        // Storage of the family, to catch a partial write that names none of it.
+        let ranges: Vec<(u64, u64)> = ops()
+            .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+            .filter(|vn| self.names_incidental_copy_register(vn))
+            .map(|vn| (vn.offset, vn.offset + u64::from(vn.size)))
+            .collect();
+        if ranges.is_empty() {
+            return false;
+        }
+        let mut rotation_temps: HashMap<(u64, u32), bool> = HashMap::default();
+        for op in ops() {
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if !is_unique_space_id(output.space_id) {
+                continue;
+            }
+            let copies_family = op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && self.names_incidental_copy_register(&op.inputs[0]);
+            *rotation_temps
+                .entry((output.offset, output.size))
+                .or_insert(true) &= copies_family;
+        }
+        ops().all(|op| {
+            let Some(output) = op.output.as_ref() else {
+                return true;
+            };
+            if !is_register_varnode(output) {
+                return true;
+            }
+            if !self.names_incidental_copy_register(output) {
+                let end = output.offset + u64::from(output.size);
+                return !ranges
+                    .iter()
+                    .any(|&(start, stop)| output.offset < stop && start < end);
+            }
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && (self.names_incidental_copy_register(&op.inputs[0])
+                    || (is_unique_space_id(op.inputs[0].space_id)
+                        && rotation_temps
+                            .get(&(op.inputs[0].offset, op.inputs[0].size))
+                            .copied()
+                            .unwrap_or(false)))
+        })
     }
 
     fn arm32_return_pair_def_after_barrier(
@@ -692,12 +871,39 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// A function returning a 64-bit pair on ARM32 defines both r0 and r1 on
+    /// every return path. If some return block returns only the 32-bit r0
+    /// (for example an early `return n < 0 ? 0 : ...` arm), the other paths'
+    /// r1 is scratch, not a high word.
+    fn arm32_function_returns_consistent_pair(&self) -> bool {
+        let mut saw_return = false;
+        for block in &self.pcode.blocks {
+            let Some(term_idx) = self.block_terminator_index(block) else {
+                continue;
+            };
+            if block.ops.get(term_idx).map(|op| op.opcode) != Some(PcodeOpcode::Return) {
+                continue;
+            }
+            saw_return = true;
+            if self
+                .arm32_return_pair_def_after_barrier(block, term_idx)
+                .is_none()
+            {
+                return false;
+            }
+        }
+        saw_return
+    }
+
     fn lower_arm32_return_pair_expr_from_block(
         &mut self,
         block_idx: usize,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if !self.arm32_function_returns_consistent_pair() {
+            return Ok(None);
+        }
         let Some(((_low_op_idx, low_vn), (_high_op_idx, high_vn))) =
             self.arm32_return_pair_def_after_barrier(block, term_idx)
         else {
@@ -737,6 +943,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
     }
 
@@ -766,24 +974,81 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
-        if matches!(
-            self.options.calling_convention,
-            CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
-        ) && self.primary_return_value_flows_to_later_store(block, ret_op_idx, term_idx, &ret_vn)
-        {
-            return Ok(None);
-        }
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);
-        self.with_lowering_site(
+        let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+        let expr = self.with_lowering_site(
             LoweringSite {
                 block_idx,
                 op_idx: term_idx,
             },
             |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-        )
-        .map(Some)
+        )?;
+        Ok(Some(if scratch_wide {
+            self.truncate_wide_primary_return_expr(expr, &ret_vn)
+        } else {
+            expr
+        }))
+    }
+
+    /// A register pair write (`R1R0`) at the primary return location is only
+    /// a wide return if every return path defines the full pair. When some
+    /// return path defines just the single-word return slot, a wider write on
+    /// another path is an instruction side effect (for example a jump-table
+    /// `combine` that also writes the high scratch word); the source value
+    /// returned is the low word.
+    fn primary_return_def_is_scratch_wide_pair(&self, ret_vn: &Varnode) -> bool {
+        if self.options.is_64bit {
+            return false;
+        }
+        let slot = self.options.pointer_size;
+        if slot == 0 || ret_vn.size <= slot || ret_vn.size != slot.saturating_mul(2) {
+            return false;
+        }
+        let mut saw_narrow = false;
+        for block in &self.pcode.blocks {
+            let Some(term_idx) = self.block_terminator_index(block) else {
+                continue;
+            };
+            if block.ops.get(term_idx).map(|op| op.opcode) != Some(PcodeOpcode::Return) {
+                continue;
+            }
+            if let Some((_, vn)) = self.last_primary_return_def_after_barrier(block, term_idx)
+                && vn.size <= slot
+            {
+                saw_narrow = true;
+                break;
+            }
+        }
+        saw_narrow
+    }
+
+    /// Project the ABI return-width word out of a wider pair expression.
+    fn truncate_wide_primary_return_expr(&self, expr: PreHirExpr, ret_vn: &Varnode) -> PreHirExpr {
+        let slot_bits = self.options.pointer_size * 8;
+        let slot_ty = NirType::Int {
+            bits: slot_bits,
+            signed: false,
+        };
+        let expr = if self.options.is_big_endian {
+            let wide_ty = NirType::Int {
+                bits: ret_vn.size * 8,
+                signed: false,
+            };
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(expr),
+                rhs: Box::new(PreHirExpr::Const(i64::from(slot_bits), wide_ty.clone())),
+                ty: wide_ty,
+            }
+        } else {
+            expr
+        };
+        PreHirExpr::Cast {
+            ty: slot_ty,
+            expr: Box::new(expr),
+        }
     }
 
     fn narrow_zero_extended_primary_return_source(
@@ -902,6 +1167,19 @@ impl<'a> PreviewBuilder<'a> {
                 return None;
             }
             if !self.register_namer().is_primary_return_register(input) {
+                // Only treat `input` as a predecessor live-in if `return_block`
+                // does not write (or alias-clobber) `input` before this copy/ext;
+                // otherwise the edge-bypass return skips `return_block`'s computation.
+                let redefined_before_cursor = block.ops[..cursor_idx].iter().any(|prior| {
+                    prior.output.as_ref().is_some_and(|prior_out| {
+                        self.varnode_aliases_value(prior_out, input)
+                            || self.varnode_aliases_value(input, prior_out)
+                            || predicate_matching::varnodes_overlap(prior_out, input)
+                    })
+                });
+                if redefined_before_cursor {
+                    return None;
+                }
                 return Some(input.clone());
             }
 
@@ -947,6 +1225,158 @@ impl<'a> PreviewBuilder<'a> {
             .any(|block_idx| self.block_has_primary_return_def_before_terminator(block_idx))
     }
 
+    /// Whether the block writes the ABI return register, or calls something
+    /// that does, before `end`. A write inside a guarded (cmov) skip counts:
+    /// this is the "may be defined" side of [`Self::return_register_unwritten_on_a_return_path`].
+    fn block_writes_primary_return_register_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        end: usize,
+    ) -> bool {
+        // Any write that touches a return carrier, whatever its width: a
+        // 16-byte `pxor xmm0, xmm0` defines the float result as surely as a
+        // `movsd`, though only the low lane is the register the ABI names.
+        let carriers: Vec<Varnode> = self
+            .register_namer()
+            .return_registers()
+            .into_iter()
+            .filter(|carrier| is_register_space_id(carrier.space_id))
+            .collect();
+        block.ops.iter().enumerate().take(end).any(|(op_idx, op)| {
+            let is_call = matches!(
+                op.opcode,
+                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+            ) && !self.call_is_return_target_artifact(block, op_idx);
+            is_call
+                || op.output.as_ref().is_some_and(|output| {
+                    (self.register_namer().is_primary_return_register(output)
+                        || (is_register_space_id(output.space_id)
+                            && carriers.iter().any(|carrier| {
+                                // The ABI's carrier is spelled in one register
+                                // space and the lifter's p-code in another
+                                // (`is_register_space_id` accepts both).
+                                output.offset < carrier.offset + u64::from(carrier.size)
+                                    && carrier.offset < output.offset + u64::from(output.size)
+                            })))
+                        && !self.is_return_target_copy(op, output)
+                })
+        })
+    }
+
+    /// Whether the function reads or writes a floating-point return carrier.
+    ///
+    /// A float result lives in a register that is also an argument register
+    /// (`xmm0` on SysV and Win64), so an untouched one on a path to `ret` can
+    /// be the argument handed back, and a function that computes in it may
+    /// return it. Only a function that never touches one can be judged by the
+    /// integer return register alone.
+    fn function_touches_float_return_carrier(&self) -> bool {
+        let carriers: Vec<Varnode> = self
+            .register_namer()
+            .float_return_registers()
+            .into_iter()
+            .filter(|carrier| is_register_space_id(carrier.space_id))
+            .collect();
+        if carriers.is_empty() {
+            return false;
+        }
+        self.pcode.blocks.iter().any(|block| {
+            block.ops.iter().any(|op| {
+                op.output.iter().chain(op.inputs.iter()).any(|vn| {
+                    !vn.is_constant
+                        && is_register_space_id(vn.space_id)
+                        && carriers.iter().any(|carrier| {
+                            vn.offset < carrier.offset + u64::from(carrier.size)
+                                && carrier.offset < vn.offset + u64::from(vn.size)
+                        })
+                })
+            })
+        })
+    }
+
+    /// Whether some path from the function entry reaches a `ret` on which
+    /// nothing wrote the ABI return register: no instruction defines it and no
+    /// call (which leaves its result there) intervenes.
+    ///
+    /// Source code that returns a value computes it on every path to the
+    /// return, so the register is written on all of them; a function with such
+    /// a path leaves the register as the caller had it and returns nothing.
+    /// That the other paths use the register as scratch (a loop cursor, an
+    /// address) does not make it a result.
+    ///
+    /// Only where the entry value of the register cannot be an argument: on an
+    /// ABI whose return register is also its first argument register
+    /// (`x0`, `r0`) an untouched register is the argument handed back.
+    pub(in crate::midend::builder) fn return_register_unwritten_on_a_return_path(&self) -> bool {
+        if !self.uses_primary_return_registers() {
+            return false;
+        }
+        let Some(ret_vn) = self
+            .register_namer()
+            .primary_return_registers()
+            .into_iter()
+            .next()
+        else {
+            return false;
+        };
+        if self
+            .register_namer()
+            .integer_param_slot_for_varnode(&ret_vn)
+            .is_some()
+        {
+            return false;
+        }
+        if self.function_touches_float_return_carrier() {
+            return false;
+        }
+        let mut visited = HashSet::default();
+        let mut work = vec![0usize];
+        while let Some(idx) = work.pop() {
+            if !visited.insert(idx) {
+                continue;
+            }
+            let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(idx)) else {
+                return false;
+            };
+            let term_idx = self.block_terminator_index(block);
+            let end = term_idx.unwrap_or(block.ops.len());
+            if self.block_writes_primary_return_register_before(block, end) {
+                continue;
+            }
+            if let Some(term) =
+                term_idx.filter(|&term| block.ops[term].opcode == PcodeOpcode::Return)
+            {
+                // A `ret` whose operand is a value, not the return address,
+                // hands that value back itself.
+                let carries_value = block.ops[term]
+                    .inputs
+                    .last()
+                    .is_some_and(|input| !self.return_input_is_control_target(input));
+                if !carries_value {
+                    return true;
+                }
+                continue;
+            }
+            if let Some(succs) = self.successors.get(idx) {
+                work.extend(succs.iter().map(|&succ| succ as usize));
+            }
+        }
+        false
+    }
+
+    /// Strip the value from every `return` of a function that returns nothing
+    /// ([`Self::return_register_unwritten_on_a_return_path`]).
+    ///
+    /// Done on the finished body rather than while lowering: structuring then
+    /// sees the same graph a value-returning function has, and this only
+    /// rewrites the `return`s it leaves. A call keeps its place as a
+    /// statement, since dropping it would drop its effects.
+    pub(in crate::midend::builder) fn drop_return_values(&self, body: &mut Vec<PreHirStmt>) {
+        if self.return_register_unwritten_on_a_return_path() {
+            drop_returned_values(body);
+        }
+    }
+
     fn side_effect_consumes_primary_return_register_before(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -958,7 +1388,33 @@ impl<'a> PreviewBuilder<'a> {
         }
         block.ops.iter().take(term_idx).any(|op| {
             matches!(op.opcode, PcodeOpcode::Store)
-                && op.inputs.get(2).into_iter().any(|input| {
+                && op.inputs.iter().skip(1).any(|input| {
+                    ret_regs.iter().any(|ret_reg| {
+                        self.varnode_aliases_value(ret_reg, input)
+                            || self.varnode_aliases_value(input, ret_reg)
+                    })
+                })
+        })
+    }
+
+    /// A store before the terminator writes the primary return register's
+    /// *value* to memory (`mov [g], rax`): the register then holds something
+    /// the function stored, not necessarily what it returns. Using the
+    /// register as the store's address (`mov [rax], cl`) says nothing of the
+    /// kind -- `mov rax, rdi; ...; mov [rax], cl; ret` is the shape of a
+    /// `memcpy` that returns its destination.
+    fn side_effect_stores_primary_return_register_value_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> bool {
+        let ret_regs = self.register_namer().primary_return_registers();
+        if ret_regs.is_empty() {
+            return false;
+        }
+        block.ops.iter().take(term_idx).any(|op| {
+            matches!(op.opcode, PcodeOpcode::Store)
+                && op.inputs.iter().skip(2).any(|input| {
                     ret_regs.iter().any(|ret_reg| {
                         self.varnode_aliases_value(ret_reg, input)
                             || self.varnode_aliases_value(input, ret_reg)
@@ -980,8 +1436,8 @@ impl<'a> PreviewBuilder<'a> {
             matches!(op.opcode, PcodeOpcode::Store)
                 && op
                     .inputs
-                    .get(2)
-                    .into_iter()
+                    .iter()
+                    .skip(1)
                     .any(|input| ret_regs.iter().any(|ret_reg| input == ret_reg))
         })
     }
@@ -993,6 +1449,14 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
         ret_vn: &Varnode,
     ) -> bool {
+        // A store's inputs are the space, the address and the stored value. A
+        // returned destination is still returned after being stored through.
+        let first_consuming_input = if self.primary_return_def_is_first_argument(block, ret_op_idx)
+        {
+            2
+        } else {
+            1
+        };
         block
             .ops
             .iter()
@@ -1001,8 +1465,35 @@ impl<'a> PreviewBuilder<'a> {
             .skip(ret_op_idx + 1)
             .any(|(op_idx, op)| {
                 matches!(op.opcode, PcodeOpcode::Store)
-                    && op.inputs.get(2).into_iter().any(|input| {
+                    && op.inputs.iter().skip(first_consuming_input).any(|input| {
                         self.varnode_derives_from_varnode_before(block, op_idx, input, ret_vn, 0)
+                    })
+            })
+    }
+
+    /// Whether the op at `ret_op_idx` copies the incoming first argument into
+    /// the return register: the shape of a function that hands back its
+    /// destination (`memcpy`, a memory-class result), as in
+    /// `mov rax, rdi; ...; mov [rax], cl; ret`. Any other value used as a store
+    /// address (`mov rax, [g]; mov [rax], cl`) is scratch.
+    fn primary_return_def_is_first_argument(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        ret_op_idx: usize,
+    ) -> bool {
+        let Some(def) = block.ops.get(ret_op_idx) else {
+            return false;
+        };
+        let (PcodeOpcode::Copy, [source]) = (def.opcode, def.inputs.as_slice()) else {
+            return false;
+        };
+        is_register_space_id(source.space_id)
+            && self.abi_state().param_slot_for_varnode(source) == Some(0)
+            && !block.ops[..ret_op_idx].iter().any(|prior| {
+                matches!(prior.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    || prior.output.as_ref().is_some_and(|out| {
+                        self.varnode_aliases_value(out, source)
+                            || self.varnode_aliases_value(source, out)
                     })
             })
     }
@@ -1135,7 +1626,7 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(Some(expr));
         }
-        let Some(ret_vn) = self
+        let Some(mut ret_vn) = self
             .register_namer()
             .primary_return_registers()
             .into_iter()
@@ -1143,6 +1634,9 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
         self.with_lowering_site(
             LoweringSite {
                 block_idx: pred_pcode_idx,
@@ -1341,15 +1835,20 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 return Ok(Some(expr));
             }
-            let expr = self
-                .with_lowering_site(
-                    LoweringSite {
-                        block_idx: idx,
-                        op_idx: term_idx,
-                    },
-                    |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-                )
-                .map(Some)?;
+            let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+            let expr = self.with_lowering_site(
+                LoweringSite {
+                    block_idx: idx,
+                    op_idx: term_idx,
+                },
+                |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
+            )?;
+            let expr = if scratch_wide {
+                self.truncate_wide_primary_return_expr(expr, &ret_vn)
+            } else {
+                expr
+            };
+            let expr = Some(expr);
             if preview_builder_diag_enabled() {
                 eprintln!(
                     "[DIAG] return recovery: block={} path=local_primary_def op_idx={} source={:?} expr={:?}",
@@ -1393,7 +1892,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if self.uses_primary_return_registers()
-            && !self.side_effect_consumes_primary_return_register_before(block, term_idx)
+            && !self.side_effect_stores_primary_return_register_value_before(block, term_idx)
             && self
                 .predecessors
                 .get(idx)
@@ -1438,7 +1937,7 @@ impl<'a> PreviewBuilder<'a> {
         // does_not_synthesize_live_return`-class).
         if self.uses_primary_return_registers()
             && self.function_has_primary_return_def()
-            && !self.side_effect_consumes_primary_return_register_before(block, term_idx)
+            && !self.side_effect_stores_primary_return_register_value_before(block, term_idx)
             && let Some(expr) = self.live_primary_return_register_expr(block, term_idx)?
         {
             if preview_builder_diag_enabled() {
@@ -1471,7 +1970,7 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        let Some(ret_vn) = self
+        let Some(mut ret_vn) = self
             .register_namer()
             .primary_return_registers()
             .into_iter()
@@ -1479,6 +1978,9 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
         let Some(block_idx) = self.block_position(block) else {
             return Ok(None);
         };
@@ -1590,14 +2092,14 @@ impl<'a> PreviewBuilder<'a> {
         if self.register_namer().is_return_target_register(input) {
             return true;
         }
-        self.lookup_def_site(input).is_some_and(|(_, op)| {
+        self.lookup_def_site(input).is_some_and(|(site, op)| {
             op.output.as_ref().is_some_and(|output| {
-                output == input && self.op_derives_return_target(op, depth + 1)
+                output == input && self.op_derives_return_target(op, site, depth + 1)
             })
         })
     }
 
-    fn op_derives_return_target(&self, op: &PcodeOp, depth: usize) -> bool {
+    fn op_derives_return_target(&self, op: &PcodeOp, site: LoweringSite, depth: usize) -> bool {
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
                 op.inputs.first().is_some_and(|input| {
@@ -1608,10 +2110,14 @@ impl<'a> PreviewBuilder<'a> {
                 let [lhs, rhs] = op.inputs.as_slice() else {
                     return false;
                 };
-                (const_offset(lhs).is_some_and(is_arm32_callable_mask)
-                    && self.return_input_derives_from_control_target(rhs, depth))
-                    || (const_offset(rhs).is_some_and(is_arm32_callable_mask)
-                        && self.return_input_derives_from_control_target(lhs, depth))
+                // The mask is a literal (ARM) or a value the instruction
+                // computes just before (MIPS `jr`: `t = -2; t = t & ra`).
+                let is_mask = |vn: &Varnode| {
+                    self.constant_value_at(vn, site)
+                        .is_some_and(|value| is_mode_bit_mask(value as i64))
+                };
+                (is_mask(lhs) && self.return_input_derives_from_control_target(rhs, depth))
+                    || (is_mask(rhs) && self.return_input_derives_from_control_target(lhs, depth))
             }
             _ => false,
         }
@@ -1713,8 +2219,7 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return false;
         }
-        self.stack_pointer_register_name(&op.inputs[1])
-            .is_some_and(|name| matches!(name.as_str(), "rsp" | "esp" | "sp"))
+        self.is_stack_pointer_operand(&op.inputs[1])
     }
 
     pub(in crate::midend) fn try_lower_intra_instruction_conditional_return(
@@ -1730,6 +2235,26 @@ impl<'a> PreviewBuilder<'a> {
         };
         let branch_op = &branch_block.ops[branch_term_idx];
         if branch_op.opcode != PcodeOpcode::CBranch || branch_op.inputs.len() < 2 {
+            return Ok(None);
+        }
+        // This shortcut synthesizes only the selected return value. A branch
+        // or return block that also calls/stores does real work before the
+        // selection; collapsing it to `cond ? a : b` drops that work.
+        let has_effect = |ops: &[PcodeOp]| {
+            ops.iter().any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Store
+                        | PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                        | PcodeOpcode::Branch
+                        | PcodeOpcode::BranchInd
+                        | PcodeOpcode::Return
+                )
+            })
+        };
+        if has_effect(&branch_block.ops[..branch_term_idx]) {
             return Ok(None);
         }
         let successors = self
@@ -1770,6 +2295,9 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
         if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return {
+            return Ok(None);
+        }
+        if has_effect(&return_block.ops[..return_term_idx]) {
             return Ok(None);
         }
         if self
@@ -2020,7 +2548,7 @@ impl<'a> PreviewBuilder<'a> {
 
                                 // If the branch target points outside the current p-code slice,
                                 // degrade to explicit unsupported marker instead of aborting render.
-                                if branch_target_address(target_vn).is_some() {
+                                if this.branch_target_address(target_vn).is_some() {
                                     let tail_call_expr = target_expr.as_ref().and_then(|expr| {
                                         this.recover_tail_call_expr_from_target_expr(
                                             idx, block, term_idx, expr,
@@ -2097,7 +2625,7 @@ impl<'a> PreviewBuilder<'a> {
                                         // Keep conditional structure if CFG successors provide a unique
                                         // non-fallthrough edge even when direct target resolution fails.
                                         fallback_target
-                                    } else if branch_target_address(target_vn).is_some() {
+                                    } else if this.branch_target_address(target_vn).is_some() {
                                         // Same policy as Branch: keep rendering by degrading to explicit
                                         // unsupported marker when target resolution is external/unknown.
                                         let evidence = this.build_unsupported_control_evidence(
@@ -2266,6 +2794,22 @@ impl<'a> PreviewBuilder<'a> {
                                     &mut recovered_case_map,
                                     &mut recovered_selector_cardinality,
                                 );
+                            }
+                            // A single resolved successor that is not a table
+                            // dispatch (for example a hardware-loop latch
+                            // branching through a loop-start register) is a
+                            // direct edge in the CFG, not a one-case switch.
+                            if had_successor_targets
+                                && targets.len() == 1
+                                && !super::switch_table::has_jump_table_surface(
+                                    &switch_expr,
+                                    &this.options,
+                                )
+                                && this
+                                    .infer_branchind_target_from_input(idx, op, switch_var)
+                                    .is_some()
+                            {
+                                return Ok(LoweredTerminator::Goto(targets[0]));
                             }
                             let mut recovered_missing_target_selector =
                                 super::switch_table::recover_switch_discriminant(
@@ -2759,12 +3303,17 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         vn: &Varnode,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if self.options.is_64bit
-            && !matches!(
-                self.options.calling_convention,
-                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
-            )
-        {
+        // The flag-pattern recognizers and `lower_flag_tested_value` snapshot
+        // rules describe x86 `test`/`cmp` flags. Other ABIs have direct
+        // compare p-code that the ordinary expression lowering already
+        // handles; running this path there bypasses reaching definitions
+        // (for example a predicate-register copy into a branch condition).
+        if !matches!(
+            self.options.calling_convention,
+            CallingConvention::WindowsX64
+                | CallingConvention::SystemVAmd64
+                | CallingConvention::X86_32
+        ) {
             return Ok(None);
         }
 
@@ -2795,10 +3344,65 @@ impl<'a> PreviewBuilder<'a> {
 
         let predicate = self
             .match_test_branch_predicate(&peeled)
-            .or_else(|| self.match_cmp_branch_predicate(&peeled));
+            .or_else(|| self.match_cmp_branch_predicate(&peeled))
+            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate));
         predicate
             .map(|predicate| self.lower_x86_branch_predicate(predicate))
             .transpose()
+    }
+
+    /// Whether a register the compare read is written again between the
+    /// compare and the branch that consumes its flags.
+    ///
+    /// A recovered predicate (`i < j`) names the operands. The machine tested
+    /// their values at the compare; when the register is rewritten before the
+    /// jump (`cmp rdx, rcx; mov rcx, rsi; jl`, how clang schedules the
+    /// update of a loop-carried `j` after its test, #1976), the name already
+    /// holds the new value at the branch. The flags were computed from the
+    /// old one, so the condition is read from them instead.
+    fn compare_operand_overwritten_before_branch(&self, predicate: &X86BranchPredicate) -> bool {
+        use X86BranchPredicate::{Eq, Ne, SGe, SGt, SLe, SLt, UGe, UGt, ULe, ULt};
+        let (Eq(operands) | Ne(operands) | ULt(operands) | ULe(operands) | UGt(operands)
+        | UGe(operands) | SLt(operands) | SLe(operands) | SGt(operands) | SGe(operands)) =
+            predicate
+        else {
+            return false;
+        };
+        let Some(branch) = self.current_lowering_site else {
+            return false;
+        };
+        if branch.block_idx != operands.site.block_idx || operands.site.op_idx >= branch.op_idx {
+            return false;
+        }
+        let Some(block) = self.pcode.blocks.get(branch.block_idx) else {
+            return false;
+        };
+        // The instruction that computed the flags may write one operand
+        // itself (`sub rax, rbx` -> rax): `restate_rebound_compare_inputs`
+        // owns that. Only a write after it, by another instruction, counts.
+        let from = operands
+            .result
+            .as_ref()
+            .map_or(operands.site.op_idx, |result| {
+                result.site.op_idx.max(operands.site.op_idx)
+            });
+        let flags_address = block.ops.get(from).map(|op| op.address);
+        let between = block
+            .ops
+            .get(from + 1..branch.op_idx.min(block.ops.len()))
+            .unwrap_or_default()
+            .iter()
+            .filter(|op| Some(op.address) != flags_address);
+        [&operands.lhs, &operands.rhs]
+            .into_iter()
+            .filter(|operand| is_register_varnode(operand))
+            .any(|operand| {
+                between.clone().any(|op| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|out| predicate_matching::varnodes_overlap(out, operand))
+                })
+            })
     }
 
     fn lower_wrapped_varnode(
@@ -2925,6 +3529,82 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// The name `vn` was captured under, when re-lowering its source at the
+    /// use would read memory that has been written since.
+    ///
+    /// `vn` is a register copied from a load (`mov eax, [n]`), then tested
+    /// after a store or call rewrote that memory (`lea edx, [rax-1]; mov [n],
+    /// edx; test eax, eax`): it holds the value from before the store, and
+    /// reading the slot again at the test sees the new one (#1976). Its
+    /// latest write may be the copy itself (x86-32) or the implicit
+    /// `rax = zext(eax)` view of it (x86-64), which re-reads `vn` and does
+    /// not define it. The terminator is first lowered before the block's
+    /// statements name the copy, so it is given the binding the statement
+    /// lowering will find, keyed by the definition.
+    ///
+    /// Without such a write between the copy and the use, or with a register
+    /// or constant source, the existing lowering is kept.
+    pub(in crate::midend::builder) fn snapshot_name_for_loaded_register(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<PreHirExpr> {
+        if !is_register_varnode(vn) {
+            return None;
+        }
+        let (site, latest) = self.lookup_def_site(vn)?;
+        let is_view = matches!(
+            latest.opcode,
+            PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) && latest.inputs.len() == 1
+            && latest.inputs[0] == *vn
+            && latest.output.as_ref().is_some_and(|out| out != vn);
+        let defines_vn = latest.output.as_ref() == Some(vn);
+        if !is_view && !defines_vn {
+            return None;
+        }
+        let use_site = self.current_lowering_site?;
+        if use_site.block_idx != site.block_idx {
+            return None;
+        }
+        let block = self.pcode.blocks.get(site.block_idx)?;
+        // The write itself, or the one the view re-reads.
+        let def_idx = if defines_vn {
+            site.op_idx
+        } else {
+            (0..site.op_idx)
+                .rev()
+                .find(|&idx| block.ops[idx].output.as_ref().is_some_and(|out| out == vn))?
+        };
+        let def_op = &block.ops[def_idx];
+        // Only a copy of a load: a register or constant source is not
+        // rewritten by a store, and keeps its existing lowering.
+        let copies_a_load = def_op.opcode == PcodeOpcode::Copy
+            && def_op.inputs.len() == 1
+            && block.ops[..def_idx].iter().rev().find_map(|op| {
+                (op.output.as_ref() == Some(&def_op.inputs[0])).then_some(op.opcode)
+            }) == Some(PcodeOpcode::Load);
+        if !copies_a_load {
+            return None;
+        }
+        let writes_memory = block.ops[def_idx + 1..use_site.op_idx.min(block.ops.len())]
+            .iter()
+            .any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Store
+                        | PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                )
+            });
+        if !writes_memory {
+            return None;
+        }
+        // Returns the binding the statement lowering already made, if any.
+        let binding = self.ensure_temp_binding_for_output(def_op, vn, false);
+        Some(PreHirExpr::Var(binding.name))
+    }
+
     /// Lower a register used as a `test`/`cmp`-class flag input, freezing
     /// Copy/Cast/ZExt sources at their defining site.
     ///
@@ -2936,6 +3616,9 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if let Some(name) = self.snapshot_name_for_loaded_register(vn) {
+            return Ok(name);
+        }
         if is_register_varnode(vn)
             && let Some((site, op)) = self.lookup_def_site(vn)
             && matches!(
@@ -3126,7 +3809,10 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// The rewrite applies only when the input lowered at the producer is the
     /// same expression as the difference lowered right after it, which is
-    /// exactly the case where the two values share one name.
+    /// exactly the case where the two values share one name. A read through a
+    /// widening view of that name (`(uint64_t)x` for a 64-bit read of a
+    /// 32-bit carrier, see `name_emitted_for_definition`) still names the same
+    /// variable, so the view is looked through for the comparison.
     fn restate_rebound_compare_inputs(
         &mut self,
         operands: &X86CompareOperands,
@@ -3160,7 +3846,7 @@ impl<'a> PreviewBuilder<'a> {
         // lowered `IntAdd`/`IntSub`, so it takes their storage type; the
         // compare's signedness view is applied to it by the caller.
         let ty = pcode_output_type_from_size(PcodeOpcode::IntSub, value.size);
-        if value == operands.lhs && lhs == post {
+        if value == operands.lhs && self.same_rebound_name(&lhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
                 lhs: Box::new(post),
@@ -3169,7 +3855,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Ok((restored, rhs));
         }
-        if value == operands.rhs && rhs == post {
+        if value == operands.rhs && self.same_rebound_name(&rhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
                 lhs: Box::new(lhs.clone()),
@@ -3179,6 +3865,32 @@ impl<'a> PreviewBuilder<'a> {
             return Ok((lhs, restored));
         }
         Ok((lhs, rhs))
+    }
+
+    /// Whether a compare input lowered at the producer and the difference
+    /// lowered after it are the same variable: equal expressions, or the
+    /// input is a widening integer cast of exactly that variable.
+    fn same_rebound_name(&self, input: &PreHirExpr, post: &PreHirExpr) -> bool {
+        if input == post {
+            return true;
+        }
+        let PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: view_bits, ..
+            },
+            expr,
+        } = input
+        else {
+            return false;
+        };
+        let PreHirExpr::Var(name) = expr.as_ref() else {
+            return false;
+        };
+        matches!(post, PreHirExpr::Var(post_name) if post_name == name)
+            && matches!(
+                self.lookup_expr_source_type(expr),
+                NirType::Int { bits, .. } if bits > 0 && bits < *view_bits
+            )
     }
 
     fn lower_unsigned_compare_operands(

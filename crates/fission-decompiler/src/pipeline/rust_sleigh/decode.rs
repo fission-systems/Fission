@@ -929,12 +929,12 @@ mod tests {
     use fission_pcode::PcodeOpcode;
     use std::path::Path;
 
-    /// `testdata/arm_switch.c`, whose header has the build lines. These two
+    /// `fixtures/arm_switch.c`, whose header has the build lines. These two
     /// tests read a `benchmark/binary/...` tree that no checkout has, and
     /// returned without decoding anything.
     fn arm_switch_fixture(name: &str) -> LoadedBinary {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(name);
         LoadedBinary::from_file(&path)
             .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()))
@@ -1054,7 +1054,7 @@ mod tests {
         );
     }
 
-    /// `testdata/hoisted_switch.c`'s `route` at -O2: a 16-case switch in a
+    /// `fixtures/hoisted_switch.c`'s `route` at -O2: a 16-case switch in a
     /// loop, whose jump table's address the compiler loads once before the
     /// loop. The dispatch block reads it from a register, so nothing in the
     /// block alone names the table; the targets come from the constant the
@@ -1387,7 +1387,7 @@ mod thumb_only_image_tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// `testdata/armv7m_thumb_leaf.elf`: a Cortex-M image (vector table with
+    /// `fixtures/armv7m_thumb_leaf.elf`: a Cortex-M image (vector table with
     /// an SRAM stack pointer and Thumb-marked handlers) whose entry is even,
     /// holding one leaf function that opens `sub sp,#0x18` -- no `push`, so
     /// no Thumb prologue pattern matches it, and 4-byte-aligned, so the
@@ -1396,7 +1396,7 @@ mod thumb_only_image_tests {
     /// misread raises no error at all; it just decompiles the wrong program.
     fn fixture() -> LoadedBinary {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-static/testdata/armv7m_thumb_leaf.elf");
+            .join("../fission-static/fixtures/armv7m_thumb_leaf.elf");
         LoadedBinary::from_file(&path).expect("load ARMv7-M fixture")
     }
 

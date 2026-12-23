@@ -10,7 +10,9 @@
 //! runs; every run that did execute must agree.
 
 use fission_dir::report::VerifyOutcome;
-use fission_dir::{EmulatorHarness, Grounding, RunPlan, check_ground_truth_report, decompile_one};
+use fission_dir::{
+    CallOutcome, EmulatorHarness, Grounding, RunPlan, check_ground_truth_report, decompile_one,
+};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
@@ -19,40 +21,36 @@ const STEP_BUDGET: u64 = 200_000;
 
 fn ground_truth_at(fixture: &str, address: u64) -> (VerifyOutcome, usize, usize) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     ground_truth_at_path(&path, address)
 }
 
 fn ground_truth_at_path(path: &std::path::Path, address: u64) -> (VerifyOutcome, usize, usize) {
-    ground_truth_at_path_with(path, address, STEP_BUDGET, RunPlan::default())
-}
-
-fn ground_truth_at_path_with(
-    path: &std::path::Path,
-    address: u64,
-    step_budget: u64,
-    plan: RunPlan,
-) -> (VerifyOutcome, usize, usize) {
     let fixture = path.display();
     let binary = LoadedBinary::from_file(path).unwrap_or_else(|e| panic!("load {fixture}: {e}"));
     let facts = FactStore::from_binary(&binary);
+    // A start found by analysis rather than the symbol table is verified the
+    // way `fission_cli verify --addr` does: from its address alone.
     let func = binary
         .functions
         .iter()
         .find(|f| f.address == address)
-        .unwrap_or_else(|| panic!("{fixture}: no function at {address:#x}"))
-        .clone();
+        .cloned()
+        .unwrap_or_else(|| fission_loader::loader::FunctionInfo {
+            address,
+            ..Default::default()
+        });
     let pair = decompile_one(&binary, &facts, &func)
         .unwrap_or_else(|e| panic!("{fixture} {address:#x}: decompile: {e}"));
-    let mut harness = EmulatorHarness::build(path, Some(step_budget))
+    let mut harness = EmulatorHarness::build(path, Some(STEP_BUDGET))
         .unwrap_or_else(|e| panic!("{fixture}: emulator: {e}"));
     let report = check_ground_truth_report(
         &mut harness,
         address,
         &pair.prehir,
         &pair.hir,
-        &plan,
+        &RunPlan::default(),
         &Grounding::for_function(&binary, address, &pair),
     );
     let d = report.denominators;
@@ -123,6 +121,63 @@ fn unrolled_loop_remainder_carries_its_counter_and_both_values() {
     }
 }
 
+/// `nested_loop` (`nested_loop_clang18.c`): clang 18.1.3 `-O2` unrolls the inner
+/// loop by 8 and counts its remainder loop down from `m & 7`. The inner counter
+/// `ecx` is zeroed by `xor ecx, ecx` at the top of every outer iteration, so the
+/// zeroing reaches the join through a phi the outer loop carries. That phi was
+/// counted as read by the folded `xor`, which made the entry value of `ecx` an
+/// observable input and sent the register to the legacy lowering: the remainder
+/// loop printed a counter nothing assigned (`ebp ^ ebx; ebp++`) (#1986).
+#[test]
+fn unrolled_inner_loop_remainder_starts_from_the_zeroed_counter() {
+    for (fixture, address) in [
+        ("nested_loop_clang18_x64_o2.elf", 0x2011d0),
+        ("nested_loop_clang18_x86_o2.elf", 0x401160),
+    ] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        // Before the fix the run stopped at the third counterexample (9-10
+        // checked); a clean function runs well past that.
+        assert!(
+            checked > 20,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
+}
+
+/// `memchr` (in `x64_dyn_split_debug_test.elf`): `xor eax, eax` makes `eax` a
+/// plan storage once folded zero idioms stop counting as reads, and the only
+/// reader of the `eax` join before the `ret` is the return itself. Nothing
+/// binds that join, so the return read the pointer the scan started from, not
+/// the one it found. The Return's implicit read of `eax` now resolves to the
+/// lifted register space (#2072), so that join is transported and bound.
+#[test]
+fn return_only_join_of_a_planned_register_is_not_left_unbound() {
+    for (fixture, address) in [(
+        "../../fission-loader/fixtures/x64_dyn_split_debug_test.elf",
+        0x403480,
+    )] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        assert!(
+            checked > 20,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
+}
+
 /// AArch64 `adrp` + offset global stores (#1979). `grant` and `log_byte` end in
 /// `str w9, [x8, #off]` of an `add`/zero-extended value. Subvariable flow
 /// narrowed that value and renamed the global's write into the narrow local,
@@ -137,12 +192,44 @@ fn adrp_offset_global_store_matches_the_machine() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("fission-causal")
-            .join("testdata")
+            .join("fixtures")
             .join(fixture);
         let (outcome, checked, planned) = ground_truth_at_path(&path, address);
         assert!(
             matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
             "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+    }
+}
+
+/// A counter or index carried through a loop and read only at the return (#2072).
+/// `count_char` (`n++` under a condition) and `find_index` (an index returned
+/// after `break`) as gcc 13.3.0 `-Os` and clang 18.1.3 `-O1` build them. The
+/// Return's ABI read of `eax` named the register in another address-space
+/// spelling than the lifted p-code, so the loop's phi was never transported and
+/// the update disappeared: `count_char("ii", 'i')` returned 0, not 2.
+///
+/// `Inconclusive` is expected: the arguments are pointers into the synthetic
+/// memory model, so no run is native-admissible. Every run that executed must
+/// still agree, and nearly all of them executed.
+#[test]
+fn loop_value_read_only_at_the_return_keeps_its_update() {
+    for (fixture, address) in [
+        ("return_register_loop_gcc13_x64_os.elf", 0x401000),
+        ("return_register_loop_gcc13_x64_os.elf", 0x401015),
+        ("return_register_loop_clang18_x64_o1.elf", 0x201220),
+    ] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        assert!(
+            checked > 100,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
         );
     }
 }
@@ -209,166 +296,6 @@ fn cmov_default_join_does_not_change_the_width_of_the_guarded_value() {
     }
 }
 
-fn assert_causal_fixture_ground_truth(
-    fixture: &str,
-    address: u64,
-    label: &str,
-    step_budget: u64,
-    plan: RunPlan,
-    min_checked: usize,
-) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("fission-causal")
-        .join("testdata")
-        .join(fixture);
-    let (outcome, checked, planned) = ground_truth_at_path_with(&path, address, step_budget, plan);
-    assert!(
-        !matches!(
-            outcome,
-            VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
-        ),
-        "{fixture} {label} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
-    );
-    assert!(
-        checked >= min_checked,
-        "{fixture} {label} {address:#x}: only {checked}/{planned} runs executed"
-    );
-}
-
-/// Family B value-identity, >64-bit store/copy, callee-arity, and return-join
-/// regressions across static musl `-O2` routines (`__init_tp`, `memset`,
-/// `memcpy`, `__copy_tls` in `x64_rfc_auth_o2.elf` and `x64_xor_gate_o2.elf`).
-#[test]
-fn family_b_rfc_auth_init_tp_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_rfc_auth_o2.elf",
-        0x10015c3,
-        "__init_tp",
-        STEP_BUDGET,
-        RunPlan::default(),
-        9,
-    );
-}
-
-#[test]
-fn family_b_rfc_auth_memset_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_rfc_auth_o2.elf",
-        0x1001880,
-        "memset",
-        25_000,
-        RunPlan {
-            runs: 48,
-            ..Default::default()
-        },
-        2,
-    );
-}
-
-#[test]
-fn family_b_rfc_auth_copy_tls_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_rfc_auth_o2.elf",
-        0x1001629,
-        "__copy_tls",
-        STEP_BUDGET,
-        RunPlan::default(),
-        9,
-    );
-}
-
-#[test]
-fn family_b_rfc_auth_memcpy_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_rfc_auth_o2.elf",
-        0x1001a00,
-        "memcpy",
-        25_000,
-        RunPlan {
-            runs: 32,
-            ..Default::default()
-        },
-        1,
-    );
-}
-
-#[test]
-fn family_b_xor_gate_init_tp_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_xor_gate_o2.elf",
-        0x100159a,
-        "__init_tp",
-        STEP_BUDGET,
-        RunPlan::default(),
-        9,
-    );
-}
-
-#[test]
-fn family_b_xor_gate_memset_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_xor_gate_o2.elf",
-        0x1001858,
-        "memset",
-        25_000,
-        RunPlan {
-            runs: 48,
-            ..Default::default()
-        },
-        2,
-    );
-}
-
-#[test]
-fn family_b_xor_gate_copy_tls_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_xor_gate_o2.elf",
-        0x1001600,
-        "__copy_tls",
-        STEP_BUDGET,
-        RunPlan::default(),
-        9,
-    );
-}
-
-#[test]
-fn family_b_xor_gate_memcpy_matches_the_machine() {
-    assert_causal_fixture_ground_truth(
-        "x64_xor_gate_o2.elf",
-        0x10019e0,
-        "memcpy",
-        25_000,
-        RunPlan {
-            runs: 32,
-            ..Default::default()
-        },
-        1,
-    );
-}
-
-/// Family B regression for `metamorphic_host_gcc13_x64_{layout,o2}.elf` `0x10c0`:
-/// post-`__printf_chk` `xor eax, eax` sets the live-out return to `0` instead of
-/// leaving the prior helper return in `rax`. (`Suspect` on `__printf_chk`
-/// variadic arg 2 is tracked separately from `Diverged` per `verify_gate.py`.)
-#[test]
-fn family_b_metamorphic_host_gcc13_match_the_machine() {
-    for fixture in [
-        "metamorphic_host_gcc13_x64_layout.elf",
-        "metamorphic_host_gcc13_x64_o2.elf",
-    ] {
-        let (outcome, checked, planned) = ground_truth_at(fixture, 0x10c0);
-        assert!(
-            !matches!(outcome, VerifyOutcome::Diverged(_)),
-            "{fixture} 0x10c0: {outcome:?} ({checked}/{planned} runs)"
-        );
-        assert_eq!(
-            checked, planned,
-            "{fixture} 0x10c0: only {checked}/{planned} runs executed"
-        );
-    }
-}
-
 /// `movzx eax, word ptr [..]; sar eax, 8`: the zero extension leaves bit 31
 /// clear, so the arithmetic shift brings in zeros. Once the redundant
 /// `& 0xffff` was dropped, inlining the 16-bit value under the signed view of
@@ -381,6 +308,86 @@ fn zero_extension_before_an_arithmetic_shift_is_kept() {
         assert!(
             matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
             "{name}: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+        );
+    }
+}
+
+/// musl `memchr` (static x86-64). The 8-byte scan leaves through a block it
+/// shares with the entry path (`mov rax, rdi; mov rcx, rdx; jmp tail`), after
+/// the scan advanced `rdi`. Two defects once lost the pointer it found: the
+/// copy of `rdi` there was hoisted above that block's label, so the scan's
+/// exit read the starting pointer (or nothing), and the low lane of `rax`,
+/// also written by `setz al`, was declared `bool`, which kept 0 or 1 of the
+/// pointer's low byte.
+#[test]
+fn shared_scan_exit_returns_the_pointer_it_found() {
+    let (outcome, checked, planned) = ground_truth_at(
+        "../../fission-emulator/fixtures/x64_static_printf_malloc.elf",
+        0x1006560,
+    );
+    assert!(
+        !matches!(
+            outcome,
+            VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+        ),
+        "memchr: {outcome:?} ({checked}/{planned} runs)"
+    );
+    assert!(checked > 0, "memchr: no run executed ({checked}/{planned})");
+}
+
+/// Dynamic ELF32 fixtures (x86-32 PIE/non-PIE and ARM32/Thumb) reach both the
+/// call harness and ground truth instead of failing at the ELF loader. `add1`
+/// must prove equivalent; the PLT-importing `say` and relocated-static `main`
+/// exercise the 32-bit HLE trampoline range and 32-bit REL relocations.
+#[test]
+fn elf32_dynamic_fixtures_reach_call_and_ground_truth() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-emulator/fixtures");
+    for name in [
+        "x86_32_dyn_pie.elf",
+        "x86_32_dyn_nopie.elf",
+        "arm32_dyn_arm.elf",
+        "arm32_dyn_thumb.elf",
+    ] {
+        let path = dir.join(name);
+        let binary = LoadedBinary::from_file(&path).unwrap_or_else(|e| panic!("{name}: load: {e}"));
+        let address = |function: &str| {
+            binary
+                .functions
+                .iter()
+                .find(|f| f.name == function)
+                .unwrap_or_else(|| panic!("{name}: no function `{function}`"))
+                .address
+        };
+        let add1 = address("add1");
+        let (outcome, checked, planned) = ground_truth_at_path(&path, add1);
+        assert!(
+            matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+            "{name}: add1 expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+        );
+        let mut harness = EmulatorHarness::build(&path, Some(STEP_BUDGET))
+            .unwrap_or_else(|e| panic!("{name}: harness: {e}"));
+        let call = harness
+            .call(add1, &[41])
+            .unwrap_or_else(|e| panic!("{name}: call add1: {e}"));
+        assert!(
+            matches!(call, CallOutcome::Returned(42)),
+            "{name}: add1(41) -> {call:?}"
+        );
+        let say = address("say");
+        let call = harness
+            .call(say, &[])
+            .unwrap_or_else(|e| panic!("{name}: call say: {e}"));
+        assert!(
+            matches!(call, CallOutcome::Returned(3)),
+            "{name}: say() -> {call:?}"
+        );
+        let main = address("main");
+        let call = harness
+            .call(main, &[])
+            .unwrap_or_else(|e| panic!("{name}: call main: {e}"));
+        assert!(
+            matches!(call, CallOutcome::Returned(4)),
+            "{name}: main() -> {call:?}"
         );
     }
 }

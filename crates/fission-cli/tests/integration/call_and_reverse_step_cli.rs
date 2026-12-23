@@ -6,13 +6,13 @@ use std::process::{Command, Output};
 
 const GROUND_TRUTH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 // The session tests drive `debug`, which only a `debugger` build has.
 #[cfg(feature = "debugger")]
 const CONCOLIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/x64_concolic_branch_sys.elf"
+    "/../fission-emulator/fixtures/x64_concolic_branch_sys.elf"
 );
 
 fn run(args: &[&str]) -> Output {
@@ -290,7 +290,7 @@ fn a_session_restores_from_the_database_db_names() {
 fn call_json_stdout_is_one_document_when_the_guest_prints() {
     let hello = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/linux_x64_hello_sys.elf"
+        "/../fission-emulator/fixtures/linux_x64_hello_sys.elf"
     );
     let out = run(&["call", hello, "--addr", "0x400078", "--json"]);
     let text = String::from_utf8_lossy(&out.stdout);

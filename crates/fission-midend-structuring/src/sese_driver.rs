@@ -297,7 +297,7 @@ pub fn build_sese_region_body(
     exit: usize,
     child_map: HashMap<usize, (Vec<PreHirStmt>, usize, RegionProof)>,
 ) -> Result<(Vec<PreHirStmt>, usize, Vec<usize>), MlilPreviewError> {
-    build_sese_region_body_impl(host, entry, exit, child_map, None)
+    build_sese_region_body_impl(host, entry, exit, child_map, None, false)
 }
 
 /// Build one admitted arm while restricting ownership and final surface to an
@@ -312,7 +312,32 @@ pub fn build_sese_region_body_for_members(
     if !members.contains(&entry) {
         return Err(MlilPreviewError::UnsupportedCfgRegionShape);
     }
-    build_sese_region_body_impl(host, entry, exit, child_map, Some(members))
+    build_sese_region_body_impl(host, entry, exit, child_map, Some(members), false)
+}
+
+/// [`build_sese_region_body_for_members`] for one arm of a conditional whose
+/// remaining blocks (the shared tail) are surfaced once, after the arm, by the
+/// enclosing reconstruction.
+///
+/// An arm's body is a sequence of nodes, and a block whose only way on is the
+/// edge to its lexical successor prints no jump: it falls off the end of its
+/// node into the next node. That is right while the successor is the next node
+/// of the arm, and also when nothing follows. It is wrong when the successor
+/// lies outside the arm and another node of the arm follows: control then runs
+/// into that node instead of leaving the arm. Such an arm is refused
+/// (`UnsupportedCfgRegionShape`) rather than printed, because the jump that
+/// would be needed targets a block outside the arm that carries no label.
+pub fn build_sese_region_body_for_arm(
+    host: &mut impl StructuringHost,
+    entry: usize,
+    exit: usize,
+    child_map: HashMap<usize, (Vec<PreHirStmt>, usize, RegionProof)>,
+    members: &HashSet<usize>,
+) -> Result<(Vec<PreHirStmt>, usize, Vec<usize>), MlilPreviewError> {
+    if !members.contains(&entry) {
+        return Err(MlilPreviewError::UnsupportedCfgRegionShape);
+    }
+    build_sese_region_body_impl(host, entry, exit, child_map, Some(members), true)
 }
 
 fn build_sese_region_body_impl(
@@ -321,6 +346,7 @@ fn build_sese_region_body_impl(
     exit: usize,
     child_map: HashMap<usize, (Vec<PreHirStmt>, usize, RegionProof)>,
     allowed_members: Option<&HashSet<usize>>,
+    refuse_leaking_fallthrough: bool,
 ) -> Result<(Vec<PreHirStmt>, usize, Vec<usize>), MlilPreviewError> {
     let diag = structuring_diag_enabled();
     if host.sese_region_proof_budget_exceeded() {
@@ -777,6 +803,7 @@ fn build_sese_region_body_impl(
         &targeted,
         diag,
         allowed_members,
+        refuse_leaking_fallthrough,
     )?;
     // A region whose body would print past the ceiling is refused here, at the
     // one point every collapse tier's result passes through, and the caller
@@ -861,7 +888,16 @@ pub fn reconstruct_sese_final_body(
     targeted: &HashSet<u64>,
     diag: bool,
 ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
-    reconstruct_sese_final_body_impl(host, entry, exit, active_child_map, targeted, diag, None)
+    reconstruct_sese_final_body_impl(
+        host,
+        entry,
+        exit,
+        active_child_map,
+        targeted,
+        diag,
+        None,
+        false,
+    )
 }
 
 /// Reconstruct the currently admitted graph for an exact member set without
@@ -884,7 +920,41 @@ pub fn reconstruct_sese_final_body_for_members(
         &targeted,
         false,
         Some(allowed_members),
+        false,
     )
+}
+
+/// Whether printing the edge `idx -> target` as "fall off the end of this node"
+/// would send control into a later node of the arm instead of out of it.
+///
+/// An elided edge reaches the next node of the body. That is the edge's target
+/// when the target is a member that directly follows, and also when the target
+/// lies outside the arm and no node follows (the arm ends and the enclosing
+/// reconstruction continues with it). With a later node of the arm still to
+/// come, an edge to a block outside the arm is silently redirected into it.
+fn elided_edge_leaves_arm_into_later_node(
+    members: &HashSet<usize>,
+    active_child_map: &HashMap<usize, (Vec<PreHirStmt>, usize, crate::regions::RegionProof)>,
+    structured_ownership: &crate::graph::BlockOwnership,
+    idx: usize,
+    exit: usize,
+    target_idx: Option<usize>,
+) -> bool {
+    if target_idx.is_some_and(|target| members.contains(&target)) {
+        return false;
+    }
+    let later = (idx + 1..exit).find(|&later| {
+        members.contains(&later)
+            && (active_child_map.contains_key(&later) || !structured_ownership.contains(later))
+    });
+    if structuring_diag_enabled() {
+        if let Some(later) = later {
+            eprintln!(
+                "[DIAG] arm refused: block {idx} falls off its node toward {target_idx:?}, outside the arm, and block {later} of the arm follows it"
+            );
+        }
+    }
+    later.is_some()
 }
 
 fn reconstruct_sese_final_body_impl(
@@ -895,6 +965,7 @@ fn reconstruct_sese_final_body_impl(
     targeted: &HashSet<u64>,
     diag: bool,
     allowed_members: Option<&HashSet<usize>>,
+    refuse_leaking_fallthrough: bool,
 ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
     use crate::cleanup::{child_body_has_entry_label, collect_defined_labels};
     use crate::graph::{
@@ -1021,6 +1092,18 @@ fn reconstruct_sese_final_body_impl(
                     } else if host.next_block_address(idx) != Some(target) {
                         node_body.push(PreHirStmt::Goto(block_label(target)));
                         explicit_edge_surface = true;
+                    } else if let Some(members) =
+                        allowed_members.filter(|_| refuse_leaking_fallthrough)
+                        && elided_edge_leaves_arm_into_later_node(
+                            members,
+                            active_child_map,
+                            &structured_ownership,
+                            idx,
+                            exit,
+                            Some(target_idx),
+                        )
+                    {
+                        return Err(MlilPreviewError::UnsupportedCfgRegionShape);
                     }
                 } else if host.next_block_address(idx) != Some(target) {
                     node_body.push(PreHirStmt::Goto(block_label(target)));
@@ -1040,6 +1123,17 @@ fn reconstruct_sese_final_body_impl(
                 } else if host.next_block_address(idx) != Some(target) {
                     node_body.push(PreHirStmt::Goto(block_label(target)));
                     explicit_edge_surface = true;
+                } else if let Some(members) = allowed_members.filter(|_| refuse_leaking_fallthrough)
+                    && elided_edge_leaves_arm_into_later_node(
+                        members,
+                        active_child_map,
+                        &structured_ownership,
+                        idx,
+                        exit,
+                        host.find_block_index_by_address(target),
+                    )
+                {
+                    return Err(MlilPreviewError::UnsupportedCfgRegionShape);
                 }
             }
             LoweredTerminator::Cond {
@@ -1093,6 +1187,27 @@ fn reconstruct_sese_final_body_impl(
                     }
                     _ => Vec::new(),
                 };
+                if let Some(members) = allowed_members.filter(|_| refuse_leaking_fallthrough) {
+                    let mut elided = Vec::new();
+                    if then_body.is_empty() {
+                        elided.push(true_idx);
+                    }
+                    if else_body.is_empty() && false_target.is_some() {
+                        elided.push(false_idx);
+                    }
+                    if elided.into_iter().any(|target_idx| {
+                        elided_edge_leaves_arm_into_later_node(
+                            members,
+                            active_child_map,
+                            &structured_ownership,
+                            idx,
+                            exit,
+                            target_idx,
+                        )
+                    }) {
+                        return Err(MlilPreviewError::UnsupportedCfgRegionShape);
+                    }
+                }
                 node_body.push(PreHirStmt::If {
                     origin,
                     cond,

@@ -1448,6 +1448,119 @@ fn arm32_pair_return_fixture(r0_value: i64, r1_value: i64) -> PcodeFunction {
     }
 }
 
+#[test]
+fn arm32_mixed_return_widths_does_not_compose_a_64bit_pair() {
+    let r0 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x20,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r1 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x24,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let lr = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x58,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x2000,
+                successors: vec![1, 2],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::IntSLess,
+                        address: 0x2000,
+                        output: Some(cond.clone()),
+                        inputs: vec![r0.clone(), Varnode::constant(0, 4)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x2000,
+                        output: None,
+                        inputs: vec![Varnode::constant(0x2020, 4), cond],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2010,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x2010,
+                    output: None,
+                    inputs: vec![lr.clone()],
+                    asm_mnemonic: None,
+                }],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x2020,
+                successors: Vec::new(),
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 3,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x2020,
+                        output: Some(r1.clone()),
+                        inputs: vec![Varnode::constant(3, 4)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 4,
+                        opcode: PcodeOpcode::IntAdd,
+                        address: 0x2024,
+                        output: Some(r0.clone()),
+                        inputs: vec![r0, r1],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 5,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x2028,
+                        output: None,
+                        inputs: vec![lr],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+        ],
+    };
+    for is_big_endian in [false, true] {
+        let options = arm32_pair_return_options(is_big_endian);
+        let code =
+            render_mlil_preview(&pcode, "mixed_width", 0x2000, &options).expect("preview render");
+        assert!(
+            !code.contains("<< 32"),
+            "a function with a 32-bit return path must not compose a 64-bit pair: {code}"
+        );
+        assert!(code.contains("return param_1 + 3;"), "{code}");
+    }
+}
+
 fn arm32_pair_return_options(is_big_endian: bool) -> MlilPreviewOptions {
     preview_options_with_cspec(MlilPreviewOptions {
         pe_x64_only: false,
@@ -2560,6 +2673,65 @@ fn unsigned_above_branch_after_destructive_sub_reads_the_input() {
     );
 }
 
+/// `mov eax, edi; mov [g], rax; sub rax, 3; ja 0x2000`: the 64-bit
+/// subtraction reads a register written as a zero-extended 32-bit value.
+///
+/// The builder may keep that register in the 32-bit carrier and read it
+/// through a widening view (`(unsigned long long)xVar0`). The jump still tests
+/// the input of the subtraction, so the comparison must still be restated as
+/// `difference + 3`, not read the difference.
+#[test]
+fn unsigned_above_branch_after_destructive_sub_of_a_zero_extended_input_reads_the_input() {
+    let mut pcode = destructive_sub_flag_branch_pcode(|flags| {
+        let (or, not) = (branch_temp(0x100), branch_temp(0x110));
+        vec![
+            (
+                PcodeOpcode::BoolOr,
+                Some(or.clone()),
+                vec![flags.cf.clone(), flags.zf.clone()],
+            ),
+            (PcodeOpcode::BoolNegate, Some(not.clone()), vec![or]),
+            (
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x2000, 8), not],
+            ),
+        ]
+    });
+    // Replace `rax = rdi` with SLEIGH `mov eax, edi`: `eax = edi; rax = zext(eax)`.
+    let entry = &mut pcode.blocks[0].ops;
+    let rax = entry[0].output.clone().expect("rax");
+    let narrow = |vn: &Varnode| Varnode {
+        size: 4,
+        ..vn.clone()
+    };
+    let (eax, edi) = (narrow(&rax), narrow(&entry[0].inputs[0]));
+    entry[0] = PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::Copy,
+        address: 0x1000,
+        output: Some(eax.clone()),
+        inputs: vec![edi],
+        asm_mnemonic: None,
+    };
+    entry.insert(
+        1,
+        PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(rax),
+            inputs: vec![eax],
+            asm_mnemonic: None,
+        },
+    );
+    for (seq_num, op) in entry.iter_mut().enumerate() {
+        op.seq_num = seq_num as u32;
+    }
+    let code = render_destructive_sub_flag_branch(&pcode);
+    assert!(code.contains(" + 3) <= 3)"), "{code}");
+}
+
 #[test]
 fn unsigned_below_branch_after_destructive_sub_reads_the_input() {
     // `jb`: CF
@@ -2810,79 +2982,540 @@ fn lower_block_terminator_and_stmts_short_circuit_when_join_web_aborted() {
     );
 }
 
-#[test]
-fn side_effect_store_through_rax_pointer_does_not_mark_rax_consumed() {
-    let rax = Varnode {
+fn reg(offset: u64, size: u32) -> Varnode {
+    Varnode {
         space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
-        offset: 0x00,
-        size: 8,
+        offset,
+        size,
         is_constant: false,
         constant_val: 0,
+    }
+}
+
+fn uniq(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn pop(
+    seq: u32,
+    address: u64,
+    opcode: PcodeOpcode,
+    output: Option<Varnode>,
+    inputs: Vec<Varnode>,
+) -> PcodeOp {
+    PcodeOp {
+        seq_num: seq,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+fn expr_reads_memory(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Load { .. } => true,
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => expr_reads_memory(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => expr_reads_memory(lhs) || expr_reads_memory(rhs),
+        _ => false,
+    }
+}
+
+/// `mov eax, [p]; lea edx, [rax-1]; mov [p], edx; <test|cmp> eax, 0; j<cc>`
+/// (`while (n-- > 0)` at -O0, #1976). `eax` is a snapshot of `[p]` taken
+/// before the store, so the branch must test that snapshot. The terminator is
+/// lowered before the block's statements name it, which used to re-read `[p]`
+/// after the store: the loop tested the decremented value.
+fn post_decrement_branch_cond(use_cmp: bool, with_view: bool) -> PreHirExpr {
+    let (eax, rax, edx, rdi) = (reg(0, 4), reg(0, 8), reg(0x10, 4), reg(56, 8));
+    let (loaded, stored, minus_one) = (uniq(0x100, 4), uniq(0x108, 4), uniq(0x110, 8));
+    let (sf, zf, of) = (reg(0x207, 1), reg(0x206, 1), reg(0x20b, 1));
+    let tested = uniq(0x118, 4);
+    let mut ops = vec![
+        pop(
+            0,
+            0x1000,
+            PcodeOpcode::Load,
+            Some(loaded.clone()),
+            vec![Varnode::constant(3, 4), rdi.clone()],
+        ),
+        pop(
+            1,
+            0x1000,
+            PcodeOpcode::Copy,
+            Some(eax.clone()),
+            vec![loaded],
+        ),
+        pop(
+            2,
+            0x1000,
+            PcodeOpcode::IntZExt,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ),
+        pop(
+            3,
+            0x1003,
+            PcodeOpcode::IntAdd,
+            Some(minus_one.clone()),
+            vec![rax, Varnode::constant(-1, 8)],
+        ),
+        pop(
+            4,
+            0x1003,
+            PcodeOpcode::SubPiece,
+            Some(edx.clone()),
+            vec![minus_one, Varnode::constant(0, 4)],
+        ),
+        pop(
+            5,
+            0x1006,
+            PcodeOpcode::Copy,
+            Some(stored.clone()),
+            vec![edx],
+        ),
+        pop(
+            6,
+            0x1006,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rdi, stored],
+        ),
+        pop(
+            7,
+            0x1009,
+            PcodeOpcode::Copy,
+            Some(of.clone()),
+            vec![Varnode::constant(0, 1)],
+        ),
+    ];
+    if !with_view {
+        // x86-32: no `rax = zext(eax)`; `lea edx, [eax - 1]` reads eax itself.
+        ops.remove(2);
+        ops[2] = pop(
+            3,
+            0x1003,
+            PcodeOpcode::IntAdd,
+            Some(reg(0x10, 4)),
+            vec![reg(0, 4), Varnode::constant(-1, 4)],
+        );
+        ops.remove(3);
+    }
+    let (lhs, rhs) = if use_cmp {
+        (eax.clone(), Varnode::constant(0, 4))
+    } else {
+        ops.push(pop(
+            8,
+            0x1009,
+            PcodeOpcode::IntAnd,
+            Some(tested.clone()),
+            vec![eax.clone(), eax],
+        ));
+        (tested, Varnode::constant(0, 4))
     };
-    let rsi = Varnode {
-        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
-        offset: 0x30,
-        size: 8,
-        is_constant: false,
-        constant_val: 0,
+    ops.extend([
+        pop(
+            9,
+            0x1009,
+            PcodeOpcode::IntSLess,
+            Some(sf.clone()),
+            vec![lhs.clone(), rhs.clone()],
+        ),
+        pop(
+            10,
+            0x1009,
+            PcodeOpcode::IntEqual,
+            Some(zf.clone()),
+            vec![lhs, rhs],
+        ),
+        pop(
+            11,
+            0x100b,
+            PcodeOpcode::BoolNegate,
+            Some(uniq(0x120, 1)),
+            vec![zf],
+        ),
+        pop(
+            12,
+            0x100b,
+            PcodeOpcode::IntEqual,
+            Some(uniq(0x128, 1)),
+            vec![of, sf],
+        ),
+        pop(
+            13,
+            0x100b,
+            PcodeOpcode::BoolAnd,
+            Some(uniq(0x130, 1)),
+            vec![uniq(0x120, 1), uniq(0x128, 1)],
+        ),
+        pop(
+            14,
+            0x100b,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), uniq(0x130, 1)],
+        ),
+    ]);
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
     };
     let pcode = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            successors: vec![],
-            ops: vec![
-                PcodeOp {
-                    seq_num: 0,
-                    opcode: PcodeOpcode::Copy,
-                    address: 0x1000,
-                    output: Some(rax.clone()),
-                    inputs: vec![rsi.clone()],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 1,
-                    opcode: PcodeOpcode::Store,
-                    address: 0x1003,
-                    output: None,
-                    inputs: vec![Varnode::constant(3, 8), rax.clone(), rsi],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 2,
-                    opcode: PcodeOpcode::Copy,
-                    address: 0x1006,
-                    output: Some(rax.clone()),
-                    inputs: vec![Varnode::constant(7, 8)],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 3,
-                    opcode: PcodeOpcode::Return,
-                    address: 0x1009,
-                    output: None,
-                    inputs: vec![Varnode::constant(0, 8)],
-                    asm_mnemonic: None,
-                },
-            ],
-        }],
+        blocks: vec![
+            block(0, 0x1000, vec![1, 2], ops),
+            block(1, 0x100d, Vec::new(), Vec::new()),
+            block(2, 0x2000, Vec::new(), Vec::new()),
+        ],
     };
     let options = preview_options_with_cspec(MlilPreviewOptions {
         is_64bit: true,
         pointer_size: 8,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
         calling_convention: CallingConvention::SystemVAmd64,
         ..Default::default()
     });
-    let builder = PreviewBuilder::new(&pcode, &options, None);
-    let block = &pcode.blocks[0];
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let (_, cond) = builder
+        .lower_cbranch_condition_for_block(0)
+        .expect("lower post-decrement branch condition");
+    cond
+}
+
+#[test]
+fn post_decrement_test_branch_reads_the_snapshot_not_the_rewritten_slot() {
+    let cond = post_decrement_branch_cond(false, true);
     assert!(
-        !builder.side_effect_consumes_primary_return_register_before(block, 2),
-        "storing *through* rax as the destination address does not consume rax as a value"
+        !expr_reads_memory(&cond),
+        "the branch re-reads [p] after `mov [p], edx`: {cond:?}"
     );
+}
+
+#[test]
+fn post_decrement_cmp_branch_reads_the_snapshot_not_the_rewritten_slot() {
+    let cond = post_decrement_branch_cond(true, true);
     assert!(
-        !builder.primary_return_value_flows_to_later_store(block, 0, 2, &rax),
-        "address operand of Store does not flow rax into stored value"
+        !expr_reads_memory(&cond),
+        "the branch re-reads [p] after `mov [p], edx`: {cond:?}"
     );
+}
+
+/// `cmp rdx, rcx; mov rcx, rsi; jl` (clang -O1 schedules the update of a
+/// loop-carried `j` after its test, #1976). The flags describe the old `rcx`;
+/// the recovered predicate `rdx < rcx` would name it after the `mov`.
+fn compare_then_overwrite_cond(overwrite_rcx: bool) -> PreHirExpr {
+    let (rdx, rcx, rsi) = (reg(0x10, 8), reg(8, 8), reg(0x30, 8));
+    let (lhs, diff) = (uniq(0x81c00, 8), uniq(0x81e00, 8));
+    let (sf, of) = (reg(0x207, 1), reg(0x20b, 1));
+    let mut ops = vec![
+        pop(0, 0x1000, PcodeOpcode::Copy, Some(lhs.clone()), vec![rdx]),
+        pop(
+            1,
+            0x1000,
+            PcodeOpcode::IntSBorrow,
+            Some(of.clone()),
+            vec![lhs.clone(), rcx.clone()],
+        ),
+        pop(
+            2,
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(diff.clone()),
+            vec![lhs, rcx.clone()],
+        ),
+        pop(
+            3,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(sf.clone()),
+            vec![diff, Varnode::constant(0, 8)],
+        ),
+    ];
+    if overwrite_rcx {
+        ops.push(pop(4, 0x1003, PcodeOpcode::Copy, Some(rcx), vec![rsi]));
+    }
+    ops.extend([
+        pop(
+            5,
+            0x1006,
+            PcodeOpcode::IntNotEqual,
+            Some(uniq(0x25a00, 1)),
+            vec![of, sf],
+        ),
+        pop(
+            6,
+            0x1006,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), uniq(0x25a00, 1)],
+        ),
+    ]);
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            block(0, 0x1000, vec![1, 2], ops),
+            block(1, 0x1008, Vec::new(), Vec::new()),
+            block(2, 0x2000, Vec::new(), Vec::new()),
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_cbranch_condition_for_block(0)
+        .expect("lower compare-then-overwrite branch condition")
+        .1
+}
+
+#[test]
+fn compare_operand_overwritten_before_the_branch_is_read_from_the_flags() {
+    // The compare's operands are not rewritten: the predicate names them.
+    assert!(
+        matches!(
+            compare_then_overwrite_cond(false),
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                ..
+            }
+        ),
+        "an intact compare must still recover `lhs < rhs`"
+    );
+    // `rcx` is rewritten before the jump: the name would hold the new value.
+    assert!(
+        !matches!(
+            compare_then_overwrite_cond(true),
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                ..
+            }
+        ),
+        "the branch names `rcx` after `mov rcx, rsi`"
+    );
+}
+
+/// The x86-32 shape of the same loop (#1976): the copy of the load is the
+/// register's latest write, with no widening view after it.
+#[test]
+fn post_decrement_branch_without_a_view_reads_the_snapshot() {
+    for use_cmp in [false, true] {
+        let cond = post_decrement_branch_cond(use_cmp, false);
+        assert!(
+            !expr_reads_memory(&cond),
+            "the branch re-reads [p] after the store (cmp={use_cmp}): {cond:?}"
+        );
+    }
+}
+
+/// A RISC-V32 function that sets a1..a5 from a0 and jumps through `t1`,
+/// `jr ((t1_base + (0 << 12)) + lo) & ~1`, where `lo` would make the target
+/// `callee6`'s entry if `t1_base` were the jump's own address.
+fn render_riscv32_jump_through_t1(t1_base: impl FnOnce(&[u64]) -> Varnode) -> String {
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: false,
+        is_big_endian: false,
+        pointer_size: 4,
+        format: "ELF".to_string(),
+        image_base: 0,
+        sections: vec![(0x0f00, 0x2000)],
+        region_linearize_structuring: false,
+        force_linear_structuring: false,
+        conservative_irreducible_fallback: false,
+        structuring_engine: StructuringEngineKind::GraphCollapseV1,
+        calling_convention: CallingConvention::RiscV32,
+        ..Default::default()
+    });
+    let register = |offset: u64| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let temp = |offset: u64| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq_num: u32,
+              address: u64,
+              opcode: PcodeOpcode,
+              output: Option<Varnode>,
+              inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let params = options
+        .cspec_param_offsets
+        .clone()
+        .expect("the RISC-V cspec lists its argument registers");
+    let a0 = register(params[0]);
+    let t1 = register(0x2018);
+    let callee = 0x0f00_u64;
+    let auipc = 0x1014_u64;
+    // a1..a5 = a0 + 1..5, as `call6(x)` sets up `callee6(x, x + 1, ..., x + 5)`.
+    let mut ops: Vec<PcodeOp> = (1..6)
+        .map(|k| {
+            op(
+                k as u32 - 1,
+                0x1000 + 4 * (k as u64 - 1),
+                PcodeOpcode::IntAdd,
+                Some(register(params[k])),
+                vec![a0.clone(), Varnode::constant(k as i64, 4)],
+            )
+        })
+        .collect();
+    ops.extend([
+        op(
+            5,
+            auipc,
+            PcodeOpcode::IntLeft,
+            Some(temp(0xc00)),
+            vec![Varnode::constant(0, 4), Varnode::constant(0xc, 4)],
+        ),
+        op(
+            6,
+            auipc,
+            PcodeOpcode::IntAdd,
+            Some(t1.clone()),
+            vec![temp(0xc00), t1_base(&params)],
+        ),
+        op(
+            7,
+            auipc + 4,
+            PcodeOpcode::Copy,
+            Some(temp(0x800)),
+            vec![Varnode::constant(callee as i64 - auipc as i64, 4)],
+        ),
+        op(
+            8,
+            auipc + 4,
+            PcodeOpcode::IntAdd,
+            Some(temp(0x4400)),
+            vec![t1, temp(0x800)],
+        ),
+        op(
+            9,
+            auipc + 4,
+            PcodeOpcode::IntNegate,
+            Some(temp(0x4500)),
+            vec![Varnode::constant(1, 4)],
+        ),
+        op(
+            10,
+            auipc + 4,
+            PcodeOpcode::IntAnd,
+            Some(temp(0x4700)),
+            vec![temp(0x4400), temp(0x4500)],
+        ),
+        op(
+            11,
+            auipc + 4,
+            PcodeOpcode::BranchInd,
+            None,
+            vec![temp(0x4700)],
+        ),
+    ]);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops,
+        }],
+    };
+    let mut context = crate::midend::PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        callee,
+        crate::midend::CallTargetRef {
+            address: Some(callee),
+            symbol: "callee6".to_string(),
+            provenance: crate::midend::CallTargetProvenance::Direct,
+            edge_kind: crate::midend::CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    // The facts layer proves from `callee6`'s body that it reads a0..a5; the
+    // caller passes its own a0 through unchanged.
+    context.call_prototype_summaries.insert(
+        "callee6".to_string(),
+        fission_midend_core::ir::NirCallPrototypeSummary {
+            min_arity: 6,
+            max_arity: 6,
+            locked_exact_arity: Some(6),
+            ..Default::default()
+        },
+    );
+
+    crate::midend::render_mechanical_preview_with_context(
+        &pcode,
+        "call6",
+        0x1000,
+        &options,
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+/// RISC-V's `tail callee` is `auipc t1, hi; jr lo(t1)`: an indirect jump
+/// whose target the jump's own instruction computes from constants,
+/// `((hi << 12) + pc + lo) & ~1`. It leaves the function for a known entry,
+/// so it is a tail call with the arguments set before it, as a direct
+/// `jmp callee` is, not an opaque `__fission_branchind`.
+#[test]
+fn pc_relative_indirect_jump_to_a_known_entry_is_a_tail_call_with_its_args() {
+    let code = render_riscv32_jump_through_t1(|_| Varnode::constant(0x1014, 4));
+
+    assert!(!code.contains("__fission_branchind"), "{code}");
+    let call = code
+        .lines()
+        .find(|line| line.contains("callee6(") && !line.starts_with("extern "))
+        .unwrap_or_else(|| panic!("no call to callee6:\n{code}"));
+    assert!(call.trim_start().starts_with("return callee6("), "{code}");
+    assert_eq!(call.matches(',').count(), 5, "six arguments:\n{code}");
+}
+
+/// The same jump through a base the function received (`a6`, never written
+/// here) has no constant target: it is not read as a call to whatever entry a
+/// guessed base would reach.
+#[test]
+fn indirect_jump_through_an_incoming_register_is_not_folded_into_a_call() {
+    let code = render_riscv32_jump_through_t1(|params| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: params[6],
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    });
+
+    assert!(!code.contains("return callee6("), "{code}");
 }
 
 #[test]

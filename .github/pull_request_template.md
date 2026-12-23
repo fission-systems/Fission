@@ -40,7 +40,7 @@ when all acceptance criteria are verified. -->
 - [ ] **Verification / solver** (`crates/fission-dir/`, `crates/fission-solver/`)
 - [ ] **Emulator / dynamic / TTD** (`crates/fission-emulator/`, `crates/fission-dynamic/`, `crates/fission-ttd/`)
 - [ ] **CLI / JSON contract** (`crates/fission-cli/`)
-- [ ] **Benchmark scripts** (`benchmark/config/`, `scripts/quality/`; see [`docs/BENCHMARK_FRESHBENCH.md`](../docs/BENCHMARK_FRESHBENCH.md))
+- [ ] **Benchmark scripts** (`scripts/quality/`; see [`docs/BENCHMARK_FRESHBENCH.md`](../docs/BENCHMARK_FRESHBENCH.md))
 - [ ] **Docs / process only** (no semantic code paths)
 - [ ] **CI / release plumbing** (`.github/`, `docs/RELEASE.md`)
 
@@ -78,20 +78,25 @@ costs it. Use `n/a` otherwise.
 ## Benchmark Impact
 
 <!--
-Required when decompiler output can change. Quality claims cite a full
-FreshBench M1 run (`freshbench sweep run`, docs/BENCHMARK_FRESHBENCH.md); a
-`--builds` / `--only` slice is the quick pre-check, not the evidence. Compare
-output hashes before scores (`freshbench sweep diff`): rows that move with
-identical text are scorer noise. Report distance next to the perfect count:
-the count alone has ranked a regression as a win. Use `n/a` for changes that
-cannot change output.
+Required for every change (AGENTS.md, Decompiler Quality Loop): the before/after
+sweep of each frozen FreshBench M2 corpus's sample set, as `sweep diff`. Until
+an M2 corpus is frozen, write "FreshBench: not measured, no M2 corpus frozen
+yet" and make no quality claim. Quality claims cite a whole M2 corpus run of
+each language they are about (`freshbench sweep run`,
+docs/BENCHMARK_FRESHBENCH.md); a `--builds` / `--only` slice is a pre-check,
+not the evidence. M1 is retired: do not cite it. Compare output hashes before
+scores: rows that move with identical text are scorer noise. Report distance
+next to the perfect count: the count alone has ranked a regression as a win.
 -->
 
 ```text
+M2 sample sweep, per frozen corpus <id>-sample (sweep diff):
+  functions whose output changed: <n>, new failures: <n>
+
 slice pre-check (--builds / --only <...>):
   GED perfect <before> -> <after>, mean distance <before> -> <after>
 
-full M1 run (sweep report, per size band where it moved):
+whole M2 corpus run <id> (sweep report, per size band where it moved):
   GED perfect (rows at 0): <before> -> <after>
   GED mean distance:       <before> -> <after>
   Types:                   <before> -> <after>

@@ -1,7 +1,7 @@
 //! The P1 controlled cases, their hand-written ground truth, and scoring
 //! against the baselines.
 //!
-//! Every case is one of this crate's own fixtures (`testdata/src/*.c`),
+//! Every case is one of this crate's own fixtures (`fixtures/src/*.c`),
 //! one pinned input and one sink. Ground truth is written from the source
 //! at input-byte granularity:
 //!
@@ -652,7 +652,7 @@ pub fn cases() -> Vec<CaseSpec> {
 }
 
 pub fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
 /// One method's explanation scored against the truth.

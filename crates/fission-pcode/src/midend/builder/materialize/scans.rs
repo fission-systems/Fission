@@ -457,7 +457,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             let block = self.pcode.blocks.get(block_idx)?;
             let mut killed = false;
-            for op in block.ops.iter().skip(start_op_idx) {
+            for (rel_idx, op) in block.ops.iter().enumerate().skip(start_op_idx) {
                 if op.opcode == PcodeOpcode::Return {
                     return Some(DefinitionReachesReturnProof {
                         definition_block: definition_block_idx,
@@ -465,10 +465,28 @@ impl<'a> PreviewBuilder<'a> {
                         return_block: block_idx,
                     });
                 }
-                if matches!(
+                if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                    && let Some(target) = op.inputs.first()
+                    && let Some(target_op_idx) =
+                        crate::midend::cfg::same_block_forward_branch_target_op_idx(
+                            block,
+                            rel_idx,
+                            block.ops.len(),
+                            op,
+                            target,
+                        )
+                {
+                    queue.push_back((block_idx, target_op_idx));
+                    if op.opcode == PcodeOpcode::Branch {
+                        killed = true;
+                        break;
+                    }
+                }
+                if (matches!(
                     op.opcode,
                     PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                ) || Self::op_kills_varnode_definition(op, &key)
+                ) && !self.call_is_return_target_artifact(block, rel_idx))
+                    || Self::op_kills_varnode_definition(op, &key)
                 {
                     killed = true;
                     break;

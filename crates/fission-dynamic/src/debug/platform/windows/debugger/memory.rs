@@ -6,6 +6,11 @@ impl WindowsDebugger {
         let h = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Process handle not available"))?;
+        // SAFETY: `h` is the open handle held in `self.process_handle` (opened by
+        // `ensure_process_handle`; it is closed only where the field is taken out or replaced:
+        // `detach`, `launch`, `forget_exited_process` and `Drop`). The address names memory in the
+        // debuggee, is passed as an integer-cast pointer and is never dereferenced in this process.
+        // A null result is checked below.
         let addr = unsafe {
             VirtualAllocEx(
                 h,
@@ -29,6 +34,10 @@ impl WindowsDebugger {
         let h = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Process handle not available"))?;
+        // SAFETY: `h` is the open handle held in `self.process_handle` (opened by
+        // `ensure_process_handle`; it is closed only where the field is taken out or replaced:
+        // `detach`, `launch`, `forget_exited_process` and `Drop`). The address names memory in the
+        // debuggee, is passed as an integer-cast pointer and is never dereferenced in this process.
         unsafe {
             VirtualFreeEx(
                 h,
@@ -45,7 +54,14 @@ impl WindowsDebugger {
         let h = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Process handle not available"))?;
+        // SAFETY: `MEMORY_BASIC_INFORMATION` is a plain C out-struct for which all-zero is valid.
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `h` is the open handle held in `self.process_handle` (opened by
+        // `ensure_process_handle`; it is closed only where the field is taken out or replaced:
+        // `detach`, `launch`, `forget_exited_process` and `Drop`). `mbi` is a live local and the
+        // size passed is its size. The address names memory in the debuggee, is passed as an
+        // integer-cast pointer and is never dereferenced in this process. A zero return is checked
+        // below.
         let query_size = unsafe {
             VirtualQueryEx(
                 h,
@@ -69,6 +85,11 @@ impl WindowsDebugger {
         let h = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Process handle not available"))?;
+        // SAFETY: `h` is the open handle held in `self.process_handle` (opened by
+        // `ensure_process_handle`; it is closed only where the field is taken out or replaced:
+        // `detach`, `launch`, `forget_exited_process` and `Drop`). The address names memory in the
+        // debuggee, is passed as an integer-cast pointer and is never dereferenced in this process.
+        // `_unused` is a live out-parameter for the previous protection.
         unsafe {
             let mut _unused = PAGE_PROTECTION_FLAGS::default();
             VirtualProtectEx(

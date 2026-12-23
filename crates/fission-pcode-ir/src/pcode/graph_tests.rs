@@ -79,7 +79,9 @@ mod tests {
             constant_val: 0,
         };
         let ram_target = Varnode {
-            space_id: 3,
+            // Legacy numbering: space 0 is RAM/code space, space 1 register,
+            // space 3 temporary (the Copy output below).
+            space_id: 0,
             offset: 0x1020,
             size: 8,
             is_constant: false,

@@ -153,9 +153,16 @@ fn the_affine_pilot_declines_terms_that_are_not_pure_bitvectors() {
         sort: Sort::BitVector(bits),
     };
     let around = |leaf: SymExpr, width: u32| {
+        // Adding the same independent variable twice makes the affine form
+        // count as simplified even when word simplification folds `* 3` into
+        // an identity at width 1.
+        let y = var(910_000, width);
         SymExpr::Add(
-            b(SymExpr::Mul(b(leaf), b(SymExpr::new_const(3, width)))),
-            b(var(910_000, width)),
+            b(SymExpr::Add(
+                b(SymExpr::Mul(b(leaf), b(SymExpr::new_const(3, width)))),
+                b(y.clone()),
+            )),
+            b(y),
         )
     };
     let rewrites = |expr: &SymExpr| {
@@ -353,7 +360,12 @@ fn a_sum_of_constants_lowers_to_the_constant() {
     let sum = SymExpr::Add(b(SymExpr::new_const(200, 8)), b(SymExpr::new_const(100, 8)));
     let mut aig = AigManager::new();
     let bits = aig.lower_expr(&sum);
-    assert_eq!(aig.lowering_stats().modular_affine_rewrites, 1);
+    assert_eq!(
+        aig.lowering_stats().modular_affine_rewrites,
+        0,
+        "word simplification folds the constant sum before the affine pilot"
+    );
+    assert!(aig.lowering_stats().word_rewrite_hits > 0);
     let value = bits
         .iter()
         .enumerate()

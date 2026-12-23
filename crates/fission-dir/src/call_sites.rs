@@ -32,15 +32,24 @@ pub struct MachineFlow {
     /// Direct jumps to an address outside the function: tail calls. The
     /// callee's return is this function's return.
     pub tail_jumps: BTreeSet<u64>,
+    /// The subset of [`Self::tail_jumps`] that is a *conditional* jump, with the
+    /// address it jumps to. Such a site is a tail call only on the runs where
+    /// the jump is taken; on the others execution goes on in this function.
+    pub conditional_exits: BTreeMap<u64, u64>,
+    /// Call sites whose p-code has non-flow work before its `CALL` op
+    /// (parallel packet siblings, named flow sections): a stub must let the
+    /// instruction run up to the call op instead of stopping before it.
+    pub prefix_calls: BTreeSet<u64>,
     /// The start of every instruction the decode reached. Execution anywhere
     /// else -- a switch case the single decode did not resolve, an indirect
     /// tail jump -- is code the stubs know nothing about.
     pub instructions: BTreeSet<u64>,
-    /// Exact parameter count proven directly from binary debug metadata,
-    /// import ABI tables, or completely decoded callee P-Code, keyed by call or
-    /// tail-jump site address. Used so stub writes do not touch unused ABI
-    /// registers beyond the callee's real parameter count.
-    pub call_arities: BTreeMap<u64, usize>,
+    /// Delay-slot byte range `(start, end)` for each stubbed call or tail jump
+    /// whose instruction carries one (MIPS/SPARC/SH/...). A stub intercepts
+    /// the call before its p-code runs, so the driver executes the delay-slot
+    /// instruction first: arguments and side effects placed in the slot are
+    /// part of the call, not skipped with the link/return setup.
+    pub delay_slots: BTreeMap<u64, (u64, u64)>,
     /// The first machine operation that moves FP/vector state across the
     /// function boundary under the binary's ABI: a read of an FP/vector
     /// argument register before the function writes it, or a write of an
@@ -60,6 +69,20 @@ pub struct MachineFlow {
 /// stack adjustment a stub cannot know. A call missing from the list runs its
 /// real callee on one side only, and a call wrongly taken for no-return ends
 /// the run early and hides everything after it -- either can pass a wrong tree.
+/// The decoded instruction that resumes after a call at `next`: `next`
+/// itself normally, or the instruction after a delay slot (MIPS/SPARC) when
+/// the call's delay-slot instruction is folded into the call's p-code and not
+/// listed as its own decoded instruction.
+fn call_continuation(next: u64, instructions: &BTreeSet<u64>) -> Option<u64> {
+    if instructions.contains(&next) {
+        return Some(next);
+    }
+    instructions
+        .range(next.saturating_add(1)..next.saturating_add(9))
+        .next()
+        .copied()
+}
+
 pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     if !binary.is_64bit && binary.format.to_ascii_uppercase().contains("PE") {
         bail!("32-bit PE: a stubbed __stdcall callee would leave its arguments on the stack");
@@ -119,9 +142,22 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         .map(|insn| insn.address)
         .collect();
     let mut calls = BTreeMap::new();
+    let mut prefix_calls = BTreeSet::new();
     let mut tail_jumps = BTreeSet::new();
-    let mut call_arities = BTreeMap::new();
+    let mut conditional_exits = BTreeMap::new();
+    let mut delay_slots = BTreeMap::new();
     for insn in &decoded.instructions {
+        let flow_len = decoded
+            .instruction_lengths
+            .get(&insn.address)
+            .copied()
+            .unwrap_or(insn.length as u64);
+        let delay_slot = (flow_len > insn.length as u64).then(|| {
+            (
+                insn.address.wrapping_add(insn.length as u64),
+                insn.address.wrapping_add(flow_len),
+            )
+        });
         match insn.flow_kind {
             DecodedFlowKind::Call => {
                 let proven_no_return = noreturn_sites.contains(&insn.address)
@@ -131,8 +167,8 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                 let next = insn.address.wrapping_add(insn.length as u64);
                 let continuation = if proven_no_return {
                     None
-                } else if instructions.contains(&next) {
-                    Some(next)
+                } else if let Some(continuation) = call_continuation(next, &instructions) {
+                    Some(continuation)
                 } else {
                     bail!(
                         "call at {:#x}: its continuation was not decoded, and nothing proves \
@@ -141,23 +177,31 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     );
                 };
                 calls.insert(insn.address, continuation);
-                if let Some(target) = insn.direct_target
-                    && let Some(arity) =
-                        fission_decompiler::facts::resolve_binary_callee_exact_arity(binary, target)
-                {
-                    call_arities.insert(insn.address, arity);
+                if insn.deferred_call_prefix {
+                    prefix_calls.insert(insn.address);
+                }
+                if let Some(slot) = delay_slot {
+                    delay_slots.insert(insn.address, slot);
                 }
             }
             DecodedFlowKind::Jump => {
-                if let Some(target) = insn.direct_target
-                    && !instructions.contains(&target)
+                if insn
+                    .direct_target
+                    .is_some_and(|target| !instructions.contains(&target))
                 {
                     tail_jumps.insert(insn.address);
-                    if let Some(arity) =
-                        fission_decompiler::facts::resolve_binary_callee_exact_arity(binary, target)
-                    {
-                        call_arities.insert(insn.address, arity);
+                    if let Some(slot) = delay_slot {
+                        delay_slots.insert(insn.address, slot);
                     }
+                }
+            }
+            DecodedFlowKind::ConditionalJump => {
+                if let Some(target) = insn
+                    .direct_target
+                    .filter(|target| !instructions.contains(target))
+                {
+                    tail_jumps.insert(insn.address);
+                    conditional_exits.insert(insn.address, target);
                 }
             }
             _ => {}
@@ -167,9 +211,11 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(&decoded.function, &abi));
     Ok(MachineFlow {
         calls,
+        prefix_calls,
         tail_jumps,
+        conditional_exits,
         instructions,
-        call_arities,
+        delay_slots,
         fp_boundary_site,
     })
 }
@@ -378,13 +424,14 @@ fn fp_return_written_unread(function: &PcodeFunction, returns: &[RegisterRange])
                     continue;
                 };
                 let mut resolved = false;
-                for op in current.ops[..end].iter().rev() {
+                for (op_idx, op) in current.ops[..end].iter().enumerate().rev() {
                     if is_call(op) {
                         resolved = true;
                         break;
                     }
-                    let reads =
-                        !is_zero_idiom(op) && op.inputs.iter().any(|input| overlaps(input, range));
+                    let reads = !is_zero_idiom(op)
+                        && op.inputs.iter().any(|input| overlaps(input, range))
+                        && !written_earlier_by_same_instruction(&current.ops[..op_idx], op, range);
                     let writes = op
                         .output
                         .as_ref()
@@ -412,6 +459,31 @@ fn fp_return_written_unread(function: &PcodeFunction, returns: &[RegisterRange])
         }
     }
     first_site
+}
+
+/// Whether the instruction `op` belongs to wrote `range` in an op before it.
+///
+/// A read of a value the same instruction has just written is that
+/// instruction's own bookkeeping, not the function consuming the value: the
+/// x87 physical-stack model's push writes `ST0` and then reads it back to
+/// classify the tag-word entry. Only a later instruction's read makes the
+/// register scratch. Ops of one instruction share its address and sit
+/// together in one block.
+fn written_earlier_by_same_instruction(
+    before: &[fission_pcode_ir::PcodeOp],
+    op: &fission_pcode_ir::PcodeOp,
+    range: &RegisterRange,
+) -> bool {
+    before
+        .iter()
+        .rev()
+        .take_while(|earlier| earlier.address == op.address)
+        .any(|earlier| {
+            earlier
+                .output
+                .as_ref()
+                .is_some_and(|output| overlaps(output, range))
+        })
 }
 
 #[cfg(test)]
@@ -557,6 +629,37 @@ mod fp_boundary_tests {
         assert_eq!(fp_boundary_operation(&function, &abi()), Some(0x4000));
     }
 
+    /// The x87 physical-stack push `ST0 = pushed; fsettag(0, ST0)` reads the
+    /// value back inside the same instruction to classify its tag. That is
+    /// not the function consuming it: the loaded value is still the result.
+    /// A read by a later instruction still makes the register scratch.
+    #[test]
+    fn a_read_inside_the_writing_instruction_does_not_consume_the_result() {
+        const ST0: RegisterRange = (REG, 0x1106, 10);
+        let st0 = || reg(ST0.1, 10);
+        let tag_value = reg(0x9000, 2);
+        let pushed_then_classified = one_block(vec![
+            op(0x4000, PcodeOpcode::Load, Some(st0()), vec![ram()]),
+            op(
+                0x4000,
+                PcodeOpcode::SubPiece,
+                Some(tag_value.clone()),
+                vec![st0(), reg(0, 4)],
+            ),
+            ret(0x4006),
+        ]);
+        assert_eq!(
+            fp_return_written_unread(&pushed_then_classified, &[ST0]),
+            Some(0x4000)
+        );
+
+        let mut stored_later = pushed_then_classified.clone();
+        stored_later.blocks[0]
+            .ops
+            .insert(2, op(0x4002, PcodeOpcode::Store, None, vec![ram(), st0()]));
+        assert_eq!(fp_return_written_unread(&stored_later, &[ST0]), None);
+    }
+
     /// A read after a call reads what the callee left, not an argument; and
     /// a call before the return hides whether a value is returned, which is
     /// not guessed either way.
@@ -617,5 +720,19 @@ mod fp_boundary_tests {
             fp_return_written_unread(&written_then_returned, &[XMM0]),
             Some(0x4020)
         );
+    }
+}
+
+#[cfg(test)]
+mod call_continuation_tests {
+    use super::*;
+
+    #[test]
+    fn delay_slot_call_continuation_resumes_after_the_slot() {
+        let instructions: BTreeSet<u64> = [0x2026c, 0x20274, 0x20278].into_iter().collect();
+        assert_eq!(call_continuation(0x20270, &instructions), Some(0x20274));
+        assert_eq!(call_continuation(0x20274, &instructions), Some(0x20274));
+        let no_continuation: BTreeSet<u64> = [0x2026c].into_iter().collect();
+        assert_eq!(call_continuation(0x20270, &no_continuation), None);
     }
 }

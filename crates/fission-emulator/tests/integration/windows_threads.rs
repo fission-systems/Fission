@@ -25,7 +25,7 @@ const MAIN_RETURN: u64 = 0x1400_0111;
 const THREAD_START: u64 = 0x1400_0222;
 
 fn windows_emulator() -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/win_x64_exit.exe");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/win_x64_exit.exe");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");

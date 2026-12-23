@@ -36,9 +36,12 @@ use fission_cli::cli::oneshot::embed::{DbCommand, Program, Workspace};
 use fission_dynamic::debug::EmulatorBackend;
 use fission_dynamic::debug::emulator_backend::EMULATED_THREAD_ID;
 use fission_dynamic::debug::session_json::{
-    drain_events, execution_progress, registers_json, session_state_json,
+    backtrace_payload, drain_events, execution_progress, maps_payload, memory_breakpoint_json,
+    output_payload, read_payload, registers_json, remove_memory_breakpoint_json,
+    reverse_continue_json, session_state_json,
 };
 use fission_dynamic::debug::traits::ExecutionBackend;
+use fission_dynamic::debug::types::MemoryBpKind;
 use fission_loader::loader::LoadedBinary;
 use serde_json::{Value, json};
 
@@ -129,7 +132,6 @@ thread_local! {
 /// The answer is `{"status": "ok", "result": ...}` (plus `"events"` when an
 /// emulator op raised any), or `{"status": "error", "error": "..."}`.
 pub fn handle(request: &str, data: &[u8]) -> Value {
-    init();
     let outcome = serde_json::from_str::<Value>(request)
         .map_err(|e| format!("request is not JSON: {e}"))
         .and_then(|request| STATE.with(|state| dispatch(&mut state.borrow_mut(), &request, data)));
@@ -151,6 +153,8 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
     let op = request["op"].as_str().ok_or("request names no `op`")?;
     match op {
         "load" => {
+            // Defer archive decompression and mounting until a valid `load` request arrives.
+            init();
             // A new load replaces the old one whether or not it succeeds: a
             // failed load must not leave `list`/`decomp` answering for the
             // binary loaded before it, nor its emulator session running.
@@ -275,7 +279,16 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
                         .collect()
                 })
                 .unwrap_or_default();
+            // Standard input as hex; absent keeps the default, empty is
+            // immediate end-of-file.
+            let stdin = match request.get("stdin") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(hex_bytes(
+                    value.as_str().ok_or("`stdin` must be a hex string")?,
+                )?),
+            };
             let mut backend = EmulatorBackend::new();
+            backend.set_stdin(stdin);
             // Recording is on unless asked off: `emu.reverse_step` needs it.
             let interval = request["record_interval"]
                 .as_u64()
@@ -369,14 +382,52 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
         }
         "emu.read_mem" => {
             let address = address(request, "address")?;
-            let size = request["size"].as_u64().ok_or("`size` must be a number")? as usize;
-            let bytes = backend.read_memory(address, size).map_err(fission)?;
-            json!({
-                "action": "read",
-                "address": format!("0x{address:x}"),
-                "size": bytes.len(),
-                "bytes": bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            })
+            let size = request["size"].as_u64().ok_or("`size` must be a number")?;
+            // A size that does not fit `usize` is over the cap on any target.
+            let size = usize::try_from(size).unwrap_or(usize::MAX);
+            let partial = match request.get("partial") {
+                None | Some(Value::Null) => false,
+                Some(value) => value.as_bool().ok_or("`partial` must be true or false")?,
+            };
+            read_payload(backend, address, size, partial).map_err(fission)?
+        }
+        "emu.backtrace" => backtrace_payload(backend).map_err(fission)?,
+        "emu.output" => output_payload(backend).map_err(fission)?,
+        "emu.maps" => maps_payload(backend).map_err(fission)?,
+        "emu.set_watchpoint" => {
+            let address = address(request, "address")?;
+            let size = request["size"].as_u64().ok_or("`size` must be a number")?;
+            let size = usize::try_from(size).map_err(|_| "`size` is too large".to_string())?;
+            let kind = match request.get("kind").map(|k| k.as_str()) {
+                None | Some(Some("write")) => MemoryBpKind::Write,
+                Some(Some("read")) => MemoryBpKind::Read,
+                Some(Some("access")) => MemoryBpKind::Access,
+                Some(_) => return Err("`kind` must be \"write\", \"read\" or \"access\"".into()),
+            };
+            backend
+                .set_memory_breakpoint(address, size, kind)
+                .map_err(fission)?;
+            memory_breakpoint_json(address, size, kind)
+        }
+        "emu.remove_watchpoint" => {
+            let address = address(request, "address")?;
+            backend.remove_memory_breakpoint(address).map_err(fission)?;
+            remove_memory_breakpoint_json(address)
+        }
+        "emu.step_out" => {
+            run_bounded(backend, request, |b| b.step_out())?;
+            execution_progress(backend, thread, "step_out").map_err(fission)?
+        }
+        "emu.reverse_continue" => {
+            // Not `run_bounded`: the search replays recorded history under
+            // its own instruction budget (the session's forward `max_inst`
+            // does not apply), so `budget` goes to the search itself.
+            let budget = match request.get("budget") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value.as_u64().ok_or("`budget` must be a number")?),
+            };
+            let outcome = backend.reverse_continue_within(budget).map_err(fission)?;
+            reverse_continue_json(backend, thread, &outcome).map_err(fission)?
         }
         "emu.set_reg" => {
             let name = request["name"].as_str().ok_or("request has no `name`")?;
@@ -605,16 +656,20 @@ pub unsafe extern "C" fn fission_call(
     data_ptr: *const u8,
     data_len: usize,
 ) -> u32 {
-    // SAFETY: per the contract above. The slices are only used inside this
-    // call, so they are given the lifetime of this frame, not `'static`.
     let request_bytes: &[u8] = if request_ptr.is_null() || request_len == 0 {
         &[]
     } else {
+        // SAFETY: per the contract above, `request_ptr` addresses
+        // `request_len` initialised bytes (`u8` has alignment 1); the null and
+        // zero-length cases are handled by the branch. The slice is only used
+        // inside this call, so it gets the lifetime of this frame, not
+        // `'static`.
         unsafe { std::slice::from_raw_parts(request_ptr, request_len) }
     };
     let data_bytes: &[u8] = if data_ptr.is_null() || data_len == 0 {
         &[]
     } else {
+        // SAFETY: as for `request_bytes`, with `data_ptr` and `data_len`.
         unsafe { std::slice::from_raw_parts(data_ptr, data_len) }
     };
     let response = match std::str::from_utf8(request_bytes) {
@@ -657,7 +712,7 @@ mod tests {
     #[test]
     fn a_budget_does_not_lift_the_sessions_own_limit() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+            .join("../fission-dir/fixtures/ground_truth_fixture.elf");
         let Ok(bytes) = std::fs::read(path) else {
             return;
         };

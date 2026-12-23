@@ -392,14 +392,16 @@ fn preview_dual_absolute_cmov_clamp_chain_keeps_hi_bound() {
     let src_le = uniq(0x7b600, 4);
     let src_ge = uniq(0x7b601, 4);
     let abs_after_cmovle = Varnode {
-        space_id: 3,
+        // Legacy numbering: space 0 is an address, not temporary space 3.
+        space_id: 0,
         offset: 0x4010,
         size: 8,
         is_constant: false,
         constant_val: 0,
     };
     let abs_after_cmovge = Varnode {
-        space_id: 3,
+        // Legacy numbering: space 0 is an address, not temporary space 3.
+        space_id: 0,
         offset: 0x4020,
         size: 8,
         is_constant: false,
@@ -1250,4 +1252,208 @@ fn split_leaves_branch_into_middle_of_other_instruction_unsplit() {
         }],
     };
     assert!(crate::midend::cfg::split_complex_instruction_local_cfg(&func).is_none());
+}
+
+#[test]
+fn scalar_neon_fpmuladd_and_fpmulsub_lower_to_float_arithmetic() {
+    let rs_reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mk = |seq_num: u32, address: u64, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+
+    for (userop_name, op_char) in [("NEON_fpmuladd", '+'), ("NEON_fpmulsub", '-')] {
+        let mut options = preview_options_for(CallingConvention::AArch64);
+        options.userops.insert(0, userop_name.to_string());
+        let d0 = rs_reg(0x5000, 8);
+        let d1 = rs_reg(0x5020, 8);
+        let d2 = rs_reg(0x5040, 8);
+        let d3 = rs_reg(0x5060, 8);
+        let lr = rs_reg(0x40f0, 8);
+        let x0 = rs_reg(0x0, 8);
+
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    mk(
+                        0,
+                        0x1000,
+                        PcodeOpcode::CallOther,
+                        Some(d0.clone()),
+                        vec![cst(0, 4), d1, d2, d3],
+                    ),
+                    mk(
+                        1,
+                        0x1004,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![cst(1, 8), x0.clone(), d0],
+                    ),
+                    mk(2, 0x1008, PcodeOpcode::Return, None, vec![lr]),
+                ],
+            }],
+        };
+
+        let code = render_mlil_preview(&func, "scalar_fma_test", 0x1000, &options)
+            .unwrap_or_else(|e| panic!("{userop_name} should render: {e}"));
+        assert!(
+            code.contains('*') && code.contains(op_char),
+            "expected {userop_name} to lower to float `{op_char}` and `*`, got:\n{code}"
+        );
+        assert!(
+            !code.contains(userop_name),
+            "scalar {userop_name} must not leak raw intrinsic call, got:\n{code}"
+        );
+    }
+
+    // 4-arg vector form preserves the NEON intrinsic call.
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    options.userops.insert(0, "NEON_fpmuladd".to_string());
+    let q0 = rs_reg(0x5000, 16);
+    let q1 = rs_reg(0x5020, 16);
+    let q2 = rs_reg(0x5040, 16);
+    let lr = rs_reg(0x40f0, 8);
+    let x0 = rs_reg(0x0, 8);
+    let vec_func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                mk(
+                    0,
+                    0x1000,
+                    PcodeOpcode::CallOther,
+                    Some(q0.clone()),
+                    vec![cst(0, 4), q0.clone(), q1, q2, cst(4, 1)],
+                ),
+                mk(1, 0x1004, PcodeOpcode::Store, None, vec![cst(1, 8), x0, q0]),
+                mk(2, 0x1008, PcodeOpcode::Return, None, vec![lr]),
+            ],
+        }],
+    };
+    let vec_code = render_mlil_preview(&vec_func, "vec_fma_test", 0x1000, &options)
+        .expect("vector fpmuladd should render");
+    assert!(
+        vec_code.contains("NEON_fpmuladd"),
+        "expected vector NEON_fpmuladd call, got:\n{vec_code}"
+    );
+}
+
+/// The fused AArch64 FMADD lift (`NEON_fpmuladd`) writes its result with a
+/// `CallOther` into a local the same instruction already initialised
+/// (`local fr = 0;`), inside the instruction's own NaN branches. The
+/// `CallOther` definition must reach the final `d0 = fr`: before the fix the
+/// builder kept only the initial `0` and every path returned it.
+#[test]
+fn callother_redefining_an_initialised_instruction_local_reaches_its_reader() {
+    let rs_reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rs_uniq = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mk = |seq_num: u32, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address: 0x1000,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let fa = rs_uniq(0x3d3b00, 4);
+    let fb = rs_uniq(0x3d3c00, 4);
+    let fc = rs_uniq(0x3d3d00, 4);
+    let fr = rs_uniq(0x3d3f00, 4);
+    let s0 = rs_reg(0x5000, 4);
+    let s1 = rs_reg(0x5020, 4);
+    let s2 = rs_reg(0x5040, 4);
+    let lr = rs_reg(0x40f0, 8);
+    let nan_any = rs_uniq(0x3d4200, 1);
+
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    options.userops.insert(0xaf, "NEON_fpmuladd".to_string());
+    let mut ops = vec![
+        mk(0, PcodeOpcode::Copy, Some(fa.clone()), vec![s0.clone()]),
+        mk(1, PcodeOpcode::Copy, Some(fb.clone()), vec![s1]),
+        mk(2, PcodeOpcode::Copy, Some(fc.clone()), vec![s2]),
+        // local fr:4 = 0;
+        mk(3, PcodeOpcode::Copy, Some(fr.clone()), vec![cst(0, 4)]),
+        mk(
+            4,
+            PcodeOpcode::FloatNan,
+            Some(rs_uniq(0x3d4000, 1)),
+            vec![fa.clone()],
+        ),
+        mk(
+            5,
+            PcodeOpcode::FloatNan,
+            Some(rs_uniq(0x3d4100, 1)),
+            vec![fb.clone()],
+        ),
+        mk(
+            6,
+            PcodeOpcode::BoolOr,
+            Some(nan_any.clone()),
+            vec![rs_uniq(0x3d4000, 1), rs_uniq(0x3d4100, 1)],
+        ),
+        // if (nan(fa) || nan(fb)) goto <fp_nan>;   (seq 7 + 3 = seq 10)
+        mk(7, PcodeOpcode::CBranch, None, vec![cst(0x3, 4), nan_any]),
+        // fr = NEON_fpmuladd(fa, fb, fc); goto <fp_done>;   (seq 9 + 2 = seq 11)
+        mk(
+            8,
+            PcodeOpcode::CallOther,
+            Some(fr.clone()),
+            vec![cst(0xaf, 4), fa.clone(), fb, fc],
+        ),
+        mk(9, PcodeOpcode::Branch, None, vec![cst(0x2, 4)]),
+        // <fp_nan>: fr = fa;
+        mk(10, PcodeOpcode::Copy, Some(fr.clone()), vec![fa]),
+        // <fp_done>: s0 = fr; ret
+        mk(11, PcodeOpcode::Copy, Some(s0.clone()), vec![fr]),
+        mk(12, PcodeOpcode::Return, None, vec![lr]),
+    ];
+    // The `ret` is the next instruction.
+    ops[12].address = 0x1004;
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let code = render_mlil_preview(&func, "fused_fmadd", 0x1000, &options)
+        .expect("fused fmadd should render");
+    assert!(
+        code.contains('*') && code.contains('+'),
+        "the fused product-sum was dropped:\n{code}"
+    );
+    assert!(
+        !code.contains("return 0;") && !code.contains("= 0;"),
+        "the initial `fr = 0` reached the return instead of the CallOther result:\n{code}"
+    );
 }

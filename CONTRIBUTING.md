@@ -146,6 +146,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 # Install development tools
 cargo install cargo-nextest --locked
+cargo install cargo-machete --locked   # unused-dependency check in Lint & Format
 ```
 
 ### Clone and Build
@@ -158,7 +159,7 @@ cd Fission
 cargo build
 
 # Build fission-cli. The quick-release profile is the fast dev loop; the
-# release profile is what CI ships (fat LTO, much slower to build)
+# release profile is what CI ships (thin LTO, much slower to build)
 cargo build --profile quick-release -p fission-cli
 
 # Run tests (nextest is the default runner)
@@ -532,7 +533,7 @@ use std::process::Command;
 #[test]
 fn info_reports_the_format() {
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
-        .args(["info", "crates/fission-dir/testdata/ground_truth_fixture.elf", "--json"])
+        .args(["info", "crates/fission-dir/fixtures/ground_truth_fixture.elf", "--json"])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .output()
         .expect("run fission_cli");

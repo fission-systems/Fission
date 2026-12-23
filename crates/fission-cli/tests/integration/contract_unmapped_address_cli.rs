@@ -24,7 +24,7 @@ use std::process::{Command, Output};
 
 /// The ELF fixture the other CLI contract tests use: small, committed, and
 /// with a known map, so an address far outside it is unmapped in every build.
-const ELF: &str = "crates/fission-dir/testdata/ground_truth_fixture.elf";
+const ELF: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
 
 /// An address no fixture maps.
 const UNMAPPED: &str = "0xffffffffff000000";

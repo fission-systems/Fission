@@ -20,6 +20,11 @@ pub(crate) struct FpEnvironment {
     control: u64,
     pub status: u64,
     pub rounding: RoundingMode,
+    /// MXCSR.DAZ: a subnormal input is read as a zero of the same sign.
+    daz: bool,
+    /// MXCSR.FTZ: a tiny result is replaced by a zero of the same sign
+    /// (only while the underflow exception is masked).
+    ftz: bool,
 }
 
 impl FpEnvironment {
@@ -27,10 +32,6 @@ impl FpEnvironment {
         let rounding = match registers {
             FpRegisters::Mxcsr => {
                 ensure!(control & !0xffff == 0, "reserved MXCSR bits");
-                ensure!(
-                    control & ((1 << 6) | (1 << 15)) == 0,
-                    "MXCSR DAZ/FTZ not implemented"
-                );
                 match (control >> 13) & 3 {
                     0 => RoundingMode::NearestEven,
                     1 => RoundingMode::TowardNegative,
@@ -71,12 +72,47 @@ impl FpEnvironment {
                 }
             }
         };
+        let mxcsr = registers == FpRegisters::Mxcsr;
         Ok(Self {
             registers,
             control,
             status,
             rounding,
+            daz: mxcsr && control & (1 << 6) != 0,
+            ftz: mxcsr && control & (1 << 15) != 0,
         })
+    }
+
+    /// DAZ: an input that is subnormal in `size`-byte IEEE format reads as
+    /// a zero of the same sign.
+    pub(crate) fn flush_input(self, size: u32, bits: u128) -> u128 {
+        if self.daz && is_subnormal(size, bits) {
+            sign_only(size, bits)
+        } else {
+            bits
+        }
+    }
+
+    /// Does this input raise the denormal-operand flag? Not under DAZ: the
+    /// operand is a zero by then.
+    pub(crate) fn raises_denormal_operand(self, size: u32, bits: u128) -> bool {
+        !self.daz && is_subnormal(size, bits)
+    }
+
+    /// FTZ: with underflow masked, a tiny (subnormal) result becomes a signed
+    /// zero and sets underflow and inexact. With underflow unmasked the trap
+    /// would be delivered, which is not modelled.
+    pub(crate) fn flush_result(self, size: u32, bits: u128, flags: &mut FpFlags) -> Result<u128> {
+        if !self.ftz || !is_subnormal(size, bits) {
+            return Ok(bits);
+        }
+        ensure!(
+            self.control & (1 << 11) != 0,
+            "MXCSR FTZ with the underflow exception unmasked not implemented"
+        );
+        flags.underflow = true;
+        flags.inexact = true;
+        Ok(sign_only(size, bits))
     }
 
     pub(crate) fn context(self) -> FpContext {
@@ -154,6 +190,10 @@ pub(crate) fn is_x87_normal_or_zero(bits: u128) -> bool {
         || (exponent != 0 && exponent != 0x7fff && significand & (1 << 63) != 0)
 }
 
+fn sign_only(size: u32, bits: u128) -> u128 {
+    bits & (1u128 << (size * 8 - 1))
+}
+
 pub(crate) fn is_subnormal(size: u32, bits: u128) -> bool {
     let (exp, frac) = match size {
         2 => (5, 10),
@@ -194,7 +234,7 @@ mod tests {
             invalid: true,
             ..Default::default()
         };
-        assert!(FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80 | (1 << 15), 0).is_err());
+        assert!(FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80 | (1 << 16), 0).is_err());
         assert!(FpEnvironment::new(FpRegisters::Arm, 1 << 24, 0).is_err());
         assert!(
             FpEnvironment::new(FpRegisters::Mxcsr, 0x1f00, 0)
@@ -211,5 +251,58 @@ mod tests {
         assert!(is_subnormal(4, 1));
         assert!(!is_subnormal(4, 0x00800000));
         assert!(!is_subnormal(8, 0x8000000000000000));
+    }
+
+    const DAZ: u64 = 1 << 6;
+    const FTZ: u64 = 1 << 15;
+
+    /// SDM Vol. 1 10.2.3.4: DAZ reads a denormal source as a zero of the same
+    /// sign and so raises no denormal-operand flag.
+    #[test]
+    fn daz_reads_a_denormal_input_as_a_signed_zero() {
+        let on = FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80 | DAZ, 0).unwrap();
+        let off = FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80, 0).unwrap();
+        let neg_denormal = 0x8000_0001u128;
+        assert_eq!(on.flush_input(4, neg_denormal), 0x8000_0000);
+        assert_eq!(off.flush_input(4, neg_denormal), neg_denormal);
+        // Normals, zeros and 64-bit denormals follow the same rule.
+        assert_eq!(on.flush_input(4, 0x0080_0000), 0x0080_0000);
+        assert_eq!(on.flush_input(8, 1), 0);
+        assert!(!on.raises_denormal_operand(4, neg_denormal));
+        assert!(off.raises_denormal_operand(4, neg_denormal));
+    }
+
+    /// FTZ: a tiny result becomes a signed zero with UE and PE set, but only
+    /// while the underflow exception is masked (UM, bit 11).
+    #[test]
+    fn ftz_flushes_a_tiny_result_when_underflow_is_masked() {
+        let ftz = FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80 | FTZ, 0).unwrap();
+        let mut flags = FpFlags::default();
+        assert_eq!(
+            ftz.flush_result(4, 0x8000_0400, &mut flags).unwrap(),
+            0x8000_0000
+        );
+        assert!(flags.underflow && flags.inexact);
+        // A normal result is untouched and sets nothing.
+        let mut flags = FpFlags::default();
+        assert_eq!(
+            ftz.flush_result(4, 0x0080_0000, &mut flags).unwrap(),
+            0x0080_0000
+        );
+        assert_eq!(flags, FpFlags::default());
+        // Without FTZ a denormal result stays.
+        let plain = FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80, 0).unwrap();
+        assert_eq!(
+            plain.flush_result(4, 1, &mut FpFlags::default()).unwrap(),
+            1
+        );
+        // FTZ with UM clear would trap on hardware: refused, not guessed.
+        let unmasked =
+            FpEnvironment::new(FpRegisters::Mxcsr, (0x1f80 & !(1 << 11)) | FTZ, 0).unwrap();
+        assert!(
+            unmasked
+                .flush_result(4, 1, &mut FpFlags::default())
+                .is_err()
+        );
     }
 }

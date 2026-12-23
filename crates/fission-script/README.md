@@ -17,3 +17,29 @@ fission_cli script run /path/to/binary --script examples/list_imports.rhai --jso
 ## Security model (P0)
 
 Deny-by-default host surface: no file, process, or environment bindings are registered on the Rhai engine beyond `binary` and `emit`.
+
+## Testing
+
+```bash
+cargo nextest run -p fission-script
+cargo nextest run -p fission-script --features emulator   # the live-machine half
+```
+
+Unit tests sit beside the code in `src/`. `tests/integration/` is one test
+binary (`main.rs`) with a module per concern:
+
+- `address_helpers`: addresses cross between the static views, which write
+  them as `"0x401000"` strings, and the machine, which takes integers;
+- `machine_script`: a script driving a live machine (breakpoints, stepping,
+  watchpoints, registers, memory); built only with the `emulator` feature,
+  which CI runs as an optional-feature suite.
+
+## Verification obligations
+
+| Level | Applies as |
+|---|---|
+| L0 | `cargo fmt --check`, `cargo clippy -p fission-script` with and without `--features emulator`, `cargo check` |
+| L1 | unit tests in `src/`; `tests/integration/` |
+| L2 | none yet (scripts run under operation, size and wall-clock limits) |
+| L3 | scripts are untrusted input to the Rhai engine; the limits above bound them; no fuzz target, no `unsafe` |
+| L4 | `fission_cli script check` / `script run` through the CLI |

@@ -93,6 +93,16 @@ pub struct ImportTable {
 }
 
 impl ImportTable {
+    /// An empty table for a process of this width, as `patch_iat` would leave
+    /// it before any import is added.
+    pub fn for_process(is_64bit: bool) -> Self {
+        Self {
+            base: if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 },
+            ptr_size: if is_64bit { 8 } else { 4 },
+            ..Self::default()
+        }
+    }
+
     /// A rough count of the heap the trampoline table holds.
     pub fn approx_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -196,7 +206,7 @@ impl ImportTable {
                     cell
                 );
                 let bytes = cell.to_le_bytes();
-                state.write_space(state.ram_space(), addr, &bytes[..self.ptr_size])?;
+                state.write_ram_unwatched(addr, &bytes[..self.ptr_size])?;
                 continue;
             }
             let magic = self.alloc_stub(name);
@@ -209,7 +219,7 @@ impl ImportTable {
             // Exactly one slot wide: eight bytes into a four-byte slot would
             // also overwrite the next import.
             let bytes = magic.to_le_bytes();
-            state.write_space(state.ram_space(), addr, &bytes[..self.ptr_size])?;
+            state.write_ram_unwatched(addr, &bytes[..self.ptr_size])?;
         }
         Ok(())
     }

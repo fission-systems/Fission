@@ -338,6 +338,10 @@ const CURATED: &[(&str, &[u8])] = &[
     ("fmsub s0, s1, s2, s3", &[0x20, 0x8c, 0x02, 0x1f]),
     ("fnmadd d0, d1, d2, d3", &[0x20, 0x0c, 0x62, 0x1f]),
     ("fnmsub s0, s1, s2, s3", &[0x20, 0x8c, 0x22, 0x1f]),
+    ("fmla v0.4s, v1.4s, v2.4s", &[0x20, 0xcc, 0x22, 0x4e]),
+    ("fmls v0.2d, v1.2d, v2.2d", &[0x20, 0xcc, 0xe2, 0x4e]),
+    ("fmla v0.4h, v1.4h, v2.h[2]", &[0x20, 0x10, 0x22, 0x0f]),
+    ("fmls s0, s1, v2.s[3]", &[0x20, 0x58, 0xa2, 0x5f]),
     ("fnmul s0, s1, s2", &[0x20, 0x88, 0x22, 0x1e]),
     ("fabd d0, d1, d2", &[0x20, 0xd4, 0xe2, 0x7e]),
     ("fcmp d0, d1", &[0x00, 0x20, 0x61, 0x1e]),
@@ -426,6 +430,24 @@ const CURATED: &[(&str, &[u8])] = &[
     ("ld2 {v0.4s, v1.4s}, [x1]", &[0x20, 0x88, 0x40, 0x4c]),
     ("st2 {v0.8h, v1.8h}, [x1]", &[0x20, 0x84, 0x00, 0x4c]),
     ("ld1 {v0.s}[2], [x1]", &[0x20, 0x80, 0x40, 0x4d]),
+    // Vector/phrase fixes #1793, #1796, #1797, #1798, #1799, #1800, #1871.
+    ("bif v12.8b, v19.8b, v12.8b", &[0x6c, 0x1e, 0xec, 0x2e]),
+    ("bit v7.8b, v24.8b, v2.8b", &[0x07, 0x1f, 0xa2, 0x2e]),
+    ("bsl v17.8b, v17.8b, v15.8b", &[0x31, 0x1e, 0x6f, 0x2e]),
+    ("sabd v28.4s, v29.4s, v20.4s", &[0xbc, 0x77, 0xb4, 0x4e]),
+    ("bfcvt h23, s11", &[0x77, 0x41, 0x63, 0x1e]),
+    ("bfcvtn v26.4h, v23.4s", &[0xfa, 0x6a, 0xa1, 0x0e]),
+    ("bfcvtn2 v25.8h, v6.4s", &[0xd9, 0x68, 0xa1, 0x4e]),
+    ("fcvtxn s7, d1", &[0x27, 0x68, 0x61, 0x7e]),
+    ("fcvtxn2 v9.4s, v16.2d", &[0x09, 0x6a, 0x61, 0x6e]),
+    ("fjcvtzs w8, d21", &[0xa8, 0x02, 0x7e, 0x1e]),
+    ("ucvtf h30, x22, #46", &[0xde, 0x4a, 0xc3, 0x9e]),
+    ("fmov v27.4h, #0.2265625", &[0xbb, 0xfd, 0x02, 0x0f]),
+    ("fmov w0, h1", &[0x20, 0x00, 0xe6, 0x1e]),
+    ("fmov x0, h1", &[0x20, 0x00, 0xe6, 0x9e]),
+    ("fmov h0, w1", &[0x20, 0x00, 0xe7, 0x1e]),
+    ("fmov h0, x1", &[0x20, 0x00, 0xe7, 0x9e]),
+    ("rmif x24, #45, #1", &[0x01, 0x87, 0x16, 0xba]),
 ];
 
 fn curated() -> Vec<Curated> {
@@ -500,9 +522,11 @@ fn state(rng: &mut Rng, curated: Option<&str>) -> CpuState {
         }
         // FPProcessNaNs3 takes a signalling NaN in a source before a quiet NaN
         // addend, which random lanes almost never line up: do it now and then.
-        if ["fmadd", "fmsub", "fnmadd", "fnmsub", "fmlal", "fmlsl"]
-            .iter()
-            .any(|m| name.starts_with(m))
+        if [
+            "fmadd", "fmsub", "fnmadd", "fnmsub", "fmlal", "fmlsl", "fmla ", "fmls ",
+        ]
+        .iter()
+        .any(|m| name.starts_with(m))
             && rng.chance(25)
         {
             signalling_nan_after_quiet_addend(&mut s, name);
@@ -537,16 +561,19 @@ fn state(rng: &mut Rng, curated: Option<&str>) -> CpuState {
 /// the widening `fmlal`/`fmlsl` forms add v0 to v1 * v2 (half-precision sources).
 fn signalling_nan_after_quiet_addend(s: &mut CpuState, name: &str) {
     let widening = name.starts_with("fmlal") || name.starts_with("fmlsl");
-    let (addend, quiet, signalling): (usize, &[u8], &[u8]) = if widening {
-        (0, &[0x01, 0x00, 0xc0, 0x7f], &[0x01, 0x7d])
-    } else if name.contains(" d0") {
+    let dst_accumulates = widening || name.starts_with("fmla ") || name.starts_with("fmls ");
+    let addend = if dst_accumulates { 0 } else { 3 };
+    let (quiet, signalling): (&[u8], &[u8]) = if widening {
+        (&[0x01, 0x00, 0xc0, 0x7f], &[0x01, 0x7d])
+    } else if name.contains(" d0") || name.contains(".2d") {
         (
-            3,
             &[1, 0, 0, 0, 0, 0, 0xf8, 0x7f],
             &[2, 0, 0, 0, 0, 0, 0xf4, 0x7f],
         )
+    } else if name.contains(".4h") || name.contains(".8h") || name.contains(" h0") {
+        (&[0x01, 0x7e], &[0x01, 0x7d])
     } else {
-        (3, &[0x01, 0x00, 0xc0, 0x7f], &[0x02, 0x00, 0xa0, 0x7f])
+        (&[0x01, 0x00, 0xc0, 0x7f], &[0x02, 0x00, 0xa0, 0x7f])
     };
     for lane in s.vec[addend].chunks_mut(quiet.len()) {
         lane.copy_from_slice(quiet);

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 /// `pick(b, x)` in `ground_truth_fixture.c`.
 const PICK: &str = "0x2014e0";
@@ -17,13 +17,18 @@ const PICK: &str = "0x2014e0";
 /// derived from its input after the four bytes `FZ!\x7f`.
 const PLANTED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-fuzz/testdata/planted_x64.elf"
+    "/../fission-fuzz/fixtures/planted_x64.elf"
 );
 
 /// Send `messages` to one server, close stdin, and return its replies by id.
 fn session(messages: &[Value]) -> HashMap<String, Value> {
+    session_with(&["--no-db", "mcp"], messages)
+}
+
+/// [`session`] with the server's own command line.
+fn session_with(args: &[&str], messages: &[Value]) -> HashMap<String, Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
-        .args(["--no-db", "mcp"])
+        .args(args)
         .env_remove("FISSION_CONTRACT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -131,7 +136,7 @@ fn an_mcp_session_answers_what_the_cli_answers() {
     for tool in ["fuzz", "call", "sandbox", "patch", "disassemble", "strings"] {
         assert!(tools.contains(&tool), "{tool} is not offered: {tools:?}");
     }
-    for tool in ["debug", "script", "quotient", "mcp", "schema", "skill"] {
+    for tool in ["debug", "script", "mcp", "schema", "skill"] {
         assert!(!tools.contains(&tool), "{tool} must not be a tool");
     }
 
@@ -239,9 +244,112 @@ fn an_oversized_mcp_message_does_not_block_the_next_request() {
     ]);
 
     assert_eq!(replies["1"]["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(
+        replies["1"]["result"]["capabilities"]["resources"]["listChanged"],
+        false
+    );
+    assert_eq!(
+        replies["1"]["result"]["capabilities"]["prompts"]["listChanged"],
+        false
+    );
+    assert!(replies["1"]["result"]["capabilities"]["logging"].is_object());
+    assert!(replies["1"]["result"]["capabilities"]["completions"].is_object());
+    assert!(replies["1"]["result"]["capabilities"]["tasks"].is_object());
     assert_eq!(replies["2"]["error"]["code"], -32600);
     assert_eq!(replies["3"]["result"], json!({}));
     assert_eq!(replies["4"]["error"]["code"], -32602);
+}
+
+#[test]
+fn resources_prompts_logging_and_progress_work_over_the_wire() {
+    let replies = session(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "fission://skill"}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "prompts/list"}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {
+            "name": "triage_binary", "arguments": {"binary": FIXTURE}}}),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "logging/setLevel", "params": {"level": "warning"}}),
+        json!({"jsonrpc": "2.0", "id": 7, "method": "resources/templates/list"}),
+        json!({"jsonrpc": "2.0", "id": 8, "method": "resources/read", "params": {"uri": "fission://tool/info"}}),
+        json!({"jsonrpc": "2.0", "id": 9, "method": "completion/complete", "params": {
+            "ref": {"type": "ref/resource", "uri": "fission://tool/{name}"},
+            "argument": {"name": "name", "value": "ver"}}}),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {
+            "name": "info", "arguments": {"binary": FIXTURE}, "task": {"ttl": 30000}}}),
+        call(
+            11,
+            "info",
+            json!({"binary": FIXTURE, "detections": true, "identity": true}),
+        ),
+        call(12, "search", json!({"binary": FIXTURE, "crypto": true})),
+        call(
+            13,
+            "decompile",
+            json!({"binary": FIXTURE, "address": PICK, "lang": "rust"}),
+        ),
+    ]);
+
+    assert!(
+        replies["2"]["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["uri"] == "fission://skill")
+    );
+    assert!(
+        replies["3"]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fission_cli")
+    );
+    assert_eq!(
+        replies["4"]["result"]["prompts"].as_array().unwrap().len(),
+        3
+    );
+    assert!(
+        replies["5"]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains(FIXTURE)
+    );
+    assert_eq!(replies["6"]["result"], json!({}));
+    assert_eq!(
+        replies["7"]["result"]["resourceTemplates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        replies["8"]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"outputSchema\"")
+    );
+    assert_eq!(
+        replies["9"]["result"]["completion"]["values"],
+        json!(["verify"])
+    );
+    assert_eq!(replies["10"]["result"]["task"]["status"], "working");
+
+    for id in [11, 12, 13] {
+        let (body, is_error) = envelope(&replies, id);
+        assert!(!is_error, "{id}: {body}");
+    }
+    let (info_rich, _) = envelope(&replies, 11);
+    assert!(info_rich["data"]["identity"].is_object(), "{info_rich}");
+    let (rust_decomp, _) = envelope(&replies, 13);
+    assert!(
+        rust_decomp["data"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("fn "),
+        "{rust_decomp}"
+    );
 }
 
 /// The tools added after the first five answer what their commands answer,
@@ -397,4 +505,95 @@ fn fixture_state() -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
         .collect();
     state.sort();
     state
+}
+
+/// `mcp --tools static`, end to end: it lists only the static tools, answers
+/// them as the CLI does, and refuses a tool that runs guest code or writes a
+/// file as unknown, so nothing is started for it.
+#[test]
+fn a_static_server_offers_only_inspection_and_decompilation() {
+    let replies = session_with(
+        &["--no-db", "mcp", "--tools", "static"],
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            call(3, "decompile", json!({"binary": FIXTURE, "address": PICK})),
+            call(
+                4,
+                "verify",
+                json!({"binary": FIXTURE, "address": PICK, "tier": "concrete"}),
+            ),
+            call(5, "call", json!({"binary": FIXTURE, "address": PICK})),
+            call(6, "sandbox", json!({"binary": FIXTURE})),
+            call(7, "fuzz", json!({"binary": PLANTED})),
+            call(
+                8,
+                "patch",
+                json!({"binary": FIXTURE, "address": PICK, "nop": 1}),
+            ),
+        ],
+    );
+    let tools: Vec<&str> = replies["2"]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools.len(), 22, "{tools:?}");
+    for tool in ["verify", "call", "sandbox", "fuzz", "patch"] {
+        assert!(!tools.contains(&tool), "{tool} is offered: {tools:?}");
+    }
+    for tool in [
+        "info",
+        "list_functions",
+        "decompile",
+        "xrefs",
+        "disassemble",
+    ] {
+        assert!(tools.contains(&tool), "{tool} is not offered: {tools:?}");
+    }
+    assert!(
+        !replies["1"]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("verify")
+    );
+    for tool in replies["2"]["result"]["tools"].as_array().unwrap() {
+        let description = tool["description"].as_str().unwrap();
+        assert!(!description.contains("verify"), "{description}");
+    }
+
+    let (decompiled, is_error) = envelope(&replies, 3);
+    assert!(!is_error, "{decompiled}");
+    let direct = cli(&[
+        "--no-db",
+        "--contract",
+        "v1",
+        "decomp",
+        FIXTURE,
+        "--addr",
+        PICK,
+        "--json",
+    ]);
+    let direct: Value = serde_json::from_slice(&direct.stdout).expect("contract json");
+    assert_eq!(decompiled["data"][0]["code"], direct["data"][0]["code"]);
+
+    for (id, tool) in [
+        (4, "verify"),
+        (5, "call"),
+        (6, "sandbox"),
+        (7, "fuzz"),
+        (8, "patch"),
+    ] {
+        let reply = &replies[&id.to_string()];
+        assert_eq!(reply["error"]["code"], -32602, "{tool}: {reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            format!("unknown tool: {tool}"),
+            "{tool}"
+        );
+    }
 }

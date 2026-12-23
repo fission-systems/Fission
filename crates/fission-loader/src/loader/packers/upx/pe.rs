@@ -711,7 +711,7 @@ mod tests {
     /// Decompressed buffers of the repo's PE fixtures, plus what `rebuild`
     /// needs alongside them.
     fn fixture_obufs() -> Vec<(String, Vec<u8>, Vec<u8>)> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upx");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/upx");
         let mut out = Vec::new();
         for name in ["pe32.nrv2e.upx.exe", "pe64.lzma.upx.exe"] {
             let packed = std::fs::read(dir.join(name)).unwrap();

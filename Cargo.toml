@@ -18,8 +18,11 @@ members = [
     "crates/fission-midend-prehir",
     "crates/fission-midend-normalize",
     "crates/fission-midend-structuring",
+    "crates/fission-midend-ssa",
+    "crates/fission-presentation",
     "crates/fission-decompiler",
     "crates/fission-signatures",
+    "crates/fission-knowledge",
     "crates/fission-static",
     "crates/fission-dynamic",
     "crates/fission-ttd",
@@ -29,11 +32,11 @@ members = [
     "crates/fission-sleigh/specs",
     "crates/fission-slacomp",
     "crates/fission-emulator",
+    "crates/fission-sym",
     "crates/fission-fuzz",
     "crates/fission-solver",
     "crates/fission-dir",
     "crates/fission-causal",
-    "crates/fission-quotient",
     "crates/fission-crypto",
     "crates/fission-wasm",
     "xtask",
@@ -45,10 +48,23 @@ members = [
 # here while every release since at least 2026-09-24 was built with thin LTO.
 # docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
 
+[workspace.dependencies]
+# One pin for the consumer crate and for the tests that build FPK3 images.
+fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "865fc5f788ca703ad105cfd3f799603b186a3461" }
+
 # Opt-in policy: crates inherit this with [lints] workspace = true.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+# Edition 2024 warns by default; the 2021 crates (slacomp, sleigh, solver) do not.
+# Measured 0 hits on x86_64-linux and x86_64-pc-windows-gnu when added.
+unsafe_op_in_unsafe_fn = "warn"
+
 [workspace.lints.clippy]
-correctness = "deny"
-suspicious = "warn"
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+# Every `unsafe {}` block states its preconditions (docs/SECURITY_UNSAFE_LEDGER.md §1.2).
+# 0 hits on x86_64-linux and x86_64-pc-windows-gnu (production code) when added.
+undocumented_unsafe_blocks = "warn"
 
 # Thin, not fat, LTO. On one hosted runner (2 builds each) fat LTO took 19%
 # longer (316 s vs 266 s wall), 12% less CPU, 1.75x the peak memory, and gave
@@ -67,6 +83,13 @@ codegen-units = 1
 inherits = "release"
 strip = false
 debug = true
+
+# Crate microbenchmarks (`cargo bench -p <crate>`): release-speed code with
+# symbols kept for profiling, defined here and only here.
+[profile.bench]
+opt-level = 3
+debug = true
+strip = false
 
 # Fast local dev-loop rebuild: real -O3 runtime perf (so decomp-speed/output
 # checks stay representative) without release's LTO + codegen-units=1,

@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/indirect_dispatch_x64.elf")
+        .join("../fission-emulator/fixtures/indirect_dispatch_x64.elf")
 }
 
 fn cli(args: &[&str]) -> Output {

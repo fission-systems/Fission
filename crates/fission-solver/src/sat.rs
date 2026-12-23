@@ -784,6 +784,19 @@ impl VarOrder {
 }
 
 /// A Conflict-Driven Clause Learning (CDCL) SAT Solver core.
+/// What happened to a theory propagation clause at the current assignment.
+enum AttachPropagation {
+    /// Installed and its implied literal enqueued.
+    Applied,
+    /// Its implied literal is already true; nothing to do.
+    AlreadyTrue,
+    /// It is not unit under the current assignment (or cannot serve as a
+    /// propagation reason); leave it for the theory to propose again.
+    NotUnit,
+    /// Every literal was false; the installed clause index is a conflict.
+    Conflict(usize),
+}
+
 pub struct SatSolver {
     /// The formula clauses (original + learned)
     pub clauses: Vec<Clause>,
@@ -1060,6 +1073,116 @@ impl SatSolver {
             self.record_proof_step(DratStep::Add(vec![]));
         }
         accepted
+    }
+
+    /// Install a theory implication clause `[implied, reasons...]` that is
+    /// unit under the current assignment and enqueue `implied` with the
+    /// clause as its reason. `implied` goes at index 0, which conflict
+    /// analysis expects of a reason clause.
+    fn attach_propagation(&mut self, clause: &[Lit]) -> AttachPropagation {
+        let Some(&implied) = clause.first() else {
+            return AttachPropagation::NotUnit;
+        };
+        if matches!(self.value_lit(implied), LBool::True) {
+            return AttachPropagation::AlreadyTrue;
+        }
+        let reasons_false = clause[1..]
+            .iter()
+            .all(|&lit| matches!(self.value_lit(lit), LBool::False));
+        if !reasons_false {
+            return AttachPropagation::NotUnit;
+        }
+        if matches!(self.value_lit(implied), LBool::False) {
+            // Every literal is false: it is a conflict of the current state.
+            return match self.attach_conflict(clause) {
+                Some(index) => AttachPropagation::Conflict(index),
+                None => AttachPropagation::NotUnit,
+            };
+        }
+        let mut reasons: Vec<Lit> = Vec::with_capacity(clause.len().saturating_sub(1));
+        for &lit in &clause[1..] {
+            if lit == implied || lit == implied.not() || reasons.contains(&lit) {
+                if lit == implied.not() {
+                    // A tautology implies nothing.
+                    return AttachPropagation::NotUnit;
+                }
+                continue;
+            }
+            reasons.push(lit);
+        }
+        if reasons.is_empty() {
+            return AttachPropagation::NotUnit;
+        }
+        for var in std::iter::once(implied.var()).chain(reasons.iter().map(|lit| lit.var())) {
+            self.ensure_var(var);
+        }
+        // Watch the implied literal and the highest-level reason: the two
+        // most likely to be unassigned again first after a backtrack.
+        reasons.sort_by_key(|&lit| std::cmp::Reverse(self.vardata[lit.var() as usize].level));
+        let second = reasons[0];
+        let mut lits = Vec::with_capacity(reasons.len() + 1);
+        lits.push(implied);
+        lits.extend(reasons);
+        let index = self.clauses.len();
+        self.clauses.push(Clause(lits));
+        self.clause_meta.push(None);
+        self.watches[implied.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: second,
+        });
+        self.watches[second.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: implied,
+        });
+        if self.enqueue(implied, Some(index)) {
+            AttachPropagation::Applied
+        } else {
+            AttachPropagation::NotUnit
+        }
+    }
+
+    /// Install a theory lemma that the current assignment falsifies, and
+    /// return it as the conflict to analyse.
+    ///
+    /// The search is first taken back to the level of the lemma's latest
+    /// literal, where conflict analysis expects its conflict to sit; the two
+    /// latest literals are the ones watched. `None` when the lemma is not a
+    /// conflict of the current assignment (a literal is not false, or it has
+    /// fewer than two distinct literals), so that the caller installs it the
+    /// ordinary way.
+    fn attach_conflict(&mut self, clause: &[Lit]) -> Option<usize> {
+        let mut lits = clause.to_vec();
+        lits.sort_by_key(|l| l.0);
+        lits.dedup();
+        if lits.len() < 2
+            || lits
+                .iter()
+                .any(|l| lits.binary_search_by_key(&-l.0, |m| m.0).is_ok())
+            || lits.iter().any(|&l| {
+                (l.var() as usize) >= self.assigns.len() || self.value_lit(l) != LBool::False
+            })
+        {
+            return None;
+        }
+        lits.sort_by_key(|l| std::cmp::Reverse(self.vardata[l.var() as usize].level));
+        let top = self.vardata[lits[0].var() as usize].level;
+        self.cancel_until(top);
+        let index = self.clauses.len();
+        let (first, second) = (lits[0], lits[1]);
+        self.clauses.push(Clause(lits));
+        self.clause_meta.push(None);
+        self.watches[first.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: second,
+        });
+        self.watches[second.not().index()].push(Watcher {
+            clause_idx: index,
+            blocker: first,
+        });
+        if top == 0 {
+            self.ok = false;
+        }
+        Some(index)
     }
 
     fn add_clause_inner(&mut self, mut lits: Vec<Lit>) -> bool {
@@ -1603,7 +1726,7 @@ impl SatSolver {
         let mut restarts = RestartSchedule::new(self.restart_unit);
 
         loop {
-            let confl_opt = self.propagate();
+            let mut confl_opt = self.propagate();
 
             // If BCP found no conflict, ask the Theory if we have one
             if confl_opt.is_none() {
@@ -1613,6 +1736,17 @@ impl SatSolver {
 
                     if let crate::theory::TheoryStatus::Lemmas(lemmas) = th.check(&assignments) {
                         if !lemmas.is_empty() {
+                            // A lemma every literal of which is false right now
+                            // is a conflict of the search itself: analyse it
+                            // where it stands, as a clause BCP had found,
+                            // instead of throwing the decisions away.
+                            if let [clause] = lemmas.as_slice() {
+                                if let Some(index) = self.attach_conflict(clause) {
+                                    confl_opt = Some(index);
+                                }
+                            }
+                        }
+                        if confl_opt.is_none() && !lemmas.is_empty() {
                             // Theory clauses are permanent constraints. Install at root
                             // using the same simplification/watching path as input clauses,
                             // then replay every query assumption before resuming search.
@@ -1624,6 +1758,22 @@ impl SatSolver {
                             if !self.restore_assumptions(assumptions) {
                                 return Some(false);
                             }
+                            continue;
+                        }
+                    }
+                    if confl_opt.is_none() {
+                        let mut applied = false;
+                        for clause in th.propagate(&assignments) {
+                            match self.attach_propagation(&clause) {
+                                AttachPropagation::Applied => applied = true,
+                                AttachPropagation::AlreadyTrue | AttachPropagation::NotUnit => {}
+                                AttachPropagation::Conflict(index) => {
+                                    confl_opt = Some(index);
+                                    break;
+                                }
+                            }
+                        }
+                        if applied && confl_opt.is_none() {
                             continue;
                         }
                     }

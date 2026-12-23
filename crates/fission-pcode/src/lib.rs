@@ -37,8 +37,9 @@ pub use pcode::{
     IntrinsicOrderingEffect, IntrinsicRegisterEffect, IntrinsicRegistry, IntrinsicScope,
     IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint, OperandDecl, PcodeBasicBlock,
     PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory, PcodeOpcode, PcodeOutputContract,
-    PcodeShapeContract, PcodeValidationError, SemanticProvenance, ValidatedPcodeFunction, Varnode,
-    graph, intrinsic, ir, language_family, optimizer, pcode_has_indirect_control_flow,
+    PcodeShapeContract, PcodeValidationError, SemanticBackend, SemanticProvenance,
+    ValidatedPcodeFunction, Varnode, graph, intrinsic, ir, language_family, optimizer,
+    pcode_has_indirect_control_flow,
 };
 
 // Re-export midend surface (public names historically exported via `nir`).
@@ -53,11 +54,12 @@ pub use midend::{
     NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator, NirType,
     NirTypeContext, NirValueId, PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats,
     PreviewCallParamRule, PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile,
-    ProcedureSummary, RecoveryMode, RegisterNamer, StackSlotId, StructuringBudgetClass,
-    StructuringEngineKind, StructuringFailureKind, StructuringOutcome, StructuringReasonFamily,
-    TargetProfile, WrapperClass, build_raw_hir, infer_entry_register_param_arity,
-    infer_entry_register_param_use, nir_admission_facts_from_pcode, parse_call_target_address,
-    print_prehir_function, render_contracted_wrapper_summary, render_mlil_preview,
+    ProcedureSummary, RecoveryMode, RegisterModel, RegisterNamer, StackSlotId,
+    StructuringBudgetClass, StructuringEngineKind, StructuringFailureKind, StructuringOutcome,
+    StructuringReasonFamily, TargetProfile, WrapperClass, build_raw_hir,
+    infer_entry_register_param_arity, infer_entry_register_param_use,
+    nir_admission_facts_from_pcode, parse_call_target_address, print_prehir_function,
+    register_model_for_language, render_contracted_wrapper_summary, render_mlil_preview,
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
     render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
     render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
@@ -66,8 +68,9 @@ pub use midend::{
 };
 pub use pcode::optimizer::{PcodeOptimizer, PcodeOptimizerConfig};
 pub use render::{
-    INFERRED_PROTOTYPE_MARKER, OutputLanguage, PrintedGlobal, RecoveredLineMapping,
-    RecoveredVariable, UnsupportedOutputLanguage, aggregate_type_name, is_aggregate_type_name,
-    output_language_available, print_inferred_extern, print_unknown_arity_extern,
-    recovered_variables,
+    INFERRED_PROTOTYPE_MARKER, OUTPUT_TYPE_DECLARATIONS, OutputLanguage, OutputTypeDeclaration,
+    PYTHON_RUNTIME_API, PrintedGlobal, RecoveredLineMapping, RecoveredVariable, RenderSurfaceError,
+    UnsupportedOutputLanguage, aggregate_type_name, is_aggregate_type_name,
+    output_language_available, output_type_declaration_line, print_inferred_extern,
+    print_unknown_arity_extern, python_runtime_module, recovered_variables, visit_c_identifiers,
 };

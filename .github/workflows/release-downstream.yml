@@ -1,0 +1,240 @@
+name: Release downstream
+
+# After "Release Tag (CI green)" publishes a release, hand that release (its
+# tag and SHA, from the release.json the release carries) to every repository
+# that ships or checks it, wait for each, and report all of them here:
+#
+#   studio        fission-systems/studio              deploy.yml          site from the release tag
+#   homebrew      fission-systems/homebrew-tap        update-formula.yml  formula, after an install test
+#   homepage      fission-systems/fission-systems.github.io  release-info.yml  version and links, 4 languages
+#   profile       fission-systems/.github             profile-release.yml release line and link check
+#   vscode        fission-systems/vscode-fission      ci.yml              install, compatibility, VSIX, extension host
+#   setup-action  fission-systems/setup-fission       test.yml            install on every OS, checksums
+#   integrations  fission-systems/fission-integrations release.yml        agent plugins: skill + MCP, 3 OS
+#   orca          fission-systems/orca-fission        mirror.yml          Orca plugin mirror and vX.Y.Z tag
+#   scoop         fission-systems/scoop-bucket        update.yml          Scoop manifest, after a Windows install
+#   asdf          fission-systems/asdf-fission        test.yml            asdf install on 4 hosts
+#   mcp-registry  fission-systems/fission-mcp-registry publish.yml        MCP Registry entry for fission-mcp.mcpb
+#
+# This workflow is separate from the release on purpose: a target that fails
+# here leaves the published release as it is, and is retried alone (Run
+# workflow with the tag and that target), without rebuilding anything.
+# scripts/release/downstream.py decides who runs; docs/RELEASE_DOWNSTREAM.md
+# is the operating guide (credentials, retry, rollback).
+#
+# Cross-repository dispatch uses a GitHub App whose token is limited to one
+# target repository and to `actions: write`. Without the App configured
+# (vars.FISSION_RELEASE_APP_CLIENT_ID and the release-downstream
+# environment's FISSION_RELEASE_APP_PRIVATE_KEY) the plan still verifies the
+# release and reports every target as not configured.
+
+run-name: >-
+  ${{ github.event_name == 'workflow_run'
+      && format('Release downstream after run {0}', github.event.workflow_run.id)
+      || format('Release downstream {0} ({1}){2}', inputs.tag, inputs.targets, inputs.dry_run && ', dry run' || '') }}
+
+on:
+  # Only this repository's release workflow on main, and the job checks out
+  # this repository's default branch and reads one artifact (release.json)
+  # that it then checks against the published release: no code from the
+  # triggering run is executed.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Release Tag (CI green)"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag, for example v1.2.0"
+        required: true
+        type: string
+      targets:
+        description: "all, or a comma list of: studio,homebrew,homepage,profile,vscode,setup-action,integrations,orca,scoop,asdf,mcp-registry"
+        required: false
+        default: all
+        type: string
+      dry_run:
+        description: "Build and check only: deploy, commit and publish nothing"
+        required: false
+        default: false
+        type: boolean
+      force:
+        description: "Also run targets that already show this release"
+        required: false
+        default: false
+        type: boolean
+
+# One run per release at a time and never cancelled half way: it publishes.
+concurrency:
+  group: release-downstream-${{ inputs.tag || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Verify the release and plan targets
+    if: >-
+      github.repository == 'fission-systems/Fission' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      sha: ${{ steps.plan.outputs.sha }}
+      is_latest: ${{ steps.plan.outputs.is_latest }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+
+      # release-tag.yml's publish job uploads release.json as this artifact
+      # once the release is public; it is the identity the plan checks
+      # against the attached release.json and the tag.
+      - name: Release identity from the release run
+        id: identity
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-identity --dir identity; then
+            echo "::error title=No release identity::run ${RUN_ID} has no release-identity artifact; dispatch this workflow with the tag."
+            exit 1
+          fi
+          cat identity/release.json
+          echo "path=identity/release.json" >> "$GITHUB_OUTPUT"
+
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TARGETS: ${{ inputs.targets || 'all' }}
+          RELEASE_JSON: ${{ steps.identity.outputs.path }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
+          APP_CLIENT_ID: ${{ vars.FISSION_RELEASE_APP_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$DRY_RUN" == true ]]; then flags+=(--dry-run); fi
+          if [[ "$FORCE" == true ]]; then flags+=(--force); fi
+          if [[ -n "$APP_CLIENT_ID" ]]; then
+            flags+=(--configured)
+          else
+            echo "::warning title=Release App not configured::set vars.FISSION_RELEASE_APP_CLIENT_ID and the release-downstream environment secret FISSION_RELEASE_APP_PRIVATE_KEY (docs/RELEASE_DOWNSTREAM.md)."
+          fi
+          python3 scripts/release/downstream.py plan \
+            --tag "$TAG" --release-json "$RELEASE_JSON" --targets "$TARGETS" \
+            --out plan.json ${flags[@]+"${flags[@]}"}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: downstream-plan
+          path: plan.json
+          if-no-files-found: error
+          retention-days: 30
+
+  deploy:
+    name: ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    environment: release-downstream
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # One run per target at a time. A newer pending run replaces an older
+    # pending one, and each target's workflow refuses to move backwards.
+    concurrency:
+      group: release-downstream-${{ matrix.target }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+
+      # Only this target's repository, only `actions: write` (dispatch a
+      # workflow and read its run). The target's workflow writes with its
+      # own GITHUB_TOKEN.
+      - name: Token for ${{ matrix.repo }}
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.FISSION_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FISSION_RELEASE_APP_PRIVATE_KEY }}
+          owner: fission-systems
+          repositories: ${{ matrix.repo }}
+          permission-actions: write
+
+      - name: Dispatch and wait
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          IS_LATEST: ${{ needs.plan.outputs.is_latest }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          REQUEST_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$DRY_RUN" == true ]]; then flags+=(--dry-run); fi
+          if [[ "$IS_LATEST" == true ]]; then flags+=(--latest); fi
+          python3 scripts/release/downstream.py dispatch --target "$TARGET" --tag "$TAG" --sha "$SHA" \
+            --request-id "$REQUEST_ID" --out "result-${TARGET}.json" ${flags[@]+"${flags[@]}"}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: downstream-result-${{ matrix.target }}
+          path: result-${{ matrix.target }}.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    name: Report
+    needs: [plan, deploy]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: downstream-plan
+          path: .
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: downstream-result-*
+          path: results
+      - name: Summary
+        run: |
+          mkdir -p results
+          python3 scripts/release/downstream.py report --plan plan.json --results results

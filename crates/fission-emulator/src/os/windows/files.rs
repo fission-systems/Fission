@@ -127,8 +127,7 @@ fn fail(emu: &mut Emulator, error: u32, value: u64) -> Result<()> {
 }
 
 fn write_u32(emu: &mut Emulator, at: u64, value: u32) -> Result<()> {
-    let space = emu.state.ram_space();
-    emu.state.write_space(space, at, &value.to_le_bytes())
+    emu.hle_write(at, &value.to_le_bytes())
 }
 
 /// `CreateFileA/W(name, access, share, security, disposition, flags,
@@ -203,8 +202,7 @@ pub fn read_file(emu: &mut Emulator, fd: u64) -> Result<()> {
         .read(fd, count.min(MAX_TRANSFER))
         .unwrap_or_default();
     if !bytes.is_empty() {
-        let space = emu.state.ram_space();
-        emu.state.write_space(space, buffer, &bytes)?;
+        emu.hle_write(buffer, &bytes)?;
         // A file's bytes come from outside the program, as `read(2)`'s do
         // on Linux; marked only when taint tracking is already on, since
         // marking turns it on.
@@ -275,9 +273,7 @@ pub fn get_file_size_ex(emu: &mut Emulator, fd: u64) -> Result<()> {
     if size_out == 0 {
         return fail(emu, ERROR_INVALID_PARAMETER, 0);
     }
-    let space = emu.state.ram_space();
-    emu.state
-        .write_space(space, size_out, &size.to_le_bytes())?;
+    emu.hle_write(size_out, &size.to_le_bytes())?;
     emu.win_last_error = 0;
     emu.write_return_val(1)
 }
@@ -356,9 +352,7 @@ pub fn set_file_pointer_ex(emu: &mut Emulator, fd: u64) -> Result<()> {
     match move_pointer(emu, fd, distance, method) {
         Ok(position) => {
             if new_out != 0 {
-                let space = emu.state.ram_space();
-                emu.state
-                    .write_space(space, new_out, &position.to_le_bytes())?;
+                emu.hle_write(new_out, &position.to_le_bytes())?;
             }
             emu.win_last_error = 0;
             emu.write_return_val(1)

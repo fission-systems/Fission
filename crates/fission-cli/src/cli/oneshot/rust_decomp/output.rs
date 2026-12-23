@@ -47,10 +47,13 @@ pub(crate) fn process_cpu_delta(
 #[cfg(unix)]
 pub(crate) fn capture_process_cpu_snapshot() -> Option<ProcessCpuSnapshot> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: `usage.as_mut_ptr()` is valid for a write of one `rusage`, and
+    // `RUSAGE_SELF` is a valid `who`; getrusage reads nothing else.
     let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
     if rc != 0 {
         return None;
     }
+    // SAFETY: getrusage returned 0 above, so it filled in the whole struct.
     let usage = unsafe { usage.assume_init() };
     Some(ProcessCpuSnapshot {
         user_sec: timeval_to_seconds(usage.ru_utime),

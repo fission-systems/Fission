@@ -18,10 +18,15 @@ const DEFAULT_DECOMP_STACK_MB: usize = 32;
 const DEFAULT_CANCEL_GRACE_MS: u64 = 50;
 const DEFAULT_SHUTDOWN_GRACE_MS: u64 = 100;
 const CANCEL_POLL_TICK: Duration = Duration::from_millis(25);
+const BATCH_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
-pub(crate) fn resolve_worker_count(total_functions: usize) -> usize {
+pub(crate) fn resolve_worker_count(total_functions: usize, cli_jobs: Option<usize>) -> usize {
     if total_functions <= 1 {
         return 1;
+    }
+
+    if let Some(jobs) = cli_jobs {
+        return jobs.max(1).min(total_functions);
     }
 
     if let Ok(value) = std::env::var("FISSION_RUST_DECOMP_WORKERS") {
@@ -820,15 +825,17 @@ struct BatchProgressTracker {
     /// Per task: state in the low 8 bits, claiming worker + 1 above them
     /// (0 = no claimant), so a claim is one compare-and-swap.
     slots: Vec<AtomicU64>,
+    started_at: Option<Mutex<Vec<Option<Instant>>>>,
     rejected_transitions: AtomicUsize,
 }
 
 impl BatchProgressTracker {
-    fn new(len: usize) -> Self {
+    fn new(len: usize, track_started_at: bool) -> Self {
         Self {
             slots: (0..len)
                 .map(|_| AtomicU64::new(Self::pack(STATE_ACCEPTED, None)))
                 .collect(),
+            started_at: track_started_at.then(|| Mutex::new(vec![None; len])),
             rejected_transitions: AtomicUsize::new(0),
         }
     }
@@ -881,7 +888,45 @@ impl BatchProgressTracker {
     /// task is queued and unclaimed; a worker must not render a task it
     /// failed to claim.
     fn try_claim(&self, task_id: BatchTaskId, worker: WorkerId) -> bool {
-        self.transition(task_id, STATE_QUEUED, STATE_RUNNING, Some(worker))
+        let claimed = self.transition(task_id, STATE_QUEUED, STATE_RUNNING, Some(worker));
+        if claimed
+            && let Some(started_at) = &self.started_at
+            && let Ok(mut started_at) = started_at.lock()
+            && let Some(slot) = started_at.get_mut(task_id.0)
+        {
+            *slot = Some(Instant::now());
+        }
+        claimed
+    }
+
+    fn mark_finished(&self, task_id: BatchTaskId) {
+        if let Some(started_at) = &self.started_at
+            && let Ok(mut started_at) = started_at.lock()
+            && let Some(slot) = started_at.get_mut(task_id.0)
+        {
+            *slot = None;
+        }
+    }
+
+    fn running_tasks(&self, now: Instant) -> Vec<(BatchTaskId, Duration)> {
+        let Some(started_at) = &self.started_at else {
+            return Vec::new();
+        };
+        let Ok(started_at) = started_at.lock() else {
+            return Vec::new();
+        };
+        started_at
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, started)| {
+                let task_id = BatchTaskId(idx);
+                let (state, _) = self.snapshot(task_id);
+                (state == STATE_RUNNING)
+                    .then(|| started.and_then(|at| now.checked_duration_since(at)))
+                    .flatten()
+                    .map(|elapsed| (task_id, elapsed))
+            })
+            .collect()
     }
 
     fn mark_cancelled(&self, task_id: BatchTaskId, worker: WorkerId) -> bool {
@@ -898,6 +943,40 @@ impl BatchProgressTracker {
     fn rejected_transitions(&self) -> usize {
         self.rejected_transitions.load(Ordering::Relaxed)
     }
+}
+
+fn batch_progress_line(
+    completed: usize,
+    total: usize,
+    functions: &[FunctionInfo],
+    running: &[(BatchTaskId, Duration)],
+    elapsed: Duration,
+) -> String {
+    let details = running
+        .iter()
+        .take(4)
+        .filter_map(|(task_id, task_elapsed)| {
+            let func = functions.get(task_id.0)?;
+            Some(format!(
+                "{:?} at 0x{:x} ({:.0}s)",
+                func.name,
+                func.address,
+                task_elapsed.as_secs_f64()
+            ))
+        })
+        .collect::<Vec<_>>();
+    let omitted = running.len().saturating_sub(details.len());
+    let running_text = if details.is_empty() {
+        "waiting for a worker".to_string()
+    } else if omitted == 0 {
+        details.join(", ")
+    } else {
+        format!("{} and {omitted} more", details.join(", "))
+    };
+    format!(
+        "[*] decomp --all progress: {completed}/{total} functions complete after {:.0}s; running: {running_text}",
+        elapsed.as_secs_f64()
+    )
 }
 
 struct TaskLedgerEntry {
@@ -1028,6 +1107,7 @@ impl BatchTaskLedger {
             return Ok(());
         }
 
+        progress.mark_finished(task_id);
         let result = completion.result;
         let entry = &mut self.entries[task_id.0];
         match on_result(task_id, &result) {
@@ -1603,7 +1683,7 @@ fn run_sequential_batch_with_policy(
     render_fn: RenderFn,
 ) -> BatchFanoutReport {
     let mut ledger = BatchTaskLedger::new(functions);
-    let progress = BatchProgressTracker::new(functions.len());
+    let progress = BatchProgressTracker::new(functions.len(), false);
     let tracker = WorkerSlotTracker::new(policy.max_live_workers);
 
     for idx in 0..functions.len() {
@@ -1692,7 +1772,7 @@ fn run_worker_fanout_fanin_with_policy(
     batch_token: CancellationToken,
     render_fn: RenderFn,
 ) -> BatchFanoutReport {
-    run_worker_fanout_fanin_with_hooks_and_policy(
+    run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
         binary,
         facts,
         functions,
@@ -1705,6 +1785,8 @@ fn run_worker_fanout_fanin_with_policy(
         policy,
         render_fn,
         |_, _| Ok(()),
+        Some(BATCH_PROGRESS_INTERVAL),
+        |line| eprintln!("{line}"),
     )
 }
 
@@ -1742,7 +1824,45 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn run_worker_fanout_fanin_with_hooks_and_policy<S, C>(
+    binary: Arc<LoadedBinary>,
+    facts: Arc<FactStore>,
+    functions: &[FunctionInfo],
+    config: RenderConfig,
+    worker_count: usize,
+    stack_size_bytes: usize,
+    spawn_supervisor: S,
+    cancel: Arc<AtomicBool>,
+    batch_token: CancellationToken,
+    policy: WorkerLifecyclePolicy,
+    render_fn: RenderFn,
+    on_result: C,
+) -> BatchFanoutReport
+where
+    S: FnMut(WorkerSupervisorContext) -> Result<thread::JoinHandle<()>, std::io::Error>,
+    C: FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
+{
+    run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
+        binary,
+        facts,
+        functions,
+        config,
+        worker_count,
+        stack_size_bytes,
+        spawn_supervisor,
+        cancel,
+        batch_token,
+        policy,
+        render_fn,
+        on_result,
+        None,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_worker_fanout_fanin_with_hooks_and_policy_and_progress<S, C, P>(
     binary: Arc<LoadedBinary>,
     facts: Arc<FactStore>,
     functions: &[FunctionInfo],
@@ -1755,13 +1875,23 @@ fn run_worker_fanout_fanin_with_hooks_and_policy<S, C>(
     policy: WorkerLifecyclePolicy,
     render_fn: RenderFn,
     mut on_result: C,
+    progress_interval: Option<Duration>,
+    mut on_progress: P,
 ) -> BatchFanoutReport
 where
     S: FnMut(WorkerSupervisorContext) -> Result<thread::JoinHandle<()>, std::io::Error>,
     C: FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
+    P: FnMut(String),
 {
     let mut ledger = BatchTaskLedger::new(functions);
-    let progress = Arc::new(BatchProgressTracker::new(functions.len()));
+    let batch_started_at = Instant::now();
+    let mut next_progress_at = progress_interval
+        .filter(|interval| !interval.is_zero())
+        .map(|interval| batch_started_at + interval);
+    let progress = Arc::new(BatchProgressTracker::new(
+        functions.len(),
+        progress_interval.is_some_and(|interval| !interval.is_zero()),
+    ));
     let stop_dispatch = Arc::new(AtomicBool::new(false));
     let slot_tracker = WorkerSlotTracker::new(policy.max_live_workers);
 
@@ -1932,7 +2062,40 @@ where
     // Drain until all worker `Sender`s close rather than counting messages:
     // counting would let duplicate or stale completions end the loop early
     // and drop legitimate late task results.
-    while let Ok(completion) = result_rx.recv() {
+    loop {
+        let received =
+            if let (Some(interval), Some(next_at)) = (progress_interval, next_progress_at) {
+                let wait = next_at.saturating_duration_since(Instant::now());
+                match result_rx.recv_timeout(wait) {
+                    Ok(completion) => Some(completion),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let now = Instant::now();
+                        let running = progress.running_tasks(now);
+                        let completed = ledger
+                            .entries
+                            .iter()
+                            .filter(|entry| entry.terminal.is_some())
+                            .count();
+                        if completed < functions.len() {
+                            on_progress(batch_progress_line(
+                                completed,
+                                functions.len(),
+                                functions,
+                                &running,
+                                now.duration_since(batch_started_at),
+                            ));
+                        }
+                        next_progress_at = Some(now + interval);
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                }
+            } else {
+                result_rx.recv().ok()
+            };
+        let Some(completion) = received else {
+            break;
+        };
         if ledger
             .record_completion(
                 completion,
@@ -1969,8 +2132,120 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{render_timeout_message, resolve_render_timeout_ms, resolve_resource_limits};
+    use super::{
+        CancellationToken, RenderFn, WorkerLifecyclePolicy, render_timeout_message,
+        resolve_render_timeout_ms, resolve_resource_limits,
+        run_worker_fanout_fanin_with_hooks_and_policy_and_progress, spawn_production_supervisor,
+    };
     use fission_decompiler::midend_core::ir::ResourceLimits;
+
+    #[test]
+    fn slow_batch_reports_the_running_function_on_the_progress_sink() {
+        use super::super::record::InfrastructureFailureKind;
+        use super::super::{RenderConfig, make_infrastructure_error_result};
+        use fission_loader::loader::{
+            BinaryLoadSpec, DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo,
+        };
+        use fission_static::analysis::decomp::facts::FactStore;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::thread;
+        use std::time::Duration;
+
+        let binary = Arc::new(
+            LoadedBinaryBuilder::new(
+                "progress-test.elf".into(),
+                DataBuffer::Heap(vec![0xc3; 0x20]),
+            )
+            .format("ELF")
+            .image_base(0x1000)
+            .entry_point(0x1000)
+            .is_64bit(true)
+            .load_spec(BinaryLoadSpec::new(
+                "ELF",
+                0x1000,
+                "x86:LE:64:default",
+                "gcc",
+                "synthetic-test",
+            ))
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x1000,
+                virtual_size: 0x20,
+                file_offset: 0,
+                file_size: 0x20,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .add_functions([
+                FunctionInfo {
+                    name: "slow_first".into(),
+                    address: 0x1000,
+                    size: 1,
+                    ..Default::default()
+                },
+                FunctionInfo {
+                    name: "slow_second".into(),
+                    address: 0x1010,
+                    size: 1,
+                    ..Default::default()
+                },
+            ])
+            .build()
+            .expect("build progress test binary"),
+        );
+        let facts = Arc::new(FactStore::from_binary_without_signature_matches(&binary));
+        let functions = binary.functions.clone();
+        let config = RenderConfig {
+            benchmark: false,
+            ghidra_compat: false,
+            effective_no_warnings: true,
+            debug_decomp: false,
+            debug_decomp_bundle: false,
+            requested_address: None,
+            timeout_ms: Some(0),
+            resource_limits: Default::default(),
+            prehir: false,
+            output_language: Default::default(),
+        };
+        let render_fn: RenderFn = Arc::new(|binary, _, func, config| {
+            thread::sleep(Duration::from_millis(50));
+            make_infrastructure_error_result(
+                binary,
+                func,
+                InfrastructureFailureKind::WorkerUnavailable,
+                "synthetic test result".to_string(),
+                config,
+            )
+        });
+        let mut progress_lines = Vec::new();
+
+        let report = run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
+            Arc::clone(&binary),
+            facts,
+            &functions,
+            config,
+            1,
+            8 * 1024 * 1024,
+            spawn_production_supervisor,
+            Arc::new(AtomicBool::new(false)),
+            CancellationToken::new(),
+            WorkerLifecyclePolicy::for_workers(1),
+            render_fn,
+            |_, _| Ok(()),
+            Some(Duration::from_millis(5)),
+            |line| progress_lines.push(line),
+        );
+
+        assert!(report.accounting.reconciles());
+        assert!(
+            progress_lines
+                .iter()
+                .any(|line| line.contains("slow_first") && line.contains("0x1000")),
+            "expected live progress to identify the slow function; got {progress_lines:?}"
+        );
+    }
 
     #[test]
     fn configured_timeout_is_used_when_cli_does_not_override_it() {
@@ -2177,6 +2452,7 @@ mod tests {
             record_into_function_render_result(
                 CliRustDecompileRecord {
                     func: func.clone(),
+                    requested_address: None,
                     outcome: CliRustOutcome::Success {
                         code: code.to_string(),
                         code_prehir: None,
@@ -2184,8 +2460,10 @@ mod tests {
                         fallback_reason: None,
                         build_stats: None,
                         hint_stats: None,
+                        knowledge_provenance: Vec::new(),
                         decomp_sec: 0.001,
                         variables: Vec::new(),
+                        return_type: None,
                         line_mappings: Vec::new(),
                         globals: Vec::new(),
                         frame: Vec::new(),
@@ -2202,6 +2480,7 @@ mod tests {
             record_into_function_render_result(
                 CliRustDecompileRecord {
                     func: func.clone(),
+                    requested_address: None,
                     outcome: CliRustOutcome::HardError {
                         error_text: err.to_string(),
                         decomp_sec: 0.001,
@@ -2540,7 +2819,7 @@ mod tests {
         /// cancel after a claim is refused and counted.
         #[test]
         fn progress_tracker_refuses_illegal_transitions() {
-            let tracker = super::super::BatchProgressTracker::new(2);
+            let tracker = super::super::BatchProgressTracker::new(2, false);
             let (t0, t1) = (BatchTaskId(0), BatchTaskId(1));
             let (w0, w1) = (super::super::WorkerId(0), super::super::WorkerId(1));
             assert!(!tracker.try_claim(t0, w0), "claim before queueing");

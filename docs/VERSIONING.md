@@ -1,6 +1,28 @@
 # Versioning policy
 
-**Last verified:** 2026-12-08
+**Last verified:** 2026-12-16
+
+## Supported external surfaces
+
+Fission's supported external contract is the CLI `fission_cli`, not the
+workspace's Rust crates ([ADR 0001](adr/0001-cli-first-external-surface.md)):
+
+| Surface | Status | Promise |
+|---|---|---|
+| `fission_cli` subcommands, flags, argument syntax, exit codes, error codes, and `--contract v1` JSON output | Stable | Covered by this versioning and deprecation policy; the human-readable output is not covered |
+| Committed JSON schemas in [`docs/schemas/`](schemas/) and `fission_cli schema` | Stable, versioned by schema name (`*.v1.schema.json`) | Additive changes only within a major version; field removals/type changes follow the deprecation policy |
+| MCP server (`fission_cli mcp`) | Documented CLI feature | Its tools call the same `--contract v1` commands; tool names and arguments are listed in [`docs/CLI.md`](CLI.md#mcp-server-mcp), and its protocol/tool surface has its own tests rather than the `--contract v1` envelope schemas |
+| `fission_cli fuzz` and the experimental `fission-causal` crate | Experimental | Semantics and output shapes may still change in minor releases, and an experimental command may be removed in one (see the [deprecation policy](#deprecation-policy)); treat them as evaluation features, not production-stable behavior |
+| Workspace Rust crates (`crates/*`) | Internal implementation details | No stable Rust library API or crate-level semver promise; public items may change without notice unless a crate README or a later ADR says otherwise |
+| [`fission-plugin-api`](https://github.com/fission-systems/fission-plugin-api) | Separate integration, experimental (protocol v0/v1) | Talks to Fission only through the CLI contract (`list`, `hex`, `info`, `strings`, `disasm`, `decomp`, `xrefs`); the fields it reads are pinned by `crates/fission-cli/tests/integration/plugin_api_contract_cli.rs`, and that repository pins a release in `fission.pin.json` |
+| [`fission-python`](https://github.com/fission-systems/fission-python) | Independently maintained Python binding, not a supported core surface | Pins a Fission commit and calls workspace Rust libraries through its own adapter; compatibility is maintained in that repository, not promised by this versioning policy. Use the CLI contract for a supported external interface |
+| Proposed `fission-sdk` 0.x facade over the CLI embed seam | Design only (ADR 0027, open) | Not present on `main`; if accepted it is intended to be experimental 0.x, not a stable 1.x library promise |
+
+Minimal reproducible examples of the contract live in
+[`docs/EVALUATION.md`](EVALUATION.md) (`setup`, `info`, `list`, `disasm`,
+`decomp`, `decomp-json`); `fission_cli schema --list` and the files in
+`docs/schemas/` are the machine-readable definition. Anything not listed in the
+table above is an internal implementation detail.
 
 ## Semantic versioning
 
@@ -96,6 +118,12 @@ This covers everything the 1.0 promise covers: subcommands, their flags and
 argument syntax, exit codes, error codes, and the fields of `--contract v1`
 JSON output (the envelope and each command's `data`). The human-readable form
 is not covered and can change in any release.
+
+**Experimental commands are the exception.** A command the table above lists
+as experimental can be changed or removed, with its flags and its JSON schema,
+in a `MINOR` release and without a deprecation period. The release notes say so
+and [`CLI.md`](CLI.md#removed-after-10) records it. A `PATCH` release never
+does it. `quotient` was removed this way after v1.2.0.
 
 **Before 1.0.** There is no deprecation period. The last `0.x` release removes
 what should not be promised instead of carrying it into 1.0: the flat syntax

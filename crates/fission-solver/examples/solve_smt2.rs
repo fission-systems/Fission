@@ -12,11 +12,16 @@
 //! `read_us`, `conflicts`, `aig_nodes`, `assertions` and `reason` for
 //! anything that is not a verdict. `--conflicts N` bounds each search
 //! (`unknown` past it); without it the search is unbounded.
+//!
+//! With `--incremental` the files may use `push`, `pop` and several
+//! `check-sat` / `check-sat-assuming`; each check prints one line with the
+//! fields `file`, `check` (its index), `verdict` and `solve_us`, and is
+//! answered by a fresh `Solver` from the problem the check carries.
 
 use std::time::Instant;
 
 use fission_solver::ast::{Sort, SymExpr};
-use fission_solver::smtlib::parse_script;
+use fission_solver::smtlib::{parse_incremental_script, parse_script};
 use fission_solver::{SatResult, Solver};
 
 fn json_string(text: &str) -> String {
@@ -33,17 +38,57 @@ fn json_string(text: &str) -> String {
     out
 }
 
+/// One line per check of an incremental script.
+fn solve_incremental(file: &str, text: &str, budget: Option<u64>) {
+    let script = match parse_incremental_script(text) {
+        Ok(script) => script,
+        Err(error) => {
+            println!(
+                "{{\"file\":{},\"verdict\":\"read-error\",\"reason\":{}}}",
+                json_string(file),
+                json_string(&error.to_string())
+            );
+            return;
+        }
+    };
+    for (index, check) in script.checks.iter().enumerate() {
+        let started = Instant::now();
+        let mut solver = Solver::new();
+        solver.set_conflict_budget(budget);
+        for var in check.declarations.values() {
+            solver.register_node(var.clone());
+        }
+        for assertion in &check.assertions {
+            solver.assert(assertion.clone());
+        }
+        let verdict = match solver.check_sat_with_oracle(None, &check.assumptions) {
+            Ok(SatResult::Sat) => "sat",
+            Ok(SatResult::Unsat) => "unsat",
+            Ok(SatResult::Unknown) => "unknown",
+            Err(_) => "error",
+        };
+        println!(
+            "{{\"file\":{},\"check\":{index},\"verdict\":\"{verdict}\",\"solve_us\":{}}}",
+            json_string(file),
+            started.elapsed().as_micros()
+        );
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut budget = None;
     let mut files = Vec::new();
     let mut preprocess = false;
+    let mut incremental = false;
     while let Some(arg) = args.next() {
         if arg == "--conflicts" {
             let value = args.next().expect("--conflicts takes a number");
             budget = Some(value.parse::<u64>().expect("--conflicts takes a number"));
         } else if arg == "--preprocess-bv" {
             preprocess = true;
+        } else if arg == "--incremental" {
+            incremental = true;
         } else {
             files.push(arg);
         }
@@ -60,6 +105,10 @@ fn main() {
                 continue;
             }
         };
+        if incremental {
+            solve_incremental(&file, &text, budget);
+            continue;
+        }
         let started = Instant::now();
         let script = parse_script(&text);
         let read_us = started.elapsed().as_micros();
@@ -151,6 +200,11 @@ fn main() {
                     complete = false;
                     continue;
                 };
+                // An element of an uninterpreted sort has no literal.
+                if script.opaque_symbols.contains(name) {
+                    complete = false;
+                    continue;
+                }
                 if matches!(sort, Sort::Array { .. }) {
                     complete = false;
                     continue;

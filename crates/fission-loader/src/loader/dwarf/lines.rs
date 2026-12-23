@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn analyze_lines_returns_empty_without_debug_info() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_struct_test.exe");
+            .join("fixtures/x64_pdb_struct_test.exe");
         let binary = LoadedBinary::from_file(&path).expect("load committed PDB fixture");
         let analyzer = DwarfAnalyzer::new(&binary);
         assert!(analyzer.analyze_lines().is_empty());
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn analyze_lines_extracts_real_address_to_line_matrix() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_enum_test.elf");
+            .join("fixtures/x64_dyn_enum_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load enum test ELF");
         let analyzer = DwarfAnalyzer::new(&binary);
         let rows = analyzer.analyze_lines();
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn line_for_address_finds_nearest_preceding_row() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_enum_test.elf");
+            .join("fixtures/x64_dyn_enum_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load enum test ELF");
 
         // Exact row hit.
@@ -212,7 +212,7 @@ mod tests {
         use crate::loader::types::DwarfLineRow;
         let mut binary = LoadedBinary::from_file(
             &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata/x64_dyn_enum_test.elf"),
+                .join("fixtures/x64_dyn_enum_test.elf"),
         )
         .expect("load enum test ELF");
         let real = |address, line| DwarfLineRow {
@@ -221,12 +221,12 @@ mod tests {
             line,
         };
         // Sequence A ends where sequence B begins (0x20).
-        binary.dwarf_lines = vec![
+        binary.dwarf_lines = std::sync::Arc::new(vec![
             real(0x10, 1),
             DwarfLineRow::unattributed(0x20),
             real(0x20, 7),
             DwarfLineRow::unattributed(0x30),
-        ];
+        ]);
         assert_eq!(binary.line_for_address(0x1f).unwrap().line, 1);
         assert_eq!(binary.line_for_address(0x20).unwrap().line, 7);
         assert_eq!(binary.line_for_address(0x2f).unwrap().line, 7);

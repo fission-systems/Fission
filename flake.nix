@@ -18,7 +18,7 @@
       # nix run github:fission-systems/Fission -- decomp ./a.out --all
       # nix profile install github:fission-systems/Fission
       packages = forAllSystems (pkgs: rec {
-        fission-cli = pkgs.callPackage ./nix/package.nix { };
+        fission-cli = pkgs.callPackage ./packaging/nix/package.nix { };
         default = fission-cli;
       });
 

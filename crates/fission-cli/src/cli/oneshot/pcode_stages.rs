@@ -91,6 +91,10 @@ fn render_stage_text(bundle: &Value) -> String {
         }
     }
 
+    if let Some(report) = bundle.get("pass_report") {
+        render_pass_report(&mut out, report);
+    }
+
     if let Some(buckets) = bundle["owner_buckets"].as_array() {
         out.push_str("owner buckets:");
         if buckets.is_empty() {
@@ -111,6 +115,44 @@ fn render_stage_text(bundle: &Value) -> String {
     out
 }
 
+/// Human summary of `pass_report`: the disjoint phases, then the passes that
+/// took the most time. The JSON keeps every pass, by name.
+fn render_pass_report(out: &mut String, report: &Value) {
+    const TOP_PASSES: usize = 15;
+    if let Some(phases) = report["phase_ms"].as_object() {
+        out.push_str("phase time (ms, disjoint):\n");
+        for key in ["build", "structuring", "normalize", "render", "total"] {
+            if let Some(v) = phases.get(key) {
+                out.push_str(&format!("  {key}: {}\n", format_json_scalar(v)));
+            }
+        }
+    }
+    let Some(passes) = report["passes"].as_array() else {
+        return;
+    };
+    let mut rows: Vec<&Value> = passes.iter().collect();
+    rows.sort_by(|a, b| {
+        let ta = a["total_ms"].as_f64().unwrap_or(0.0);
+        let tb = b["total_ms"].as_f64().unwrap_or(0.0);
+        tb.total_cmp(&ta)
+            .then_with(|| a["pass"].as_str().cmp(&b["pass"].as_str()))
+    });
+    out.push_str(&format!(
+        "passes by time ({} ran; top {}):\n",
+        rows.len(),
+        TOP_PASSES.min(rows.len())
+    ));
+    for row in rows.iter().take(TOP_PASSES) {
+        out.push_str(&format!(
+            "  {:<40} {:>9.3} ms  runs={} changed={}\n",
+            row["pass"].as_str().unwrap_or("<unknown>"),
+            row["total_ms"].as_f64().unwrap_or(0.0),
+            format_json_scalar(&row["invocations"]),
+            format_json_scalar(&row["changed"]),
+        ));
+    }
+}
+
 fn push_optional_str(out: &mut String, key: &str, value: &Value) {
     if let Some(s) = value[key].as_str() {
         if !s.is_empty() {
@@ -127,4 +169,27 @@ fn push_optional_usize(out: &mut String, key: &str, value: &Value) {
 
 fn format_json_scalar(value: &Value) -> String {
     json_scalar(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pass_report_text_lists_phases_and_passes_slowest_first() {
+        let report = serde_json::json!({
+            "phase_ms": {"build": 5, "structuring": 2, "normalize": 3, "render": 1, "total": 11},
+            "passes": [
+                {"pass": "fast", "invocations": 1, "changed": 0, "total_ms": 0.25},
+                {"pass": "slow", "invocations": 2, "changed": 1, "total_ms": 4.0},
+            ],
+        });
+        let mut out = String::new();
+        render_pass_report(&mut out, &report);
+        assert!(out.contains("  total: 11\n"), "{out}");
+        let slow = out.find("slow").expect("slow listed");
+        let fast = out.find("fast").expect("fast listed");
+        assert!(slow < fast, "slowest pass first:\n{out}");
+        assert!(out.contains("2 ran; top 2"), "{out}");
+    }
 }

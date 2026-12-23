@@ -65,7 +65,7 @@ impl StatLayout {
     pub fn for_syscall(arch: &crate::arch::ArchInfo, raw_number: u64) -> Self {
         // stat / lstat / fstat, which share numbers on i386 and ARM.
         let original = matches!(raw_number, 106..=108);
-        if arch.name.starts_with("AARCH64") {
+        if arch.name.starts_with("AARCH64") || arch.name.starts_with("RISCV:LE:64") {
             Self::Generic64
         } else if arch.name.starts_with("ARM") {
             if original {

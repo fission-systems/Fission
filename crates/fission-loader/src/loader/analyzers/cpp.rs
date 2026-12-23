@@ -1231,7 +1231,7 @@ mod tests {
     #[test]
     fn analyze_itanium_classes_resolves_vmi_multiple_and_virtual_bases() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_vmi_rtti_test.elf");
+            .join("fixtures/x64_dyn_vmi_rtti_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load VMI RTTI test ELF");
         let analyzer = CppAnalyzer::new(&binary);
         let classes = analyzer.analyze_itanium_classes();
@@ -1267,7 +1267,7 @@ mod tests {
     #[test]
     fn to_inferred_types_names_all_vmi_bases_not_just_the_first() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_vmi_rtti_test.elf");
+            .join("fixtures/x64_dyn_vmi_rtti_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load VMI RTTI test ELF");
         let analyzer = CppAnalyzer::new(&binary);
         let inferred = analyzer.to_inferred_types();
@@ -1286,7 +1286,7 @@ mod tests {
     #[test]
     fn discover_vtable_functions_finds_the_virtual_functions_of_a_real_elf() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_vmi_rtti_test.elf");
+            .join("fixtures/x64_dyn_vmi_rtti_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load RTTI test ELF");
         let analyzer = CppAnalyzer::new(&binary);
         assert!(
@@ -1704,7 +1704,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // Real compiler output. `testdata/msvc_rtti_vtables.cpp` is built by
+    // Real compiler output. `fixtures/msvc_rtti_vtables.cpp` is built by
     // clang-cl and lld-link for the MSVC ABI (x86-32 and x64); the PDB
     // written next to each image names every vtable, locator and type
     // descriptor, which is an answer the loader's own reader did not produce.
@@ -1759,16 +1759,20 @@ mod tests {
 
     fn testdata(name: &str) -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(name)
     }
 
     /// The image without its PDB beside it, so no `??_R4` symbol reaches the
     /// loader and the structural scan is what finds the classes.
     fn load_without_pdb(name: &str) -> LoadedBinary {
+        // Two tests load the same fixture in one process; a shared directory
+        // let one delete it while the other was still reading it.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "fission-rtti-{}-{}",
+            "fission-rtti-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             name.replace('.', "_")
         ));
         std::fs::create_dir_all(&dir).unwrap();

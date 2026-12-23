@@ -306,7 +306,7 @@ A crash id is `crash-<n>-<kind>-<pc>`.
 - **No check script on main.** The task named
   `scripts/check_no_fission_analysis_dependency.sh`; **it does not exist on
   `main`**. Phase 2 adds the check as a test instead:
-  `crates/fission-fuzz/tests/dependency_boundary.rs`. It reads the workspace
+  `crates/fission-fuzz/tests/integration/invariants/dependency_boundary.rs`. It reads the workspace
   manifests (normal and build path dependencies; dev-dependencies excluded)
   and fails if:
   - fission-fuzz names a direct dependency outside the allowlist;
@@ -378,7 +378,7 @@ the out-of-process extension protocol over the CLI contract.)
    - PE behind planted-bug fixtures built from source (done:
      `planted_x64.exe`, `planted_x86_32.exe`, §12);
    - on PE, a `CreateFile`/`ReadFile` model that reads `--file` (done:
-     `planted_file_x64.exe`, `tests/pe_file.rs`);
+     `planted_file_x64.exe`, `tests/integration/pe_file.rs`);
    - on PE, a Windows HLE that dispatches faults to SEH handlers;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
@@ -392,7 +392,7 @@ The plan:
 
 - **Execs/s** on the small checked-in fixtures.
 - **Time to first crash**, in executions (not seconds), on a planted-bug
-  fixture built from source in the repo (`crates/fission-fuzz/testdata/src/
+  fixture built from source in the repo (`crates/fission-fuzz/fixtures/src/
   planted.c`, rebuilt by `build.sh`). The fixture hides a store to an
   unmapped address behind a four-byte magic (`F Z ! 0x7f`) checked one byte
   at a time.
@@ -443,7 +443,7 @@ coverage, corpus; `fission_cli fuzz planted_x64.elf {--name parse|--stdin}
 
 **AArch64, MEASURED.** `planted_aarch64.elf` is the same `planted.c`,
 built by clang 18 and LLD 18 (`--target=aarch64-linux-gnu`, same flags;
-`build.sh`). The acceptance tests in `tests/planted.rs` run on both
+`build.sh`). The acceptance tests in `tests/integration/planted.rs` run on both
 fixtures. Time to first crash, with the same command and seeds 0–19 as the
 x86-64 table:
 
@@ -537,7 +537,7 @@ with `FISSION_FUZZ_INPUT_FILE` set to `input.bin`: it opens that file with
 same address as in `planted_x64.exe`. With `--file input.bin` and the same
 command and seeds it finds the planted store on 20/20 seeds at exec 774,
 the same as `planted_x64.exe` on `--stdin`, with no emulator stops.
-`tests/pe_file.rs` checks that, and that the same budget on stdin or another
+`tests/integration/pe_file.rs` checks that, and that the same budget on stdin or another
 file name finds nothing.
 
 **Word compares and a checksum, MEASURED.** `planted.c` checks its magic
@@ -585,7 +585,7 @@ Minimization does not reach the 12-byte minimum here. The checksum ties
 bytes 4..8 to the body's length, so no single deletion keeps the input
 crashing. Minimization stopped at 16 bytes: `BUG!` followed by four zero
 bytes, with the checksum of that body. The acceptance tests
-(`tests/gated.rs`) therefore check the minimized input against all three
+(`tests/integration/gated.rs`) therefore check the minimized input against all three
 gates rather than against one byte string.
 
 **MEASURED binary size** (`cargo build -p fission-cli --release --locked`,

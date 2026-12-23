@@ -24,7 +24,7 @@ export CFLAGS_wasm32_wasip1=--sysroot=/path/to/wasi-sysroot
 cargo build --release -p fission-wasm --target wasm32-wasip1
 node crates/fission-wasm/tests/node/smoke.mjs \
   target/wasm32-wasip1/release/fission_wasm.wasm \
-  crates/fission-dir/testdata/ground_truth_fixture.elf
+  crates/fission-dir/fixtures/ground_truth_fixture.elf
 ```
 
 `FISSION_WASM_PROCESSORS` (comma separated, default `x86`) chooses which
@@ -87,7 +87,7 @@ session` prints, from the same functions
 
 | Op | Fields | Does |
 |---|---|---|
-| `emu.create` | `args`, `record_interval` (default 64) | Launches the loaded binary in the emulator, with time-travel recording on |
+| `emu.create` | `args`, `stdin` (hex), `record_interval` (default 64) | Launches the loaded binary in the emulator, with time-travel recording on. `stdin` is the guest's standard input as hex, applied before the first instruction; an empty string is immediate end-of-file, no `stdin` keeps the default |
 | `emu.set_breakpoint` / `emu.remove_breakpoint` | `address` | Sets or removes a software breakpoint |
 | `emu.step` / `emu.step_over` | none | Runs and reports `pc`, `step` and `stop` |
 | `emu.continue` | optional `budget` | Runs and reports `pc`, `step` and `stop`. With `budget`, stops after that many instructions with `stop` = `instruction-budget`; the session has no limit otherwise |
@@ -95,7 +95,13 @@ session` prints, from the same functions
 | `emu.reverse_step` | none | Seeks to one instruction before the current position |
 | `emu.seek` | `step` | Seeks to an instruction count |
 | `emu.read_regs` | none | Returns registers as lowercase names with `0x` values |
-| `emu.read_mem` | `address`, `size` | Returns the bytes as a hex string |
+| `emu.read_mem` | `address`, `size`, optional `partial` | Returns the bytes as a hex string. With `partial`, an unmapped byte is `??` and `unmapped` lists the missing `[start, end)` ranges instead of the read failing. A `size` over 1 MiB is an error for both, as in the CLI (`fission_dynamic::debug::session_json::MAX_READ_BYTES`) |
+| `emu.backtrace` | none | The call stack, innermost first (`debug session` `backtrace`) |
+| `emu.output` | none | The guest's stdout and stderr (`output`) |
+| `emu.maps` | none | The guest's memory mappings (`maps`) |
+| `emu.set_watchpoint` / `emu.remove_watchpoint` | `address`, `size`, `kind` (`write` default, `read`, `access`) / `address` | `mem-bp` / `rm-mem-bp`. A write by a libc stub counts, and the hit names the stub as `procedure` |
+| `emu.step_out` | optional `budget` | Runs to the end of the current function (`step-out`), with `continue`'s `budget` |
+| `emu.reverse_continue` | optional `budget` | Runs backwards to the last write to a watched range (`reverse-continue`): `outcome` is `hit`, `no_write` or `history_truncated`, and a `hit` names the writer. `budget` caps the instructions the search re-executes (default 100,000,000, the CLI's); a search that needs more is an error and the machine stays put |
 | `emu.set_reg` | `name`, `value` | Writes a register (an error if the machine has no register by that name) |
 | `emu.write_mem` | `address`, `bytes` (hex) | Writes memory |
 | `emu.state` | none | Returns status, thread, `pc` and the last stop |
@@ -105,6 +111,14 @@ Stepping back after one replays the edited machine, and seeking to before one
 undoes it.
 
 `emu.create` launches the bytes as they are at that moment, patches included.
+
+The session is strict about libc: a call to a library function the emulator
+has no stub for stops the run with `stop` = `unimplemented:<name>` and an
+`unimplemented_call` event whose `address` is the guest `call` instruction. It
+does not return 0, and `emu.continue` stops there again. `emu.reverse_continue`
+and the watchpoint ops are described, with their answers, under "Inspecting an
+emulator session" in `docs/CLI.md`. x86-64 Linux is the tested configuration;
+other architectures and PE guests are experimental.
 
 ### Patch ops
 
@@ -234,6 +248,9 @@ every path lookup the module makes, and fails on any of these:
 
 - One loaded program, its project and patches, and one emulator session per
   instance. `load` replaces all of them. Run more instances for more programs.
+- The emulator session has no wall-clock limit unless `emu.continue` is given a
+  `budget`, and `emu.reverse_continue` re-executes at most 100,000,000
+  instructions by default. `emu.read_mem` answers at most 1 MiB.
 - No analysis-database sidecar read from beside the binary: the module has no
   path. The project comes and goes as text (`db.import`, `db.export`). FID
   signature packs are not embedded.
@@ -292,7 +309,41 @@ Linear memory after the smoke run: 407,764,992 bytes. The module reserves a
 tier and 256 ground-truth runs took 700 and 741 ms. On all 21 functions of
 the fixture, the module's `verify` answer equals the native
 `fission_cli verify --json` output field for field. On a 1 MB Go binary
-(`crates/fission-loader/testdata/go_hello_linux_amd64.elf`) the first
+(`crates/fission-loader/fixtures/go_hello_linux_amd64.elf`) the first
 `verify` of `main.main` (ground truth, 16 runs) took 866 ms and the second
 12 ms, the part that is not kept; the answers on 17 of its functions, asked
 in turn of one loaded program, equal the native command's.
+
+## Testing
+
+```bash
+cargo nextest run -p fission-wasm
+```
+
+The native tests drive the module's `handle` entry point, so they run
+without a wasm toolchain:
+
+- `tests/integration.rs`: the contract on the checked-in fixture. The
+  analysis ops answer with the CLI's payloads, `verify` answers with the
+  object `fission_cli verify --addr --json` prints, and an emulator session
+  runs `sum_bytes(buf, 5)` with a breakpoint, a step, a step back and
+  memory and register reads; the debugger ops (`emu.backtrace`, `emu.output`,
+  `emu.maps`, watchpoints, `emu.reverse_continue`, `emu.read_mem` with
+  `partial`) are compared with what `fission_cli debug --emulator session`
+  prints (the comparison lives in `fission-cli`'s tests). Bad requests, failed loads and run budgets are
+  error answers, not panics.
+- `tests/boundary.rs`: a `load` whose embedded resource fails the CLI's
+  resource check answers with an error. It is its own test binary because
+  the override it sets is process-wide.
+- `tests/node/smoke.mjs`: the same sequences under node's WASI against the
+  wasm build (see [Build](#build)); CI runs it.
+
+## Verification obligations
+
+| Level | Applies as |
+|---|---|
+| L0 | `cargo fmt --check`, `cargo clippy -p fission-wasm` (native) and the `wasm32-wasip1` build CI runs |
+| L1 | `tests/integration.rs`, `tests/boundary.rs` |
+| L2 | the size, memory and time figures above, measured by hand |
+| L3 | the module parses untrusted requests and binaries; it exports raw-pointer C functions, so its ABI boundary is the `unsafe` surface; no fuzz target yet |
+| L4 | `tests/node/smoke.mjs` under node's WASI in CI, and Fission Studio over the deployed module |

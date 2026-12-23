@@ -7,7 +7,7 @@ use std::process::Command;
 
 fn decompile_caller() -> String {
     let fixture = format!(
-        "{}/../fission-sleigh/testdata/x64_stale_arg_register.elf",
+        "{}/../fission-sleigh/fixtures/x64_stale_arg_register.elf",
         env!("CARGO_MANIFEST_DIR")
     );
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))

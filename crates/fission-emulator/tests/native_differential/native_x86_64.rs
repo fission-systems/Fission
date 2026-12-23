@@ -72,6 +72,10 @@ pub fn build_stub(insn: &[u8]) -> Stub {
 /// Linux's x86-64 code pages are plain mappings: flip them writable, write,
 /// flip them back, so the guest cannot write the stub (Fission maps it RX).
 pub unsafe fn write_code(code: *mut u8, page: &[u8]) {
+    // SAFETY: `code` is the `REGION_LEN` mapping owned by the runner and `page.len()` fits in it
+    // (caller contract); `page` is a Rust slice outside that mapping, so the ranges cannot overlap.
+    // The `mprotect` results are not checked: a failed protection change would surface as a fault
+    // on the copy.
     unsafe {
         libc::mprotect(
             code as *mut c_void,
@@ -137,6 +141,8 @@ const GREG_OF: [i32; 16] = [
 ];
 
 pub unsafe fn ctx_pc(ctx: *mut c_void) -> u64 {
+    // SAFETY: `ctx` is the `ucontext_t` the kernel passes to an `SA_SIGINFO` handler (caller
+    // contract), valid and readable for the handler's duration. `REG_RIP` is within `gregs`.
     unsafe {
         let uc = ctx as *mut libc::ucontext_t;
         (*uc).uc_mcontext.gregs[libc::REG_RIP as usize] as u64
@@ -144,6 +150,9 @@ pub unsafe fn ctx_pc(ctx: *mut c_void) -> u64 {
 }
 
 pub unsafe fn save_state(ctx: *mut c_void, out: &mut RawState) {
+    // SAFETY: as for `ctx_pc`, `ctx` is the handler's kernel-provided `ucontext_t`. `fpregs` is
+    // null-checked before use and otherwise points at the FP state saved in the same signal frame.
+    // Indices stay within `gregs` and `out`.
     unsafe {
         let uc = ctx as *mut libc::ucontext_t;
         let g = &(*uc).uc_mcontext.gregs;
@@ -165,6 +174,9 @@ pub unsafe fn save_state(ctx: *mut c_void, out: &mut RawState) {
 }
 
 pub unsafe fn resume_at_exit(ctx: *mut c_void, exit_pc: u64, host_sp: u64, control: u64) {
+    // SAFETY: as for `ctx_pc`, `ctx` is the handler's kernel-provided `ucontext_t`, which the
+    // kernel restores on return from the handler, so these writes redirect the interrupted thread
+    // to `exit_pc` with `host_sp`. `fpregs` is null-checked before `mxcsr` is written.
     unsafe {
         let uc = ctx as *mut libc::ucontext_t;
         let g = &mut (*uc).uc_mcontext.gregs;

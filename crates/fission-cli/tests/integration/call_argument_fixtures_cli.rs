@@ -3,11 +3,10 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-fn decompile(crate_dir: &str, fixture: &str, address: &str) -> String {
+fn decompile(fixture_dir: &str, fixture: &str, address: &str) -> String {
     let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join(crate_dir)
-        .join("testdata")
+        .join(fixture_dir)
         .join(fixture);
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["--no-db", "decomp"])
@@ -80,7 +79,11 @@ fn fwritex_keeps_its_three_declared_arguments() {
     // `__fwritex(const unsigned char *, size_t, FILE *)` takes three
     // arguments; the spill of r10 is not a fourth, and the unnamed merge of
     // rdi must not drop the other two or pass rdi's entry value.
-    let code = decompile("fission-loader", "x64_dyn_split_debug_test.elf", "0x400900");
+    let code = decompile(
+        "fission-loader/fixtures",
+        "x64_dyn_split_debug_test.elf",
+        "0x400900",
+    );
     let calls = call_arguments(&code, "__fwritex");
     assert!(!calls.is_empty(), "{code}");
     for args in &calls {
@@ -94,7 +97,11 @@ fn conditional_overwrite_condition_reads_no_flag_variables() {
     // static_init_tls: `lea rdi, builtin_tls; cmp size, 336; jbe 1f; ...
     // mov rdi, rax; 1: call __copy_tls` -- the argument is a select on the
     // branch's condition, which must not make CF/ZF variables.
-    let code = decompile("fission-loader", "x64_dyn_split_debug_test.elf", "0x402dc0");
+    let code = decompile(
+        "fission-loader/fixtures",
+        "x64_dyn_split_debug_test.elf",
+        "0x402dc0",
+    );
     assert!(code.contains("__copy_tls("), "{code}");
     assert!(
         !code.contains("cf = ") && !code.contains("zf = "),
@@ -107,6 +114,10 @@ fn aarch64_float_helper_does_not_return_an_integer_call_result() {
     // 0x102fe5c ends `fcvt h0, s0; ret`: it returns in v0. x0 there holds
     // the result of the integer call `bl 0x102c010`, so `return x0` passes
     // that call's result as the function's float return value.
-    let code = decompile("fission-emulator", "aarch64_control_flow.elf", "0x102fe5c");
+    let code = decompile(
+        "fission-emulator/fixtures",
+        "aarch64_control_flow.elf",
+        "0x102fe5c",
+    );
     assert!(!code.contains("return x0;"), "{code}");
 }

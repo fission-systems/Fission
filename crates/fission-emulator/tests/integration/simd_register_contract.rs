@@ -20,8 +20,13 @@ const CODE: u64 = 0x5000_0000;
 const DATA: u64 = 0x5001_0000;
 
 fn x64_machine(code: &[u8], count: u64) -> Emulator {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+    x86_machine("x64_static_printf_malloc.elf", code, count)
+}
+
+fn x86_machine(fixture: &str, code: &[u8], count: u64) -> Emulator {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -51,7 +56,7 @@ fn x64_machine(code: &[u8], count: u64) -> Emulator {
 }
 
 fn aarch64_machine(code: &[u8], count: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -223,6 +228,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         0xBE,
     ];
     let mut native_ext_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from `in_ext` and writes 16 bytes to `native_ext_out`, both
+    // live 16-byte locals; `v0` is declared clobbered, the stack is untouched (`nostack`), and the
+    // NEON instructions need no privilege.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{inp}]",
@@ -258,6 +266,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         in_v2[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
     }
     let mut native_xtn_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from each of `in_v0`, `in_v1` and `in_v2` and writes 16 bytes
+    // to `native_xtn_out`, all live 16-byte locals; `v0`-`v2` are declared clobbered, and the
+    // saturating narrows may set FPSR.QC, which the default asm options allow.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{v0}]",
@@ -882,6 +893,102 @@ fn live_mxcsr_controls_addsd_rounding_and_inexact_status() {
 }
 
 #[test]
+fn mxcsr_daz_reads_a_denormal_source_as_zero_and_raises_no_denormal_flag() {
+    // mulsd xmm0,xmm1 with xmm0 = the smallest denormal, xmm1 = 2.0.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &1u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x4000000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    // Without DAZ the denormal is a real operand: 2 * 2^-1074, DE raised.
+    assert_eq!(run(0x1f80), (2u64.to_le_bytes().to_vec(), 0x1f80 | 0x2));
+    // With DAZ it is a zero: the product is 0 and nothing is flagged.
+    assert_eq!(
+        run(0x1f80 | (1 << 6)),
+        (0u64.to_le_bytes().to_vec(), 0x1f80 | (1 << 6))
+    );
+}
+
+#[test]
+fn mxcsr_ftz_flushes_a_tiny_result_to_zero_and_sets_underflow_and_inexact() {
+    // mulsd xmm0,xmm1: 2^-1022 (smallest normal) * 0.5 = 2^-1023, a denormal.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &0x0010000000000000u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x3fe0000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    assert_eq!(
+        run(0x1f80),
+        (0x0008000000000000u64.to_le_bytes().to_vec(), 0x1f80)
+    );
+    assert_eq!(
+        run(0x1f80 | (1 << 15)),
+        (
+            0u64.to_le_bytes().to_vec(),
+            0x1f80 | (1 << 15) | 0x10 | 0x20
+        )
+    );
+}
+
+/// DAZ is modelled only for the arithmetic that runs in the FP environment.
+/// The other ops that read an FP source (compares, roundings, the host-math
+/// userops) stop on a denormal source under DAZ instead of answering for
+/// the unflushed value; without DAZ, or with no denormal, they run.
+#[test]
+fn mxcsr_daz_stops_unmodelled_fp_ops_on_a_denormal_source() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let run = |code: &[u8], mxcsr: u64, xmm0: &[u64], xmm1: &[u64]| {
+        let mut emu = x64_machine(code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(xmm0));
+        write_reg(&mut emu, "xmm1", &qwords(xmm1));
+        emu.run().is_ok()
+    };
+    const DAZ: u64 = 1 << 6;
+    let one = 0x3ff0000000000000u64;
+    // ucomisd xmm0,xmm1: p-code compares.
+    let ucomisd = [0x66, 0x0f, 0x2e, 0xc1];
+    assert!(run(&ucomisd, 0x1f80, &[1, 0], &[0, 0]));
+    assert!(!run(&ucomisd, 0x1f80 | DAZ, &[1, 0], &[0, 0]));
+    assert!(run(&ucomisd, 0x1f80 | DAZ, &[one, 0], &[0, 0]));
+    // minpd xmm0,xmm1: a host-math userop; the denormal is in the upper lane.
+    let minpd = [0x66, 0x0f, 0x5d, 0xc1];
+    assert!(run(&minpd, 0x1f80, &[one, 1], &[one, one]));
+    assert!(!run(&minpd, 0x1f80 | DAZ, &[one, 1], &[one, one]));
+    assert!(run(&minpd, 0x1f80 | DAZ, &[one, one], &[one, one]));
+}
+
+/// FTZ is refused on host-math userops whose result can be tiny.
+#[test]
+fn mxcsr_ftz_stops_a_host_math_divide() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    // divpd xmm0,xmm1
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&[0x66, 0x0f, 0x5e, 0xc1], 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(&[0x3ff0000000000000; 2]));
+        write_reg(&mut emu, "xmm1", &qwords(&[0x4000000000000000; 2]));
+        emu.run().is_ok()
+    };
+    assert!(run(0x1f80));
+    assert!(!run(0x1f80 | (1 << 15)));
+}
+
+#[test]
 fn live_fpcr_controls_fadd_and_preserves_fpsr_sticky_state() {
     // fadd d0,d0,d1; same halfway case, Arm's upward encoding differs.
     let mut emu = aarch64_machine(&0x1e612800u32.to_le_bytes(), 1);
@@ -1302,4 +1409,415 @@ fn x87_other_arithmetic_obeys_single_precision_with_extended_exponents() {
         assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), flags);
         assert_eq!(emu.read_register_u64("C1").unwrap(), (flags >> 9) & 1);
     }
+}
+
+#[test]
+fn x87_stack_top_tags_and_logical_views_follow_native_transitions() {
+    // FNINIT, FLD1, FLDZ, FXCH ST1, FSTP ST1, FINCSTP, FDECSTP, FFREE ST0.
+    // Each prefix is run independently so the checks observe every boundary.
+    let code = [
+        0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xc9, 0xdd, 0xd9, 0xd9, 0xf7, 0xd9, 0xf6, 0xdd,
+        0xc0,
+    ];
+    let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    for (count, top, tags, live_one) in [
+        (1, 0, 0xffff, None),
+        (2, 7, 0x3fff, Some("ST0")),
+        (3, 6, 0x1fff, Some("ST1")),
+        (4, 6, 0x4fff, Some("ST0")),
+        (5, 7, 0x3fff, Some("ST0")),
+        (6, 0, 0x3fff, Some("ST7")),
+        (7, 7, 0x3fff, Some("ST0")),
+        (8, 7, 0xffff, None),
+    ] {
+        let mut emu = x64_machine(&code, count);
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+        emu.run().unwrap();
+        assert_eq!(
+            (emu.read_register_u64("FPUStatusWord").unwrap() >> 11) & 7,
+            top,
+            "instruction {count}"
+        );
+        assert_eq!(
+            emu.read_register_u64("FPUTagWord").unwrap(),
+            tags,
+            "instruction {count}"
+        );
+        if let Some(reg) = live_one {
+            assert_eq!(read_reg(&mut emu, reg, 10), one[..10]);
+        }
+    }
+}
+
+#[test]
+fn x87_stack_tags_follow_arithmetic_free_and_non_normal_loads() {
+    // FNINIT; FLD1; FLD1; FSUBP ST1,ST0. The surviving R7 becomes zero.
+    let mut emu = x64_machine(&[0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xe8, 0xde, 0xe9], 4);
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x7fff);
+    assert_eq!(
+        (emu.read_register_u64("FPUStatusWord").unwrap() >> 11) & 7,
+        7
+    );
+    assert_eq!(read_reg(&mut emu, "ST0", 10), [0; 10]);
+
+    // FFREE ST1 only clears physical R7; R6 is still zero.
+    let mut emu = x64_machine(&[0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xee, 0xdd, 0xc1], 4);
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xdfff);
+    assert_eq!(
+        (emu.read_register_u64("FPUStatusWord").unwrap() >> 11) & 7,
+        6
+    );
+
+    // FLD m80 [rax]: an extended infinity receives the special tag.
+    let mut emu = x64_machine(&[0xdb, 0xe3, 0xdb, 0x28], 2);
+    let inf = ((0x7fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    emu.write_register_u64("RAX", DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &inf[..10]).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xbfff);
+    assert_eq!(read_reg(&mut emu, "ST0", 10), inf[..10]);
+}
+
+#[test]
+fn x87_compare_does_not_erase_top_or_existing_sticky_status() {
+    // FLD1; FLDZ; FCOM ST1; FNSTSW AX.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0xd9, 0xee, 0xd8, 0xd1, 0xdf, 0xe0], 4);
+    emu.write_register_u64("FPUStatusWord", 0x20).unwrap();
+    emu.run().unwrap();
+    // Zero < one => C0. TOP is 6, the existing precision sticky flag remains.
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3120);
+    assert_eq!(emu.read_register_u64("AX").unwrap(), 0x3120);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x1fff);
+}
+
+#[test]
+fn x87_fldenv_top_change_preserves_physical_register_values() {
+    // FLD1; FLDZ; FLDENV [rax]. Restore TOP=7 without loading data registers.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0x20], 3);
+    let mut env = [0u8; 28];
+    env[..2].copy_from_slice(&0x037fu16.to_le_bytes());
+    env[4..6].copy_from_slice(&0x3a20u16.to_le_bytes());
+    env[8..10].copy_from_slice(&0x1fffu16.to_le_bytes());
+    emu.write_register_u64("RAX", DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &env).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3a20);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x1fff);
+    assert_eq!(emu.read_register_u64("C1").unwrap(), 1);
+    let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    assert_eq!(read_reg(&mut emu, "ST0", 10), one[..10]);
+    assert_eq!(read_reg(&mut emu, "ST7", 10), [0; 10]);
+}
+
+#[test]
+fn x87_finit_resets_metadata_without_discarding_physical_data() {
+    // FLD1; FLDZ; FNINIT; FLDENV [rax] with the original TOP/tag.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0xd9, 0xee, 0xdb, 0xe3, 0xd9, 0x20], 4);
+    let mut env = [0u8; 28];
+    env[..2].copy_from_slice(&0x037fu16.to_le_bytes());
+    env[4..6].copy_from_slice(&0x3000u16.to_le_bytes());
+    env[8..10].copy_from_slice(&0x1fffu16.to_le_bytes());
+    emu.write_register_u64("RAX", DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &env).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3000);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x1fff);
+    let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    assert_eq!(read_reg(&mut emu, "ST0", 10), [0; 10]);
+    assert_eq!(read_reg(&mut emu, "ST1", 10), one[..10]);
+}
+
+#[test]
+fn x87_masked_and_unmasked_stack_overflow_match_native_state() {
+    for (control, status, tags, top) in [(0x037f, 0x3a41, 0x8000, 7), (0x037e, 0x82c1, 0, 0)] {
+        let mut code = vec![];
+        for _ in 0..9 {
+            code.extend([0xd9, 0xe8]); // FLD1
+        }
+        code.extend([0xdf, 0xe0]); // FNSTSW AX is non-waiting.
+        let mut emu = x64_machine(&code, 10);
+        emu.write_register_u64("FPUControlWord", control).unwrap();
+        emu.run().unwrap();
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), status);
+        assert_eq!(emu.read_register_u64("AX").unwrap(), status);
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), tags);
+        assert_eq!((status >> 11) & 7, top);
+        assert_eq!(emu.read_register_u64("C1").unwrap(), 1);
+        let expected = if control & 1 == 1 {
+            (0xffffu128 << 64) | 0xc000000000000000
+        } else {
+            (0x3fffu128 << 64) | 0x8000000000000000
+        };
+        assert_eq!(read_reg(&mut emu, "ST0", 10), expected.to_le_bytes()[..10]);
+    }
+}
+
+#[test]
+fn x87_empty_register_load_and_extended_store_follow_exception_mask() {
+    for (control, load_status, load_tags, store_status) in [
+        (0x037f, 0x3841, 0xbfff, 0x0841),
+        (0x037e, 0x80c1, 0xffff, 0x80c1),
+    ] {
+        let indefinite = ((0xffffu128 << 64) | 0xc000000000000000).to_le_bytes();
+        // FLD ST0 with all tags empty.
+        let mut emu = x64_machine(&[0xd9, 0xc0], 1);
+        emu.write_register_u64("FPUControlWord", control).unwrap();
+        emu.run().unwrap();
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), load_status);
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), load_tags);
+        if control & 1 == 1 {
+            assert_eq!(read_reg(&mut emu, "ST0", 10), indefinite[..10]);
+        }
+
+        // FSTP m80 [rax] with empty ST0: masked writes indefinite and pops;
+        // unmasked does not write or pop.
+        let mut emu = x64_machine(&[0xdb, 0x38], 1);
+        emu.write_register_u64("FPUControlWord", control).unwrap();
+        emu.write_register_u64("RAX", DATA).unwrap();
+        let ram = emu.state.ram_space();
+        emu.state.write_space(ram, DATA, &[0x5a; 10]).unwrap();
+        emu.run().unwrap();
+        assert_eq!(
+            emu.read_register_u64("FPUStatusWord").unwrap(),
+            store_status
+        );
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+        let expected = if control & 1 == 1 {
+            indefinite[..10].to_vec()
+        } else {
+            vec![0x5a; 10]
+        };
+        assert_eq!(emu.state.read_space(ram, DATA, 10).unwrap(), expected);
+    }
+}
+
+#[test]
+fn x87_unmasked_stack_fault_is_deferred_until_waiting_instruction() {
+    // FLD ST0 (empty); FNSTSW AX; WAIT. The first two instructions
+    // execute, #MF is reported only when WAIT tests the pending state.
+    let mut emu = x64_machine(&[0xd9, 0xc0, 0xdf, 0xe0, 0x9b], 3);
+    emu.write_register_u64("FPUControlWord", 0x037e).unwrap();
+    let error = emu.run().unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<fission_emulator::GuestTrap>(),
+        Some(&fission_emulator::GuestTrap::X87FloatingPoint {
+            pc: CODE + 4,
+            status: 0x80c1,
+        })
+    );
+    assert_eq!(emu.read_register_u64("AX").unwrap(), 0x80c1);
+
+    // FNCLEX is non-waiting: clear pending state then WAIT succeeds.
+    let mut emu = x64_machine(&[0xd9, 0xc0, 0xdb, 0xe2, 0x9b, 0xd9, 0xe8], 4);
+    emu.write_register_u64("FPUControlWord", 0x037e).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3800);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x3fff);
+}
+
+#[test]
+fn x87_fxsave64_fxrstor64_roundtrip_legacy_fp_state() {
+    // FXSAVE64 [rax]; FNINIT; PXOR XMM0,XMM0; FXRSTOR64 [rax].
+    let code = [
+        0x48, 0x0f, 0xae, 0x00, 0xdb, 0xe3, 0x66, 0x0f, 0xef, 0xc0, 0x48, 0x0f, 0xae, 0x08,
+    ];
+    let mut emu = x64_machine(&code, 4);
+    let ram = emu.state.ram_space();
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.state.write_space(ram, DATA, &[0xa5; 512]).unwrap();
+    for (name, val) in [
+        ("FPUControlWord", 0x077f),
+        ("FPUStatusWord", 0x3000),
+        ("FPUTagWord", 0x1fff),
+        ("FPULastInstructionOpcode", 0x123),
+        ("FPUInstructionPointer", 0x1122334455667788),
+        ("FPUDataPointer", 0x8877665544332211),
+        ("MXCSR", 0x3f80),
+    ] {
+        emu.write_register_u64(name, val).unwrap();
+    }
+    let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    write_reg(&mut emu, "ST0", &[0; 10]);
+    write_reg(&mut emu, "ST1", &one[..10]);
+    for i in 2..8 {
+        write_reg(&mut emu, &format!("ST{i}"), &[i as u8; 10]);
+    }
+    for i in 0..16 {
+        write_reg(&mut emu, &format!("XMM{i}"), &[0x40 + i as u8; 16]);
+    }
+    write_reg(&mut emu, "YMM0", &[0x40; 32]);
+    let before = emu.snapshot_legacy_fp().unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.snapshot_legacy_fp().unwrap(), before);
+    assert_eq!(read_reg(&mut emu, "YMM0", 32), [0x40; 32]);
+    let image = emu.state.read_space(ram, DATA, 512).unwrap();
+    assert_eq!(&image[..8], &[0x7f, 0x07, 0, 0x30, 0xc0, 0, 0x23, 1]);
+    assert_eq!(&image[8..16], &0x1122334455667788u64.to_le_bytes());
+    assert_eq!(&image[32..42], &[0; 10]);
+    assert_eq!(&image[48..58], &one[..10]);
+    assert_eq!(&image[160..176], &[0x40; 16]);
+    assert_eq!(&image[400..416], &[0x4f; 16]);
+    assert_eq!(&image[416..], &[0xa5; 96]);
+}
+
+#[test]
+fn x87_fxsave_fxrstor_legacy_pointer_layout_in_long_mode() {
+    let mut emu = x64_machine(&[0x0f, 0xae, 0, 0x0f, 0xae, 8], 2);
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.write_register_u64("FPUInstructionPointer", 0x1122334455667788)
+        .unwrap();
+    emu.write_register_u64("FPUDataPointer", 0x8877665544332211)
+        .unwrap();
+    emu.write_register_u64("FPUPointerSelector", 0x23).unwrap();
+    emu.write_register_u64("FPUDataSelector", 0x2b).unwrap();
+    emu.run().unwrap();
+    let ram = emu.state.ram_space();
+    let image = emu.state.read_space(ram, DATA, 32).unwrap();
+    assert_eq!(&image[8..16], &[0x88, 0x77, 0x66, 0x55, 0x23, 0, 0, 0]);
+    assert_eq!(&image[16..24], &[0x11, 0x22, 0x33, 0x44, 0x2b, 0, 0, 0]);
+    assert_eq!(
+        emu.read_register_u64("FPUInstructionPointer").unwrap(),
+        0x55667788
+    );
+    assert_eq!(emu.read_register_u64("FPUDataPointer").unwrap(), 0x44332211);
+}
+
+#[test]
+fn x87_fxrstor_invalid_mxcsr_and_unaligned_fxsave_do_not_commit() {
+    for (code, address) in [([0x0f, 0xae, 8], DATA), ([0x0f, 0xae, 0], DATA + 1)] {
+        let mut emu = x64_machine(&code, 1);
+        let ram = emu.state.ram_space();
+        let mut image = [0xa5; 512];
+        image[24..28].copy_from_slice(&0x80000000u32.to_le_bytes());
+        emu.state.write_space(ram, DATA, &image).unwrap();
+        emu.write_register_u64("RAX", address).unwrap();
+        let before = emu.snapshot_legacy_fp().unwrap();
+        let error = emu.run().unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<fission_emulator::GuestTrap>(),
+            Some(&fission_emulator::GuestTrap::X86GeneralProtection { pc: CODE })
+        );
+        assert_eq!(emu.snapshot_legacy_fp().unwrap(), before);
+        assert_eq!(emu.state.read_space(ram, DATA, 512).unwrap(), image);
+    }
+}
+
+#[test]
+fn x87_fxsave_fxrstor_32bit_eight_xmm_registers() {
+    let mut emu = x86_machine("linux_x86_32_abi.elf", &[0x0f, 0xae, 0, 0x0f, 0xae, 8], 2);
+    emu.write_register_u64("EAX", DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &[0xa5; 512]).unwrap();
+    emu.write_register_u64("FPUStatusWord", 0x3800).unwrap();
+    emu.write_register_u64("FPUTagWord", 0xbfff).unwrap();
+    write_reg(&mut emu, "ST0", &[0xff; 10]);
+    write_reg(&mut emu, "XMM7", &[0x57; 16]);
+    let before = emu.snapshot_legacy_fp().unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.snapshot_legacy_fp().unwrap(), before);
+    let image = emu.state.read_space(ram, DATA, 512).unwrap();
+    assert_eq!(image[4], 0x80);
+    assert_eq!(&image[272..288], &[0x57; 16]);
+    assert_eq!(&image[288..], &[0xa5; 224]);
+}
+
+#[test]
+fn x87_mmx_move_uses_physical_slots_and_emms_clears_tags() {
+    // FLD1; FLDZ; MOVQ MM2,[RAX]; FXSAVE64 [RBX]; EMMS.
+    let code = [
+        0xd9, 0xe8, 0xd9, 0xee, 0x0f, 0x6f, 0x10, 0x48, 0x0f, 0xae, 0x03, 0x0f, 0x77,
+    ];
+    let mut emu = x64_machine(&code, 5);
+    let ram = emu.state.ram_space();
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.write_register_u64("RBX", DATA + 16).unwrap();
+    emu.state
+        .write_space(ram, DATA, &0x1122334455667788u64.to_le_bytes())
+        .unwrap();
+    emu.run().unwrap();
+    let image = emu.state.read_space(ram, DATA + 16, 512).unwrap();
+    assert_eq!(&image[2..5], &[0, 0, 0xff]);
+    assert_eq!(
+        &image[64..74],
+        &[0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xff, 0xff]
+    );
+    assert_eq!(&image[144..154], &[0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap() & 0x3800, 0);
+    assert_eq!(read_reg(&mut emu, "ST2", 10), image[64..74]);
+}
+
+#[test]
+fn x87_mmx_source_only_and_packed_integer_write_have_physical_aliases() {
+    // FLD1; FLDZ; MOVQ [RAX],MM7 (source-only); PXOR MM7,MM7.
+    let mut emu = x64_machine(
+        &[0xd9, 0xe8, 0xd9, 0xee, 0x0f, 0x7f, 0x38, 0x0f, 0xef, 0xff],
+        4,
+    );
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.run().unwrap();
+    let ram = emu.state.ram_space();
+    assert_eq!(
+        emu.state.read_space(ram, DATA, 8).unwrap(),
+        0x8000000000000000u64.to_le_bytes()
+    );
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap() & 0x3800, 0);
+    assert_eq!(
+        read_reg(&mut emu, "ST7", 10),
+        [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
+    );
+
+    // EMMS resets TOP even if no MMX data instruction ran.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0x0f, 0x77], 2);
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap() & 0x3800, 0);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+    assert_eq!(
+        read_reg(&mut emu, "ST7", 10),
+        [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]
+    );
+}
+
+#[test]
+fn x87_strict_machine_snapshot_checks_upper_lanes_masks_and_raw_stack_state() {
+    let mut left = x64_machine(&[0xd9, 0xe8], 1);
+    let mut right = x64_machine(&[0xd9, 0xe8], 1);
+    left.run().unwrap();
+    right.run().unwrap();
+    let before = left.snapshot_x86_fp_machine().unwrap();
+    assert!(
+        before
+            .differences(&right.snapshot_x86_fp_machine().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    write_reg(&mut right, "ST7", &[0x5a; 10]);
+    let mut zmm = [0; 64];
+    zmm[63] = 0x19;
+    write_reg(&mut right, "ZMM31", &zmm);
+    right.write_register_u64("K7", 1 << 63).unwrap();
+    right.write_register_u64("MXCSR", 0x1f81).unwrap();
+    right.write_register_u64("C1", 1).unwrap();
+    let changes = before
+        .differences(&right.snapshot_x86_fp_machine().unwrap())
+        .unwrap();
+    assert_eq!(
+        changes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["MXCSR", "C1", "ST7", "ZMM31", "K7"]
+    );
+    assert_eq!(changes[3].after[63], 0x19);
+    assert_eq!(changes[4].after[7], 0x80);
+    // Refuse cross-mode comparisons instead of treating absent registers as zeros.
+    let mut x86 = x86_machine("linux_x86_32_abi.elf", &[0xd9, 0xe8], 1);
+    assert!(
+        before
+            .differences(&x86.snapshot_x86_fp_machine().unwrap())
+            .is_err()
+    );
 }

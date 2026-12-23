@@ -1,6 +1,9 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, hex, mz_ne, te, uf2, wasm},
+    formats::{
+        aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mdt, mz_ne, nes,
+        nro, nso, omf, pebble, psxexe, te, uf2, wasm,
+    },
     macho, pe,
 };
 use crate::prelude::*;
@@ -24,6 +27,25 @@ pub enum DetectedFormat {
     Te,
     Uf2,
     Wasm,
+    JavaClass,
+    Dex,
+    Omf,
+    PsxExe,
+    Dol,
+    Nro,
+    Cgc,
+    Mclf,
+    Gba,
+    GameBoy,
+    Nso,
+    Nes,
+    Pebble,
+    Avr,
+    Bios,
+    Ftab,
+    Gns1,
+    Mbn,
+    Mdt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,8 +66,6 @@ pub enum KnownUnsupportedLoaderFamily {
     JavaLoader,
     /// An Android DEX file.
     DexLoader,
-    /// A WebAssembly module (no SLEIGH processor to lift it with).
-    WebAssemblyLoader,
 }
 
 impl KnownUnsupportedLoaderFamily {
@@ -65,7 +85,6 @@ impl KnownUnsupportedLoaderFamily {
             Self::DecompileDebugXmlLoader => "DecompileDebugXmlLoader",
             Self::JavaLoader => "JavaLoader",
             Self::DexLoader => "DexLoader",
-            Self::WebAssemblyLoader => "WebAssemblyLoader",
         }
     }
 }
@@ -156,7 +175,7 @@ impl LoaderPipeline {
                 pe::PeLoader::parse_with_library_dirs(data, path, options.library_dirs)
             }
             DetectedFormat::Coff => coff::CoffLoader::parse(data, path),
-            DetectedFormat::Elf => elf::ElfLoader::parse(data, path),
+            DetectedFormat::Elf => elf::ElfLoader::parse_with_language(data, path, language),
             DetectedFormat::MachO => macho::MachoLoader::parse(data, path),
             DetectedFormat::IntelHex => {
                 hex::IntelHexLoader::parse_with_language(data, path, language)
@@ -170,6 +189,25 @@ impl LoaderPipeline {
             DetectedFormat::Te => te::TeLoader::parse(data, path),
             DetectedFormat::Uf2 => uf2::Uf2Loader::parse_with_language(data, path, language),
             DetectedFormat::Wasm => wasm::WasmLoader::parse(data, path),
+            DetectedFormat::JavaClass => java_class::JavaClassLoader::parse(data, path),
+            DetectedFormat::Dex => dex::DexLoader::parse(data, path),
+            DetectedFormat::Omf => omf::OmfLoader::parse(data, path),
+            DetectedFormat::PsxExe => psxexe::PsxExeLoader::parse(data, path),
+            DetectedFormat::Dol => dol::DolLoader::parse(data, path),
+            DetectedFormat::Nro => nro::NroLoader::parse(data, path),
+            DetectedFormat::Cgc => cgc::CgcLoader::parse(data, path),
+            DetectedFormat::Mclf => mclf::MclfLoader::parse(data, path),
+            DetectedFormat::Gba => gba::GbaLoader::parse(data, path),
+            DetectedFormat::GameBoy => gb::GameBoyLoader::parse(data, path),
+            DetectedFormat::Nso => nso::NsoLoader::parse(data, path),
+            DetectedFormat::Nes => nes::NesLoader::parse(data, path),
+            DetectedFormat::Pebble => pebble::PebbleLoader::parse(data, path),
+            DetectedFormat::Avr => avr::AvrLoader::parse(data, path),
+            DetectedFormat::Bios => bios::BiosLoader::parse(data, path),
+            DetectedFormat::Ftab => ftab::FtabLoader::parse_with_language(data, path, language),
+            DetectedFormat::Gns1 => ftab::Gns1Loader::parse_with_language(data, path, language),
+            DetectedFormat::Mbn => mbn::MbnLoader::parse_with_language(data, path, language),
+            DetectedFormat::Mdt => mdt::MdtLoader::parse(data, path),
         }
     }
 
@@ -197,8 +235,25 @@ impl LoaderPipeline {
         if looks_like_pe(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Pe));
         }
+        // Before generic ELF: an MDT descriptor is an ELF32 image whose first
+        // program header carries the Qualcomm layout type in p_flags.
+        if mdt::MdtLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mdt));
+        }
         if bytes.starts_with(b"\x7fELF") {
             return Ok(LoaderRoute::Executable(DetectedFormat::Elf));
+        }
+        if cgc::CgcLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Cgc));
+        }
+        if mclf::MclfLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mclf));
+        }
+        if gba::GbaLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Gba));
+        }
+        if gb::GameBoyLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::GameBoy));
         }
         if coff::CoffLoader::looks_like_coff_object(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Coff));
@@ -206,9 +261,10 @@ impl LoaderPipeline {
         // Before Mach-O: a class file begins with the universal magic too, and
         // was refused as `Not a Mach-O binary (magic: cafebabe)`.
         if looks_like_java_class(bytes) {
-            return Ok(LoaderRoute::KnownUnsupported(
-                KnownUnsupportedLoaderFamily::JavaLoader,
-            ));
+            return Ok(LoaderRoute::Executable(DetectedFormat::JavaClass));
+        }
+        if dex::DexLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dex));
         }
         if looks_like_macho(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::MachO));
@@ -218,6 +274,9 @@ impl LoaderPipeline {
         }
         if wasm::WasmLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Wasm));
+        }
+        if omf::OmfLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Omf));
         }
         if hex::IntelHexLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::IntelHex));
@@ -234,8 +293,46 @@ impl LoaderPipeline {
         if aout::UnixAoutLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::UnixAout));
         }
+        if psxexe::PsxExeLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::PsxExe));
+        }
+        if nro::NroLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Nro));
+        }
+        if nso::NsoLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Nso));
+        }
+        if nes::NesLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Nes));
+        }
+        if pebble::PebbleLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Pebble));
+        }
         if let Some(container) = containers::detect_container(bytes)? {
             return Ok(LoaderRoute::Container(container));
+        }
+        if ftab::FtabLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Ftab));
+        }
+        if ftab::Gns1Loader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Gns1));
+        }
+        // MBN has no magic; its version-3 header shape is strict enough to run
+        // after the container magics and before the headerless DOL check.
+        if mbn::MbnLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mbn));
+        }
+        // DOL has no magic; its shape check runs after the container magics
+        // so an archive that happens to fill the header fields is not taken
+        // for a headerless DOL.
+        if dol::DolLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dol));
+        }
+        if avr::AvrLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Avr));
+        }
+        if bios::BiosLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Bios));
         }
         if let Some(loader_family) = known_unsupported_loader_family(bytes) {
             return Ok(LoaderRoute::KnownUnsupported(loader_family));
@@ -290,15 +387,6 @@ fn looks_like_java_class(bytes: &[u8]) -> bool {
 }
 
 fn known_unsupported_loader_family(bytes: &[u8]) -> Option<KnownUnsupportedLoaderFamily> {
-    // `\0asm` component-model preamble (16-bit version and 16-bit layer 1);
-    // core modules (`\0asm\x01\0\0\0`) route through `WasmLoader`.
-    if bytes.len() >= 8
-        && bytes.starts_with(b"\0asm")
-        && bytes[4..8] != 1u32.to_le_bytes()
-        && bytes[6..8] == 1u16.to_le_bytes()
-    {
-        return Some(KnownUnsupportedLoaderFamily::WebAssemblyLoader);
-    }
     // `dex\n` + three version digits + NUL.
     if bytes.len() >= 8
         && bytes.starts_with(b"dex\n")
@@ -358,10 +446,9 @@ mod tests {
     fn class_dex_and_wasm_files_are_named_not_misread() {
         // Java 17 class file: minor 0, major 61.
         let class = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61, 0, 0x1d, 0x0a];
-        let err = LoaderPipeline::detect(&class).expect_err("class files do not load");
-        assert!(
-            format!("{err}").contains("UnsupportedLoaderFamily(JavaLoader)"),
-            "{err}"
+        assert_eq!(
+            LoaderPipeline::detect(&class).expect("class files route to JavaClassLoader"),
+            DetectedFormat::JavaClass
         );
 
         let wasm = *b"\0asm\x01\0\0\0\x01\x04";
@@ -369,14 +456,17 @@ mod tests {
             LoaderPipeline::detect(&wasm).expect("core wasm routes to WasmLoader"),
             DetectedFormat::Wasm
         );
-        // A component (version 0x0d, layer 1) as `wasm-tools` writes them.
+        // A component (version 0x0d, layer 1) as `wasm-tools` writes them is a
+        // container of core modules, not an image.
         let component = *b"\0asm\x0d\0\x01\0\x00\x0a";
-        let err = LoaderPipeline::detect(&component).expect_err("components do not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
+        let err = LoaderPipeline::detect(&component).expect_err("components are containers");
+        assert!(format!("{err}").contains("ContainerRequiresExtraction(WasmComponent)"));
 
         let dex = *b"dex\n035\0\0\0\0\0";
-        let err = LoaderPipeline::detect(&dex).expect_err("dex does not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(DexLoader)"));
+        assert_eq!(
+            LoaderPipeline::detect(&dex).expect("dex routes to DexLoader"),
+            DetectedFormat::Dex
+        );
 
         // A universal header with a plausible architecture count still routes
         // to Mach-O, whatever its slices turn out to hold.

@@ -259,7 +259,6 @@ fn opinion_cache_path() -> Option<PathBuf> {
         crate::core::utils::find_workspace_root("FISSION_ROOT")
             .map(|r| r.join("target").join("fission-core"))
     })?;
-    let _ = fs::create_dir_all(&cache_dir);
     Some(cache_dir.join("opinion_cache.v2.json"))
 }
 
@@ -289,11 +288,14 @@ impl OpinionSources {
             .iter()
             .map(|file| match file {
                 ResourceFile::File(path) => {
-                    let len = fs::file_len(path).unwrap_or(0);
-                    let modified = fs::modified(path)
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_nanos());
+                    let (len, modified) = fs::len_and_modified(path)
+                        .map(|(len, modified)| {
+                            let m = modified
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map_or(0, |d| d.as_nanos());
+                            (len, m)
+                        })
+                        .unwrap_or((0, 0));
                     (path.display().to_string(), len, modified)
                 }
                 ResourceFile::Embedded { bytes, .. } => by_content(file, bytes),
@@ -317,9 +319,14 @@ impl OpinionDatabase {
         let mut opinion_files = ghidra.files_with_extension("opinion");
         let specs_root = sleigh_specs_root();
         let languages_root = specs_root.join("languages");
-        let ldefs_paths = collect_files_with_extension(&languages_root, "ldefs");
-        let extra_opinions =
-            collect_extra_executable_opinion_files(&specs_root, &languages_root, &opinion_files);
+        // Single recursive walk collecting both `.ldefs` and `.opinion` files.
+        let (ldefs_paths, disk_opinions) = collect_ldefs_and_opinions(&languages_root);
+        let extra_opinions = filter_extra_executable_opinion_files(
+            &specs_root,
+            &languages_root,
+            &opinion_files,
+            disk_opinions,
+        );
         opinion_files.extend(extra_opinions.into_iter().map(ResourceFile::File));
         Self::load_from(
             &ghidra.describe(),
@@ -707,7 +714,7 @@ pub fn select_pe_load_spec(
     let primary = u32::from(machine).to_string();
     let expected = ExpectedLanguageFacts::new(bitness, "little");
     let source_desc = format!("PE Machine=0x{machine:04x}, is_64bit={is_64bit}");
-    select_from_opinion(
+    let primary_result = select_from_opinion(
         PE_LOADER_NAME,
         &primary,
         None,
@@ -724,9 +731,28 @@ pub fn select_pe_load_spec(
             expected,
             "PE",
             image_base,
-            source_desc,
+            source_desc.clone(),
         )
-    })
+    });
+    // Windows NT for Alpha AXP uses 32-bit PE headers (IMAGE_FILE_MACHINE_ALPHA = 0x0184)
+    // while the Alpha ISA specification defines 64-bit registers (`size="64"`).
+    if matches!(
+        primary_result,
+        Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+    ) && !is_64bit
+        && machine == 0x0184
+    {
+        return select_from_opinion(
+            PE_LOADER_NAME,
+            &primary,
+            None,
+            ExpectedLanguageFacts::new(64, "little"),
+            "PE",
+            image_base,
+            source_desc,
+        );
+    }
+    primary_result
 }
 
 /// Selects a COFF load specification from the machine type, bitness and image base.
@@ -788,29 +814,43 @@ pub fn select_elf_load_spec(
         }
     };
 
-    let primary = u32::from(machine).to_string();
+    let mut primary_keys = vec![u32::from(machine).to_string()];
+    let signed_machine = i16::from_ne_bytes(machine.to_ne_bytes());
+    if signed_machine < 0 {
+        // Ghidra's ELF loader reports e_machine as a signed 16-bit integer,
+        // so opinions for high machine IDs (e.g. TC32 0x8800 = -30720) may
+        // record a negative `primary` constraint.
+        primary_keys.push(signed_machine.to_string());
+    }
     let secondary = flags.to_string();
     let source_desc = format!(
         "ELF class={class}, data_encoding={data_encoding}, e_machine=0x{machine:04x}, e_flags=0x{flags:08x}"
     );
-    let primary_result = select_from_opinion(
-        ELF_LOADER_NAME,
-        &primary,
-        Some(&secondary),
-        ExpectedLanguageFacts::new(bitness, endian),
-        "ELF",
-        image_base,
-        source_desc.clone(),
-    );
-    if matches!(
-        primary_result,
-        Err(ArchitectureSelectionError::UnsupportedMachine { .. })
-    ) && class == ELFCLASS32
-        && ELF32_SIXTEEN_BIT_MACHINES.contains(&machine)
-    {
+    let mut primary_result = Err(ArchitectureSelectionError::UnsupportedMachine {
+        format: "ELF".to_string(),
+        machine: source_desc.clone(),
+    });
+    for key in &primary_keys {
+        primary_result = select_from_opinion(
+            ELF_LOADER_NAME,
+            key,
+            Some(&secondary),
+            ExpectedLanguageFacts::new(bitness, endian),
+            "ELF",
+            image_base,
+            source_desc.clone(),
+        );
+        if !matches!(
+            primary_result,
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ) {
+            return primary_result;
+        }
+    }
+    if class == ELFCLASS32 && ELF32_SIXTEEN_BIT_MACHINES.contains(&machine) {
         return select_from_opinion(
             ELF_LOADER_NAME,
-            &primary,
+            &primary_keys[0],
             Some(&secondary),
             ExpectedLanguageFacts::new(16, endian),
             "ELF",
@@ -1204,10 +1244,25 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
-fn collect_extra_executable_opinion_files(
+/// Resolve the preferred `compiler_spec_id` declared for `language_id` in the
+/// checked-in `.ldefs` definitions, preferring `"default"`, then `"gcc"`, then
+/// the first declared compiler ID.
+pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
+    let db = opinion_database().ok()?;
+    let lang = db.languages.iter().find(|lang| lang.id == language_id)?;
+    for preferred in ["default", "gcc"] {
+        if let Some(found) = lang.compiler_ids.iter().find(|id| id.as_str() == preferred) {
+            return Some(found.clone());
+        }
+    }
+    lang.compiler_ids.first().cloned()
+}
+
+fn filter_extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
     base_opinions: &[ResourceFile],
+    candidate_opinions: Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let covered: HashSet<String> = base_opinions
         .iter()
@@ -1216,7 +1271,7 @@ fn collect_extra_executable_opinion_files(
     let Some(allowed) = executable_candidate_processors(specs_root) else {
         return Vec::new();
     };
-    collect_files_with_extension(languages_root, "opinion")
+    candidate_opinions
         .into_iter()
         .filter(|path| {
             let Some(proc_name) = path
@@ -1279,8 +1334,9 @@ fn executable_candidate_processors(specs_root: &Path) -> Option<HashSet<String>>
     )
 }
 
-fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+fn collect_ldefs_and_opinions(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ldefs = Vec::new();
+    let mut opinions = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(path) = stack.pop() {
         let Ok(entries) = fs::read_dir(&path) else {
@@ -1292,18 +1348,18 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
             }
             if fs::is_dir(&path) {
                 stack.push(path);
-            } else if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext == extension)
-                .unwrap_or(false)
-            {
-                out.push(path);
+            } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+                match ext {
+                    "ldefs" => ldefs.push(path),
+                    "opinion" => opinions.push(path),
+                    _ => {}
+                }
             }
         }
     }
-    out.sort();
-    out
+    ldefs.sort();
+    opinions.sort();
+    (ldefs, opinions)
 }
 
 fn is_hidden_or_appledouble_file(path: &Path) -> bool {
@@ -1417,8 +1473,7 @@ mod tests {
         assert!(known.contains("PIC-24E:LE:24:default"));
         assert!(known.contains("6502:LE:16:default"));
         // Ghidra's own internal test architecture must not leak in (no
-        // checked-in compiled .sla for it -- see gdt_extract_structs.py's
-        // sibling investigation this session for the same Toy exclusion)
+        // checked-in compiled .sla for it)
         assert!(!known.iter().any(|id| id.starts_with("Toy")));
     }
 
@@ -1432,10 +1487,8 @@ mod tests {
         // would unpack the embedded tree into the user's cache.
         let checkout = crate::core::utils::find_workspace_root("FISSION_ROOT").expect("checkout");
         let opinions = GhidraData::Embedded.files_with_extension("opinion");
-        let ldefs = collect_files_with_extension(
-            &checkout.join("crates/fission-sleigh/specs/languages"),
-            "ldefs",
-        );
+        let (ldefs, _) =
+            collect_ldefs_and_opinions(&checkout.join("crates/fission-sleigh/specs/languages"));
         assert!(!opinions.is_empty() && !ldefs.is_empty());
         let scratch = fission_util::tempdir::tempdir().expect("tempdir");
         let embedded = GhidraData::Embedded.describe();
@@ -1504,10 +1557,9 @@ mod tests {
         fs::write(&hidden, "").expect("write hidden");
         fs::write(&appledouble, "\u{fffd}").expect("write appledouble");
 
-        assert_eq!(
-            collect_files_with_extension(dir.path(), "opinion"),
-            vec![visible]
-        );
+        let (ldefs, opinions) = collect_ldefs_and_opinions(dir.path());
+        assert!(ldefs.is_empty());
+        assert_eq!(opinions, vec![visible]);
     }
 
     #[test]
@@ -1695,6 +1747,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn preferred_compiler_spec_id_falls_back_from_default_to_gcc() {
+        assert_eq!(
+            preferred_compiler_spec_id("RISCV:LE:64:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("avr8:LE:16:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("6502:LE:16:default").as_deref(),
+            Some("default")
+        );
+    }
+
     /// The promoted imported set is data: `MANIFEST.sha256.json` says which
     /// processors came from Unlace, `compile-only-processors.txt` which of
     /// them stay out, and build.rs reads each language's processor from
@@ -1738,27 +1806,144 @@ mod tests {
         assert_eq!(
             promoted,
             [
+                "2650",
+                "4004",
+                "65816",
+                "78K0",
+                "8008",
+                "A29K",
+                "ADSP218x",
                 "AMDGPU",
+                "ARC",
                 "Allegrex",
                 "Alpha",
                 "Blackfin",
+                "C7x",
+                "CDP1802",
+                "CHIP8",
+                "CIL",
+                "CPython",
                 "CSKY",
                 "CellSPU",
+                "Clipper",
+                "Cortus",
+                "DSP56000",
+                "DSP56300",
                 "EBC",
+                "ESRL",
+                "EVM",
                 "EmotionEngine",
+                "Epiphany",
+                "F2MC16",
+                "F8",
+                "FR",
+                "FRV",
+                "FT32",
+                "H8500",
+                "HuC6280",
+                "IQ2000",
+                "JavaCard",
+                "JieLi",
+                "KR1878",
+                "KVX",
+                "KonamiCPU",
+                "LM32",
                 "Lanai",
+                "Lua",
                 "M32R",
+                "M6800",
+                "M740",
+                "M7700",
+                "M7900",
+                "M88000",
+                "MC68HC16",
+                "META",
+                "MMIX",
+                "MN102",
+                "MN103",
+                "MULTOS",
+                "MeP",
                 "MicroBlaze",
+                "Moxie",
+                "N64RSP",
+                "ND100",
+                "NFP",
+                "NS32000",
                 "NiosII",
+                "Nova",
+                "PDK",
+                "PDP11",
+                "PIC16F153xx",
                 "PRU",
+                "PXF",
+                "PicoBlaze",
+                "Propeller",
+                "R32C",
                 "RL78",
+                "ROMP",
                 "RX",
+                "Rabbit",
+                "RadeonF32",
+                "S12Z",
+                "S1C",
+                "S1C6200",
+                "S1C88",
+                "SAM8",
+                "SCMP",
                 "SH",
+                "SH4ALDSP",
+                "SH5",
+                "SHARC",
+                "SM83",
+                "SPC700",
+                "ST20",
+                "ST7",
+                "ST9",
+                "STM8",
+                "Si4440",
+                "StarCore",
+                "SuperFX",
+                "TC32",
+                "TILEGX",
+                "TILEPRO",
+                "TLCS870",
+                "TLCS90",
+                "TLCS900H",
+                "TMS320C1x",
+                "TMS320C24x",
+                "TMS320C2x",
+                "TMS320C3x",
+                "TMS320C54x",
+                "TMS34010",
+                "TMS9900",
+                "TeakLite",
+                "TopSM",
+                "Uxn",
+                "V60",
+                "V810",
+                "V8Ignition",
                 "VAX",
+                "VMU",
+                "VideoCore4",
+                "Visium",
+                "WE32100",
                 "Wasm",
+                "WonderSwan",
+                "XA",
+                "XaviX",
+                "Z380",
+                "Z8",
+                "Z8000",
+                "eZ80",
+                "i860",
+                "nanoMIPS",
                 "s390x",
                 "sBPF",
-                "xCORE"
+                "uPD7725",
+                "uPD7810",
+                "uPD78xx",
+                "unSP",
+                "xCORE",
             ]
         );
         let mut languages: Vec<&str> = fission_sleigh_specs::imported_languages()
@@ -1770,35 +1955,273 @@ mod tests {
         assert_eq!(
             languages,
             [
+                "21064:LE:64:nt",
+                "21064:LE:64:unix",
+                "21064:LE:64:vms",
+                "21164:LE:64:nt",
+                "21164:LE:64:unix",
+                "21164:LE:64:vms",
+                "21264:LE:64:nt",
                 "21264:LE:64:unix",
+                "21264:LE:64:vms",
+                "21364:LE:64:nt",
+                "21364:LE:64:unix",
+                "21364:LE:64:vms",
+                "21464:LE:64:nt",
+                "21464:LE:64:unix",
+                "21464:LE:64:vms",
+                "2650:BE:16:default",
+                "4004:LE:16:default",
+                "65816:LE:16:default",
+                "68HC16:BE:24:JTEC",
+                "68HC16:BE:24:cpu16",
+                "68HC16:BE:24:default",
+                "78K0:LE:16:default",
+                "78K0S:LE:16:default",
+                "8008:LE:16:default",
+                "8051:BE:24:si4440",
+                "88000:BE:32:default",
+                "ADSP218x:BE:16:default",
                 "AMDGPU:LE:64:GFX10",
+                "AMDGPU:LE:64:GFX10-W64",
+                "AMDGPU:LE:64:GFX11",
+                "AMDGPU:LE:64:GFX11-W64",
+                "AMDGPU:LE:64:GFX12",
+                "AMDGPU:LE:64:GFX12-W64",
+                "AMDGPU:LE:64:GFX9",
+                "AMDGPU:LE:64:GFX90A",
+                "AMDGPU:LE:64:GFX942",
+                "ARC:BE:32:ARCompact",
+                "ARC:BE:32:ARCv2",
+                "ARC:LE:32:ARCompact",
+                "ARC:LE:32:ARCv2",
                 "Allegrex:LE:32:default",
                 "Blackfin:LE:32:default",
+                "C7x:LE:64:C7100",
+                "C7x:LE:64:C7120",
+                "C7x:LE:64:C7504",
+                "C7x:LE:64:C7524",
+                "CDP1802:BE:16:SCRT",
+                "CDP1802:BE:16:default",
+                "CHIP8:BE:16:SCHIP",
+                "CHIP8:BE:16:VIP",
+                "CIL:LE:64:default",
+                "CPython:LE:32:3.12",
                 "CSKY:BE:32:v1",
+                "CSKY:BE:32:v2",
+                "CSKY:LE:32:ck810v",
+                "CSKY:LE:32:ck860",
+                "CSKY:LE:32:v1",
                 "CSKY:LE:32:v2",
+                "Cortus:LE:32:APS3",
+                "DSP56000:BE:16:DSP56156",
+                "DSP56000:BE:16:default",
+                "DSP56300:LE:24:default",
+                "DSP56300:LE:24:modulo",
+                "EBC:LE:32:default",
                 "EBC:LE:64:default",
+                "ESR-L:LE:20:default",
+                "EVM:BE:32:Cancun",
+                "F2MC:LE:24:default",
+                "F32:BE:64:default",
+                "F32:LE:64:default",
+                "F8:BE:16:F3850",
+                "F8:BE:16:F3870",
+                "F8:BE:16:MK3870",
+                "F8:BE:16:MK3873",
+                "F8:BE:16:default",
+                "FR:BE:32:default",
+                "FRV:BE:32:default",
+                "H8500:BE:16:minimum",
+                "H8500:BE:24:maximum",
+                "HD6301:BE:16:default",
+                "HuC6280:LE:16:default",
+                "JavaCard:BE:16:3.1",
+                "KCPSM3:BE:24:default",
+                "KCPSM6:BE:24:default",
+                "KONAMI:BE:16:default",
+                "KR1878:LE:16:default",
+                "KVX:LE:64:kv3-1",
+                "KVX:LE:64:kv3-2",
+                "LC8670:LE:8:VMU",
+                "LC8670:LE:8:VMU-dynamic",
+                "Lua:LE:32:5.1",
+                "Lua:LE:32:5.2",
+                "Lua:LE:32:5.3",
+                "Lua:LE:32:5.4",
                 "M32R:BE:32:default",
+                "M7700:LE:24:default",
+                "M7900:LE:24:DPR4",
+                "M7900:LE:24:default",
+                "MC6800:BE:16:default",
+                "MC6801:BE:16:default",
+                "MC68HC11:BE:16:default",
+                "MELPS740:LE:16:default",
+                "MELPS740:LE:16:muldiv",
+                "MELPS740:LE:16:wit",
+                "META:LE:32:default",
+                "MMIX:BE:64:default",
+                "MN102:BE:24:default",
+                "MULTOS:BE:16:MEL",
+                "MeP:BE:32:default",
+                "MeP:LE:32:default",
                 "MicroBlaze:BE:32:default",
+                "MicroBlaze:BE:64:default",
+                "MicroBlaze:LE:32:default",
+                "MicroBlaze:LE:64:default",
+                "ND100:BE:16:default",
+                "NFP:LE:32:ME28",
+                "NS32016:LE:32:NS32532",
+                "NS32016:LE:32:default",
+                "Nova:BE:16:default",
+                "PDP-11:LE:16:default",
+                "PIC-16:LE:16:PIC-16F153xx",
+                "PRU:LE:32:v0",
+                "PRU:LE:32:v1",
+                "PRU:LE:32:v2",
+                "PRU:LE:32:v3",
                 "PRU:LE:32:v4",
+                "PXF:BE:16:NSE-100",
+                "R32C:LE:32:default",
+                "RL78:LE:16:S2",
                 "RL78:LE:16:default",
+                "ROMP:BE:32:default",
+                "RSP:BE:32:default",
+                "RX:LE:32:RXv1",
+                "RX:LE:32:RXv2",
                 "RX:LE:32:RXv3",
+                "Rabbit2000:LE:16:default",
+                "Rabbit3000:LE:16:default",
+                "Rabbit4000:LE:16:default",
+                "Rabbit6000:LE:16:default",
+                "S12Z:BE:24:default",
+                "S1C17:LE:24:default",
+                "S1C33:LE:32:default",
+                "S1C6200:BE:16:default",
+                "S1C88:LE:16:default",
+                "SAM88RCRI:BE:16:default",
+                "SAM8:BE:16:default",
+                "SCMP:LE:16:default",
+                "SH4ALDSP:BE:32:default",
+                "SH4ALDSP:LE:32:default",
+                "SH5:BE:64:SHmedia",
+                "SH5:LE:64:SHmedia",
+                "SHARC:BE:32:214xx",
+                "SM83:LE:16:default",
                 "SPU:BE:32:default",
+                "ST20:LE:32:default",
+                "ST72:BE:16:default",
+                "ST7:BE:16:default",
+                "ST9:BE:16:default",
+                "ST9:BE:24:ST9+",
+                "STM8:BE:16:default",
+                "STM8:BE:24:default",
+                "StarCore:LE:32:SC140",
+                "SuperFX:LE:24:default",
+                "TC32:LE:32:default",
+                "TILEGX:LE:64:default",
+                "TILEPRO:LE:32:default",
+                "TLCS870:LE:16:default",
+                "TLCS870C:LE:16:default",
+                "TLCS900H:LE:32:default",
+                "TLCS90:LE:16:default",
+                "TMS320C1x:BE:16:default",
+                "TMS320C1x:LE:16:default",
+                "TMS320C2x:BE:16:default",
+                "TMS320C2x:LE:16:default",
+                "TMS320C3x:LE:32:default",
+                "TMS320C54x:BE:16:default",
+                "TMS320C5x:BE:16:default",
+                "TMS320C5x:LE:16:default",
+                "TMS320c24x:BE:16:default",
+                "TMS320c24x:LE:16:default",
+                "TMS9900:BE:16:default",
+                "Uxn:BE:16:default",
+                "V30MZ:LE:16:default",
+                "V60:LE:32:default",
+                "V810:LE:32:default",
+                "V8Ignition:LE:32:13.6",
                 "VAX:LE:32:default",
+                "WE32100:BE:32:default",
                 "Wasm:LE:32:default",
+                "XA:LE:24:default",
+                "XA:LE:24:page0",
+                "XaviX:LE:24:default",
+                "Z380:LE:32:default",
+                "Z8001:BE:32:segmented",
+                "Z8002:BE:16:default",
+                "Z8:BE:16:default",
+                "Z8:BE:16:extstack",
+                "a29k:BE:32:default",
+                "a29k:LE:32:default",
+                "clipper:LE:32:default",
+                "eZ80:LE:24:ADL",
+                "eZ80:LE:24:Z80",
+                "epiphany:LE:32:default",
+                "ft32:LE:32:default",
+                "i860:LE:32:XP",
+                "i860:LE:32:XR",
+                "iq2000:BE:32:default",
                 "lanai:BE:32:default",
+                "lm32:BE:32:default",
+                "lm32:LE:32:default",
+                "mn10300:LE:32:am33",
+                "mn10300:LE:32:default",
+                "mn10300:LE:32:mn10300",
+                "moxie:BE:32:default",
+                "moxie:LE:32:default",
+                "nanoMIPS:BE:32:default",
+                "nanoMIPS:LE:32:default",
+                "nios2:BE:32:R1",
                 "nios2:LE:32:R1",
+                "oakdsp:LE:16:default",
+                "oakdsp:LE:16:modulo",
+                "pdk13:LE:16:default",
+                "pmc884:LE:16:default",
+                "pms132:LE:16:default",
+                "pms134:LE:16:default",
+                "pms152:LE:16:default",
+                "propeller2:LE:32:default",
+                "propeller:LE:16:default",
+                "q32s:LE:32:default",
                 "r5900:LE:32:default",
                 "s390x:BE:64:default",
+                "sBPF:LE:64:v1",
                 "sBPF:LE:64:v2",
+                "sh2e:BE:32:default",
+                "sh3:BE:32:default",
                 "sh3:LE:32:default",
+                "sh3e:BE:32:default",
+                "sh3e:LE:32:default",
+                "spc700:LE:16:65816",
+                "spc700:LE:16:default",
+                "teak:LE:16:default",
+                "teak:LE:16:modulo",
+                "tms34010:LE:32:default",
+                "tms34020:LE:32:default",
+                "topsm:LE:16:default",
+                "uPD7725:LE:16:default",
+                "uPD7810:LE:16:default",
+                "uPD96050:LE:16:default",
+                "unsp:LE:16:default",
+                "upd78:LE:16:default",
+                "vc4:LE:32:default",
+                "visium:BE:32:default",
+                "xCORE:LE:32:XS1",
+                "xCORE:LE:32:XS2",
                 "xCORE:LE:32:XS3",
             ]
         );
-        assert!(!is_promoted_imported_language("21264:LE:64:nt"));
-        assert!(!is_promoted_imported_language("MicroBlaze:BE:64:default"));
-        assert!(!is_promoted_imported_language("MMIX:BE:64:default"));
-        assert!(!is_promoted_imported_language("sBPF:LE:64:v1"));
-        assert!(!is_promoted_imported_language("xCORE:LE:32:XS1"));
+        assert!(is_promoted_imported_language("mn10300:LE:32:default"));
+        assert!(is_promoted_imported_language("TC32:LE:32:default"));
+        assert!(is_promoted_imported_language("ARC:LE:32:ARCv2"));
+        assert!(is_promoted_imported_language("Rabbit2000:LE:16:default"));
+        assert!(is_promoted_imported_language("pdk13:LE:16:default"));
+        assert!(is_promoted_imported_language("nanoMIPS:LE:32:default"));
+        assert!(is_promoted_imported_language("C7x:LE:64:C7120"));
+        assert!(is_promoted_imported_language("propeller2:LE:32:default"));
+        assert!(is_promoted_imported_language("S1C33:LE:32:default"));
+        assert!(is_promoted_imported_language("tms34020:LE:32:default"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 
@@ -1840,39 +2263,41 @@ mod tests {
             .expect("MicroBlaze BE32 ELF");
         assert_eq!(mb_be.pair.language_id.as_str(), "MicroBlaze:BE:32:default");
 
-        // The entries beside a tested one stay unselected: the opinion file
-        // is per processor, the evidence per entry.
-        for (class, data) in [
-            (ELFCLASS32, ELFDATA2LSB),
-            (ELFCLASS64, ELFDATA2MSB),
-            (ELFCLASS64, ELFDATA2LSB),
-        ] {
-            assert!(
-                matches!(
-                    select_elf_load_spec(EM_MICROBLAZE, class, data, 0, 0),
-                    Err(ArchitectureSelectionError::UnsupportedMachine { .. })
-                ),
-                "untested MicroBlaze entry selected for class {class}, data {data}"
-            );
-        }
+        let (_, mb_le) = select_elf_load_spec(EM_MICROBLAZE, ELFCLASS32, ELFDATA2LSB, 0, 0)
+            .expect("MicroBlaze LE32 ELF");
+        assert_eq!(mb_le.pair.language_id.as_str(), "MicroBlaze:LE:32:default");
+
+        let (_, mb_be64) = select_elf_load_spec(EM_MICROBLAZE, ELFCLASS64, ELFDATA2MSB, 0, 0)
+            .expect("MicroBlaze BE64 ELF");
+        assert_eq!(
+            mb_be64.pair.language_id.as_str(),
+            "MicroBlaze:BE:64:default"
+        );
+
+        let (_, mb_le64) = select_elf_load_spec(EM_MICROBLAZE, ELFCLASS64, ELFDATA2LSB, 0, 0)
+            .expect("MicroBlaze LE64 ELF");
+        assert_eq!(
+            mb_le64.pair.language_id.as_str(),
+            "MicroBlaze:LE:64:default"
+        );
 
         let (_, nios2_le) = select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2LSB, 0, 0)
             .expect("NiosII LE ELF");
         assert_eq!(nios2_le.pair.language_id.as_str(), "nios2:LE:32:R1");
 
-        assert!(matches!(
-            select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2MSB, 0, 0),
-            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
-        ));
+        let (_, nios2_be) = select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2MSB, 0, 0)
+            .expect("NiosII BE ELF");
+        assert_eq!(nios2_be.pair.language_id.as_str(), "nios2:BE:32:R1");
 
         let (_, rx) = select_elf_load_spec(EM_RX, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("RX ELF");
         assert_eq!(rx.pair.language_id.as_str(), "RX:LE:32:RXv3");
+        let (_, rx2) =
+            select_elf_load_spec(EM_RX, ELFCLASS32, ELFDATA2LSB, 0x100, 0).expect("RXv2 ELF");
+        assert_eq!(rx2.pair.language_id.as_str(), "RX:LE:32:RXv2");
 
-        // Imported but compile-only (no oracle yet): its opinion is not read.
-        assert!(matches!(
-            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0),
-            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
-        ));
+        let (_, mmix) =
+            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0).expect("MMIX ELF");
+        assert_eq!(mmix.pair.language_id.as_str(), "MMIX:BE:64:default");
 
         let (_, sh4_default) =
             select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("SuperH4 default");
@@ -1884,19 +2309,30 @@ mod tests {
         let (_, sh3) =
             select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 3, 0).expect("SH3 e_flags=3");
         assert_eq!(sh3.pair.language_id.as_str(), "sh3:LE:32:default");
-        assert!(
-            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2MSB, 3, 0).map_or(true, |(_, spec)| {
-                !spec.pair.language_id.as_str().starts_with("sh3:")
-            }),
-            "untested sh3:BE entry selected"
-        );
+        let (_, sh3_be) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2MSB, 3, 0).expect("SH3 BE e_flags=3");
+        assert_eq!(sh3_be.pair.language_id.as_str(), "sh3:BE:32:default");
+        let (_, sh3e_le) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 8, 0).expect("SH3E LE e_flags=8");
+        assert_eq!(sh3e_le.pair.language_id.as_str(), "sh3e:LE:32:default");
+        let (_, sh3e_be) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2MSB, 8, 0).expect("SH3E BE e_flags=8");
+        assert_eq!(sh3e_be.pair.language_id.as_str(), "sh3e:BE:32:default");
+        let (_, sh2e_be) = select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2MSB, 0xb, 0)
+            .expect("SH2E BE e_flags=0xb");
+        assert_eq!(sh2e_be.pair.language_id.as_str(), "sh2e:BE:32:default");
 
-        // SH4ALDSP is compile-only: its opinion (e_flags=6) is not read.
-        assert!(
-            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0).map_or(true, |(_, spec)| {
-                !spec.pair.language_id.as_str().starts_with("SH4ALDSP")
-            }),
-            "SH4ALDSP selected while compile-only"
+        let (_, sh4aldsp_le) = select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0)
+            .expect("SH4ALDSP LE e_flags=6");
+        assert_eq!(
+            sh4aldsp_le.pair.language_id.as_str(),
+            "SH4ALDSP:LE:32:default"
+        );
+        let (_, sh4aldsp_be) = select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2MSB, 6, 0)
+            .expect("SH4ALDSP BE e_flags=6");
+        assert_eq!(
+            sh4aldsp_be.pair.language_id.as_str(),
+            "SH4ALDSP:BE:32:default"
         );
 
         let (_, mips_generic) =
@@ -1920,72 +2356,62 @@ mod tests {
             select_elf_load_spec(EM_LANAI, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("Lanai ELF");
         assert_eq!(lanai.pair.language_id.as_str(), "lanai:BE:32:default");
 
-        // sBPF v1 (e_flags=0) is compile-only: no oracle runs it.
-        assert!(
-            select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 0, 0)
-                .map_or(true, |(_, spec)| {
-                    spec.pair.language_id.as_str() != "sBPF:LE:64:v1"
-                }),
-            "sBPF v1 selected while compile-only"
-        );
+        let (_, sbpf_v1) =
+            select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("sBPF v1 ELF");
+        assert_eq!(sbpf_v1.pair.language_id.as_str(), "sBPF:LE:64:v1");
 
         let (_, sbpf_v2) =
             select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 2, 0).expect("sBPF v2 ELF");
         assert_eq!(sbpf_v2.pair.language_id.as_str(), "sBPF:LE:64:v2");
 
-        // Wave 3 ELF + PE/EBC selections. Only the entries an oracle runs are
-        // selected; their siblings stay compile-only, and so does ARC (no
-        // provenance in the snapshot).
-        let not_selected = |selected: ArchitectureSelectionResult, id: &str| {
-            selected.map_or(true, |(_, spec)| spec.pair.language_id.as_str() != id)
-        };
         let (_, ebc64) = select_pe_load_spec(0x0EBC, true, 0).expect("EBC64 PE");
         assert_eq!(ebc64.pair.language_id.as_str(), "EBC:LE:64:default");
-        assert!(
-            not_selected(select_pe_load_spec(0x0EBC, false, 0), "EBC:LE:32:default"),
-            "EBC32 selected while compile-only"
-        );
+        let (_, ebc32) = select_pe_load_spec(0x0EBC, false, 0).expect("EBC32 PE");
+        assert_eq!(ebc32.pair.language_id.as_str(), "EBC:LE:32:default");
 
-        let (_, amdgpu_gfx10) = select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x33, 0)
-            .expect("AMDGPU GFX10");
-        assert_eq!(amdgpu_gfx10.pair.language_id.as_str(), "AMDGPU:LE:64:GFX10");
-        // MACH 0 and unlisted MACH values select nothing rather than GFX10,
-        // and a compile-only family (GFX9 0x2c, GFX11 0x41) is refused.
-        for flags in [0, 0x01, 0xff, 0x2c, 0x41] {
+        for (flags, expected) in [
+            (0x2c, "AMDGPU:LE:64:GFX9"),
+            (0x3f, "AMDGPU:LE:64:GFX90A"),
+            (0x4c, "AMDGPU:LE:64:GFX942"),
+            (0x33, "AMDGPU:LE:64:GFX10"),
+            (0x41, "AMDGPU:LE:64:GFX11"),
+            (0x48, "AMDGPU:LE:64:GFX12"),
+        ] {
+            let (_, amdgpu) =
+                select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, flags, 0).expect(expected);
+            assert_eq!(amdgpu.pair.language_id.as_str(), expected);
+        }
+        // MACH 0 and unlisted MACH values select nothing rather than falling back.
+        for flags in [0, 0x01, 0xff] {
             assert!(
                 select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, flags, 0).is_err(),
                 "AMDGPU e_flags {flags:#x} selected a language"
             );
         }
-        assert!(not_selected(
-            select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x12c, 0),
-            "AMDGPU:LE:64:GFX9"
-        ));
-        assert!(not_selected(
-            select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x41, 0),
-            "AMDGPU:LE:64:GFX11"
-        ));
 
-        assert!(not_selected(
-            select_elf_load_spec(EM_ARC_COMPACT, ELFCLASS32, ELFDATA2MSB, 0, 0),
-            "ARC:BE:32:ARCompact"
-        ));
-        assert!(not_selected(
-            select_elf_load_spec(EM_ARC_COMPACT2, ELFCLASS32, ELFDATA2LSB, 0, 0),
-            "ARC:LE:32:ARCv2"
-        ));
+        for (machine, data, expected) in [
+            (EM_ARC_COMPACT, ELFDATA2MSB, "ARC:BE:32:ARCompact"),
+            (EM_ARC_COMPACT, ELFDATA2LSB, "ARC:LE:32:ARCompact"),
+            (EM_ARC_COMPACT2, ELFDATA2MSB, "ARC:BE:32:ARCv2"),
+            (EM_ARC_COMPACT2, ELFDATA2LSB, "ARC:LE:32:ARCv2"),
+        ] {
+            let (_, arc) = select_elf_load_spec(machine, ELFCLASS32, data, 0, 0).expect(expected);
+            assert_eq!(arc.pair.language_id.as_str(), expected);
+        }
 
-        let (_, csky_v2) = select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x2000_0000, 0)
-            .expect("CSKY v2 ELF");
-        assert_eq!(csky_v2.pair.language_id.as_str(), "CSKY:LE:32:v2");
-        assert!(not_selected(
-            select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x1000_0000, 0),
-            "CSKY:LE:32:v1"
-        ));
-        assert!(not_selected(
-            select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x2000_000b, 0),
-            "CSKY:LE:32:ck860"
-        ));
+        for (be, flags, expected) in [
+            (false, 0x2000_0000, "CSKY:LE:32:v2"),
+            (true, 0x2000_0000, "CSKY:BE:32:v2"),
+            (false, 0x1000_0000, "CSKY:LE:32:v1"),
+            (true, 0x1000_0000, "CSKY:BE:32:v1"),
+            (false, 0x2000_000b, "CSKY:LE:32:ck860"),
+            (false, 0x2000_4008, "CSKY:LE:32:ck810v"),
+        ] {
+            let data = if be { ELFDATA2MSB } else { ELFDATA2LSB };
+            let (_, csky) =
+                select_elf_load_spec(EM_CSKY, ELFCLASS32, data, flags, 0).expect(expected);
+            assert_eq!(csky.pair.language_id.as_str(), expected);
+        }
 
         let (_, bfin) =
             select_elf_load_spec(EM_BLACKFIN, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("Blackfin ELF");
@@ -1994,6 +2420,9 @@ mod tests {
         let (_, rl78) =
             select_elf_load_spec(EM_RL78, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("RL78 ELF");
         assert_eq!(rl78.pair.language_id.as_str(), "RL78:LE:16:default");
+        let (_, rl78_s2) =
+            select_elf_load_spec(EM_RL78, ELFCLASS32, ELFDATA2LSB, 4, 0).expect("RL78 S2 ELF");
+        assert_eq!(rl78_s2.pair.language_id.as_str(), "RL78:LE:16:S2");
 
         let (_, pru) =
             select_elf_load_spec(EM_TI_PRU, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("PRU ELF");
@@ -2044,10 +2473,39 @@ mod tests {
             );
         }
 
-        assert!(matches!(
-            select_elf_load_spec(EM_LM32, ELFCLASS32, ELFDATA2MSB, 0, 0),
-            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
-        ));
+        let (_, lm32_be) =
+            select_elf_load_spec(EM_LM32, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("LM32 BE ELF");
+        assert_eq!(lm32_be.pair.language_id.as_str(), "lm32:BE:32:default");
+        let (_, lm32_le) =
+            select_elf_load_spec(EM_LM32, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("LM32 LE ELF");
+        assert_eq!(lm32_le.pair.language_id.as_str(), "lm32:LE:32:default");
+
+        const EM_860: u16 = 7;
+        const EM_MN10300: u16 = 89;
+        const EM_VIDEOCORE3: u16 = 137;
+        const EM_TC32: u16 = 0x8800;
+        let (_, mn_def) =
+            select_elf_load_spec(EM_MN10300, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("MN103 ELF");
+        assert_eq!(mn_def.pair.language_id.as_str(), "mn10300:LE:32:default");
+        let (_, mn_am33) =
+            select_elf_load_spec(EM_MN10300, ELFCLASS32, ELFDATA2LSB, 0x0082_0000, 0)
+                .expect("MN103 AM33 ELF");
+        assert_eq!(mn_am33.pair.language_id.as_str(), "mn10300:LE:32:am33");
+        let (_, tc32) =
+            select_elf_load_spec(EM_TC32, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("TC32 ELF");
+        assert_eq!(tc32.pair.language_id.as_str(), "TC32:LE:32:default");
+        let (_, vc4) =
+            select_elf_load_spec(EM_VIDEOCORE3, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("vc4 ELF");
+        assert_eq!(vc4.pair.language_id.as_str(), "vc4:LE:32:default");
+        let (_, i860_xp) =
+            select_elf_load_spec(EM_860, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("i860 ELF");
+        assert_eq!(i860_xp.pair.language_id.as_str(), "i860:LE:32:XP");
+
+        let (_, alpha_nt32) = select_pe_load_spec(0x0184, false, 0).expect("Alpha NT PE32");
+        assert_eq!(alpha_nt32.pair.language_id.as_str(), "21264:LE:64:nt");
+        let (_, alpha_nt64) = select_pe_load_spec(0x0284, true, 0).expect("Alpha NT PE32+");
+        assert_eq!(alpha_nt64.pair.language_id.as_str(), "21264:LE:64:nt");
+
         // Hexagon's opinion is only in the spec tree, like the imported
         // ones, but Hexagon is not part of the import: its ELF stays
         // unselected, as before.
@@ -2059,25 +2517,86 @@ mod tests {
         let known = known_language_ids().expect("known_language_ids");
         assert!(known.contains("VAX:LE:32:default"));
         assert!(known.contains("lanai:BE:32:default"));
+        assert!(known.contains("xCORE:LE:32:XS1"));
+        assert!(known.contains("xCORE:LE:32:XS2"));
         assert!(known.contains("xCORE:LE:32:XS3"));
+        assert!(known.contains("sBPF:LE:64:v1"));
         assert!(known.contains("sBPF:LE:64:v2"));
-        assert!(!known.contains("sBPF:LE:64:v1"));
-        assert!(!known.contains("xCORE:LE:32:XS1"));
         assert!(known.contains("Wasm:LE:32:default"));
+        assert!(known.contains("EBC:LE:32:default"));
         assert!(known.contains("EBC:LE:64:default"));
+        assert!(known.contains("EVM:BE:32:Cancun"));
+        assert!(known.contains("65816:LE:16:default"));
+        assert!(known.contains("MC6800:BE:16:default"));
+        assert!(known.contains("MC68HC11:BE:16:default"));
+        assert!(known.contains("AMDGPU:LE:64:GFX9"));
         assert!(known.contains("AMDGPU:LE:64:GFX10"));
-        assert!(!known.contains("ARC:LE:32:ARCv2"));
-        assert!(!known.contains("EBC:LE:32:default"));
+        assert!(known.contains("AMDGPU:LE:64:GFX11"));
+        assert!(known.contains("AMDGPU:LE:64:GFX12"));
+        assert!(known.contains("ARC:LE:32:ARCv2"));
+        assert!(known.contains("ARC:BE:32:ARCv2"));
+        assert!(known.contains("ARC:LE:32:ARCompact"));
+        assert!(known.contains("ARC:BE:32:ARCompact"));
+        assert!(known.contains("CSKY:LE:32:v1"));
         assert!(known.contains("CSKY:LE:32:v2"));
+        assert!(known.contains("CSKY:BE:32:v2"));
+        assert!(known.contains("CSKY:LE:32:ck860"));
+        assert!(known.contains("CSKY:LE:32:ck810v"));
         assert!(known.contains("Blackfin:LE:32:default"));
         assert!(known.contains("RL78:LE:16:default"));
+        assert!(known.contains("RL78:LE:16:S2"));
+        assert!(known.contains("PRU:LE:32:v0"));
         assert!(known.contains("PRU:LE:32:v4"));
         assert!(known.contains("M32R:BE:32:default"));
+        assert!(known.contains("MMIX:BE:64:default"));
+        assert!(known.contains("MicroBlaze:LE:32:default"));
+        assert!(known.contains("MicroBlaze:BE:64:default"));
+        assert!(known.contains("MicroBlaze:LE:64:default"));
+        assert!(known.contains("nios2:BE:32:R1"));
         assert!(known.contains("SPU:BE:32:default"));
-        assert!(!known.contains("lm32:BE:32:default"));
-        assert!(!known.contains("TC32:LE:32:default"));
-        assert!(!known.contains("CIL:LE:64:default"));
+        assert!(known.contains("lm32:BE:32:default"));
+        assert!(known.contains("lm32:LE:32:default"));
+        assert!(known.contains("21264:LE:64:nt"));
+        assert!(known.contains("21264:LE:64:vms"));
+        assert!(known.contains("TC32:LE:32:default"));
+        assert!(known.contains("vc4:LE:32:default"));
+        assert!(known.contains("i860:LE:32:XP"));
+        assert!(known.contains("i860:LE:32:XR"));
+        assert!(known.contains("mn10300:LE:32:default"));
+        assert!(known.contains("Rabbit2000:LE:16:default"));
+        assert!(known.contains("pdk13:LE:16:default"));
+        assert!(known.contains("CPython:LE:32:3.12"));
+        assert!(known.contains("Lua:LE:32:5.1"));
+        assert!(known.contains("Lua:LE:32:5.4"));
+        assert!(known.contains("nanoMIPS:LE:32:default"));
+        assert!(known.contains("nanoMIPS:BE:32:default"));
         assert!(!known.contains("lua54:LE:32:default"));
         assert!(known.contains("s390x:BE:64:default"));
+        assert!(known.contains("RX:LE:32:RXv1"));
+        assert!(known.contains("RX:LE:32:RXv2"));
+        assert!(known.contains("SH4ALDSP:BE:32:default"));
+        assert!(known.contains("SH4ALDSP:LE:32:default"));
+        assert!(known.contains("sh2e:BE:32:default"));
+        assert!(known.contains("sh3:BE:32:default"));
+        assert!(known.contains("sh3e:BE:32:default"));
+        assert!(known.contains("sh3e:LE:32:default"));
+        assert!(known.contains("SH5:LE:64:SHmedia"));
+        assert!(known.contains("F32:LE:64:default"));
+        assert!(known.contains("DSP56300:LE:24:modulo"));
+        assert!(known.contains("TMS320C2x:LE:16:default"));
+        assert!(known.contains("TMS320C5x:BE:16:default"));
+        assert!(known.contains("TMS320C5x:LE:16:default"));
+        assert!(known.contains("TMS320c24x:BE:16:default"));
+        assert!(known.contains("teak:LE:16:default"));
+        assert!(known.contains("teak:LE:16:modulo"));
+        assert!(known.contains("C7x:LE:64:C7120"));
+        assert!(known.contains("C7x:LE:64:C7504"));
+        assert!(known.contains("C7x:LE:64:C7524"));
+        assert!(known.contains("DSP56000:BE:16:DSP56156"));
+        assert!(known.contains("KVX:LE:64:kv3-2"));
+        assert!(known.contains("NS32016:LE:32:NS32532"));
+        assert!(known.contains("propeller2:LE:32:default"));
+        assert!(known.contains("S1C33:LE:32:default"));
+        assert!(known.contains("tms34020:LE:32:default"));
     }
 }

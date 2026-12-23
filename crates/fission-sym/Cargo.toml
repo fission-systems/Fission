@@ -1,0 +1,30 @@
+[package]
+name = "fission-sym"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+license = "Apache-2.0"
+description = "Fission concolic path exploration over the P-Code emulator"
+readme = "README.md"
+
+[lib]
+name = "fission_sym"
+
+[dependencies]
+fission-emulator = { path = "../fission-emulator" }
+fission-solver = { path = "../fission-solver" }
+anyhow = "1.0"
+tracing = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+fission-loader = { path = "../fission-loader" }
+fission-sleigh = { path = "../fission-sleigh" }
+serde_json = "1.0.150"
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

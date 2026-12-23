@@ -749,8 +749,6 @@ pub fn read_pointer(emu: &mut Emulator, address: u64) -> Result<u64> {
 
 pub fn write_pointer(emu: &mut Emulator, address: u64, value: u64) -> Result<()> {
     let size = usize::from(emu.arch.pointer_size);
-    let ram = emu.state.ram_space();
-    emu.state
-        .write_space(ram, address, &value.to_le_bytes()[..size])?;
+    emu.hle_write(address, &value.to_le_bytes()[..size])?;
     Ok(())
 }

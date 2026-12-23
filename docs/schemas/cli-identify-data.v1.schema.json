@@ -19,6 +19,76 @@
         "functions_matched": {
           "type": "integer"
         },
+        "functiondb_considered": {
+          "type": "integer",
+          "description": "Non-import functions with a known size considered for native FunctionDB matching."
+        },
+        "functiondb_matched": {
+          "type": "integer"
+        },
+        "functiondb_databases": {
+          "type": "integer"
+        },
+        "functiondb_functions": {
+          "type": "integer"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "address",
+              "fission_name",
+              "name",
+              "library_family",
+              "library_version",
+              "object",
+              "dataset",
+              "source_file",
+              "source_line",
+              "binding",
+              "normalized_code_sha256"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]+$"
+              },
+              "fission_name": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "library_family": {
+                "type": "string"
+              },
+              "library_version": {
+                "type": "string"
+              },
+              "object": {
+                "type": "string"
+              },
+              "dataset": {
+                "type": "string"
+              },
+              "source_file": {
+                "type": "string"
+              },
+              "source_line": {
+                "type": "integer"
+              },
+              "binding": {
+                "type": "string"
+              },
+              "normalized_code_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
         "matches": {
           "type": "array",
           "items": {
@@ -64,6 +134,64 @@
             },
             "additionalProperties": true
           }
+        },
+        "flirt": {
+          "description": "Present only when at least one IDA FLIRT `.sig` file applicable to the binary was read. What `.sig` files name, independent of the FID matches: only functions nothing else has named.",
+          "type": "object",
+          "required": [
+            "functions_matched",
+            "matches",
+            "signature_files"
+          ],
+          "properties": {
+            "signature_files": {
+              "type": "integer"
+            },
+            "functions_matched": {
+              "type": "integer"
+            },
+            "matches": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "address",
+                  "fission_name",
+                  "library",
+                  "module_length",
+                  "module_offset",
+                  "name"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-f]+$"
+                  },
+                  "fission_name": {
+                    "description": "The name Fission had for the function before the match.",
+                    "type": "string"
+                  },
+                  "library": {
+                    "description": "The library name the `.sig` file carries.",
+                    "type": "string"
+                  },
+                  "module_length": {
+                    "description": "Bytes the matched FLIRT module spans.",
+                    "type": "integer"
+                  },
+                  "module_offset": {
+                    "description": "0 for the module's own name; the byte offset of an inner public name from the function start otherwise.",
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true
@@ -107,6 +235,40 @@
         },
         "specific_matched": {
           "type": "boolean"
+        },
+        "functiondb_matched": {
+          "type": "boolean"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "flirt": {
+          "description": "`--function`, present only when at least one FLIRT `.sig` file was read: whether it names this function.",
+          "type": "object",
+          "required": [
+            "matched"
+          ],
+          "properties": {
+            "matched": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "library": {
+              "type": "string"
+            },
+            "module_length": {
+              "type": "integer"
+            },
+            "module_offset": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true,
@@ -144,6 +306,40 @@
         "specific_hash": {
           "type": "string",
           "pattern": "^0x[0-9a-f]+$"
+        },
+        "functiondb_matched": {
+          "type": "boolean"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "flirt": {
+          "description": "`--function`, present only when at least one FLIRT `.sig` file was read: whether it names this function.",
+          "type": "object",
+          "required": [
+            "matched"
+          ],
+          "properties": {
+            "matched": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "library": {
+              "type": "string"
+            },
+            "module_length": {
+              "type": "integer"
+            },
+            "module_offset": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true,
@@ -175,6 +371,40 @@
         },
         "reason": {
           "type": "string"
+        },
+        "functiondb_matched": {
+          "type": "boolean"
+        },
+        "functiondb_matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "flirt": {
+          "description": "`--function`, present only when at least one FLIRT `.sig` file was read: whether it names this function.",
+          "type": "object",
+          "required": [
+            "matched"
+          ],
+          "properties": {
+            "matched": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "library": {
+              "type": "string"
+            },
+            "module_length": {
+              "type": "integer"
+            },
+            "module_offset": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true

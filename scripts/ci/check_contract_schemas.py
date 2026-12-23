@@ -14,23 +14,21 @@ import tempfile
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
-PE = "crates/fission-loader/testdata/x64_pdb_struct_test.exe"
-ELF = "crates/fission-dir/testdata/ground_truth_fixture.elf"
-SHARED = "crates/fission-sleigh/testdata/a64_csel_select.so"
-QUOTIENT = "crates/fission-quotient/testdata/quotient_fixture.elf"
-QUOTIENT_A64 = "crates/fission-quotient/testdata/quotient_fixture_aarch64.elf"
-CONCOLIC = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf"
-WIN_EXE = "crates/fission-emulator/testdata/win_x64_write.exe"
-SEH_EXE = "crates/fission-loader/testdata/x64_seh_guarded_test.exe"
-HLE_MISS = "crates/fission-fuzz/testdata/hle_miss_x64.elf"
-SEGV_GRANT = "crates/fission-causal/testdata/x64_segv_grant.elf"
-FID_DIR = "crates/fission-decompiler/testdata"
+PE = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe"
+ELF = "crates/fission-dir/fixtures/ground_truth_fixture.elf"
+SHARED = "crates/fission-sleigh/fixtures/a64_csel_select.so"
+CONCOLIC = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf"
+WIN_EXE = "crates/fission-emulator/fixtures/win_x64_write.exe"
+SEH_EXE = "crates/fission-loader/fixtures/x64_seh_guarded_test.exe"
+HLE_MISS = "crates/fission-fuzz/fixtures/hle_miss_x64.elf"
+SEGV_GRANT = "crates/fission-causal/fixtures/x64_segv_grant.elf"
+FID_DIR = "crates/fission-decompiler/fixtures"
 LIST_IMPORTS = "crates/fission-script/examples/list_imports.rhai"
-DWARF5 = "crates/fission-loader/testdata/x64_dwarf5_strx.elf"
-DYN_ELF = "crates/fission-loader/testdata/x64_dyn_puts.elf"
-INDIRECT = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf"
-SWITCH = "crates/fission-sleigh/testdata/x64_pie_relative_switch.elf"
-PLANTED = "crates/fission-fuzz/testdata/planted_x64.elf"
+DWARF5 = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf"
+DYN_ELF = "crates/fission-loader/fixtures/x64_dyn_puts.elf"
+INDIRECT = "crates/fission-emulator/fixtures/indirect_dispatch_x64.elf"
+SWITCH = "crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf"
+PLANTED = "crates/fission-fuzz/fixtures/planted_x64.elf"
 
 
 def invoke(cli: str, *args: str, status: int = 0) -> dict:
@@ -52,12 +50,6 @@ def check(cli: str) -> None:
                  (SHARED, "--addr", "0x10414", "--count", "1048576")]),
         ("decomp", [(PE, "--addr", "0x140001040"), (PE, "--all"),
                     (PE, "--all", "--benchmark")]),
-        # One case per status the payload can carry.
-        ("quotient", [(QUOTIENT, "--name", "auth_step"), (QUOTIENT_A64, "--name", "auth_step"),
-                      (QUOTIENT, "--name", "split_step"),
-                      (QUOTIENT, "--name", "counter_step", "--max-states", "4"),
-                      (QUOTIENT, "--name", "latch_step", "--conflict-budget", "0"),
-                      (QUOTIENT, "--name", "clock_step")]),
     ):
         schema = invoke(cli, "schema", command)
         Draft202012Validator.check_schema(schema)
@@ -69,8 +61,7 @@ def check(cli: str) -> None:
         for case in cases:
             result = invoke(cli, "--contract", "v1", "--no-db", command, *case, "--json")
             validator.validate(result)
-        selector = {"decomp": ("--all",), "quotient": ("--addr", "0x1000"),
-                    "hex": ("--addr", "0x0")}.get(command, ())
+        selector = {"decomp": ("--all",), "hex": ("--addr", "0x0")}.get(command, ())
         error = invoke(
             cli, "--contract", "v1", command, "missing-fission-fixture.elf",
             *selector, "--json", status=3,
@@ -99,13 +90,6 @@ def check(cli: str) -> None:
             validator.validate(unmapped)
             if unmapped["error"]["code"] != "address_unmapped":
                 raise RuntimeError(f"hex: unmapped address gave {unmapped['error']}")
-        if command == "quotient":
-            # A status the contract does not define must not validate: a
-            # reader branches on `kind` to know how far the claim reaches.
-            claim = copy.deepcopy(result)
-            claim["data"]["status"] = {"kind": "proved", "horizon": 4}
-            if validator.is_valid(claim):
-                raise RuntimeError("quotient: an undefined status kind was accepted")
         broken = copy.deepcopy(result)
         broken["data"] = True
         if validator.is_valid(broken):
@@ -175,7 +159,7 @@ def check_more(cli: str, scratch: Path) -> None:
                     ("script", "run", WIN_EXE, "--script", LIST_IMPORTS)],
          ("script", "run", "missing-fission-fixture.elf", "--script", LIST_IMPORTS)),
         ("inventory", [("inventory", "program-metadata", SHARED), ("inventory", "program-metadata", PE),
-                       ("inventory", "program-metadata", "crates/fission-loader/testdata/x64_dyn_puts.elf")],
+                       ("inventory", "program-metadata", "crates/fission-loader/fixtures/x64_dyn_puts.elf")],
          ("inventory", "program-metadata", "missing-fission-fixture.elf")),
         ("raw-pcode", [("raw-pcode", SHARED, "--addr", "0x10414"), ("raw-pcode", PE, "--addr", "0x140001040")],
          ("raw-pcode", "missing-fission-fixture.elf", "--addr", "0x0")),

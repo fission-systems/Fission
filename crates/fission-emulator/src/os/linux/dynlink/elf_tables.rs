@@ -1,12 +1,13 @@
-//! ELF64 dynamic tables, AArch64 relocation application and symbol helpers.
+//! ELF64 dynamic tables and atomic HLE relocation application (AArch64, RISC-V, LoongArch).
 
 use super::elf_read::{Elf, le_i64, le_u16, le_u32, le_u64};
-use super::options::{EM_AARCH64, PT_DYNAMIC, PT_LOAD};
+use super::options::{EM_AARCH64, EM_LOONGARCH, EM_RISCV, PT_DYNAMIC, PT_LOAD};
 use super::prepare::{DT_NULL, DT_STRSZ, DT_STRTAB, elf64_machine};
 use super::reloc::{
     DT_GNU_HASH, DT_HASH, DT_JMPREL, DT_PLTREL, DT_PLTRELSZ, DT_REL, DT_RELA, DT_RELAENT,
     DT_RELASZ, DT_RELSZ, DT_SYMENT, DT_SYMTAB, R_AARCH64_ABS64, R_AARCH64_GLOB_DAT,
-    R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE, RelaApplyStats, SHN_ABS,
+    R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE, R_LARCH_64, R_LARCH_JUMP_SLOT, R_LARCH_RELATIVE,
+    R_RISCV_64, R_RISCV_JUMP_SLOT, R_RISCV_RELATIVE, RelaApplyStats, SHN_ABS,
 };
 use crate::pcode::state::MachineState;
 use anyhow::{Context, Result};
@@ -22,9 +23,50 @@ pub(crate) struct Elf64DynamicTables {
 
 pub(crate) type Aarch64DynamicTables = Elf64DynamicTables;
 
+#[cfg(test)]
 pub(super) fn aarch64_dynamic_tables(data: &[u8]) -> Result<Aarch64DynamicTables> {
     elf64_dynamic_tables(data)
 }
+
+struct Elf64HleRelocSpec {
+    label: &'static str,
+    machine: u16,
+    none: u32,
+    relative: u32,
+    abs64: u32,
+    glob_dat: Option<u32>,
+    jump_slot: u32,
+}
+
+const AARCH64_HLE_RELOCS: Elf64HleRelocSpec = Elf64HleRelocSpec {
+    label: "AArch64",
+    machine: EM_AARCH64,
+    none: 0,
+    relative: R_AARCH64_RELATIVE,
+    abs64: R_AARCH64_ABS64,
+    glob_dat: Some(R_AARCH64_GLOB_DAT),
+    jump_slot: R_AARCH64_JUMP_SLOT,
+};
+
+const RISCV64_HLE_RELOCS: Elf64HleRelocSpec = Elf64HleRelocSpec {
+    label: "RISC-V64",
+    machine: EM_RISCV,
+    none: 0,
+    relative: R_RISCV_RELATIVE,
+    abs64: R_RISCV_64,
+    glob_dat: None,
+    jump_slot: R_RISCV_JUMP_SLOT,
+};
+
+const LOONGARCH64_HLE_RELOCS: Elf64HleRelocSpec = Elf64HleRelocSpec {
+    label: "LoongArch64",
+    machine: EM_LOONGARCH,
+    none: 0,
+    relative: R_LARCH_RELATIVE,
+    abs64: R_LARCH_64,
+    glob_dat: None,
+    jump_slot: R_LARCH_JUMP_SLOT,
+};
 
 /// Apply the AArch64 dynamic relocation subset supported by the Linux HLE path.
 ///
@@ -37,94 +79,137 @@ pub fn apply_rela_aarch64(
     state: &mut MachineState,
     elf_bytes: &[u8],
     load_bias: u64,
+    resolve: impl FnMut(&str) -> Option<u64>,
+) -> Result<RelaApplyStats> {
+    apply_rela_elf64_hle(state, elf_bytes, load_bias, &AARCH64_HLE_RELOCS, resolve)
+}
+
+/// Apply the RISC-V 64 dynamic relocation subset supported by the Linux HLE path.
+pub fn apply_rela_riscv64(
+    state: &mut MachineState,
+    elf_bytes: &[u8],
+    load_bias: u64,
+    resolve: impl FnMut(&str) -> Option<u64>,
+) -> Result<RelaApplyStats> {
+    apply_rela_elf64_hle(state, elf_bytes, load_bias, &RISCV64_HLE_RELOCS, resolve)
+}
+
+/// Apply the LoongArch 64 dynamic relocation subset supported by the Linux HLE path.
+pub fn apply_rela_loongarch64(
+    state: &mut MachineState,
+    elf_bytes: &[u8],
+    load_bias: u64,
+    resolve: impl FnMut(&str) -> Option<u64>,
+) -> Result<RelaApplyStats> {
+    apply_rela_elf64_hle(
+        state,
+        elf_bytes,
+        load_bias,
+        &LOONGARCH64_HLE_RELOCS,
+        resolve,
+    )
+}
+
+fn apply_rela_elf64_hle(
+    state: &mut MachineState,
+    elf_bytes: &[u8],
+    load_bias: u64,
+    spec: &Elf64HleRelocSpec,
     mut resolve: impl FnMut(&str) -> Option<u64>,
 ) -> Result<RelaApplyStats> {
+    let label = spec.label;
     let machine = elf64_machine(elf_bytes)?;
-    if machine != EM_AARCH64 {
-        anyhow::bail!("apply_rela_aarch64: e_machine={machine}, expected {EM_AARCH64}");
+    if machine != spec.machine {
+        anyhow::bail!(
+            "apply_rela_{label}: e_machine={machine}, expected {}",
+            spec.machine
+        );
     }
-    let tables = aarch64_dynamic_tables(elf_bytes)?;
+    let tables = elf64_dynamic_tables(elf_bytes)?;
     let mut stats = RelaApplyStats::default();
     let mut writes = Vec::new();
 
     for &(range_offset, range_size) in &tables.rela_ranges {
         let end = range_offset
             .checked_add(range_size)
-            .context("AArch64 RELA range overflow")?;
+            .with_context(|| format!("{label} RELA range overflow"))?;
         let bytes = elf_bytes
             .get(range_offset..end)
-            .context("AArch64 RELA range is outside the ELF file")?;
+            .with_context(|| format!("{label} RELA range is outside the ELF file"))?;
         for relocation in bytes.chunks_exact(24) {
-            let r_offset = le_u64(relocation, 0).context("truncated AArch64 relocation")?;
-            let r_info = le_u64(relocation, 8).context("truncated AArch64 relocation")?;
-            let r_addend = le_i64(relocation, 16).context("truncated AArch64 relocation")?;
+            let r_offset =
+                le_u64(relocation, 0).with_context(|| format!("truncated {label} relocation"))?;
+            let r_info =
+                le_u64(relocation, 8).with_context(|| format!("truncated {label} relocation"))?;
+            let r_addend =
+                le_i64(relocation, 16).with_context(|| format!("truncated {label} relocation"))?;
             let r_type = (r_info & 0xffff_ffff) as u32;
             let r_sym = (r_info >> 32) as usize;
 
-            if r_type == 0 {
-                continue; // R_AARCH64_NONE
+            if r_type == spec.none {
+                continue;
             }
             let slot = r_offset
                 .checked_add(load_bias)
-                .context("AArch64 relocation target address overflow")?;
-            match r_type {
-                R_AARCH64_RELATIVE => {
-                    if r_sym != 0 {
+                .with_context(|| format!("{label} relocation target address overflow"))?;
+            if r_type == spec.relative {
+                if r_sym != 0 {
+                    anyhow::bail!(
+                        "invalid {label} RELATIVE relocation at 0x{r_offset:X}: symbol index is {r_sym}"
+                    );
+                }
+                writes.push((slot, load_bias.wrapping_add(r_addend as u64)));
+                stats.relative += 1;
+            } else if r_type == spec.abs64
+                || spec.glob_dat == Some(r_type)
+                || r_type == spec.jump_slot
+            {
+                let (name, defined_value) =
+                    aarch64_dynamic_symbol(elf_bytes, &tables, r_sym, load_bias)?;
+                let target = if !name.is_empty() {
+                    resolve(&name).or(defined_value)
+                } else {
+                    defined_value
+                };
+                if let Some(target) = target {
+                    writes.push((slot, target.wrapping_add(r_addend as u64)));
+                    if r_type == spec.abs64 {
+                        stats.absolute += 1;
+                    } else if spec.glob_dat == Some(r_type) {
+                        stats.glob_dat += 1;
+                    } else {
+                        stats.jump_slot += 1;
+                    }
+                } else if r_type == spec.jump_slot || spec.glob_dat == Some(r_type) {
+                    if name.is_empty() {
                         anyhow::bail!(
-                            "invalid R_AARCH64_RELATIVE at 0x{r_offset:X}: symbol index is {r_sym}"
+                            "{label} relocation type {r_type} at 0x{r_offset:X} has no symbol name"
                         );
                     }
-                    writes.push((slot, load_bias.wrapping_add(r_addend as u64)));
-                    stats.relative += 1;
-                }
-                R_AARCH64_ABS64 | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT => {
-                    let (name, defined_value) =
-                        aarch64_dynamic_symbol(elf_bytes, &tables, r_sym, load_bias)?;
-                    let target = if !name.is_empty() {
-                        resolve(&name).or(defined_value)
-                    } else {
-                        defined_value
-                    };
-                    if let Some(target) = target {
-                        writes.push((slot, target.wrapping_add(r_addend as u64)));
-                        match r_type {
-                            R_AARCH64_ABS64 => stats.absolute += 1,
-                            R_AARCH64_GLOB_DAT => stats.glob_dat += 1,
-                            R_AARCH64_JUMP_SLOT => stats.jump_slot += 1,
-                            _ => unreachable!(),
-                        }
-                    } else if r_type == R_AARCH64_JUMP_SLOT || r_type == R_AARCH64_GLOB_DAT {
-                        if name.is_empty() {
-                            anyhow::bail!(
-                                "AArch64 relocation type {r_type} at 0x{r_offset:X} has no symbol name"
-                            );
-                        }
-                        if r_addend != 0 {
-                            anyhow::bail!(
-                                "unresolved AArch64 import `{name}` at 0x{r_offset:X} has unsupported addend {r_addend}"
-                            );
-                        }
-                        // LinuxEnv patches these imported slots to its HLE
-                        // trampolines after the image and architecture exist.
-                        stats.unresolved += 1;
-                    } else {
+                    if r_addend != 0 {
                         anyhow::bail!(
-                            "unresolved R_AARCH64_ABS64 symbol `{name}` at 0x{r_offset:X}"
+                            "unresolved {label} import `{name}` at 0x{r_offset:X} has unsupported addend {r_addend}"
                         );
                     }
+                    // LinuxEnv patches these imported slots to its HLE
+                    // trampolines after the image and architecture exist.
+                    stats.unresolved += 1;
+                } else {
+                    anyhow::bail!("unresolved {label} ABS64 symbol `{name}` at 0x{r_offset:X}");
                 }
-                other => anyhow::bail!(
-                    "unsupported AArch64 ELF relocation type {other} at 0x{r_offset:X}"
-                ),
+            } else {
+                anyhow::bail!(
+                    "unsupported {label} ELF relocation type {other} at 0x{r_offset:X}",
+                    other = r_type
+                );
             }
         }
     }
 
     // Commit only after every record is valid and every target write succeeds.
     let mut staged = state.clone();
-    let ram = staged.ram_space();
     for (slot, value) in writes {
-        staged.write_space(ram, slot, &value.to_le_bytes())?;
+        staged.write_ram_unwatched(slot, &value.to_le_bytes())?;
     }
     *state = staged;
     Ok(stats)

@@ -84,6 +84,7 @@ macro_rules! define_interp {
             struct Memory<'w> {
                 pages: HashMap<u64, Box<Page>>,
                 address_bits: Option<u32>,
+                big_endian: bool,
                 /// What the machine holds where nothing here has been placed.
                 backing: Option<&'w dyn Fn(u64) -> Option<u8>>,
                 /// The function's own frame below its entry stack pointer: a
@@ -117,8 +118,7 @@ macro_rules! define_interp {
                     addr % PAGE + u64::from(n) <= PAGE
                 }
 
-                /// Little-endian, matching every target in the corpus this
-                /// verifies against.
+                /// Respects `self.big_endian` (little-endian by default).
                 fn read(&self, addr: u64, bits: u32) -> Result<Value> {
                     let addr = if self.address_bits == Some(32) {
                         u64::from(addr as u32)
@@ -164,7 +164,8 @@ macro_rules! define_interp {
                                 })?
                             }
                         };
-                        raw |= (b as u64) << (8 * i);
+                        let shift = if self.big_endian { 8 * (n - 1 - i) } else { 8 * i };
+                        raw |= (b as u64) << shift;
                     }
                     if let Some(reads) = self.reads.borrow_mut().as_mut() {
                         reads.extend((0..n).map(|i| addr.wrapping_add(u64::from(i))));
@@ -184,14 +185,16 @@ macro_rules! define_interp {
                         for i in 0..n {
                             let offset = addr % PAGE + u64::from(i);
                             let (word, bit) = Page::bit(offset);
-                            page.data[offset as usize] = ((value as u64) >> (8 * i)) as u8;
+                            let shift = if self.big_endian { 8 * (n - 1 - i) } else { 8 * i };
+                            page.data[offset as usize] = ((value as u64) >> shift) as u8;
                             page.present[word] |= bit;
                             page.written[word] |= bit;
                         }
                         return;
                     }
                     for i in 0..n {
-                        let b = ((value as u64) >> (8 * i)) as u8;
+                        let shift = if self.big_endian { 8 * (n - 1 - i) } else { 8 * i };
+                        let b = ((value as u64) >> shift) as u8;
                         self.put(addr.wrapping_add(i as u64), b, true);
                     }
                 }
@@ -211,33 +214,36 @@ macro_rules! define_interp {
                     }
                     out
                 }
+            }
 
-                fn read_bytes(&self, addr: u64, count: usize) -> Result<Vec<u8>> {
-                    let mut out = Vec::with_capacity(count);
-                    let mut offset = 0usize;
-                    while offset < count {
-                        let chunk = (count - offset).min(8);
-                        let raw =
-                            self.read(addr.wrapping_add(offset as u64), (chunk * 8) as u32)? as u64;
-                        out.extend_from_slice(&raw.to_le_bytes()[..chunk]);
-                        offset += chunk;
-                    }
-                    Ok(out)
+            /// A value is one `i64`, so an integer wider than 64 bits has no
+            /// representation here. Keeping its low eight bytes and carrying
+            /// on made a body that stored a 128-bit value look like it
+            /// disagreed with a machine that wrote all sixteen (#1964): an
+            /// answer, and a wrong one. It is refused instead, the same
+            /// "cannot check this" as an unmodeled operation. The test is the
+            /// type's width, not its kind, so a wide float or vector store
+            /// that reaches here is refused the same way (#2424).
+            fn ensure_fits_a_value(ty: &NirType) -> Result<()> {
+                if width_of(ty) > 64 {
+                    bail!("interp: a value wider than 64 bits ({ty:?}) has no scalar representation");
                 }
+                Ok(())
+            }
 
-                fn write_bytes(&mut self, addr: u64, bytes: &[u8]) {
-                    let mut offset = 0usize;
-                    while offset < bytes.len() {
-                        let chunk = (bytes.len() - offset).min(8);
-                        let mut buf = [0u8; 8];
-                        buf[..chunk].copy_from_slice(&bytes[offset..offset + chunk]);
-                        self.write(
-                            addr.wrapping_add(offset as u64),
-                            (chunk * 8) as u32,
-                            u64::from_le_bytes(buf) as i64,
-                        );
-                        offset += chunk;
-                    }
+            /// The type an expression node declares for the value it yields.
+            fn declared_value_ty(expr: &$Expr) -> Option<&NirType> {
+                match expr {
+                    $Expr::Const(_, ty)
+                    | $Expr::Cast { ty, .. }
+                    | $Expr::Unary { ty, .. }
+                    | $Expr::Binary { ty, .. }
+                    | $Expr::Select { ty, .. }
+                    | $Expr::Call { ty, .. }
+                    | $Expr::Load { ty, .. }
+                    | $Expr::FieldAccess { ty, .. } => Some(ty),
+                    $Expr::Index { elem_ty, .. } => Some(elem_ty),
+                    _ => None,
                 }
             }
 
@@ -246,20 +252,17 @@ macro_rules! define_interp {
                 bits.div_ceil(8).clamp(1, 8)
             }
 
-            /// Total bytes occupied by a value of `bits` (unclamped, for wide objects).
-            fn wide_bytes_for(bits: u32) -> usize {
-                bits.div_ceil(8).max(1) as usize
-            }
-
             struct Env<'w> {
                 values: HashMap<String, Value>,
-                wide_values: HashMap<String, Vec<u8>>,
                 ptr_ty: NirType,
                 types: HashMap<String, NirType>,
                 /// Behind a cell because a call, evaluated inside an
                 /// expression, writes what its stub says it writes.
                 mem: RefCell<Memory<'w>>,
                 call_writes: Option<&'w dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>>,
+                /// Names declared wider than 64 bits and so never given a
+                /// value: reading one is refused rather than answered.
+                wide_vars: std::collections::HashSet<String>,
                 globals: Option<&'w std::collections::HashMap<String, u64>>,
                 global_types: Option<&'w std::collections::HashMap<String, NirType>>,
                 call_return: Option<&'w dyn Fn(usize) -> u64>,
@@ -309,18 +312,6 @@ macro_rules! define_interp {
                     })
                 }
 
-                /// Full storage bit width of `ty` for memory copy operations,
-                /// honoring multi-word `Aggregate { size, .. }` and `> 64`-bit
-                /// integer types (whereas scalar arithmetic still uses [`width`]).
-                fn storage_bits(&self, ty: &NirType) -> u32 {
-                    match ty {
-                        NirType::Aggregate { size, .. } if *size > 0 => {
-                            size.saturating_mul(8)
-                        }
-                        _ => self.width(ty),
-                    }
-                }
-
                 fn normalize(&self, raw: Value, ty: &NirType) -> Value {
                     normalize(
                         raw,
@@ -351,6 +342,7 @@ macro_rules! define_interp {
                 fn get(&self, name: &str) -> Result<Value> {
                     if let Some(addr) = self.local_address(name) {
                         let ty = self.ty(name)?;
+                        ensure_fits_a_value(ty)?;
                         return Ok(self.normalize(
                             self.mem.borrow().read(addr, self.width(ty))?,
                             ty,
@@ -363,10 +355,14 @@ macro_rules! define_interp {
                         // Its declaration's width: guessing eight bytes for a
                         // 32-bit global read its neighbour into the value.
                         let ty = self.ty(name)?;
+                        ensure_fits_a_value(ty)?;
                         return Ok(self.normalize(
                             self.mem.borrow().read(addr, self.width(ty))?,
                             ty,
                         ));
+                    }
+                    if self.wide_vars.contains(name) {
+                        bail!("interp: integer wider than 64 bits has no scalar representation ('{name}')");
                     }
                     Err(anyhow::Error::new(super::UndefinedRead {
                         what: format!("undeclared variable '{name}'"),
@@ -393,24 +389,9 @@ macro_rules! define_interp {
                     // pure overhead.
                     if let Some(slot) = self.values.get_mut(name) {
                         *slot = v;
-                        self.wide_values.remove(name);
                         return;
                     }
-                    self.wide_values.remove(name);
                     self.values.insert(name.to_string(), v);
-                }
-
-                fn set_wide(&mut self, name: &str, bytes: &[u8]) {
-                    if let Some(addr) = self.local_address(name) {
-                        self.mem.borrow_mut().write_bytes(addr, bytes);
-                        return;
-                    }
-                    let mut low = [0u8; 8];
-                    let chunk = bytes.len().min(8);
-                    low[..chunk].copy_from_slice(&bytes[..chunk]);
-                    self.values
-                        .insert(name.to_string(), u64::from_le_bytes(low) as i64);
-                    self.wide_values.insert(name.to_string(), bytes.to_vec());
                 }
             }
 
@@ -461,6 +442,7 @@ macro_rules! define_interp {
                     $LValue::Var(_) => Ok(None),
                     $LValue::Deref { ptr, ty } => {
                         let addr = eval_address(ptr, env)? as u64;
+                        ensure_fits_a_value(ty)?;
                         Ok(Some((addr, ty)))
                     }
                     $LValue::Index {
@@ -468,15 +450,17 @@ macro_rules! define_interp {
                         index,
                         elem_ty,
                     } => {
-                        let stride = wide_bytes_for(env.storage_bits(elem_ty)) as i64;
+                        let stride = bytes_for(env.width(elem_ty)) as i64;
                         let i = eval_address(index, env)?;
                         let base_addr = eval_address(base, env)?;
                         let addr = base_addr.wrapping_add(i.wrapping_mul(stride)) as u64;
+                        ensure_fits_a_value(elem_ty)?;
                         Ok(Some((addr, elem_ty)))
                     }
                     $LValue::FieldAccess { base, offset, ty, .. } => {
                         let base_addr = eval_address(base, env)?;
                         let addr = base_addr.wrapping_add(*offset as i64) as u64;
+                        ensure_fits_a_value(ty)?;
                         Ok(Some((addr, ty)))
                     }
                 }
@@ -500,6 +484,7 @@ macro_rules! define_interp {
             /// when either side is floating, by the target's width (and the
             /// guest pointer width) otherwise.
             fn eval_as(expr: &$Expr, to: &NirType, env: &Env) -> Result<Value> {
+                ensure_fits_a_value(to)?;
                 // The integer tier rejected every floating tree statically
                 // (`reject_float_tree`); keep its conversion a plain
                 // normalization instead of re-deriving operand types.
@@ -536,6 +521,9 @@ macro_rules! define_interp {
             }
 
             fn eval_expr(expr: &$Expr, env: &Env) -> Result<Value> {
+                if let Some(ty) = declared_value_ty(expr) {
+                    ensure_fits_a_value(ty)?;
+                }
                 // Per-node type checks belong to the typed tier only: the
                 // integer tier refused floating trees before running, and
                 // re-inferring every node's type doubled its cost.
@@ -607,7 +595,7 @@ macro_rules! define_interp {
                         index,
                         elem_ty,
                     } => {
-                        let stride = wide_bytes_for(env.storage_bits(elem_ty)) as i64;
+                        let stride = bytes_for(env.width(elem_ty)) as i64;
                         let i = eval_address(index, env)?;
                         let addr = (eval_address(base, env)?).wrapping_add(i.wrapping_mul(stride));
                         Ok(env.normalize(
@@ -1031,76 +1019,6 @@ macro_rules! define_interp {
                 Ok(())
             }
 
-            fn eval_wide_bytes(
-                expr: &$Expr,
-                byte_count: usize,
-                env: &Env,
-            ) -> Result<Option<Vec<u8>>> {
-                match expr {
-                    $Expr::Load { ptr, ty }
-                        if wide_bytes_for(env.storage_bits(ty)) >= byte_count =>
-                    {
-                        let addr = eval_expr(ptr, env)? as u64;
-                        Ok(Some(env.mem.borrow().read_bytes(addr, byte_count)?))
-                    }
-                    $Expr::Index {
-                        base,
-                        index,
-                        elem_ty,
-                    } if wide_bytes_for(env.storage_bits(elem_ty)) >= byte_count => {
-                        let stride = wide_bytes_for(env.storage_bits(elem_ty)) as i64;
-                        let i = eval_expr(index, env)?;
-                        let addr = (eval_expr(base, env)?).wrapping_add(i.wrapping_mul(stride));
-                        Ok(Some(env.mem.borrow().read_bytes(addr as u64, byte_count)?))
-                    }
-                    $Expr::FieldAccess { base, offset, ty, .. }
-                        if wide_bytes_for(env.storage_bits(ty)) >= byte_count =>
-                    {
-                        if !matches!(infer_ty(base, env)?, NirType::Ptr(_)) {
-                            bail!("interp: member access on a non-pointer base (a struct value)");
-                        }
-                        let addr = (eval_expr(base, env)?).wrapping_add(*offset as i64);
-                        Ok(Some(env.mem.borrow().read_bytes(addr as u64, byte_count)?))
-                    }
-                    $Expr::AggregateCopy { src, .. } => {
-                        let addr = eval_expr(src, env)? as u64;
-                        Ok(Some(env.mem.borrow().read_bytes(addr, byte_count)?))
-                    }
-                    $Expr::Var(name) => {
-                        if let Some(addr) = env.local_address(name) {
-                            return Ok(Some(env.mem.borrow().read_bytes(addr, byte_count)?));
-                        }
-                        if let Some(buf) = env.wide_values.get(name)
-                            && buf.len() >= byte_count
-                        {
-                            return Ok(Some(buf[..byte_count].to_vec()));
-                        }
-                        if let Some(addr) = env.global(name) {
-                            return Ok(Some(env.mem.borrow().read_bytes(addr, byte_count)?));
-                        }
-                        Ok(None)
-                    }
-                    $Expr::Cast { ty, expr }
-                        if wide_bytes_for(env.storage_bits(ty)) >= byte_count =>
-                    {
-                        eval_wide_bytes(expr, byte_count, env)
-                    }
-                    $Expr::Select {
-                        cond,
-                        then_expr,
-                        else_expr,
-                        ty,
-                    } if wide_bytes_for(env.storage_bits(ty)) >= byte_count => {
-                        if eval_expr(cond, env)? != 0 {
-                            eval_wide_bytes(then_expr, byte_count, env)
-                        } else {
-                            eval_wide_bytes(else_expr, byte_count, env)
-                        }
-                    }
-                    _ => Ok(None),
-                }
-            }
-
             fn exec_stmt<'s>(stmt: &'s $Stmt, env: &mut Env) -> Result<Flow<'s>> {
                 charge(env)?;
                 match stmt {
@@ -1108,14 +1026,6 @@ macro_rules! define_interp {
                         // Stores go to memory; only a plain variable falls
                         // through to the environment below.
                         if let Some((addr, ty)) = eval_store_target(lhs, env)? {
-                            let bits = env.storage_bits(ty);
-                            if bits > 64
-                                && let Some(bytes) =
-                                    eval_wide_bytes(rhs, wide_bytes_for(bits), env)?
-                            {
-                                env.mem.borrow_mut().write_bytes(addr, &bytes);
-                                return Ok(Flow::Normal);
-                            }
                             let v = eval_as(rhs, ty, env)?;
                             env.mem.borrow_mut().write(addr, env.width(ty), v);
                             return Ok(Flow::Normal);
@@ -1139,22 +1049,11 @@ macro_rules! define_interp {
                         // is cloned or re-inserted. Loops assign the same
                         // few names every iteration, and cloning the name
                         // and its type there was most of a statement's cost.
-                        if let Some(ty) = env.types.get(name.as_str()).cloned() {
-                            let bits = env.storage_bits(&ty);
-                            if bits > 64
-                                && let Some(bytes) =
-                                    eval_wide_bytes(rhs, wide_bytes_for(bits), env)?
-                            {
-                                if let Some(addr) = env.global(name) {
-                                    env.mem.borrow_mut().write_bytes(addr, &bytes);
-                                } else {
-                                    env.set_wide(name, &bytes);
-                                }
-                                return Ok(Flow::Normal);
-                            }
-                            let v = eval_as(rhs, &ty, env)?;
+                        if let Some(ty) = env.types.get(name.as_str()) {
+                            let v = eval_as(rhs, ty, env)?;
+                            let bits = env.width(ty);
                             if let Some(addr) = env.global(name) {
-                                env.mem.borrow_mut().write(addr, env.width(&ty), v);
+                                env.mem.borrow_mut().write(addr, bits, v);
                                 return Ok(Flow::Normal);
                             }
                             env.set(name, v);
@@ -1164,19 +1063,6 @@ macro_rules! define_interp {
                             Ok(ty) => ty.clone(),
                             Err(_) => infer_ty(rhs, env)?.clone(),
                         };
-                        let bits = env.storage_bits(&ty);
-                        if bits > 64
-                            && let Some(bytes) = eval_wide_bytes(rhs, wide_bytes_for(bits), env)?
-                        {
-                            if let Some(addr) = env.global(name) {
-                                env.mem.borrow_mut().write_bytes(addr, &bytes);
-                                env.types.insert(name.clone(), ty);
-                                return Ok(Flow::Normal);
-                            }
-                            env.types.insert(name.clone(), ty);
-                            env.set_wide(name, &bytes);
-                            return Ok(Flow::Normal);
-                        }
                         let v = eval_as(rhs, &ty, env)?;
                         if let Some(addr) = env.global(name) {
                             env.mem.borrow_mut().write(addr, env.width(&ty), v);
@@ -1882,6 +1768,7 @@ macro_rules! define_interp {
                 let mut mem = Memory {
                     backing: world.backing,
                     address_bits: world.address_bits,
+                    big_endian: world.big_endian,
                     undefined: world.undefined_frame.cloned(),
                     reads: RefCell::new(typed_return.is_some().then(std::collections::BTreeSet::new)),
                     ..Memory::default()
@@ -1891,7 +1778,6 @@ macro_rules! define_interp {
                 }
                 let mut env = Env {
                     values: HashMap::default(),
-                    wide_values: HashMap::default(),
                     ptr_ty: if world.address_bits == Some(32) {
                         NirType::Int {
                             bits: 32,
@@ -1903,6 +1789,7 @@ macro_rules! define_interp {
                     types: HashMap::default(),
                     mem: RefCell::new(mem),
                     call_writes: world.call_writes,
+                    wide_vars: Default::default(),
                     globals: world.globals,
                     global_types: world.global_types,
                     call_return: world.call_return,
@@ -1925,6 +1812,13 @@ macro_rules! define_interp {
                 for (p, a) in params.iter().zip(args) {
                     ensure_float_enabled(&p.ty, &env)?;
                     env.types.insert(p.name.clone(), p.ty.clone());
+                    if ensure_fits_a_value(&p.ty).is_err() {
+                        // One argument is eight bytes: this parameter's
+                        // value is not known, so reading it is refused.
+                        env.values.remove(&p.name);
+                        env.wide_vars.insert(p.name.clone());
+                        continue;
+                    }
                     let value = env.normalize(*a, &p.ty);
                     env.values.insert(p.name.clone(), value);
                 }

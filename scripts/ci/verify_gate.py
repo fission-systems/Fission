@@ -405,10 +405,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     run.add_argument("--resource-root", type=Path, help="the CLI's --resource-root (default: its own lookup)")
-    # Static musl fixtures take ~170-355 s under multi-core CI contention once
-    # `memset`/`memcpy` run their full sampled suite; a hang still shows up
-    # well before the 30-minute job timeout.
-    run.add_argument("--timeout", type=int, default=600, help="seconds per fixture")
+    # The slowest fixture takes ~110 s on a hosted runner; a hang shows up
+    # well before the job's own timeout.
+    run.add_argument("--timeout", type=int, default=360, help="seconds per fixture")
     run.set_defaults(func=cmd_run)
 
     check = sub.add_parser("check")

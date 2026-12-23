@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod oneshot;
 pub mod output;
 pub mod resources;
+pub mod runtime;
 pub mod skill;
 pub(crate) mod unpack;
 

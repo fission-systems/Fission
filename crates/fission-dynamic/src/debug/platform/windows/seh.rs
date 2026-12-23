@@ -34,6 +34,8 @@ pub fn read_seh_chain(process: HANDLE, thread_id: u32) -> Result<Vec<SehRecord>,
         base_priority: i32,
     }
 
+    // SAFETY: `OpenThread` takes no pointers. A failure is returned through `?`, and on success the
+    // handle is wrapped in `OwnedHandle` on the next statement, so it is closed on every path.
     let h_thread = unsafe {
         windows::Win32::System::Threading::OpenThread(
             windows::Win32::System::Threading::THREAD_QUERY_INFORMATION,
@@ -53,6 +55,10 @@ pub fn read_seh_chain(process: HANDLE, thread_id: u32) -> Result<Vec<SehRecord>,
         base_priority: 0,
     };
     let mut return_length: u32 = 0;
+    // SAFETY: `h_thread.0` is the open thread handle owned by `h_thread`, which lives to the end of
+    // the function. `tbi` is a local `#[repr(C)]` structure with the x64 `THREAD_BASIC_INFORMATION`
+    // layout (`i32`+4 padding, `u64`, two `u64`, `u64`, two `i32` = 48 bytes), and the length
+    // passed is its `size_of`. `return_length` is a local `u32`.
     let status = unsafe {
         NtQueryInformationThread(
             h_thread.0,

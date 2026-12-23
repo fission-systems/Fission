@@ -1,5 +1,4 @@
-#[path = "../common/hle_coverage.rs"]
-mod hle_coverage;
+use crate::hle_coverage;
 
 use std::path::{Path, PathBuf};
 
@@ -29,12 +28,12 @@ struct ManifestBinary {
 }
 
 fn manifest_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/hle_smoke_manifest.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/hle_smoke_manifest.json")
 }
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 

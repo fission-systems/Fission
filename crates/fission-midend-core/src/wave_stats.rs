@@ -1,5 +1,5 @@
 //! Counters for midend quality-wave “quality wave” passes (merged into [`crate::ir::NirBuildStats`]).
-use crate::ir::NirBuildStats;
+use crate::ir::{FixpointTermination, NirBuildStats};
 use std::cell::RefCell;
 
 thread_local! {
@@ -464,9 +464,70 @@ pub fn add_pass_metric(
     });
 }
 
+/// Records one run of iterative loop `name`: `rounds` rounds, ended for
+/// `termination`. Lands in `NirBuildStats::fixpoint_metrics`.
+pub fn add_fixpoint_run(name: &str, rounds: usize, termination: FixpointTermination) {
+    WAVE.with(|w| {
+        w.borrow_mut()
+            .fixpoint_metrics
+            .entry(name.to_string())
+            .or_default()
+            .record_run(rounds, termination);
+    });
+}
+
+/// Records that loop `name`'s gate refused the function.
+pub fn add_fixpoint_gate_skip(name: &str) {
+    WAVE.with(|w| {
+        w.borrow_mut()
+            .fixpoint_metrics
+            .entry(name.to_string())
+            .or_default()
+            .gate_skipped += 1;
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Group outcomes are counted per group and keep the stop reason apart:
+    /// a budget stop is not a convergence.
+    #[test]
+    fn fixpoint_metrics_count_runs_rounds_and_stop_reasons() {
+        reset_normalize_wave_stats();
+        add_fixpoint_run("g", 3, FixpointTermination::Converged);
+        add_fixpoint_run("g", 8, FixpointTermination::RoundCapHit);
+        add_fixpoint_run("g", 2, FixpointTermination::BudgetStopped);
+        add_fixpoint_run("g", 4, FixpointTermination::Cycle);
+        add_fixpoint_gate_skip("g");
+        add_fixpoint_run("once", 1, FixpointTermination::Once);
+        let stats = take_normalize_wave_stats();
+
+        let g = &stats.fixpoint_metrics["g"];
+        assert_eq!(g.runs, 4);
+        assert_eq!(g.gate_skipped, 1);
+        assert_eq!(g.rounds_total, 17);
+        assert_eq!(g.rounds_max, 8);
+        assert_eq!(
+            (g.converged, g.cycle, g.round_cap_hit, g.budget_stopped),
+            (1, 1, 1, 1)
+        );
+
+        let once = &stats.fixpoint_metrics["once"];
+        assert_eq!((once.runs, once.rounds_total, once.rounds_max), (1, 1, 1));
+        assert_eq!(
+            (
+                once.converged,
+                once.cycle,
+                once.round_cap_hit,
+                once.budget_stopped
+            ),
+            (0, 0, 0, 0)
+        );
+
+        assert!(take_normalize_wave_stats().fixpoint_metrics.is_empty());
+    }
 
     /// Per-pass timing and outcome live in `NirBuildStats::pass_metrics`, the
     /// canonical telemetry contract; nothing else records them.

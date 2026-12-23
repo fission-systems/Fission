@@ -13,7 +13,7 @@
 //! The same binding-to-high-variable lookup also projects definition/use
 //! instruction addresses into recovered-variable metadata without changing IR.
 use super::*;
-use fission_midend_core::ir::{SsaHighVariableId, SsaOpSite, SsaStorageKey, SsaValueDefinition};
+use fission_midend_core::ir::{SsaHighVariableId, SsaOpSite, SsaStorageKey};
 
 /// One case where two different (interfering) `SsaHighVariable`s ended up
 /// sharing the same rendered PreHIR binding name.
@@ -284,35 +284,6 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         };
         high_a != high_b && high_variables_interfere(&self.scalar_ssa, high_a, high_b)
-    }
-
-    pub(crate) fn cover_proves_entry_input_interferes(
-        &self,
-        block_idx: usize,
-        op_idx: usize,
-        output: &Varnode,
-    ) -> bool {
-        let site = LoweringSite { block_idx, op_idx };
-        let Some(high_a) =
-            high_variable_at_output(&self.scalar_ssa, site, &VarnodeKey::from(output))
-        else {
-            return false;
-        };
-        let output_end = output.offset.saturating_add(u64::from(output.size));
-        self.scalar_ssa.values.iter().any(|value| {
-            value.definition == SsaValueDefinition::Input
-                && value.storage.space_id == output.space_id
-                && value.storage.offset < output_end
-                && output.offset
-                    < value
-                        .storage
-                        .offset
-                        .saturating_add(u64::from(value.storage.size))
-                && {
-                    let high_b = self.scalar_ssa.value_high_variables[value.id.0 as usize];
-                    high_a != high_b && high_variables_interfere(&self.scalar_ssa, high_a, high_b)
-                }
-        })
     }
 }
 

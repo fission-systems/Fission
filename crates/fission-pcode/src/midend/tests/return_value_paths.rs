@@ -1,0 +1,410 @@
+//! A function returns a value only if the ABI return register is written on
+//! every path to a `ret`. A path that reaches `ret` with the register
+//! untouched returns nothing, however the other paths use the register.
+
+use super::*;
+
+const BASE: u64 = 0x5000;
+
+fn op(
+    seq: u32,
+    address: u64,
+    opcode: PcodeOpcode,
+    output: Option<Varnode>,
+    inputs: Vec<Varnode>,
+) -> PcodeOp {
+    PcodeOp {
+        seq_num: seq,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+/// `ret`: the operand is the return address, popped off the stack on x86-64
+/// and held in the link register on AArch64. A `ret` that took a value
+/// operand would hand that value back itself and say nothing about the
+/// return register.
+fn ret(seq: u32, address: u64, abi: CallingConvention) -> Vec<PcodeOp> {
+    if abi == CallingConvention::AArch64 {
+        return vec![op(
+            seq,
+            address,
+            PcodeOpcode::Return,
+            None,
+            vec![aarch64_link()],
+        )];
+    }
+    vec![
+        op(
+            seq,
+            address,
+            PcodeOpcode::Load,
+            Some(uniq(0x100, 8)),
+            vec![cst(3, 8), reg(0x20, 8)],
+        ),
+        op(
+            seq,
+            address,
+            PcodeOpcode::Return,
+            None,
+            vec![uniq(0x100, 8)],
+        ),
+    ]
+}
+
+/// `x30`, AArch64's link register.
+fn aarch64_link() -> Varnode {
+    reg(0x40f0, 8)
+}
+
+/// `if (flag) return;` over a block that writes the return register and
+/// returns: entry (optionally writing it first), then an early-exit `ret`
+/// and a `rax = 7; ret` arm.
+fn early_exit_over_writing_arm(
+    entry_writes_return_register: bool,
+    abi: CallingConvention,
+) -> PcodeFunction {
+    let entry_address = BASE;
+    let writing_arm = BASE + 0x8;
+    let early_exit = BASE + 0x10;
+    let mut entry_ops = Vec::new();
+    if entry_writes_return_register {
+        entry_ops.push(op(
+            0,
+            entry_address,
+            PcodeOpcode::Copy,
+            Some(reg(0x0, 8)),
+            vec![cst(1, 8)],
+        ));
+    }
+    entry_ops.push(op(
+        1,
+        entry_address,
+        PcodeOpcode::CBranch,
+        None,
+        vec![cst(early_exit as i64, 8), reg(0x206, 1)],
+    ));
+    PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: entry_address,
+                successors: vec![],
+                ops: entry_ops,
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: writing_arm,
+                successors: vec![],
+                ops: [
+                    vec![op(
+                        2,
+                        writing_arm,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x0, 8)),
+                        vec![cst(7, 8)],
+                    )],
+                    ret(3, writing_arm, abi),
+                ]
+                .concat(),
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: early_exit,
+                successors: vec![],
+                ops: ret(4, early_exit, abi),
+            },
+        ],
+    }
+}
+
+fn render(func: &PcodeFunction, abi: CallingConvention) -> String {
+    crate::midend::render_mechanical_preview(func, "f", BASE, &preview_options_for(abi))
+        .expect("preview render")
+}
+
+#[test]
+fn a_path_to_ret_that_never_writes_the_return_register_makes_the_function_void() {
+    let code = render(
+        &early_exit_over_writing_arm(false, CallingConvention::SystemVAmd64),
+        CallingConvention::SystemVAmd64,
+    );
+    assert!(!code.contains("return 7"), "{code}");
+    assert!(
+        code.lines().any(|line| line.starts_with("void ")),
+        "the early exit leaves the return register untouched, so nothing is returned:\n{code}"
+    );
+}
+
+#[test]
+fn the_return_register_written_before_the_split_keeps_the_value_return() {
+    let code = render(
+        &early_exit_over_writing_arm(true, CallingConvention::SystemVAmd64),
+        CallingConvention::SystemVAmd64,
+    );
+    assert!(
+        !code.lines().any(|line| line.starts_with("void ")),
+        "every path to a ret has written the register:\n{code}"
+    );
+}
+
+#[test]
+fn an_argument_register_left_untouched_is_the_argument_handed_back() {
+    // On AArch64 the return register `x0` is also the first argument
+    // register: a path that never writes it returns the argument.
+    assert!(
+        crate::midend::cspec::register_namer_for_abi(CallingConvention::AArch64)
+            .is_return_target_register(&aarch64_link()),
+        "the fixture's `ret` operand is the link register"
+    );
+    let code = render(
+        &early_exit_over_writing_arm(false, CallingConvention::AArch64),
+        CallingConvention::AArch64,
+    );
+    assert!(
+        !code.lines().any(|line| line.starts_with("void ")),
+        "{code}"
+    );
+}
+
+/// `xmm0`, SysV's floating-point return register and first float argument.
+fn xmm0() -> Varnode {
+    reg(0x1100, 8)
+}
+
+#[test]
+fn a_float_return_register_that_is_also_an_argument_register_is_not_judged_by_rax() {
+    // One arm computes a result in `rax` and `xmm0`; the early exit leaves
+    // everything alone. `xmm0` carries the first float argument in, so the early exit
+    // may be handing that argument back: the integer register being
+    // unwritten there proves nothing.
+    let abi = CallingConvention::SystemVAmd64;
+    let mut func = early_exit_over_writing_arm(false, abi);
+    let arm_address = func.blocks[1].start_address;
+    func.blocks[1].ops.insert(
+        1,
+        op(
+            9,
+            arm_address,
+            PcodeOpcode::Copy,
+            Some(xmm0()),
+            vec![cst(7, 8)],
+        ),
+    );
+    let mut options = preview_options_for(abi);
+    options.cspec_float_return_offset = Some(0x1100);
+    let code = crate::midend::render_mechanical_preview(&func, "f", BASE, &options)
+        .expect("preview render");
+    assert!(
+        !code.lines().any(|line| line.starts_with("void ")),
+        "a function that works in xmm0 may return it on every path:\n{code}"
+    );
+}
+
+const TAIL_TARGET: u64 = 0x6000;
+
+/// `if (flag) return; goto ext;` -- the second arm leaves by a jump to an
+/// import, so its result is the import's. The entry optionally writes the
+/// return register first.
+fn early_exit_over_tail_call(entry_writes_return_register: bool) -> PcodeFunction {
+    let abi = CallingConvention::SystemVAmd64;
+    let tail_arm = BASE + 0x8;
+    let early_exit = BASE + 0x10;
+    let mut entry_ops = Vec::new();
+    if entry_writes_return_register {
+        entry_ops.push(op(
+            0,
+            BASE,
+            PcodeOpcode::Copy,
+            Some(reg(0x0, 8)),
+            vec![cst(1, 8)],
+        ));
+    }
+    entry_ops.push(op(
+        1,
+        BASE,
+        PcodeOpcode::CBranch,
+        None,
+        vec![cst(early_exit as i64, 8), reg(0x206, 1)],
+    ));
+    PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: BASE,
+                successors: vec![],
+                ops: entry_ops,
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: tail_arm,
+                successors: vec![],
+                ops: vec![op(
+                    2,
+                    tail_arm,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![cst(TAIL_TARGET as i64, 8)],
+                )],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: early_exit,
+                successors: vec![],
+                ops: ret(3, early_exit, abi),
+            },
+        ],
+    }
+}
+
+fn render_with_import(func: &PcodeFunction) -> String {
+    let mut context = PreviewTypeContext::default();
+    context
+        .call_targets
+        .insert(TAIL_TARGET, "ext_call".to_string());
+    context.call_target_refs.insert(
+        TAIL_TARGET,
+        CallTargetRef {
+            address: Some(TAIL_TARGET),
+            symbol: "ext_call".to_string(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 255,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "ext_call".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 0,
+            max_arity: 0,
+            locked_exact_arity: Some(0),
+            ..Default::default()
+        },
+    );
+    render_mlil_preview_with_context(
+        func,
+        "f",
+        BASE,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+#[test]
+fn a_tail_call_in_a_function_that_returns_nothing_is_a_call_statement() {
+    let code = render_with_import(&early_exit_over_tail_call(false));
+    assert!(
+        !code.contains("return ext_call"),
+        "the function returns nothing on its early exit, so the jump's result is not its result:\n{code}"
+    );
+    assert!(code.contains("ext_call("), "the call stays:\n{code}");
+    assert!(code.lines().any(|line| line.starts_with("void ")), "{code}");
+}
+
+#[test]
+fn a_tail_call_in_a_function_that_returns_a_value_keeps_the_value() {
+    let code = render_with_import(&early_exit_over_tail_call(true));
+    assert!(code.contains("return ext_call("), "{code}");
+}
+
+/// `if (flag) { rax = 1 }` falling into one shared `ret`: the arm that skips
+/// the write reaches the `ret` with the register untouched, so the shared
+/// return -- and the edge of the arm that wrote it -- returns nothing.
+fn diamond_into_shared_ret() -> PcodeFunction {
+    let writing_arm = BASE + 0x8;
+    let join = BASE + 0x10;
+    PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: BASE,
+                successors: vec![],
+                ops: vec![op(
+                    0,
+                    BASE,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(join as i64, 8), reg(0x206, 1)],
+                )],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: writing_arm,
+                successors: vec![],
+                ops: vec![
+                    op(
+                        1,
+                        writing_arm,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x0, 8)),
+                        vec![cst(1, 8)],
+                    ),
+                    op(
+                        2,
+                        writing_arm,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![cst(join as i64, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: join,
+                successors: vec![],
+                ops: ret(3, join, CallingConvention::SystemVAmd64),
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_shared_ret_one_arm_reaches_without_writing_the_register_returns_nothing() {
+    let code = render(&diamond_into_shared_ret(), CallingConvention::SystemVAmd64);
+    assert!(
+        !code.contains("return 1"),
+        "the arm that skips the write reaches the same `ret`:\n{code}"
+    );
+    assert!(code.lines().any(|line| line.starts_with("void ")), "{code}");
+}
+
+/// A user operation is a call to the builder, and the value of a call that is
+/// not the ABI's is not returned. One that only computes a float is an
+/// ordinary definition of the return register.
+#[test]
+fn a_float_user_operation_defines_the_returned_value() {
+    let abi = CallingConvention::AArch64;
+    let d = |n: u64| reg(0x5000 + n * 0x20, 8);
+    for (name, inputs, want) in [
+        ("roundeven", vec![d(0)], "return roundeven("),
+        ("fused_multiply_add", vec![d(0), d(1), d(2)], " * "),
+    ] {
+        let mut ops = vec![op(
+            0,
+            BASE,
+            PcodeOpcode::CallOther,
+            Some(d(0)),
+            [vec![cst(9, 4)], inputs].concat(),
+        )];
+        ops.extend(ret(1, BASE + 4, abi));
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: BASE,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let mut options = preview_options_for(abi);
+        options.userops.insert(9, name.to_string());
+        let code = crate::midend::render_mechanical_preview(&func, "f", BASE, &options)
+            .expect("preview render");
+        assert!(code.contains(want), "{name}:\n{code}");
+        assert!(code.contains("double f("), "{name}:\n{code}");
+        assert!(!code.contains("fused"), "{name}:\n{code}");
+    }
+}

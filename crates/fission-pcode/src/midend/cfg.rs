@@ -56,6 +56,236 @@ pub(super) fn lsda_extra_edges(
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;
 
+/// The name of the userop `op` calls, when it is a `CALLOTHER` of a known one.
+fn userop_name<'a>(op: &PcodeOp, options: &'a MlilPreviewOptions) -> Option<&'a String> {
+    if op.opcode != PcodeOpcode::CallOther {
+        return None;
+    }
+    let index = op.inputs.first().filter(|index| index.is_constant)?;
+    let raw = if index.offset != 0 {
+        index.offset
+    } else {
+        u64::try_from(index.constant_val).ok()?
+    };
+    options.userops.get(&u32::try_from(raw).ok()?)
+}
+
+/// The RISC-V spec's userop for a truncation toward an unsigned integer
+/// (`FCVT.{WU,LU}`), which `FLOAT_TRUNC` cannot say.
+const FLOAT_TO_UNSIGNED_USEROP: &str = "float_to_unsigned";
+
+/// The p-code label (`PcodeOp::asm_mnemonic`) of a `FLOAT_TRUNC` that was a
+/// `float_to_unsigned`.
+pub(super) const UNSIGNED_FLOAT_TRUNC_LABEL: &str = "FLOAT_TRUNC_UNSIGNED";
+
+/// `pcode` with each `float_to_unsigned(x)` as a `FLOAT_TRUNC` of `x` labelled
+/// [`UNSIGNED_FLOAT_TRUNC_LABEL`], which the builder reads as an unsigned
+/// truncation; `None` when there is none.
+///
+/// Left a `CALLOTHER` it is an opaque call to the builder, which would end
+/// argument and return-value recovery where C has only a cast. One op replaces
+/// one, so relative branches keep their targets.
+pub(super) fn with_unsigned_float_truncs(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    let is_unsigned_trunc = |op: &PcodeOp| {
+        op.inputs.len() == 2
+            && userop_name(op, options).is_some_and(|name| name == FLOAT_TO_UNSIGNED_USEROP)
+    };
+    if !pcode
+        .blocks
+        .iter()
+        .any(|block| block.ops.iter().any(is_unsigned_trunc))
+    {
+        return None;
+    }
+    let mut rewritten = pcode.clone();
+    for op in rewritten.blocks.iter_mut().flat_map(|block| &mut block.ops) {
+        if is_unsigned_trunc(op) {
+            op.opcode = PcodeOpcode::FloatTrunc;
+            op.inputs.remove(0);
+            op.asm_mnemonic = Some(UNSIGNED_FLOAT_TRUNC_LABEL.to_string());
+        }
+    }
+    Some(rewritten)
+}
+
+/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body has
+/// no modeled effect (`options.cspec_callother_noops`: empty, comments, or
+/// identity register copies), or `None` when it has none.
+///
+/// Ghidra reads such a fixup as the decompiler's view of the userop: nothing.
+/// Left in, the op is an opaque call to the builder, so it ends argument and
+/// return-value recovery exactly as a real call would. Only an op with no
+/// output is dropped; a no-effect body cannot define one.
+pub(super) fn without_callother_noops(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    if options.cspec_callother_noops.is_empty() {
+        return None;
+    }
+    let is_noop = |op: &PcodeOp| {
+        op.output.is_none()
+            && userop_name(op, options)
+                .is_some_and(|name| options.cspec_callother_noops.contains(name))
+    };
+    if !pcode
+        .blocks
+        .iter()
+        .any(|block| block.ops.iter().any(|op| is_noop(op)))
+    {
+        return None;
+    }
+    let mut stripped = pcode.clone();
+    for block in &mut stripped.blocks {
+        let removed: HashSet<u32> = block
+            .ops
+            .iter()
+            .filter(|op| is_noop(op))
+            .map(|op| op.seq_num)
+            .collect();
+        if removed.is_empty() {
+            continue;
+        }
+        block.ops.retain(|op| !is_noop(op));
+        retarget_branches_past_removed_ops(block, &removed);
+    }
+    Some(stripped)
+}
+
+/// Point every forward relative branch of `block` whose target op was removed
+/// (`removed` holds the removed ops' sequence numbers) at the first remaining
+/// op after it in the block, which is where control went next anyway.
+///
+/// SLEIGH numbers p-code ops across a function, so a branch to the end of
+/// one instruction targets the first op of the next. When that op is a
+/// removed no-op, the target would otherwise name no op, and both the CFG
+/// builder and the instruction-local analyses would lose the branch.
+fn retarget_branches_past_removed_ops(
+    block: &mut crate::pcode::PcodeBasicBlock,
+    removed: &HashSet<u32>,
+) {
+    let kept: Vec<u32> = block.ops.iter().map(|op| op.seq_num).collect();
+    for op in &mut block.ops {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            continue;
+        }
+        let Some(target) = op.inputs.first() else {
+            continue;
+        };
+        let Some(target_seq) = instruction_local_branch_target_seq(op, target) else {
+            continue;
+        };
+        if target_seq <= op.seq_num || !removed.contains(&target_seq) {
+            continue;
+        }
+        let Some(&next) = kept.iter().find(|&&seq| seq > target_seq) else {
+            // The rest of the block was removed; the branch ends the
+            // instruction, which the end-of-instruction rules already handle.
+            continue;
+        };
+        let delta = next - op.seq_num;
+        let target = &mut op.inputs[0];
+        target.offset = u64::from(delta);
+        target.constant_val = i64::from(delta);
+    }
+}
+
+/// `pcode` without the instruction-local branches that the calling
+/// convention's register state proves constant, or `None` when nothing folds.
+///
+/// SLEIGH guards some faults inside an instruction (the x87 push checks that
+/// its target register is empty). Whether the guard can fire depends on state
+/// the ABI fixes, an empty x87 stack on entry and after a call, which the
+/// `.cspec` states in `<fission_register_state>`. Left in, every guard is a
+/// branch the builder structures into the output. `KnownBitsAnalysis` proves
+/// which guards go one way on every execution allowed by those facts, and
+/// only those, with the ops they make unreachable, are removed.
+///
+/// A function with C++ landing pads is left alone: the unwinder enters them by
+/// edges the p-code does not show, so the analysis would miss executions.
+pub(super) fn fold_abi_proven_local_branches(
+    pcode: &PcodeFunction,
+    binary: Option<&LoadedBinary>,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    use fission_pcode_ir::pcode::optimizer::passes::{
+        BitFact, ByteOrder, KnownBitsAnalysis, KnownBitsConfig, StateFacts,
+        fold_proven_local_branches,
+    };
+    if options.cspec_entry_register_bits.is_empty()
+        && options.cspec_call_return_register_bits.is_empty()
+    {
+        return None;
+    }
+    let has_local_cbranch = pcode.blocks.iter().any(|block| {
+        block.ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::CBranch
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|target| instruction_local_branch_target_seq(op, target).is_some())
+        })
+    });
+    if !has_local_cbranch {
+        return None;
+    }
+    let entry_address = pcode.blocks.first()?.start_address;
+    if binary.is_some_and(|binary| binary.eh_lsda.contains_key(&entry_address)) {
+        return None;
+    }
+    let register_map = options.sla_register_map.as_ref()?;
+    // The register space this function's p-code names each register in.
+    let mut spaces: HashMap<(u64, u32), u64> = HashMap::default();
+    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
+        for vn in op.output.iter().chain(&op.inputs) {
+            if !vn.is_constant && fission_pcode_ir::space::is_register_space_id(vn.space_id) {
+                spaces.entry((vn.offset, vn.size)).or_insert(vn.space_id);
+            }
+        }
+    }
+    let facts = |bits: &[(String, u64, u64)]| -> StateFacts {
+        bits.iter()
+            .filter_map(|(name, mask, value)| {
+                // The map holds lowercase hardware names; the cspec writes SLEIGH's.
+                let (&(offset, size), _) = register_map
+                    .iter()
+                    .find(|(_, n)| n.eq_ignore_ascii_case(name))?;
+                let space_id = *spaces.get(&(offset, size))?;
+                Some(BitFact {
+                    storage: Varnode {
+                        space_id,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    mask: *mask,
+                    value: *value,
+                })
+            })
+            .collect()
+    };
+    let config = KnownBitsConfig {
+        byte_order: if options.is_big_endian {
+            ByteOrder::Big
+        } else {
+            ByteOrder::Little
+        },
+        entry: facts(&options.cspec_entry_register_bits),
+        call_return: options
+            .cspec_call_return_register_bits
+            .iter()
+            .map(|state| facts(state))
+            .collect(),
+        ..KnownBitsConfig::default()
+    };
+    let analysis = KnownBitsAnalysis::new(config).analyze(pcode);
+    fold_proven_local_branches(pcode, &analysis)
+}
+
 /// Give each C++ landing pad of `pcode` its entry state.
 ///
 /// A landing pad is entered by the personality routine unwinding into it, which
@@ -421,6 +651,23 @@ fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<
 /// (`BSR`/`BSF`/`TZCNT`/`LZCNT`) are left untouched; functions without complex
 /// intra-instruction control flow return `None` with zero allocation.
 pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Option<PcodeFunction> {
+    // A rewritten cross-address target must live in an address space that
+    // matches the function's own numbering. Legacy numbering uses 0 for
+    // code/RAM and 3 for temporaries; Rust-Sleigh uses 3 for RAM.
+    let space_numbering = fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode);
+    let address_space_id = pcode
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+        .find_map(|vn| {
+            (!vn.is_constant && space_numbering.is_address_space(vn.space_id))
+                .then_some(vn.space_id)
+        })
+        .unwrap_or(match space_numbering {
+            fission_pcode_ir::space::PcodeSpaceNumbering::Legacy => 0,
+            _ => 3,
+        });
     let mut qualifying_per_block: Vec<HashSet<u64>> = Vec::with_capacity(pcode.blocks.len());
     let mut any_qualifying = false;
     for block in &pcode.blocks {
@@ -542,7 +789,7 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
                 && !last_op.inputs.is_empty()
             {
                 last_op.inputs[0] = crate::pcode::Varnode {
-                    space_id: 3,
+                    space_id: address_space_id,
                     offset: target_addr,
                     size: 8,
                     is_constant: false,
@@ -576,6 +823,330 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
     }
 
     Some(PcodeFunction { blocks: new_blocks })
+}
+
+/// Give a conditional jump to a function outside this one a block of its own.
+///
+/// `jcc callee` (the compiler's tail call guarded by a test, with the other
+/// arm of the `if` reached by falling through) has no block to name as its
+/// taken target, so the builder had nothing to make a two-way branch of and
+/// lowered it as an unconditional transfer to the callee: the test was gone,
+/// and the code after the jump read as if it ran after the call. The taken
+/// edge is a transfer that leaves the function, which is a block that ends in
+/// one. The block is appended after the last one, with the jump's own address
+/// on its op, and the `CBranch` is pointed at it; the builder then lowers the
+/// `Branch` inside it exactly as it lowers an unconditional `jmp callee`.
+///
+/// A target counts when it leaves the function: it names no block here and
+/// either lies outside the span of addresses this function's ops occupy (a
+/// PLT stub, another function, the cold fragment a compiler split off) or is
+/// an entry the loader or the call tables know. A target inside the span that
+/// is no block start is left to the builder as before. The pass applies only
+/// when the function ends in a block that does not fall through (the appended
+/// block must not become some block's fallthrough). Anything else returns
+/// `None` with no allocation.
+pub(super) fn split_external_conditional_branches(
+    pcode: &PcodeFunction,
+    binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
+) -> Option<PcodeFunction> {
+    let address_to_index = build_address_to_index_map(pcode);
+    // The addresses this function's own ops occupy: a jump target outside them
+    // is not code of this function, whether or not anything names it.
+    let (span_start, span_end) = pcode
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+        })
+        .fold((u64::MAX, 0), |(low, high), address| {
+            (low.min(address), high.max(address))
+        });
+    let leaves_the_function = |address: u64| {
+        address < span_start
+            || address > span_end
+            || super::support::resolve_call_target_address(address, type_context).is_some()
+            || (!type_context.is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&address))
+                && binary.is_some_and(|binary| binary.function_at_exact(address).is_some()))
+    };
+    let mut sites: Vec<(usize, usize, u64)> = Vec::new();
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let Some(op) = block_terminator_op(block) else {
+            continue;
+        };
+        if op.opcode != PcodeOpcode::CBranch || op.inputs.len() < 2 {
+            continue;
+        }
+        // The terminator must be the last op: the new block takes over from it.
+        let Some(op_idx) = block
+            .ops
+            .iter()
+            .rposition(|candidate| std::ptr::eq(candidate, op))
+        else {
+            continue;
+        };
+        if op_idx + 1 != block.ops.len() {
+            continue;
+        }
+        let target = &op.inputs[0];
+        if target.is_constant || target.offset == 0 {
+            continue;
+        }
+        let address = target.offset;
+        if address_to_index.contains_key(&address) || !leaves_the_function(address) {
+            continue;
+        }
+        sites.push((block_idx, op_idx, address));
+    }
+    if sites.is_empty() {
+        return None;
+    }
+    // The appended blocks follow the last block in layout order, so that block
+    // must end by transferring control elsewhere.
+    let last = pcode.blocks.last()?;
+    let ends_without_fallthrough = block_terminator_op(last).is_some_and(|op| {
+        matches!(op.opcode, PcodeOpcode::Return | PcodeOpcode::BranchInd)
+            || (op.opcode == PcodeOpcode::Branch && op.inputs.len() == 1)
+    }) && last.ops.last().is_some_and(|op| {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Return | PcodeOpcode::BranchInd | PcodeOpcode::Branch
+        )
+    });
+    if !ends_without_fallthrough {
+        return None;
+    }
+
+    let mut used: std::collections::HashSet<u64, rustc_hash::FxBuildHasher> = pcode
+        .blocks
+        .iter()
+        .map(|block| block.start_address)
+        .collect();
+    let mut next_index = pcode
+        .blocks
+        .iter()
+        .map(|block| block.index)
+        .max()
+        .map_or(0, |max| max + 1);
+    let mut blocks = pcode.blocks.clone();
+    let mut appended = Vec::with_capacity(sites.len());
+    for (block_idx, op_idx, external_address) in sites {
+        let jump = &pcode.blocks[block_idx].ops[op_idx];
+        // A key outside the range real blocks start in, never one a block has.
+        let mut start_address = encode_duplicate_block_key(jump.address, 0x7fff);
+        while !used.insert(start_address) {
+            start_address = start_address.wrapping_add(1) | 0x8000_0000_0000_0000;
+        }
+        let mut exit = jump.clone();
+        exit.opcode = PcodeOpcode::Branch;
+        exit.output = None;
+        exit.inputs = vec![jump.inputs[0].clone()];
+        appended.push(crate::pcode::PcodeBasicBlock {
+            index: next_index,
+            start_address,
+            successors: Vec::new(),
+            ops: vec![exit],
+        });
+        next_index += 1;
+        debug_assert!(blocks[block_idx].ops[op_idx].inputs[0].offset == external_address);
+        blocks[block_idx].ops[op_idx].inputs[0] = crate::pcode::Varnode {
+            space_id: jump.inputs[0].space_id,
+            offset: start_address,
+            size: jump.inputs[0].size,
+            is_constant: false,
+            constant_val: 0,
+        };
+    }
+    blocks.extend(appended);
+    Some(PcodeFunction { blocks })
+}
+
+#[cfg(test)]
+mod external_conditional_branch_tests {
+    use super::*;
+    use crate::pcode::PcodeBasicBlock;
+
+    const CALLEE: u64 = 0x2000;
+
+    fn ram(offset: u64) -> Varnode {
+        Varnode {
+            space_id: 3,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn flag() -> Varnode {
+        Varnode {
+            space_id: 2,
+            offset: 0x200,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn control(seq_num: u32, opcode: PcodeOpcode, address: u64, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output: None,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    /// `0x1000: jcc CALLEE`, then `0x1006: ret`.
+    fn guarded_exit() -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: Vec::new(),
+                    ops: vec![control(
+                        0,
+                        PcodeOpcode::CBranch,
+                        0x1000,
+                        vec![ram(CALLEE), flag()],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1006,
+                    successors: Vec::new(),
+                    ops: vec![control(1, PcodeOpcode::Return, 0x1006, vec![ram(0)])],
+                },
+            ],
+        }
+    }
+
+    fn context_knowing_callee() -> PreviewTypeContext {
+        let mut context = PreviewTypeContext::default();
+        context.call_targets.insert(CALLEE, "callee".to_string());
+        context
+    }
+
+    #[test]
+    fn a_conditional_jump_to_a_function_entry_gets_a_block_that_leaves_the_function() {
+        let pcode = guarded_exit();
+        let context = context_knowing_callee();
+        let split = split_external_conditional_branches(&pcode, None, Some(&context))
+            .expect("the jump leaves the function");
+
+        assert_eq!(split.blocks.len(), 3);
+        let exit = &split.blocks[2];
+        assert_eq!(exit.ops.len(), 1);
+        assert_eq!(exit.ops[0].opcode, PcodeOpcode::Branch);
+        assert_eq!(exit.ops[0].inputs, vec![ram(CALLEE)]);
+        assert_eq!(exit.ops[0].address, 0x1000, "the jump's own instruction");
+
+        let jump = &split.blocks[0].ops[0];
+        assert_eq!(jump.opcode, PcodeOpcode::CBranch);
+        assert_eq!(jump.inputs[0].offset, exit.start_address);
+        assert_eq!(jump.inputs[1], flag(), "the condition is untouched");
+
+        let address_to_index = build_address_to_index_map(&split);
+        let layout = build_layout_fallthrough_map(&split);
+        let successors = build_successor_index_map(&split, &address_to_index, &layout);
+        assert_eq!(
+            successors[0],
+            vec![1, 2],
+            "taken edge to the exit block, fallthrough to the next"
+        );
+        assert!(successors[2].is_empty());
+    }
+
+    #[test]
+    fn a_target_outside_the_function_is_split_even_when_nothing_names_it() {
+        let pcode = guarded_exit();
+        let split = split_external_conditional_branches(&pcode, None, None)
+            .expect("the target is far outside this function's addresses");
+        assert_eq!(split.blocks.len(), 3);
+        let other = PreviewTypeContext::default();
+        assert!(split_external_conditional_branches(&pcode, None, Some(&other)).is_some());
+    }
+
+    #[test]
+    fn a_target_inside_the_function_that_starts_no_block_is_left_alone() {
+        let mut pcode = guarded_exit();
+        // Between the two blocks' ops, naming neither.
+        pcode.blocks[0].ops[0].inputs[0] = ram(0x1003);
+        assert!(split_external_conditional_branches(&pcode, None, None).is_none());
+        let context = context_knowing_callee();
+        assert!(split_external_conditional_branches(&pcode, None, Some(&context)).is_none());
+    }
+
+    /// A target between the function's own addresses, starting no block, is
+    /// still another function when a table names it: the span test alone
+    /// would leave it as an inside jump.
+    #[test]
+    fn a_known_entry_inside_the_address_span_that_starts_no_block_is_split() {
+        let mut pcode = guarded_exit();
+        pcode.blocks[0].ops[0].inputs[0] = ram(0x1003);
+        assert!(
+            split_external_conditional_branches(&pcode, None, None).is_none(),
+            "precondition: unnamed, the same target is an inside jump"
+        );
+
+        let mut context = PreviewTypeContext::default();
+        context
+            .call_targets
+            .insert(0x1003, "inner_entry".to_string());
+        let split = split_external_conditional_branches(&pcode, None, Some(&context))
+            .expect("a named entry inside the span is another function");
+        assert_eq!(split.blocks.len(), 3);
+        assert_eq!(split.blocks[2].ops[0].inputs, vec![ram(0x1003)]);
+    }
+
+    #[test]
+    fn a_target_that_starts_a_block_of_this_function_is_left_alone() {
+        let mut pcode = guarded_exit();
+        pcode.blocks[0].ops[0].inputs[0] = ram(0x1006);
+        let context = context_knowing_callee();
+        assert!(split_external_conditional_branches(&pcode, None, Some(&context)).is_none());
+    }
+
+    #[test]
+    fn a_function_whose_last_block_falls_through_is_left_alone() {
+        let mut pcode = guarded_exit();
+        pcode.blocks[1].ops.clear();
+        let context = context_knowing_callee();
+        assert!(split_external_conditional_branches(&pcode, None, Some(&context)).is_none());
+    }
+
+    #[test]
+    fn two_jumps_to_the_same_function_get_blocks_of_their_own() {
+        let mut pcode = guarded_exit();
+        pcode.blocks.insert(
+            1,
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1004,
+                successors: Vec::new(),
+                ops: vec![control(
+                    2,
+                    PcodeOpcode::CBranch,
+                    0x1004,
+                    vec![ram(CALLEE), flag()],
+                )],
+            },
+        );
+        let context = context_knowing_callee();
+        let split = split_external_conditional_branches(&pcode, None, Some(&context))
+            .expect("both jumps leave the function");
+        assert_eq!(split.blocks.len(), 5);
+        let keys = build_block_target_keys(&split);
+        let distinct: HashSet<u64> = keys.iter().copied().collect();
+        assert_eq!(distinct.len(), keys.len());
+        assert_ne!(
+            split.blocks[0].ops[0].inputs[0].offset,
+            split.blocks[1].ops[0].inputs[0].offset
+        );
+    }
 }
 
 #[cfg(test)]
@@ -662,7 +1233,7 @@ mod lsda_extra_edges_tests {
         let address_to_index = build_address_to_index_map(&pcode);
 
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -826,7 +1397,7 @@ mod lsda_extra_edges_tests {
             ],
         };
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -878,7 +1449,7 @@ mod lsda_extra_edges_tests {
         let (pcode, binary) = function_with_landing_pad();
         assert!(with_landing_pad_entry_definitions(&pcode, None, &eh_options()).is_none());
         let mut no_lsda = binary.clone();
-        no_lsda.eh_lsda.clear();
+        std::sync::Arc::make_mut(&mut no_lsda.eh_lsda).clear();
         assert!(
             with_landing_pad_entry_definitions(&pcode, Some(&no_lsda), &eh_options()).is_none()
         );
@@ -1057,5 +1628,243 @@ mod lsda_extra_edges_tests {
             }],
         };
         assert!(split_complex_instruction_local_cfg(&backward_loop).is_none());
+    }
+}
+
+#[cfg(test)]
+mod abi_register_state_fold_tests {
+    use super::*;
+    use crate::pcode::PcodeBasicBlock;
+
+    const FTW: u64 = 0x10a4;
+    const FSW: u64 = 0x10a2;
+
+    fn reg(offset: u64) -> Varnode {
+        Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size: 2,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn tmp(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn op(
+        seq: u32,
+        address: u64,
+        opcode: PcodeOpcode,
+        output: Option<Varnode>,
+        inputs: Vec<Varnode>,
+    ) -> PcodeOp {
+        PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    /// One push-like instruction: fault unless the tag field of slot 7 is
+    /// empty, else fill it; then return.
+    fn checked_push() -> PcodeFunction {
+        let i = 0x1000;
+        let ops = vec![
+            op(
+                0,
+                i,
+                PcodeOpcode::IntRight,
+                Some(tmp(0x10, 2)),
+                vec![reg(FTW), Varnode::constant(14, 4)],
+            ),
+            op(
+                1,
+                i,
+                PcodeOpcode::IntAnd,
+                Some(tmp(0x20, 2)),
+                vec![tmp(0x10, 2), Varnode::constant(3, 2)],
+            ),
+            op(
+                2,
+                i,
+                PcodeOpcode::IntNotEqual,
+                Some(tmp(0x30, 1)),
+                vec![tmp(0x20, 2), Varnode::constant(3, 2)],
+            ),
+            // -> the fault at seq 6
+            op(
+                3,
+                i,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(3, 4), tmp(0x30, 1)],
+            ),
+            op(
+                4,
+                i,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(0x3fff, 2)],
+            ),
+            // -> the end of the instruction
+            op(
+                5,
+                i,
+                PcodeOpcode::Branch,
+                None,
+                vec![Varnode::constant(2, 4)],
+            ),
+            op(
+                6,
+                i,
+                PcodeOpcode::Copy,
+                Some(reg(FSW)),
+                vec![Varnode::constant(0x41, 2)],
+            ),
+            op(
+                7,
+                0x1010,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 8)],
+            ),
+        ];
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: i,
+                successors: vec![],
+                ops,
+            }],
+        }
+    }
+
+    fn options(entry: bool) -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions::default();
+        options.sla_register_map = Some(
+            [((FTW, 2), "fputagword"), ((FSW, 2), "fpustatusword")]
+                .into_iter()
+                .map(|(key, name)| (key, name.to_string()))
+                .collect(),
+        );
+        if entry {
+            options.cspec_entry_register_bits = vec![("FPUTagWord".to_string(), 0xffff, 0xffff)];
+        }
+        options
+    }
+
+    #[test]
+    fn an_abi_empty_stack_removes_the_push_fault_path() {
+        let folded = fold_abi_proven_local_branches(&checked_push(), None, &options(true))
+            .expect("the check is proven");
+        let ops = &folded.blocks[0].ops;
+        assert!(ops.iter().all(|o| o.opcode != PcodeOpcode::CBranch));
+        assert!(
+            ops.iter().all(|o| o.output.as_ref() != Some(&reg(FSW))),
+            "the fault write is unreachable and gone"
+        );
+        assert!(ops.iter().any(|o| o.output.as_ref() == Some(&reg(FTW))));
+    }
+
+    #[test]
+    fn without_cspec_register_state_nothing_folds() {
+        assert!(fold_abi_proven_local_branches(&checked_push(), None, &options(false)).is_none());
+    }
+
+    /// Two instructions in one block; the second starts with a no-op userop
+    /// that the first one's end-of-instruction branch targets.
+    fn branch_to_a_removed_noop() -> (PcodeFunction, MlilPreviewOptions) {
+        let (a, b) = (0x1000, 0x1002);
+        let ops = vec![
+            // -> seq 3, the first op of the next instruction
+            op(
+                0,
+                a,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(3, 4), tmp(0x30, 1)],
+            ),
+            op(
+                1,
+                a,
+                PcodeOpcode::Copy,
+                Some(reg(FSW)),
+                vec![Varnode::constant(0x41, 2)],
+            ),
+            op(
+                2,
+                a,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(0, 2)],
+            ),
+            op(
+                3,
+                b,
+                PcodeOpcode::CallOther,
+                None,
+                vec![Varnode::constant(7, 4)],
+            ),
+            op(
+                4,
+                b,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(1, 2)],
+            ),
+            op(
+                5,
+                0x1004,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 8)],
+            ),
+        ];
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: a,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options.userops.insert(7, "x87CheckPending".to_string());
+        options
+            .cspec_callother_noops
+            .insert("x87CheckPending".to_string());
+        (func, options)
+    }
+
+    #[test]
+    fn a_branch_to_a_removed_noop_goes_to_the_op_after_it() {
+        let (func, options) = branch_to_a_removed_noop();
+        let stripped = without_callother_noops(&func, &options).expect("the userop is a no-op");
+        let block = &stripped.blocks[0];
+        assert!(block.ops.iter().all(|o| o.opcode != PcodeOpcode::CallOther));
+        let branch = &block.ops[0];
+        let target = same_block_forward_branch_target_op_idx(
+            block,
+            0,
+            block.ops.len(),
+            branch,
+            &branch.inputs[0],
+        )
+        .expect("the branch still names an op of this block");
+        assert_eq!(
+            block.ops[target].seq_num, 4,
+            "the op after the removed userop"
+        );
     }
 }

@@ -76,6 +76,14 @@ impl<'a> PreviewBuilder<'a> {
                 let Some(output) = &op.output else {
                     continue;
                 };
+                // A write after a conditional jump inside the block (a cmov)
+                // reaches the merge on one of the block's two edges only.
+                if pred_block.ops[..op_idx]
+                    .iter()
+                    .any(|earlier| earlier.opcode == PcodeOpcode::CBranch)
+                {
+                    continue;
+                }
                 // The plan already carries every write reaching this merge
                 // under one name; a select rebuilt from two of them would be
                 // a second, unsynchronized copy of the same value.
@@ -111,6 +119,8 @@ impl<'a> PreviewBuilder<'a> {
                 else {
                     continue;
                 };
+                let rhs =
+                    self.prefer_materialized_self_update_var(pred_block, op_idx, op, output, rhs);
                 if !has_binary_preds || consumer_block_addr != block.start_address {
                     continue;
                 }
@@ -514,6 +524,16 @@ impl<'a> PreviewBuilder<'a> {
         let block = self.pcode.blocks.get(site.block as usize)?;
         let block_addr = block.start_address;
         let op = block.ops.get(site.op as usize)?.clone();
+        // A conditional jump earlier in the block (a cmov's skip branch) means
+        // this definition runs on only one of the block's edges into the
+        // merge; the other edge carries whatever the register held before.
+        // One value per predecessor cannot name both.
+        if block.ops[..site.op as usize]
+            .iter()
+            .any(|earlier| earlier.opcode == PcodeOpcode::CBranch)
+        {
+            return None;
+        }
         if let Some(output) = op.output.as_ref()
             && (((site.op as usize + 1)..block.ops.len())
                 .any(|idx| self.op_clobbers_return_register_definition(block, idx, output))
@@ -528,15 +548,56 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        self.with_lowering_site(
-            LoweringSite {
-                block_idx: site.block as usize,
-                op_idx: site.op as usize,
-            },
-            |this| this.try_lower_materialized_output_rhs(block_addr, &op),
-        )
-        .ok()
-        .flatten()
+        let rhs = self
+            .with_lowering_site(
+                LoweringSite {
+                    block_idx: site.block as usize,
+                    op_idx: site.op as usize,
+                },
+                |this| this.try_lower_materialized_output_rhs(block_addr, &op),
+            )
+            .ok()
+            .flatten()?;
+        let Some(output) = op.output.as_ref() else {
+            return Some(rhs);
+        };
+        Some(self.prefer_materialized_self_update_var(block, site.op as usize, &op, output, rhs))
+    }
+
+    /// If `block` already materialized `op` in place into a binding that `rhs`
+    /// itself reads (e.g. `x = x - 1`), a merge block observes the post-update
+    /// value in that binding; re-evaluating `rhs` applies the update twice.
+    fn prefer_materialized_self_update_var(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+        output: &Varnode,
+        rhs: PreHirExpr,
+    ) -> PreHirExpr {
+        let Some(lhs_name) = self
+            .materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+        else {
+            return rhs;
+        };
+        let mut read_vars = HashSet::default();
+        Self::collect_var_names_in_expr(&rhs, &mut read_vars);
+        if !read_vars.contains(lhs_name) {
+            return rhs;
+        }
+        let overwritten_later = block.ops[op_idx + 1..].iter().any(|later| {
+            later.output.as_ref().is_some_and(|later_out| {
+                self.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(later_out, later))
+                    .is_some_and(|name| name == lhs_name)
+            })
+        });
+        if overwritten_later {
+            rhs
+        } else {
+            PreHirExpr::Var(lhs_name.clone())
+        }
     }
 
     fn synthesize_explicit_merge_select(

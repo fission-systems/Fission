@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn stripped_binary_recovers_dwarf_via_gnu_debuglink_companion() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_split_debug_test.elf");
+            .join("fixtures/x64_dyn_split_debug_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load stripped split-debug ELF");
 
         // The stripped binary itself must genuinely have no .debug_info --
@@ -285,7 +285,7 @@ mod tests {
     /// file in the same directory) must also resolve.
     #[test]
     fn debug_subdirectory_convention_resolves() {
-        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let dir = fission_util::tempdir::tempdir().expect("tempdir");
 
         let exe_name = "x64_dyn_split_debug_test.elf";
@@ -309,7 +309,7 @@ mod tests {
     /// debug info.
     #[test]
     fn crc_mismatched_companion_is_rejected() {
-        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let dir = fission_util::tempdir::tempdir().expect("tempdir");
 
         let exe_name = "x64_dyn_split_debug_test.elf";

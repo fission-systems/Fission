@@ -132,6 +132,69 @@
         "type": "string"
       }
     },
+    "pass_report": {
+      "description": "Where the function's time went. `phase_ms` holds four disjoint phases (`build`, `structuring`, `normalize`, `render`) that sum to `total`; the raw `stage_metrics` durations nest and must not be added up. `passes` lists each normalize pass that ran, by name; pass times nest too (a stage pass such as `merge` includes the passes it runs), so they do not add up to `normalize`. Times are wall-clock and vary between runs; counts do not. Present when the NIR build produced telemetry.",
+      "type": "object",
+      "required": [
+        "phase_ms",
+        "passes"
+      ],
+      "properties": {
+        "phase_ms": {
+          "type": "object",
+          "required": [
+            "build",
+            "structuring",
+            "normalize",
+            "render",
+            "total"
+          ],
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "passes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "pass",
+              "invocations",
+              "changed",
+              "total_ms",
+              "stmts_reduced",
+              "locals_reduced"
+            ],
+            "properties": {
+              "pass": {
+                "type": "string"
+              },
+              "invocations": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "changed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total_ms": {
+                "type": "number",
+                "minimum": 0
+              },
+              "stmts_reduced": {
+                "type": "integer"
+              },
+              "locals_reduced": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
     "preview_hint_stats": {
       "description": "Decompiler telemetry: internal counters that change with the decompiler. `NirBuildStats` (crates/fission-midend-core/src/ir/build_stats.rs) is their contract; this schema pins only that it is an object.",
       "type": "object"

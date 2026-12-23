@@ -58,6 +58,48 @@
         "revision": {}
       },
       "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "description": "Apply report emitted by `db apply-report`.",
+      "required": [
+        "breakpoints_applied",
+        "comments_applied",
+        "names_applied",
+        "project_path",
+        "signatures_applied",
+        "total_applied",
+        "watchpoints_applied"
+      ],
+      "properties": {
+        "breakpoints_applied": { "type": "integer", "minimum": 0 },
+        "comments_applied": { "type": "integer", "minimum": 0 },
+        "names_applied": { "type": "integer", "minimum": 0 },
+        "project_path": { "type": "string" },
+        "signatures_applied": { "type": "integer", "minimum": 0 },
+        "total_applied": { "type": "integer", "minimum": 0 },
+        "watchpoints_applied": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "description": "Recovery report emitted by `db recover`.",
+      "required": [
+        "action",
+        "cleanup",
+        "dry_run",
+        "inspection",
+        "removed_stale_lock"
+      ],
+      "properties": {
+        "action": { "const": "recover" },
+        "cleanup": { "type": ["object", "null"] },
+        "dry_run": { "type": "boolean" },
+        "inspection": { "type": "object" },
+        "removed_stale_lock": { "type": "boolean" }
+      },
+      "additionalProperties": true
     }
   ]
 }

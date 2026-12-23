@@ -1,5 +1,5 @@
 //! UPX detection and static unpacking against fixtures built from
-//! `tests/fixtures/upx/upx_sample.c` by `tests/fixtures/upx/build.sh`.
+//! `fixtures/upx/upx_sample.c` by `fixtures/upx/build.sh`.
 //! Nothing here executes a fixture; they are only read and parsed.
 
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ const METHODS: &[&str] = &["nrv2b", "nrv2d", "nrv2e", "lzma"];
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/upx")
+        .join("fixtures/upx")
         .join(name)
 }
 
@@ -83,7 +83,7 @@ fn packed_fixtures_are_detected_as_upx_with_static_support() {
                 report.has_signal(PackingSignalKind::StubSignature),
                 "{name}"
             );
-            assert_eq!(report, detect_packing(&binary), "{name}: deterministic");
+            assert_eq!(*report, detect_packing(&binary), "{name}: deterministic");
         }
     }
 }

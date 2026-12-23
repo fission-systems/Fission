@@ -101,7 +101,7 @@ fn lift(bytes: &[u8]) -> PcodeFunction {
 fn fixture() -> LoadedBinary {
     LoadedBinary::from_file(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe"),
+            .join("../fission-emulator/fixtures/win_x64_exit.exe"),
     )
     .expect("load x86-64 PE fixture")
 }

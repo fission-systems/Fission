@@ -10,7 +10,8 @@ CI jobs that decompile real binaries take them from FreshBench M1
   and sha256 are checked against the manifest.
 - Files land under `<root>/m1/<path>`, the layout `freshbench sweep run
   <root>/m1` reads.
-- Corpus binaries are only decompiled (static); none is executed.
+- Corpus binaries are never executed natively. `verify_coverage.py` runs
+  sample functions in Fission's emulator (ADR 0021, roadmap item 5).
 
 Move FRESHBENCH_COMMIT, REVISION and MANIFEST_SHA256 together: a new revision
 is a new corpus.

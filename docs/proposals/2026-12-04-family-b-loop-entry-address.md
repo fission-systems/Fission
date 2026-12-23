@@ -3,7 +3,7 @@
 ## 1. Baseline Row Anchor
 
 Family B in [#1549](https://github.com/fission-systems/Fission/issues/1549).
-`memset` in `crates/fission-causal/testdata/x64_rfc_auth_o2.elf` at
+`memset` in `crates/fission-causal/fixtures/x64_rfc_auth_o2.elf` at
 `0x1001880` and `x64_xor_gate_o2.elf` at `0x1001858`.
 The [hosted semantic gate](https://github.com/fission-systems/Fission/actions/runs/47284490972)
 at `5d0c6e24296454f956f3baf8dea782868704ce02` measured

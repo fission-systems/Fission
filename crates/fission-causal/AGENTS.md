@@ -20,10 +20,10 @@ Track B). P1/P2 report: `docs/proposals/2026-11-23-csic-p1-counterfactual-runner
 - **Input first.** Input bytes and named variables are the primary
   candidates; internal registers/stack slots only via
   `InternalPolicy::Always` or when no input-level witness exists.
-- **Dynamic analysis only on this crate's fixtures** (`testdata/`) or on
+- **Dynamic analysis only on this crate's fixtures** (`fixtures/`) or on
   `~/fission-benchmark/dir-verify/binaries`. Never on benchmark corpus binaries
   (FreshBench, evalkit).
-- **Correctness evidence is native execution** (`testdata/native/verify_native.py`)
+- **Correctness evidence is native execution** (`fixtures/native/verify_native.py`)
   plus fresh emulator replay. Agreement between two emulator paths shares the
   SLEIGH lift (ADR 0017).
 - **Deterministic output.** Candidate order, values and verdicts must not depend
@@ -53,5 +53,5 @@ Track B). P1/P2 report: `docs/proposals/2026-11-23-csic-p1-counterfactual-runner
 ```bash
 CARGO_TARGET_DIR=... cargo nextest run -p fission-causal
 cargo run --profile quick-release -p fission-causal --example csic_eval -- --out report.json
-python3 crates/fission-causal/testdata/native/verify_native.py report.json
+python3 crates/fission-causal/fixtures/native/verify_native.py report.json
 ```

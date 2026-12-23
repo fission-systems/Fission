@@ -1434,6 +1434,111 @@ mod tests {
         assert_eq!(func.return_type, u64_ty);
     }
 
+    /// Issue #2076: `cmov %rdi, %rax` over a 32-bit computation joins a 64-bit
+    /// argument and a 32-bit value in one register. The register's first write
+    /// is the 32-bit one, but the second write can pass the whole argument
+    /// through, so the return must not be typed by the first write alone.
+    fn join_return_func(arm_ty: NirType) -> PreHirFunction {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let shift = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Div,
+            lhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(128, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        let mix = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Xor,
+            lhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(7, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        PreHirFunction {
+            name: "test".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![
+                make_param("param_1", arm_ty),
+                make_param("param_2", u32_ty.clone()),
+            ],
+            locals: vec![make_typed_binding("rax", u64_ty, NirBindingOrigin::Temp)],
+            return_type: NirType::Unknown,
+            surface_return_type_name: None,
+            body: vec![
+                make_assign("rax", shift),
+                make_assign(
+                    "rax",
+                    PreHirExpr::Select {
+                        cond: Box::new(PreHirExpr::Var("param_2".to_owned())),
+                        then_expr: Box::new(PreHirExpr::Var("param_1".to_owned())),
+                        else_expr: Box::new(mix),
+                        ty: u32_ty,
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_owned())), Default::default()),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn return_join_register_is_as_wide_as_any_value_that_reaches_it() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let mut func = join_return_func(u64_ty.clone());
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, u64_ty);
+    }
+
+    /// Negative control: when every write to the joined register is 32 bits the
+    /// return stays 32 bits.
+    #[test]
+    fn return_join_register_of_only_narrow_writes_stays_narrow() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut func = join_return_func(u32_ty.clone());
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, u32_ty);
+    }
+
+    /// A register used as scratch for a 64-bit value and then overwritten by the
+    /// 32-bit result before the return: the wide write cannot reach the return.
+    #[test]
+    fn return_join_register_ignores_a_wide_write_that_is_overwritten() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let mut func = join_return_func(u64_ty.clone());
+        let narrow = |divisor: i64| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Div,
+            lhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(divisor, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        func.body = vec![
+            make_assign("rax", narrow(64)),
+            make_assign("rax", PreHirExpr::Var("param_1".to_owned())),
+            make_assign("rax", narrow(128)),
+            PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_owned())), Default::default()),
+        ];
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, u32_ty);
+    }
+
     #[test]
     fn narrows_mixed_zero_extended_return_candidates_to_signed_width() {
         let i32_ty = NirType::Int {
@@ -1797,6 +1902,68 @@ mod tests {
             func.locals[0].ty, i32_ty,
             "returned setnz+neg temp must widen with the ABI return"
         );
+    }
+
+    /// `if (a == b) return 1; return a > 7 && b < 3;` compiled to `mov al, 1` and
+    /// `setl al; and al, cl`: every value returned is a truth value, and the
+    /// machine writes the low byte alone. Lifting the setcc-derived `uchar` to
+    /// `int` claims the register's high bits, which nothing wrote.
+    #[test]
+    fn a_function_returning_only_truth_values_is_bool_not_int() {
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let truth_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SGe,
+                lhs: Box::new(PreHirExpr::Var("param_1".into())),
+                rhs: Box::new(PreHirExpr::Const(8, i32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Var("flag".into())),
+            ty: u8_ty.clone(),
+        };
+        let build = |other: PreHirExpr| PreHirFunction {
+            name: "either".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![PreHirBinding {
+                name: "flag".to_owned(),
+                ty: NirType::Bool,
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            }],
+            return_type: u8_ty.clone(),
+            surface_return_type_name: None,
+            body: vec![PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("cond".into()),
+                then_body: vec![PreHirStmt::Return(Some(other), Default::default())].into(),
+                else_body: vec![PreHirStmt::Return(
+                    Some(truth_and.clone()),
+                    Default::default(),
+                )]
+                .into(),
+            }],
+            ..Default::default()
+        };
+
+        let mut func = build(PreHirExpr::Const(1, u8_ty.clone()));
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, NirType::Bool);
+
+        // Positive control: a return that is not a truth value keeps the
+        // lift to a 32-bit integer.
+        let mut func = build(PreHirExpr::Const(2, u8_ty.clone()));
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, i32_ty);
     }
 
     /// Return type already i32, but join temp stayed uchar after setnz+neg

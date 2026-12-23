@@ -17,6 +17,9 @@ pub(crate) struct RegisterParamWidthUndo {
 #[derive(Debug, Clone)]
 pub(crate) struct PreviewBuilder<'a> {
     pub(crate) pcode: &'a PcodeFunction,
+    /// Space numbering derived once from `pcode` for branch-target address
+    /// classification (legacy versus Rust-Sleigh).
+    pub(crate) pcode_space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
     /// Ops touching each address space, derived once from `pcode`.
     pub(in crate::midend::builder) space_op_index: std::rc::Rc<super::materialize::SpaceOpIndex>,
     pub(crate) options: &'a MlilPreviewOptions,
@@ -55,6 +58,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// which definition reaches a given use, so a hit is by construction the
     /// name of that value.
     pub(crate) materialized_output_names: HashMap<(usize, usize, VarnodeKey), String>,
+    /// The name a merged read or a guarded write gave a definition lowered
+    /// after it: `merged_read_name_claim`.
+    pub(crate) merged_read_name_claims: HashMap<MaterializedVarnodeKey, String>,
     pub(crate) block_defs: Vec<HashMap<VarnodeKey, Vec<usize>>>,
     /// Per (use site, storage): the definition the legacy scan settles on,
     /// whether it is the only one reaching the use, and whether a call may
@@ -104,6 +110,14 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Answering it allocates a `String` for the register's hardware name and
     /// then looks that name up, and expression lowering asks per operand.
     pub(crate) gpr_family_cache: RefCell<BuilderCacheMap<VarnodeKey, Option<usize>>>,
+    /// Per register view `(offset, size)`: its place in the float argument
+    /// bank and the blocks that may see another value in it.
+    pub(super) entry_float_registers: RefCell<
+        BuilderCacheMap<
+            (u64, u32),
+            Option<std::rc::Rc<super::entry_float_reads::EntryFloatRegister>>,
+        >,
+    >,
     pub(crate) cfg_facts: crate::midend::structuring::CfgFactCache,
     pub(crate) dom_tree: crate::midend::structuring::DomTree,
     pub(crate) irreducible_edges: HashSet<(usize, usize)>,
@@ -139,6 +153,9 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) used_param_local_names: HashSet<String>,
     pub(crate) temp_next_id: u32,
     pub(crate) materialized_vns: HashMap<MaterializedVarnodeKey, String>,
+    /// Definitions named by a read that arrived before their statement did (a
+    /// terminator is lowered ahead of its block); the statement keeps the name.
+    pub(crate) early_named_definitions: HashSet<MaterializedVarnodeKey>,
     /// Def-sites currently being expanded by
     /// `try_lower_materialized_output_rhs`. Predecessor-value recovery can
     /// route from a join back through a loop predecessor to the same
@@ -342,6 +359,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// the hot varnode-lowering path (per-op, potentially per candidate
     /// region-proof attempt during structuring).
     pub(crate) register_namer_cache: std::cell::OnceCell<crate::midend::cspec::RegisterNamer>,
+    /// Whether every write to a pspec `<incidentalcopy>` register in `pcode`
+    /// only moves another such register's value (see
+    /// `incidental_copy_registers_only_rotate`). Fixed for the builder's
+    /// lifetime, like `register_namer_cache`.
+    pub(crate) incidental_copy_rotation_cache: std::cell::OnceCell<bool>,
     /// Per varnode, the first op in each block of `pcode` that kills its
     /// definition (`first_output_redefinition_in_block_from(block, 0, ..)`).
     /// `pcode` is borrowed immutably for the builder's lifetime, so an entry
@@ -480,4 +502,29 @@ impl Default for CallArgumentMergePlan {
 pub(crate) struct StackFrameBacking {
     pub(crate) name: String,
     pub(crate) size: u32,
+}
+
+impl<'a> PreviewBuilder<'a> {
+    /// Resolve a branch target varnode under this function's own space
+    /// numbering, so legacy space 3 (temporary) and Rust-Sleigh space 3
+    /// (RAM/code address) are never conflated.
+    pub(crate) fn branch_target_address(&self, vn: &Varnode) -> Option<u64> {
+        if let Some(addr) = branch_target_address(vn, self.pcode_space_numbering) {
+            return Some(addr);
+        }
+        // No register/temporary evidence in this function leaves space 3
+        // ambiguous (legacy unique vs Rust-Sleigh RAM). Use the function body:
+        // an undefined space-3 operand is a minimal function's direct branch
+        // target; a defined one is a computed temporary and must be recovered
+        // through its defining operation.
+        if self.pcode_space_numbering == fission_pcode_ir::space::PcodeSpaceNumbering::Unknown
+            && !vn.is_constant
+            && vn.space_id == 3
+            && !self.defs.contains_key(&VarnodeKey::from(vn))
+            && !self.def_sites.contains_key(&VarnodeKey::from(vn))
+        {
+            return Some(vn.offset);
+        }
+        None
+    }
 }

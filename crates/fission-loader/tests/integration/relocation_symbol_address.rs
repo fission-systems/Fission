@@ -5,7 +5,7 @@ use std::path::Path;
 
 fn load(name: &str) -> LoadedBinary {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name);
     LoadedBinary::from_file(&path).expect("load fixture")
 }

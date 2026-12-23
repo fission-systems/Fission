@@ -82,11 +82,23 @@ fn thumb_it_exit_inside_a_loop_keeps_the_loop_cursor() {
         .find(|(lhs, rhs)| rhs.contains(&format!("*{lhs})")) || rhs.contains(&format!("*{lhs};")))
         .map(|(lhs, _)| lhs)
         .unwrap_or_else(|| panic!("the loop advances its cursor: {code}"));
+    // The match exit returns 0. The guarded `r0 = 0` may be folded into that
+    // return (it is dead there); if it is still printed, it must write the
+    // cursor itself, not a fresh variable the fall-through would then read.
+    let zero_writes: Vec<String> = code
+        .lines()
+        .filter_map(assignment)
+        .filter(|(_, rhs)| rhs == "0;" || rhs.ends_with("(0);"))
+        .map(|(lhs, _)| lhs)
+        .collect();
     assert!(
-        code.lines()
-            .filter_map(assignment)
-            .any(|(lhs, rhs)| { lhs == cursor && (rhs == "0;" || rhs.ends_with("(0);")) }),
-        "the guarded r0 = 0 writes the cursor `{cursor}`: {code}"
+        zero_writes.iter().all(|lhs| *lhs == cursor),
+        "the guarded r0 = 0 writes the cursor `{cursor}`, not {zero_writes:?}: {code}"
+    );
+    assert!(
+        code.contains("return 0;")
+            || (!zero_writes.is_empty() && code.contains(&format!("return {cursor};"))),
+        "the match exit returns 0: {code}"
     );
     assert!(
         code.contains(&format!("{cursor}[-13]"))

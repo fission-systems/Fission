@@ -41,7 +41,6 @@ pub fn setup_peb_teb(
     // `fs:[0x18]` to the TIB and then reads `StackBase` out of it.
     // Field offsets differ by bitness: ExceptionList, StackBase, StackLimit, Self.
     {
-        let ram = state.ram_space();
         let (exception_list, stack_base, stack_limit_off, self_off, client_id) = if is_64bit {
             (0x00u64, 0x08u64, 0x10u64, 0x30u64, 0x40u64)
         } else {
@@ -52,16 +51,15 @@ pub fn setup_peb_teb(
             b[..if is_64bit { 8 } else { 4 }].to_vec()
         };
         // No SEH frame yet: list terminator is all-ones.
-        state.write_space(ram, teb_addr + exception_list, &word(u64::MAX))?;
-        state.write_space(ram, teb_addr + stack_base, &word(stack_top))?;
-        state.write_space(ram, teb_addr + stack_limit_off, &word(stack_limit))?;
-        state.write_space(ram, teb_addr + self_off, &word(teb_addr))?;
+        state.write_ram_unwatched(teb_addr + exception_list, &word(u64::MAX))?;
+        state.write_ram_unwatched(teb_addr + stack_base, &word(stack_top))?;
+        state.write_ram_unwatched(teb_addr + stack_limit_off, &word(stack_limit))?;
+        state.write_ram_unwatched(teb_addr + self_off, &word(teb_addr))?;
         // ClientId: the process and thread ids `GetCurrentProcessId` and
         // `GetCurrentThreadId` answer with.
         let pointer = if is_64bit { 8 } else { 4 };
-        state.write_space(ram, teb_addr + client_id, &word(1000))?;
-        state.write_space(
-            ram,
+        state.write_ram_unwatched(teb_addr + client_id, &word(1000))?;
+        state.write_ram_unwatched(
             teb_addr + client_id + pointer,
             &word(crate::os::windows::threads::ROOT_TID),
         )?;
@@ -70,20 +68,19 @@ pub fn setup_peb_teb(
     setup_shared_user_data(state)?;
 
     // Write PEB fields
-    let ram = state.ram_space();
     if is_64bit {
-        state.write_space(ram, teb_addr + 0x60, &peb_addr.to_le_bytes())?;
-        state.write_space(ram, peb_addr + 0x2, &[being_debugged])?;
-        state.write_space(ram, peb_addr + 0x10, &image_base.to_le_bytes())?;
+        state.write_ram_unwatched(teb_addr + 0x60, &peb_addr.to_le_bytes())?;
+        state.write_ram_unwatched(peb_addr + 0x2, &[being_debugged])?;
+        state.write_ram_unwatched(peb_addr + 0x10, &image_base.to_le_bytes())?;
         tracing::info!(
             "Initialized x64 TEB at 0x{:X}, PEB at 0x{:X}",
             teb_addr,
             peb_addr
         );
     } else {
-        state.write_space(ram, teb_addr + 0x30, &(peb_addr as u32).to_le_bytes())?;
-        state.write_space(ram, peb_addr + 0x2, &[being_debugged])?;
-        state.write_space(ram, peb_addr + 0x8, &(image_base as u32).to_le_bytes())?;
+        state.write_ram_unwatched(teb_addr + 0x30, &(peb_addr as u32).to_le_bytes())?;
+        state.write_ram_unwatched(peb_addr + 0x2, &[being_debugged])?;
+        state.write_ram_unwatched(peb_addr + 0x8, &(image_base as u32).to_le_bytes())?;
         tracing::info!(
             "Initialized x86 TEB at 0x{:X}, PEB at 0x{:X}",
             teb_addr,
@@ -125,21 +122,19 @@ pub fn setup_shared_user_data(state: &mut MachineState) -> Result<()> {
         prot::VALID | prot::READ | prot::ANON,
         true,
     );
-    let ram = state.ram_space();
     let page = SHARED_USER_DATA;
     with_kernel_write(state, |state| {
-        state.write_space(
-            ram,
+        state.write_ram_unwatched(
             page + SUD_TICK_COUNT_MULTIPLIER,
             &TICK_COUNT_MULTIPLIER.to_le_bytes(),
         )?;
         // Windows 10 22H2 workstation, which is what the rest of the HLE
         // answers as.
-        state.write_space(ram, page + SUD_NT_BUILD_NUMBER, &19045u32.to_le_bytes())?;
-        state.write_space(ram, page + SUD_NT_PRODUCT_TYPE, &1u32.to_le_bytes())?;
-        state.write_space(ram, page + SUD_PRODUCT_TYPE_IS_VALID, &[1])?;
-        state.write_space(ram, page + SUD_NT_MAJOR_VERSION, &10u32.to_le_bytes())?;
-        state.write_space(ram, page + SUD_NT_MINOR_VERSION, &0u32.to_le_bytes())?;
+        state.write_ram_unwatched(page + SUD_NT_BUILD_NUMBER, &19045u32.to_le_bytes())?;
+        state.write_ram_unwatched(page + SUD_NT_PRODUCT_TYPE, &1u32.to_le_bytes())?;
+        state.write_ram_unwatched(page + SUD_PRODUCT_TYPE_IS_VALID, &[1])?;
+        state.write_ram_unwatched(page + SUD_NT_MAJOR_VERSION, &10u32.to_le_bytes())?;
+        state.write_ram_unwatched(page + SUD_NT_MINOR_VERSION, &0u32.to_le_bytes())?;
         Ok(())
     })?;
     write_shared_user_time(state, 0)
@@ -167,18 +162,13 @@ pub fn write_shared_user_time(state: &mut MachineState, tick_ms: u64) -> Result<
     let system_time =
         crate::os::windows::hle::FIXED_FILETIME_BASE.wrapping_add(tick_ms.wrapping_mul(10_000));
     let tick_count = uptime_ms.wrapping_mul(1 << 24) / u64::from(TICK_COUNT_MULTIPLIER);
-    let ram = state.ram_space();
     let page = SHARED_USER_DATA;
     with_kernel_write(state, |state| {
-        state.write_space(
-            ram,
-            page + SUD_INTERRUPT_TIME,
-            &ksystem_time(interrupt_time),
-        )?;
-        state.write_space(ram, page + SUD_SYSTEM_TIME, &ksystem_time(system_time))?;
-        state.write_space(ram, page + SUD_TICK_COUNT, &ksystem_time(tick_count))?;
+        state.write_ram_unwatched(page + SUD_INTERRUPT_TIME, &ksystem_time(interrupt_time))?;
+        state.write_ram_unwatched(page + SUD_SYSTEM_TIME, &ksystem_time(system_time))?;
+        state.write_ram_unwatched(page + SUD_TICK_COUNT, &ksystem_time(tick_count))?;
         // The legacy 32-bit tick count at offset 0.
-        state.write_space(ram, page, &(tick_count as u32).to_le_bytes())?;
+        state.write_ram_unwatched(page, &(tick_count as u32).to_le_bytes())?;
         Ok(())
     })
 }

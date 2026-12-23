@@ -1,100 +1,97 @@
-//! Checked-in CFG fact coverage fixtures (Ghidra-free oracle).
+//! Per-function control-flow facts on a real, checked-in image.
+//!
+//! The unit tests beside `control_flow_facts` build `LoadedBinary` values and
+//! `ControlFlowFacts` by hand. This one loads an ELF from disk and runs the
+//! whole path a decode uses: loader, SLEIGH code-flow xref sweep, no-return
+//! analysis, and the per-function slice.
+//!
+//! The oracle is the assembly source, not a decompiler: every expected
+//! address below is an instruction of `fixtures/x64_cfg_facts.S`, located in
+//! the checked-in `fixtures/x64_cfg_facts.elf` (`llvm-objdump -d`), and the
+//! comments name the source line each one comes from.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::control_flow_facts::{
     FunctionControlFlowFacts, control_flow_facts_for,
 };
-use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
-struct FactsFixture {
-    name: String,
-    binary: String,
-    addr: String,
-    facts: FunctionControlFlowFacts,
-}
+const CLASSIFY: u64 = 0x20_1122;
+const HELPER: u64 = 0x20_113e;
+const FATAL: u64 = 0x20_1142;
 
-fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmark/cfg_facts/fixtures")
-}
-
-fn parse_addr(value: &str) -> u64 {
-    u64::from_str_radix(value.trim_start_matches("0x"), 16).expect("fixture addr")
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+fn load_fixture() -> LoadedBinary {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_cfg_facts.elf");
+    LoadedBinary::from_file(&path).unwrap_or_else(|err| panic!("load {}: {err}", path.display()))
 }
 
 fn function_max_bytes(binary: &LoadedBinary, entry: u64) -> usize {
-    if let Some(func) = binary.function_at_exact(entry) {
-        if func.size > 0 {
-            return func.size as usize;
-        }
-    }
-    let mut next = entry.saturating_add(256 * 1024);
-    for info in &binary.functions {
-        if info.address > entry && info.address < next {
-            next = info.address;
-        }
-    }
-    next.saturating_sub(entry) as usize
+    let func = binary
+        .function_at_exact(entry)
+        .unwrap_or_else(|| panic!("no function at {entry:#x}"));
+    assert!(
+        func.size > 0,
+        "{entry:#x}: the fixture gives every function a size"
+    );
+    func.size as usize
 }
 
-fn load_fixtures() -> Vec<FactsFixture> {
-    let mut fixtures: Vec<FactsFixture> = Vec::new();
-    for entry in fs::read_dir(fixture_dir()).expect("read fixture dir") {
-        let entry = entry.expect("fixture dir entry");
-        if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
-        }
-        fixtures.push(
-            serde_json::from_str(&fs::read_to_string(entry.path()).expect("read fixture"))
-                .expect("parse fixture"),
-        );
-    }
-    fixtures.sort_by(|left, right| left.name.cmp(&right.name));
-    fixtures
+fn facts_for(binary: &LoadedBinary, entry: u64) -> FunctionControlFlowFacts {
+    control_flow_facts_for(binary).facts_for_function(
+        binary,
+        entry,
+        function_max_bytes(binary, entry),
+    )
 }
 
 #[test]
-#[ignore]
 fn fact_coverage_fixtures_match_control_flow_facts() {
-    for fixture in load_fixtures() {
-        let binary_path = repo_root().join(&fixture.binary);
-        let binary = LoadedBinary::from_file(&binary_path)
-            .unwrap_or_else(|err| panic!("{}: load binary: {err}", fixture.name));
-        let entry = parse_addr(&fixture.addr);
-        let facts = control_flow_facts_for(&binary);
-        let actual = facts.facts_for_function(&binary, entry, function_max_bytes(&binary, entry));
-
+    let binary = load_fixture();
+    let cases = [
+        (
+            "classify",
+            FunctionControlFlowFacts {
+                function_address: CLASSIFY,
+                // `.L` labels never reach the symbol table: the entry only.
+                labels: vec![CLASSIFY],
+                flow_edges: vec![
+                    (0x20_1124, 0x20_1139), // js .Lneg
+                    (0x20_112a, 0x20_1131), // jge .Ldone
+                    (0x20_112f, 0x20_1128), // jmp .Lloop (backward)
+                ],
+                // No relocations in the image.
+                indirect_targets: vec![],
+                // `call fatal`; `call helper` (0x201133) returns and is absent.
+                noreturn_callsites: vec![0x20_1139],
+            },
+        ),
+        (
+            "helper",
+            FunctionControlFlowFacts {
+                function_address: HELPER,
+                labels: vec![HELPER],
+                flow_edges: vec![],
+                indirect_targets: vec![],
+                noreturn_callsites: vec![],
+            },
+        ),
+        (
+            "fatal",
+            FunctionControlFlowFacts {
+                function_address: FATAL,
+                labels: vec![FATAL],
+                flow_edges: vec![(0x20_1144, FATAL)], // jmp fatal
+                indirect_targets: vec![],
+                noreturn_callsites: vec![],
+            },
+        ),
+    ];
+    for (name, expected) in cases {
         assert_eq!(
-            actual.function_address, fixture.facts.function_address,
-            "{}: function_address",
-            fixture.name
-        );
-        assert_eq!(
-            actual.labels, fixture.facts.labels,
-            "{}: labels",
-            fixture.name
-        );
-        assert_eq!(
-            actual.flow_edges, fixture.facts.flow_edges,
-            "{}: flow_edges",
-            fixture.name
-        );
-        assert_eq!(
-            actual.indirect_targets, fixture.facts.indirect_targets,
-            "{}: indirect_targets",
-            fixture.name
-        );
-        assert_eq!(
-            actual.noreturn_callsites, fixture.facts.noreturn_callsites,
-            "{}: noreturn_callsites",
-            fixture.name
+            facts_for(&binary, expected.function_address),
+            expected,
+            "{name}"
         );
     }
 }

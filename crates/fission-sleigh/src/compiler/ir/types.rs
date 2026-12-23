@@ -117,6 +117,12 @@ pub struct CompiledFrontend {
     /// Per-word mask of flowing SLEIGH context bits (`ATTR_FLOW`, true unless `noflow`).
     #[serde(default)]
     pub sla_context_flow_mask: Vec<u32>,
+    /// The `.sla`'s named register varnodes, `(space index, offset, size,
+    /// name)` sorted by key, for printing a register that an operand computes
+    /// rather than names (Dalvik's `reg = (n * 4) + 0x1000; export
+    /// *[register]:4 reg`). Where several names share a varnode, the least.
+    #[serde(default)]
+    pub sla_register_names: Vec<(u64, u64, u32, std::sync::Arc<str>)>,
     /// User-defined p-code operations (`<userop_head>` index -> name).
     /// `Arc`, not a bare map: this is the whole SLA spec's userop table
     /// (unchanged for the lifetime of a compiled frontend), cloned into
@@ -354,6 +360,12 @@ pub struct CompiledContextCommit {
     pub word_index: u32,
     /// Bit mask of the context bits to commit (Ghidra `ATTR_MASK`).
     pub mask: u32,
+    /// Number of the owning constructor's `context_changes` that precede this
+    /// commit in the SLA context list. Ghidra snapshots the committed value at
+    /// this point (`ParserContext::addCommit`), not after later context ops have
+    /// restored temporary fields.
+    #[serde(default)]
+    pub change_index: u32,
 }
 
 #[derive(
@@ -1248,6 +1260,7 @@ mod tests {
             sla_uniqmask: default_sla_uniqmask(),
             sla_alignment: default_sla_alignment(),
             sla_context_flow_mask: Vec::new(),
+            sla_register_names: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
             fast_spaces: Default::default(),
         }

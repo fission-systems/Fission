@@ -7,9 +7,9 @@
 ///   function body (all nesting levels), without any name-pattern assumption.
 /// - [`constant_folding_pass`] evaluates binary and unary expressions whose
 ///   operands are both compile-time constants.  Pure algebra, binary-independent.
-/// - [`defuse_dead_assignment_pass`] removes flat-level assignments to any
-///   variable whose use count is zero in the whole function body and whose
-///   RHS has no observable side effects.
+/// - [`defuse_dead_assignment_pass`] removes assignments to pure temps whose
+///   value reaches no observable use (directly or through other temps) and
+///   whose RHS has no observable side effects.
 use super::super::cleanup::{expr_has_side_effects, prune_unused_temp_bindings};
 use crate::analysis::expr_key::pure_expr_key;
 use crate::pipeline::normalize_expr;
@@ -68,6 +68,17 @@ impl<'a> DefUseRefMap<'a> {
         for stmt in stmts {
             map.count_stmt(stmt, false);
         }
+        map.use_count
+    }
+
+    /// Rvalue uses inside one expression, counted the way [`Self::build_uses`]
+    /// counts them in a statement body.
+    pub fn expr_uses(expr: &'a PreHirExpr) -> HashMap<&'a str, usize> {
+        let mut map = Self {
+            use_count: HashMap::default(),
+            def_count: HashMap::default(),
+        };
+        map.count_expr(expr);
         map.use_count
     }
 
@@ -1549,9 +1560,10 @@ fn mask_to_bits(value: i64, bits: u32) -> i64 {
 
 // ── Dead assignment pass ──────────────────────────────────────────────────────
 
-/// Remove assignments `name = rhs` at any level of the body where
-/// `use_count[name] == 0` (never read anywhere in the whole function) and the
-/// RHS has no side effects.
+/// Remove assignments `name = rhs` at any level of the body whose value no
+/// observable use can read (see [`dead_temp_names`]) and whose RHS has no side
+/// effects. A name never read anywhere is the simplest case; a temp read only
+/// by its own updates, or by other such temps, is dead too.
 ///
 /// This generalises [`super::cleanup::eliminate_dead_temp_assigns`] to ALL
 /// variable names — not only trivially-named temps — using a function-level
@@ -1574,9 +1586,13 @@ pub fn defuse_dead_assignment_pass(func: &mut PreHirFunction) -> bool {
         return false;
     }
 
-    let map = DefUseMap::build(&func.body);
+    let read_by_initializers = names_read_by_initializers(func);
+    let dead = dead_temp_names(&func.body, &temp_names, &read_by_initializers);
+    if dead.is_empty() {
+        return false;
+    }
     let mut changed = false;
-    remove_dead_in_stmts(&mut func.body, &map, &temp_names, &mut changed);
+    remove_dead_in_stmts(&mut func.body, &dead, &mut changed);
     if changed {
         // Remove temp bindings that became unreferenced.
         prune_unused_temp_bindings(func);
@@ -1664,32 +1680,146 @@ fn count_hir_stmts_for_wide_dead_assignment(stmts: &[PreHirStmt]) -> usize {
     stmts.iter().map(count_stmt).sum()
 }
 
+/// Temps no observable use can read: every read of one is in the right-hand
+/// side of a side-effect-free assignment to another such temp (or to itself).
+///
+/// A read is observable -- a root -- anywhere else: a condition, a return, a
+/// call argument, an address, a store, an assignment to a non-temp, an
+/// assignment whose right-hand side has a side effect, or a binding's
+/// initializer (`roots`). A temp is live when a
+/// root reads it or when it feeds a pure assignment to a live temp; the rest
+/// are dead. Names merge every definition of a variable, so the result is a
+/// may-reach over-approximation: a temp is dead only when no definition of it
+/// reaches a root through any chain of pure temp assignments. That is what a
+/// use count of zero cannot see: `x = x & m;` inside a loop reads `x`, so `x`
+/// is never unused, yet nothing outside the update ever reads it.
+fn dead_temp_names(
+    body: &[PreHirStmt],
+    temp_names: &crate::HashSet<String>,
+    roots: &crate::HashSet<String>,
+) -> crate::HashSet<String> {
+    let mut assigns: Vec<(&str, &PreHirExpr)> = Vec::new();
+    collect_pure_temp_assigns(body, temp_names, &mut assigns);
+
+    // Reads inside pure temp right-hand sides, and what each temp's
+    // definitions read.
+    let mut inner: HashMap<&str, usize> = HashMap::default();
+    let mut reads_of: HashMap<&str, Vec<&str>> = HashMap::default();
+    for (lhs, rhs) in &assigns {
+        let uses = DefUseRefMap::expr_uses(rhs);
+        let entry = reads_of.entry(*lhs).or_default();
+        for (name, count) in uses {
+            *inner.entry(name).or_default() += count;
+            entry.push(name);
+        }
+    }
+
+    let total = DefUseRefMap::build_uses(body);
+    let mut live: crate::HashSet<&str> = total
+        .iter()
+        .filter(|(name, count)| **count > inner.get(*name).copied().unwrap_or(0))
+        .map(|(name, _)| *name)
+        .chain(roots.iter().map(String::as_str))
+        .collect();
+    let mut work: Vec<&str> = live.iter().copied().collect();
+    while let Some(name) = work.pop() {
+        if let Some(reads) = reads_of.get(name) {
+            for read in reads {
+                if live.insert(read) {
+                    work.push(read);
+                }
+            }
+        }
+    }
+
+    temp_names
+        .iter()
+        .filter(|name| !live.contains(name.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// `name = rhs` statements, at any depth, that assign a temp a value with no
+/// side effect.
+fn collect_pure_temp_assigns<'a>(
+    stmts: &'a [PreHirStmt],
+    temp_names: &crate::HashSet<String>,
+    out: &mut Vec<(&'a str, &'a PreHirExpr)>,
+) {
+    for stmt in stmts {
+        collect_pure_temp_assigns_in(stmt, temp_names, out);
+    }
+}
+
+fn collect_pure_temp_assigns_in<'a>(
+    stmt: &'a PreHirStmt,
+    temp_names: &crate::HashSet<String>,
+    out: &mut Vec<(&'a str, &'a PreHirExpr)>,
+) {
+    match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } => {
+            if temp_names.contains(name.as_str()) && !expr_has_side_effects(rhs) {
+                out.push((name.as_str(), rhs));
+            }
+        }
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. } => collect_pure_temp_assigns(body, temp_names, out),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_pure_temp_assigns(then_body, temp_names, out);
+            collect_pure_temp_assigns(else_body, temp_names, out);
+        }
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            if let Some(init) = init {
+                collect_pure_temp_assigns_in(init, temp_names, out);
+            }
+            if let Some(update) = update {
+                collect_pure_temp_assigns_in(update, temp_names, out);
+            }
+            collect_pure_temp_assigns(body, temp_names, out);
+        }
+        PreHirStmt::Switch { cases, default, .. } => {
+            for case in cases {
+                collect_pure_temp_assigns(&case.body, temp_names, out);
+            }
+            collect_pure_temp_assigns(default, temp_names, out);
+        }
+        _ => {}
+    }
+}
+
 fn remove_dead_in_stmts(
     stmts: &mut Vec<PreHirStmt>,
-    map: &DefUseMap,
-    temp_names: &crate::HashSet<String>,
+    dead: &crate::HashSet<String>,
     changed: &mut bool,
 ) {
     // First recurse into nested bodies.
     for stmt in stmts.iter_mut() {
-        remove_dead_in_stmt_nested(stmt, map, temp_names, changed);
+        remove_dead_in_stmt_nested(stmt, dead, changed);
     }
 
-    // Then remove flat-level dead assignments to pure temps.
+    // Then remove flat-level assignments to dead temps.
     stmts.retain(|stmt| {
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
             ..
         } = stmt
+            && dead.contains(name.as_str())
+            && !expr_has_side_effects(rhs)
         {
-            if temp_names.contains(name.as_str()) {
-                let uses = map.use_count.get(name.as_str()).copied().unwrap_or(0);
-                if uses == 0 && !expr_has_side_effects(rhs) {
-                    *changed = true;
-                    return false;
-                }
-            }
+            *changed = true;
+            return false;
         }
         true
     });
@@ -1697,15 +1827,13 @@ fn remove_dead_in_stmts(
 
 fn remove_dead_in_stmt_nested(
     stmt: &mut PreHirStmt,
-    map: &DefUseMap,
-    temp_names: &crate::HashSet<String>,
+    dead: &crate::HashSet<String>,
     changed: &mut bool,
 ) {
     match stmt {
         PreHirStmt::Block(stmts) => remove_dead_in_stmts(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts),
-            map,
-            temp_names,
+            dead,
             changed,
         ),
         PreHirStmt::If {
@@ -1715,22 +1843,19 @@ fn remove_dead_in_stmt_nested(
         } => {
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
         PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
@@ -1738,15 +1863,14 @@ fn remove_dead_in_stmt_nested(
             init, update, body, ..
         } => {
             if let Some(i) = init {
-                remove_dead_in_stmt_nested(i, map, temp_names, changed);
+                remove_dead_in_stmt_nested(i, dead, changed);
             }
             if let Some(u) = update {
-                remove_dead_in_stmt_nested(u, map, temp_names, changed);
+                remove_dead_in_stmt_nested(u, dead, changed);
             }
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
@@ -1754,15 +1878,13 @@ fn remove_dead_in_stmt_nested(
             for case in cases.iter_mut() {
                 remove_dead_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
-                    map,
-                    temp_names,
+                    dead,
                     changed,
                 );
             }
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
@@ -1939,6 +2061,175 @@ fn count_any_mention_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn u32_ty() -> NirType {
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        }
+    }
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn bin(op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: u32_ty(),
+        }
+    }
+
+    fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    /// `do { counter = counter - 1; <body> } while (counter != 0); return counter;`
+    /// with `counter` a temp the loop condition and the return read.
+    fn counted_loop(body: Vec<PreHirStmt>, locals: &[&str]) -> PreHirFunction {
+        let mut stmts = vec![assign(
+            "uVar0",
+            bin(
+                PreHirBinaryOp::Sub,
+                var("uVar0"),
+                PreHirExpr::Const(1, u32_ty()),
+            ),
+        )];
+        stmts.extend(body);
+        let mut func = test_func(0, 0);
+        func.locals = std::iter::once("uVar0")
+            .chain(locals.iter().copied())
+            .map(temp_binding)
+            .collect();
+        func.body = vec![
+            PreHirStmt::DoWhile {
+                origin: Default::default(),
+                body: stmts.into(),
+                cond: bin(
+                    PreHirBinaryOp::Ne,
+                    var("uVar0"),
+                    PreHirExpr::Const(0, u32_ty()),
+                ),
+            },
+            PreHirStmt::Return(Some(var("uVar0")), Default::default()),
+        ];
+        func
+    }
+
+    fn assigned_names(func: &PreHirFunction) -> HashSet<String> {
+        let mut out = HashSet::default();
+        collect_assigned_names(&func.body, &mut out);
+        out.into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_temp_only_its_own_update_reads_is_dead() {
+        // `xVar1 = xVar1 & 0xc7ff` each iteration: read, but only by itself.
+        let mut func = counted_loop(
+            vec![assign(
+                "xVar1",
+                bin(
+                    PreHirBinaryOp::And,
+                    var("xVar1"),
+                    PreHirExpr::Const(0xc7ff, u32_ty()),
+                ),
+            )],
+            &["xVar1"],
+        );
+        assert!(defuse_dead_assignment_pass(&mut func));
+        let names = assigned_names(&func);
+        assert!(!names.contains("xVar1"), "{:?}", func.body);
+        assert!(names.contains("uVar0"), "{:?}", func.body);
+    }
+
+    #[test]
+    fn temps_that_only_read_each_other_are_dead() {
+        // `xVar1 = xVar2 + 1; xVar2 = xVar1 & 7;` -- a cycle nothing else reads.
+        let mut func = counted_loop(
+            vec![
+                assign(
+                    "xVar1",
+                    bin(
+                        PreHirBinaryOp::Add,
+                        var("xVar2"),
+                        PreHirExpr::Const(1, u32_ty()),
+                    ),
+                ),
+                assign(
+                    "xVar2",
+                    bin(
+                        PreHirBinaryOp::And,
+                        var("xVar1"),
+                        PreHirExpr::Const(7, u32_ty()),
+                    ),
+                ),
+            ],
+            &["xVar1", "xVar2"],
+        );
+        assert!(defuse_dead_assignment_pass(&mut func));
+        let names = assigned_names(&func);
+        assert!(
+            !names.contains("xVar1") && !names.contains("xVar2"),
+            "{:?}",
+            func.body
+        );
+    }
+
+    #[test]
+    fn a_temp_chain_that_feeds_a_condition_is_kept() {
+        // `xVar1` updates itself and feeds `uVar0`, which the loop condition
+        // and the return read: every link is live.
+        let mut func = counted_loop(
+            vec![
+                assign(
+                    "xVar1",
+                    bin(
+                        PreHirBinaryOp::And,
+                        var("xVar1"),
+                        PreHirExpr::Const(7, u32_ty()),
+                    ),
+                ),
+                assign(
+                    "uVar0",
+                    bin(PreHirBinaryOp::Add, var("uVar0"), var("xVar1")),
+                ),
+            ],
+            &["xVar1"],
+        );
+        assert!(!defuse_dead_assignment_pass(&mut func));
+        let names = assigned_names(&func);
+        assert!(
+            names.contains("xVar1") && names.contains("uVar0"),
+            "{:?}",
+            func.body
+        );
+    }
+
+    #[test]
+    fn a_temp_read_by_a_binding_initializer_is_kept() {
+        let mut func = counted_loop(
+            vec![assign(
+                "xVar1",
+                bin(
+                    PreHirBinaryOp::And,
+                    var("xVar1"),
+                    PreHirExpr::Const(7, u32_ty()),
+                ),
+            )],
+            &["xVar1"],
+        );
+        let mut reader = temp_binding("xVar9");
+        reader.initializer = Some(var("xVar1"));
+        func.locals.push(reader);
+        assert!(!defuse_dead_assignment_pass(&mut func));
+        assert!(assigned_names(&func).contains("xVar1"), "{:?}", func.body);
+    }
+
     // prelude via parent
     use std::sync::{Mutex, MutexGuard};
 
@@ -1952,6 +2243,10 @@ mod tests {
             let guard = WIDE_DEAD_RERUN_ENV_LOCK
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            // SAFETY: `guard` is `WIDE_DEAD_RERUN_ENV_LOCK`, which every test that toggles this
+            // variable takes; it is held until this guard is dropped. Rust-side readers go through
+            // `std`'s own env lock; this does not exclude a C-level `getenv` on another test
+            // thread, and none is known here.
             unsafe {
                 std::env::set_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION", "1");
             }
@@ -1961,6 +2256,8 @@ mod tests {
 
     impl Drop for WideDeadRerunAdmissionEnvGuard {
         fn drop(&mut self) {
+            // SAFETY: `self.0` still holds `WIDE_DEAD_RERUN_ENV_LOCK`: a struct's fields are
+            // dropped after `drop` returns.
             unsafe {
                 std::env::remove_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION");
             }
@@ -2043,7 +2340,9 @@ mod tests {
             calling_convention: Default::default(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             is_64bit: true,
             is_big_endian: false,
             suppress_entry_register_params: false,

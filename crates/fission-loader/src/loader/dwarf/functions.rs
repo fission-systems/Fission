@@ -9,6 +9,8 @@ use crate::loader::types::{
 use gimli::{DebuggingInformationEntry, DwAt, DwTag, EndianSlice, RunTimeEndian, UnitOffset};
 use std::collections::HashMap;
 
+use super::analyzer::referenced_die;
+
 /// Internal helper for building DwarfFunctionInfo during DFS
 struct FuncBuilder {
     address: u64,
@@ -99,10 +101,12 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         let mut chain = vec![entry.offset()];
         let mut current = entry.offset();
         for _ in 0..MAX_HOPS {
-            let Ok(die) = unit.entry(current) else { break };
-            let target = match die.attr_value(DwAt(0x47))? {
+            let Some(die) = referenced_die(unit, current)? else {
+                break;
+            };
+            let target = match die.attr_value(DwAt(0x47)) {
                 Some(gimli::AttributeValue::UnitRef(offset)) => Some(offset),
-                _ => match die.attr_value(DwAt(0x31))? {
+                _ => match die.attr_value(DwAt(0x31)) {
                     Some(gimli::AttributeValue::UnitRef(offset)) => Some(offset),
                     _ => None,
                 },
@@ -151,7 +155,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
     ) -> Result<DwarfFrameBase, gimli::Error> {
-        let Some(gimli::AttributeValue::Exprloc(expr)) = entry.attr_value(DwAt(0x40))? else {
+        let Some(gimli::AttributeValue::Exprloc(expr)) = entry.attr_value(DwAt(0x40)) else {
             return Ok(DwarfFrameBase::Unknown);
         };
         let mut ops = expr.operations(unit.encoding());
@@ -228,7 +232,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         let mut resolved_type = None;
         let mut byte_size = None;
         for offset in self.origin_chain(entry, unit)? {
-            let Ok(link) = unit.entry(offset) else {
+            let Some(link) = referenced_die(unit, offset)? else {
                 continue;
             };
             if name.is_empty() {
@@ -310,7 +314,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
         dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
     ) -> Result<DwarfLocation, gimli::Error> {
-        match entry.attr_value(DwAt(0x02))? {
+        match entry.attr_value(DwAt(0x02)) {
             Some(gimli::AttributeValue::Exprloc(expr)) => self.parse_location_expr(expr, unit),
             Some(
                 attr @ (gimli::AttributeValue::LocationListsRef(_)
@@ -497,7 +501,7 @@ mod location_list_tests {
         .build()
         .expect("build malformed-location fixture");
         let analyzer = DwarfAnalyzer::new(&binary);
-        let bytes = [0x50, 0xf0]; // DW_OP_reg0 followed by an invalid opcode.
+        let bytes = [0x50, 0x01]; // DW_OP_reg0 followed by an unassigned opcode.
         let expression = Expression(EndianSlice::new(&bytes, RunTimeEndian::Little));
         let encoding = Encoding {
             address_size: 8,
@@ -514,7 +518,7 @@ mod location_list_tests {
     #[test]
     fn analyze_functions_preserves_unspecified_parameter_marker() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/variadic_subprogram_test.elf");
+            .join("fixtures/variadic_subprogram_test.elf");
         let binary =
             crate::loader::LoadedBinary::from_file(&path).expect("load variadic DWARF fixture");
         let analyzer = DwarfAnalyzer::new(&binary);
@@ -541,7 +545,7 @@ mod location_list_tests {
 mod specification_tests {
     use crate::loader::dwarf::DwarfAnalyzer;
 
-    /// `g++ -O0 -g -fno-pie -no-pie` builds of `testdata/x64_cpp_methods_{a,b}.cpp`.
+    /// `g++ -O0 -g -fno-pie -no-pie` builds of `fixtures/x64_cpp_methods_{a,b}.cpp`.
     /// An out-of-line member function is a declaration inside its class
     /// (name, linkage name, return type) plus a definition at unit level
     /// that carries the code range and parameters and reaches the
@@ -574,11 +578,11 @@ mod specification_tests {
 
     #[test]
     fn out_of_line_methods_are_named_through_their_declaration() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         for needle in ["Base::get", "Derived::sum", "Base::vget"] {
             find(&a, needle);
         }
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         for needle in [
             "Shape::area",
             "Named::checksum",
@@ -594,17 +598,17 @@ mod specification_tests {
     fn an_out_of_line_method_takes_its_return_type_from_the_declaration() {
         // The definition DIE has no DW_AT_type; reading it as "no type" made
         // every such method return void.
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let get = find(&a, "Base::get");
         assert_eq!(get.return_type.as_deref(), Some("int"), "{get:?}");
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         let area = find(&b, "Shape::area");
         assert_eq!(area.return_type.as_deref(), Some("double"), "{area:?}");
     }
 
     #[test]
     fn out_of_line_methods_keep_the_parameters_the_definition_names() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let sum = find(&a, "Derived::sum");
         let params: Vec<&str> = sum.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["this", "k"], "{sum:?}");
@@ -616,11 +620,11 @@ mod specification_tests {
     /// twice about the object and nothing about the pointer.
     #[test]
     fn a_const_pointer_keeps_its_qualifier_after_the_star() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let sum = find(&a, "Derived::sum");
         let this = sum.params.iter().find(|p| p.name == "this").expect("this");
         assert_eq!(this.type_name, "const Derived* const", "{sum:?}");
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         let area = find(&b, "Shape::area");
         let this = area.params.iter().find(|p| p.name == "this").expect("this");
         // Type names carry no namespace qualification (unchanged here).
@@ -631,7 +635,7 @@ mod specification_tests {
     /// pointer itself, still reads `const T*`.
     #[test]
     fn a_pointer_to_const_is_unchanged() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let used = find(&a, "use(");
         let d = used.params.iter().find(|p| p.name == "d").expect("d");
         assert_eq!(d.type_name, "const Derived*", "{used:?}");
@@ -643,11 +647,11 @@ mod specification_tests {
     /// function with *no* parameters, and a call site then loses its arguments.
     #[test]
     fn parameters_are_read_through_their_abstract_origin() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a_o2.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a_o2.elf");
         let sum = find(&a, "Derived::sum");
         let params: Vec<&str> = sum.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["this", "k"], "{sum:?}");
-        let b = dwarf_functions("testdata/x64_cpp_methods_b_o2.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b_o2.elf");
         let area = find(&b, "Shape::area");
         let params: Vec<&str> = area.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["this", "mode"], "{area:?}");
@@ -662,7 +666,7 @@ mod specification_tests {
     /// struct named by its bare tag.
     #[test]
     fn parameters_carry_the_byte_size_of_their_type() {
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         let mut seen = std::collections::BTreeSet::new();
         for function in &b {
             for param in &function.params {
@@ -689,7 +693,7 @@ mod specification_tests {
             [4, 8],
             "both widths checked"
         );
-        let a = dwarf_functions("testdata/x64_cpp_methods_a_o2.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a_o2.elf");
         let sum = find(&a, "Derived::sum");
         let k = sum.params.iter().find(|p| p.name == "k").expect("k");
         assert_eq!(k.byte_size, Some(4), "{sum:?}");
@@ -698,7 +702,7 @@ mod specification_tests {
     /// The control: a plain function carries its own name and was always found.
     #[test]
     fn a_plain_function_is_unaffected() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let helper = find(&a, "helper");
         let params: Vec<&str> = helper.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["x", "y"], "{helper:?}");
@@ -720,7 +724,8 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         // with EntriesTreeNode::children() consuming self
         let mut entries = unit.entries();
         let mut current_func: Option<FuncBuilder> = None;
-        let mut func_depth: isize = 0;
+        // The unit-relative depth of the current subprogram's own DIE.
+        let mut func_die_depth: isize = 0;
         // Stack of enclosing `DW_TAG_lexical_block` PC ranges, each tagged
         // with the `func_depth` value *at that block's own DIE* (mirrors
         // how `func_depth == 1` marks the subprogram's own depth below).
@@ -729,11 +734,11 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         // the stack is empty (declared directly under the function).
         let mut scope_stack: Vec<(isize, u64, u64)> = Vec::new();
 
-        while let Some((delta_depth, entry)) = entries.next_dfs()? {
+        while let Some(entry) = entries.next_dfs()? {
             if current_func.is_some() {
                 // We're inside a subprogram — track depth relative to the function DIE.
-                // `func_depth` was set to 1 *at* the subprogram's own tag (see below), so
-                // a direct child reports delta=+1 and lands at 2; staying at 1 means this
+                // `func_depth` is 1 at the subprogram's own tag, so a direct child
+                // is at 2; being at 1 means this
                 // entry is back at the subprogram's *own* depth -- a sibling, not a child
                 // (e.g. a trailing type DIE GCC places after a function's last real child,
                 // immediately followed by the next DW_TAG_subprogram). The threshold must
@@ -741,7 +746,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                 // wrongly treated as still "inside" the current subprogram, silently
                 // folding the next function's own tag (unmatched by any case in the
                 // children match below) and all of its params/locals into the current one.
-                func_depth += delta_depth;
+                let func_depth = entry.depth() - func_die_depth + 1;
 
                 if func_depth <= 1 {
                     // We've exited the subprogram — finalize it
@@ -825,7 +830,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                 let mut return_type = None;
                 let mut return_type_found = false;
                 for &offset in &chain {
-                    let Ok(link) = unit.entry(offset) else {
+                    let Some(link) = referenced_die(unit, offset)? else {
                         continue;
                     };
                     if raw_name.is_empty() {
@@ -834,7 +839,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                             .or(self.get_attr_string(&link, DwAt(0x03), &unit, &dwarf)?)
                             .unwrap_or_default();
                     }
-                    if !return_type_found && link.attr_value(DwAt(0x49))?.is_some() {
+                    if !return_type_found && link.attr_value(DwAt(0x49)).is_some() {
                         return_type = self.resolve_return_type_ref(&link, &unit, &type_cache)?;
                         return_type_found = true;
                     }
@@ -862,7 +867,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                     frame_base,
                     size,
                 });
-                func_depth = 1; // We're at depth 1 relative to this subprogram
+                func_die_depth = entry.depth();
             }
         }
 

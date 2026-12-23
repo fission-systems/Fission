@@ -119,6 +119,30 @@ fn report_functions(
     }
 }
 
+/// The DIE that a unit-relative reference attribute points at.
+///
+/// `None` when the offset names no DIE (outside the unit, a null entry, an
+/// unknown abbreviation code): the reference is dangling and the caller skips
+/// it. An offset that does start a DIE whose attributes cannot be parsed is an
+/// error, which fails the pass. Only a reference into the middle of another DIE
+/// can get there: `collect_type_names` has already read every DIE of the unit's
+/// own tree.
+pub(super) fn referenced_die<'a>(
+    unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+    offset: UnitOffset<usize>,
+) -> Result<Option<DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>>, gimli::Error>
+{
+    match unit.entry(offset) {
+        Ok(die) => Ok(Some(die)),
+        Err(error) => {
+            let starts_a_die = unit
+                .entries_raw(Some(offset))
+                .is_ok_and(|mut raw| matches!(raw.read_abbreviation(), Ok(Some(_))));
+            if starts_a_die { Err(error) } else { Ok(None) }
+        }
+    }
+}
+
 /// DWARF debug information analyzer using gimli
 pub struct DwarfAnalyzer<'a> {
     binary: &'a LoadedBinary,
@@ -357,7 +381,7 @@ impl<'a> DwarfAnalyzer<'a> {
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
         dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
     ) -> Result<Option<String>, gimli::Error> {
-        match entry.attr_value(attr_name)? {
+        match entry.attr_value(attr_name) {
             Some(AttributeValue::String(s)) => Ok(Some(s.to_string_lossy().to_string())),
             Some(AttributeValue::DebugStrRef(offset)) => {
                 let s = dwarf.debug_str.get_str(offset)?;
@@ -379,7 +403,7 @@ impl<'a> DwarfAnalyzer<'a> {
         entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
         attr_name: DwAt,
     ) -> Result<Option<u64>, gimli::Error> {
-        match entry.attr_value(attr_name)? {
+        match entry.attr_value(attr_name) {
             Some(AttributeValue::Udata(v)) => Ok(Some(v)),
             Some(AttributeValue::Data1(v)) => Ok(Some(v as u64)),
             Some(AttributeValue::Data2(v)) => Ok(Some(v as u64)),
@@ -402,7 +426,7 @@ impl<'a> DwarfAnalyzer<'a> {
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
         dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
     ) -> Result<Option<u64>, gimli::Error> {
-        match entry.attr_value(attr_name)? {
+        match entry.attr_value(attr_name) {
             Some(AttributeValue::Addr(address)) => Ok(Some(address)),
             // A missing address table entry leaves this DIE's address unknown.
             // The DIE and the other compilation units can still be read.
@@ -420,7 +444,7 @@ impl<'a> DwarfAnalyzer<'a> {
         entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
         attr_name: DwAt,
     ) -> Result<Option<i64>, gimli::Error> {
-        match entry.attr_value(attr_name)? {
+        match entry.attr_value(attr_name) {
             Some(AttributeValue::Sdata(v)) => Ok(Some(v)),
             Some(AttributeValue::Udata(v)) => Ok(Some(v as i64)),
             Some(AttributeValue::Data1(v)) => Ok(Some(v as i64)),
@@ -436,7 +460,7 @@ impl<'a> DwarfAnalyzer<'a> {
         &self,
         entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
     ) -> Result<Option<u32>, gimli::Error> {
-        match entry.attr_value(DwAt(0x38))? {
+        match entry.attr_value(DwAt(0x38)) {
             Some(AttributeValue::Udata(v)) => Ok(Some(v as u32)),
             Some(AttributeValue::Data1(v)) => Ok(Some(v as u32)),
             Some(AttributeValue::Data2(v)) => Ok(Some(v as u32)),
@@ -563,7 +587,7 @@ mod tests {
         }
     }
 
-    /// `testdata/x64_dyn_enum_test.elf`: GCC-compiled from a source with
+    /// `fixtures/x64_dyn_enum_test.elf`: GCC-compiled from a source with
     /// `enum Color { RED = 0, GREEN = 1, BLUE = 5, NEGATIVE_ONE = -1 };`,
     /// cross-checked against `objdump --dwarf=info` (confirms
     /// `DW_TAG_enumerator`'s `DW_AT_const_value` really is emitted as
@@ -571,7 +595,7 @@ mod tests {
     /// handling, which `get_attr_u64` can't do at all).
     #[test]
     fn analyze_types_extracts_real_enum_values() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_enum_test.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_enum_test.elf");
         assert!(
             path.is_file(),
             "missing fixture {} (rebuild: gcc -g -O0 -o x64_dyn_enum_test.elf enum_test.c)",
@@ -603,7 +627,7 @@ mod tests {
         assert_eq!(value_of("NEGATIVE_ONE"), -1);
     }
 
-    /// `testdata/x64_dyn_array_test.elf`: GCC-compiled from a source with
+    /// `fixtures/x64_dyn_array_test.elf`: GCC-compiled from a source with
     /// `struct WithArrays { int arr[10]; int matrix[3][4]; char name[16]; };`,
     /// cross-checked against `objdump --dwarf=info` first: each array
     /// member's `DW_TAG_array_type` has one `DW_TAG_subrange_type` child per
@@ -615,7 +639,7 @@ mod tests {
     #[test]
     fn analyze_types_resolves_array_member_type_names() {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_array_test.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dyn_array_test.elf");
         assert!(
             path.is_file(),
             "missing fixture {} (rebuild: gcc -g -O0 -o x64_dyn_array_test.elf array_test.c)",
@@ -646,7 +670,7 @@ mod tests {
         assert_eq!(type_name_of("name"), "char[16]");
     }
 
-    /// `testdata/x64_dwarf2_struct_test.elf`: `gcc -O0 -g -gdwarf-2` from
+    /// `fixtures/x64_dwarf2_struct_test.elf`: `gcc -O0 -g -gdwarf-2` from
     /// `x64_dwarf2_struct_test.c`. DWARF 2 writes `DW_AT_data_member_location`
     /// as an expression (`DW_OP_plus_uconst n`) rather than a constant, so a
     /// reader that only takes constant forms puts every member at offset 0 and
@@ -654,7 +678,7 @@ mod tests {
     #[test]
     fn analyze_types_reads_dwarf2_expression_member_offsets() {
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dwarf2_struct_test.elf");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_dwarf2_struct_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load DWARF 2 struct ELF");
         let analyzer = DwarfAnalyzer::new(&binary);
         assert!(analyzer.has_debug_info());
@@ -678,7 +702,7 @@ mod tests {
         assert_eq!(offset_of("e"), 24);
     }
 
-    /// `testdata/x64_dyn_lexblock_test.elf`: GCC-compiled from a source with
+    /// `fixtures/x64_dyn_lexblock_test.elf`: GCC-compiled from a source with
     /// three nested `{ int total = ...; ... }` blocks, each shadowing the
     /// outer `total` (compiled with `-Wshadow` to confirm GCC actually
     /// treats them as three distinct variables, not one reused slot).
@@ -692,7 +716,7 @@ mod tests {
     #[test]
     fn analyze_functions_scopes_shadowed_locals_to_their_lexical_block() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dyn_lexblock_test.elf");
+            .join("fixtures/x64_dyn_lexblock_test.elf");
         let binary = LoadedBinary::from_file(&path).expect("load lexblock test ELF");
         let analyzer = DwarfAnalyzer::new(&binary);
         let functions = analyzer.analyze_functions();
@@ -721,13 +745,59 @@ mod tests {
 }
 
 #[cfg(test)]
+mod referenced_die_tests {
+    use super::referenced_die;
+    use gimli::{EndianSlice, RunTimeEndian, UnitOffset};
+
+    /// Unit-relative offsets: the compile unit DIE is at 11, the base type at
+    /// 12 and its eight `DW_AT_byte_size` bytes at 13..21. The byte at 19 is
+    /// `2`, the base type's abbreviation code, with too few bytes after it for
+    /// the attribute.
+    #[test]
+    fn dangling_references_are_skipped_but_broken_attributes_are_errors() {
+        let abbrev = [
+            0x01, 0x11, 0x01, 0x00, 0x00, // 1: compile_unit, has children
+            0x02, 0x24, 0x00, 0x0b, 0x07, 0x00, 0x00, // 2: base_type, byte_size data8
+            0x00,
+        ];
+        let info = [
+            0x12, 0x00, 0x00, 0x00, // unit length
+            0x04, 0x00, // version
+            0x00, 0x00, 0x00, 0x00, // abbreviation table offset
+            0x08, // address size
+            0x01, // compile unit
+            0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x7f, // base type
+            0x00, // end of children
+        ];
+        let endian = RunTimeEndian::Little;
+        let dwarf = gimli::Dwarf {
+            debug_abbrev: gimli::DebugAbbrev::new(&abbrev, endian),
+            debug_info: gimli::DebugInfo::new(&info, endian),
+            ..gimli::Dwarf::<EndianSlice<'_, RunTimeEndian>>::default()
+        };
+        let header = dwarf.units().next().expect("unit header").expect("a unit");
+        let unit = dwarf.unit(header).expect("unit");
+        let at = |offset| referenced_die(&unit, UnitOffset(offset));
+
+        let die = at(12).expect("a DIE").expect("present");
+        assert_eq!(die.tag(), gimli::constants::DW_TAG_base_type);
+        // Null entry, unknown abbreviation code, past the end of the unit.
+        assert!(at(14).expect("null entry").is_none());
+        assert!(at(20).expect("unknown code").is_none());
+        assert!(at(500).expect("out of bounds").is_none());
+        // A DIE starts here, but its attribute runs past the unit.
+        assert!(at(19).is_err());
+    }
+}
+
+#[cfg(test)]
 mod dwarf5_string_offsets_tests {
     use super::DwarfAnalyzer;
     use crate::loader::LoadedBinary;
 
     fn fixture() -> LoadedBinary {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_dwarf5_strx.elf");
+            .join("fixtures/x64_dwarf5_strx.elf");
         LoadedBinary::from_file(&path).expect("load DWARF 5 fixture")
     }
 
@@ -752,7 +822,7 @@ mod dwarf5_string_offsets_tests {
         assert!(!functions.iter().any(|function| function.name == "entry"));
     }
 
-    /// `testdata/dwarf5_strx.c` built with `-gdwarf-5`: every name is a
+    /// `fixtures/dwarf5_strx.c` built with `-gdwarf-5`: every name is a
     /// `DW_FORM_strx1` index into `.debug_str_offsets`. That section was
     /// found but never handed to gimli, so each lookup failed and every
     /// function, parameter, type and member came out unnamed.
@@ -806,7 +876,7 @@ mod dwarf5_string_offsets_tests {
             "variadic_subprogram_test.elf",
         ] {
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata")
+                .join("fixtures")
                 .join(fixture);
             let binary = LoadedBinary::from_file(&path).expect("load DWARF fixture");
             let analyzer = DwarfAnalyzer::new(&binary);

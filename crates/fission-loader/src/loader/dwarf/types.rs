@@ -2,6 +2,7 @@
 //!
 //! Extracts struct, class, union, and enum types from DWARF debug information.
 
+use super::analyzer::referenced_die;
 use crate::loader::types::{InferredFieldInfo, InferredTypeInfo};
 use gimli::{
     AttributeValue, DebuggingInformationEntry, DwAt, DwTag, EndianSlice, RunTimeEndian, UnitOffset,
@@ -211,7 +212,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                 }
                 DwTag(0x1c) if visiting.len() <= MAX_BASE_DEPTH => {
                     // DW_TAG_inheritance
-                    let Some(AttributeValue::UnitRef(base)) = child_entry.attr_value(DwAt(0x49))?
+                    let Some(AttributeValue::UnitRef(base)) = child_entry.attr_value(DwAt(0x49))
                     else {
                         continue;
                     };
@@ -506,12 +507,12 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         TYPE_NAME_COLLECTIONS.with(|count| count.set(count.get() + 1));
         let mut all_types = HashMap::new();
         let mut entries = unit.entries();
-        while let Some((_, entry)) = entries.next_dfs()? {
+        while let Some(entry) = entries.next_dfs()? {
             match entry.tag() {
                 DwTag(0x13) | DwTag(0x02) | DwTag(0x17) | DwTag(0x04) | DwTag(0x16)
                 | DwTag(0x24) | DwTag(0x0f) | DwTag(0x26) | DwTag(0x35) | DwTag(0x01) => {
                     let name = self.get_attr_string(entry, DwAt(0x03), unit, dwarf)?;
-                    let type_ref = match entry.attr_value(DwAt(0x49))? {
+                    let type_ref = match entry.attr_value(DwAt(0x49)) {
                         Some(AttributeValue::UnitRef(ref_offset)) => Some(ref_offset),
                         _ => None,
                     };
@@ -565,7 +566,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         _unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
         type_cache: &HashMap<UnitOffset<usize>, String>,
     ) -> Result<Option<String>, gimli::Error> {
-        match entry.attr_value(DwAt(0x49))? {
+        match entry.attr_value(DwAt(0x49)) {
             Some(AttributeValue::UnitRef(ref_offset)) => Ok(type_cache.get(&ref_offset).cloned()),
             _ => Ok(None),
         }
@@ -580,12 +581,12 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
     ) -> Result<Option<u64>, gimli::Error> {
-        let mut next = match entry.attr_value(DwAt(0x49))? {
+        let mut next = match entry.attr_value(DwAt(0x49)) {
             Some(AttributeValue::UnitRef(offset)) => offset,
             _ => return Ok(None),
         };
         for _ in 0..32 {
-            let Ok(die) = unit.entry(next) else {
+            let Some(die) = referenced_die(unit, next)? else {
                 return Ok(None);
             };
             match die.tag() {
@@ -601,7 +602,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             match die.tag() {
                 // typedef, const, volatile, restrict, atomic
                 DwTag(0x16) | DwTag(0x26) | DwTag(0x35) | DwTag(0x37) | DwTag(0x47) => {
-                    match die.attr_value(DwAt(0x49))? {
+                    match die.attr_value(DwAt(0x49)) {
                         Some(AttributeValue::UnitRef(offset)) => next = offset,
                         _ => return Ok(None),
                     }
@@ -627,7 +628,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
         type_cache: &HashMap<UnitOffset<usize>, String>,
     ) -> Result<Option<String>, gimli::Error> {
-        if entry.attr_value(DwAt(0x49))?.is_none() {
+        if entry.attr_value(DwAt(0x49)).is_none() {
             return Ok(Some("void".to_string()));
         }
         self.resolve_type_ref(entry, unit, type_cache)
@@ -702,7 +703,7 @@ mod inheritance_tests {
     use super::*;
     use crate::loader::dwarf::DwarfAnalyzer;
 
-    /// `g++ -O0 -g` builds of `testdata/x64_cpp_methods_{a,b}.cpp`.
+    /// `g++ -O0 -g` builds of `fixtures/x64_cpp_methods_{a,b}.cpp`.
     /// `struct Derived : Base { int b; int c; }` is laid out as its base
     /// subobject first, then its own members; DWARF lists the base only as a
     /// `DW_TAG_inheritance` child (type + `DW_AT_data_member_location`).
@@ -730,7 +731,7 @@ mod inheritance_tests {
 
     #[test]
     fn a_derived_class_carries_the_members_of_its_base_at_the_base_offset() {
-        let all = types("testdata/x64_cpp_methods_a.elf");
+        let all = types("fixtures/x64_cpp_methods_a.elf");
         let derived = named(&all, "Derived");
         let got = members(derived);
         for expected in [("a", 8), ("tag", 12), ("b", 16), ("c", 20)] {
@@ -740,7 +741,7 @@ mod inheritance_tests {
 
     #[test]
     fn with_two_bases_each_base_is_placed_at_its_own_offset() {
-        let all = types("testdata/x64_cpp_methods_b.elf");
+        let all = types("fixtures/x64_cpp_methods_b.elf");
         let circle = named(&all, "Circle");
         let got = members(circle);
         // Shape { long id @0; double scale @8 }, Named { int len; char tag[12] }
@@ -756,8 +757,8 @@ mod inheritance_tests {
     #[test]
     fn member_names_are_c_identifiers() {
         for fixture in [
-            "testdata/x64_cpp_methods_a.elf",
-            "testdata/x64_cpp_methods_b.elf",
+            "fixtures/x64_cpp_methods_a.elf",
+            "fixtures/x64_cpp_methods_b.elf",
         ] {
             for ty in types(fixture) {
                 for m in &ty.members {
@@ -778,7 +779,7 @@ mod inheritance_tests {
 
     #[test]
     fn the_hidden_vtable_pointer_keeps_a_recognizable_name() {
-        let all = types("testdata/x64_cpp_methods_a.elf");
+        let all = types("fixtures/x64_cpp_methods_a.elf");
         let base = named(&all, "Base");
         assert!(
             base.members
@@ -792,7 +793,7 @@ mod inheritance_tests {
     /// The control: a class with no base keeps exactly its own members.
     #[test]
     fn a_class_without_a_base_is_unchanged() {
-        let all = types("testdata/x64_cpp_methods_a.elf");
+        let all = types("fixtures/x64_cpp_methods_a.elf");
         let base = named(&all, "Base");
         let names: Vec<&str> = base.members.iter().map(|m| m.name.as_str()).collect();
         assert!(names.contains(&"a") && names.contains(&"tag"), "{names:?}");
@@ -836,7 +837,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         let mut pointer_targets = HashMap::new();
         let mut typedefs = Vec::new();
         let mut entries = unit.entries();
-        while let Some((_, entry)) = entries.next_dfs()? {
+        while let Some(entry) = entries.next_dfs()? {
             match entry.tag() {
                 DwTag(0x16) => {
                     // DW_TAG_typedef
@@ -846,7 +847,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                     else {
                         continue;
                     };
-                    let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))?
+                    let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))
                     else {
                         continue;
                     };
@@ -854,7 +855,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                 }
                 DwTag(0x0f) => {
                     // DW_TAG_pointer_type
-                    if let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))? {
+                    if let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49)) {
                         pointer_targets.insert(entry.offset(), type_ref);
                     }
                 }
@@ -900,7 +901,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         let mut subroutine_types = HashMap::new();
         let mut typedefs = Vec::new();
         let mut entries = unit.entries();
-        while let Some((_, entry)) = entries.next_dfs()? {
+        while let Some(entry) = entries.next_dfs()? {
             match entry.tag() {
                 DwTag(0x16) => {
                     // DW_TAG_typedef
@@ -910,7 +911,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                     else {
                         continue;
                     };
-                    let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))?
+                    let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))
                     else {
                         continue;
                     };
@@ -918,13 +919,13 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                 }
                 DwTag(0x0f) => {
                     // DW_TAG_pointer_type
-                    if let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))? {
+                    if let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49)) {
                         pointer_targets.insert(entry.offset(), type_ref);
                     }
                 }
                 DwTag(0x15) => {
                     // DW_TAG_subroutine_type
-                    let return_type = match entry.attr_value(DwAt(0x49))? {
+                    let return_type = match entry.attr_value(DwAt(0x49)) {
                         Some(AttributeValue::UnitRef(type_ref)) => Some(type_ref),
                         _ => None,
                     };
@@ -938,7 +939,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
                             DwTag(0x05) => {
                                 // DW_TAG_formal_parameter
                                 if let Some(AttributeValue::UnitRef(type_ref)) =
-                                    child.entry().attr_value(DwAt(0x49))?
+                                    child.entry().attr_value(DwAt(0x49))
                                 {
                                     param_types.push(type_ref);
                                 }
@@ -1000,7 +1001,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
     ) -> Result<(), gimli::Error> {
         // Re-iterate for type extraction
         let mut entries = unit.entries();
-        while let Some((_, entry)) = entries.next_dfs()? {
+        while let Some(entry) = entries.next_dfs()? {
             match entry.tag() {
                 DwTag(0x13) | DwTag(0x02) | DwTag(0x17) => {
                     // DW_TAG_structure_type | DW_TAG_class_type | DW_TAG_union_type

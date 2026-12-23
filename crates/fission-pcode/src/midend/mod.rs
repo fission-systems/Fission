@@ -33,6 +33,7 @@ mod abi;
 mod abstract_location;
 mod builder;
 mod cfg;
+mod float_userops;
 pub use fission_cspec as cspec;
 /// Normalize owner (implementation in `fission-midend-normalize`, ADR 0012).
 pub use fission_midend_normalize as normalize;
@@ -129,8 +130,9 @@ pub use self::tail_wrapper::{
 };
 pub use crate::render::{PrintProfile, render_contracted_wrapper_summary};
 pub use fission_cspec::{
-    ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots,
-    infer_entry_register_param_arity, infer_entry_register_param_use, summarize_callee_stack_frame,
+    ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots, RegisterModel,
+    infer_entry_register_param_arity, infer_entry_register_param_use, register_model_for_language,
+    summarize_callee_stack_frame,
 };
 pub use fission_midend_normalize::{
     is_known_api_signature, normalize_hir_function, take_normalize_wave_stats,
@@ -141,7 +143,7 @@ pub use self::orchestrate::{
     NirDecompileOutput, build_raw_hir, render_mlil_preview,
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
     render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
-    render_nir_with_context, render_nir_with_context_output, test_refine_partitions,
+    render_nir_with_context, render_nir_with_context_output,
 };
 #[cfg(test)]
 pub(crate) use self::orchestrate::{

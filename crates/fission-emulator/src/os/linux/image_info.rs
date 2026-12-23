@@ -33,7 +33,7 @@ pub mod at {
 }
 
 /// Process image facts after ELF load (user-mode).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageInfo {
     pub load_addr: u64,
     pub entry: u64,
@@ -304,7 +304,7 @@ fn create_elf_tables(
         let len = data.len() as u64;
         *sp = sp.saturating_sub(len);
         // Align after each push for simplicity on 64-bit.
-        state.write_space(state.ram_space(), *sp, data)?;
+        state.write_ram_unwatched(*sp, data)?;
         Ok(*sp)
     };
 
@@ -317,7 +317,7 @@ fn create_elf_tables(
     let execfn_ptr = push_cstr(state, &mut sp, &info.execfn)?;
     let random_ptr = {
         sp = sp.saturating_sub(16);
-        state.write_space(state.ram_space(), sp, random16)?;
+        state.write_ram_unwatched(sp, random16)?;
         sp
     };
 
@@ -340,7 +340,7 @@ fn create_elf_tables(
         *sp = sp.saturating_sub(ptr_size);
         let size = ptr_size as usize;
         let encoded = crate::pcode::state::encode_u64(val, size, big_endian);
-        state.write_space(state.ram_space(), *sp, &encoded[..size])?;
+        state.write_ram_unwatched(*sp, &encoded[..size])?;
         Ok(())
     };
 
@@ -416,7 +416,15 @@ fn create_elf_tables(
 /// Apply ImageInfo stack pointer into guest registers (RSP/ESP).
 pub fn apply_stack_pointer(emu: &mut crate::core::Emulator, info: &ImageInfo) -> Result<()> {
     let sp_reg = emu.arch.sp_reg;
-    emu.write_register_u64(sp_reg, info.start_stack)?;
+    // `start_stack` holds argc. A register-window ABI puts it past the
+    // window save area above the (biased) %sp: glibc's sparc64 `_start` reads
+    // `ldx [%sp+STACK_BIAS+22*8]` after `sub %sp, 6*8, %sp`, i.e. argc at
+    // `%sp + 0x7ff + 128` on entry. Everyone else starts with sp at argc.
+    let sp = info
+        .start_stack
+        .saturating_sub(emu.arch.cc.register_window_save_bytes())
+        .saturating_sub(emu.arch.cc.stack_bias());
+    emu.write_register_u64(sp_reg, sp)?;
     // ABI: entry expects argc at [RSP]; we already placed it.
     Ok(())
 }
@@ -462,7 +470,7 @@ mod tests {
 
     fn fixture() -> Vec<u8> {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/linux_x64_hello_sys.elf");
+            .join("fixtures/linux_x64_hello_sys.elf");
         std::fs::read(path).expect("read ELF fixture")
     }
 
@@ -566,7 +574,7 @@ mod tests {
     #[test]
     fn the_program_break_starts_after_the_segments_not_the_sections() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_static_printf_malloc.elf");
+            .join("fixtures/x64_static_printf_malloc.elf");
         let mut bytes = std::fs::read(path).expect("read ELF fixture");
         let header = last_load_header(&bytes);
         let vaddr = u64::from_le_bytes(bytes[header + 0x10..header + 0x18].try_into().unwrap());

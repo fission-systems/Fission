@@ -13,8 +13,10 @@
 *.lib
 *.exe
 *.pdb
+# Real COFF objects the loader's tests read are checked in.
+!/crates/fission-loader/fixtures/**/*.obj
 # UPX loader test inputs and packed PE fixtures are checked in.
-!crates/fission-loader/tests/fixtures/upx/*.exe
+!crates/fission-loader/fixtures/upx/*.exe
 build_log.txt
 cargo_error*.txt
 # Root-level scratch / one-off experiment files
@@ -54,6 +56,7 @@ scripts/**/*.pyc
 # IDE and editor files
 .idea/
 .vscode/
+.serena/
 *.swp
 *.swo
 *~
@@ -64,15 +67,17 @@ Desktop.ini
 # Logs
 *.log
 # Emulator CI PE fixtures (magic-detected; checked-in for nextest without zig/msvc)
-!crates/fission-emulator/testdata/win_x64_exit.exe
-!crates/fission-emulator/testdata/win_x64_write.exe
+!crates/fission-emulator/fixtures/win_x64_exit.exe
+!crates/fission-emulator/fixtures/win_x64_write.exe
 # MSVC RTTI fixtures; the build command is in msvc_rtti_vtables.cpp
-!crates/fission-loader/testdata/x86_msvc_rtti_vtables.exe
-!crates/fission-loader/testdata/x86_msvc_rtti_vtables.pdb
-!crates/fission-loader/testdata/x64_msvc_rtti_vtables.exe
-!crates/fission-loader/testdata/x64_msvc_rtti_vtables.pdb
-# fission-fuzz run-time DLL loading fixture; built by crates/fission-fuzz/testdata/src/build_winsnap.sh
-!crates/fission-fuzz/testdata/winsnap_host.exe
+!crates/fission-loader/fixtures/x86_msvc_rtti_vtables.exe
+!crates/fission-loader/fixtures/x86_msvc_rtti_vtables.pdb
+!crates/fission-loader/fixtures/x64_msvc_rtti_vtables.exe
+!crates/fission-loader/fixtures/x64_msvc_rtti_vtables.pdb
+# Hand-built DOS MZ loader fixture; generator and oracle are beside it
+!crates/fission-loader/fixtures/mz/hello_mz.exe
+# fission-fuzz run-time DLL loading fixture; built by crates/fission-fuzz/fixtures/src/build_winsnap.sh
+!crates/fission-fuzz/fixtures/winsnap_host.exe
 # Local sample corpora and scratch projects
 samples/
 # Script run outputs (result dirs, benchmarks, temp comparison runs)
@@ -165,13 +170,8 @@ cargo-flamegraph.trace/
 /scripts/gdt_extract_signatures.py
 /scripts/check_no_fission_analysis_dependency.sh
 /scripts/check_signatures_canonical_data.sh
-# benchmark/ is local-only, except the gate policy and the patch-validation
-# pool that fission-core's PathConfig resolves.
-/benchmark/*
-!/benchmark/config/
-!/benchmark/config/gate_policy.toml
-!/benchmark/patch_validation_pool/
-!/benchmark/patch_validation_pool/**
+# benchmark/ is local-only scratch, never committed (ADR 0032).
+/benchmark/
 # vendor/ — local read-only reference corpus, never committed. No trailing slash,
 # so a local symlink in its place is ignored too.
 /vendor

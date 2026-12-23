@@ -11,7 +11,7 @@ fn main() {
         .map(|s| s.parse().unwrap())
         .unwrap_or(20_000);
     let fixture =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/planted_x64.elf");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/planted_x64.elf");
     let opts = |edges: bool, cmplog: bool| HarnessOptions {
         edge_coverage: edges,
         cmplog,
@@ -115,7 +115,7 @@ fn main() {
 /// keeps decoded blocks. Each row times only the restore; the run between
 /// restores is untimed.
 fn restore_cost(fixture: &std::path::Path, n: u32) -> Vec<serde_json::Value> {
-    use fission_emulator::sym::state::ConcolicPathState;
+    use fission_emulator::ConcolicPathState;
     let binary = fission_loader::loader::LoadedBinary::from_file(fixture).unwrap();
     let mut state = fission_emulator::MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).unwrap();

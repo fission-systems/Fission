@@ -1,5 +1,5 @@
 //! Unlace's processor smoke rows through `fission_cli`
-//! (`crates/fission-sleigh/testdata/unlace_processors/rows.json`; check (a),
+//! (`crates/fission-sleigh/fixtures/unlace_processors/rows.json`; check (a),
 //! decode and lift, is `fission-sleigh`'s `unlace_processor_smoke_tests`).
 //!
 //! (b) `decomp` of each row's raw image at its address, as a user runs it:
@@ -28,8 +28,34 @@ use std::process::Command;
 
 const SHARDS: u64 = 4;
 
+fn write_caqp_row_results(check: &str, shard: Option<u64>, rows: &[(String, &str, String)]) {
+    let Some(dir) = std::env::var_os("FISSION_CAQP_ROW_RESULTS_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let shard_part = shard
+        .map(|value| format!("_shard_{value}"))
+        .unwrap_or_default();
+    let name = format!("{check}{shard_part}_{}.jsonl", std::process::id());
+    let mut out = String::new();
+    for (row_id, outcome, detail) in rows {
+        let record = serde_json::json!({
+            "check": check,
+            "row_id": row_id,
+            "outcome": outcome,
+            "detail": detail,
+        });
+        out.push_str(&serde_json::to_string(&record).expect("serialize CAQP row result"));
+        out.push('\n');
+    }
+    let _ = std::fs::write(dir.join(name), out);
+}
+
 fn testdata() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fission-sleigh/testdata/unlace_processors")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fission-sleigh/fixtures/unlace_processors")
 }
 
 fn table() -> Value {
@@ -162,6 +188,7 @@ fn run_shard(shard: u64) {
     }
     let mut problems = Vec::new();
     let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+    let mut row_results: Vec<(String, &str, String)> = Vec::new();
     for (entry, rows) in by_entry {
         for row in rows {
             let id = field(row, "id");
@@ -174,18 +201,28 @@ fn run_shard(shard: u64) {
                     };
                     *tally.entry(kind.to_string()).or_default() += 1;
                     eprintln!("pass  {id} [{entry}]: {what}");
+                    row_results.push((id.to_string(), "pass", what));
                 }
                 (Err(err), Some(why)) => {
                     *tally.entry("xfail".into()).or_default() += 1;
-                    eprintln!("xfail {id} [{entry}]: {why} (now: {err})");
+                    let detail = format!("{why} (now: {err})");
+                    eprintln!("xfail {id} [{entry}]: {detail}");
+                    row_results.push((id.to_string(), "xfail", detail));
                 }
-                (Ok(_), Some(why)) => problems.push(format!(
-                    "{id} [{entry}]: passes now; drop its decomp xfail ({why})"
-                )),
-                (Err(err), None) => problems.push(format!("{id} [{entry}]: {err}")),
+                (Ok(_), Some(why)) => {
+                    let detail = format!("passes now; drop its decomp xfail ({why})");
+                    problems.push(format!("{id} [{entry}]: {detail}"));
+                    row_results.push((id.to_string(), "fail", detail));
+                }
+                (Err(err), None) => {
+                    let detail = err.to_string();
+                    problems.push(format!("{id} [{entry}]: {detail}"));
+                    row_results.push((id.to_string(), "fail", detail));
+                }
             }
         }
     }
+    write_caqp_row_results("check_b", Some(shard), &row_results);
     eprintln!("shard {shard}: {tally:?}");
     assert!(
         problems.is_empty(),
@@ -221,6 +258,7 @@ fn emulated_rows_match_their_documented_intent() {
     let table = table();
     let mut problems = Vec::new();
     let mut checked = 0;
+    let mut row_results: Vec<(String, &str, String)> = Vec::new();
     for row in table["rows"].as_array().expect("rows") {
         let Some(cases) = row["emulate"].as_array() else {
             continue;
@@ -232,6 +270,9 @@ fn emulated_rows_match_their_documented_intent() {
             "{id}: only an executable entry can be emulated"
         );
         let image = image_path(&table, row);
+        let mut row_failed = false;
+        let mut row_xfailed = false;
+        let mut row_detail = String::new();
         for case in cases {
             let mut args = vec![
                 "--language".to_string(),
@@ -256,21 +297,48 @@ fn emulated_rows_match_their_documented_intent() {
             match (ok, case["xfail"].as_str()) {
                 (true, None) => checked += 1,
                 (false, Some(why)) => {
+                    row_xfailed = true;
+                    row_detail
+                        .push_str(&format!("xfail {:?}: {why} (now: {got:?}); ", case["args"]));
                     eprintln!("xfail {id} {:?}: {why} (now: {got:?})", case["args"])
                 }
-                (true, Some(why)) => problems.push(format!(
-                    "{id} {:?}: passes now; drop its xfail ({why})",
-                    case["args"]
-                )),
-                (false, None) => problems.push(format!(
-                    "{id} {:?} ({}): expected {expected}, got {got:?}, exit {code:?} {}",
-                    case["args"],
-                    case["intent"],
-                    stderr.lines().last().unwrap_or("")
-                )),
+                (true, Some(why)) => {
+                    row_failed = true;
+                    let detail = format!("passes now; drop its xfail ({why})");
+                    row_detail.push_str(&detail);
+                    problems.push(format!(
+                        "{id} {:?}: passes now; drop its xfail ({why})",
+                        case["args"]
+                    ));
+                }
+                (false, None) => {
+                    row_failed = true;
+                    let detail = format!(
+                        "expected {expected}, got {got:?}, exit {code:?} {}",
+                        stderr.lines().last().unwrap_or("")
+                    );
+                    row_detail.push_str(&detail);
+                    problems.push(format!(
+                        "{id} {:?} ({}): {detail}",
+                        case["args"], case["intent"],
+                    ));
+                }
             }
         }
+        let outcome = if row_failed {
+            "fail"
+        } else if row_xfailed {
+            "xfail"
+        } else {
+            "pass"
+        };
+        row_results.push((
+            id.to_string(),
+            outcome,
+            row_detail.trim_end_matches("; ").to_string(),
+        ));
     }
+    write_caqp_row_results("check_c", None, &row_results);
     eprintln!("(c): {checked} cases match the documented intent");
     assert!(checked > 0, "no emulate case ran");
     assert!(problems.is_empty(), "{}", problems.join("\n"));

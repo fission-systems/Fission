@@ -18,7 +18,7 @@ fn cli(args: &[&str]) -> Vec<u8> {
 #[test]
 fn a_range_checked_table_longer_than_256_entries_keeps_every_case() {
     let fixture = format!(
-        "{}/../fission-sleigh/testdata/x64_dense_switch_300.so",
+        "{}/../fission-sleigh/fixtures/x64_dense_switch_300.so",
         env!("CARGO_MANIFEST_DIR")
     );
     let functions: Value =

@@ -108,18 +108,31 @@ benchmark/artifacts/local_observe/<session>/
 - Do not promote `local_observe` results to an official ranking.
 - Prefer invariant language in commits; keep row identity in proposal docs only.
 
-## `wbcq/`: behavioural-quotient evaluation (RFC #1093, P3)
+## `c_type_quality.py`
 
-Evaluation tooling for the experimental `fission_cli quotient`. It is not a
-decompiler-quality gate. It contains:
+C type-recovery scorecard per decompiled function, deterministic over a fixed
+set of in-repo fixtures and `clang -fsyntax-only`:
 
-- an OLLVM-style obfuscator plugin (`obfuscator/`);
-- a corpus of step-function state machines and negative cases (`corpus/`);
-- the corpus builder;
-- a native ground truth (`ground_truth.py`);
-- a step-function selector over the FreshBench M1 binaries (`select_step_functions.py`);
-- the driver and summarizer (`evaluate.py`).
+| metric | question |
+|---|---|
+| compile-ok | does the emitted C compile once Fission's own typedefs (`uint`, `uchar`, `schar`, `ushort`) are supplied |
+| int/pointer diagnostics | how many `-Wint-conversion` / `-Wincompatible-pointer-types` / "incompatible integer to pointer" lines — a pointer printed as `unsigned long long` (#2365) |
+| pointer parameters | of the parameters the signatures declare, how many carry `*` (signatures over 16 parameters are excluded from the rate and counted separately) |
+| libc declarations | for each callee name the bundled type library knows (`fission_cli api <name>` answers), was the declaration `library`, `inferred` (`/* inferred from calls */`), or the unknown-arity block |
 
-Procedure and results:
-[`docs/proposals/2026-11-23-wbcq-p3-evaluation.md`](../../docs/proposals/2026-11-23-wbcq-p3-evaluation.md).
-Outputs go under `~/fission-benchmark/wbcq-p3/`.
+```bash
+python3 scripts/quality/c_type_quality.py --cli target/quick-release/fission_cli
+python3 scripts/quality/c_type_quality.py --cli ... --json > type-quality.json
+python3 scripts/quality/c_type_quality.py --self-test     # parser/classifier control
+```
+
+The baseline recorded on #2415 (2026-12-15, `origin/main` 4ec90d08f) is:
+116 functions over 9 fixtures, compile-ok 62/116 = 0.534, int/pointer
+diagnostics in 29 functions (90 total), pointer parameters 45/172 = 0.262,
+and of 25 libc declarations 17 were the library's prototype, 3 inferred and 5
+unknown-arity (library share 0.68) — the library ones are the variadic names
+(`syscall`, `printf`), the others (`strlen`, `malloc`, `mmap`, `puts`, `free`,
+`round`, `__isnan`) are not.
+
+It is a measurement, not a gate: fixtures are in-repo testdata (no corpus),
+and numbers move with the CLI build; compare two runs of the same build.

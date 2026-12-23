@@ -130,10 +130,12 @@ struct InputWriteOrder<'a> {
 
 impl InputWriteOrder<'_> {
     fn writes(&self, stmt: &PreHirStmt) -> bool {
-        self.inputs
-            .iter()
-            .any(|input| stmt_defines_var(stmt, input))
-            || (self.reads_memory && stmt_may_write_memory(stmt))
+        self.inputs.iter().any(|input| {
+            stmt_defines_var(stmt, input)
+                // A global is read as `Var(g)` but stored to as `*(&g)`, and
+                // a call handed `&g` may store to it as well.
+                || (stmt_may_write_memory(stmt) && stmt_takes_address_of(stmt, input))
+        }) || (self.reads_memory && stmt_may_write_memory(stmt))
     }
 
     fn expr_writes(&self, expr: &PreHirExpr) -> bool {
@@ -185,6 +187,88 @@ impl InputWriteOrder<'_> {
             | PreHirStmt::Break
             | PreHirStmt::Continue => Some(false),
         }
+    }
+}
+
+/// Whether `stmt`, or anything nested in it, takes the address of `name`.
+fn stmt_takes_address_of(stmt: &PreHirStmt, name: &str) -> bool {
+    let expr = |expr: &PreHirExpr| expr_takes_address_of(expr, name);
+    let stmts = |body: &[PreHirStmt]| body.iter().any(|stmt| stmt_takes_address_of(stmt, name));
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            expr(rhs)
+                || match lhs {
+                    PreHirLValue::Var(_) => false,
+                    PreHirLValue::Deref { ptr, .. } => expr(ptr),
+                    PreHirLValue::Index { base, index, .. } => expr(base) || expr(index),
+                    PreHirLValue::FieldAccess { base, .. } => expr(base),
+                }
+        }
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => expr(e),
+        PreHirStmt::VaStart { va_list, .. } => expr(va_list),
+        PreHirStmt::Block(body) => stmts(body),
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+            expr(cond) || stmts(body)
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref()
+                .is_some_and(|s| stmt_takes_address_of(s, name))
+                || cond.as_ref().is_some_and(expr)
+                || update
+                    .as_deref()
+                    .is_some_and(|s| stmt_takes_address_of(s, name))
+                || stmts(body)
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => expr(cond) || stmts(then_body) || stmts(else_body),
+        PreHirStmt::Switch {
+            expr: scrutinee,
+            cases,
+            default,
+            ..
+        } => expr(scrutinee) || cases.iter().any(|case| stmts(&case.body)) || stmts(default),
+        PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(None, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
+}
+
+fn expr_takes_address_of(expr: &PreHirExpr, name: &str) -> bool {
+    let sub = |expr: &PreHirExpr| expr_takes_address_of(expr, name);
+    match expr {
+        PreHirExpr::AddressOfGlobal(var) | PreHirExpr::AddressOfLocal(var) => var == name,
+        PreHirExpr::Var(_) | PreHirExpr::Const(_, _) => false,
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => sub(expr),
+        PreHirExpr::Binary { lhs, rhs, .. }
+        | PreHirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => sub(lhs) || sub(rhs),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => sub(cond) || sub(then_expr) || sub(else_expr),
+        PreHirExpr::Call { args, .. } => args.iter().any(sub),
     }
 }
 

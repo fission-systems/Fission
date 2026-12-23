@@ -91,6 +91,10 @@ pub fn enumerate_memory_regions(process: HANDLE) -> Vec<MemoryRegion> {
 
     loop {
         let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: `process` is the open process handle passed by the caller. `mbi` is a local out-
+        // structure and the length passed is `size_of::<MEMORY_BASIC_INFORMATION>()`. `address`
+        // names memory in the debuggee and is passed as an integer-cast pointer, never dereferenced
+        // here.
         let size = unsafe {
             VirtualQueryEx(
                 process,

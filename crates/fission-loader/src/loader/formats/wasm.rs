@@ -66,7 +66,7 @@ pub struct WasmLoader;
 impl WasmLoader {
     /// Returns `true` only for core WebAssembly version 1 modules (`\0asm\x01\0\0\0`).
     /// Component-model binaries carry a layer field (`bytes[6..8] == [1, 0]`) and
-    /// remain routed to `KnownUnsupportedLoaderFamily::WebAssemblyLoader`.
+    /// are containers of core modules (`ContainerFormat::WasmComponent`).
     pub fn looks_like(bytes: &[u8]) -> bool {
         bytes.len() >= 8 && bytes[..4] == WASM_MAGIC && bytes[4..8] == WASM_CORE_VERSION
     }
@@ -1858,36 +1858,106 @@ fn patch_direct_calls(text_out: &mut [u8], func_vas: &[u32]) {
 }
 
 fn lower_module(module: &ParsedModule<'_>, input_len: usize, path: String) -> Result<LoadedBinary> {
-    // 1. Build `.memory` image bytes when linear memory or data segments exist.
+    // 1. Build `.memory` image slice(s) when linear memory or data segments exist.
+    //    Normally `.memory` is one contiguous [0 .. max(max_data_end, requested)) buffer.
+    //    Toolchains like Zig WASI place active data at a high offset (e.g. 0x1000000);
+    //    materialize sparse segments separately so high-offset small data does not
+    //    exceed the 16 MiB allocation cap, while still bounding total materialized bytes
+    //    and keeping all memory strictly below CODE_BASE.
     let mut max_data_end: u64 = 0;
     for seg in &module.data_segments {
         let end = u64::from(seg.offset)
             .checked_add(seg.bytes.len() as u64)
             .ok_or_else(|| err!(loader, "SectionOutOfBounds: Wasm data segment overflow"))?;
+        if end > CODE_BASE {
+            return Err(err!(
+                loader,
+                "SectionOutOfBounds: Wasm data segment ends at 0x{end:x} (>= CODE_BASE 0x{CODE_BASE:x})"
+            ));
+        }
         if end > max_data_end {
             max_data_end = end;
         }
     }
     let has_memory = module.memory_initial_pages.is_some() || !module.data_segments.is_empty();
-    let mem_bytes = if has_memory {
+    let mem_regions: Vec<(u64, Vec<u8>)> = if has_memory {
         let requested = module
             .memory_initial_pages
             .unwrap_or(0)
             .saturating_mul(65536)
             .min(DEFAULT_LINEAR_MEMORY_FLOOR);
-        let size = max_data_end.max(requested);
-        if size > MAX_MEMORY_MATERIALIZED_BYTES {
-            return Err(err!(
-                loader,
-                "SectionOutOfBounds: Wasm linear memory active data ends at 0x{max_data_end:x} (> 16 MiB)"
-            ));
+        let contiguous_size = max_data_end.max(requested);
+        if contiguous_size <= MAX_MEMORY_MATERIALIZED_BYTES {
+            let mut buf = vec![0u8; contiguous_size as usize];
+            for seg in &module.data_segments {
+                let start = seg.offset as usize;
+                buf[start..start + seg.bytes.len()].copy_from_slice(seg.bytes);
+            }
+            if buf.is_empty() {
+                Vec::new()
+            } else {
+                vec![(0, buf)]
+            }
+        } else {
+            const MERGE_GAP_BYTES: u64 = 4096;
+            let mut intervals: Vec<(u64, u64)> = Vec::new();
+            if requested > 0 {
+                intervals.push((0, requested));
+            }
+            for seg in &module.data_segments {
+                if !seg.bytes.is_empty() {
+                    let start = u64::from(seg.offset);
+                    let end = start + seg.bytes.len() as u64;
+                    intervals.push((start, end));
+                }
+            }
+            intervals.sort_by_key(|&(start, end)| (start, end));
+            let mut merged: Vec<(u64, u64)> = Vec::new();
+            for (start, end) in intervals {
+                if let Some(last) = merged.last_mut()
+                    && start <= last.1.saturating_add(MERGE_GAP_BYTES)
+                {
+                    last.1 = last.1.max(end);
+                } else {
+                    merged.push((start, end));
+                }
+            }
+            let total_bytes: u64 = merged
+                .iter()
+                .try_fold(0u64, |acc, &(s, e)| acc.checked_add(e - s))
+                .ok_or_else(|| err!(loader, "SectionOutOfBounds: Wasm linear memory overflow"))?;
+            if total_bytes > MAX_MEMORY_MATERIALIZED_BYTES {
+                return Err(err!(
+                    loader,
+                    "SectionOutOfBounds: Wasm linear memory active data needs {total_bytes} bytes (> 16 MiB)"
+                ));
+            }
+            let mut regions: Vec<(u64, Vec<u8>)> = merged
+                .into_iter()
+                .map(|(start, end)| (start, vec![0u8; (end - start) as usize]))
+                .collect();
+            for seg in &module.data_segments {
+                if seg.bytes.is_empty() {
+                    continue;
+                }
+                let seg_start = u64::from(seg.offset);
+                let (base, buf) = regions
+                    .iter_mut()
+                    .find(|(base, buf)| {
+                        seg_start >= *base
+                            && seg_start + (seg.bytes.len() as u64) <= *base + (buf.len() as u64)
+                    })
+                    .ok_or_else(|| {
+                        err!(
+                            loader,
+                            "SectionOutOfBounds: Wasm data segment missing region"
+                        )
+                    })?;
+                let off = (seg_start - *base) as usize;
+                buf[off..off + seg.bytes.len()].copy_from_slice(seg.bytes);
+            }
+            regions
         }
-        let mut buf = vec![0u8; size as usize];
-        for seg in &module.data_segments {
-            let start = seg.offset as usize;
-            buf[start..start + seg.bytes.len()].copy_from_slice(seg.bytes);
-        }
-        buf
     } else {
         Vec::new()
     };
@@ -2068,8 +2138,19 @@ fn lower_module(module: &ParsedModule<'_>, input_len: usize, path: String) -> Re
     }
 
     // Each region must end before the next one starts.
+    let mem_total_bytes: usize = mem_regions.iter().map(|(_, b)| b.len()).sum();
+    let mem_max_end = mem_regions
+        .iter()
+        .map(|(va, b)| va + b.len() as u64)
+        .max()
+        .unwrap_or(0);
+    if mem_max_end > CODE_BASE {
+        return Err(err!(
+            loader,
+            "SectionOutOfBounds: Wasm .memory ends at 0x{mem_max_end:x} and overlaps .text at 0x{CODE_BASE:x}"
+        ));
+    }
     for (name, base, len, next) in [
-        (".memory", 0, mem_bytes.len(), CODE_BASE),
         (".text", CODE_BASE, text_out.len(), TABLE_BASE),
         (".table", TABLE_BASE, table_out.len(), JTAB_BASE),
         (".jtab", JTAB_BASE, jtab_out.len(), GLOBAL_BASE),
@@ -2084,10 +2165,10 @@ fn lower_module(module: &ParsedModule<'_>, input_len: usize, path: String) -> Re
     }
 
     // 6. Concatenate into flat DataBuffer ordered strictly by VA:
-    //    .memory (0x0000_0000), .text (0x8000_0000), .table (0x9000_0000),
+    //    .memory (0x0000_0000 .. <CODE_BASE), .text (0x8000_0000), .table (0x9000_0000),
     //    .jtab (0xa000_0000), .globals (0xd000_0000).
     let mut flat = Vec::with_capacity(
-        mem_bytes.len() + text_out.len() + table_out.len() + jtab_out.len() + globals_out.len(),
+        mem_total_bytes + text_out.len() + table_out.len() + jtab_out.len() + globals_out.len(),
     );
     let mut sections = Vec::new();
     let mut push_sec = |name: &str, va: u64, bytes: &[u8], r: bool, w: bool, x: bool| {
@@ -2109,7 +2190,10 @@ fn lower_module(module: &ParsedModule<'_>, input_len: usize, path: String) -> Re
         });
     };
 
-    push_sec(".memory", 0x0000_0000, &mem_bytes, true, true, false);
+    for (idx, (va, bytes)) in mem_regions.iter().enumerate() {
+        let name = if idx == 0 { ".memory" } else { ".memory.data" };
+        push_sec(name, *va, bytes, true, true, false);
+    }
     push_sec(".text", CODE_BASE, &text_out, true, false, true);
     push_sec(".table", TABLE_BASE, &table_out, true, false, false);
     push_sec(".jtab", JTAB_BASE, &jtab_out, true, false, false);
@@ -2607,5 +2691,42 @@ mod tests {
             err.contains("function prologue: lowered .text exceeds 16777216 bytes"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn high_offset_active_data_materializes_sparse_memory_section() {
+        let payload = b"zig-wasi-data-segment-24";
+        let wasm = build_minimal_wasm(
+            &[(&[], &[])],
+            &[0],
+            &[("_start", 0)],
+            &[&[0x00, 0x0b]],
+            Some(1),
+            &[(0x100_0000, payload)],
+        );
+        let loaded = WasmLoader::parse(DataBuffer::Heap(wasm), "zig_wasi.wasm".to_string())
+            .expect("high-offset small active data should materialize sparsely");
+        let data_sec = loaded
+            .sections
+            .iter()
+            .find(|s| s.virtual_address == 0x100_0000)
+            .expect("sparse .memory.data section at 0x1000000");
+        assert_eq!(data_sec.virtual_size, payload.len() as u64);
+        assert_eq!(
+            &loaded.data.as_slice()[data_sec.file_offset as usize
+                ..(data_sec.file_offset + data_sec.file_size) as usize],
+            payload
+        );
+
+        let oob = build_minimal_wasm(
+            &[(&[], &[])],
+            &[0],
+            &[],
+            &[&[0x00, 0x0b]],
+            Some(1),
+            &[(CODE_BASE as u32, b"abcd")],
+        );
+        let err = parse_err(oob);
+        assert!(err.contains("SectionOutOfBounds"), "{err}");
     }
 }

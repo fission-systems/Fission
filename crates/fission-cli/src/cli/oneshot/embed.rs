@@ -75,7 +75,7 @@ fn parse(bytes: Vec<u8>, name: &str) -> Result<(LoadedBinary, Vec<u8>)> {
     let mut binary = LoadedBinary::from_bytes(bytes.clone(), name.to_string())
         .map_err(anyhow::Error::from)
         .with_context(|| format!("failed to parse binary `{name}`"))?;
-    binary.unpacked_from = unpacked_from;
+    binary.unpacked_from = unpacked_from.map(std::sync::Arc::new);
     Ok((binary, bytes))
 }
 
@@ -539,7 +539,7 @@ mod tests {
 
     fn fixture() -> Option<Vec<u8>> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+            .join("../fission-dir/fixtures/ground_truth_fixture.elf");
         std::fs::read(path).ok()
     }
 

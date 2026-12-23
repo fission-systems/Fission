@@ -34,6 +34,10 @@ pub fn ingest_pdb_function_facts(binary: &mut LoadedBinary) -> Result<usize> {
     }
 
     let address_map = pdb.address_map().context("build PDB address map")?;
+    let registers = pdb_registers::CodeViewRegisters::for_language(
+        binary.sleigh_language_id().unwrap_or(&binary.arch_spec),
+        binary.is_64bit,
+    );
     let type_information = pdb
         .type_information()
         .context("read PDB type information")?;
@@ -108,6 +112,7 @@ pub fn ingest_pdb_function_facts(binary: &mut LoadedBinary) -> Result<usize> {
                     if let Some(pending) = PendingFunction::from_symbol(
                         binary.image_base,
                         binary.is_64bit,
+                        registers,
                         &address_map,
                         &symbol,
                         &symbol_data,
@@ -260,7 +265,10 @@ struct FrameProcInfo {
     local_fp_reg: Option<&'static str>,
 }
 
-fn parse_frame_proc(raw_bytes: &[u8], is_64bit: bool) -> Option<FrameProcInfo> {
+fn parse_frame_proc(
+    raw_bytes: &[u8],
+    registers: Option<pdb_registers::CodeViewRegisters>,
+) -> Option<FrameProcInfo> {
     if raw_bytes.len() < 28 {
         return None;
     }
@@ -270,8 +278,10 @@ fn parse_frame_proc(raw_bytes: &[u8], is_64bit: bool) -> Option<FrameProcInfo> {
     let param_encoded = ((flags >> 16) & 0x3) as u8;
     Some(FrameProcInfo {
         total_frame_bytes,
-        local_fp_reg: pdb_registers::frame_ptr_register_name(is_64bit, local_encoded),
-        param_fp_reg: pdb_registers::frame_ptr_register_name(is_64bit, param_encoded),
+        local_fp_reg: registers
+            .and_then(|registers| pdb_registers::frame_ptr_register_name(registers, local_encoded)),
+        param_fp_reg: registers
+            .and_then(|registers| pdb_registers::frame_ptr_register_name(registers, param_encoded)),
     })
 }
 
@@ -366,6 +376,10 @@ struct PendingFunction {
     info: PdbFunctionInfo,
     pending_param_names: Vec<String>,
     is_64bit: bool,
+    /// The image machine's CodeView register numbering; `None` for a machine
+    /// whose numbering is not carried, whose register-located symbols then
+    /// get no register.
+    registers: Option<pdb_registers::CodeViewRegisters>,
     /// Set once an `S_FRAMEPROC` symbol is observed for this function
     /// (real PDBs emit it once, immediately after the opening
     /// `S_GPROC32`/`S_LPROC32`, before any locals -- so this is populated
@@ -377,6 +391,7 @@ impl PendingFunction {
     fn from_symbol(
         image_base: u64,
         is_64bit: bool,
+        registers: Option<pdb_registers::CodeViewRegisters>,
         address_map: &pdb::AddressMap<'_>,
         symbol: &pdb::Symbol<'_>,
         symbol_data: &SymbolData<'_>,
@@ -424,12 +439,13 @@ impl PendingFunction {
             },
             pending_param_names: Vec::new(),
             is_64bit,
+            registers,
             frame_info: None,
         })
     }
 
     fn observe_frame_proc(&mut self, raw_bytes: &[u8]) {
-        if let Some(info) = parse_frame_proc(raw_bytes, self.is_64bit) {
+        if let Some(info) = parse_frame_proc(raw_bytes, self.registers) {
             self.frame_info = Some(info);
         }
     }
@@ -507,7 +523,10 @@ impl PendingFunction {
                 )
                 .unwrap_or_default();
                 let location = DwarfLocation::StackOffset(i64::from(rr.offset));
-                let role = match pdb_registers::register_name(self.is_64bit, rr.register.0) {
+                let register = self
+                    .registers
+                    .and_then(|registers| pdb_registers::register_name(registers, rr.register.0));
+                let role = match register {
                     Some(reg_name) => classify_register_relative(
                         self.frame_info.as_ref(),
                         self.is_64bit,
@@ -560,7 +579,9 @@ impl PendingFunction {
                     id_finder,
                 )
                 .unwrap_or_default();
-                let location = pdb_registers::register_name(self.is_64bit, rv.register.0)
+                let location = self
+                    .registers
+                    .and_then(|registers| pdb_registers::register_name(registers, rv.register.0))
                     .map(|n| DwarfLocation::Register(n.to_string()))
                     .unwrap_or(DwarfLocation::Unknown);
                 self.info.local_vars.push(DwarfLocalVar {
@@ -1088,13 +1109,13 @@ mod tests {
         assert!(pdb_identity_matches(Some(&image), GUID, 4));
     }
 
-    /// Uses the committed `testdata/x64_pdb_struct_test.exe` and its `.pdb`.
+    /// Uses the committed `fixtures/x64_pdb_struct_test.exe` and its `.pdb`.
     /// It read a third-party sample from a `samples/` tree no checkout has,
     /// and returned without loading anything.
     #[test]
     fn loads_focused_pdb_function_facts_from_repo_sample() {
         let sample = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_struct_test.exe");
+            .join("fixtures/x64_pdb_struct_test.exe");
         let binary = LoadedBinary::from_file(&sample).expect("load the committed PDB fixture");
 
         assert!(
@@ -1130,7 +1151,8 @@ mod tests {
             0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x42, 0x11, 0x10,
             0x00, 0x00,
         ];
-        let info = parse_frame_proc(&raw_bytes, true).expect("parse real S_FRAMEPROC bytes");
+        let info = parse_frame_proc(&raw_bytes, Some(pdb_registers::CodeViewRegisters::Amd64))
+            .expect("parse real S_FRAMEPROC bytes");
         assert_eq!(info.total_frame_bytes, 80);
         assert_eq!(info.local_fp_reg, Some("rsp"));
         assert_eq!(info.param_fp_reg, Some("rsp"));
@@ -1250,7 +1272,7 @@ mod tests {
         ));
     }
 
-    /// `testdata/x64_pdb_struct_test.{exe,pdb}`: `clang-cl --target=
+    /// `fixtures/x64_pdb_struct_test.{exe,pdb}`: `clang-cl --target=
     /// x86_64-pc-windows-msvc /Zi /Od /GS- /c` + `lld-link /DEBUG`, from a
     /// source with `struct Point { int x; int y; long long z; };`. Small
     /// (2.5KB exe, 72KB pdb) and self-contained (`/nodefaultlib`, a custom
@@ -1266,7 +1288,7 @@ mod tests {
     #[test]
     fn analyze_pdb_extracts_real_struct_layout() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_struct_test.exe");
+            .join("fixtures/x64_pdb_struct_test.exe");
         assert!(path.is_file(), "missing fixture {}", path.display());
         let binary = LoadedBinary::from_file(&path).expect("load struct test PE");
 
@@ -1297,7 +1319,7 @@ mod tests {
     }
 
     /// `Widget::scale(int factor, long bias)` from
-    /// `testdata/x64_pdb_method_test.cpp`. Its CodeView type keeps `this`
+    /// `fixtures/x64_pdb_method_test.cpp`. Its CodeView type keeps `this`
     /// out of the argument list, but the function's own symbols list `this`
     /// as the first parameter, and parameter names are matched to types by
     /// position: leaving `this` out of the types gave `this` the type `int`,
@@ -1305,7 +1327,7 @@ mod tests {
     #[test]
     fn a_member_function_has_this_as_its_first_parameter() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_pdb_method_test.exe");
+            .join("fixtures/x64_pdb_method_test.exe");
         let binary = LoadedBinary::from_file(&path).expect("load PDB method fixture");
         let scale = binary
             .pdb_functions
@@ -1347,7 +1369,7 @@ mod tests {
     fn parameters_carry_the_byte_size_their_type_records_state() {
         let sizes = |exe: &str, function: &str| -> Vec<(String, Option<u64>)> {
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata")
+                .join("fixtures")
                 .join(exe);
             let binary = LoadedBinary::from_file(&path).expect("load PDB fixture");
             let info = binary
@@ -1412,7 +1434,7 @@ mod tests {
         const THIS_POINTER_RECORD: usize = 0x7064;
         const LF_POINTER: u16 = 0x1002;
 
-        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let exe = dir.path().join("x64_pdb_method_test.exe");
         std::fs::copy(testdata.join("x64_pdb_method_test.exe"), &exe).expect("copy exe");

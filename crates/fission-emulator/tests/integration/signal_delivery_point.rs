@@ -89,7 +89,7 @@ const INSN_PCS: [u64; 12] = [
 
 pub(crate) fn build_guest(max_inst: u64, ttd_interval: u64, handler: bool) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
     bytes.splice(0x96..0x96, PROGRAM.iter().copied());
     for field in [0x60, 0x68] {

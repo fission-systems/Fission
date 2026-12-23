@@ -87,11 +87,14 @@ pub(crate) fn build_sparse_binary(
             .map(|(start, _)| (address, *start))
     });
 
+    let compiler_spec_id =
+        fission_core::architecture::preferred_compiler_spec_id(language.language_id.as_str())
+            .unwrap_or_else(|| "default".to_string());
     let load_spec = BinaryLoadSpec::new(
         format,
         image_base,
         language.language_id.as_str(),
-        "default",
+        compiler_spec_id,
         language.source.as_str(),
     );
     let mut builder = LoadedBinaryBuilder::new(path, DataBuffer::Heap(flat))

@@ -28,6 +28,40 @@ The library prints nothing: `compile_slaspec_with_diagnostics(path)` also return
 compiler's warnings, and a failed compile's error carries its diagnostics. Only the
 `fission_slacomp` command line writes them to stderr, as `sleigh` does.
 
+`fission-sleigh` is the only workspace crate that depends on it.
+
+## Testing
+
+```bash
+cargo nextest run -p fission-slacomp
+cargo nextest run -p fission-slacomp --test golden   # the pinned digests only
+cargo bench --profile quick-release -p fission-slacomp
+```
+
+- Unit tests beside the code in `src/`: the fdlibm `log` against Java's
+  `StrictMath.log` bits (`src/sleigh/fdlibm_log.rs`) and the zlib port
+  against `flate2`'s inflater (`src/base/deflate.rs`).
+- `tests/golden.rs` compiles every shipped spec and checks its element
+  stream against `crates/fission-sleigh/specs/compiled.sha256`; it also
+  checks that `compile_slaspec_stream` returns that stream and that the
+  library returns warnings instead of printing them.
+- `tests/integration/` is one binary (`main.rs`) for the error paths, with
+  an in-memory source reader: `preprocessor_errors` (include cycles,
+  unknown directives, an unmatched `@elif`, self-expanding macros, parsing
+  again after a failure) and `spec_error_contract` (a spec that does not
+  compile returns `CompileError` with its diagnostics). Two of the latter
+  are `#[ignore]`d until #2346 is fixed.
+
+## Verification obligations
+
+| Level | Applies as |
+|---|---|
+| L0 | `cargo fmt --check`, `cargo clippy -p fission-slacomp`, `cargo check` |
+| L1 | unit tests in `src/`; `tests/golden.rs`; `tests/integration/` |
+| L2 | `benches/` (a synthetic spec compiled to an image and to a stream, a malformed spec, scaling over the number of definitions; counting allocator) |
+| L3 | `#![forbid(unsafe_code)]` in the library; no fuzz target (the input is the repository's own spec source) |
+| L4 | through `fission-sleigh`: every language is compiled from source at first use and refused unless its digest matches |
+
 ## Where the code comes from
 
 The compiler is a port of Ghidra's C++ `slgh_compile`, `slghparse` and
@@ -99,7 +133,7 @@ The first line of every ported file names its kuna source. The full mapping:
 
 Files new in Fission: `lib.rs`, the `mod.rs` files, `src/sleigh/fdlibm_log.rs`,
 `src/base/deflate.rs` (it replaces kuna-base's `compression.rs`, which
-compressed through `flate2`) and `tests/compiled_parity.rs`.
+compressed through `flate2`) and `tests/golden.rs`.
 `SleighCompile::compile_to_bytes`, `compile_to_stream` and `set_base_dir` were
 added to the ported `slgh_compile` (now `slgh_compile/entry.rs`), and `encode_to_stream_bytes` to `encode.rs`.
 

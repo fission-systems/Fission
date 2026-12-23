@@ -9,14 +9,95 @@ pub struct PassAggregate {
     pub locals_reduced: isize,
 }
 
+/// How one run of an iterative (fixed-point) loop ended. The reasons mean
+/// different things: only [`FixpointTermination::Converged`] says a full round
+/// changed nothing with every pass run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixpointTermination {
+    /// The loop runs once by declaration; there is no fixed point to reach.
+    Once,
+    /// A full round changed nothing.
+    Converged,
+    /// A round changed things but ended in the state it started from, so the
+    /// next round would repeat it exactly.
+    Cycle,
+    /// The last allowed round still changed something.
+    RoundCapHit,
+    /// The work budget ran out. Passes may have been skipped, so a round that
+    /// reported no change is not evidence of a fixed point.
+    BudgetStopped,
+}
+
+/// Per iterative loop (an action group, or a fixed-point loop such as type
+/// signature propagation): whether it ran, how many rounds it took and why it
+/// stopped. Counts only, so the record carries no wall-clock time and is as
+/// deterministic as the work budget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FixpointAggregate {
+    /// Times the loop ran.
+    pub runs: usize,
+    /// Times a gate refused the function, so no pass in the loop ran.
+    pub gate_skipped: usize,
+    /// Rounds over all runs (a run-once loop counts one round per run).
+    pub rounds_total: usize,
+    /// The most rounds one run took.
+    pub rounds_max: usize,
+    /// Runs that ended because a full round changed nothing.
+    pub converged: usize,
+    /// Runs that ended because a round returned to its starting state.
+    pub cycle: usize,
+    /// Runs that ended on the round cap while still changing.
+    pub round_cap_hit: usize,
+    /// Runs that ended because the work budget was exhausted.
+    pub budget_stopped: usize,
+}
+
+impl FixpointAggregate {
+    /// Adds one run that took `rounds` rounds and ended for `termination`.
+    pub fn record_run(&mut self, rounds: usize, termination: FixpointTermination) {
+        self.runs += 1;
+        self.rounds_total += rounds;
+        self.rounds_max = self.rounds_max.max(rounds);
+        match termination {
+            FixpointTermination::Once => {}
+            FixpointTermination::Converged => self.converged += 1,
+            FixpointTermination::Cycle => self.cycle += 1,
+            FixpointTermination::RoundCapHit => self.round_cap_hit += 1,
+            FixpointTermination::BudgetStopped => self.budget_stopped += 1,
+        }
+    }
+
+    /// Adds `other` to `self`; `rounds_max` keeps the larger value.
+    pub fn merge(&mut self, other: &Self) {
+        self.runs += other.runs;
+        self.gate_skipped += other.gate_skipped;
+        self.rounds_total += other.rounds_total;
+        self.rounds_max = self.rounds_max.max(other.rounds_max);
+        self.converged += other.converged;
+        self.cycle += other.cycle;
+        self.round_cap_hit += other.round_cap_hit;
+        self.budget_stopped += other.budget_stopped;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NirBuildStats {
+    /// Wall time from the start of the NIR build to the end of normalization.
+    /// It *contains* `structuring_duration_ms` and `normalize_duration_ms`:
+    /// subtract both to get the build alone. Not deterministic.
     #[serde(default)]
     pub build_duration_ms: usize,
+    /// Wall time from the start of normalization to the end of the build
+    /// stage: normalization, post-structuring cleanup and the HIR conversion.
+    /// Contained in `build_duration_ms`. Not deterministic.
     #[serde(default)]
     pub normalize_duration_ms: usize,
+    /// Wall time of control-flow structuring inside the NIR build, before
+    /// normalization. Contained in `build_duration_ms`. Not deterministic.
     #[serde(default)]
     pub structuring_duration_ms: usize,
+    /// Wall time of HIR presentation and printing, after
+    /// `build_duration_ms` ends. Not deterministic.
     #[serde(default)]
     pub render_duration_ms: usize,
     #[serde(default)]
@@ -714,4 +795,10 @@ pub struct NirBuildStats {
     pub structuring_select_bad_edge_count: usize,
     #[serde(default)]
     pub pass_metrics: std::collections::BTreeMap<String, PassAggregate>,
+    /// Per iterative loop: runs, gate skips, rounds and why each run stopped.
+    /// Keys are `group:<action group>` for normalize action groups and the
+    /// loop's name for fixed-point loops (`type_signature`, `merge_type`).
+    /// See [`FixpointAggregate`].
+    #[serde(default)]
+    pub fixpoint_metrics: std::collections::BTreeMap<String, FixpointAggregate>,
 }

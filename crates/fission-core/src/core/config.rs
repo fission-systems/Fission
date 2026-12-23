@@ -181,7 +181,9 @@ pub enum LogLevel {
     /// Informational logging level.
     #[default]
     Info,
+    /// Warning logging level.
     Warn,
+    /// Error logging level.
     Error,
 }
 
@@ -312,10 +314,11 @@ impl DecompilerConfig {
         }
     }
 
+    /// Resolve the SLA directory from the config, the `FISSION_SLA_DIR` environment variable, or local paths.
     pub fn resolve_sla_directory(&self) -> Result<String, String> {
         if !self.sla_dir.is_empty() {
             let path = std::path::Path::new(&self.sla_dir);
-            if path.exists() && path.is_dir() {
+            if path.is_dir() {
                 return Ok(self.sla_dir.clone());
             }
             return Err(format!(
@@ -326,7 +329,7 @@ impl DecompilerConfig {
 
         if let Ok(env_path) = std::env::var("FISSION_SLA_DIR") {
             let path = std::path::Path::new(&env_path);
-            if path.exists() && path.is_dir() {
+            if path.is_dir() {
                 return Ok(env_path);
             }
             return Err(format!(
@@ -337,13 +340,13 @@ impl DecompilerConfig {
 
         if let Ok(cwd) = std::env::current_dir() {
             let local_path = cwd.join("ghidra_decompiler").join("languages");
-            if local_path.exists() && local_path.is_dir() {
+            if local_path.is_dir() {
                 return Ok(local_path.to_string_lossy().into_owned());
             }
 
             if let Some(parent) = cwd.parent() {
                 let parent_path = parent.join("ghidra_decompiler").join("languages");
-                if parent_path.exists() && parent_path.is_dir() {
+                if parent_path.is_dir() {
                     return Ok(parent_path.to_string_lossy().into_owned());
                 }
             }

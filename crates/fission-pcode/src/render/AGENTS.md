@@ -6,6 +6,7 @@ Canonical policy:
 - [`docs/adr/0011-hir-presentation-contract.md`](../../../../docs/adr/0011-hir-presentation-contract.md)
 - [`docs/adr/0013-print-expr-vs-dual-layer-printer.md`](../../../../docs/adr/0013-print-expr-vs-dual-layer-printer.md) — midend-core diagnostic `format_expr_key` is **not** this surface
 - [`docs/adr/0008-nir-substrate-and-owner-boundaries.md`](../../../../docs/adr/0008-nir-substrate-and-owner-boundaries.md)
+- [`docs/adr/0028-presentation-crate-extraction.md`](../../../../docs/adr/0028-presentation-crate-extraction.md): the presentation passes are the crate `fission-presentation`; its rules are [`crates/fission-presentation/AGENTS.md`](../../../fission-presentation/AGENTS.md)
 
 ## Layout
 
@@ -14,8 +15,7 @@ render/
 ├── mod.rs           # owner surface + type bridge from nir
 ├── layer.rs         # PrintProfile, RecoveredLineMapping (LayeredPseudocode is test-only)
 ├── printer/         # C print (shared walk; profile sugar)
-├── presentation/    # HIR-only tree polish (apply_hir_presentation)
-│   └── mod.rs
+├── presentation_tests.rs  # printed-C tests of fission-presentation's polish
 ├── lang/            # output language: C printer, or neutral walk + Go/Rust emitter
 ├── layered.rs       # final-surface print + global/aggregate decls
 ├── globals.rs       # pre-print global symbol access recovery
@@ -26,8 +26,8 @@ render/
 |------|------|
 | `layer` | Print profiles + line-mapping type |
 | `printer` | C text emission (`PrintProfile::Nir` is the mechanical print used by tests; `Hir` is the output) |
-| `presentation` | Readability-only tree polish before HIR print |
-| `lang` | `render_final_surface`: prints the presented tree in `options.output_language`. C is the existing printer and must stay byte-identical; other languages share `walk.rs` (explicit break/continue scopes, case fall-through) and may not reorder or duplicate an evaluation |
+| `presentation_tests` | Tests of `fission-presentation`'s polish that assert on printed C (the polish itself is that crate, ADR 0028) |
+| `lang` | `render_final_surface`: prints the presented tree in `options.output_language`. C is the existing printer and must stay byte-identical; other languages share `walk.rs` (explicit break/continue scopes, case fall-through) and may not reorder or duplicate an evaluation. Python (`python.rs`) spells exactness through the `fission_rt` runtime (`python_rt.py`, compiled in; `fission_cli runtime python` writes it) and refuses a function CPython would reject (`RenderSurfaceError::PythonLimit`) |
 | `layered` | `render_pseudocode_with_provenance` (the one output surface) + print-time decls/stubs |
 | `globals` | `recover_global_symbol_accesses` (address→name rewrites; an unsymbolized load/store base becomes `DAT_<hex>`) and `address_constants` (constants used as addresses print in hex) |
 | `pipeline` | Facade only — prefer importing from `crate::render` |
@@ -41,8 +41,7 @@ nir (types / builder / normalize / structuring / labels)
         │ consume structured tree + shared sentinels only
         ▼
      render
-        presentation ──► printer
-        layered ────────► printer
+        layered ──► fission-presentation (polish a clone) ──► printer
         globals ────────► (tree rewrite, then layered/print)
 ```
 
@@ -56,11 +55,11 @@ nir (types / builder / normalize / structuring / labels)
 2. Keep semantic recovery in normalize/structuring.
 3. Structural invariants only (def counts, purity, goto/label shape, truthiness).
 4. Preserve single evaluation of calls/loads.
-5. Focused tests under `presentation` / `layered` / `globals` for every new transform.
+5. Focused tests under `layered` / `globals` for every new transform here; presentation passes are tested in `fission-presentation` (tree-only) and `presentation_tests.rs` (printed C).
 6. **Measurement-only quality claims** (repo root `AGENTS.md` Core Rule 10): new presentation folds that claim readability improvement need a **measured** real-binary/row baseline and remeasure — not synthetic IR alone. Fixture tests may land mechanical coverage; they do not prove quality.
 7. Real-binary verification with `fission_cli decomp` and/or a full FreshBench M1 run ([`docs/BENCHMARK_FRESHBENCH.md`](../../../../docs/BENCHMARK_FRESHBENCH.md)) when the change is a quality claim. There is one surface, so report total or mean distance next to the perfect count.
 8. Dead pure-assign elim must use **whole-function** use counts (never subtree-local).
-9. Rely on `presentation/invariants.rs` post-pass firewall; on violation polish is rolled back.
+9. Rely on `fission-presentation`'s `invariants.rs` post-pass firewall; on violation polish is rolled back.
 10. Tests that pin builder/structuring *shape* use `crate::midend::render_mechanical_preview` (the print before presentation); tests of the output surface use `render_mlil_preview`.
 
 ## Rules (don’t)
@@ -78,6 +77,7 @@ nir (types / builder / normalize / structuring / labels)
 ```bash
 scripts/check/owner_boundaries.sh
 cargo nextest run -p fission-pcode -- layered globals presentation
+cargo nextest run -p fission-presentation
 cargo nextest run -p fission-pcode
 ```
 

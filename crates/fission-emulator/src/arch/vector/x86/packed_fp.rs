@@ -9,7 +9,7 @@ use super::super::{
 };
 use crate::core::Emulator;
 use crate::float_ops::FloatBinOp;
-use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal};
+use crate::fp_environment::{FpEnvironment, FpRegisters};
 use crate::softfloat::{self, Format};
 
 fn descriptor(name: &str) -> Option<(&'static str, Format, usize, FloatBinOp)> {
@@ -66,9 +66,15 @@ pub(in crate::arch::vector) fn answer(
             let rhs = u128::from(read_elem_u64(&b, lane, lane_bytes));
             // A denormal input does not always raise DE: e.g. division
             // by zero takes precedence. Do not invent exception priority.
+            // Under DAZ the operand is a zero and raises nothing.
             ensure!(
-                !is_subnormal(lane_bytes as u32, lhs) && !is_subnormal(lane_bytes as u32, rhs),
+                !env.raises_denormal_operand(lane_bytes as u32, lhs)
+                    && !env.raises_denormal_operand(lane_bytes as u32, rhs),
                 "packed VEX FP denormal-operand exception priority not implemented"
+            );
+            let (lhs, rhs) = (
+                env.flush_input(lane_bytes as u32, lhs),
+                env.flush_input(lane_bytes as u32, rhs),
             );
             let bits = softfloat::binop_with_context(
                 operation,
@@ -80,6 +86,7 @@ pub(in crate::arch::vector) fn answer(
                 &mut ctx,
             )
             .ok_or_else(|| anyhow::anyhow!("unsupported packed VEX FP operation"))?;
+            let bits = env.flush_result(lane_bytes as u32, bits, &mut ctx.flags)?;
             write_elem_u64(&mut result, lane, lane_bytes, bits as u64);
         }
         // All lanes contribute sticky flags before any result write. In

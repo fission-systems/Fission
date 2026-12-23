@@ -4,20 +4,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct Counting;
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 static BYTES: AtomicUsize = AtomicUsize::new(0);
+// SAFETY: every method forwards its arguments unchanged to `System` and returns its result. The
+// extra work is `sample`, which may allocate (a backtrace) but is kept from re-entering itself by
+// the thread-local `IN` flag; it never unwinds.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let k = ALLOCS.fetch_add(1, Ordering::Relaxed);
         sample(k);
         BYTES.fetch_add(l.size(), Ordering::Relaxed);
+        // SAFETY: `layout` is the caller's, passed on unchanged. `GlobalAlloc::alloc`'s caller
+        // already guarantees the non-zero size that `System.alloc` requires.
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        // SAFETY: `ptr` and `layout` are the pair the caller got from this allocator, which only
+        // forwards to `System`, so they are valid for `System.dealloc`.
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         let k = ALLOCS.fetch_add(1, Ordering::Relaxed);
         sample(k);
         BYTES.fetch_add(n, Ordering::Relaxed);
+        // SAFETY: `ptr`, `layout` and `new_size` are the caller's, passed on unchanged: `ptr` came
+        // from this allocator (that is, from `System`) with `layout`, and `GlobalAlloc::realloc`'s
+        // caller guarantees `new_size` is non-zero and does not overflow when rounded up to
+        // `layout`'s alignment.
         unsafe { System.realloc(p, l, n) }
     }
 }

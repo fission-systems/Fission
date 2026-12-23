@@ -67,6 +67,22 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         &reg_map,
     ) {
         options.cspec_alloca_probe_targets = resolved.callfixup_targets("alloca_probe");
+        options.cspec_callother_noops = resolved.callother_noops().into_iter().collect();
+        let register_bits = |bits: &fission_pcode::midend::cspec::CspecRegisterBits| {
+            (bits.register.clone(), bits.mask, bits.value)
+        };
+        options.cspec_entry_register_bits = resolved
+            .register_state
+            .entry
+            .iter()
+            .map(register_bits)
+            .collect();
+        options.cspec_call_return_register_bits = resolved
+            .register_state
+            .call_return
+            .iter()
+            .map(|state| state.iter().map(register_bits).collect())
+            .collect();
         if let Some(proto) = resolved.default_proto.as_ref() {
             fission_pcode::midend::cspec::apply::apply_resolved_proto_to_options(options, proto);
         }
@@ -91,6 +107,10 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         if !pspec.hidden_registers.is_empty() {
             options.pspec_hidden_registers = pspec.hidden_registers.into_iter().collect();
         }
+        if !pspec.incidental_copy_registers.is_empty() {
+            options.pspec_incidental_copy_registers =
+                pspec.incidental_copy_registers.into_iter().collect();
+        }
     }
 }
 
@@ -106,10 +126,33 @@ mod tests {
     use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder};
     use fission_static::analysis::decomp::facts::FactStore;
 
+    /// An output language's refusal is about the printed syntax, not the
+    /// lift: it must not set off the strict re-decode, which would print a
+    /// different (truncated) lift in its place.
+    #[test]
+    fn an_output_language_refusal_does_not_retry_the_lift() {
+        use crate::{
+            MlilPreviewError, OutputLanguage, RenderSurfaceError, UnsupportedOutputLanguage,
+        };
+        for refusal in [
+            RenderSurfaceError::PythonLimit("python: block nesting exceeds CPython's limit"),
+            RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(OutputLanguage::Python)),
+        ] {
+            let message = refusal.into_preview_error().to_string();
+            assert!(
+                !super::should_retry_with_strict_indirect_stop(&message),
+                "{message}"
+            );
+        }
+        assert!(super::should_retry_with_strict_indirect_stop(
+            &MlilPreviewError::UnsupportedPattern("x").to_string()
+        ));
+    }
+
     #[test]
     fn apply_spec_overrides_carries_alloca_probe_targets_into_render_options() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
         let mut options = crate::seed_nir_render_options(&binary);
 
@@ -125,6 +168,29 @@ mod tests {
             "Windows x64 cspec alloca_probe targets were not propagated: {:?}; load spec: {:?}",
             options.cspec_alloca_probe_targets,
             binary.load_spec().map(|spec| &spec.pair)
+        );
+    }
+
+    #[test]
+    fn apply_spec_overrides_keeps_an_existing_sla_register_map() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
+        let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
+        let mut options = crate::seed_nir_render_options(&binary);
+        let mut map = options.sla_register_map.take().unwrap_or_default();
+        map.insert((u64::MAX, 1), "sentinel".to_string());
+        options.sla_register_map = Some(map);
+
+        apply_spec_overrides(&binary, &mut options);
+
+        assert_eq!(
+            options
+                .sla_register_map
+                .as_ref()
+                .and_then(|map| map.get(&(u64::MAX, 1)))
+                .map(String::as_str),
+            Some("sentinel"),
+            "apply_spec_overrides must not overwrite a caller-supplied SLA register map"
         );
     }
 
@@ -236,6 +302,13 @@ pub(crate) fn finish_rust_sleigh_render(
         evidence
             .pipeline_stage_status
             .insert("nir_render".into(), "success".into());
+        let knowledge_provenance = crate::knowledge::function_knowledge_records(
+            binary,
+            fact_store,
+            entry_address,
+            selection.hint_stats.as_ref(),
+            Some(&code),
+        );
         return Ok(RustSleighDecompileResult {
             code,
             render_output: selection.render_output,
@@ -243,6 +316,7 @@ pub(crate) fn finish_rust_sleigh_render(
             fallback_reason: selection.fallback_reason,
             build_stats: selection.build_stats,
             hint_stats: selection.hint_stats,
+            knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
         });
@@ -261,13 +335,22 @@ pub(crate) fn finish_rust_sleigh_render(
         evidence
             .pipeline_stage_status
             .insert("nir_render".into(), "pcode_dump_arch_unsupported".into());
+        let code = render_pcode_text(name, pcode);
+        let knowledge_provenance = crate::knowledge::function_knowledge_records(
+            binary,
+            fact_store,
+            entry_address,
+            None,
+            Some(&code),
+        );
         return Ok(RustSleighDecompileResult {
-            code: render_pcode_text(name, pcode),
+            code,
             render_output: None,
             fell_back: true,
             fallback_reason: Some("nir_unsupported_arch:pcode_dump".to_string()),
             build_stats: None,
             hint_stats: None,
+            knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
         });

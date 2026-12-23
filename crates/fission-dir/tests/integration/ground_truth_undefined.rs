@@ -1,5 +1,5 @@
 //! Reads of what C leaves undefined, on the fixture checked into this crate
-//! (`testdata/ground_truth_fixture.c`).
+//! (`fixtures/ground_truth_fixture.c`).
 //!
 //! A run where both sides read such a thing -- a variable before anything
 //! assigns it, a frame byte nothing in the run wrote -- says nothing about the
@@ -16,7 +16,7 @@ use std::path::PathBuf;
 const RUNS: usize = 32;
 
 fn check_edited(name: &str, edit: impl FnOnce(&mut HirFunction)) -> VerifyOutcome {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/ground_truth_fixture.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ground_truth_fixture.elf");
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let address = {
         let inner = binary.inner();

@@ -59,7 +59,7 @@ jobs:
     uses: ./.github/workflows/reusable-run-tests.yml
     with:
       os: windows-latest
-      crates: "fission-midend-structuring,fission-pcode-ir,fission-cspec,fission-pcode,fission-decompiler"
+      crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode-ir,fission-cspec,fission-pcode,fission-decompiler"
       profile: release
       timeout_minutes: 120
       evidence_name: windows
@@ -95,13 +95,14 @@ jobs:
           cargo check --locked -p fission-cli
       - name: Run native debugger tests
         # bash, not PowerShell: PowerShell takes the last command's status.
-        # The i686 target is for `windows_live`'s x86 (WOW64) targets.
+        # The i686 target is for the x86 (WOW64) targets of
+        # `compatibility::windows_live`.
         shell: bash
         run: |
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
           cargo nextest run --locked -p fission-dynamic --features windows_native_debugger
-          cargo nextest run --locked --no-tests=fail -p fission-cli --test debug_session_cli -E 'test(windows_native_)'
+          cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
 
   build-macos-heavy:
     name: Heavy Build (macOS)

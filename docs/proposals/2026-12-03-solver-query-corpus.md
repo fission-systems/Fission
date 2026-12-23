@@ -43,7 +43,7 @@ cargo build --release -p fission-solver --example solve_smt2
 FISSION_SOLVER_RECORD=corpus/verify-sort \
   target/release/fission_cli verify /usr/bin/sort --all --tier symbolic --check-paths > sort.jsonl
 FISSION_SOLVER_RECORD=corpus/fixture-quotient \
-  target/release/fission_cli quotient crates/fission-quotient/testdata/quotient_fixture.elf --name auth_step --json
+  target/release/fission_cli quotient crates/fission-quotient/fixtures/quotient_fixture.elf --name auth_step --json
 python3 scripts/quality/solver_corpus.py measure corpus \
   --runner target/release/examples/solve_smt2 --z3 "$(command -v z3)" --timeout 60 --out results.jsonl
 python3 scripts/quality/solver_corpus.py summary results.jsonl
@@ -59,8 +59,8 @@ python3 scripts/quality/solver_corpus.py summary results.jsonl
 | Workload | Input | Queries |
 |---|---|---|
 | `verify --tier symbolic --check-paths --all`, real binaries | 13 x86-64 Linux binaries from `/usr/bin` (base64, bc, cut, expr, factor, grep, gzip, ls, md5sum, od, sed, sort, true) | 25 |
-| same, test binaries | `crates/fission-dir/testdata` (5 ELFs) and `crates/fission-emulator/testdata/{x86,x64_mingw}_control_flow.exe` | 39 |
-| `quotient`, fixture | the 24 `*_step` functions of `crates/fission-quotient/testdata/quotient_fixture.elf` | 2,243 |
+| same, test binaries | `crates/fission-dir/testdata` (5 ELFs) and `crates/fission-emulator/fixtures/{x86,x64_mingw}_control_flow.exe` | 39 |
+| `quotient`, fixture | the 24 `*_step` functions of `crates/fission-quotient/fixtures/quotient_fixture.elf` | 2,243 |
 | `sandbox --sym-explore`, fixture | `x64_concolic_branch_sys.elf` | 3 |
 
 All 2,310 queries were printable: there was no `.unsupported` file.

@@ -9,13 +9,17 @@ use clap::{Args, Subcommand};
 
 #[derive(Clone, Args, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Debugger commands.\n\nUse `--emulator` for emulated execution. Native debugging uses Linux ptrace on Linux builds; Windows uses the Win32 debug API (the `windows_native_debugger` feature, on by default) for x86-64 and WOW64 x86 processes; macOS native process control is not implemented. Query `debug capabilities` before selecting operations. Reported support does not guarantee target availability or operating-system permissions.\n",
-    after_help = "Examples:\n  fission_cli debug attach 1234\n  fission_cli debug regs\n  fission_cli debug step\n  fission_cli debug bp 0x401000\n  fission_cli debug read 0x401000 --size 32\n  fission_cli debug modules --json\n  fission_cli debug continue\n  fission_cli debug detach"
+    long_about = "Debugger commands.\n\nUse `--emulator` for emulated execution, or `--target gdb-remote://host:port` (or `gdb-remote+unix:///path`) for a remote GDB RSP stub (QEMU, gdbserver, lldb-server, OpenOCD, kgdb, rr replay -s). Native debugging uses Linux ptrace on Linux builds; Windows uses the Win32 debug API (the `windows_native_debugger` feature, on by default) for x86-64 and WOW64 x86 processes; macOS uses ptrace and the Mach task port (requires Developer Tools authorization). Query `debug capabilities` before selecting operations. Reported support does not guarantee target availability or operating-system permissions.\n",
+    after_help = "Examples:\n  fission_cli debug attach 1234\n  fission_cli debug --target gdb-remote://127.0.0.1:1234 session -c regs --json\n  fission_cli debug regs\n  fission_cli debug step\n  fission_cli debug bp 0x401000\n  fission_cli debug read 0x401000 --size 32\n  fission_cli debug modules --json\n  fission_cli debug continue\n  fission_cli debug detach"
 )]
 pub struct DebugArgs {
     /// Use emulator backend instead of native OS debugger
-    #[arg(long, global = true)]
+    #[arg(long, global = true, conflicts_with = "target")]
     pub emulator: bool,
+
+    /// Connect to a remote GDB RSP target (`gdb-remote://host:port` or `gdb-remote+unix:///path`)
+    #[arg(long, global = true, conflicts_with = "emulator")]
+    pub target: Option<String>,
 
     #[command(subcommand)]
     pub command: DebugCommand,
@@ -111,6 +115,14 @@ pub enum DebugCommand {
     Event(DebugEventArgs),
     /// Step back one instruction (a recording emulator session only)
     BackStep,
+    /// The calls the stopped program is inside, innermost first (an emulator session only)
+    Backtrace(DebugJsonArgs),
+    /// What the program wrote to stdout and stderr up to the current step (an emulator session only)
+    Output(DebugJsonArgs),
+    /// The emulated machine's memory mappings (an emulator session only)
+    Maps(DebugJsonArgs),
+    /// Run backwards to the last write to a watched range (a recording emulator session only)
+    ReverseContinue(DebugJsonArgs),
     /// Move to an execution step, backwards or forwards (a recording emulator session only)
     Seek(DebugSeekArgs),
     /// Run a list of debugger commands against one live session
@@ -131,6 +143,14 @@ pub struct DebugCapabilitiesArgs {
     pub json: bool,
 }
 
+/// A command whose answer is JSON in a session and in a one-shot refusal alike.
+#[derive(Clone, Args, Debug, PartialEq, Eq)]
+pub struct DebugJsonArgs {
+    /// Accepted for symmetry with the other commands; a session always answers JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// One invocation, one live machine, a list or stream of commands.
 ///
 /// The subcommands above each build a session, attach to a pid, do one thing
@@ -144,12 +164,8 @@ pub struct DebugCapabilitiesArgs {
     after_help = "Examples:\n  fission_cli debug --emulator session sample.exe -c 'bp 0x140001016' -c continue -c regs --json\n  fission_cli debug --emulator session sample.exe --script plan.txt --json\n  fission_cli debug --emulator session sample.exe --interactive\n  fission_cli debug session --attach 1234 --interactive"
 )]
 pub struct DebugSessionArgs {
-    /// Executable to launch (omit when attaching with --attach)
-    #[arg(
-        value_name = "BINARY",
-        required_unless_present = "attach",
-        conflicts_with = "attach"
-    )]
+    /// Executable to launch (omit when using --attach or --target)
+    #[arg(value_name = "BINARY", conflicts_with_all = ["attach", "target"])]
     pub path: Option<String>,
     /// Attach to an existing native process by PID instead of launching a binary
     #[arg(long, value_name = "PID", conflicts_with = "path")]
@@ -178,6 +194,19 @@ pub struct DebugSessionArgs {
     /// Carry on after a command fails instead of stopping there
     #[arg(long)]
     pub keep_going: bool,
+
+    /// An argument for the launched program (after its `argv[0]`), repeatable,
+    /// in order
+    #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub args: Vec<String>,
+
+    /// A file whose bytes the program reads from standard input (emulator
+    /// only); an empty file is an immediate end-of-file
+    ///
+    /// Without it the program's standard input is empty. `-` is refused: a
+    /// session already reads its commands from standard input.
+    #[arg(long, value_name = "FILE")]
+    pub stdin: Option<std::path::PathBuf>,
 
     /// The global `--db`: where the saved breakpoints and watchpoints are
     /// read from (default: beside the binary).
@@ -228,6 +257,10 @@ pub struct DebugInitArgs {
     /// Arguments to pass to the executable
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
+    /// A file whose bytes the program reads from standard input (emulator
+    /// only); an empty file is an immediate end-of-file
+    #[arg(long, value_name = "FILE")]
+    pub stdin: Option<std::path::PathBuf>,
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
@@ -458,6 +491,9 @@ pub struct DebugReadArgs {
     /// Number of bytes to read
     #[arg(short, long, default_value_t = 32)]
     pub size: usize,
+    /// Read what is mapped and name the unmapped ranges instead of failing (an emulator session only)
+    #[arg(long)]
+    pub partial: bool,
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,

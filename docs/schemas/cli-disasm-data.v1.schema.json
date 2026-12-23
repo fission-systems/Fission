@@ -82,7 +82,11 @@
             },
             "additionalProperties": true
           },
-          "refers_to": {}
+          "refers_to": {},
+          "note": {
+            "type": "string",
+            "description": "Present only when this row's direct jump, conditional jump or call target lands strictly inside another instruction of the same window; names the target and the covering instruction. Absent otherwise."
+          }
         },
         "additionalProperties": true
       }

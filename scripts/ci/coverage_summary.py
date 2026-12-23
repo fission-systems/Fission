@@ -3,16 +3,22 @@
 
 Evidence contract
 -----------------
-Line coverage is counted from ``DA`` records. LLVM's LCOV exporter can
-count a line once per function in ``LF``/``LH`` (e.g. a closure sharing
-its enclosing function's source line), while ``DA`` lists unique lines.
+Line coverage is counted from ``DA`` records. ``DA`` comes from the file's
+merged coverage and lists unique lines; LLVM's LCOV exporter computes
+``LF``/``LH`` per function instead and sums them, so a line shared by several
+functions (a closure on its parent's line) counts once per function in ``LF``,
+and a generic function's instantiations are merged by taking the maximum
+line and hit counts of any single instantiation (``LineCoverageInfo::merge``),
+so ``LH`` can be below the unique executed ``DA`` lines.
 
-* A summary cannot claim fewer lines or hits than the unique ``DA`` data,
-  or more hits than its own total allows. ``LF`` above the unique ``DA``
-  lines is accepted only when the record's ``FN`` ranges can account for it
-  (functions overlap, e.g. a closure on its parent's lines); it is never used
-  to calculate coverage. Repeated ``FN`` lines count once and an ``FN`` without
-  an end line covers only its start line.
+* ``LF`` cannot be below the unique ``DA`` lines, and ``LH`` cannot claim more
+  hits than ``LF`` leaves after the unique unexecuted ``DA`` lines; ``LH:0``
+  while ``DA`` shows an executed line is a contradiction. ``LF`` above the
+  unique ``DA`` lines is accepted only when the record's ``FN`` ranges can
+  account for it (functions overlap); it is never used to calculate coverage.
+  Repeated ``FN`` lines count once. A function's lines start at its ``FN``
+  line, so an ``FN`` without an end line (what ``llvm-cov export`` writes)
+  covers the ``DA`` lines from its start line to the end of the record.
 * Repeated ``DA`` entries for one line (within a record, or across records
   for the same ``SF`` path) are one line whose counts are summed -- the
   merge rule ``lcov`` itself uses -- so a line is hit if any entry hit it.
@@ -216,12 +222,13 @@ def _close_record(
             # LLVM sums per-function line counts, so LF may exceed the unique
             # DA lines only by lines that several functions share. Each
             # distinct function (FN repeated verbatim counts once) can add at
-            # most the DA lines inside its start..end range; an FN without an
-            # end line (older producers) can vouch only for its own start
-            # line. With no FN records nothing explains the excess, and a
-            # record whose DA lines were cut off must not pass.
+            # most the DA lines inside its range. No function has lines before
+            # its FN line; llvm-cov writes no end line, so such a range runs
+            # to the end of the record. With no FN records nothing explains
+            # the excess, and a record whose DA lines were cut off must not
+            # pass.
             capacity = sum(
-                (sum(1 for n in da if start <= n <= end) if end is not None else int(start in da))
+                sum(1 for n in da if start <= n and (end is None or n <= end))
                 for start, end, _name in set(fn_ranges or [])
             )
             if lf > capacity:
@@ -232,11 +239,15 @@ def _close_record(
         if lh is not None:
             # Each unique unhit line must also have at least one unhit
             # summary entry, even if other lines occur in several functions.
+            # LH may be below the unique executed DA lines (instantiations
+            # merge by maximum), but an executed line means some function
+            # executed at least one line.
             max_hits = (lf if lf is not None else unique_found) - (unique_found - unique_hit)
-            if not unique_hit <= lh <= max_hits:
+            min_hits = 1 if unique_hit else 0
+            if not min_hits <= lh <= max_hits:
                 raise MalformedLcovError(
                     f"line {line_no}: {source}: LH:{lh} contradicts {unique_hit} unique "
-                    f"executed DA lines (maximum {max_hits} with LF:{lf})"
+                    f"executed DA lines (allowed {min_hits}..{max_hits} with LF:{lf})"
                 )
         return
     if (lf or 0) != 0 or (lh or 0) != 0:
@@ -515,6 +526,15 @@ def format_markdown_summary(report: CoverageReport | dict[str, object]) -> str:
                 f"| `{name}` | {row['files']} | {row['hit']} | {row['total']} "
                 f"| {format_pct_cell(row['pct'])} |"
             )
+        # Every workspace crate the instrumented tests reached, not only the
+        # target crate.
+        files = sum(row["files"] for row in crates.values())
+        hit = sum(row["hit"] for row in crates.values())
+        total = sum(row["total"] for row in crates.values())
+        lines.append(
+            f"| **Total** | {files} | {hit} | {total} "
+            f"| {format_pct_cell(hit / total * 100.0 if total else None)} |"
+        )
     else:
         lines.append("_No per-crate LCOV measurements recorded._")
     return "\n".join(lines) + "\n"

@@ -58,6 +58,13 @@ impl<'a> PreviewBuilder<'a> {
             .then_some(value.id)
     }
 
+    /// Whether the block lies in a loop body.
+    pub(in crate::midend::builder) fn block_is_in_loop(&self, block_idx: usize) -> bool {
+        self.loop_bodies
+            .iter()
+            .any(|loop_body| loop_body.body.contains(&block_idx))
+    }
+
     /// Whether `definition` is the only write of `vn`'s storage that reaches
     /// `use_site`.
     ///
@@ -81,7 +88,40 @@ impl<'a> PreviewBuilder<'a> {
         let definition_block = self.pcode_block_idx(definition.block_idx);
         let use_block = self.pcode_block_idx(use_site.block_idx);
         if definition_block == use_block {
-            return true;
+            // A write the block's own conditional jump can skip (a cmov body)
+            // reaches a use past the skipped span on one path only: the
+            // other carries whatever the register held before.
+            // A block inside a loop keeps the loop-carried naming, which
+            // already gives the register one variable across the guard.
+            return self.block_is_in_loop(definition_block)
+                || !self
+                    .pcode
+                    .blocks
+                    .get(definition_block)
+                    .is_some_and(|block| {
+                        self.same_block_forward_cmov_spans(block).iter().any(
+                            |&(branch_idx, target)| {
+                                branch_idx < definition.op_idx
+                                    && definition.op_idx < target
+                                    && target <= use_site.op_idx
+                            },
+                        )
+                    });
+        }
+        // A guarded write (`cmov`'s copy behind a forward branch inside its
+        // own block) is skipped on the path where the branch is taken, and
+        // scalar SSA places no phi for that path: the block's other exit
+        // still carries the value from before. It reaches every later block
+        // together with that value, never alone.
+        if self
+            .pcode
+            .blocks
+            .get(definition.block_idx)
+            .is_some_and(|block| {
+                self.op_is_inside_same_block_forward_cmov_body(block, definition.op_idx)
+            })
+        {
+            return false;
         }
         let vn_end = vn.offset.saturating_add(u64::from(vn.size));
         let merges_in_space = |phis: &[NirPhiNode], space_id: u64| {
@@ -267,7 +307,10 @@ impl<'a> PreviewBuilder<'a> {
         key: &VarnodeKey,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 8 {
+        // Scalar reassembly shifts and ORs lanes in a 64-bit value, so it stops
+        // at 8 bytes. A 9..=16 byte (XMM) read is only handled when every lane
+        // is a clear of its own storage: the lanes need no arithmetic then.
+        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 16 {
             return Ok(None);
         }
         let Some(use_site) = self.current_lowering_site else {
@@ -418,6 +461,26 @@ impl<'a> PreviewBuilder<'a> {
         }
         if expected_byte_offset != vn.size {
             return Ok(None);
+        }
+        if vn.size > 8 {
+            // `xorps xmm0,xmm0` lifts to one `IntXor lane,lane` per 4-byte
+            // lane, so a following 16-byte read has several definitions and
+            // none of them covers it. When every lane is a clear of its own
+            // storage the whole value is zero.
+            let all_lanes_clear = plan.iter().all(|piece| {
+                matches!(
+                    &piece.source,
+                    ScalarSsaPieceSource::Operation { op, shift_bytes: 0, output_size, .. }
+                        if *output_size == piece.size
+                            && op
+                                .output
+                                .as_ref()
+                                .is_some_and(|output| Self::is_register_clear_def(op, output))
+                )
+            });
+            return Ok(
+                all_lanes_clear.then(|| PreHirExpr::Const(0, type_from_size(vn.size, false)))
+            );
         }
         if plan
             .iter()
@@ -777,6 +840,69 @@ impl<'a> PreviewBuilder<'a> {
             return self.sla_hw_name(vn.offset, 4);
         }
         self.sla_hw_name(vn.offset, vn.size)
+    }
+
+    pub(super) fn register_alias_written_before_site(&self, vn: &Varnode) -> bool {
+        let Some(site) = self.current_lowering_site else {
+            return false;
+        };
+        if !is_register_space_id(vn.space_id) {
+            return false;
+        }
+        let block_idx = self.pcode_block_idx(site.block_idx);
+        if let Some(block) = self.pcode.blocks.get(block_idx)
+            && block.ops[..site.op_idx.min(block.ops.len())]
+                .iter()
+                .any(|op| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|out| self.varnode_aliases_value(out, vn))
+                })
+        {
+            return true;
+        }
+        self.register_alias_written_in_predecessors(site.block_idx, vn, false)
+    }
+
+    fn register_alias_written_in_predecessors(
+        &self,
+        block_idx: usize,
+        vn: &Varnode,
+        match_any_overlap: bool,
+    ) -> bool {
+        let mut visited = HashSet::default();
+        let mut queue: std::collections::VecDeque<usize> = self
+            .predecessors
+            .get(block_idx)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        while let Some(pred_idx) = queue.pop_front() {
+            if !visited.insert(pred_idx) {
+                continue;
+            }
+            let pred_pcode_idx = self.pcode_block_idx(pred_idx);
+            if let Some(block) = self.pcode.blocks.get(pred_pcode_idx)
+                && block.ops.iter().any(|op| {
+                    op.output.as_ref().is_some_and(|out| {
+                        self.varnode_aliases_value(out, vn)
+                            || (match_any_overlap
+                                && !out.is_constant
+                                && out.space_id == vn.space_id
+                                && Self::varnode_ranges_overlap(
+                                    out.offset, out.size, vn.offset, vn.size,
+                                ))
+                    })
+                })
+            {
+                return true;
+            }
+            if let Some(preds) = self.predecessors.get(pred_idx) {
+                queue.extend(preds.iter().copied().filter(|p| !visited.contains(p)));
+            }
+        }
+        false
     }
 
     pub(super) fn try_lower_diamond_select_for_varnode(
@@ -1595,5 +1721,195 @@ impl<'a> PreviewBuilder<'a> {
                     .is_some_and(|output| self.varnode_aliases_value(output, vn))
                     .then_some(op_idx)
             })
+    }
+
+    /// Compose a wider register read from same-block partial sub-register
+    /// definitions while preserving untouched bytes from either an earlier
+    /// covering write or the live/parameter entry register.
+    pub(in crate::midend::builder) fn try_lower_spliced_partial_register(
+        &mut self,
+        vn: &Varnode,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if vn.is_constant || !is_register_space_id(vn.space_id) || !matches!(vn.size, 2 | 4 | 8) {
+            return Ok(None);
+        }
+        let Some(site) = self.current_lowering_site else {
+            return Ok(None);
+        };
+        let block_idx = self.pcode_block_idx(site.block_idx);
+        let Some(block) = self.pcode.blocks.get(block_idx).cloned() else {
+            return Ok(None);
+        };
+        let scan_end = site.op_idx.min(block.ops.len());
+        let vn_end = vn.offset.saturating_add(u64::from(vn.size));
+        let vn_key = VarnodeKey::from(vn);
+        let full_mask: u8 = ((1u16 << vn.size) - 1) as u8;
+        let mut covered_bytes: u8 = 0;
+        let mut partials: Vec<(usize, Varnode)> = Vec::new();
+        let mut covering_base_idx: Option<usize> = None;
+
+        for idx in (0..scan_end).rev() {
+            let Some(output) = block.ops[idx].output.as_ref() else {
+                continue;
+            };
+            if output.is_constant
+                || output.space_id != vn.space_id
+                || !Self::varnode_ranges_overlap(output.offset, output.size, vn.offset, vn.size)
+            {
+                continue;
+            }
+            let out_end = output.offset.saturating_add(u64::from(output.size));
+            let zero_extends_to_vn =
+                self.register_key_zero_extends(&VarnodeKey::from(output), &vn_key);
+            if (output.offset <= vn.offset && out_end >= vn_end) || zero_extends_to_vn {
+                if partials.is_empty() {
+                    return Ok(None);
+                }
+                if (output.offset == vn.offset && output.size == vn.size) || zero_extends_to_vn {
+                    covering_base_idx = Some(idx);
+                    break;
+                }
+                return Ok(None);
+            }
+            if output.offset < vn.offset || out_end > vn_end {
+                return Ok(None);
+            }
+            let rel = (output.offset - vn.offset) as u32;
+            let slice_mask: u8 = (((1u16 << output.size) - 1) << rel) as u8;
+            if (covered_bytes & slice_mask) == slice_mask {
+                continue;
+            }
+            if (covered_bytes & slice_mask) != 0 {
+                return Ok(None);
+            }
+            covered_bytes |= slice_mask;
+            partials.push((idx, output.clone()));
+            if covered_bytes == full_mask {
+                break;
+            }
+        }
+
+        if partials.is_empty() {
+            return Ok(None);
+        }
+        let has_unknown_upper_bytes = covered_bytes != full_mask && covering_base_idx.is_none();
+        if has_unknown_upper_bytes {
+            let consumer_allows_unknown_upper_splice =
+                block.ops.get(site.op_idx).is_some_and(|op| {
+                    matches!(
+                        op.opcode,
+                        PcodeOpcode::Copy
+                            | PcodeOpcode::Cast
+                            | PcodeOpcode::SubPiece
+                            | PcodeOpcode::IntZExt
+                            | PcodeOpcode::IntSExt
+                            | PcodeOpcode::IntAnd
+                            | PcodeOpcode::IntOr
+                            | PcodeOpcode::IntXor
+                            | PcodeOpcode::IntLeft
+                            | PcodeOpcode::IntRight
+                            | PcodeOpcode::IntSRight
+                            | PcodeOpcode::IntAdd
+                            | PcodeOpcode::IntSub
+                            | PcodeOpcode::IntMult
+                    )
+                });
+            if !consumer_allows_unknown_upper_splice
+                || self.register_alias_written_in_predecessors(site.block_idx, vn, true)
+            {
+                return Ok(None);
+            }
+        }
+
+        let wide_ty = type_from_size(vn.size, false);
+        let full_val_mask: u64 = if vn.size == 8 {
+            u64::MAX
+        } else {
+            (1u64 << (vn.size * 8)) - 1
+        };
+        let keep_mask = partials.iter().fold(full_val_mask, |mask, (_, sub)| {
+            let shift = self.ssa_piece_shift(vn.size, (sub.offset - vn.offset) as u32, sub.size);
+            let sub_mask = (((1u128 << (sub.size * 8)) - 1) as u64) << shift;
+            mask & !sub_mask
+        });
+
+        let mut acc: Option<PreHirExpr> = if covered_bytes == full_mask {
+            None
+        } else {
+            let raw_base = if let Some(base_idx) = covering_base_idx {
+                let base_op = &block.ops[base_idx];
+                let base_out = base_op.output.as_ref().expect("covering base has output");
+                let expr = self.partial_definition_value(
+                    base_out,
+                    base_op,
+                    site.block_idx,
+                    base_idx,
+                    visiting,
+                )?;
+                if base_out.size < vn.size {
+                    PreHirExpr::Cast {
+                        ty: wide_ty.clone(),
+                        expr: Box::new(PreHirExpr::Cast {
+                            ty: type_from_size(base_out.size, false),
+                            expr: Box::new(expr),
+                        }),
+                    }
+                } else {
+                    expr
+                }
+            } else if let Some(param) = self.register_param(vn) {
+                PreHirExpr::Var(param)
+            } else {
+                let raw_name = self
+                    .sla_hw_name(vn.offset, vn.size)
+                    .unwrap_or_else(|| "reg".to_string());
+                let name = self.ensure_live_register_binding(&raw_name, vn.size);
+                PreHirExpr::Var(name)
+            };
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: Box::new(raw_base),
+                rhs: Box::new(PreHirExpr::Const(keep_mask as i64, wide_ty.clone())),
+                ty: wide_ty.clone(),
+            })
+        };
+
+        for (idx, sub_out) in partials.into_iter().rev() {
+            let op = &block.ops[idx];
+            let sub_expr =
+                self.partial_definition_value(&sub_out, op, site.block_idx, idx, visiting)?;
+            let unsigned_sub = PreHirExpr::Cast {
+                ty: type_from_size(sub_out.size, false),
+                expr: Box::new(sub_expr),
+            };
+            let widened = PreHirExpr::Cast {
+                ty: wide_ty.clone(),
+                expr: Box::new(unsigned_sub),
+            };
+            let shift =
+                self.ssa_piece_shift(vn.size, (sub_out.offset - vn.offset) as u32, sub_out.size);
+            let positioned = if shift == 0 {
+                widened
+            } else {
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Shl,
+                    lhs: Box::new(widened),
+                    rhs: Box::new(PreHirExpr::Const(i64::from(shift), wide_ty.clone())),
+                    ty: wide_ty.clone(),
+                }
+            };
+            acc = Some(match acc {
+                None => positioned,
+                Some(lhs) => PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Or,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(positioned),
+                    ty: wide_ty.clone(),
+                },
+            });
+        }
+
+        Ok(acc)
     }
 }

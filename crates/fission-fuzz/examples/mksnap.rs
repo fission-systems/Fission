@@ -5,7 +5,7 @@
 //! ```
 //! The snapshot enters `ENTRY_RVA` as a stdcall with one argument, the
 //! address of the input path. It is the cold image the loader would build, not
-//! a process that has run: `crates/fission-fuzz/testdata/src/build.sh` uses it
+//! a process that has run: `crates/fission-fuzz/fixtures/src/build.sh` uses it
 //! to make the test fixture's snapshot from the fixture's own DLL.
 use fission_fuzz::winsnap::SnapBuilder;
 

@@ -1,12 +1,12 @@
 [package]
 name = "fission-analysis-db"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Typed immutable program metadata snapshots for Fission analysis"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 
 [dependencies]
 fission-loader = { path = "../fission-loader" }
@@ -14,3 +14,10 @@ serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
 serde_json = "1.0"
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@ use fission_pcode_ir::{
     ImplementationAvailability, IntrinsicControlEffect, IntrinsicDeclaration, IntrinsicEffects,
     IntrinsicEnvironmentEffect, IntrinsicIdentity, IntrinsicRegistry, IntrinsicScope,
     IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint, OperandDecl, PcodeBasicBlock,
-    PcodeFunction, PcodeOp, PcodeOpcode, SemanticProvenance, Varnode,
+    PcodeFunction, PcodeOp, PcodeOpcode, SemanticBackend, SemanticProvenance, Varnode,
 };
 use fission_sleigh::runtime::{
     build_default_intrinsic_registry, AARCH64_CRC32C_POLY, AARCH64_CRC32_POLY, X86_CRC32_POLY,
@@ -65,14 +65,22 @@ fn make_x86_userops() -> BTreeMap<u32, String> {
 fn typed_declarations_enforce_arity_width_output_and_version_contracts() {
     let scope = IntrinsicScope::new("x86:LE:64:default", "spec-v1");
     let mut backend = BackendIntrinsicCapabilities::new();
-    backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "fission-pcode-test".to_string(),
-        },
+    backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
+    let registry = build_default_intrinsic_registry(
+        SemanticBackend::Concrete,
+        scope.clone(),
+        &make_x86_userops(),
+        &backend,
     );
-    let registry = build_default_intrinsic_registry(scope.clone(), &make_x86_userops(), &backend);
 
     // Valid x86 crc32(4B, 1B) -> 4B resolves cleanly as proof-eligible and eliminable.
     let ok_crc = callother_op(
@@ -213,23 +221,39 @@ fn same_userop_id_or_name_across_languages_is_strictly_isolated() {
     arm_ops.insert(20, "CallSupervisor".to_string());
 
     let mut backend = BackendIntrinsicCapabilities::new();
-    backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "emu".to_string(),
-        },
-    );
-    backend.register(
-        "AARCH64",
-        "crc32w",
-        ImplementationAvailability::Verified {
-            backend: "emu".to_string(),
-        },
-    );
+    backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
+    backend
+        .register(
+            SemanticBackend::Concrete,
+            "AARCH64",
+            "crc32w",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
 
-    let x86_reg = build_default_intrinsic_registry(x86_scope.clone(), &x86_ops, &backend);
-    let arm_reg = build_default_intrinsic_registry(arm_scope.clone(), &arm_ops, &backend);
+    let x86_reg = build_default_intrinsic_registry(
+        SemanticBackend::Concrete,
+        x86_scope.clone(),
+        &x86_ops,
+        &backend,
+    );
+    let arm_reg = build_default_intrinsic_registry(
+        SemanticBackend::Concrete,
+        arm_scope.clone(),
+        &arm_ops,
+        &backend,
+    );
 
     // Same numeric ID 10 means 2-arg x86 crc32 vs 3-arg AArch64 crc32w.
     let op_id10_two_args = callother_op(
@@ -296,7 +320,7 @@ fn invalid_annotations_and_missing_backend_implementations_cannot_upgrade_assura
         },
         effects: IntrinsicEffects::pure_total(),
         provenance: SemanticProvenance::VerifiedImplementation {
-            backend: "emu".to_string(),
+            backend: SemanticBackend::Concrete,
             witness: "unit".to_string(),
         },
         availability: ImplementationAvailability::DeclaredOnly,
@@ -345,7 +369,11 @@ fn invalid_annotations_and_missing_backend_implementations_cannot_upgrade_assura
     ));
 
     // 4. Claimed VerifiedImplementation without backend support gets downgraded.
-    let mut reg = IntrinsicRegistry::new(scope.clone(), BTreeMap::from([(42, "crc32".into())]));
+    let mut reg = IntrinsicRegistry::new(
+        SemanticBackend::Concrete,
+        scope.clone(),
+        BTreeMap::from([(42, "crc32".into())]),
+    );
     let claimed_verified = IntrinsicDeclaration {
         identity: IntrinsicIdentity {
             scope: scope.clone(),
@@ -373,18 +401,25 @@ fn invalid_annotations_and_missing_backend_implementations_cannot_upgrade_assura
         },
         effects: IntrinsicEffects::pure_total(),
         provenance: SemanticProvenance::VerifiedImplementation {
-            backend: "emu".to_string(),
+            backend: SemanticBackend::Concrete,
             witness: "claim".to_string(),
         },
         availability: ImplementationAvailability::Verified {
-            backend: "emu".to_string(),
+            backend: SemanticBackend::Concrete,
         },
     };
     reg.register(claimed_verified).unwrap();
 
     // Backend reports crc32 as Unimplemented -> registry downgrades it and blocks proof/DCE.
     let mut missing_backend = BackendIntrinsicCapabilities::new();
-    missing_backend.register("x86", "crc32", ImplementationAvailability::Unimplemented);
+    missing_backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Unimplemented,
+        )
+        .unwrap();
     let issues = reg.validate_against_backend(&missing_backend);
     assert!(matches!(
         issues.as_slice(),
@@ -414,30 +449,43 @@ fn dead_code_eliminator_consumer_respects_verified_pure_vs_unverified_and_barrie
     userops.insert(77, "div_may_fault".to_string());
 
     let mut verified_backend = BackendIntrinsicCapabilities::new();
-    verified_backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "pcode-ref".to_string(),
-        },
-    );
-    verified_backend.register(
-        "x86",
-        "div_may_fault",
-        ImplementationAvailability::Verified {
-            backend: "pcode-ref".to_string(),
-        },
-    );
-    verified_backend.register(
-        "x86",
-        "rdtsc",
-        ImplementationAvailability::Verified {
-            backend: "pcode-ref".to_string(),
-        },
-    );
+    verified_backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
+    verified_backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "div_may_fault",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
+    verified_backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "rdtsc",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
 
-    let mut reg_verified =
-        build_default_intrinsic_registry(scope.clone(), &userops, &verified_backend);
+    let mut reg_verified = build_default_intrinsic_registry(
+        SemanticBackend::Concrete,
+        scope.clone(),
+        &userops,
+        &verified_backend,
+    );
     // Register a pure-value but trapping operation to prove purity does not imply nontrapping.
     reg_verified
         .register(IntrinsicDeclaration {
@@ -470,11 +518,11 @@ fn dead_code_eliminator_consumer_respects_verified_pure_vs_unverified_and_barrie
                 ..IntrinsicEffects::pure_total()
             },
             provenance: SemanticProvenance::VerifiedImplementation {
-                backend: "pcode-ref".into(),
+                backend: SemanticBackend::Concrete,
                 witness: "fixture".into(),
             },
             availability: ImplementationAvailability::Verified {
-                backend: "pcode-ref".into(),
+                backend: SemanticBackend::Concrete,
             },
         })
         .unwrap();
@@ -530,6 +578,7 @@ fn dead_code_eliminator_consumer_respects_verified_pure_vs_unverified_and_barrie
 
     // B) Unverified declaration (DeclaredOnly) -> preserves ALL 7 ops.
     let reg_unverified = build_default_intrinsic_registry(
+        SemanticBackend::Concrete,
         scope.clone(),
         &userops,
         &BackendIntrinsicCapabilities::new(),
@@ -624,26 +673,34 @@ fn effect_lattice_join_and_crc_polynomial_constants() {
 
     // ...and the declarations really cite those constants (not a stale literal).
     let mut backend = BackendIntrinsicCapabilities::new();
-    backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "unit".to_string(),
-        },
-    );
-    backend.register(
-        "AARCH64",
-        "crc32w",
-        ImplementationAvailability::Verified {
-            backend: "unit".to_string(),
-        },
-    );
+    backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
+    backend
+        .register(
+            SemanticBackend::Concrete,
+            "AARCH64",
+            "crc32w",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
     let x86 = build_default_intrinsic_registry(
+        SemanticBackend::Concrete,
         IntrinsicScope::new("x86:LE:64:default", "v1"),
         &BTreeMap::from([(1, "crc32".to_string())]),
         &backend,
     );
     let arm = build_default_intrinsic_registry(
+        SemanticBackend::Concrete,
         IntrinsicScope::new("AARCH64:LE:64:v8A", "v1"),
         &BTreeMap::from([(1, "crc32w".to_string())]),
         &backend,

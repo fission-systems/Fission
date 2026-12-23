@@ -51,7 +51,7 @@ Which image each command sees:
 
 | commands | image |
 |---|---|
-| one-shot (`info`, `list`, `decomp`, `disasm`, ...), `db`, `call`, `verify`, `quotient`, `evidence`, `script`, a debug session's script view | the unpacked image (`--no-unpack`: the file) |
+| one-shot (`info`, `list`, `decomp`, `disasm`, ...), `db`, `call`, `verify`, `evidence`, `script`, a debug session's script view | the unpacked image (`--no-unpack`: the file) |
 | `patch` | the file: it edits the file's own bytes |
 | `sandbox`, `debug` (execution) | the file as it is on disk; the stub restores the original layout in memory before reaching the program, so addresses agree with the static commands |
 
@@ -134,7 +134,7 @@ dump the image and analyse that dump as a derived image.
 
 ### Validation
 
-- Repo-built fixtures only, as in `tests/fixtures/upx/build.sh`. Pack them,
+- Repo-built fixtures only, as in `fixtures/upx/build.sh`. Pack them,
   then compare against the static unpacker's output: emulated and static
   dumps must agree on code bytes and entry.
 - A negative test: a stub that never reaches its OEP must end in

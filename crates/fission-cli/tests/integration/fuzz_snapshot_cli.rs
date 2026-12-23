@@ -1,6 +1,6 @@
 //! `fission_cli fuzz --snapshot`: a Windows process snapshot as the target.
 //!
-//! The fixture is built from source in `crates/fission-fuzz/testdata/src`
+//! The fixture is built from source in `crates/fission-fuzz/fixtures/src`
 //! (`winsnap_fixture.c`, a freestanding 32-bit DLL laid out as a snapshot);
 //! nothing here is a third-party binary. The run itself needs the `fuzz`
 //! cargo feature, so those tests exist only in a build that has it; the
@@ -15,7 +15,7 @@ fn repo_root() -> PathBuf {
 
 fn snapshot() -> String {
     repo_root()
-        .join("crates/fission-fuzz/testdata/winsnap_fixture.snap")
+        .join("crates/fission-fuzz/fixtures/winsnap_fixture.snap")
         .display()
         .to_string()
 }

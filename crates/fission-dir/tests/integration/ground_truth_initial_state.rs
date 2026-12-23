@@ -1,5 +1,5 @@
 //! The shared initial state, on a fixture checked into this crate
-//! (`testdata/ground_truth_fixture.c`).
+//! (`fixtures/ground_truth_fixture.c`).
 //!
 //! Every run draws arguments, registers and memory from one function of the
 //! run number, and both the real machine code and the decompiled tree read
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 const RUNS: usize = 64;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/ground_truth_fixture.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ground_truth_fixture.elf")
 }
 
 fn check(name: &str) -> GroundTruthReport {

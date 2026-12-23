@@ -1,5 +1,5 @@
 //! Calls on both sides of a ground-truth check, on the fixture checked into
-//! this crate (`testdata/ground_truth_fixture.c`).
+//! this crate (`fixtures/ground_truth_fixture.c`).
 //!
 //! A stubbed call does what any callee may: it rewrites the image's writable
 //! data and the memory it was handed, and leaves anything in the registers
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 const RUNS: usize = 64;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/ground_truth_fixture.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ground_truth_fixture.elf")
 }
 
 fn address_of(binary: &LoadedBinary, name: &str) -> u64 {
@@ -170,7 +170,7 @@ fn a_stubbed_call_overwrites_the_registers_a_call_kills() {
 #[test]
 fn internal_return_address_during_tail_call_is_not_a_divergence() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/x64_static_printf_malloc.elf");
+        .join("../fission-emulator/fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load static ELF fixture");
     let address = address_of(&binary, "_start");
     assert_eq!(address, 0x1002050);

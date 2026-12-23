@@ -1,9 +1,11 @@
 //! `LOAD` whose space operand names the constant space.
 //!
-//! SLEIGH's dynamic `*[const]:N ptr` (Alpha `lda`, for one) lifts to a `LOAD`
-//! from the `const` space. The constant space has no storage: the value at
-//! "address" `ptr` is `ptr` itself. The evaluator used to read the constant
-//! space as if it held memory.
+//! SLEIGH's dynamic `*[const]:N ptr` (Alpha `lda`, for one) is the pointer
+//! value itself. The lifter owns that rule: it lowers the dereference to a
+//! COPY / ZEXT / SUBPIECE, so the decompiler and the emulator read the same
+//! p-code. A `LOAD` from the const space that still reaches the evaluator is
+//! refused: the constant space has no storage, and reading it as memory (what
+//! the evaluator once did) gave whatever another space held at that offset.
 
 use fission_emulator::MachineState;
 use fission_emulator::pcode::eval::Evaluator;
@@ -30,25 +32,28 @@ fn space_operand(space_id: u64) -> Varnode {
     }
 }
 
-fn load(state: &mut MachineState, space_id: u64, ptr: &Varnode, out: &Varnode) -> Vec<u8> {
+fn load(
+    state: &mut MachineState,
+    space_id: u64,
+    ptr: &Varnode,
+    out: &Varnode,
+) -> anyhow::Result<Vec<u8>> {
     let mut solver = Solver::new();
-    Evaluator::new(state, &mut solver)
-        .step(&PcodeOp {
-            seq_num: 0,
-            opcode: PcodeOpcode::Load,
-            address: 0x1000,
-            output: Some(out.clone()),
-            inputs: vec![space_operand(space_id), ptr.clone()],
-            asm_mnemonic: None,
-        })
-        .expect("LOAD runs");
-    state
+    Evaluator::new(state, &mut solver).step(&PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::Load,
+        address: 0x1000,
+        output: Some(out.clone()),
+        inputs: vec![space_operand(space_id), ptr.clone()],
+        asm_mnemonic: None,
+    })?;
+    Ok(state
         .read_space(out.space_id, out.offset, out.size as usize)
-        .unwrap()
+        .unwrap())
 }
 
 #[test]
-fn a_load_from_the_const_space_yields_the_pointer() {
+fn a_load_from_the_const_space_is_refused() {
     let mut state = MachineState::new();
     let layout = state.spaces_layout.clone();
     let ptr = varnode(layout.register, 0x10, 8);
@@ -63,16 +68,17 @@ fn a_load_from_the_const_space_yields_the_pointer() {
         .unwrap();
 
     let out8 = varnode(layout.register, 0x40, 8);
+    let err = load(&mut state, layout.const_space, &ptr, &out8)
+        .expect_err("a const-space LOAD is the lifter's to lower");
+    assert!(err.to_string().contains("const space"), "{err}");
     assert_eq!(
-        load(&mut state, layout.const_space, &ptr, &out8),
-        address.to_le_bytes()
-    );
-    let out4 = varnode(layout.register, 0x60, 4);
-    assert_eq!(
-        load(&mut state, layout.const_space, &ptr, &out4),
-        (address as u32).to_le_bytes(),
-        "a narrower output keeps the low bytes"
+        state.read_space(out8.space_id, out8.offset, 8).unwrap(),
+        [0; 8],
+        "the output is left as it was"
     );
     // Control: the same LOAD from a space with storage reads memory.
-    assert_eq!(load(&mut state, layout.unique, &ptr, &out8), [0xaa; 8]);
+    assert_eq!(
+        load(&mut state, layout.unique, &ptr, &out8).unwrap(),
+        [0xaa; 8]
+    );
 }

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-runtime-data.v1.schema.json",
+  "title": "fission_cli runtime data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli runtime <language> --out PATH --json` and `fission_cli --contract v1 runtime <language> --out PATH --json`: where the runtime module was written. Plain `fission_cli runtime python` prints the module itself and has no JSON form; `--json` requires `--out`.",
+  "type": "object",
+  "required": [
+    "api",
+    "language",
+    "path",
+    "written"
+  ],
+  "properties": {
+    "api": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The runtime API number, the one the module's first line (`# fission_rt api N`) and the printed code's header name."
+    },
+    "language": {
+      "enum": [
+        "python"
+      ],
+      "description": "The output language whose runtime this is."
+    },
+    "path": {
+      "type": "string",
+      "description": "The file written or found: `<dir>/fission_rt.py` when `--out` names a directory, otherwise the `--out` path itself."
+    },
+    "written": {
+      "type": "boolean",
+      "description": "True when the file was created or replaced (a differing file only with `--force`); false when it already held this build's module byte for byte."
+    }
+  },
+  "additionalProperties": false
+}

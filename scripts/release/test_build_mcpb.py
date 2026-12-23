@@ -1,4 +1,4 @@
-"""Tests for build_mcpb.py: the MCP bundle and its registry entry.
+"""Tests for build_mcpb.py: the MCP bundle.
 
 cd.yml builds the real bundle from the release binaries (and so runs the real
 `fission_cli mcp`); these pin what the files say, with a stand-in server.
@@ -103,25 +103,7 @@ class BundleTests(unittest.TestCase):
         self.assertIn("mcp", build_mcpb.ASSET)  # the registry requires it in the URL
 
 
-class ServerJsonTests(unittest.TestCase):
-    def test_entry_points_at_the_release_asset_with_its_digest(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            bundle = Path(tmp, build_mcpb.ASSET)
-            bundle.write_bytes(b"bundle")
-            entry = build_mcpb.server_json("v1.2.3", bundle, "o/r")
-            digest = build_mcpb.sha256(bundle)
-        self.assertEqual(entry["name"], "io.github.fission-systems/fission")
-        self.assertEqual(entry["version"], "1.2.3")
-        (package,) = entry["packages"]
-        self.assertEqual(package["registryType"], "mcpb")
-        self.assertEqual(package["identifier"],
-                         f"https://github.com/o/r/releases/download/v1.2.3/{build_mcpb.ASSET}")
-        self.assertEqual(package["fileSha256"], digest)
-        self.assertEqual(package["transport"], {"type": "stdio"})
-
-    def test_description_fits_the_registry_limit(self):
-        self.assertLessEqual(len(build_mcpb.SHORT), 100)
-
+class TagTests(unittest.TestCase):
     def test_only_release_tags_are_accepted(self):
         self.assertEqual(build_mcpb.version_of("v0.8.0-rc.1"), "0.8.0-rc.1")
         for bad in ("0.8.0", "main", "v0.8"):

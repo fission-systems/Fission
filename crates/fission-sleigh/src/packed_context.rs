@@ -14,8 +14,8 @@ use anyhow::{anyhow, bail, Result};
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
 
-/// Number of 32-bit context words a [`ContextWords`] holds (256 bits).
-pub const CONTEXT_WORD_CAP: usize = 8;
+/// Number of 32-bit context words a [`ContextWords`] holds (512 bits).
+pub const CONTEXT_WORD_CAP: usize = 16;
 
 /// A context register, or a mask over one, as 32-bit words.
 #[derive(
