@@ -420,6 +420,7 @@ fn explicit_vector_types_print_the_lane_shape_or_refuse_scalar_languages() {
         OutputLanguage::Go,
         OutputLanguage::Rust,
         OutputLanguage::Python,
+        OutputLanguage::LlvmIr,
     ] {
         let options = MlilPreviewOptions {
             output_language: language,

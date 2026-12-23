@@ -1,4 +1,5 @@
 use crate::HashMap;
+use crate::analysis::defuse::{is_wide, wide_fold_is_exact, wide_fold_is_zero};
 use crate::cleanup::expr_has_side_effects;
 use crate::prelude::*;
 use fission_midend_prehir::util::expr_type;
@@ -119,6 +120,58 @@ fn constant_u32_saturating(value: i64, ty: &NirType) -> Option<u32> {
     Some(u32::try_from(raw).unwrap_or(u32::MAX))
 }
 
+/// `op` on two constants, each with its type, as a constant of type `ty`. A result
+/// wider than the `i64` that holds a constant folds only when it fits.
+fn fold_constants(
+    op: PreHirBinaryOp,
+    (c1, lhs_ty): (i64, &NirType),
+    (c2, rhs_ty): (i64, &NirType),
+    ty: &NirType,
+) -> Option<i64> {
+    if !is_wide(ty) {
+        return fold_narrow_constants(op, (c1, lhs_ty), (c2, rhs_ty), ty);
+    }
+    let value = |constant: i64, ty: &NirType| match ty {
+        NirType::Int { bits, signed: true } => sign_extend_bits(constant, *bits),
+        _ => constant,
+    };
+    let (a, b) = (value(c1, lhs_ty), value(c2, rhs_ty));
+    if wide_fold_is_zero(op, a, b) {
+        return Some(0);
+    }
+    // Neither is negative and the result fits, so it is that of 64 bits.
+    let word = &NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    wide_fold_is_exact(op, a, b)
+        .then(|| fold_narrow_constants(op, (a, word), (b, word), word))
+        .flatten()
+        .filter(|&result| result >= 0)
+}
+
+fn fold_narrow_constants(
+    op: PreHirBinaryOp,
+    (c1, lhs_ty): (i64, &NirType),
+    (c2, rhs_ty): (i64, &NirType),
+    ty: &NirType,
+) -> Option<i64> {
+    match op {
+        PreHirBinaryOp::Add => Some(c1.wrapping_add(c2)),
+        PreHirBinaryOp::Sub => Some(c1.wrapping_sub(c2)),
+        PreHirBinaryOp::Mul => Some(c1.wrapping_mul(c2)),
+        PreHirBinaryOp::Div if c2 != 0 => Some(c1.wrapping_div(c2)),
+        PreHirBinaryOp::Mod if c2 != 0 => Some(c1.wrapping_rem(c2)),
+        PreHirBinaryOp::And => Some(c1 & c2),
+        PreHirBinaryOp::Or => Some(c1 | c2),
+        PreHirBinaryOp::Xor => Some(c1 ^ c2),
+        PreHirBinaryOp::Shl | PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => {
+            fold_constant_shift(op, c1, lhs_ty, c2, rhs_ty, ty)
+        }
+        _ => None,
+    }
+}
+
 fn fold_constant_shift(
     op: PreHirBinaryOp,
     lhs_val: i64,
@@ -206,21 +259,7 @@ impl Rule for RuleFoldConstants {
                 match (lhs.as_ref(), rhs.as_ref()) {
                     // Fold double constants
                     (PreHirExpr::Const(c1, lhs_ty), PreHirExpr::Const(c2, rhs_ty)) => {
-                        let val = match op {
-                            PreHirBinaryOp::Add => Some(c1.wrapping_add(*c2)),
-                            PreHirBinaryOp::Sub => Some(c1.wrapping_sub(*c2)),
-                            PreHirBinaryOp::Mul => Some(c1.wrapping_mul(*c2)),
-                            PreHirBinaryOp::Div if *c2 != 0 => Some(c1.wrapping_div(*c2)),
-                            PreHirBinaryOp::Mod if *c2 != 0 => Some(c1.wrapping_rem(*c2)),
-                            PreHirBinaryOp::And => Some(c1 & c2),
-                            PreHirBinaryOp::Or => Some(c1 | c2),
-                            PreHirBinaryOp::Xor => Some(c1 ^ c2),
-                            PreHirBinaryOp::Shl | PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => {
-                                fold_constant_shift(*op, *c1, lhs_ty, *c2, rhs_ty, ty)
-                            }
-                            _ => None,
-                        };
-                        if let Some(v) = val {
+                        if let Some(v) = fold_constants(*op, (*c1, lhs_ty), (*c2, rhs_ty), ty) {
                             *expr = PreHirExpr::Const(v, ty.clone());
                             return true;
                         }
@@ -738,6 +777,37 @@ fn apply_rules_to_expr(
 mod tests {
     use super::*;
     // prelude via parent
+
+    /// An operation wider than an `i64` folds when the value fits, and only then:
+    /// `0 >> 71` stayed in the output, `4294967295 << 64` became another number.
+    #[test]
+    fn a_wide_operation_folds_when_its_value_fits() {
+        let int = |bits, signed| NirType::Int { bits, signed };
+        let fold = |op, (a, a_ty): (i64, NirType), b: i64| {
+            let mut expr = PreHirExpr::Binary {
+                op,
+                lhs: Box::new(PreHirExpr::Const(a, a_ty)),
+                rhs: Box::new(PreHirExpr::Const(b, int(128, false))),
+                ty: int(128, false),
+            };
+            RuleFoldConstants.apply_expr(&mut expr);
+            match expr {
+                PreHirExpr::Const(value, _) => Some(value),
+                _ => None,
+            }
+        };
+        let wide = |value| (value, int(128, false));
+        assert_eq!(fold(PreHirBinaryOp::Shr, wide(0), 71), Some(0));
+        assert_eq!(fold(PreHirBinaryOp::Shr, wide(0xffff), 8), Some(0xff));
+        assert_eq!(fold(PreHirBinaryOp::Div, wide(0), i64::MIN), Some(0));
+        assert_eq!(fold(PreHirBinaryOp::Shl, wide(1), 62), Some(1 << 62));
+        assert_eq!(fold(PreHirBinaryOp::Shl, wide(1), 63), None);
+        assert_eq!(fold(PreHirBinaryOp::Shl, wide(0xffff_ffff), 64), None);
+        assert_eq!(fold(PreHirBinaryOp::Or, wide(-1), 1), None);
+        assert_eq!(fold(PreHirBinaryOp::Sub, wide(1), 2), None);
+        let minus_one = (0xffff_ffff, int(32, true));
+        assert_eq!(fold(PreHirBinaryOp::Shr, minus_one, 4), None);
+    }
 
     #[test]
     fn test_rule_simplify_select() {

@@ -37,7 +37,7 @@ fn analyses_a_program(invocation: &ParsedInvocation) -> bool {
         | ParsedInvocation::Schema(_)
         | ParsedInvocation::Skill(_)
         | ParsedInvocation::Runtime(_)
-        | ParsedInvocation::Mcp
+        | ParsedInvocation::Mcp(_)
         | ParsedInvocation::Languages(_)
         | ParsedInvocation::Api(_) => false,
     }
@@ -121,7 +121,7 @@ mod tests {
                 verbose: false,
             },
             ParsedInvocation::ResourcesNotices { json: false },
-            ParsedInvocation::Mcp,
+            ParsedInvocation::Mcp(Default::default()),
         ];
         for invocation in &describe_the_tool {
             assert!(!analyses_a_program(invocation));

@@ -15,9 +15,13 @@ const FIB_ITER_O2: [u8; 93] = [
 ];
 
 pub(super) fn lift_x86_64(code: &[u8], base: u64) -> PcodeFunction {
-    let frontend =
-        RuntimeSleighFrontend::new_for_language("x86:LE:64:default").expect("x86-64 runtime");
-    let (mut ops, mut lengths, mut addresses) = (Vec::new(), BTreeMap::new(), Vec::new());
+    lift_code("x86:LE:64:default", code, base)
+}
+
+pub(super) fn lift_code(language: &str, code: &[u8], base: u64) -> PcodeFunction {
+    let frontend = RuntimeSleighFrontend::new_for_language(language).expect("runtime");
+    let (mut ops, mut lengths, mut addresses) =
+        (Vec::<PcodeOp>::new(), BTreeMap::new(), Vec::new());
     let mut at = 0usize;
     while at < code.len() {
         let address = base + at as u64;
@@ -28,6 +32,10 @@ pub(super) fn lift_x86_64(code: &[u8], base: u64) -> PcodeFunction {
         lengths.insert(address, length as u64);
         ops.extend(lifted);
         at += length as usize;
+    }
+    // Sequence numbers run through the function, as the pipeline's lift numbers them.
+    for (seq, op) in ops.iter_mut().enumerate() {
+        op.seq_num = seq as u32;
     }
     let blocks = build_cfg_blocks(
         base,

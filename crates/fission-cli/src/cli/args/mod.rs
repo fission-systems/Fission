@@ -100,7 +100,7 @@ pub enum ParsedInvocation {
     /// The runtime module that `decomp --lang python` output imports
     Runtime(RuntimeArgs),
     /// A Model Context Protocol server on stdio
-    Mcp,
+    Mcp(McpArgs),
     /// The SLEIGH language IDs this build can lift
     Languages(LanguagesArgs),
     /// Call one function in the emulator with chosen arguments
@@ -704,10 +704,28 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Runtime(RuntimeArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
-        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, quotient, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
-        after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  fission_cli --resource-root /opt/fission/share/fission mcp"
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). `--tools static` offers only the 22 tools that inspect and decompile: verify, call, sandbox, fuzz and patch are left out, so no tool runs guest code, not even in the emulator, and none writes a file. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
+        after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  claude mcp add fission-static -- fission_cli mcp --tools static\n  fission_cli --resource-root /opt/fission/share/fission mcp"
     )]
-    Mcp,
+    Mcp(McpArgs),
+}
+
+/// Which tools `fission_cli mcp` offers.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpToolSet {
+    /// Every tool
+    #[default]
+    All,
+    /// Static inspection and decompilation only: no tool runs guest code, not even in Fission's emulator, and none writes a file (no verify, call, sandbox, fuzz or patch)
+    Static,
+}
+
+/// `fission_cli mcp`: serve tools to AI agents over stdio.
+#[derive(Args, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct McpArgs {
+    /// Which tools to offer
+    #[arg(long, value_enum, value_name = "SET", default_value_t = McpToolSet::All)]
+    pub tools: McpToolSet,
 }
 
 // ── Verify subcommand types ────────────────────────────────────────────────
@@ -2076,7 +2094,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Schema(_) => ("schema", "schema"),
         ParsedInvocation::Skill(_) => ("skill", "skill"),
         ParsedInvocation::Runtime(_) => ("runtime", "runtime"),
-        ParsedInvocation::Mcp => ("mcp", "mcp"),
+        ParsedInvocation::Mcp(_) => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
@@ -2468,7 +2486,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
                 CliCommand::Skill(skill) => return ParsedInvocation::Skill(skill),
                 CliCommand::Runtime(runtime) => return ParsedInvocation::Runtime(runtime),
-                CliCommand::Mcp => return ParsedInvocation::Mcp,
+                CliCommand::Mcp(mcp) => return ParsedInvocation::Mcp(mcp),
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
                 }
@@ -2534,7 +2552,7 @@ mod tests {
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Skill(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Runtime(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Mcp(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
@@ -3435,5 +3453,34 @@ mod tests {
             "0x1234",
         ]);
         assert_eq!(graph.callgraph_function, Some(0x1234));
+    }
+
+    /// `mcp` offers every tool by default; `--tools static` (before or after
+    /// a global flag) selects the static set, and an unknown set is refused
+    /// rather than read as "all".
+    #[test]
+    fn mcp_offers_every_tool_unless_asked_for_the_static_set() {
+        let tool_set = |args: &[&str]| {
+            let ParsedInvocation::Mcp(mcp) = parse_oneshot_args_from(args.iter().copied()) else {
+                panic!("mcp invocation expected: {args:?}");
+            };
+            mcp.tools
+        };
+        assert_eq!(tool_set(&["fission_cli", "mcp"]), McpToolSet::All);
+        assert_eq!(
+            tool_set(&["fission_cli", "mcp", "--tools", "all"]),
+            McpToolSet::All
+        );
+        assert_eq!(
+            tool_set(&["fission_cli", "--no-db", "mcp", "--tools", "static"]),
+            McpToolSet::Static
+        );
+        assert_eq!(
+            tool_set(&["fission_cli", "mcp", "--tools=static", "--no-db"]),
+            McpToolSet::Static
+        );
+        let err = CliArgs::try_parse_from(["fission_cli", "mcp", "--tools", "readonly"])
+            .expect_err("unknown tool set");
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
     }
 }

@@ -11,8 +11,7 @@
 //!
 //! This module scans all `.ldefs` files under `languages_root` and builds a flat
 //! `HashMap<(language_id, compiler_spec_id), cspec_filename>` index.  The index is
-//! computed once and cached globally, together with the `language_id` -> `.slaspec`
-//! index that the same files give: one pass over the tree fills both.
+//! computed once and cached globally.
 //!
 //! Unlike the previous stem-guessing approach, this gives us **exact** file names for
 //! every `(language_id, compiler_spec_id)` pair supported by Ghidra — including all
@@ -21,7 +20,7 @@
 use crate::HashMap;
 use fission_core::resource_fs as rfs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// `(language_id, compiler_spec_id)` → relative `.cspec` filename stem (no extension).
 ///
@@ -73,27 +72,58 @@ impl LdefsEntry {
 
 // ── Global per-root cache ────────────────────────────────────────────────────
 
-/// `language_id` → absolute path to the checked-in `.slaspec` entry file.
-pub type LanguageSlaspecIndex = HashMap<String, PathBuf>;
-
-/// Both indexes of one `languages_root`. A half with no entry is one the
-/// cache does not hold.
-#[derive(Clone, Default)]
-struct SharedIndexes {
+struct CombinedLdefsEntry {
     ldefs: Arc<LdefsIndex>,
     slaspec: Arc<LanguageSlaspecIndex>,
 }
 
-static LANGUAGE_INDEX_CACHE: OnceLock<RwLock<HashMap<PathBuf, SharedIndexes>>> = OnceLock::new();
-/// Held across a scan, so that callers arriving together read the tree once.
-static LANGUAGE_INDEX_SCAN: Mutex<()> = Mutex::new(());
+type CombinedLdefsCache = HashMap<PathBuf, CombinedLdefsEntry>;
+
+static COMBINED_LDEFS_CACHE: OnceLock<RwLock<CombinedLdefsCache>> = OnceLock::new();
+
+/// `language_id` → absolute path to the checked-in `.slaspec` entry file.
+pub type LanguageSlaspecIndex = HashMap<String, PathBuf>;
+
+fn global_combined_ldefs_indexes(
+    languages_root: &Path,
+) -> (Arc<LdefsIndex>, Arc<LanguageSlaspecIndex>) {
+    let Ok(canonical) = rfs::canonicalize(languages_root) else {
+        return (Arc::new(HashMap::default()), Arc::new(HashMap::default()));
+    };
+    if !rfs::is_dir(&canonical) {
+        return (Arc::new(HashMap::default()), Arc::new(HashMap::default()));
+    }
+    let cache = COMBINED_LDEFS_CACHE.get_or_init(|| RwLock::new(HashMap::default()));
+    if let Ok(guard) = cache.read()
+        && let Some(hit) = guard.get(&canonical)
+    {
+        return (Arc::clone(&hit.ldefs), Arc::clone(&hit.slaspec));
+    }
+    let (ldefs, slaspec) = build_combined_ldefs_indexes(&canonical);
+    let ldefs = Arc::new(ldefs);
+    let slaspec = Arc::new(slaspec);
+    // Do not cache empty scans so subsequent calls with a populated root succeed cleanly.
+    if ldefs.is_empty() && slaspec.is_empty() {
+        return (ldefs, slaspec);
+    }
+    if let Ok(mut guard) = cache.write() {
+        let entry = guard
+            .entry(canonical)
+            .or_insert_with(|| CombinedLdefsEntry {
+                ldefs: Arc::clone(&ldefs),
+                slaspec: Arc::clone(&slaspec),
+            });
+        return (Arc::clone(&entry.ldefs), Arc::clone(&entry.slaspec));
+    }
+    (ldefs, slaspec)
+}
 
 /// Return (or build and cache) the global `language_id` → `.slaspec` index for `languages_root`.
 ///
 /// Keyed by canonical `languages_root` path; non-existent directories and empty scans
 /// are not cached so transient path mistakes never poison later calls.
 pub fn global_language_slaspec_index(languages_root: &Path) -> Arc<LanguageSlaspecIndex> {
-    shared_indexes(languages_root, |found| !found.slaspec.is_empty()).slaspec
+    global_combined_ldefs_indexes(languages_root).1
 }
 
 /// Return (or build and cache) the global `.ldefs` index for `languages_root`.
@@ -101,74 +131,54 @@ pub fn global_language_slaspec_index(languages_root: &Path) -> Arc<LanguageSlasp
 /// Keyed by canonical `languages_root` path; non-existent directories and empty scans
 /// are not cached so subsequent calls with a valid `languages_root` succeed cleanly.
 pub fn global_ldefs_index(languages_root: &Path) -> Arc<LdefsIndex> {
-    shared_indexes(languages_root, |found| !found.ldefs.is_empty()).ldefs
-}
-
-/// The indexes of `languages_root`, from the cache when it holds the half
-/// `holds_wanted` asks about and from one scan of the tree otherwise.
-///
-/// Both indexes come from the same `.ldefs` files, so the scan that answers
-/// the first question about a root also answers the other one: a process
-/// lists the tree and reads each file once, whichever index it asks for
-/// first. Each half is kept from the first scan that finds an entry for it
-/// and is never replaced afterwards.
-fn shared_indexes(
-    languages_root: &Path,
-    holds_wanted: fn(&SharedIndexes) -> bool,
-) -> SharedIndexes {
-    let Ok(canonical) = rfs::canonicalize(languages_root) else {
-        return SharedIndexes::default();
-    };
-    if !rfs::is_dir(&canonical) {
-        return SharedIndexes::default();
-    }
-    let cache = LANGUAGE_INDEX_CACHE.get_or_init(|| RwLock::new(HashMap::default()));
-    let cached = || {
-        let guard = cache.read().ok()?;
-        guard
-            .get(&canonical)
-            .filter(|found| holds_wanted(found))
-            .cloned()
-    };
-    if let Some(hit) = cached() {
-        return hit;
-    }
-    // Whoever waited here for another caller's scan finds its result.
-    let _scan = LANGUAGE_INDEX_SCAN
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(hit) = cached() {
-        return hit;
-    }
-    let (ldefs, slaspec) = build_language_indexes(&canonical);
-    let built = SharedIndexes {
-        ldefs: Arc::new(ldefs),
-        slaspec: Arc::new(slaspec),
-    };
-    if built.ldefs.is_empty() && built.slaspec.is_empty() {
-        return built;
-    }
-    let Ok(mut guard) = cache.write() else {
-        return built;
-    };
-    let kept = guard.entry(canonical).or_default();
-    if kept.ldefs.is_empty() {
-        kept.ldefs = built.ldefs;
-    }
-    if kept.slaspec.is_empty() {
-        kept.slaspec = built.slaspec;
-    }
-    kept.clone()
+    global_combined_ldefs_indexes(languages_root).0
 }
 
 // ── Builder ───────────────────────────────────────────────────────────────────
 
+fn build_combined_ldefs_indexes(languages_root: &Path) -> (LdefsIndex, LanguageSlaspecIndex) {
+    let mut ldefs = HashMap::default();
+    let mut slaspec = HashMap::default();
+    if let Ok(entries) = rfs::read_dir(languages_root) {
+        for dir in entries {
+            if rfs::is_dir(&dir) {
+                scan_processor_dir_combined(&dir, &mut ldefs, &mut slaspec);
+            }
+        }
+    }
+    (ldefs, slaspec)
+}
+
+fn scan_processor_dir_combined(
+    dir: &Path,
+    ldefs: &mut LdefsIndex,
+    slaspec: &mut LanguageSlaspecIndex,
+) {
+    let Ok(entries) = rfs::read_dir(dir) else {
+        return;
+    };
+    for path in entries {
+        if rfs::is_dir(&path) {
+            scan_processor_dir_combined(&path, ldefs, slaspec);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("ldefs") {
+            if let Ok(contents) = rfs::read_to_string(&path) {
+                parse_ldefs_into_index(&contents, dir, ldefs);
+                parse_ldefs_slaspec_into_index(&contents, dir, slaspec);
+            }
+        }
+    }
+}
+
 /// Scan `languages_root` for all `.ldefs` files and return the full index.
 pub fn build_ldefs_index(languages_root: &Path) -> LdefsIndex {
     let mut index = HashMap::default();
-    for_each_ldefs_file(languages_root, &mut |contents, dir| {
-        parse_ldefs_into_index(contents, dir, &mut index);
-    });
+    if let Ok(entries) = rfs::read_dir(languages_root) {
+        for dir in entries {
+            if rfs::is_dir(&dir) {
+                scan_processor_dir(&dir, &mut index);
+            }
+        }
+    }
     index
 }
 
@@ -176,58 +186,26 @@ pub fn build_ldefs_index(languages_root: &Path) -> LdefsIndex {
 /// to its `.slaspec` file path.
 pub fn build_language_slaspec_index(languages_root: &Path) -> LanguageSlaspecIndex {
     let mut index = HashMap::default();
-    for_each_ldefs_file(languages_root, &mut |contents, dir| {
-        parse_ldefs_slaspec_into_index(contents, dir, &mut index);
-    });
+    if let Ok(entries) = rfs::read_dir(languages_root) {
+        for dir in entries {
+            if rfs::is_dir(&dir) {
+                scan_processor_dir_for_slaspec(&dir, &mut index);
+            }
+        }
+    }
     index
 }
 
-/// [`build_ldefs_index`] and [`build_language_slaspec_index`] from one pass
-/// over the tree: every `.ldefs` file is listed and read once and feeds both.
-fn build_language_indexes(languages_root: &Path) -> (LdefsIndex, LanguageSlaspecIndex) {
-    let mut ldefs = HashMap::default();
-    let mut slaspec = HashMap::default();
-    for_each_ldefs_file(languages_root, &mut |contents, dir| {
-        parse_ldefs_into_index(contents, dir, &mut ldefs);
-        parse_ldefs_slaspec_into_index(contents, dir, &mut slaspec);
-    });
-    (ldefs, slaspec)
-}
-
-/// Call `visit` with the contents and the directory of every `.ldefs` file
-/// in a processor directory of `languages_root`, at any depth, in path order.
-///
-/// A file directly in `languages_root` belongs to no processor and is not
-/// visited. The order is part of the result: a language ID that two files
-/// declare resolves to the later one.
-///
-/// The kind of an entry comes with its directory's listing
-/// (`read_dir_kinds`), so the walk asks the file system once per directory
-/// rather than once more per entry.
-fn for_each_ldefs_file(languages_root: &Path, visit: &mut dyn FnMut(&str, &Path)) {
-    #[cfg(test)]
-    tests::record_scan(languages_root);
-    let Ok(entries) = rfs::read_dir_kinds(languages_root) else {
+fn scan_processor_dir_for_slaspec(dir: &Path, index: &mut LanguageSlaspecIndex) {
+    let Ok(entries) = rfs::read_dir(dir) else {
         return;
     };
-    for (dir, is_dir) in entries {
-        if is_dir {
-            visit_processor_dir(&dir, visit);
-        }
-    }
-}
-
-fn visit_processor_dir(dir: &Path, visit: &mut dyn FnMut(&str, &Path)) {
-    let Ok(entries) = rfs::read_dir_kinds(dir) else {
-        return;
-    };
-    for (path, is_dir) in entries {
-        if is_dir {
-            // Recurse into subdirectories (e.g. Toy/old/v01stuff/)
-            visit_processor_dir(&path, visit);
+    for path in entries {
+        if rfs::is_dir(&path) {
+            scan_processor_dir_for_slaspec(&path, index);
         } else if path.extension().and_then(|e| e.to_str()) == Some("ldefs") {
             if let Ok(contents) = rfs::read_to_string(&path) {
-                visit(&contents, dir);
+                parse_ldefs_slaspec_into_index(&contents, dir, index);
             }
         }
     }
@@ -279,6 +257,22 @@ fn parse_ldefs_slaspec_into_index(contents: &str, dir: &Path, index: &mut Langua
 fn slafile_to_slaspec_path(dir: &Path, slafile: &str) -> PathBuf {
     let stem = slafile.strip_suffix(".sla").unwrap_or(slafile);
     dir.join(format!("{stem}.slaspec"))
+}
+
+fn scan_processor_dir(dir: &Path, index: &mut LdefsIndex) {
+    let Ok(entries) = rfs::read_dir(dir) else {
+        return;
+    };
+    for path in entries {
+        if rfs::is_dir(&path) {
+            // Recurse into subdirectories (e.g. Toy/old/v01stuff/)
+            scan_processor_dir(&path, index);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("ldefs") {
+            if let Ok(contents) = rfs::read_to_string(&path) {
+                parse_ldefs_into_index(&contents, dir, index);
+            }
+        }
+    }
 }
 
 /// State machine parser for a single `.ldefs` file.
@@ -515,417 +509,6 @@ fn extract_attr<'a>(segment: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Barrier;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// The root of every walk [`for_each_ldefs_file`] made in this process.
-    static SCANS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-    pub(super) fn record_scan(languages_root: &Path) {
-        SCANS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(languages_root.to_path_buf());
-    }
-
-    /// How many times the tree under `languages_root` has been walked.
-    fn scans_of(languages_root: &Path) -> usize {
-        let wanted = std::fs::canonicalize(languages_root).unwrap();
-        SCANS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .filter(|root| std::fs::canonicalize(root).ok().as_deref() == Some(wanted.as_path()))
-            .count()
-    }
-
-    /// A directory of its own for one test, removed when the test ends.
-    struct ScratchTree(PathBuf);
-
-    impl ScratchTree {
-        fn new(tag: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "fission-cspec-ldefs-{tag}-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-
-        fn path(&self, relative: &str) -> PathBuf {
-            self.0.join(relative)
-        }
-
-        fn write(&self, relative: &str, contents: impl AsRef<[u8]>) {
-            let path = self.path(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, contents).unwrap();
-        }
-    }
-
-    impl Drop for ScratchTree {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// One `<language>` with a `.sla` image and a gcc compiler spec.
-    fn language_ldefs(language_id: &str, stem: &str) -> String {
-        format!(
-            r#"<language_definitions>
-  <language id="{language_id}" processorspec="{stem}.pspec" slafile="{stem}.sla">
-    <compiler name="gcc" spec="{stem}.cspec" id="gcc"/>
-  </language>
-</language_definitions>"#
-        )
-    }
-
-    /// The walk as each index made it on its own before the two were merged:
-    /// a listing, then one `is_dir` question per entry.
-    fn reference_walk(languages_root: &Path, visit: &mut dyn FnMut(&str, &Path)) {
-        fn scan(dir: &Path, visit: &mut dyn FnMut(&str, &Path)) {
-            let Ok(entries) = rfs::read_dir(dir) else {
-                return;
-            };
-            for path in entries {
-                if rfs::is_dir(&path) {
-                    scan(&path, visit);
-                } else if path.extension().and_then(|e| e.to_str()) == Some("ldefs") {
-                    if let Ok(contents) = rfs::read_to_string(&path) {
-                        visit(&contents, dir);
-                    }
-                }
-            }
-        }
-        if let Ok(entries) = rfs::read_dir(languages_root) {
-            for dir in entries {
-                if rfs::is_dir(&dir) {
-                    scan(&dir, visit);
-                }
-            }
-        }
-    }
-
-    fn reference_ldefs_index(languages_root: &Path) -> LdefsIndex {
-        let mut index = HashMap::default();
-        reference_walk(languages_root, &mut |contents, dir| {
-            parse_ldefs_into_index(contents, dir, &mut index);
-        });
-        index
-    }
-
-    fn reference_slaspec_index(languages_root: &Path) -> LanguageSlaspecIndex {
-        let mut index = HashMap::default();
-        reference_walk(languages_root, &mut |contents, dir| {
-            parse_ldefs_slaspec_into_index(contents, dir, &mut index);
-        });
-        index
-    }
-
-    type LdefsRow = (
-        String,
-        String,
-        PathBuf,
-        String,
-        Option<String>,
-        Option<String>,
-    );
-
-    /// Every field of every entry, in key order.
-    fn ldefs_rows(index: &LdefsIndex) -> Vec<LdefsRow> {
-        let mut rows: Vec<LdefsRow> = index
-            .iter()
-            .map(|((language_id, compiler_id), entry)| {
-                (
-                    language_id.clone(),
-                    compiler_id.clone(),
-                    entry.language_dir.clone(),
-                    entry.cspec_filename.clone(),
-                    entry.pspec_filename.clone(),
-                    entry.dwarf_mapping_filename.clone(),
-                )
-            })
-            .collect();
-        rows.sort();
-        rows
-    }
-
-    fn slaspec_rows(index: &LanguageSlaspecIndex) -> Vec<(String, PathBuf)> {
-        let mut rows: Vec<(String, PathBuf)> = index
-            .iter()
-            .map(|(language_id, slaspec)| (language_id.clone(), slaspec.clone()))
-            .collect();
-        rows.sort();
-        rows
-    }
-
-    fn ldefs_key(language_id: &str, compiler_id: &str) -> (String, String) {
-        (language_id.to_string(), compiler_id.to_string())
-    }
-
-    /// A file a link points at, or nothing where links cannot be made.
-    fn link(target: &Path, link: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, link).unwrap();
-            true
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (target, link);
-            false
-        }
-    }
-
-    /// The merged walk visits the files the two separate walks visited, in
-    /// their order: nested directories and links are followed, a file beside
-    /// the processor directories and a file that is not text are left out,
-    /// and of two files declaring one language the later path wins.
-    #[test]
-    fn one_walk_builds_the_indexes_the_two_separate_walks_built() {
-        let tree = ScratchTree::new("differential");
-        let root = tree.path("languages");
-        tree.write(
-            "languages/top.ldefs",
-            language_ldefs("Top:LE:32:default", "top"),
-        );
-        tree.write(
-            "languages/Alpha/alpha.ldefs",
-            language_ldefs("Dup:LE:32:default", "alpha"),
-        );
-        tree.write(
-            "languages/Beta/beta.ldefs",
-            language_ldefs("Dup:LE:32:default", "beta"),
-        );
-        tree.write(
-            "languages/Beta/old/v1/nested.ldefs",
-            language_ldefs("Nested:BE:16:default", "nested"),
-        );
-        tree.write(
-            "languages/Beta/notes.txt",
-            language_ldefs("Txt:LE:8:default", "txt"),
-        );
-        tree.write("languages/Gamma/binary.ldefs", [0xff_u8, 0xfe, 0x00, 0x80]);
-        tree.write("languages/Gamma/empty.ldefs", "");
-        tree.write(
-            "outside/Delta/delta.ldefs",
-            language_ldefs("LinkedDir:LE:32:default", "delta"),
-        );
-        tree.write(
-            "outside/epsilon.ldefs",
-            language_ldefs("LinkedFile:LE:32:default", "epsilon"),
-        );
-        let linked = link(&tree.path("outside/Delta"), &root.join("Linked"))
-            && link(
-                &tree.path("outside/epsilon.ldefs"),
-                &root.join("Alpha/epsilon.ldefs"),
-            );
-
-        let ldefs = build_ldefs_index(&root);
-        let slaspec = build_language_slaspec_index(&root);
-        assert_eq!(
-            ldefs_rows(&ldefs),
-            ldefs_rows(&reference_ldefs_index(&root))
-        );
-        assert_eq!(
-            slaspec_rows(&slaspec),
-            slaspec_rows(&reference_slaspec_index(&root))
-        );
-        let (both_ldefs, both_slaspec) = build_language_indexes(&root);
-        assert_eq!(ldefs_rows(&both_ldefs), ldefs_rows(&ldefs));
-        assert_eq!(slaspec_rows(&both_slaspec), slaspec_rows(&slaspec));
-
-        let mut languages: Vec<&str> = slaspec.keys().map(String::as_str).collect();
-        languages.sort_unstable();
-        let mut expected = vec!["Dup:LE:32:default", "Nested:BE:16:default"];
-        if linked {
-            expected.extend(["LinkedDir:LE:32:default", "LinkedFile:LE:32:default"]);
-            expected.sort_unstable();
-        }
-        assert_eq!(languages, expected);
-        assert_eq!(ldefs.len(), expected.len());
-
-        assert_eq!(
-            ldefs[&ldefs_key("Dup:LE:32:default", "gcc")].cspec_path(),
-            root.join("Beta/beta.cspec"),
-            "of two files declaring one language, the later path wins"
-        );
-        assert_eq!(slaspec["Dup:LE:32:default"], root.join("Beta/beta.slaspec"));
-        assert_eq!(
-            slaspec["Nested:BE:16:default"],
-            root.join("Beta/old/v1/nested.slaspec")
-        );
-        if linked {
-            assert_eq!(
-                slaspec["LinkedDir:LE:32:default"],
-                root.join("Linked/delta.slaspec")
-            );
-            assert_eq!(
-                slaspec["LinkedFile:LE:32:default"],
-                root.join("Alpha/epsilon.slaspec")
-            );
-        }
-    }
-
-    /// On the spec tree the crate ships, the merged walk gives both indexes
-    /// exactly as the two separate walks gave them.
-    #[test]
-    fn one_walk_agrees_with_the_two_separate_walks_on_the_spec_tree() {
-        let languages_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("crates/fission-sleigh/specs/languages");
-        assert!(
-            languages_root.is_dir(),
-            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
-            languages_root.display()
-        );
-
-        let (ldefs, slaspec) = build_language_indexes(&languages_root);
-        assert!(ldefs.len() > 50, "{} ldefs entries", ldefs.len());
-        assert!(slaspec.len() > 50, "{} slaspec entries", slaspec.len());
-        assert_eq!(
-            ldefs_rows(&ldefs),
-            ldefs_rows(&reference_ldefs_index(&languages_root))
-        );
-        assert_eq!(
-            slaspec_rows(&slaspec),
-            slaspec_rows(&reference_slaspec_index(&languages_root))
-        );
-        assert_eq!(
-            ldefs_rows(&build_ldefs_index(&languages_root)),
-            ldefs_rows(&ldefs)
-        );
-        assert_eq!(
-            slaspec_rows(&build_language_slaspec_index(&languages_root)),
-            slaspec_rows(&slaspec)
-        );
-    }
-
-    /// Whichever global index a process asks for first, the scan that
-    /// answers it also fills the other one: the tree is walked once.
-    #[test]
-    fn one_scan_answers_both_global_indexes() {
-        let ldefs_first = ScratchTree::new("ldefs-first");
-        ldefs_first.write("Toy/toy.ldefs", language_ldefs("Toy:LE:32:first", "toy"));
-        let root = &ldefs_first.0;
-        assert_eq!(scans_of(root), 0);
-        let ldefs = global_ldefs_index(root);
-        assert_eq!(scans_of(root), 1);
-        let slaspec = global_language_slaspec_index(root);
-        assert_eq!(scans_of(root), 1, "the second index walked the tree again");
-        let canonical = std::fs::canonicalize(root).unwrap();
-        assert_eq!(
-            ldefs[&ldefs_key("Toy:LE:32:first", "gcc")].cspec_path(),
-            canonical.join("Toy/toy.cspec")
-        );
-        assert_eq!(
-            slaspec["Toy:LE:32:first"],
-            canonical.join("Toy/toy.slaspec")
-        );
-        assert!(Arc::ptr_eq(&ldefs, &global_ldefs_index(root)));
-        assert!(Arc::ptr_eq(&slaspec, &global_language_slaspec_index(root)));
-        assert_eq!(scans_of(root), 1);
-
-        let slaspec_first = ScratchTree::new("slaspec-first");
-        slaspec_first.write("Toy/toy.ldefs", language_ldefs("Toy:LE:32:second", "toy"));
-        let root = &slaspec_first.0;
-        let slaspec = global_language_slaspec_index(root);
-        assert_eq!(scans_of(root), 1);
-        let ldefs = global_ldefs_index(root);
-        assert_eq!(scans_of(root), 1, "the second index walked the tree again");
-        assert!(slaspec.contains_key("Toy:LE:32:second"));
-        assert!(ldefs.contains_key(&ldefs_key("Toy:LE:32:second", "gcc")));
-        assert!(!ldefs.contains_key(&ldefs_key("Toy:LE:32:first", "gcc")));
-    }
-
-    /// A half that came back with no entry is not kept, so a later call
-    /// scans again and sees the tree as it is then; a half that is kept is
-    /// not replaced by that later scan.
-    #[test]
-    fn a_half_with_no_entry_is_scanned_for_again_and_a_kept_half_stays() {
-        let tree = ScratchTree::new("empty-half");
-        // No `slafile`: an entry for the ldefs index, none for the other.
-        tree.write(
-            "Toy/toy.ldefs",
-            r#"<language_definitions><language id="Toy:LE:32:bare" processorspec="toy.pspec" spec="toy.cspec"/></language_definitions>"#,
-        );
-        let root = &tree.0;
-
-        let first = global_ldefs_index(root);
-        assert!(first.contains_key(&ldefs_key("Toy:LE:32:bare", "default")));
-        assert_eq!(scans_of(root), 1);
-        assert!(global_language_slaspec_index(root).is_empty());
-        assert_eq!(scans_of(root), 2);
-        assert!(global_language_slaspec_index(root).is_empty());
-        assert_eq!(scans_of(root), 3, "an index with no entry was kept");
-
-        tree.write("Toy/zed.ldefs", language_ldefs("Zed:LE:32:late", "zed"));
-        let slaspec = global_language_slaspec_index(root);
-        assert!(slaspec.contains_key("Zed:LE:32:late"));
-        assert_eq!(scans_of(root), 4);
-        assert!(Arc::ptr_eq(&slaspec, &global_language_slaspec_index(root)));
-        assert_eq!(scans_of(root), 4);
-
-        let second = global_ldefs_index(root);
-        assert!(
-            Arc::ptr_eq(&first, &second),
-            "a later scan replaced the index callers already hold"
-        );
-        assert!(!second.contains_key(&ldefs_key("Zed:LE:32:late", "gcc")));
-        assert_eq!(scans_of(root), 4);
-    }
-
-    /// Threads that ask for the indexes of one root at the same moment get
-    /// the result of a single scan.
-    #[test]
-    fn callers_that_arrive_together_scan_the_tree_once() {
-        const THREADS: usize = 8;
-        let tree = ScratchTree::new("together");
-        for processor in 0..48 {
-            tree.write(
-                &format!("P{processor:02}/p.ldefs"),
-                language_ldefs(&format!("P{processor:02}:LE:32:default"), "p"),
-            );
-        }
-        let root = &tree.0;
-
-        let barrier = Barrier::new(THREADS);
-        let (ldefs, slaspec) = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..THREADS)
-                .map(|thread| {
-                    let barrier = &barrier;
-                    scope.spawn(move || {
-                        barrier.wait();
-                        if thread % 2 == 0 {
-                            (Some(global_ldefs_index(root)), None)
-                        } else {
-                            (None, Some(global_language_slaspec_index(root)))
-                        }
-                    })
-                })
-                .collect();
-            let mut ldefs = Vec::new();
-            let mut slaspec = Vec::new();
-            for handle in handles {
-                let (one_ldefs, one_slaspec) = handle.join().unwrap();
-                ldefs.extend(one_ldefs);
-                slaspec.extend(one_slaspec);
-            }
-            (ldefs, slaspec)
-        });
-
-        assert_eq!(scans_of(root), 1);
-        assert_eq!(ldefs.len() + slaspec.len(), THREADS);
-        assert_eq!(ldefs[0].len(), 48);
-        assert_eq!(slaspec[0].len(), 48);
-        assert!(ldefs.iter().all(|index| Arc::ptr_eq(index, &ldefs[0])));
-        assert!(slaspec.iter().all(|index| Arc::ptr_eq(index, &slaspec[0])));
-    }
 
     #[test]
     fn parse_aarch64_ldefs() {

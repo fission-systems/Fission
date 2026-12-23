@@ -123,11 +123,13 @@ impl FidDatabaseSet {
             // `.fidbf` has to be decoded and indexed in full first, 65ms before
             // the first query. Language is checked the same way in both, from
             // library rows, which the lazy form reads once on open.
-            if let Some(lazy) = LazyFidDatabase::open(&path) {
-                if language_id.is_none_or(|id| lazy.has_language(id)) {
+            match LazyFidDatabase::open_for_language(&path, language_id) {
+                crate::fidbf::fpk_store::OpenFidOutcome::Opened(lazy) => {
                     databases.push(FidDatabase::Lazy(lazy));
+                    continue;
                 }
-                continue;
+                crate::fidbf::fpk_store::OpenFidOutcome::SkippedLanguage => continue,
+                crate::fidbf::fpk_store::OpenFidOutcome::Unavailable => {}
             }
             match parse_fidbf(&path) {
                 Ok(database) => {

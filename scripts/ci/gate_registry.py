@@ -29,15 +29,19 @@ GATES = (
     Gate("run_pass_gate", (("non_docs",),), ("pass-gate-lint",)),
     Gate("run_script_checks", (("workflows",), ("scripts",), ("security",), ("dispatch",)), ("script-checks",)),
     Gate("run_actionlint", (("workflows",), ("dispatch",)), parent="run_script_checks"),
-    Gate("run_tests", (("rust",), ("workflows",)), ("test-linux",)),
+    # premerge_definition: base-vs-head waits for these tests to succeed.
+    Gate("run_tests", (("rust",), ("premerge_definition",), ("test_lane_match",)), ("test-linux",)),
     Gate("run_debugger_tests", (("native",),), ("test-linux-debugger",)),
-    Gate("run_cli_smoke", (("workflows",),), ("cli-smoke-linux",), "fission-cli"),
-    Gate("run_wasm", (("rust",), ("workflows",)), ("wasm",)),
+    Gate("run_cli_smoke", (("cli_smoke_match",),), ("cli-smoke-linux",), "fission-cli"),
+    # Any crate in the module's graph can reach for a process, a thread or a
+    # file path the wasm target does not have.
+    Gate("run_wasm", (("built_rust",), ("wasm_match",)), ("wasm",)),
     Gate("run_macos_test", (("rust", "after_merge_or_dispatch"),), ("test-macos",)),
     Gate("run_platform_debugger", (("native", "before_merge"),), ("platform-debugger",)),
     Gate("run_solver_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "solver_match")), ("solver-diff",)),
     Gate("run_native_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "native_diff_match")), ("native-diff",)),
     Gate("run_decode_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "decode_diff_match")), ("decode-diff",)),
+    Gate("run_qemu_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "qemu_diff_match")), ("qemu-diff",)),
     Gate("run_loader_fixtures", (("loader_fixtures",),), ("loader-fixtures", "loader-fixtures-macos")),
     Gate("run_decomp_corpus", (("decomp_corpus",),), ("decomp-corpus",)),
     Gate("run_verify_gate", (("verify_gate",),), ("verify-gate",)),

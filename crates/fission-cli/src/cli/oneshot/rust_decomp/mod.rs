@@ -1157,6 +1157,7 @@ fn run_with_functions(
         // A comment in the language printed, so the text stays valid.
         let comment = match cli.output_language {
             fission_decompiler::OutputLanguage::Python => "#",
+            fission_decompiler::OutputLanguage::LlvmIr => ";",
             _ => "//",
         };
         let rule = format!("{comment} ============================================\n");

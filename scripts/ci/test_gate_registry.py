@@ -44,8 +44,12 @@ class GateRegistryTests(unittest.TestCase):
             (["docs/index.md"], "pull_request", "docs", {"run_doc_checks"}),
             (["README.md"], "push", "docs", {"run_doc_checks", "run_lint"}),
             (["scripts/ci/gate_registry.py"], "pull_request", "ci",
+             {"run_pass_gate", "run_script_checks", "run_actionlint", "run_tests"}),
+            # The one workflow every Rust lane is defined in.
+            ([".github/workflows/ci.yml"], "pull_request", "ci",
              {"run_pass_gate", "run_script_checks", "run_actionlint", "run_tests",
-              "run_cli_smoke", "run_wasm"}),
+              "run_cli_smoke", "run_wasm", "run_doc_checks", "run_replay_checks",
+              "run_sleigh_series", "run_sccache_fallback"}),
             (["unknown.bin"], "merge_group", "rust",
              {"run_security", "run_lint", "run_pass_gate", "run_tests", "run_wasm"}),
         ]
@@ -60,7 +64,7 @@ class GateRegistryTests(unittest.TestCase):
         _, flags = plan(["Cargo.lock"], "merge_group")
         for flag in ("run_security", "run_advisories", "run_lint", "run_tests",
                      "run_debugger_tests", "run_platform_debugger", "run_solver_diff",
-                     "run_native_diff", "run_decode_diff", "run_loader_fixtures",
+                     "run_native_diff", "run_decode_diff", "run_qemu_diff", "run_loader_fixtures",
                      "run_decomp_corpus", "run_verify_gate", "run_single_binary",
                      "run_release_cli", "run_wasm"):
             self.assertTrue(flags[flag], flag)
@@ -83,7 +87,8 @@ class GateRegistryTests(unittest.TestCase):
         self.assertEqual(records["run_cli_smoke"]["path_reasons"], [])
         self.assertIn("cli-smoke-linux", result["required_jobs"])
         self.assertEqual(records["run_interactive_runtime_tests"]["parent_flag"], "run_tests")
-        self.assertEqual(result["test_partitions"], 1)
+        # The set includes fission-cli, whose suites run as two jobs.
+        self.assertEqual(result["test_partitions"], 2)
 
     def test_docs_only_explanation_does_not_resolve_cargo(self):
         result = explain(["docs/index.md"], "pull_request", {}, ROOT)

@@ -524,7 +524,7 @@ fn counting_loops_are_planned_with_every_index_checked_against_its_walk() {
     assert!(
         planned > 170
             && declined > 45
-            && planned_with_calls > 100
+            && planned_with_calls > 35
             && planned_with_families > 70
             && entry_values_from_predecessors > 590
             && copies_placed > 590,

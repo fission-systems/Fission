@@ -310,6 +310,14 @@ impl SsaEmissionPlan {
     }
 }
 
+/// See [`PreviewBuilder::ssa_register_state_at`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SsaRegisterState {
+    Value,
+    CallResult,
+    Mixed,
+}
+
 impl<'a> PreviewBuilder<'a> {
     /// The branch conditions the prelude lowered for per-edge copy snapshots
     /// (`bVarN = condition` is emitted from them).
@@ -348,17 +356,31 @@ impl<'a> PreviewBuilder<'a> {
             .map(|branch| branch.snapshot.as_str())
     }
 
-    /// Prepare the emission plan for the scalar SSA `checked` vouches for.
+    /// Adopt the plan for the scalar SSA `checked` vouches for, over every storage it can
+    /// name or, when that plan is refused, the one over temporaries alone. A register the
+    /// plan leaves out keeps its legacy reading; a temporary that crosses blocks has none,
+    /// since only the plan carries the counter of a loop inside one instruction around that
+    /// loop.
     pub(super) fn prepare_checked_ssa_emission(
         &mut self,
         checked: super::ssa_checked::ScalarSsaChecked,
     ) {
-        let mut trial = self.clone();
-        let result = with_isolated_register_origins(|| {
-            Ok::<_, MlilPreviewError>(trial.try_prepare_ssa_emission(checked).then_some(trial))
-        });
-        if let Ok(Some(trial)) = result {
-            *self = trial;
+        let every: fn(&SsaStorageKey) -> bool = |_| true;
+        let temporary: fn(&SsaStorageKey) -> bool = |storage| is_unique_space_id(storage.space_id);
+        for admitted in [every, temporary] {
+            let mut trial = self.clone();
+            let result = with_isolated_register_origins(|| {
+                let planned = trial.try_prepare_ssa_emission(checked, admitted);
+                Ok::<_, MlilPreviewError>(planned.then_some(trial))
+            });
+            if let Ok(Some(trial)) = result {
+                *self = trial;
+                return;
+            }
+            let joins = self.scalar_ssa.phis.values().flatten();
+            if !joins.map(|phi| phi.storage).any(|s| temporary(&s)) {
+                return;
+            }
         }
     }
 
@@ -537,18 +559,10 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether the function makes a call that clobbers ABI slots.
     fn ssa_function_has_clobbering_call(&self) -> bool {
-        self.pcode.blocks.iter().any(|block| {
-            block
-                .ops
-                .iter()
-                .enumerate()
-                .any(|(idx, op)| match op.opcode {
-                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
-                    // Return-target bookkeeping does not clobber ABI slots.
-                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, idx),
-                    _ => false,
-                })
-        })
+        self.pcode
+            .blocks
+            .iter()
+            .any(|block| (0..block.ops.len()).any(|idx| self.ssa_op_is_call_barrier(block, idx)))
     }
 
     /// Every access at an offset the convention leaves unaffected, once each.
@@ -571,12 +585,29 @@ impl<'a> PreviewBuilder<'a> {
         accesses
     }
 
-    fn try_prepare_ssa_emission(&mut self, _checked: super::ssa_checked::ScalarSsaChecked) -> bool {
+    fn try_prepare_ssa_emission(
+        &mut self,
+        _checked: super::ssa_checked::ScalarSsaChecked,
+        admitted: fn(&SsaStorageKey) -> bool,
+    ) -> bool {
+        // Every refusal here discards the plan of the whole function.
+        macro_rules! discard {
+            () => {{
+                if super::debug::preview_builder_diag_enabled() {
+                    eprintln!(
+                        "[DIAG] SSA plan discarded: function={:?} at={}",
+                        self.current_function_name,
+                        line!()
+                    );
+                }
+                return false;
+            }};
+        }
         if !self.irreducible_edges.is_empty()
             || !self.virtual_block_map.is_empty()
             || self.successors != self.heritage_successors
         {
-            return false;
+            discard!();
         }
         #[cfg(any(test, debug_assertions))]
         debug_assert!(
@@ -596,7 +627,7 @@ impl<'a> PreviewBuilder<'a> {
             self.ssa_admitted_storages(false, &facts)
         };
         let use_index = std::rc::Rc::clone(self.ssa_use_index());
-        for storage in candidates {
+        for storage in candidates.into_iter().filter(admitted) {
             let values: Vec<_> = use_index
                 .values_of(&self.scalar_ssa, storage)
                 .cloned()
@@ -621,7 +652,7 @@ impl<'a> PreviewBuilder<'a> {
                     // The plan is prepared on a trial builder, so refusing it
                     // here discards every binding made so far.
                     let Some(name) = name else {
-                        return false;
+                        discard!();
                     };
                     name
                 } else {
@@ -637,7 +668,8 @@ impl<'a> PreviewBuilder<'a> {
                             && matches!(member.definition, SsaValueDefinition::Operation(site)
                                 if self.pcode.blocks[site.block as usize].ops[site.op as usize].opcode == PcodeOpcode::Load)
                     });
-                    let name = if group_bindings.is_empty() {
+                    let is_register = is_register_varnode(&ssa_varnode(storage));
+                    let name = if is_register && group_bindings.is_empty() {
                         self.sla_hw_name(storage.offset, storage.size)
                             .filter(|name| !self.binding_name_exists(name))
                             .unwrap_or_else(|| self.next_unused_temp_binding_name(&ty))
@@ -658,7 +690,9 @@ impl<'a> PreviewBuilder<'a> {
                             initializer: None,
                         },
                     );
-                    record_register_origin(&name, storage.offset, storage.size);
+                    if is_register {
+                        record_register_origin(&name, storage.offset, storage.size);
+                    }
                     group_bindings.insert(high, name.clone());
                     name
                 };
@@ -713,13 +747,13 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if self.ssa_emission.storages.is_empty() {
-            return false;
+            discard!();
         }
         self.ssa_emission.zero_values = self.ssa_zero_values();
         self.prepare_ssa_entry_values();
         self.terminator_cache.clear();
         if !self.prepare_ssa_conditional_copies() {
-            return false;
+            discard!();
         }
         if self
             .ssa_emission
@@ -727,7 +761,7 @@ impl<'a> PreviewBuilder<'a> {
             .is_err()
         {
             // No emitted statement may observe a partially admitted plan.
-            return false;
+            discard!();
         }
         // Validate the actual lowering, including every planned definition's
         // RHS, on the isolated builder. Unsupported materialization must not
@@ -747,7 +781,7 @@ impl<'a> PreviewBuilder<'a> {
             )
         });
         let Ok(Some(dead_pieces)) = valid else {
-            return false;
+            discard!();
         };
         self.ssa_emission.dead_pieces = dead_pieces;
         // Blocks lowered while the plan was being prepared are cached with
@@ -794,9 +828,10 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let tracked =
             SsaTrackedNames::new(names).with_spill_origins(self.ssa_callee_saved_spill_origins());
-        // Defined on entry: the parameters, temps with an initializer, and
-        // global memory read before any write reaches it (memory holds a
-        // value on entry).
+        // Defined on entry: the parameters, float arguments still waiting for
+        // their place among them, temps with an initializer, and global
+        // memory read before any write reaches it (memory holds a value on
+        // entry).
         let seed = tracked.state_of(
             self.params
                 .values()
@@ -804,7 +839,13 @@ impl<'a> PreviewBuilder<'a> {
                 .chain(
                     self.temps
                         .values()
-                        .filter(|binding| binding.initializer.is_some())
+                        .filter(|binding| {
+                            binding.initializer.is_some()
+                                || matches!(
+                                    binding.origin,
+                                    Some(NirBindingOrigin::EntryFloatRegister { .. })
+                                )
+                        })
                         .map(|binding| &binding.name),
                 )
                 .chain(&self.global_entry_read_names),
@@ -888,7 +929,8 @@ impl<'a> PreviewBuilder<'a> {
                 if !ssa_transfer_definitions(&bodies[block], &mut state, &tracked, decision, true) {
                     if super::debug::preview_builder_diag_enabled() {
                         eprintln!(
-                            "[DIAG] SSA initialization declined block={block} edge={successor:?} incoming={:?} body={:?}",
+                            "[DIAG] SSA initialization declined block={block} edge={successor:?} undefined={:?} incoming={:?} body={:?}",
+                            ssa_undefined_reads(&bodies[block], &input, &tracked),
                             tracked.defined_names(&input),
                             bodies[block]
                         );
@@ -1000,24 +1042,78 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    /// Whether a call can reach a Return with nothing on the way writing the
-    /// return piece: the Return's implicit read would then see the value from
-    /// before the call, which the scalar SSA does not know the call replaced.
-    fn ssa_storage_reaches_return_across_call(&self, storage: SsaStorageKey) -> bool {
-        let mut starts = Vec::new();
-        for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
-            for (op_idx, op) in block.ops.iter().enumerate() {
-                let barrier = match op.opcode {
-                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
-                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, op_idx),
-                    _ => false,
-                };
-                if barrier {
-                    starts.push((block_idx, op_idx + 1));
+    /// Whether the operation replaces the registers a call clobbers. The
+    /// scalar SSA has no definition for that.
+    fn ssa_op_is_call_barrier(&self, block: &crate::PcodeBasicBlock, op_idx: usize) -> bool {
+        match block.ops[op_idx].opcode {
+            PcodeOpcode::Call | PcodeOpcode::CallInd => true,
+            // Return-target bookkeeping does not clobber ABI slots.
+            PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, op_idx),
+            _ => false,
+        }
+    }
+
+    /// What last wrote all of a call-clobbered `storage` on the paths into
+    /// `site`: a value the scalar SSA has, a call it does not model, or each
+    /// on some path.
+    fn ssa_register_state_at(
+        &self,
+        storage: SsaStorageKey,
+        site: LoweringSite,
+    ) -> SsaRegisterState {
+        let covers = |vn: &Varnode| {
+            vn.space_id == storage.space_id
+                && vn.offset <= storage.offset
+                && storage.offset + u64::from(storage.size) <= vn.offset + u64::from(vn.size)
+        };
+        let (mut value, mut call) = (false, false);
+        let mut seen = BTreeSet::new();
+        let mut work = vec![(site.block_idx, site.op_idx)];
+        while let Some((block_idx, end)) = work.pop() {
+            let block = &self.pcode.blocks[block_idx];
+            let writer = (0..end.min(block.ops.len())).rev().find_map(|op_idx| {
+                if self.ssa_op_is_call_barrier(block, op_idx) {
+                    Some(true)
+                } else {
+                    let written = block.ops[op_idx].output.as_ref().is_some_and(covers);
+                    written.then_some(false)
+                }
+            });
+            match writer {
+                Some(true) => call = true,
+                Some(false) => value = true,
+                None => {
+                    // The entry value of the function is a value too.
+                    value |= block_idx == 0;
+                    for &pred in &self.heritage_predecessors[block_idx] {
+                        if seen.insert(pred) {
+                            work.push((pred, usize::MAX));
+                        }
+                    }
                 }
             }
         }
-        self.ssa_storage_reaches_return(starts, storage)
+        match (value, call) {
+            (true, true) => SsaRegisterState::Mixed,
+            (false, true) => SsaRegisterState::CallResult,
+            _ => SsaRegisterState::Value,
+        }
+    }
+
+    /// Whether some Return's implicit read sees a call's result on one path
+    /// and a value the scalar SSA has on another.
+    fn ssa_return_merges_call_result(&self, storage: SsaStorageKey) -> bool {
+        self.pcode
+            .blocks
+            .iter()
+            .enumerate()
+            .any(|(block_idx, block)| {
+                block.ops.iter().enumerate().any(|(op_idx, op)| {
+                    op.opcode == PcodeOpcode::Return
+                        && self.ssa_register_state_at(storage, LoweringSite { block_idx, op_idx })
+                            == SsaRegisterState::Mixed
+                })
+            })
     }
 
     /// Storages among `candidates` with a value live across a call or user
@@ -1157,7 +1253,10 @@ impl<'a> PreviewBuilder<'a> {
         {
             reject!();
         }
-        if !is_register_varnode(&vn)
+        // A temporary reaches a join only where one instruction spans several
+        // blocks (a loop that moves one byte at a time); it needs its variable
+        // there like a register does.
+        if !(is_register_varnode(&vn) || is_unique_space_id(vn.space_id))
             || self.output_is_stack_pointer_register(&vn)
             || !(1..=8).contains(&storage.size)
         {
@@ -1203,14 +1302,15 @@ impl<'a> PreviewBuilder<'a> {
             // after a dominating write that does not reach it.
             //
             // The Return's own ABI read is not an operand, so a value read
-            // only there is invisible to the liveness above. A return piece
-            // therefore keeps the restriction outright; matching the primary
-            // register by offset alone would miss a piece such as `ah`.
+            // only there is invisible to the liveness above. Where every path
+            // to a Return leaves the register as a call left it, the read is
+            // that call's result and the plan does not answer it
+            // (`ssa_register_state_at`). Where only some do, the Return
+            // merges a call result with a plan value, which neither side can
+            // name alone.
             if (!preserved && live_across_calls.contains(&storage))
-                || self.register_namer().is_primary_return_register(&vn)
-                || self.ssa_storage_is_exact_return_piece(storage)
                 || (self.ssa_storage_is_return_piece(storage)
-                    && self.ssa_storage_reaches_return_across_call(storage))
+                    && self.ssa_return_merges_call_result(storage))
             {
                 reject!();
             }
@@ -1242,7 +1342,15 @@ impl<'a> PreviewBuilder<'a> {
                         .and_then(|slot| {
                             self.type_context
                                 .and_then(|context| context.function_hints.as_ref())
-                                .and_then(|hints| hints.param_type_names.get(&slot))
+                                .and_then(|hints| {
+                                    let declared =
+                                        super::type_hints::declared_param_in_integer_slot(
+                                            hints,
+                                            self.options.cspec_float_shares_int_slots,
+                                            slot,
+                                        );
+                                    hints.param_type_names.get(&declared)
+                                })
                         })
                         .and_then(|name| {
                             super::type_hints::struct_base_name_for_single_pointer(name)
@@ -1848,13 +1956,18 @@ impl<'a> PreviewBuilder<'a> {
                         && storage.offset == vn.offset + u64::from(offset)
                         && storage.size <= vn.size - offset
                 })?;
-                let value = self.ssa_emitted_value_at_point(
-                    *storage,
-                    LoweringSite {
-                        block_idx: block,
-                        op_idx: site.op_idx,
-                    },
-                )?;
+                let at = LoweringSite {
+                    block_idx: block,
+                    op_idx: site.op_idx,
+                };
+                // No operation reads the register here, so the call that
+                // last wrote it is not visible in the scalar SSA.
+                if self.ssa_storage_is_return_piece(*storage)
+                    && self.ssa_register_state_at(*storage, at) != SsaRegisterState::Value
+                {
+                    return None;
+                }
+                let value = self.ssa_emitted_value_at_point(*storage, at)?;
                 pieces.push(SsaAccessPiece {
                     value,
                     byte_offset: offset,
@@ -2461,6 +2574,29 @@ fn ssa_transfer_definitions(
         }
     }
     true
+}
+
+/// The tracked names `body` reads before they are defined, entered with
+/// `input`: what the initialization check refused, for the diagnostics.
+fn ssa_undefined_reads(
+    body: &[PreHirStmt],
+    input: &SsaInitState,
+    tracked: &SsaTrackedNames,
+) -> Vec<String> {
+    tracked
+        .names
+        .iter()
+        .enumerate()
+        .filter(|&(bit, _)| {
+            // Everything but this one name is taken as defined.
+            let mut state = tracked.full();
+            if !input.contains(bit) {
+                state.0[bit / 64] &= !(1 << (bit % 64));
+            }
+            !ssa_transfer_definitions(body, &mut state, tracked, None, true)
+        })
+        .map(|(_, name)| name.clone())
+        .collect()
 }
 
 pub(super) fn ssa_piece_type(size: u32) -> NirType {

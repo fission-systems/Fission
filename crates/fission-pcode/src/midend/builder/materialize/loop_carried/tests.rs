@@ -2739,7 +2739,9 @@ fn the_latch_name_found_without_copies_is_the_one_found_with_them() {
     let options = MlilPreviewOptions::default();
     let (mut named, mut unnamed, mut looked_at, mut several, mut changed) = (0, 0, 0, 0, 0);
     let mut outside_its_loops = 0;
-    for seed in 0..600u64 {
+    // Definitions with several loop-head phis are rare among these functions:
+    // the floor on them needs this many seeds.
+    for seed in 0..6000u64 {
         let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
         let builder = PreviewBuilder::new(&pcode, &options, None);
         let ssa = std::rc::Rc::clone(&builder.scalar_ssa);

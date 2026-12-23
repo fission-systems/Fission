@@ -1093,7 +1093,7 @@ attach variables [ D A B C S TH RA RB RS RT regp]
     [ r0  r1  r2  r3  r4  r5  r6  r7  r8  r9  r10 r11 r12 r13 r14 r15
       r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31 ];
 
-attach variables [ BFA BI_CR CRFD CRFS CR_A CR_B CR_D CR_X ]
+attach variables [ BFA BFA2 BI_CR CRFD CRFS CR_A CR_B CR_D CR_X ]
 	[cr0 cr1 cr2 cr3 cr4 cr5 cr6 cr7] ;
 
 attach variables [ BI_CR_VLE BF_VLE ]
@@ -1424,6 +1424,17 @@ attach variables vrC_8_15 [vr0_8_15 vr1_8_15 vr2_8_15 vr3_8_15 vr4_8_15 vr5_8_15
 # Pseudo Instructions
 ################################################################
 
+# Fission: fused multiply-add and rounding to integral
+# a * b + c and a * b - c, rounded once
+define pcodeop fused_multiply_add;
+define pcodeop fused_multiply_sub;
+# x rounded to an integral value of the same format, a NaN quieted
+define pcodeop roundeven;
+# mode 0 nearest even, 1 zero, 2 up, 3 down
+define pcodeop round_to_integral;
+
+@include "ppc_lanes.sinc"
+
 define pcodeop clearHistory;
 define pcodeop countTrailingZeros;
 define pcodeop dataCacheBlockAllocate;
@@ -1662,7 +1673,7 @@ macro cr1flags() {
 	setCrBit(cr1, 0, fp_fx);
 	setCrBit(cr1, 1, fp_fex);
 	setCrBit(cr1, 2, fp_vx);
-	setCrBit(cr3, 2, fp_ox);
+	setCrBit(cr1, 3, fp_ox);
 }
 macro setFPRF(result) {
 	fp_cc0 = result f< 0;

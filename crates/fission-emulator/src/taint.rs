@@ -73,14 +73,29 @@ pub struct TaintState {
     /// Index 0 is deliberately the empty set.
     sets: Vec<Vec<u32>>,
     interner: HashMap<Vec<u32>, u32>,
-    control_scopes: Vec<ControlScope>,
-    /// Proven control scopes refused because the active-scope bound was full.
-    control_scopes_dropped: u64,
+    pub(crate) control: ControlTaint,
     pub hits: Vec<TaintHit>,
     /// Hits past the cap. A tainted value in a loop reaches the same sink
     /// every iteration, and a report that grows with the run is unreadable.
     pub hits_dropped: u64,
     hit_cap: usize,
+}
+
+/// The branches on tainted values the run is inside of. This decides the
+/// labels of the next writes, so a checkpoint carries it with the shadow; the
+/// set ids in it stay valid because interned sets are never removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ControlTaint {
+    scopes: Vec<ControlScope>,
+    /// Proven control scopes refused because the active-scope bound was full.
+    dropped: u64,
+}
+
+impl ControlTaint {
+    /// Heap bytes this holds, estimated.
+    pub(crate) fn approx_bytes(&self) -> usize {
+        self.scopes.len() * std::mem::size_of::<ControlScope>()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,11 +133,11 @@ impl TaintState {
     /// scope bound was full. A non-zero value means control-taint tracking for
     /// this execution is incomplete.
     pub fn control_scopes_dropped(&self) -> u64 {
-        self.control_scopes_dropped
+        self.control.dropped
     }
 
     pub fn control_tracking_complete(&self) -> bool {
-        self.control_scopes_dropped == 0
+        self.control.dropped == 0
     }
 
     /// Declare a source and return the set id naming just it.
@@ -263,38 +278,41 @@ impl TaintState {
             return;
         };
         if let Some(index) = self
-            .control_scopes
+            .control
+            .scopes
             .iter()
             .position(|scope| scope.branch_pc == branch_pc && scope.reconvergence_pc == join_pc)
         {
             if let Some(merged) = self.union(
-                Some(self.control_scopes[index].source_set),
+                Some(self.control.scopes[index].source_set),
                 Some(source_set),
             ) {
-                self.control_scopes[index].source_set = merged;
+                self.control.scopes[index].source_set = merged;
             }
-        } else if self.control_scopes.len() < Self::DEFAULT_CONTROL_SCOPE_CAP {
-            self.control_scopes.push(ControlScope {
+        } else if self.control.scopes.len() < Self::DEFAULT_CONTROL_SCOPE_CAP {
+            self.control.scopes.push(ControlScope {
                 branch_pc,
                 reconvergence_pc: join_pc,
                 source_set,
             });
         } else {
-            self.control_scopes_dropped = self.control_scopes_dropped.saturating_add(1);
+            self.control.dropped = self.control.dropped.saturating_add(1);
         }
     }
 
     /// End scopes at their exact postdominator. The reconvergence instruction
     /// itself is outside the controlled region.
     pub fn expire_control_scopes_at(&mut self, pc: u64) {
-        self.control_scopes
+        self.control
+            .scopes
             .retain(|scope| scope.reconvergence_pc != pc);
     }
 
     /// Union active control provenance for a write occurring before a join.
     pub fn active_control_set(&mut self) -> Option<u32> {
         let sets = self
-            .control_scopes
+            .control
+            .scopes
             .iter()
             .map(|scope| scope.source_set)
             .collect::<Vec<_>>();

@@ -66,6 +66,7 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
         flags: &args.load,
         unpack: true,
         archive_listing: false,
+        require_resources: true,
         verbose: false,
     })?
     .program()?

@@ -353,14 +353,16 @@ impl PathConfig {
     /// Detect paths based on current working directory and environment
     pub fn detect() -> Self {
         let workspace_root = crate::core::utils::find_workspace_root("FISSION_ROOT");
+        let explicit_roots = crate::core::resource_roots::explicit_bundle_roots();
+        let ambient_roots = crate::core::resource_roots::ambient_bundle_roots();
 
         let signatures_base = crate::core::resource_roots::resolve_signatures_base_from_roots(
-            crate::core::resource_roots::explicit_bundle_roots(),
+            explicit_roots.iter().cloned(),
         )
         .or_else(|| workspace_root.as_ref().and_then(workspace_signatures_base))
         .or_else(|| {
             crate::core::resource_roots::resolve_signatures_base_from_roots(
-                crate::core::resource_roots::ambient_bundle_roots(),
+                ambient_roots.iter().cloned(),
             )
         });
 
@@ -383,13 +385,11 @@ impl PathConfig {
             .as_ref()
             .map(|base| base.join("fid"))
             .filter(|p| p.exists())
-            .or_else(|| {
-                installed_kind_dir(&crate::core::resource_roots::ambient_bundle_roots(), "fid")
-            })
+            .or_else(|| installed_kind_dir(&ambient_roots, "fid"))
             .or_else(|| legacy_dir(legacy, FID_SEARCH_DIRS));
 
         let functions_dir = crate::core::resource_roots::resolve_functions_dir_from_roots(
-            crate::core::resource_roots::explicit_bundle_roots(),
+            explicit_roots.iter().cloned(),
         )
         .or_else(|| {
             workspace_root
@@ -399,7 +399,7 @@ impl PathConfig {
         })
         .or_else(|| {
             crate::core::resource_roots::resolve_functions_dir_from_roots(
-                crate::core::resource_roots::ambient_bundle_roots(),
+                ambient_roots.iter().cloned(),
             )
         })
         .or_else(|| {
@@ -408,26 +408,20 @@ impl PathConfig {
                 .map(|base| base.join("functions"))
                 .filter(|path| path.is_dir())
         });
-        let types_dir = crate::core::resource_roots::resolve_types_dir_from_roots(
-            crate::core::resource_roots::explicit_bundle_roots(),
-        )
-        .or_else(|| {
-            workspace_root
-                .as_ref()
-                .map(|root| root.join("databases").join("types"))
-                .filter(|path| path.is_dir())
-        })
-        .or_else(|| {
-            crate::core::resource_roots::resolve_types_dir_from_roots(
-                crate::core::resource_roots::ambient_bundle_roots(),
-            )
-        })
-        .or_else(|| {
-            signatures_base
-                .as_ref()
-                .map(|base| base.join("types"))
-                .filter(|path| path.is_dir())
-        });
+        let types_dir = crate::core::resource_roots::resolve_types_dir_from_roots(explicit_roots)
+            .or_else(|| {
+                workspace_root
+                    .as_ref()
+                    .map(|root| root.join("databases").join("types"))
+                    .filter(|path| path.is_dir())
+            })
+            .or_else(|| crate::core::resource_roots::resolve_types_dir_from_roots(ambient_roots))
+            .or_else(|| {
+                signatures_base
+                    .as_ref()
+                    .map(|base| base.join("types"))
+                    .filter(|path| path.is_dir())
+            });
 
         // Ghidra's Java-packed FID databases now live under `source/`, unshipped:
         // every one has a `.fidbf` sibling, so `find_fid_file` never falls back
@@ -1026,6 +1020,30 @@ impl PathConfig {
             return Vec::new();
         };
         files.iter().filter_map(|f| self.find_fid_file(f)).collect()
+    }
+
+    /// Whether any dedicated third-party library FID database returned by
+    /// [`Self::get_library_fid_paths`] is installed for this bitness.
+    pub fn has_any_library_fid_database(&self, is_64bit: bool) -> bool {
+        let lists: &[&[&str]] = if is_64bit {
+            &[
+                OPENSSL_FID_FILES_X64,
+                SDL_FID_FILES_X64,
+                QT5_FID_FILES_X64,
+                LIBSODIUM_FID_FILES_X64,
+            ]
+        } else {
+            &[
+                OPENSSL_FID_FILES_X86,
+                SDL_FID_FILES_X86,
+                QT5_FID_FILES_X86,
+                LIBSODIUM_FID_FILES_X86,
+            ]
+        };
+        lists
+            .iter()
+            .flat_map(|list| list.iter())
+            .any(|file| self.find_fid_file(file).is_some())
     }
 
     /// Get preferred FID database paths for a specific target.

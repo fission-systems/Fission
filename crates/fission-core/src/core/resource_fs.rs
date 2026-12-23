@@ -300,7 +300,16 @@ pub fn is_dir(path: impl AsRef<Path>) -> bool {
 /// [`Path::exists`].
 #[must_use]
 pub fn exists(path: impl AsRef<Path>) -> bool {
-    is_file(&path) || is_dir(&path)
+    let path = path.as_ref();
+    if !is_in_memory(path) {
+        return path.exists();
+    }
+    let path = normalize(path);
+    let mounts = mounts();
+    match mount_for(&mounts, &path) {
+        Some(i) => mounts[i].files.contains_key(&path) || mounts[i].dirs.contains(&path),
+        None => path.exists(),
+    }
 }
 
 /// The entries of a directory as full paths, in path order. (`std::fs`
@@ -326,49 +335,6 @@ pub fn read_dir(path: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
             out.sort();
             Ok(out)
         }
-    }
-}
-
-/// The entries of a directory as `(full path, whether it is a directory)`,
-/// in path order: what [`read_dir`] lists and what [`is_dir`] says of each
-/// entry, in one pass.
-///
-/// On disk the kind of an entry comes with the listing, so a walk over a
-/// tree makes one call per directory where [`is_dir`] makes one per entry.
-/// A symbolic link is followed, as [`is_dir`] follows it.
-pub fn read_dir_kinds(path: impl AsRef<Path>) -> io::Result<Vec<(PathBuf, bool)>> {
-    fn on_disk(path: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
-        let mut out = std::fs::read_dir(path)?
-            .map(|entry| {
-                let entry = entry?;
-                let path = entry.path();
-                let is_dir = match entry.file_type() {
-                    Ok(kind) if !kind.is_symlink() => kind.is_dir(),
-                    // A link, or a kind the listing could not tell.
-                    _ => path.is_dir(),
-                };
-                Ok((path, is_dir))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        out.sort();
-        Ok(out)
-    }
-    if !is_in_memory(path.as_ref()) {
-        return on_disk(path.as_ref());
-    }
-    let path = normalize(path.as_ref());
-    let mounts = mounts();
-    match mount_for(&mounts, &path) {
-        Some(i) if mounts[i].dirs.contains(&path) => Ok(mounts[i]
-            .children(&path)
-            .into_iter()
-            .map(|child| {
-                let is_dir = mounts[i].dirs.contains(&child);
-                (child, is_dir)
-            })
-            .collect()),
-        Some(_) => Err(not_found(&path)),
-        None => on_disk(&path),
     }
 }
 
@@ -400,6 +366,19 @@ pub fn modified(path: impl AsRef<Path>) -> io::Result<SystemTime> {
     } else {
         Err(not_found(path))
     }
+}
+
+/// The length in bytes and modification time of a file from a single `metadata` call.
+pub fn len_and_modified(path: impl AsRef<Path>) -> io::Result<(u64, Option<SystemTime>)> {
+    let path = path.as_ref();
+    if !is_in_memory(path) {
+        let meta = std::fs::metadata(path)?;
+        return Ok((meta.len(), meta.modified().ok()));
+    }
+    Ok((
+        read_shared(path)?.len() as u64,
+        Some(SystemTime::UNIX_EPOCH),
+    ))
 }
 
 /// The length in bytes of a file ([`std::fs::Metadata::len`]).
@@ -723,76 +702,6 @@ mod tests {
         );
         assert!(read_shared(&dir).is_err(), "a directory is not a file");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A listing with kinds says of each entry what `is_dir` says of it, in
-    /// the order `read_dir` lists them: in memory and on disk, where a link
-    /// to a directory is a directory, as it is for `is_dir`.
-    #[test]
-    fn a_listing_with_kinds_agrees_with_read_dir_and_is_dir() {
-        fn listed_one_by_one(dir: &Path) -> Vec<(PathBuf, bool)> {
-            read_dir(dir)
-                .unwrap()
-                .into_iter()
-                .map(|path| {
-                    let is_dir = is_dir(&path);
-                    (path, is_dir)
-                })
-                .collect()
-        }
-
-        let r = root("kinds");
-        mount_files(
-            &r,
-            [
-                ("languages/x86/x86.ldefs", Arc::from(&b"<ldefs/>"[..])),
-                ("languages/top.opinion", Arc::from(&b"<o/>"[..])),
-            ],
-        );
-        let mounted = read_dir_kinds(r.join("languages")).unwrap();
-        assert_eq!(
-            mounted,
-            vec![
-                (r.join("languages/top.opinion"), false),
-                (r.join("languages/x86"), true),
-            ]
-        );
-        assert_eq!(mounted, listed_one_by_one(&r.join("languages")));
-        assert_eq!(
-            read_dir_kinds(r.join("languages/missing"))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound
-        );
-        unmount(&r);
-
-        let disk = fission_util::tempdir::tempdir().unwrap();
-        let at = |name: &str| disk.path().join(name);
-        std::fs::create_dir(at("b-dir")).unwrap();
-        std::fs::write(at("a-file"), b"x").unwrap();
-        std::fs::write(at("b-dir/inner"), b"x").unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(at("b-dir"), at("c-link-to-dir")).unwrap();
-            std::os::unix::fs::symlink(at("a-file"), at("d-link-to-file")).unwrap();
-            std::os::unix::fs::symlink(at("nowhere"), at("e-dangling")).unwrap();
-        }
-        let on_disk = read_dir_kinds(disk.path()).unwrap();
-        assert_eq!(on_disk, listed_one_by_one(disk.path()));
-        assert_eq!(on_disk[..2], [(at("a-file"), false), (at("b-dir"), true)]);
-        #[cfg(unix)]
-        assert_eq!(
-            on_disk[2..],
-            [
-                (at("c-link-to-dir"), true),
-                (at("d-link-to-file"), false),
-                (at("e-dangling"), false),
-            ]
-        );
-        assert_eq!(
-            read_dir_kinds(at("missing")).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
     }
 
     /// A path outside every mount still goes to the operating system.

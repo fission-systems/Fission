@@ -20,6 +20,8 @@
 //! a *signed* op distance, so reading it as an unsigned index would send a
 //! backward branch off the end.
 
+use crate::arch::TruncOverflow;
+use crate::float_ops::float_trunc_unsigned;
 use crate::fp_environment::{FpEnvironment, FpRegisters};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
@@ -27,6 +29,10 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use crate::block::{GuestInsn, remap_relative_branches};
 use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{CpoolContext, Evaluator, StepResult};
+use crate::softfloat::Format;
+
+/// The RISC-V spec's user operation for a truncation toward an unsigned integer.
+const FLOAT_TO_UNSIGNED: &str = "float_to_unsigned";
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -593,6 +599,11 @@ impl PreparedBlock {
     /// reuse, if this block came from the emulator's decoder.
     pub fn entry_context(&self) -> Option<fission_sleigh::runtime::PackedContextOverride> {
         self.entry_context
+    }
+
+    /// Entry PC of this translated block.
+    pub(crate) fn entry_pc(&self) -> u64 {
+        self.entry_pc
     }
 
     /// The flowing context after the instruction at `pc`. The outer `None`
@@ -1262,7 +1273,9 @@ impl Emulator {
                             .map_or(0, |next| next.wrapping_sub(site) as u32);
                         self.notify_indirect(site, site_len, addr, kind);
                     }
-                    if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                    let is_call = matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd);
+                    self.last_branch_was_call = is_call;
+                    if is_call {
                         let site = self.current_instruction_pc();
                         if self.prefix_call_sites.contains(&site) {
                             return Ok(InterpExit::PrefixCall(site));
@@ -1402,6 +1415,16 @@ impl Emulator {
                     input_vals,
                     output_size,
                 } => {
+                    if let Some(extended) = self
+                        .userop_map
+                        .get(&userop_id)
+                        .and_then(|name| fission_pcode_ir::ExtendedOp::from_name(name))
+                    {
+                        Evaluator::concrete(&mut self.state, &mut self.solver)
+                            .extended(extended, &flat[idx])?;
+                        idx += 1;
+                        continue;
+                    }
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
                         if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
@@ -1427,6 +1450,17 @@ impl Emulator {
                         let result = self.callother_result;
                         let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
                         evaluator.write_varnode_u64(&out, result)?;
+                        if self
+                            .userop_map
+                            .get(&userop_id)
+                            .is_some_and(|name| name == FLOAT_TO_UNSIGNED)
+                        {
+                            self.shadow_float_to_unsigned(
+                                &flat[idx],
+                                taint_snapshot.as_ref(),
+                                symbolic_snapshot.as_ref(),
+                            );
+                        }
                     }
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
@@ -1536,6 +1570,22 @@ impl Emulator {
         if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
             return self.settle_unanswered_userop();
         }
+        // Float operations SLEIGH has no operator for, on every ISA alike.
+        if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
+            userop_name.as_str()
+        {
+            let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
+                .with_nan_policy(self.arch.nan_policy)
+                .with_default_nan(self.arch.default_nan)
+                .with_float_arithmetic(self.arch.float_arithmetic);
+            let result = if userop_name.starts_with("fused") {
+                evaluator.fused_multiply_add(op, userop_name == "fused_multiply_sub")?
+            } else {
+                evaluator.round_to_integral(op)?
+            };
+            self.callother_result = result as u64;
+            return Ok(());
+        }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
         if matches!(userop_name.as_str(), "min" | "minu") && input_vals.len() >= 2 {
             let width = if output_size >= 8 {
@@ -1570,6 +1620,21 @@ impl Emulator {
                 };
                 (a.min(b) as u64) & mask
             };
+            return Ok(());
+        }
+        // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
+        // operator for. Out of range is the architecture's rule.
+        if userop_name == FLOAT_TO_UNSIGNED {
+            let source = op.inputs.get(1).and_then(|x| Format::from_size(x.size));
+            let (Some(source), [bits]) = (source, input_vals) else {
+                bail!("float_to_unsigned takes one float");
+            };
+            anyhow::ensure!(
+                self.arch.trunc_overflow == TruncOverflow::SaturateNanMaximum,
+                "float_to_unsigned: no out-of-range rule for {}",
+                self.arch.name
+            );
+            self.callother_result = float_trunc_unsigned(source, u128::from(*bits), output_size);
             return Ok(());
         }
         let os = std::sync::Arc::clone(&self.os);
@@ -1697,8 +1762,34 @@ impl Emulator {
             .and_then(|value| value.expr(self))
     }
 
+    /// The write of `float_to_unsigned`'s answer cleared the output's shadow. Give it the
+    /// operand's, as a `FLOAT_TRUNC` would.
+    fn shadow_float_to_unsigned(
+        &mut self,
+        op: &PcodeOp,
+        taint: Option<&crate::core::TaintOpSnapshot>,
+        symbolic: Option<&SymbolicOpSnapshot>,
+    ) {
+        self.apply_taint_to_op_with_snapshot(op, None, taint);
+        if let (Some(snapshot), Some(out), Some(source)) =
+            (symbolic, op.output.as_ref(), op.inputs.get(1))
+        {
+            let expr = self.snapshot_operand_expression(op, snapshot, 1);
+            crate::shadow_ops::shadow_unop_values(
+                self,
+                out.space_id,
+                out.offset,
+                u64::from(out.size),
+                expr,
+                u64::from(source.size),
+                crate::shadow_ops::SymUnOpKind::FloatTrunc as u32,
+            );
+        }
+    }
+
     /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
     /// its result to its arguments, so that dependency is gone from here on. Count only.
+    /// (`float_to_unsigned` keeps its dependency: [`Self::shadow_float_to_unsigned`].)
     ///
     /// Two sources are counted under separate keys. The operands the op names are counted under the
     /// userop's name. A supervisor call (`syscall`, `svc`, ...) names none: its arguments are
@@ -1720,7 +1811,7 @@ impl Emulator {
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("userop_{id}"));
-        if named_operands {
+        if named_operands && name != FLOAT_TO_UNSIGNED {
             self.metrics.note_shadow_dependency_dropped(&name);
         }
         if crate::os::env::is_syscall_userop(&name) && self.syscall_registers_shadowed() {
@@ -1856,13 +1947,18 @@ impl Emulator {
                     size: out_bits,
                 })
             }
-            PcodeOpcode::IntCarry | PcodeOpcode::IntSCarry | PcodeOpcode::IntSBorrow => {
+            PcodeOpcode::IntCarry
+            | PcodeOpcode::IntSCarry
+            | PcodeOpcode::IntSBorrow
+            | PcodeOpcode::BoolAnd
+            | PcodeOpcode::BoolOr
+            | PcodeOpcode::BoolXor => {
                 if !self.snapshot_any_symbolic(snapshot, &[0, 1]) {
                     return None;
                 }
                 let a = self.snapshot_operand_value(op, snapshot, 0)?;
                 let b = self.snapshot_operand_value(op, snapshot, 1)?;
-                Some(crate::shadow_ops::overflow_expression(op.opcode, a, b))
+                Some(crate::shadow_ops::one_bit_expression(op.opcode, a, b))
             }
             PcodeOpcode::PtrAdd => {
                 if !self.snapshot_any_symbolic(snapshot, &[0, 1, 2]) {
@@ -1908,8 +2004,11 @@ impl Emulator {
                 if vn.is_constant {
                     return Vec::new();
                 }
+                // A branch's destination is an operand too, and it can be
+                // one of the last addresses.
                 (0..u64::from(vn.size).min(64))
-                    .map(|i| self.state.get_shadow_memory(vn.space_id, vn.offset + i))
+                    .map(|i| vn.offset.wrapping_add(i))
+                    .map(|at| self.state.get_shadow_memory(vn.space_id, at))
                     .collect()
             })
             .collect();
@@ -2184,8 +2283,8 @@ impl Emulator {
         // output's expression is that slice (`Extract`) or that join
         // (`Concat`) of the inputs' expressions: a byte of the input's shadow
         // can be its whole value, so moving shadow bytes across would give
-        // the output the wrong value. The carries, borrows and `PTRADD` are
-        // built whole the same way.
+        // the output the wrong value. The carries, borrows, booleans and
+        // `PTRADD` are built whole the same way.
         if matches!(
             op.opcode,
             PcodeOpcode::SubPiece
@@ -2193,6 +2292,9 @@ impl Emulator {
                 | PcodeOpcode::IntCarry
                 | PcodeOpcode::IntSCarry
                 | PcodeOpcode::IntSBorrow
+                | PcodeOpcode::BoolAnd
+                | PcodeOpcode::BoolOr
+                | PcodeOpcode::BoolXor
                 | PcodeOpcode::PtrAdd
         ) {
             let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) else {
@@ -2291,9 +2393,6 @@ impl Emulator {
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
             | PcodeOpcode::FloatLessEqual
-            | PcodeOpcode::BoolAnd
-            | PcodeOpcode::BoolOr
-            | PcodeOpcode::BoolXor
             | PcodeOpcode::PtrSub => {
                 if let Some(out) = &op.output {
                     if !out.is_constant && op.inputs.len() >= 2 {
@@ -2329,11 +2428,6 @@ impl Emulator {
                             PcodeOpcode::FloatNotEqual => SymBinOpKind::FloatNeq as u32,
                             PcodeOpcode::FloatLess => SymBinOpKind::FloatLt as u32,
                             PcodeOpcode::FloatLessEqual => SymBinOpKind::FloatLe as u32,
-                            // A boolean's operands are 0 or 1, so the bitwise
-                            // expression is the boolean one.
-                            PcodeOpcode::BoolAnd => SymBinOpKind::And as u32,
-                            PcodeOpcode::BoolOr => SymBinOpKind::Or as u32,
-                            PcodeOpcode::BoolXor => SymBinOpKind::Xor as u32,
                             // A field offset into a structure: an addition.
                             PcodeOpcode::PtrSub => SymBinOpKind::Add as u32,
                             _ => unreachable!(),

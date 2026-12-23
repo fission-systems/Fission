@@ -699,6 +699,8 @@ mod tests {
                         packed_hash: "00".into(),
                         packed_size: 32,
                         derived_size: 64,
+                        oep: None,
+                        instructions_executed: None,
                         limitations: Vec::new(),
                     }));
                 }),

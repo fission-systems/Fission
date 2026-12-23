@@ -297,18 +297,18 @@ fn cached_base_nir_type_context(
         fact_store_revision: fact_store.cache_revision(),
         binary_shape_fingerprint: binary_shape_fingerprint(binary),
     };
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock()
-        && let Some(hit) = cache.get(&key)
-    {
+    // Hold the lock across the build (matching `BINARY_SCOPED_RULES` above) so
+    // concurrent `--all` workers do not all miss and rebuild the same context.
+    // Lock order is strictly `BASE_TYPE_CONTEXTS` -> `BINARY_SCOPED_RULES`.
+    let mut cache = match BASE_TYPE_CONTEXTS.lock() {
+        Ok(cache) => cache,
+        Err(_) => return Arc::new(build_base_nir_type_context_uncached(binary, fact_store)),
+    };
+    if let Some(hit) = cache.get(&key) {
         return Arc::clone(hit);
     }
     let built = Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock() {
-        if let Some(hit) = cache.get(&key) {
-            return Arc::clone(hit);
-        }
-        cache.put(key, Arc::clone(&built));
-    }
+    cache.put(key, Arc::clone(&built));
     built
 }
 
@@ -841,10 +841,10 @@ fn build_nir_struct_type_hints(binary: &LoadedBinary) -> HashMap<String, NirStru
             blocked_legacy.insert(name.clone());
         }
     }
-    for selected in fkb_aggregates.resolved {
+    for selected in &fkb_aggregates.resolved {
         struct_types
             .entry(selected.hints.name.clone())
-            .or_insert(selected.hints);
+            .or_insert_with(|| selected.hints.clone());
     }
     for record in crate::typedb::aggregate_records() {
         let Some(hint) = crate::typedb::aggregate_hint(record) else {
@@ -1354,6 +1354,10 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
     let type_context = build_nir_type_context(binary, fact_store, 0);
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
+    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
+        .as_ref()
+        .clone()
+        .into();
 
     let name_to_addr = unique_call_target_addrs_by_name(&type_context.call_targets);
 
@@ -1388,6 +1392,7 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
                 true,
             )
             .ok()?;
+            let pcode = with_value_userops(binary, pcode);
             let raw_hir = fission_pcode::build_raw_hir(
                 &pcode,
                 &f.name,
@@ -1744,6 +1749,10 @@ fn cached_preview_render_options_and_namer(
     }
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
+    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
+        .as_ref()
+        .clone()
+        .into();
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
     let arc_opts = Arc::new(options);
@@ -1939,6 +1948,14 @@ fn callee_context_key(callee_pcode: &PcodeFunction, type_context: &NirTypeContex
     hasher.finish()
 }
 
+/// A callee's lifted body as the call and ABI analyses must read it: a user
+/// operation that only computes a value is not a call. Callee decodes leave
+/// the language's userop names out, so they are looked up here.
+fn with_value_userops(binary: &LoadedBinary, pcode: PcodeFunction) -> PcodeFunction {
+    let userops = crate::pipeline::rust_sleigh::language_userops(binary);
+    fission_pcode::with_plain_pure_userops(&pcode, &userops).unwrap_or(pcode)
+}
+
 /// Decode a direct callee's whole body, through the process-wide p-code cache.
 fn decode_direct_callee_cached(
     binary: &LoadedBinary,
@@ -1969,9 +1986,10 @@ fn decode_direct_callee_cached(
         true,
     )
     .ok()?;
-    let stack_frame = callee_stack_frame(binary, &decoded.pcode, decoded.complete);
+    let pcode = with_value_userops(binary, decoded.pcode);
+    let stack_frame = callee_stack_frame(binary, &pcode, decoded.complete);
     let decoded = CachedCalleePcode {
-        pcode: Arc::new(decoded.pcode),
+        pcode: Arc::new(pcode),
         complete_decode: decoded.complete,
         lifted_every_path: decoded.lifted_every_path,
         single_pass_instructions: decoded.single_pass_instructions,
@@ -2708,6 +2726,7 @@ fn build_preview_callee_summaries_uncached(
             true,
             true,
         )
+        .map(|prefix| with_value_userops(binary, prefix))
         // A callee shorter than the prefix limit decodes to the same body
         // either way, and the preview is a function of the p-code alone (the
         // evidence kind only labels diagnostics): it would reproduce the
@@ -3603,13 +3622,10 @@ pub(crate) fn sanitize_nir_symbol_name(name: &str) -> String {
 ///
 /// Both inputs are static, so this is the same list in every process and for
 /// every binary; `callee_address` is the only part that varies, and it is
-/// attached in [`build_nir_call_param_rules`] from the binary's own call
-/// targets. Exported by `bin/export_call_param_rules` so the runtime can load
-/// ~716 rules instead of walking 151,408 signatures to rediscover them.
-pub fn name_keyed_call_param_rules() -> Vec<NirCallParamRule> {
-    name_keyed_call_param_rules_for_bitness(true)
-}
-
+/// attached in [`build_nir_call_param_rules_for_bitness`] from the binary's own
+/// call targets. `bin/export_call_param_rules` writes both lists to
+/// [`call_param_rules_file`] so the runtime can load ~716 rules instead of
+/// walking 151,408 signatures to rediscover them.
 pub fn name_keyed_call_param_rules_for_bitness(is_64bit: bool) -> Vec<NirCallParamRule> {
     let mut rules = Vec::new();
     let Ok(structures) = WindowsStructures::try_new() else {
@@ -3654,20 +3670,37 @@ pub fn name_keyed_call_param_rules_for_bitness(is_64bit: bool) -> Vec<NirCallPar
     rules
 }
 
+/// The `typeinfo/win32/` file that holds the precomputed rules for one pointer
+/// width. The struct sizes differ between the two, so each has its own.
+pub fn call_param_rules_file(is_64bit: bool) -> &'static str {
+    if is_64bit {
+        "call_param_rules.json"
+    } else {
+        "call_param_rules_32.json"
+    }
+}
+
 /// The precomputed rules, or `None` when the bundle does not carry them.
-///
-/// Falling back to computing them keeps a checkout without the file working;
-/// what the file buys is not having to read 151,408 signatures to rediscover
-/// 716 rules.
-static PRECOMPUTED_RULES: LazyLock<Option<Vec<NirCallParamRule>>> = LazyLock::new(|| {
+fn shipped_call_param_rules(is_64bit: bool) -> Option<Vec<NirCallParamRule>> {
     let file = fission_core::resources::ResourceProvider::global()
-        .win32_typeinfo_file("call_param_rules.json")?;
+        .win32_typeinfo_file(call_param_rules_file(is_64bit))?;
     let text = file.read_to_string().ok()?;
     serde_json::from_str(&text).ok()
-});
+}
 
-static PRECOMPUTED_RULES_32: LazyLock<Vec<NirCallParamRule>> =
-    LazyLock::new(|| name_keyed_call_param_rules_for_bitness(false));
+/// Falling back to computing the rules keeps a checkout without the file
+/// working; what the file buys is not having to read 151,408 signatures to
+/// rediscover 716 rules.
+fn load_call_param_rules(is_64bit: bool) -> Vec<NirCallParamRule> {
+    shipped_call_param_rules(is_64bit)
+        .unwrap_or_else(|| name_keyed_call_param_rules_for_bitness(is_64bit))
+}
+
+static CALL_PARAM_RULES_64: LazyLock<Vec<NirCallParamRule>> =
+    LazyLock::new(|| load_call_param_rules(true));
+
+static CALL_PARAM_RULES_32: LazyLock<Vec<NirCallParamRule>> =
+    LazyLock::new(|| load_call_param_rules(false));
 
 #[cfg(test)]
 fn build_nir_call_param_rules(
@@ -3680,13 +3713,12 @@ fn build_nir_call_param_rules_for_bitness(
     call_target_refs: &HashMap<u64, CallTargetRef>,
     is_64bit: bool,
 ) -> Vec<NirCallParamRule> {
-    if !is_64bit {
-        return attach_addresses(&PRECOMPUTED_RULES_32, call_target_refs);
-    }
-    if let Some(precomputed) = PRECOMPUTED_RULES.as_ref() {
-        return attach_addresses(precomputed, call_target_refs);
-    }
-    build_nir_call_param_rules_from_signatures(call_target_refs, is_64bit)
+    let rules = if is_64bit {
+        &CALL_PARAM_RULES_64
+    } else {
+        &CALL_PARAM_RULES_32
+    };
+    attach_addresses(rules, call_target_refs)
 }
 
 /// Expand name-keyed rules into per-address ones for this binary.
@@ -3720,16 +3752,6 @@ fn attach_addresses(
         }
     }
     out
-}
-
-fn build_nir_call_param_rules_from_signatures(
-    call_target_refs: &HashMap<u64, CallTargetRef>,
-    is_64bit: bool,
-) -> Vec<NirCallParamRule> {
-    attach_addresses(
-        &name_keyed_call_param_rules_for_bitness(is_64bit),
-        call_target_refs,
-    )
 }
 
 fn resolve_nir_struct_name(type_name: &str, structures: &WindowsStructures) -> Option<String> {
@@ -5094,6 +5116,24 @@ mod tests {
         );
     }
 
+    /// The runtime reads the shipped files and never looks at the signature
+    /// tables again, so a table or layout change that is not exported would
+    /// leave it with the old rules.
+    #[test]
+    fn shipped_call_param_rules_match_the_signature_tables() {
+        for is_64bit in [true, false] {
+            let file = super::call_param_rules_file(is_64bit);
+            let shipped = super::shipped_call_param_rules(is_64bit)
+                .unwrap_or_else(|| panic!("{file} is not shipped, or does not parse"));
+            assert!(
+                shipped == super::name_keyed_call_param_rules_for_bitness(is_64bit),
+                "{file} is stale: regenerate it with `cargo run -p fission-decompiler \
+                 --bin export_call_param_rules -- \
+                 crates/fission-resources/data/signatures/typeinfo/win32`"
+            );
+        }
+    }
+
     /// An ELF carrying one function named `name` at 0x1000, imported or not.
     fn named_function_binary(name: &str, is_import: bool) -> fission_loader::loader::LoadedBinary {
         LoadedBinaryBuilder::new("named.elf".to_string(), DataBuffer::Heap(vec![0u8; 0x3000]))
@@ -5118,6 +5158,105 @@ mod tests {
             })
             .build()
             .expect("build named fixture")
+    }
+
+    /// A RISC-V ELF whose `.text` at 0x1000 holds `words`, with `functions`
+    /// as `(name, address, size)`.
+    fn rv64_binary(
+        words: &[u32],
+        functions: &[(&str, u64, u64)],
+    ) -> fission_loader::loader::LoadedBinary {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let len = code.len() as u64;
+        let mut builder = LoadedBinaryBuilder::new("rv64.elf".to_string(), DataBuffer::Heap(code))
+            .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+                "ELF",
+                0x1000,
+                "RISCV:LE:64:default",
+                "gcc",
+                "test",
+            ))
+            .format("ELF")
+            .is_64bit(true)
+            .add_section(fission_loader::loader::SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x1000,
+                virtual_size: len,
+                file_offset: 0,
+                file_size: len,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            });
+        for &(name, address, size) in functions {
+            builder = builder.add_function(fission_loader::loader::types::FunctionInfo {
+                name: name.to_string(),
+                address,
+                size,
+                ..Default::default()
+            });
+        }
+        builder.build().expect("build rv64 fixture")
+    }
+
+    /// `fcvt.wu.d` is a user operation in p-code; left a call, it ends the
+    /// argument recovery of the call after it.
+    #[test]
+    fn an_unsigned_float_conversion_does_not_hide_a_callers_arguments() {
+        // caller: li a0,1; li a1,2; fcvt.wu.d a2,fa0,rtz; jal callee; ret
+        // callee: ret
+        let binary = rv64_binary(
+            &[
+                0x0010_0513,
+                0x0020_0593,
+                0xc215_1653,
+                0x0080_00ef,
+                0x0000_8067,
+                0x0000_8067,
+            ],
+            &[("caller", 0x1000, 20), ("callee", 0x1014, 4)],
+        );
+        let mut facts = FactStore::from_binary_without_signature_matches(&binary);
+        super::seed_whole_program_call_arity_facts(&binary, &mut facts);
+        let arity = facts
+            .structuring_hints(0x1014)
+            .map(|hints| hints.param_names.len());
+        assert_eq!(arity, Some(3));
+    }
+
+    /// The same in a callee's typed preview: its pointer parameter is proven
+    /// by the call it makes after the conversion.
+    #[test]
+    fn an_unsigned_float_conversion_does_not_hide_a_callees_pointer_evidence() {
+        // outer: fcvt.wu.d a1,fa0,rtz; jal inner; ret
+        // inner: sd a1,0(a0); ret
+        let binary = rv64_binary(
+            &[
+                0xc215_15d3,
+                0x0080_00ef,
+                0x0000_8067,
+                0x00b5_3023,
+                0x0000_8067,
+            ],
+            &[("outer", 0x1000, 12), ("inner", 0x100c, 8)],
+        );
+        let facts = FactStore::from_binary_without_signature_matches(&binary);
+        let mut context = super::build_nir_type_context(&binary, &facts, 0);
+        let (_, prototype) = super::build_preview_callee_summaries(
+            &binary,
+            0x1000,
+            "outer",
+            &mut context,
+            super::CALLEE_SUMMARY_TRANSITIVE_DEPTH,
+            &mut Vec::new(),
+        )
+        .and_then(|preview| preview.summaries)
+        .expect("a preview of outer");
+        let prototype = prototype.expect("a prototype for outer");
+        assert!(
+            prototype.param_pointer_pointees[0].is_some(),
+            "{prototype:?}"
+        );
     }
 
     /// A function whose body is defined in the binary does not take a library
@@ -5292,6 +5431,63 @@ mod tests {
         assert_eq!(
             summaries["widths"].param_exceeds_stack_slot,
             [true, false, true, false, false]
+        );
+    }
+
+    /// A callee that computes a value by a user operation has called
+    /// nothing: its effect summary stays exact.
+    #[test]
+    fn a_value_user_operation_is_not_a_call_in_a_callee_summary() {
+        use fission_core::architecture::{
+            BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,
+        };
+        // Bytes of its own: the userop table is cached by the binary's hash.
+        let binary = LoadedBinaryBuilder::new(
+            "value_userop.elf".to_string(),
+            DataBuffer::Heap(b"a callee with a value user operation".to_vec()),
+        )
+        .load_spec(BinaryLoadSpec {
+            format: "ELF".to_string(),
+            image_base: 0,
+            pair: LanguageCompilerSpecPair {
+                language_id: GhidraLanguageId("Hexagon:LE:32:default".to_string()),
+                compiler_spec_id: CompilerSpecId("default".to_string()),
+            },
+            preferred: true,
+            source: "test".to_string(),
+        })
+        .build()
+        .expect("build test binary");
+        let index = crate::pipeline::rust_sleigh::language_userops(&binary)
+            .iter()
+            .find_map(|(&index, name)| (name == "lane_add").then_some(index))
+            .expect("Hexagon declares lane_add");
+        let register = |offset| Varnode {
+            space_id: 1,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mut lanes = op(0, PcodeOpcode::CallOther);
+        lanes.output = Some(register(0x08));
+        lanes.inputs = vec![
+            Varnode::constant(index.into(), 4),
+            register(0x10),
+            register(0x14),
+            Varnode::constant(2, 4),
+        ];
+        let leaf =
+            super::with_value_userops(&binary, test_pcode(vec![lanes, op(1, PcodeOpcode::Return)]));
+
+        let (summary, _) = summarize_preview_callee_effects(&leaf);
+        assert_eq!(summary.may_call_unknown, Some(false));
+        assert_eq!(summary.may_exit, Some(false));
+        let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
+        register_namer.int_param_offsets = vec![0x00, 0x08];
+        assert_eq!(
+            summarize_modified_argument_register_slots(&leaf, &register_namer, true),
+            Some(vec![1])
         );
     }
 

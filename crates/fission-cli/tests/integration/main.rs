@@ -50,7 +50,9 @@ mod identify_no_fid_databases_cli;
 mod ignored_flags_cli;
 mod json_contract_cli;
 mod landing_pad_registers_cli;
+mod llvm_ir_cli;
 mod lookup_cli;
+mod loongarch_vector_element_cli;
 mod mcp_cli;
 mod pcode_topology_cli;
 mod plugin_api_contract_cli;
@@ -60,6 +62,7 @@ mod raw_image_dynamic_cli;
 mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
 mod resource_manifest_cli;
+mod riscv_float_cast_cli;
 mod runtime_cli;
 mod sandbox_dynamic_cli;
 mod sandbox_output_cli;
@@ -74,6 +77,7 @@ mod unlace_processor_smoke_cli;
 mod upx_unpack_cli;
 mod verify_assurance_cli;
 mod verify_embed_parity_cli;
+mod wide_constant_cli;
 mod work_budget_cli;
 
 /// Compare diagnostic wording without depending on miette's terminal wrapping.

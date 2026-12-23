@@ -532,13 +532,23 @@ pub(crate) fn record_plain_output_in(
     entry: &CliRustDecompileRecord,
     language: fission_decompiler::OutputLanguage,
 ) -> Cow<'_, str> {
-    if language != fission_decompiler::OutputLanguage::Python {
+    if !matches!(
+        language,
+        fission_decompiler::OutputLanguage::Python | fission_decompiler::OutputLanguage::LlvmIr
+    ) {
         return record_plain_output(entry);
     }
-    // Only the printed function is Python; everything else is a comment.
+    // Only the printed function is in the target language; everything else
+    // (an error, an assembly fallback, the `--prehir` section) is a comment
+    // in that language's syntax.
+    let marker = match language {
+        fission_decompiler::OutputLanguage::Python => "#",
+        fission_decompiler::OutputLanguage::LlvmIr => ";",
+        _ => "//",
+    };
     let comment = |text: &str| {
         text.lines()
-            .map(|line| format!("# {}", line.strip_prefix("// ").unwrap_or(line)))
+            .map(|line| format!("{marker} {}", line.strip_prefix("// ").unwrap_or(line)))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -547,7 +557,7 @@ pub(crate) fn record_plain_output_in(
             code, code_prehir, ..
         } => match code_prehir {
             Some(prehir) => Cow::Owned(format!(
-                "{code}\n\n# ===== PreHIR (pre-structuring) =====\n{}",
+                "{code}\n\n{marker} ===== PreHIR (pre-structuring) =====\n{}",
                 comment(prehir)
             )),
             None => Cow::Borrowed(code),
@@ -647,6 +657,57 @@ mod tests {
         assert_eq!(
             record_plain_output_in(&with_prehir, OutputLanguage::Python),
             "def f() -> s32:\n    return 0\n\n\n# ===== PreHIR (pre-structuring) =====\n# return 0;"
+        );
+    }
+
+    /// With `--lang llvm-ir`, non-module text in a row is a `;` comment.
+    #[test]
+    fn llvm_ir_text_rows_keep_everything_else_in_comments() {
+        use fission_decompiler::OutputLanguage;
+        let record = |outcome| CliRustDecompileRecord {
+            func: sample_func(),
+            requested_address: None,
+            outcome,
+        };
+        let failed = || {
+            record(CliRustOutcome::HardError {
+                error_text: "bad opcode".to_string(),
+                decomp_sec: 0.5,
+            })
+        };
+        assert_eq!(
+            record_plain_output_in(&failed(), OutputLanguage::LlvmIr),
+            "; Error decompiling sample_fn (0x401234): bad opcode"
+        );
+        let fallback = record(CliRustOutcome::AssemblyFallback {
+            fallback_code: "// asm\nmov eax, 1".to_string(),
+            original_error: "failed".to_string(),
+            decomp_sec: 0.25,
+        });
+        assert_eq!(
+            record_plain_output_in(&fallback, OutputLanguage::LlvmIr),
+            "; asm\n; mov eax, 1"
+        );
+        let with_prehir = record(CliRustOutcome::Success {
+            code: "define i32 @f() { ret i32 0 }\n".to_string(),
+            code_prehir: Some("return 0;".to_string()),
+            fell_back: false,
+            fallback_reason: None,
+            build_stats: None,
+            hint_stats: None,
+            knowledge_provenance: Vec::new(),
+            decomp_sec: 0.0,
+            variables: Vec::new(),
+            return_type: None,
+            line_mappings: Vec::new(),
+            globals: Vec::new(),
+            frame: Vec::new(),
+            declared_callees: Vec::new(),
+            code_language: OutputLanguage::LlvmIr,
+        });
+        assert_eq!(
+            record_plain_output_in(&with_prehir, OutputLanguage::LlvmIr),
+            "define i32 @f() { ret i32 0 }\n\n\n; ===== PreHIR (pre-structuring) =====\n; return 0;"
         );
     }
 

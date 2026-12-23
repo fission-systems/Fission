@@ -1035,8 +1035,11 @@ impl FactStore {
     /// `die_engine.rs`'s confidence-scoring fix for why that threshold
     /// matters here.
     fn discover_library_fid_databases(binary: &LoadedBinary) -> Vec<FidDatabase> {
+        let paths = &*fission_core::PATHS;
+        if !paths.has_any_library_fid_database(binary.is_64bit) {
+            return Vec::new();
+        }
         let detection = fission_loader::detect(binary);
-        let paths = fission_core::PATHS.clone();
         let mut databases = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for lib in detection.detections.iter().filter(|d| {
@@ -1184,7 +1187,7 @@ impl FactStore {
                     context_override,
                     &decoded,
                 );
-                if std::env::var_os("FISSION_FID_DIAG").is_some() {
+                if diag {
                     let elapsed = diag_start.elapsed();
                     if elapsed.as_millis() > 200 {
                         eprintln!("[FID-DIAG] decode addr=0x{:x} elapsed={:?} max_bytes={} instructions={}", func.address, elapsed, max_bytes, decoded.instructions.len());

@@ -54,6 +54,7 @@ jobs:
       run_solver_diff: ${{ steps.filter.outputs.run_solver_diff }}
       run_native_diff: ${{ steps.filter.outputs.run_native_diff }}
       run_decode_diff: ${{ steps.filter.outputs.run_decode_diff }}
+      run_qemu_diff: ${{ steps.filter.outputs.run_qemu_diff }}
       run_loader_fixtures: ${{ steps.filter.outputs.run_loader_fixtures }}
       run_decomp_corpus: ${{ steps.filter.outputs.run_decomp_corpus }}
       run_verify_gate: ${{ steps.filter.outputs.run_verify_gate }}
@@ -397,6 +398,9 @@ jobs:
           chmod +x scripts/check/owner_boundaries.sh
           ./scripts/check/owner_boundaries.sh
 
+      - name: x86 register literal ratchet (zero x86 fallback)
+        run: python3 scripts/test/x86_fallback_literals.py
+
       - name: Resource path literal guard (ADR 0022)
         run: bash scripts/test/check_resource_path_literals.sh
 
@@ -452,8 +456,9 @@ jobs:
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
-      # 2 for large sets including fission-cli (select_affected_crates.py).
-      partitions: ${{ needs.changes.outputs.test_partitions == '2' && 2 || 1 }}
+      # 2 with fission-cli, 3 by package when the set is also large
+      # (select_affected_crates.py).
+      partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}
       evidence_name: linux
 
   # Native debugger tests are feature-gated and exercise OS process control.
@@ -584,6 +589,13 @@ jobs:
     uses: ./.github/workflows/reusable-premerge.yml
     with:
       suite: decode-diff
+
+  qemu-diff:
+    needs: [changes]
+    if: needs.changes.outputs.run_qemu_diff == 'true'
+    uses: ./.github/workflows/reusable-premerge.yml
+    with:
+      suite: qemu-diff
 
   # One Linux `fission_cli` per run for every job that only runs it: the
   # fixture smokes and the verify gate used to compile the same release CLI
@@ -808,9 +820,11 @@ jobs:
 
   # Report-only, not part of CI Summary: what a Rust change does to decompile
   # cost (instructions executed) and, for decompiler changes, to output.
-  # It holds a runner for ~40 min, so it runs only for decompiler changes or a
-  # PR labelled `type:performance` (label before pushing: a re-run replays the
-  # old payload, so a later label needs a new push), and only after the
+  # It holds a runner for ~40 min, so it runs only for decompiler changes on a
+  # PR that is not a draft (marking it ready starts a run; 17 of 60 runs of
+  # 2026-12-20/22 were on drafts), or on any PR labelled `type:performance`,
+  # drafts included (label before pushing: a re-run replays the old payload,
+  # so a later label needs a new push), and only after the
   # required Linux tests pass, so required jobs claim runners first. On
   # 2026-11-24 it was 10-11 of 24 running jobs while required jobs queued.
   # The base is the merge ref's first parent, chosen in the reusable workflow,
@@ -824,7 +838,7 @@ jobs:
       github.event_name == 'pull_request'
       && needs.changes.outputs.run_tests == 'true'
       && needs.test-linux.result == 'success'
-      && (needs.changes.outputs.run_decomp_corpus == 'true'
+      && ((needs.changes.outputs.run_decomp_corpus == 'true' && !github.event.pull_request.draft)
           || contains(github.event.pull_request.labels.*.name, 'type:performance'))
     uses: ./.github/workflows/reusable-base-head.yml
     permissions:
@@ -873,6 +887,7 @@ jobs:
         solver-diff,
         native-diff,
         decode-diff,
+        qemu-diff,
         release-cli,
         loader-fixtures,
         loader-fixtures-macos,
@@ -944,6 +959,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_solver_diff }}" "solver-diff" "${{ needs.solver-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_native_diff }}" "native-diff" "${{ needs.native-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decode_diff }}" "decode-diff" "${{ needs.decode-diff.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_qemu_diff }}" "qemu-diff" "${{ needs.qemu-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures" "${{ needs.loader-fixtures.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures-macos" "${{ needs.loader-fixtures-macos.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1

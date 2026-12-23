@@ -17,8 +17,29 @@ stacked PRs the base is the parent branch named in the event. For a merge group
 it is the queue's base and synthetic head. Each main push keeps its own run.
 Superseded updates to the same PR can still cancel older PR runs.
 
-Changes to CI definitions run actionlint, the CI tool tests, affected Rust tests
-and a CLI smoke run. A change to a lane's own definition also runs that lane:
+Linux core tests run as two jobs whenever `fission-cli` is selected, whose
+integration suites take most of the time, as three when at least 10 packages
+are selected, and as one job otherwise (`scripts/ci/select_affected_crates.py`).
+Two jobs build the same packages and run half of the tests each. Three jobs each
+build and run their own packages (`scripts/ci/split_packages.py`), which keeps
+packages that turn on each other's features in one job.
+
+CodeQL is not a required check. Pull requests analyse the workflows only; the
+Rust analysis runs on main pushes and weekly, so its findings appear after the
+merge. Dispatch `codeql.yml` on a branch to get them earlier.
+
+Changes to CI definitions run actionlint and the CI tool tests, and only the Rust
+lanes made of the changed file: `TEST_LANE`, `CLI_SMOKE` and `WASM` in
+`scripts/ci/change_plan.py` list them, and `test_change_plan.py` follows `ci.yml`
+and fails when a lane uses a file its list does not name. A script under
+`scripts/ci/` that no Rust lane runs selects only `xtask`, whose tests read it.
+A change to only `.rs` files under a crate's `tests/` or `benches/` tests that
+crate and not its dependents, and skips the lanes that only run a built program
+(WebAssembly, replay, fixtures, verify gate, single binary, base-vs-head output);
+lanes that run the crate's own tests still run. Fixtures and examples are not
+included, because other crates read them. A change to the Lean proofs in `formal/`
+runs Script Checks and `xtask`'s tests, which load its Python; the proofs
+themselves are checked by `formal.yml`. A change to a lane's own definition also runs that lane:
 editing `reusable-premerge.yml`, its smoke script, `scripts/macos/` or the
 checked-in fixtures runs every pre-merge lane, and editing the FreshBench sweep
 (workflow, `scripts/ci/freshbench_sweep.py` or `freshbench_corpus.py`, which
@@ -55,7 +76,8 @@ runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
 lane uses a short differential suite with Z3 4.13.4. SLEIGH and interpreter
 changes run the native differential on x86-64 and AArch64 runners, and the
-decode differential against llvm-mc and GNU objdump (both below). Loader changes cover ELF,
+decode differential against llvm-mc and GNU objdump, and the QEMU differential
+on the ISAs no runner executes (all below). Loader changes cover ELF,
 PE and Mach-O fixtures, and decompiler changes add a small checked-in corpus.
 The verify gate runs `fission_cli verify --all` (concrete, emulator ground
 truth, solver) over the checked-in fixtures in `.github/verify-gate/manifest.txt`
@@ -163,8 +185,8 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
 
 ## Checks on the checks
 
-- Speed: a PR that changes the decompiler, or carries the `type:performance`
-  label when pushed, counts instructions executed by its base and head CLIs
+- Speed: a PR that changes the decompiler and is not a draft, or carries the
+  `type:performance` label when pushed (drafts included), counts instructions executed by its base and head CLIs
   after its Linux tests pass
   on six fixed FreshBench M1 binaries (valgrind cachegrind; wall time on shared
   runners is too noisy; no per-function time limit, so the count does not
@@ -172,7 +194,7 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   in its summary; nightly `speed.yml`
   compares main with the last good night and fails at +3%. Dispatch it with
   `accept_baseline` to accept a slowdown that is worth it.
-- Decompiler changes: a PR that can move output gets an output diff on a
+- Decompiler changes: the same run gives a PR that can move output an output diff on a
   fixed FreshBench M1 sample (about 3,000 functions) in its job summary: the
   `freshbench sweep diff` of base and head, functions whose text changed first,
   then scores gained and lost on those. Report-only; open the changed functions
@@ -387,6 +409,29 @@ GNU binutils (`objdump -b binary -D`).
   `FISSION_LLVM_MC=... FISSION_OBJDUMP=... cargo nextest run -p fission-sleigh --test integration --run-ignored only -E 'test(=decode_differential::decoders_agree)' --no-capture`
   (objdump must be a multi-target build).
 
+## QEMU differential (lift and interpreter on ISAs no runner executes)
+
+The native differential needs a CPU of the ISA, and the runners have two. The
+QEMU differential (`crates/fission-emulator/tests/integration/qemu_differential/`)
+runs about 1,200 instruction cases of RV64GC, LA64, PPC64LE, MIPS64r2 and
+SPARC V9 on QEMU user mode and in Fission's lift and interpreter, 1,500 input
+states each, and compares registers, flags and memory.
+
+- **Who is right.** The architecture manual. QEMU is a second opinion that
+  finds differences, not an oracle: it is wrong about SPARC `sll` and some
+  `sdiv`. Every `baseline.txt` line carries a verdict (`fission`, `qemu`,
+  `both`, `undefined`, `unsupported`, `open`) and the manual section behind it.
+- **Gate.** A difference no line covers fails, and so does a line that no
+  longer reproduces, so a fix removes its line. Inputs come from a fixed seed.
+- **Limits.** An instruction without a case is not checked. A state in which
+  Fission refuses to answer (a NaN rule nobody has read in the manual) is
+  counted as refused, not as agreement. Privileged code, vectors and
+  floating-point exception flags are not covered.
+- **Tools.** `setup-decode-oracles` (llvm-mc 18.1.3) and `setup-qemu-user`
+  (Ubuntu 24.04's release-pocket qemu-user-static 8.2.2), SHA-256 pinned.
+- **Where.** The `qemu-diff` pre-merge lane, on pull requests and merge
+  candidates that touch `crates/fission-sleigh/`, the interpreter or the test.
+
 ## Toolchain
 
 Fission promises no minimum supported Rust version (MSRV); the owner decided
@@ -455,7 +500,9 @@ reads it, so a stale file costs time, never rows). A build whose estimate
 would hold up the night is split into pieces: disjoint sets of its binaries,
 balanced over the two binaries `sweep run` decompiles at once, until one
 binary is the limit. Pieces of one architecture are packed into shards
-(`--shards`, 56 by default), longest first, all started together. A shard
+(`--shards`, 56 by default), longest first. The nightly starts them all
+together; a dispatched sweep runs at most 24 at a time, so that it leaves
+runners for pull requests (the cap is per run, not across branches). A shard
 stages a corpus view for each piece: hard links to the store and a
 `targets.json` cut to the piece's binaries, so the pinned `freshbench` sweeps
 and scores exactly those. The report job joins the pieces back into one run

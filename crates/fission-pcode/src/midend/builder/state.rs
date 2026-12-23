@@ -110,6 +110,14 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Answering it allocates a `String` for the register's hardware name and
     /// then looks that name up, and expression lowering asks per operand.
     pub(crate) gpr_family_cache: RefCell<BuilderCacheMap<VarnodeKey, Option<usize>>>,
+    /// Per register view `(offset, size)`: its place in the float argument
+    /// bank and the blocks that may see another value in it.
+    pub(super) entry_float_registers: RefCell<
+        BuilderCacheMap<
+            (u64, u32),
+            Option<std::rc::Rc<super::entry_float_reads::EntryFloatRegister>>,
+        >,
+    >,
     pub(crate) cfg_facts: crate::midend::structuring::CfgFactCache,
     pub(crate) dom_tree: crate::midend::structuring::DomTree,
     pub(crate) irreducible_edges: HashSet<(usize, usize)>,

@@ -713,6 +713,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),
@@ -765,6 +766,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_u8(),
@@ -847,6 +849,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "node".to_string(),
                 ty: NirType::Ptr(Box::new(NirType::Aggregate {
@@ -1008,6 +1011,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "node".to_string(),
                 ty: NirType::Ptr(Box::new(NirType::Aggregate {
@@ -1088,6 +1092,7 @@ mod tests {
                 float_param_offsets: Vec::new(),
                 float_param_regs: Vec::new(),
                 float_shares_int_slots: false,
+                abi_register_names: Default::default(),
                 params: vec![PreHirBinding {
                     name: "values".to_string(),
                     ty: NirType::Ptr(Box::new(u32_ty.clone())),
@@ -1159,6 +1164,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),
@@ -1256,6 +1262,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),
@@ -1362,6 +1369,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "param_1".to_string(),
                 ty: ptr_unknown(),

@@ -41,7 +41,15 @@ private def choice := addIte three s a b
 #guard (signs a).all fun p => (signs b).all fun q =>
   let out := if p.inv ^^ q.inv then parity.2.flip else parity.2
   addXor parity.1 p q == (parity.1, out) && addXor parity.1 q p == (parity.1, out)
-#guard addIte choice.1 s.flip b a == choice && addIte choice.1 s a.flip b.flip == (choice.1, choice.2.flip)
+#guard (signs a).all fun t => (signs b).all fun e =>
+  let (g, out) := addIte three s t e
+  addIte g s.flip e t == (g, out) && addIte g s t.flip e.flip == (g, out.flip) &&
+  addIte g s.flip e.flip t.flip == (g, out.flip)
+-- The arms are gated in the caller's order, whatever the selector's phase.
+#guard (signs s).all fun c => (signs a).all fun t => (signs b).all fun e =>
+  match (addIte three c t e).1 with
+  | _ :: .gate g y :: .gate f x :: _ => (f, x.idx, g, y.idx) == (c, a.idx, c.flip, b.idx)
+  | _ => false
 #guard [zero, zero.flip].all fun k => (signs s).all fun c => (signs a).all fun d =>
   grown three (addIte three c k d) == 1 && grown three (addIte three c d k) == 1
 
