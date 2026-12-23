@@ -26,7 +26,13 @@ use super::{VmDevirtError, VmHandlerLayout, is_executable_addr};
 const MAX_TRACE_BLOCKS: usize = 32;
 const MAX_TRACE_OPS: usize = 4096;
 const MIN_TAIL_IN_DEGREE: usize = 3;
-const RAM_SPACE_ID: u64 = 3;
+pub(super) const RAM_SPACE_ID: u64 = 3;
+/// Largest expression tree one symbolic value may hold. Values are trees, so a
+/// stub such as repeated `add rax, rax` doubles one on every instruction. A
+/// value over the budget becomes unknown, which no handler shape matches.
+const MAX_SYM_NODES: usize = 1024;
+/// Longest symbolic dump quoted in an unmatched handler's reason.
+const MAX_REASON_DUMP: usize = 512;
 
 /// Register assignment for a register-mapped stack VM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +209,9 @@ pub struct VmJumpSemantics {
     pub target_width: u8,
     /// True when the handler resets the rolling decryption key to the new VIP.
     pub resets_key_to_vip: bool,
+    /// What the handler adds to VSP. It removes a whole stack slot even when
+    /// only `target_width` bytes of it are the target. `None` if not constant.
+    pub vsp_delta: Option<i64>,
 }
 
 /// Summary of register-mapped handler analysis across one discovered table.
@@ -269,6 +278,48 @@ fn mask_for_size(size: u32) -> u64 {
     } else {
         (1u64 << (size * 8)) - 1
     }
+}
+
+/// Whether `sym` has at most `budget` nodes; stops walking once it does not.
+fn fits_budget(sym: &Sym, budget: &mut usize) -> bool {
+    let Some(rest) = budget.checked_sub(1) else {
+        return false;
+    };
+    *budget = rest;
+    match sym {
+        Sym::Const(_) | Sym::Base(_) | Sym::Flags | Sym::Unknown(_) => true,
+        Sym::Off(a, _)
+        | Sym::Not(a)
+        | Sym::Neg(a)
+        | Sym::ZExt(a, _)
+        | Sym::SExt(a, _)
+        | Sym::Slice(a, _, _)
+        | Sym::Mem { addr: a, .. } => fits_budget(a, budget),
+        Sym::Bin(_, a, b) => fits_budget(a, budget) && fits_budget(b, budget),
+    }
+}
+
+/// `{value:?}` cut at [`MAX_REASON_DUMP`] bytes without building it whole.
+fn capped_debug(value: &impl std::fmt::Debug) -> String {
+    use std::fmt::Write;
+
+    struct Capped(String);
+    impl Write for Capped {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for ch in text.chars() {
+                if self.0.len() >= MAX_REASON_DUMP {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push(ch);
+            }
+            Ok(())
+        }
+    }
+    let mut out = Capped(String::new());
+    if write!(out, "{value:?}").is_err() {
+        out.0.push_str("...");
+    }
+    out.0
 }
 
 fn off(sym: Sym, delta: i64) -> Sym {
@@ -678,10 +729,20 @@ impl<'a> RegEvaluator<'a> {
         fresh
     }
 
+    /// `value`, or a fresh unknown when it is over [`MAX_SYM_NODES`].
+    fn bounded(&mut self, value: Sym) -> Sym {
+        if fits_budget(&value, &mut { MAX_SYM_NODES }) {
+            value
+        } else {
+            self.unknown()
+        }
+    }
+
     fn write(&mut self, vn: &Varnode, value: Sym) {
         if vn.is_constant {
             return;
         }
+        let value = self.bounded(value);
         let raw_key = (vn.space_id, vn.offset);
         if self.index.flag_keys.contains(&raw_key) {
             if is_mem_from_vsp(&value).is_some()
@@ -735,7 +796,13 @@ impl<'a> RegEvaluator<'a> {
         if let Some(vsp_off) = offset_of_base(&addr, Base::Vsp) {
             if let Some((w_off, wsize, stored)) =
                 self.vsp_writes.iter().rev().find(|(off, wsize, _)| {
-                    vsp_off >= *off && vsp_off + i64::from(size) <= *off + i64::from(*wsize)
+                    // Offsets come from the image's constants; a range that
+                    // does not fit `i64` overlaps nothing.
+                    vsp_off >= *off
+                        && vsp_off
+                            .checked_add(i64::from(size))
+                            .zip(off.checked_add(i64::from(*wsize)))
+                            .is_some_and(|(read_end, write_end)| read_end <= write_end)
                 })
             {
                 let rel = (vsp_off - *w_off) as u32;
@@ -782,7 +849,7 @@ impl<'a> RegEvaluator<'a> {
                     Box::new(Sym::Const(!mask)),
                 );
                 let lower = Sym::ZExt(Box::new(stored), size);
-                let merged = Sym::Bin(BinOp::Or, Box::new(upper), Box::new(lower));
+                let merged = self.bounded(Sym::Bin(BinOp::Or, Box::new(upper), Box::new(lower)));
                 self.native_stack.insert(ns_off, (existing_size, merged));
                 return;
             }
@@ -1339,8 +1406,10 @@ fn classify_state(eval: &RegEvaluator<'_>) -> Result<VmRegisterHandlerOp, String
         return Ok(VmRegisterHandlerOp::Exit);
     }
 
-    // Call: indirect call to an address popped from the VM stack.
-    if !eval.call_targets.is_empty()
+    // Call: indirect call to an address popped from the VM stack. The lifter
+    // pops exactly that slot, so a handler with another stack effect is not one.
+    if vsp_delta == Some(8)
+        && !eval.call_targets.is_empty()
         && eval
             .call_targets
             .iter()
@@ -1541,8 +1610,12 @@ fn classify_state(eval: &RegEvaluator<'_>) -> Result<VmRegisterHandlerOp, String
     }
 
     Err(format!(
-        "unmatched register-VM handler: vsp={vsp:?} vip={vip:?} vsp_writes={:?} vreg_writes={:?} mem_writes={:?} flags={pushes_flags}",
-        data_writes, eval.vreg_writes, eval.mem_writes
+        "unmatched register-VM handler: vsp={} vip={} vsp_writes={} vreg_writes={} mem_writes={} flags={pushes_flags}",
+        capped_debug(&vsp),
+        capped_debug(&vip),
+        capped_debug(&data_writes),
+        capped_debug(&eval.vreg_writes),
+        capped_debug(&eval.mem_writes)
     ))
 }
 
@@ -1790,7 +1863,13 @@ fn extract_jump_semantics(eval: &RegEvaluator<'_>) -> Option<VmJumpSemantics> {
         }
         other => (0, other),
     };
-    let (_, width) = is_mem_from_vsp(target_sym)?;
+    let (0, width) = is_mem_from_vsp(target_sym)? else {
+        return None;
+    };
+    let vsp_delta = eval
+        .values
+        .get(&eval.vsp_key)
+        .and_then(|vsp| offset_of_base(vsp, Base::Vsp));
     let resets_key_to_vip = eval.key_slot.is_some_and(|slot| {
         eval.values.get(&slot).is_some_and(|key_val| {
             key_val == vip
@@ -1805,6 +1884,7 @@ fn extract_jump_semantics(eval: &RegEvaluator<'_>) -> Option<VmJumpSemantics> {
         vip_base,
         target_width: width as u8,
         resets_key_to_vip,
+        vsp_delta,
     })
 }
 
@@ -1923,4 +2003,76 @@ pub fn analyze_register_vm_handlers(
         shared_tails: shared_tails.into_iter().collect(),
         limitations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index() -> RegMapIndex {
+        let map: HashMap<String, (u64, u64, u32)> = [
+            ("RAX", 0),
+            ("RBX", 24),
+            ("RSP", 32),
+            ("RBP", 40),
+            ("RSI", 48),
+            ("RDI", 56),
+            ("R12", 96),
+        ]
+        .into_iter()
+        .map(|(name, offset)| (name.to_string(), (4, offset, 8)))
+        .collect();
+        RegMapIndex::from_map(&map)
+    }
+
+    fn nodes(sym: &Sym) -> usize {
+        1 + match sym {
+            Sym::Const(_) | Sym::Base(_) | Sym::Flags | Sym::Unknown(_) => 0,
+            Sym::Off(a, _)
+            | Sym::Not(a)
+            | Sym::Neg(a)
+            | Sym::ZExt(a, _)
+            | Sym::SExt(a, _)
+            | Sym::Slice(a, _, _)
+            | Sym::Mem { addr: a, .. } => nodes(a),
+            Sym::Bin(_, a, b) => nodes(a) + nodes(b),
+        }
+    }
+
+    #[test]
+    fn a_doubling_chain_stays_within_the_value_budget() {
+        let index = index();
+        let mut eval = RegEvaluator::new(&index, &VmRegisterLayout::default()).expect("eval");
+        let rax = Varnode {
+            space_id: 4,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let add = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntAdd,
+            address: 0,
+            output: Some(rax.clone()),
+            inputs: vec![rax.clone(), rax.clone()],
+            asm_mnemonic: None,
+        };
+        for _ in 0..16 {
+            eval.step(&add, 0);
+        }
+        let size = nodes(&eval.read(&rax));
+        assert!(size <= 1024, "value grew to {size} nodes");
+    }
+
+    #[test]
+    fn a_stack_access_at_the_edge_of_the_offset_range_does_not_overflow() {
+        let index = index();
+        let mut eval = RegEvaluator::new(&index, &VmRegisterLayout::default()).expect("eval");
+        // `movabs rax, 0x7fff_ffff_ffff_fffd; add rax, rbp; mov [rax], ecx`
+        let edge = off(Sym::Base(Base::Vsp), i64::MAX - 2);
+        eval.store(edge.clone(), 4, Sym::Const(1));
+        let loaded = eval.load(edge, 8);
+        assert!(matches!(loaded, Sym::Mem { .. }), "{loaded:?}");
+    }
 }

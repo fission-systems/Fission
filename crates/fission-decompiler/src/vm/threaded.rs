@@ -79,6 +79,37 @@ enum DSym {
     Unknown,
 }
 
+/// Largest expression tree one symbolic value may hold. Values are trees, not
+/// shared DAGs, so a window such as repeated `add eax, eax` doubles one on
+/// every instruction.
+const MAX_SYM_NODES: usize = 1024;
+
+/// Whether `sym` has at most `budget` nodes; stops walking once it does not.
+fn d_fits(sym: &DSym, budget: &mut usize) -> bool {
+    let Some(rest) = budget.checked_sub(1) else {
+        return false;
+    };
+    *budget = rest;
+    match sym {
+        DSym::Raw | DSym::Reg(_) | DSym::StackBase(_) | DSym::Const(_) | DSym::Unknown => true,
+        DSym::Not(_, a)
+        | DSym::Neg(_, a)
+        | DSym::ZExt(_, a)
+        | DSym::SExt(_, a)
+        | DSym::Slice(_, _, a) => d_fits(a, budget),
+        DSym::Bin(_, _, a, b) => d_fits(a, budget) && d_fits(b, budget),
+    }
+}
+
+/// `sym`, or `Unknown` when it is over [`MAX_SYM_NODES`].
+fn d_bounded(sym: DSym) -> DSym {
+    if d_fits(&sym, &mut { MAX_SYM_NODES }) {
+        sym
+    } else {
+        DSym::Unknown
+    }
+}
+
 fn dmask(w: u8) -> u64 {
     if w >= 8 {
         u64::MAX
@@ -374,6 +405,7 @@ impl<'a> DeltaSymEval<'a> {
         if vn.is_constant {
             return;
         }
+        let val = d_bounded(val);
         if let Some((parent, rel)) = self.index.lookup_parent(vn.space_id, vn.offset, vn.size) {
             let pkey = (parent.space, parent.base_offset);
             if rel == 0
@@ -565,8 +597,8 @@ impl<'a> DeltaSymEval<'a> {
                                 existing_val.clone(),
                                 DSym::Const(0xFFFF_FFFF_0000_0000),
                             );
-                            self.stack
-                                .insert(off, (8, d_bin(TransformOp::Or, 8, hi, lo)));
+                            let merged = d_bounded(d_bin(TransformOp::Or, 8, hi, lo));
+                            self.stack.insert(off, (8, merged));
                         } else {
                             self.stack.insert(off, (sz, val));
                         }
@@ -815,9 +847,9 @@ enum EVal {
 
 fn read_le_u64(binary: &LoadedBinary, addr: u64, size: u32) -> Option<u64> {
     let sz = size.clamp(1, 8) as usize;
-    let bytes = binary.get_bytes(addr, sz)?;
+    let bytes = binary.view_bytes_exact(addr, sz)?;
     let mut buf = [0u8; 8];
-    buf[..sz].copy_from_slice(&bytes[..sz]);
+    buf[..sz].copy_from_slice(bytes);
     Some(u64::from_le_bytes(buf))
 }
 
@@ -1665,7 +1697,7 @@ pub fn decode_threaded_delta_stream(
         } else {
             vip
         };
-        let Some(raw_bytes) = binary.get_bytes(read_addr, 4) else {
+        let Some(raw_bytes) = binary.view_bytes_exact(read_addr, 4) else {
             return DecodedThreadedStream {
                 steps,
                 stop_reason: "unmapped_vip".to_string(),
@@ -2207,4 +2239,103 @@ pub fn discover_threaded_dispatch(
         has_relative_threaded_dispatch,
         limitations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    const BASE: u64 = 0x1_0000;
+
+    /// One executable section of six bytes.
+    fn short_image() -> LoadedBinary {
+        LoadedBinaryBuilder::new(
+            "synthetic-short".to_string(),
+            DataBuffer::Heap(vec![0xC3; 6]),
+        )
+        .format("PE64")
+        .is_64bit(true)
+        .image_base(BASE)
+        .entry_point(BASE)
+        .arch_spec("x86:LE:64:default")
+        .add_sections([SectionInfo {
+            name: ".vmp0".to_string(),
+            virtual_address: BASE,
+            virtual_size: 6,
+            file_offset: 0,
+            file_size: 6,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        }])
+        .build()
+        .expect("synthetic image")
+    }
+
+    fn nodes(sym: &DSym) -> usize {
+        1 + match sym {
+            DSym::Raw | DSym::Reg(_) | DSym::StackBase(_) | DSym::Const(_) | DSym::Unknown => 0,
+            DSym::Not(_, a)
+            | DSym::Neg(_, a)
+            | DSym::ZExt(_, a)
+            | DSym::SExt(_, a)
+            | DSym::Slice(_, _, a) => nodes(a),
+            DSym::Bin(_, _, a, b) => nodes(a) + nodes(b),
+        }
+    }
+
+    #[test]
+    fn a_doubling_chain_stays_within_the_value_budget() {
+        let map: std::collections::HashMap<String, (u64, u64, u32)> =
+            [("RAX", 0), ("RSP", 32), ("RBP", 40)]
+                .into_iter()
+                .map(|(name, offset)| (name.to_string(), (4, offset, 8)))
+                .collect();
+        let index = RegMapIndex::from_map(&map);
+        let rax = Varnode {
+            space_id: 4,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let add = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntAdd,
+            address: 0,
+            output: Some(rax.clone()),
+            inputs: vec![rax.clone(), rax.clone()],
+            asm_mnemonic: None,
+        };
+        let mut eval = DeltaSymEval::new(&index, (4, 0)).expect("eval");
+        for _ in 0..16 {
+            eval.step(&add);
+        }
+        let size = nodes(&eval.read(&rax));
+        assert!(size <= 1024, "value grew to {size} nodes");
+    }
+
+    #[test]
+    fn a_word_cut_by_the_section_end_is_not_read() {
+        assert_eq!(read_le_u64(&short_image(), BASE + 4, 4), None);
+    }
+
+    #[test]
+    fn a_delta_stream_stops_at_a_cut_off_delta() {
+        let program = VmThreadedDeltaProgram {
+            dispatch_site: BASE,
+            handler_reg: "RAX".to_string(),
+            delta_reg: "RCX".to_string(),
+            key_reg: None,
+            vip_reg: None,
+            vip_step: 4,
+            delta_width: 4,
+            delta_expr: VmExpr::Raw,
+            key_update_op: None,
+        };
+        let stream = decode_threaded_delta_stream(&short_image(), &program, BASE + 4, 0, BASE, 4);
+        assert_eq!(stream.stop_reason, "unmapped_vip");
+        assert!(stream.steps.is_empty());
+    }
 }

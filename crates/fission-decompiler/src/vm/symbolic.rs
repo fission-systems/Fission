@@ -63,6 +63,24 @@ enum Sym {
     Unknown(u32),
 }
 
+/// Largest expression tree one symbolic value may hold. Values are trees, so a
+/// stub such as repeated `add rax, rax` doubles one on every instruction. A
+/// value over the budget becomes unknown, which no handler shape matches.
+const MAX_SYM_NODES: usize = 1024;
+
+/// Whether `sym` has at most `budget` nodes; stops walking once it does not.
+fn fits_budget(sym: &Sym, budget: &mut usize) -> bool {
+    let Some(rest) = budget.checked_sub(1) else {
+        return false;
+    };
+    *budget = rest;
+    match sym {
+        Sym::Const(_) | Sym::Base(_) | Sym::Unknown(_) => true,
+        Sym::Off(a, _) | Sym::Not(a) | Sym::Mem { addr: a, .. } => fits_budget(a, budget),
+        Sym::Bin(_, a, b) | Sym::Cmp(_, a, b) => fits_budget(a, budget) && fits_budget(b, budget),
+    }
+}
+
 fn mask_for_size(size: u32) -> u64 {
     if size >= 8 {
         u64::MAX
@@ -224,6 +242,11 @@ impl Evaluator {
         if vn.is_constant {
             return;
         }
+        let value = if fits_budget(&value, &mut { MAX_SYM_NODES }) {
+            value
+        } else {
+            self.unknown()
+        };
         self.registers.insert((vn.space_id, vn.offset), value);
     }
 
@@ -659,4 +682,49 @@ pub(super) fn extract_handler_op(
         "handler effects did not match a known VM operation: vsp={vsp:?}, vip={vip:?}, vreg={vreg:?}, writes={:?}, calls={:?}, returned={}",
         eval.mem_writes, eval.call_targets, eval.returned
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn register_map() -> HashMap<String, (u64, u64, u32)> {
+        [("RAX", 0), ("RSP", 32), ("RBP", 40)]
+            .into_iter()
+            .map(|(name, offset)| (name.to_string(), (4, offset, 8)))
+            .collect()
+    }
+
+    fn nodes(sym: &Sym) -> usize {
+        1 + match sym {
+            Sym::Const(_) | Sym::Base(_) | Sym::Unknown(_) => 0,
+            Sym::Off(a, _) | Sym::Not(a) | Sym::Mem { addr: a, .. } => nodes(a),
+            Sym::Bin(_, a, b) | Sym::Cmp(_, a, b) => nodes(a) + nodes(b),
+        }
+    }
+
+    #[test]
+    fn a_doubling_chain_stays_within_the_value_budget() {
+        let rax = Varnode {
+            space_id: 4,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let add = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntAdd,
+            address: 0,
+            output: Some(rax.clone()),
+            inputs: vec![rax.clone(), rax.clone()],
+            asm_mnemonic: None,
+        };
+        let mut eval = Evaluator::new(&register_map(), &VmContextLayout::default()).expect("eval");
+        for _ in 0..16 {
+            eval.step(&add);
+        }
+        let size = nodes(&eval.read(&rax));
+        assert!(size <= 1024, "value grew to {size} nodes");
+    }
 }

@@ -14,7 +14,7 @@ use crate::{PcodeOp, PcodeOpcode, Varnode};
 use fission_loader::loader::LoadedBinary;
 
 use super::reg_handler::{
-    Base, BinOp, RegEvaluator, RegMapIndex, StepResult, Sym, VmRegisterAnalysis,
+    Base, BinOp, RAM_SPACE_ID, RegEvaluator, RegMapIndex, StepResult, Sym, VmRegisterAnalysis,
     VmRegisterHandlerOp, VmRegisterHandlerSemantics, VmRegisterLayout, contains_vip_mem,
     is_table_fetch_addr, lift_at, offset_of_base,
 };
@@ -787,20 +787,24 @@ impl<'a> ConcreteEntryEval<'a> {
     }
 
     fn read_mem(&self, addr: u64, size: u32) -> Option<u64> {
+        // Wider loads (SSE) and empty ones have no 64-bit value.
+        if !(1..=8).contains(&size) {
+            return None;
+        }
         if let Some(val) = self.stack.get(&(addr as i64)) {
             return Some(*val & width_mask(size as u8));
         }
         // Check overlapping 8-byte stack slots.
         for (&slot_addr, &slot_val) in &self.stack {
             let slot_u = slot_addr as u64;
-            if addr >= slot_u && addr + u64::from(size) <= slot_u + 8 {
+            if addr >= slot_u && addr - slot_u <= 8 - u64::from(size) {
                 let shift = (addr - slot_u) * 8;
                 return Some((slot_val >> shift) & width_mask(size as u8));
             }
         }
-        let bytes = self.binary.get_bytes(addr, size as usize)?;
+        let bytes = self.binary.view_bytes_exact(addr, size as usize)?;
         let mut raw = [0u8; 8];
-        raw[..bytes.len()].copy_from_slice(&bytes);
+        raw[..bytes.len()].copy_from_slice(bytes);
         Some(u64::from_le_bytes(raw) & width_mask(size as u8))
     }
 
@@ -830,11 +834,13 @@ impl<'a> ConcreteEntryEval<'a> {
                 .unwrap_or(0);
             return (full >> (rel * 8)) & width_mask(vn.size as u8);
         }
-        self.regs
-            .get(&(vn.space_id, vn.offset))
-            .copied()
-            .unwrap_or(0)
-            & width_mask(vn.size as u8)
+        let stored = self.regs.get(&(vn.space_id, vn.offset)).copied();
+        // A RIP-relative operand is lifted as a direct memory varnode, not as
+        // a `Load`.
+        if vn.space_id == RAM_SPACE_ID && stored.is_none() {
+            return self.read_mem(vn.offset, vn.size).unwrap_or(0);
+        }
+        stored.unwrap_or(0) & width_mask(vn.size as u8)
     }
 
     fn write(&mut self, vn: &Varnode, value: u64) {
@@ -1286,13 +1292,13 @@ pub fn decode_register_vm_bytecode(
                     break;
                 }
             };
-            let width = usize::from(transform.operand_width);
-            let Some(bytes) = binary.get_bytes(oper_addr, width) else {
+            let width = usize::from(transform.operand_width).min(8);
+            let Some(bytes) = binary.view_bytes_exact(oper_addr, width) else {
                 stop_reason = format!("unmapped_operand_read:{oper_addr:#x}");
                 break;
             };
             let mut raw = [0u8; 8];
-            raw[..bytes.len().min(8)].copy_from_slice(&bytes[..bytes.len().min(8)]);
+            raw[..width].copy_from_slice(bytes);
             let raw_operand = u64::from_le_bytes(raw);
             let Some(decoded) = transform.decode_value(raw_operand, key) else {
                 stop_reason = format!("operand_transform_failed:{handler_addr:#x}");

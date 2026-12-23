@@ -2,8 +2,7 @@
 //! patterns, and the entry points/functions that fall inside virtualized
 //! ranges. This only marks what looks virtualized; it never devirtualizes.
 //!
-//! The report is recorded on every loaded image as `vm_protection` and copied
-//! into the canonical `fission-analysis-db` fact by `VmProtectionFact`.
+//! The report is recorded on every loaded image as `vm_protection`.
 
 use serde::Serialize;
 

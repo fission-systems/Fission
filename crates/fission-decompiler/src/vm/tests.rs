@@ -452,7 +452,7 @@ fn synthetic_vm_with_spec(
         .add_functions(functions)
         .build()
         .expect("build synthetic VM image");
-    binary.vm_protection = Some(detect_vm_protection(&binary));
+    binary.vm_protection = Some(detect_vm_protection(&binary).into());
     binary
 }
 
@@ -1049,7 +1049,7 @@ fn synthetic_register_table_vm(transform: RegisterTableTransform) -> (LoadedBina
     .add_sections([section(".vmp0", CODE_VA, 0, 0x2000, true, false)])
     .build()
     .expect("build register-table VM image");
-    binary.vm_protection = Some(detect_vm_protection(&binary));
+    binary.vm_protection = Some(detect_vm_protection(&binary).into());
     assert_eq!(FETCH_VA, CODE_VA + 7);
     (binary, TABLE_VA, handlers)
 }
@@ -2375,17 +2375,20 @@ fn discover_threaded_dispatch_traces_entry_hops_and_counts_indirect_jumps() {
             ])
             .build()
             .expect("build threaded image");
-    binary.vm_protection = Some(VmRecognitionReport {
-        schema_version: 1,
-        verdict: VmRecognitionVerdict::Suspected,
-        family: None,
-        signals: vec![],
-        virtualized_ranges: vec![],
-        virtualized_entry_point: None,
-        virtualized_functions: vec![],
-        handler_patterns: vec![],
-        limitations: vec![],
-    });
+    binary.vm_protection = Some(
+        VmRecognitionReport {
+            schema_version: 1,
+            verdict: VmRecognitionVerdict::Suspected,
+            family: None,
+            signals: vec![],
+            virtualized_ranges: vec![],
+            virtualized_entry_point: None,
+            virtualized_functions: vec![],
+            handler_patterns: vec![],
+            limitations: vec![],
+        }
+        .into(),
+    );
     let report = discover_threaded_dispatch(&binary, 8).expect("threaded report");
     assert!(report.entry_reached_dispatch_section);
     assert_eq!(report.dispatch_section.as_deref(), Some(".PGM"));
@@ -2857,17 +2860,20 @@ fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
             ])
             .build()
             .expect("build vmp3 delta image");
-    binary.vm_protection = Some(VmRecognitionReport {
-        schema_version: 1,
-        verdict: VmRecognitionVerdict::Suspected,
-        family: None,
-        signals: vec![],
-        virtualized_ranges: vec![],
-        virtualized_entry_point: None,
-        virtualized_functions: vec![],
-        handler_patterns: vec![],
-        limitations: vec![],
-    });
+    binary.vm_protection = Some(
+        VmRecognitionReport {
+            schema_version: 1,
+            verdict: VmRecognitionVerdict::Suspected,
+            family: None,
+            signals: vec![],
+            virtualized_ranges: vec![],
+            virtualized_entry_point: None,
+            virtualized_functions: vec![],
+            handler_patterns: vec![],
+            limitations: vec![],
+        }
+        .into(),
+    );
     let report = discover_threaded_dispatch(&binary, 4).expect("threaded report");
     assert_eq!(report.add_jmp_count, 1);
     let site = &report.add_jmp_sites[0];
@@ -3073,4 +3079,342 @@ fn threaded_dispatch_extracts_delta_transform_chain_before_add_jmp() {
         "concrete opaque branch must not be marked speculative: {:?}",
         sliced.limitations
     );
+}
+
+// Untrusted input and incomplete recognition.
+
+const ROBUST_TAIL_VA: u64 = 0x12000;
+const ROBUST_ENTRY_VA: u64 = 0x10800;
+const ROBUST_BLOCK_VA: u64 = 0x13000;
+const ROBUST_EXIT_VA: u64 = 0x10F00;
+const ROBUST_POINTER_VA: u64 = 0x10F80;
+
+/// `mov eax,[rsi]; add rsi,4; sub rbp,8; mov [rbp],rax`
+const PUSH4_8_STUB: [u8; 14] = [
+    0x8B, 0x06, 0x48, 0x83, 0xC6, 0x04, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+];
+
+/// A register VM whose entry stub runs `prologue` and then fetches from
+/// `vip`. Opcode `i + 1` runs `handlers[i]`; opcode 0 and the last opcode
+/// exit.
+fn robust_vm(
+    handlers: &[&[u8]],
+    prologue: &[u8],
+    vip: u64,
+    bytecode: &[u8],
+) -> (LoadedBinary, VmRegisterAnalysis) {
+    // mov al,[rsi]; lea rsi,[rsi+1]; movzx rax,al; mov rdx,[r12+rax*8]; jmp rdx
+    let tail_code = [
+        0x8A, 0x06, 0x48, 0x8D, 0x76, 0x01, 0x48, 0x0F, 0xB6, 0xC0, 0x49, 0x8B, 0x14, 0xC4, 0xFF,
+        0xE2,
+    ];
+    let mut stubs = vec![(ROBUST_EXIT_VA, vec![0xC3])];
+    let mut entries = vec![ROBUST_EXIT_VA];
+    for (index, body) in handlers.iter().enumerate() {
+        let address = 0x10100 + index as u64 * 0x100;
+        let mut stub = body.to_vec();
+        emit_jmp_rel32(&mut stub, address, ROBUST_TAIL_VA);
+        stubs.push((address, stub));
+        entries.push(address);
+    }
+    entries.push(ROBUST_EXIT_VA);
+    // Never dispatched: a tail is only recognized as shared once three
+    // handlers jump to it.
+    for index in 0..3u64 {
+        let address = 0x10C00 + index * 0x40;
+        let mut stub = vec![0x48, 0x83, 0xC5, 0x08]; // add rbp, 8
+        emit_jmp_rel32(&mut stub, address, ROBUST_TAIL_VA);
+        stubs.push((address, stub));
+        entries.push(address);
+    }
+    let mut entry_code = prologue.to_vec();
+    if vip != 0 {
+        // movabs rsi, vip
+        entry_code.extend_from_slice(&[0x48, 0xBE]);
+        entry_code.extend_from_slice(&vip.to_le_bytes());
+    }
+    emit_jmp_rel32(&mut entry_code, ROBUST_ENTRY_VA, ROBUST_TAIL_VA);
+    stubs.push((ROBUST_ENTRY_VA, entry_code));
+    if vip != 0 {
+        stubs.push((vip, bytecode.to_vec()));
+    } else {
+        // The prologue loads the VIP itself, from this slot.
+        stubs.push((ROBUST_POINTER_VA, ROBUST_BLOCK_VA.to_le_bytes().to_vec()));
+        stubs.push((ROBUST_BLOCK_VA, bytecode.to_vec()));
+    }
+    let binary = build_register_vm_binary(&stubs, ROBUST_TAIL_VA, &tail_code);
+    let layout = VmHandlerLayout {
+        dispatcher_site: ROBUST_TAIL_VA + 10,
+        handler_table: 0x13800,
+        handler_entries: entries,
+        pointer_size: 8,
+    };
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 16)
+        .expect("register handler analysis");
+    (binary, analysis)
+}
+
+fn robust_cfg(handlers: &[&[u8]], bytecode: &[u8]) -> VmLiftedCfg {
+    let (binary, analysis) = robust_vm(handlers, &[], ROBUST_BLOCK_VA, bytecode);
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("fetch");
+    let entry = extract_vm_entry(&binary, &analysis, ROBUST_ENTRY_VA).expect("entry");
+    trace_register_vm_cfg(&binary, &analysis, &fetch, &entry, 8, 512)
+}
+
+fn truncation_reason(cfg: &VmLiftedCfg) -> &str {
+    match &cfg.blocks[0].terminator {
+        VmBlockTerminator::Truncated { reason } => reason,
+        other => panic!("expected a truncated block, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_bytecode_block_that_doubles_a_value_is_truncated_at_the_budget() {
+    // movzx eax,[rsi]; inc rsi; mov rdx,[rax+rdi]; sub rbp,8; mov [rbp],rdx
+    let load_reg: &[u8] = &[
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x14, 0x38, 0x48, 0x83, 0xED, 0x08, 0x48,
+        0x89, 0x55, 0x00,
+    ];
+    let push_vsp: &[u8] = &[
+        0x48, 0x89, 0xE8, 0x48, 0x83, 0xED, 0x08, 0x48, 0x89, 0x45, 0x00,
+    ];
+    let read8: &[u8] = &[
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x45, 0x00,
+    ];
+    let add8: &[u8] = &[
+        0x48, 0x8B, 0x45, 0x00, 0x48, 0x01, 0x45, 0x08, 0x48, 0x83, 0xC5, 0x08,
+    ];
+    // LoadReg, then twenty times "duplicate the top and add".
+    let mut bytecode = vec![1, 0x00];
+    for _ in 0..20 {
+        bytecode.extend_from_slice(&[2, 3, 4]);
+    }
+    bytecode.push(5);
+    let cfg = robust_cfg(&[load_reg, push_vsp, read8, add8], &bytecode);
+    assert_eq!(truncation_reason(&cfg), "symbolic_expression_budget");
+}
+
+#[test]
+fn an_unresolved_vsp_reload_truncates_the_block() {
+    // mov rbp,[rbp]
+    let pop_vsp: &[u8] = &[0x48, 0x8B, 0x6D, 0x00];
+    let cfg = robust_cfg(&[&PUSH4_8_STUB, pop_vsp], &[1, 5, 0, 0, 0, 2, 3]);
+    assert_eq!(truncation_reason(&cfg), "unresolved_vsp");
+}
+
+#[test]
+fn an_operand_cut_by_the_section_end_is_not_zero_padded() {
+    // Opcode 1 wants four operand bytes; the section holds two.
+    let vip = 0x13FFD;
+    let (binary, analysis) = robust_vm(&[&PUSH4_8_STUB], &[], vip, &[1, 0xAA, 0xBB]);
+    let fetch = extract_opcode_fetch(&binary, &analysis).expect("fetch");
+    let entry = extract_vm_entry(&binary, &analysis, ROBUST_ENTRY_VA).expect("entry");
+    let stream = decode_register_vm_bytecode(&binary, &analysis, &fetch, &entry, 8);
+    assert!(stream.instructions.is_empty(), "{:?}", stream.instructions);
+    assert!(
+        stream.stop_reason.starts_with("unmapped_operand_read"),
+        "{}",
+        stream.stop_reason
+    );
+}
+
+#[test]
+fn a_wide_load_in_the_entry_stub_does_not_panic() {
+    // movabs rax, BLOCK; movdqu xmm0,[rax]: one 16-byte load
+    let mut prologue = vec![0x48, 0xB8];
+    prologue.extend_from_slice(&ROBUST_BLOCK_VA.to_le_bytes());
+    prologue.extend_from_slice(&[0xF3, 0x0F, 0x6F, 0x00]);
+    let (binary, analysis) = robust_vm(&[], &prologue, ROBUST_BLOCK_VA, &[0x00]);
+    let entry = extract_vm_entry(&binary, &analysis, ROBUST_ENTRY_VA).expect("entry");
+    assert_eq!(entry.vip_start, ROBUST_BLOCK_VA);
+}
+
+#[test]
+fn a_pointer_cut_by_the_section_end_is_not_zero_padded() {
+    let binary = build_register_vm_binary(&[], ROBUST_TAIL_VA, &[0xC3]);
+    assert_eq!(read_pointer_le(&binary, 0x14000 - 3, 8), None);
+}
+
+fn one_block_cfg(vreg_writes: Vec<VmVregEffect>, terminator: VmBlockTerminator) -> VmLiftedCfg {
+    VmLiftedCfg {
+        entry: VmEntryState {
+            entry_stub: 0x1000,
+            vip_start: 0x2000,
+            key_start: 0x2000,
+            table_base: None,
+            fetch_tail: None,
+            blocks_traced: 1,
+            ops_inspected: 0,
+            entry_registers: vec![],
+        },
+        blocks: vec![VmLiftedBlock {
+            start_vip: 0x2000,
+            key_start: 0x2000,
+            instruction_count: 1,
+            vsp_delta: 0,
+            entry_vsp_offset: Some(0),
+            vreg_writes,
+            exit_writes: vec![],
+            mem_writes: vec![],
+            calls: vec![],
+            terminator,
+            successors: vec![],
+        }],
+        limitations: vec![],
+    }
+}
+
+#[test]
+fn a_truncated_block_is_not_lowered() {
+    let cfg = one_block_cfg(
+        vec![],
+        VmBlockTerminator::Truncated {
+            reason: "unresolved_handler".to_string(),
+        },
+    );
+    let error = lower_lifted_cfg_to_pcode(&cfg).expect_err("incomplete CFG");
+    assert!(error.contains("unresolved_handler"), "{error}");
+}
+
+#[test]
+fn a_branch_to_a_block_that_was_not_lifted_is_not_lowered() {
+    let cfg = one_block_cfg(vec![], VmBlockTerminator::Jump { target: 0x3000 });
+    let error = lower_lifted_cfg_to_pcode(&cfg).expect_err("incomplete CFG");
+    assert!(error.contains("0x3000"), "{error}");
+}
+
+#[test]
+fn an_over_deep_value_is_not_lowered_as_an_undefined_temporary() {
+    let mut value = StackSym::EntryVreg { offset: 0, size: 8 };
+    for _ in 0..100 {
+        value = StackSym::Not {
+            width: 8,
+            inner: Box::new(value),
+        };
+    }
+    let cfg = one_block_cfg(
+        vec![VmVregEffect {
+            offset: 8,
+            size: 8,
+            value,
+        }],
+        VmBlockTerminator::Exit,
+    );
+    let error = lower_lifted_cfg_to_pcode(&cfg).expect_err("over-deep value");
+    assert!(error.contains("too deep"), "{error}");
+}
+
+/// A negative control: an ordinary jump table in a section that merely carries
+/// a protector's name must not come out as a devirtualized program.
+#[test]
+fn a_plain_jump_table_with_a_protector_section_name_is_not_devirtualized() {
+    let mut data = vec![0u8; 0x3000];
+    // jmp qword ptr [rax*8 + TABLE_VA]
+    data[..3].copy_from_slice(&[0xFF, 0x24, 0xC5]);
+    data[3..7].copy_from_slice(&(TABLE_VA as u32).to_le_bytes());
+    for case in 0..4u64 {
+        // mov eax, case; ret
+        let at = 0x100 + case as usize * 0x10;
+        data[at..at + 6].copy_from_slice(&[0xB8, case as u8, 0, 0, 0, 0xC3]);
+        let slot = 0x1000 + case as usize * 8;
+        data[slot..slot + 8].copy_from_slice(&(0x1100 + case * 0x10).to_le_bytes());
+    }
+    let mut binary = LoadedBinaryBuilder::new("plain-switch".to_string(), DataBuffer::Heap(data))
+        .format("PE64")
+        .is_64bit(true)
+        .image_base(0x1000)
+        .entry_point(DISPATCHER)
+        .arch_spec("x86:LE:64:default")
+        .add_sections([
+            section(".vmp0", 0x1000, 0, 0x1000, true, false),
+            section(".rdata", 0x2000, 0x1000, 0x1000, false, false),
+        ])
+        .build()
+        .expect("build switch image");
+    binary.vm_protection = Some(detect_vm_protection(&binary).into());
+
+    let config = VmDevirtConfig::default();
+    let layout = discover_handler_layout(&binary, &config)
+        .expect("layout")
+        .expect("the table itself is found");
+    assert!(analyze_vm_handlers(&binary, &config).is_err());
+    let analysis = analyze_register_vm_handlers(&binary, &layout, &VmRegisterLayout::default(), 8)
+        .expect("register analysis");
+    assert!(extract_opcode_fetch(&binary, &analysis).is_err());
+}
+
+#[test]
+fn a_loop_whose_stack_keeps_growing_is_truncated() {
+    // mov rsi,[rbp]; add rbp,8
+    let jump: &[u8] = &[0x48, 0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08];
+    // Push a value that stays, push the block's own address, jump to it.
+    let mut bytecode = vec![1, 7, 0, 0, 0, 1];
+    bytecode.extend_from_slice(&(ROBUST_BLOCK_VA as u32).to_le_bytes());
+    bytecode.push(2);
+    let cfg = robust_cfg(&[&PUSH4_8_STUB, jump], &bytecode);
+    assert_eq!(truncation_reason(&cfg), "loop_state_not_converged");
+}
+
+#[test]
+fn an_entry_stub_reads_a_rip_relative_value() {
+    // mov rsi,[rip+disp32]
+    let mut prologue = vec![0x48, 0x8B, 0x35];
+    let displacement = (ROBUST_POINTER_VA - (ROBUST_ENTRY_VA + 7)) as u32;
+    prologue.extend_from_slice(&displacement.to_le_bytes());
+    let (binary, analysis) = robust_vm(&[], &prologue, 0, &[0x00]);
+    let entry = extract_vm_entry(&binary, &analysis, ROBUST_ENTRY_VA).expect("entry");
+    assert_eq!(entry.vip_start, ROBUST_BLOCK_VA);
+}
+
+#[test]
+fn a_jump_removes_the_whole_stack_slot_its_target_came_from() {
+    // movzx eax,[rsi]; inc rsi; mov rdx,[rbp]; add rbp,8; mov [rax+rdi],rdx
+    let store_reg: &[u8] = &[
+        0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x55, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x48,
+        0x89, 0x14, 0x38,
+    ];
+    // mov esi,[rbp]; add rbp,8
+    let jump: &[u8] = &[0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08];
+    const NEXT: u64 = 0x13100;
+    // Push a marker and the next block's address, then jump.
+    let mut bytecode = vec![1, 0xAA, 0, 0, 0, 1];
+    bytecode.extend_from_slice(&(NEXT as u32).to_le_bytes());
+    bytecode.push(2);
+    bytecode.resize((NEXT - ROBUST_BLOCK_VA) as usize, 0);
+    // Store the marker in vreg 0x10 and exit.
+    bytecode.extend_from_slice(&[3, 0x10, 4]);
+    let cfg = robust_cfg(&[&PUSH4_8_STUB, jump, store_reg], &bytecode);
+    assert_eq!(cfg.blocks.len(), 2, "{:?}", cfg.blocks[0].terminator);
+    let marker = cfg.blocks[1]
+        .vreg_writes
+        .iter()
+        .find(|write| write.offset == 0x10)
+        .expect("vreg 0x10");
+    assert_eq!(marker.value, StackSym::Const { value: 0xAA });
+}
+
+#[test]
+fn a_jump_that_transforms_its_target_is_not_followed_to_the_raw_slot() {
+    // mov rsi,[rbp]; add rbp,8; not rsi
+    let jump: &[u8] = &[
+        0x48, 0x8B, 0x75, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x48, 0xF7, 0xD6,
+    ];
+    let mut bytecode = vec![1];
+    bytecode.extend_from_slice(&(ROBUST_EXIT_VA as u32).to_le_bytes());
+    bytecode.push(2);
+    let cfg = robust_cfg(&[&PUSH4_8_STUB, jump], &bytecode);
+    assert_eq!(truncation_reason(&cfg), "unmodeled_jump");
+}
+
+#[test]
+fn a_call_that_takes_more_than_its_target_slot_is_not_classified_as_call() {
+    // mov rax,[rbp]; add rbp,16; call rax
+    let call: &[u8] = &[0x48, 0x8B, 0x45, 0x00, 0x48, 0x83, 0xC5, 0x10, 0xFF, 0xD0];
+    let (_, analysis) = robust_vm(&[call], &[], ROBUST_BLOCK_VA, &[0x00]);
+    let handler = analysis
+        .unique_handlers
+        .iter()
+        .find(|handler| handler.entry == 0x10100)
+        .expect("call handler");
+    assert_ne!(handler.op, Some(VmRegisterHandlerOp::Call));
 }

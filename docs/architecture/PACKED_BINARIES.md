@@ -173,6 +173,33 @@ stay undetected. Anything else is `not_protected`.
 `crates/fission-decompiler/src/vm/` is a bounded research track built on the
 §4 recognition fact (with no CLI surface yet).
 
+Limits and refusals (the image and its bytecode are untrusted, and nothing is
+executed natively):
+
+- Table discovery reads at most 64 MiB of executable sections in total, keeps
+  at most 65,536 fetch sites and 4,096 definitions per base register, and reads
+  table pointers only when all their bytes are mapped.
+- Symbolic values are trees. One value holds at most 1,024 nodes (the lifter
+  also caps its depth at 48); a block keeps at most 131,072 nodes and one
+  propagation round over the CFG 1,048,576. Over a limit, handler analysis
+  treats the value as unknown and the lifter truncates the block.
+- The lifter does not guess. A value it cannot state is `StackSym::Unknown`:
+  predecessors disagree on it, a slot was only partly written, memory was read
+  after a store or call, or it is the high half of a 64-bit multiply or the
+  flags of a multiply. Divide, double shift, an unresolved VSP reload or store
+  address, and loop states that do not converge truncate the block.
+- A virtual jump is followed only when the handler takes its target unchanged
+  from the top of the VM stack and its stack effect is known; a call is
+  classified only when exactly the target slot is removed.
+- A read that spans written and unwritten bytes of a VM stack or scratch slot is
+  composed byte by byte from the writes and the block's inputs.
+- `lower_lifted_cfg_to_pcode` returns an error for a truncated block, a branch
+  to a block that was not lifted, or a use of an unknown or over-deep value.
+
+A recognized protector name or a jump table is not evidence of a VM: an ordinary
+switch gets a layout (a table and its entries) but no opcode fetch, so no
+bytecode is decoded from it.
+
 Modules:
 
 - `mod.rs`: `discover_handler_layout` (absolute SIB `FF 24 C5 disp32` and

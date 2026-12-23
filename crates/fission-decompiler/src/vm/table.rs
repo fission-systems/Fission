@@ -19,6 +19,16 @@ use super::{VmDevirtConfig, VmDevirtError, VmHandlerLayout};
 const MAX_TRANSFORM_BLOCKS: usize = 16;
 const MAX_TRANSFORM_OPS: usize = 4096;
 const MAX_TABLE_CANDIDATES: usize = 256;
+// Discovery reads untrusted images. Section headers may overlap or repeat one
+// file range, so the input size does not bound these scans on its own.
+/// Executable bytes one scan pass reads, over all sections together.
+const MAX_SCAN_BYTES: usize = 64 << 20;
+const MAX_FETCH_SITES: usize = 65_536;
+/// Definitions kept per base register; only the first `MAX_TABLE_CANDIDATES`
+/// readable ones are ever tried.
+const MAX_BASE_DEFINITIONS: usize = 4096;
+/// `mov r64, [rip + disp32]` pointer reads one definition scan performs.
+const MAX_POINTER_LOADS: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FetchKind {
@@ -91,6 +101,11 @@ fn executable_sections(binary: &LoadedBinary) -> Vec<(u64, &[u8])> {
         sections.push((section.virtual_address, &data[start..start + len]));
     }
     sections.sort_by_key(|(address, _)| *address);
+    let mut remaining = MAX_SCAN_BYTES;
+    for (_, code) in &mut sections {
+        *code = &code[..code.len().min(remaining)];
+        remaining -= code.len();
+    }
     sections
 }
 
@@ -98,7 +113,7 @@ fn scan_fetch_sites(binary: &LoadedBinary) -> Vec<FetchSite> {
     let mut sites = Vec::new();
     for (base_va, code) in executable_sections(binary) {
         let mut i = 0usize;
-        while i + 3 < code.len() {
+        while i + 3 < code.len() && sites.len() < MAX_FETCH_SITES {
             let rex = code[i];
             // MOV r64, [base + index*8]: REX.W + 8B /r, mod=00 rm=SIB, scale=8.
             if (0x48..=0x4f).contains(&rex)
@@ -176,10 +191,12 @@ struct BaseDefinition {
 
 fn scan_base_definitions(binary: &LoadedBinary) -> BTreeMap<u8, Vec<BaseDefinition>> {
     let mut out: BTreeMap<u8, Vec<BaseDefinition>> = BTreeMap::new();
+    let mut pointer_loads = 0usize;
     let mut push = |reg: u8, site: u64, target: u64| {
-        out.entry(reg)
-            .or_default()
-            .push(BaseDefinition { site, target });
+        let definitions = out.entry(reg).or_default();
+        if definitions.len() < MAX_BASE_DEFINITIONS {
+            definitions.push(BaseDefinition { site, target });
+        }
     };
     for (base_va, code) in executable_sections(binary) {
         let mut i = 0usize;
@@ -220,9 +237,12 @@ fn scan_base_definitions(binary: &LoadedBinary) -> BTreeMap<u8, Vec<BaseDefiniti
                         let site = base_va.wrapping_add(i as u64);
                         let next = site.wrapping_add(7);
                         let address = next.wrapping_add(disp as i64 as u64);
-                        if let Some(pointer) = super::read_pointer_le(binary, address, 8) {
-                            let reg = ((modrm >> 3) & 7) | (rex_r << 3);
-                            push(reg, site, pointer);
+                        if pointer_loads < MAX_POINTER_LOADS {
+                            pointer_loads += 1;
+                            if let Some(pointer) = super::read_pointer_le(binary, address, 8) {
+                                let reg = ((modrm >> 3) & 7) | (rex_r << 3);
+                                push(reg, site, pointer);
+                            }
                         }
                         i += 7;
                         continue;
@@ -243,7 +263,7 @@ fn scan_base_definitions(binary: &LoadedBinary) -> BTreeMap<u8, Vec<BaseDefiniti
         }
     }
     for definitions in out.values_mut() {
-        definitions.retain(|definition| binary.get_bytes(definition.target, 8).is_some());
+        definitions.retain(|definition| binary.view_bytes_exact(definition.target, 8).is_some());
         definitions.sort();
         definitions.dedup_by_key(|definition| definition.target);
     }
@@ -365,37 +385,40 @@ impl ExprArena {
         leaves.len()
     }
 
+    /// Evaluate `id` with `entry` as the loaded table entry. Children are
+    /// interned before their parents, so one pass in id order evaluates every
+    /// shared node once; a recursive walk revisits them and takes exponential
+    /// time on an `add rax, rax` chain.
     fn eval(&self, id: u64, entry: u64) -> Option<u64> {
-        self.eval_depth(id, entry, 0)
-    }
-
-    fn eval_depth(&self, id: u64, entry: u64, depth: usize) -> Option<u64> {
-        if depth > 256 {
-            return None;
-        }
-        let expr = self.nodes.get(id as usize)?;
-        Some(match expr {
-            Expr::Unknown(_, _) => 0,
-            Expr::Const(value) => *value,
-            Expr::Entry => entry,
-            Expr::Not(inner) => !self.eval_depth(*inner, entry, depth + 1)?,
-            Expr::Neg(inner) => self.eval_depth(*inner, entry, depth + 1)?.wrapping_neg(),
-            Expr::Bin(kind, lhs, rhs) => {
-                let a = self.eval_depth(*lhs, entry, depth + 1)?;
-                let b = self.eval_depth(*rhs, entry, depth + 1)?;
-                match kind {
-                    BinKind::Add => a.wrapping_add(b),
-                    BinKind::Sub => a.wrapping_sub(b),
-                    BinKind::Xor => a ^ b,
-                    BinKind::And => a & b,
-                    BinKind::Or => a | b,
-                    BinKind::Mul => a.wrapping_mul(b),
-                    BinKind::Left => a.wrapping_shl((b & 63) as u32),
-                    BinKind::Right => a.wrapping_shr((b & 63) as u32),
-                    BinKind::SRight => ((a as i64).wrapping_shr((b & 63) as u32)) as u64,
+        let root = usize::try_from(id).ok()?;
+        let mut values: Vec<u64> = Vec::with_capacity(root.min(self.nodes.len()) + 1);
+        for expr in self.nodes.get(..=root)? {
+            let value = |child: u64| values.get(usize::try_from(child).ok()?).copied();
+            let result = match expr {
+                Expr::Unknown(_, _) => 0,
+                Expr::Const(constant) => *constant,
+                Expr::Entry => entry,
+                Expr::Not(inner) => !value(*inner)?,
+                Expr::Neg(inner) => value(*inner)?.wrapping_neg(),
+                Expr::Bin(kind, lhs, rhs) => {
+                    let a = value(*lhs)?;
+                    let b = value(*rhs)?;
+                    match kind {
+                        BinKind::Add => a.wrapping_add(b),
+                        BinKind::Sub => a.wrapping_sub(b),
+                        BinKind::Xor => a ^ b,
+                        BinKind::And => a & b,
+                        BinKind::Or => a | b,
+                        BinKind::Mul => a.wrapping_mul(b),
+                        BinKind::Left => a.wrapping_shl((b & 63) as u32),
+                        BinKind::Right => a.wrapping_shr((b & 63) as u32),
+                        BinKind::SRight => ((a as i64).wrapping_shr((b & 63) as u32)) as u64,
+                    }
                 }
-            }
-        })
+            };
+            values.push(result);
+        }
+        values.pop()
     }
 }
 
@@ -762,4 +785,79 @@ pub(super) fn discover_register_table_layout(
         }
     }
     Ok(best.map(|(_, layout)| layout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    const BASE: u64 = 0x1_0000;
+
+    /// `section_count` executable sections that all map the same `data`.
+    fn image(data: Vec<u8>, section_count: u64) -> LoadedBinary {
+        let size = data.len() as u64;
+        LoadedBinaryBuilder::new("synthetic-table".to_string(), DataBuffer::Heap(data))
+            .format("PE64")
+            .is_64bit(true)
+            .image_base(BASE)
+            .entry_point(BASE)
+            .arch_spec("x86:LE:64:default")
+            .add_sections((0..section_count).map(|index| SectionInfo {
+                name: format!(".vmp{index}"),
+                virtual_address: BASE + index * size,
+                virtual_size: size,
+                file_offset: 0,
+                file_size: size,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            }))
+            .build()
+            .expect("synthetic image")
+    }
+
+    #[test]
+    fn calc_jmp_transform_evaluation_visits_each_shared_node_once() {
+        // `add rax, rax` sixty-two times: one node per step, 2^62 tree paths.
+        let mut arena = ExprArena::default();
+        let mut value = arena.entry();
+        for _ in 0..62 {
+            value = arena.bin(BinKind::Add, value, value);
+        }
+        assert_eq!(arena.eval(value, 1), Some(1 << 62));
+    }
+
+    #[test]
+    fn executable_scan_is_bounded_across_overlapping_sections() {
+        let binary = image(vec![0; 16 << 20], 5);
+        let scanned: usize = executable_sections(&binary)
+            .iter()
+            .map(|(_, code)| code.len())
+            .sum();
+        assert!(scanned <= 64 << 20, "scanned {scanned} bytes");
+    }
+
+    #[test]
+    fn base_register_definitions_are_capped() {
+        // `movabs rax, <readable address>` five thousand times.
+        let mut code = Vec::new();
+        for index in 0..5_000u64 {
+            code.extend_from_slice(&[0x48, 0xB8]);
+            code.extend_from_slice(&(BASE + index).to_le_bytes());
+        }
+        let kept: usize = scan_base_definitions(&image(code, 1))
+            .values()
+            .map(Vec::len)
+            .sum();
+        assert!(kept <= 4096, "kept {kept} definitions");
+    }
+
+    #[test]
+    fn table_fetch_sites_are_capped() {
+        // `mov rax, [rcx + rax*8]` seventy thousand times.
+        let code = [0x48, 0x8B, 0x04, 0xC1].repeat(70_000);
+        let sites = scan_fetch_sites(&image(code, 1)).len();
+        assert!(sites <= 65_536, "kept {sites} sites");
+    }
 }

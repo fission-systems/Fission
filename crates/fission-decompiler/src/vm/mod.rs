@@ -261,9 +261,11 @@ pub(super) fn read_pointer_le(
     address: u64,
     pointer_size: usize,
 ) -> Option<u64> {
-    let bytes = binary.get_bytes(address, pointer_size)?;
+    // A pointer the section end cuts short is not a pointer: zero-padding it
+    // could turn the leftover bytes into a plausible handler address.
+    let bytes = binary.view_bytes_exact(address, pointer_size)?;
     let mut raw = [0u8; 8];
-    raw[..bytes.len()].copy_from_slice(&bytes);
+    raw.get_mut(..pointer_size)?.copy_from_slice(bytes);
     Some(u64::from_le_bytes(raw))
 }
 
