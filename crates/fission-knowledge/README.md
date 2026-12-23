@@ -34,7 +34,8 @@ decision. Decompilation JSON emits `knowledge_provenance` records with
 candidate/eligible/applied/rejected/ambiguous/superseded status,
 source-attributed NIR/HIR `applications` sites (parameter index, field name and
 offset), and application location; set `FISSION_KNOWLEDGE_PROVENANCE=0` to disable collection/output
-without changing analysis. For FreshBench legacy/FKB ablations, opt in to
+without changing analysis. For legacy/FKB ablations
+(`docs/KB_ABLATION.md`), opt in to
 legacy FunctionDB/TypeDB provenance records with
 `FISSION_KNOWLEDGE_PROVENANCE_LEGACY=1` (default off preserves the legacy-only
 JSON shape).
