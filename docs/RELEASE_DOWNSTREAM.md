@@ -39,6 +39,10 @@ Release downstream
 | `mcp-registry` | `fission-mcp-registry` / `publish.yml` | 릴리스의 `fission-mcp.mcpb`를 `SHA256SUMS`로 확인하고 `server.json`을 만들어 공식 MCP Registry에 `io.github.fission-systems/fission`으로 게시(GitHub OIDC, 저장된 자격 증명 없음) → 게시된 버전 확인 | Registry 항목 |
 | `npm` | `npm-fission` / `publish.yml` | 릴리스 아카이브를 `SHA256SUMS`로 확인해 `@fission-systems/cli`와 플랫폼 패키지 5개를 만들고, macOS·Linux(x86-64·arm64)와 Windows에서 설치해 `--version`과 MCP 응답을 확인한 뒤 게시(npm Trusted Publishing, 저장된 토큰 없음) | npm 패키지 |
 
+`npm`: npm은 새 버전을 검사한 뒤에야 레지스트리에 보여 줍니다(보통 5분, 길게는 15분 이상). 그래서
+`npm-fission`은 플랫폼 패키지 5개가 보인 뒤에 `@fission-systems/cli`를 게시하며, 이 실행은 그만큼 더 걸립니다.
+게시 직후 검사가 끝나기 전에 이 대상을 다시 실행하면 같은 버전을 다시 올리려다 실패할 수 있으니, 잠시 뒤에 실행합니다.
+
 `vscode`, `setup-action`, `asdf`는 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
 저장소에서 사람이 새 버전을 냅니다.
 
