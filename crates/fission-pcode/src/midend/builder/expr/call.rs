@@ -94,7 +94,7 @@ impl<'a> PreviewBuilder<'a> {
         recovered_args: Option<Vec<PreHirExpr>>,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        if matches!(op.opcode, PcodeOpcode::CallOther) {
+        if matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp) {
             return self.lower_callother(op, recovered_args, visiting);
         }
         let target = if let Some(target) = op.inputs.first() {
@@ -414,13 +414,18 @@ impl<'a> PreviewBuilder<'a> {
                 ty,
             });
         }
+        let rounds = crate::midend::pure_userops::rounds_to_integral(&target);
+        if rounds && let Some(value) = args.first() {
+            self.note_operand_metatypes(PcodeOpcode::FloatFloor, &[value]);
+        }
         let ty = self
             .packed_callother_result_type(op)
             .filter(|_| args.len() == 2)
             .or_else(|| {
-                op.output
-                    .as_ref()
-                    .map(|out| type_from_size(out.size, false))
+                op.output.as_ref().map(|out| match rounds {
+                    true => crate::midend::support::float_type_from_size(out.size),
+                    false => type_from_size(out.size, false),
+                })
             })
             .unwrap_or(NirType::Unknown);
         Ok(PreHirExpr::Call {

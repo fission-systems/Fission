@@ -9286,26 +9286,26 @@
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_bfp.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/s390x/data/languages/s390x_bfp.sinc",
-      "sha256": "df40dbbd319a6983c74ec8277f482d62c13896d1c6c845cb10e42a525c1f55e1",
-      "size": 21093
+      "sha256": "1cedaeff1972540ec8cc17b211415ddab66cde4e656b4b5ebaf818306a48e213",
+      "size": 60271
     },
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_general.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/s390x/data/languages/s390x_general.sinc",
-      "sha256": "3b051a98fc6f4eff29357c36c30a789ae85d162206ad5f44072fc65923e5f6a2",
-      "size": 138151
+      "sha256": "b21c6c87c378bc008986ca8905d0a83e576675f14c1b5d7f34e8b4bd024486ea",
+      "size": 341144
     },
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_hfpdec.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/s390x/data/languages/s390x_hfpdec.sinc",
-      "sha256": "24fa31b4b6a0eed73be191287e00a5a9587ddccd354ae04adf86960ac74cf938",
-      "size": 133102
+      "sha256": "de96ea12e44ea3c65f004045b95d8ca58f3b9b20da75c5efcf94ef25cbcdf53f",
+      "size": 135162
     },
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_main.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/s390x/data/languages/s390x_main.sinc",
-      "sha256": "93011e6a70daa6f7e0b64fc277e45920ebe4c03c12e324f84c6d60a52d193d82",
-      "size": 17394
+      "sha256": "d1e76bb990688a64f952e0e90445f2b21c9d4a4967d588567ed6c7264d7e7871",
+      "size": 18016
     },
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_multi.sinc",
@@ -9316,8 +9316,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/s390x/s390x_vector.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/s390x/data/languages/s390x_vector.sinc",
-      "sha256": "65eaf2d3d08d54aba6f75d1e52f00411f16039c3ba55948268702b1709eff9a1",
-      "size": 330101
+      "sha256": "55a6cf336f9563694d95916755520ebd0ab9f7312de36fe1182feedf4ecd4b1d",
+      "size": 527098
     },
     {
       "path": "crates/fission-sleigh/specs/languages/sBPF/sbpf.cspec",

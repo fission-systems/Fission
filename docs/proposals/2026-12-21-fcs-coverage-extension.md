@@ -6,7 +6,7 @@ decisions of section 7 are taken as proposed. Builds on `docs/proposals/2026-12-
 spec; section numbers below without a file are that spec's) and
 `docs/proposals/2026-12-20-fcs-selection-on-ties.md`.
 
-**2026-12-22:** [ADR 0036](../adr/0036-one-structurer-architecture.md)
+**2026-12-22:** [ADR 0038](../adr/0038-one-structurer-architecture.md)
 (Accepted) puts these stages into one architecture, roadmap P1 to P4. Sections 2 to 4 still describe each construct. The admission percentages
 of section 1 leave out the planner's 12-block limit, which that ADR is about.
 

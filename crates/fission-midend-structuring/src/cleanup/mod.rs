@@ -72,7 +72,7 @@ pub enum BlockLayout {
     #[default]
     Open,
     /// The structurer chose every place and a checker accepted them (FCS,
-    /// ADR 0036 decision 5). Only jumps, labels and statements that do
+    /// ADR 0038 decision 5). Only jumps, labels and statements that do
     /// nothing are removed.
     Decided,
 }

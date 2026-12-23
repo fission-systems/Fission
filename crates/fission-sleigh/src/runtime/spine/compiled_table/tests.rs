@@ -2688,6 +2688,7 @@ fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() 
             start: 0,
             len: 64,
             constructor_id: instruction.constructors.constructor_id(index).unwrap(),
+            digest: None,
             consumes_sequential_operand_bytes: None,
         })
         .collect();

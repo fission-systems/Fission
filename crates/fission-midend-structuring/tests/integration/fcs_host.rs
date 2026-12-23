@@ -536,7 +536,7 @@ fn a_transfer_that_may_stay_in_the_function_is_declined() {
     }
 }
 
-// ---- a shared `return` whose edges carry values (ADR 0036, P1) -------------
+// ---- a shared `return` whose edges carry values (ADR 0038, P1) -------------
 
 /// The value the edge `pred -> join` carries.
 fn edge_value(pred: usize, join: usize) -> PreHirExpr {

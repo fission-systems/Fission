@@ -1,4 +1,4 @@
-# ADR 0036: One structurer: the FCS architecture
+# ADR 0038: One structurer: the FCS architecture
 
 **Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
 removal conditions and decision 5)  

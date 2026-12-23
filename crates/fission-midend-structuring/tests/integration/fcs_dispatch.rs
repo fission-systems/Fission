@@ -1,4 +1,4 @@
-//! `switch`es of the FCS view (ADR 0036, P2) over a mock `StructuringHost`:
+//! `switch`es of the FCS view (ADR 0038, P2) over a mock `StructuringHost`:
 //! blocks that compare one value with constants, and jump tables.
 //!
 //! The CFG is run on a value of `x`, and so is the emitted body, by an

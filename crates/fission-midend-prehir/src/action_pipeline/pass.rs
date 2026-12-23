@@ -511,7 +511,7 @@ impl<'func, 'facts> PassCtx<'func, 'facts> {
     }
 }
 
-pub trait Pass {
+pub trait Pass: Send + Sync {
     fn name(&self) -> &'static str;
     fn concept(&self) -> GhidraActionConcept;
     fn contract(&self) -> PassContract {

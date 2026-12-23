@@ -109,7 +109,7 @@ cargo bench --profile quick-release -p fission-emulator --bench emulator_bench
   it by name (`--test native_differential`, `.github/workflows/`), and
   `.config/nextest.toml` gives it a longer timeout.
 - `tests/integration/qemu_differential/` does the same for ISAs no CI runner
-  executes (RV64GC, LA64, PPC64LE, MIPS64r2, SPARC V9), with QEMU user mode
+  executes (RV64GC, LA64, PPC64LE, MIPS64r2, SPARC V9, Hexagon, s390x), with QEMU user mode
   as the other side. QEMU only finds a difference; the architecture manual
   decides it, and `baseline.txt` holds each verdict with the section it rests
   on. The tests are `#[ignore]`d because they need `llvm-mc` and

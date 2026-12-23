@@ -88,6 +88,9 @@ fn parse_options<'a>(words: impl Iterator<Item = &'a str>) -> Result<Options, St
             "word" => options.word = true,
             "divisor" => options.divisor = true,
             "in-range" => options.in_range = true,
+            "float-in-integer" => options.float_in_integer = true,
+            "vector" => options.vector = true,
+            "double" => options.double = true,
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -134,11 +137,14 @@ fn program(isa: &Isa, cases: &[Case], states: u64, bytes: usize) -> String {
     );
     for (i, case) in cases.iter().enumerate() {
         let slot = (i + 1) * SLOT;
+        let (vector_load, vector_save) = isa.vectors.filter(|_| case.options.vector).unzip();
         let next = isa.next.replace("{label}", &format!("body{i}"));
         out += &format!(
-            ".org {slot}\ncase{i}:\n{count}\nbody{i}:\n{}\n{}\n{}\n{}\n.org {}\ntail{i}:\n{next}\n{}\n",
+            ".org {slot}\ncase{i}:\n{count}\nbody{i}:\n{}\n{}\n{}\n{}\n{}\n{}\n.org {}\ntail{i}:\n{next}\n{}\n",
             isa.load,
+            vector_load.unwrap_or_default(),
             case.asm,
+            vector_save.unwrap_or_default(),
             isa.save,
             jump(format!("tail{i}")),
             slot + TAIL,
@@ -276,7 +282,7 @@ impl<'a> Machine<'a> {
 fn raw_binary(isa: &Isa, text: &[u8]) -> LoadedBinary {
     LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(text.to_vec()))
         .format("raw")
-        .is_64bit(true)
+        .is_64bit(isa.word_bytes == 8)
         .image_base(CODE_BASE)
         .entry_point(CODE_BASE)
         .add_section(SectionInfo {
@@ -489,9 +495,39 @@ fn loongarch64() {
 }
 
 #[test]
+#[ignore = "needs llvm-mc and qemu-loongarch64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn loongarch64_lsx() {
+    compare(&isa::LOONGARCH64_LSX);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-loongarch64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn loongarch64_lasx() {
+    compare(&isa::LOONGARCH64_LASX);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-s390x-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn s390x() {
+    compare(&isa::S390X);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-s390x-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn s390x_vx() {
+    compare(&isa::S390X_VX);
+}
+
+#[test]
 #[ignore = "needs llvm-mc and qemu-ppc64le-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
 fn ppc64le() {
     compare(&isa::PPC64LE);
+}
+
+#[test]
+#[ignore = "needs llvm-mc and qemu-ppc64-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn ppc64() {
+    compare(&isa::PPC64);
 }
 
 #[test]
@@ -507,10 +543,18 @@ fn sparc64() {
 }
 
 #[test]
+#[ignore = "needs llvm-mc and qemu-hexagon-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn hexagon() {
+    compare(&isa::HEXAGON);
+}
+
+#[test]
 fn every_case_file_parses() {
     for isa in isa::ALL {
         let cases = parse_cases(isa.cases).unwrap_or_else(|e| panic!("{}: {e}", isa.name));
         assert!(cases.len() > 50, "{}: {} cases", isa.name, cases.len());
+        let vector = cases.iter().find(|c| c.options.vector);
+        assert!(vector.is_none() || isa.vectors.is_some(), "{}", isa.name);
     }
     assert!(parse_cases("a: nop\na: nop").is_err());
     assert!(parse_cases("a sngle: nop").is_err());
