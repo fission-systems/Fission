@@ -519,7 +519,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
     }
 }
 
-pub(super) fn peel_simple_deref_target(expr: &HirExpr) -> Option<&str> {
+pub(crate) fn peel_simple_deref_target(expr: &HirExpr) -> Option<&str> {
     match expr {
         // `*&g` is `g` itself, not `*g`, which reads through `g`'s value.
         // A same-width access was already spelled `g` by global symbol

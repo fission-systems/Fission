@@ -14,7 +14,9 @@ use super::print::{AggregateMembers, PreparedPrint, prepare_print, render_aggreg
 use super::surface_types::{collect_undefined_surface_types, lookup_function_type_alias};
 use super::variant_casts::insert_variant_casts;
 use super::*;
-use crate::render::printer::{print_binding_type, surface_array_declarator};
+use crate::render::printer::{
+    peel_simple_deref_target, print_binding_type, surface_array_declarator,
+};
 use fission_midend_core::ir::{HirBinaryOp, HirUnaryOp};
 
 /// What one of the two printed functions is compared by.
@@ -842,7 +844,14 @@ fn member_type(
 ) -> Option<CType> {
     let declared = match base {
         HirExpr::Cast { ty, .. } => declarations.type_meaning(ty),
-        HirExpr::Var(name) => declarations.bindings.get(name)?.meaning.clone(),
+        HirExpr::Var(name) => {
+            let declared = declarations.bindings.get(name)?;
+            // The printer writes `->` or `.` by the recovered type.
+            if matches!(declared.ty, NirType::Ptr(_)) != (declared.meaning.stars == 1) {
+                return None;
+            }
+            declared.meaning.clone()
+        }
         _ => return None,
     };
     let CBase::Aggregate(aggregate) = declared.base else {
@@ -920,7 +929,7 @@ impl UseCheck<'_> {
                 self.expr(rhs, Use::Value)
                     && match lhs {
                         HirLValue::Var(_) => true,
-                        HirLValue::Deref { ptr, .. } => self.expr(ptr, Use::Typed),
+                        HirLValue::Deref { ptr, .. } => self.deref(ptr),
                         HirLValue::Index { base, index, .. } => {
                             self.expr(base, Use::Typed) && self.expr(index, Use::Typed)
                         }
@@ -971,6 +980,12 @@ impl UseCheck<'_> {
             | HirStmt::Break
             | HirStmt::Continue => true,
         }
+    }
+
+    /// The printer may write `*(T *)x` as `*x`, leaving the width to the
+    /// declaration of `x`.
+    fn deref(&self, ptr: &HirExpr) -> bool {
+        peel_simple_deref_target(ptr) != Some(self.name) && self.expr(ptr, Use::Typed)
     }
 
     /// A field access names its member; the comparison checks which one.
@@ -1033,9 +1048,13 @@ impl UseCheck<'_> {
                     && self.expr(else_expr, used)
             }
             HirExpr::Call { target, args, .. } => {
-                target != self.name && args.iter().all(|arg| self.expr(arg, Use::Value))
+                let mut called = false;
+                crate::render::visit_c_identifiers(target, |_, _, word| {
+                    called |= word == self.name
+                });
+                !called && args.iter().all(|arg| self.expr(arg, Use::Value))
             }
-            HirExpr::Load { ptr, .. } => self.expr(ptr, Use::Typed),
+            HirExpr::Load { ptr, .. } => self.deref(ptr),
             // A non-zero offset is printed through `uint8_t *`.
             HirExpr::PtrOffset { base, offset } => match strip_casts(base) {
                 HirExpr::Var(_) if *offset != 0 => true,

@@ -338,6 +338,24 @@ fn a_byte_store_through_a_void_pointer_typedef_keeps_its_width() {
 }
 
 #[test]
+fn a_cast_read_through_a_struct_pointer_keeps_its_cast() {
+    // The printer may write `*(uint *)strm` as `*strm` once `strm` is declared
+    // a pointer, which reads the whole struct.
+    let source = function(
+        vec![param("strm", "z_streamp", U64)],
+        vec![returns(load(
+            HirExpr::Cast {
+                ty: pointer(U32),
+                expr: Box::new(var("strm")),
+            },
+            U32,
+        ))],
+    );
+    let printed = assert_unchanged(&source, &stream_context());
+    assert!(printed.contains("(uint *)"), "{printed}");
+}
+
+#[test]
 fn one_unsafe_name_leaves_the_other_bindings_their_fields() {
     let mut context = stream_context();
     context

@@ -31,7 +31,7 @@ use types::*;
 
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
 pub(super) use calls::call_argument_type;
-pub(crate) use plain::{print_expr, print_stmt};
+pub(crate) use plain::{peel_simple_deref_target, print_expr, print_stmt};
 pub(crate) use types::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, C_TYPE_KEYWORDS,
     aggregate_shape_key, aggregate_variant_of, aggregate_variant_type_name, c_surface_type_name,
