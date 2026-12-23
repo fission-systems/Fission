@@ -43,7 +43,7 @@ pub fn copy_propagation_pass(func: &mut PreHirFunction) -> bool {
     let loop_preservation_vars = collect_loop_preservation_vars(&func.body);
     // A local whose address is taken is reached by more than its name, and
     // this pass only sees names -- see `collect_address_taken_locals`.
-    let address_taken = crate::analysis::defuse::collect_address_taken_locals(&func.body);
+    let address_taken = crate::analysis::exposure::exposed_locals(func);
 
     // --- Phase 1: Standard Copy Propagation ---
     let preserved_temps = preserved_materialization_names(&func.locals);

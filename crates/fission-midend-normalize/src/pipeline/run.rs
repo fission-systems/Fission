@@ -842,8 +842,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
     let defined_labels: HashSet<String> = crate::cleanup::utils::collect_defined_labels(&func.body)
         .into_iter()
         .collect();
-    let mut address_taken = HashSet::default();
-    crate::global_opt::collect_address_taken_in_func(func, &mut address_taken);
+    let address_taken = crate::analysis::exposure::exposed_locals(func);
     let binding_types = binding_type_map(func);
     cleanup_stmt_list_with_options_and_preserved(
         &mut func.body,
@@ -1895,8 +1894,7 @@ pub fn run_cleanup_family_passes(
             wave_stats::add_cleanup_stmt_fold(1);
             changed |= run_pass_logged(func, &format!("cleanup_stmt_fold_{stage}"), perf, |f| {
                 let before = hir_shape(f);
-                let mut address_taken = HashSet::default();
-                crate::global_opt::collect_address_taken_in_func(f, &mut address_taken);
+                let address_taken = crate::analysis::exposure::exposed_locals(f);
                 let binding_types = binding_type_map(f);
                 cleanup_stmt_list_with_options(
                     &mut f.body,

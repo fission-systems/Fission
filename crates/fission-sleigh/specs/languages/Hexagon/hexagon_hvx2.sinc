@@ -46,12 +46,15 @@ define pcodeop v_vgetqfext_Vux_Rt;
 define pcodeop v_vgetqfext_Vux_Rt_acc;
 define pcodeop v_vsetqfext_Vu_Rt;
 define pcodeop v_vabs_Vuf8;
-define pcodeop v_vabs_Vuhf;
+define pcodeop v_vabs_Vuhf_hf;
+define pcodeop v_vabs_Vuhf_qf16;
 define pcodeop v_vabs_Vuqf16;
 define pcodeop v_vabs_Vuqf32;
-define pcodeop v_vabs_Vusf;
+define pcodeop v_vabs_Vusf_qf32;
+define pcodeop v_vabs_Vusf_sf;
 define pcodeop v_vadd_Vuf8_Vvf8;
-define pcodeop v_vadd_Vuhf_Vvhf;
+define pcodeop v_vadd_Vuhf_Vvhf_hf;
+define pcodeop v_vadd_Vuhf_Vvhf_sf;
 define pcodeop v_vadd_Vubf_Vvbf;
 define pcodeop v_vadd_Vusf_Vvsf;
 define pcodeop v_vfmv_Vuw;
@@ -66,12 +69,18 @@ define pcodeop Vqf32_equals_Vqf32;
 define pcodeop Vqf32_equals_Vsf;
 define pcodeop Vsf_equals_Vw;
 define pcodeop Vw_equals_Vsf;
-define pcodeop v_vcvt2_Vuhf_Vvhf;
+define pcodeop v_vcvt2_Vuhf_Vvhf_b;
+define pcodeop v_vcvt2_Vuhf_Vvhf_ub;
 define pcodeop v_vcvt2_Vub;
 define pcodeop v_vcvt2_Vuub;
-define pcodeop v_vcvt_Vuhf_Vvhf;
-define pcodeop v_vcvt_Vusf_Vvsf;
-define pcodeop v_vcvt_Vuhf;
+define pcodeop v_vcvt_Vuhf_Vvhf_b;
+define pcodeop v_vcvt_Vuhf_Vvhf_f8;
+define pcodeop v_vcvt_Vuhf_Vvhf_ub;
+define pcodeop v_vcvt_Vusf_Vvsf_bf;
+define pcodeop v_vcvt_Vusf_Vvsf_hf;
+define pcodeop v_vcvt_Vuhf_h;
+define pcodeop v_vcvt_Vuhf_sf;
+define pcodeop v_vcvt_Vuhf_uh;
 define pcodeop v_vcvt_Vub;
 define pcodeop v_vcvt_Vuf8;
 define pcodeop v_vcvt_Vuh;
@@ -97,8 +106,10 @@ define pcodeop v_vmerge_Vux_Vvw;
 define pcodeop v_vmin_Vubf_Vvbf;
 define pcodeop v_vmpy_Vuf8_Vvf8;
 define pcodeop v_vmpy_Vuf8_Vvf8_acc;
-define pcodeop v_vmpy_Vuhf_Vvhf;
-define pcodeop v_vmpy_Vuhf_Vvhf_acc;
+define pcodeop v_vmpy_Vuhf_Vvhf_hf;
+define pcodeop v_vmpy_Vuhf_Vvhf_sf;
+define pcodeop v_vmpy_Vuhf_Vvhf_acc_hf;
+define pcodeop v_vmpy_Vuhf_Vvhf_acc_sf;
 define pcodeop v_vmpy_Vuhf_Rthf;
 define pcodeop v_vmpy_Vuqf16_Rthf;
 define pcodeop v_vmpy_Vusf_Rtsf;
@@ -114,7 +125,8 @@ define pcodeop v_vrmpy_Vub_Rttub_acc;
 define pcodeop v_vrmpy_Vuub_Rttub;
 define pcodeop v_vrmpy_Vuub_Rttub_acc;
 define pcodeop v_vsub_Vuf8_Vvf8;
-define pcodeop v_vsub_Vuhf_Vvhf;
+define pcodeop v_vsub_Vuhf_Vvhf_hf;
+define pcodeop v_vsub_Vuhf_Vvhf_sf;
 define pcodeop v_vsub_Vuhf_Vvqf16;
 define pcodeop v_vsub_Vubf_Vvbf;
 define pcodeop v_vsub_Vusf_Vvqf32;
@@ -162,7 +174,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  0  0  0  0  0  0  1  1  0  P  P  1  u  u  u  u  u  1  0  0  d  d  d  d  d
 :vabs VdHF_0004,VuHF_0812 EndPacket  is iclass=1 & op2127=0x70 & op1620=0x6 & op13=1 & op0507=0x4 & VdHF_0004 & VuHF_0812 & $(END_PACKET) {
-   VdHF_0004 = v_vabs_Vuhf(VuHF_0812);
+   VdHF_0004 = v_vabs_Vuhf_hf(VuHF_0812);
    build EndPacket;
 }
 
@@ -171,7 +183,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  0  0  0  0  0  1  1  1  0  P  P  1  u  u  u  u  u  1  1  0  d  d  d  d  d
 :vabs VdQF16_0004,VuHF_0812 EndPacket  is iclass=1 & op2127=0x70 & op1620=0xe & op13=1 & op0507=0x6 & VdQF16_0004 & VuHF_0812 & $(END_PACKET) {
-   VdQF16_0004 = v_vabs_Vuhf(VuHF_0812);
+   VdQF16_0004 = v_vabs_Vuhf_qf16(VuHF_0812);
    build EndPacket;
 }
 
@@ -198,7 +210,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  0  0  0  0  0  1  1  1  0  P  P  1  u  u  u  u  u  1  0  0  d  d  d  d  d
 :vabs VdQF32_0004,VuSF_0812 EndPacket  is iclass=1 & op2127=0x70 & op1620=0xe & op13=1 & op0507=0x4 & VdQF32_0004 & VuSF_0812 & $(END_PACKET) {
-   VdQF32_0004 = v_vabs_Vusf(VuSF_0812);
+   VdQF32_0004 = v_vabs_Vusf_qf32(VuSF_0812);
    build EndPacket;
 }
 
@@ -207,7 +219,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  0  0  0  0  0  0  1  1  0  P  P  1  u  u  u  u  u  1  0  1  d  d  d  d  d
 :vabs VdSF_0004,VuSF_0812 EndPacket  is iclass=1 & op2127=0x70 & op1620=0x6 & op13=1 & op0507=0x5 & VdSF_0004 & VuSF_0812 & $(END_PACKET) {
-   VdSF_0004 = v_vabs_Vusf(VuSF_0812);
+   VdSF_0004 = v_vabs_Vusf_sf(VuSF_0812);
    build EndPacket;
 }
 
@@ -225,7 +237,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  0  1  v  v  v  v  v  P  P  1  u  u  u  u  u  1  1  1  d  d  d  d  d
 :vadd VdHF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7d & op13=1 & op0507=0x7 & VdHF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdHF_0004 = v_vadd_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdHF_0004 = v_vadd_Vuhf_Vvhf_hf(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -243,7 +255,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  0  0  v  v  v  v  v  P  P  1  u  u  u  u  u  1  0  0  d  d  d  d  d
 :vadd VddSF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7c & op13=1 & op0507=0x4 & VddSF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VddSF_0004 = v_vadd_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VddSF_0004 = v_vadd_Vuhf_Vvhf_sf(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -378,7 +390,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  0  1  0  1  1  0  v  v  v  v  v  P  P  1  u  u  u  u  u  1  1  0  d  d  d  d  d
 :vcvt2 VdB_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x56 & op13=1 & op0507=0x6 & VdB_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdB_0004 = v_vcvt2_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdB_0004 = v_vcvt2_Vuhf_Vvhf_b(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -405,7 +417,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  0  1  0  1  1  0  v  v  v  v  v  P  P  1  u  u  u  u  u  1  1  1  d  d  d  d  d
 :vcvt2 VdUB_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x56 & op13=1 & op0507=0x7 & VdUB_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdUB_0004 = v_vcvt2_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdUB_0004 = v_vcvt2_Vuhf_Vvhf_ub(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -414,7 +426,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  1  0  v  v  v  v  v  P  P  1  u  u  u  u  u  1  1  0  d  d  d  d  d
 :vcvt VdB_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7e & op13=1 & op0507=0x6 & VdB_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdB_0004 = v_vcvt_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdB_0004 = v_vcvt_Vuhf_Vvhf_b(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -423,7 +435,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  0  1  0  1  0  v  v  v  v  v  P  P  1  u  u  u  u  u  0  1  1  d  d  d  d  d
 :vcvt VdBF_0004,VuSF_0812,VvSF_1620 EndPacket  is iclass=1 & op2127=0x6a & op13=1 & op0507=0x3 & VdBF_0004 & VuSF_0812 & VvSF_1620 & $(END_PACKET) {
-   VdBF_0004 = v_vcvt_Vusf_Vvsf(VuSF_0812,VvSF_1620);
+   VdBF_0004 = v_vcvt_Vusf_Vvsf_bf(VuSF_0812,VvSF_1620);
    build EndPacket;
 }
 
@@ -432,7 +444,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  1  1  v  v  v  v  v  P  P  1  u  u  u  u  u  0  1  0  d  d  d  d  d
 :vcvt VdF8_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7f & op13=1 & op0507=0x2 & VdF8_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdF8_0004 = v_vcvt_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdF8_0004 = v_vcvt_Vuhf_Vvhf_f8(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -441,7 +453,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  0  0  0  0  0  0  1  1  0  P  P  1  u  u  u  u  u  0  0  0  d  d  d  d  d
 :vcvt VdH_0004,VuHF_0812 EndPacket  is iclass=1 & op2127=0x70 & op1620=0x6 & op13=1 & op0507=0x0 & VdH_0004 & VuHF_0812 & $(END_PACKET) {
-   VdH_0004 = v_vcvt_Vuhf(VuHF_0812);
+   VdH_0004 = v_vcvt_Vuhf_h(VuHF_0812);
    build EndPacket;
 }
 
@@ -477,7 +489,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  0  1  1  v  v  v  v  v  P  P  1  u  u  u  u  u  0  0  1  d  d  d  d  d
 :vcvt VdHF_0004,VuSF_0812,VvSF_1620 EndPacket  is iclass=1 & op2127=0x7b & op13=1 & op0507=0x1 & VdHF_0004 & VuSF_0812 & VvSF_1620 & $(END_PACKET) {
-   VdHF_0004 = v_vcvt_Vusf_Vvsf(VuSF_0812,VvSF_1620);
+   VdHF_0004 = v_vcvt_Vusf_Vvsf_hf(VuSF_0812,VvSF_1620);
    build EndPacket;
 }
 
@@ -504,7 +516,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  0  0  0  0  0  0  1  0  0  P  P  1  u  u  u  u  u  1  0  0  d  d  d  d  d
 :vcvt VddSF_0004,VuHF_0812 EndPacket  is iclass=1 & op2127=0x70 & op1620=0x4 & op13=1 & op0507=0x4 & VddSF_0004 & VuHF_0812 & $(END_PACKET) {
-   VddSF_0004 = v_vcvt_Vuhf(VuHF_0812);
+   VddSF_0004 = v_vcvt_Vuhf_sf(VuHF_0812);
    build EndPacket;
 }
 
@@ -513,7 +525,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  1  0  v  v  v  v  v  P  P  1  u  u  u  u  u  1  0  1  d  d  d  d  d
 :vcvt VdUB_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7e & op13=1 & op0507=0x5 & VdUB_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdUB_0004 = v_vcvt_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdUB_0004 = v_vcvt_Vuhf_Vvhf_ub(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -522,7 +534,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  0  0  0  0  0  0  1  0  1  P  P  1  u  u  u  u  u  0  0  0  d  d  d  d  d
 :vcvt VdUH_0004,VuHF_0812 EndPacket  is iclass=1 & op2127=0x70 & op1620=0x5 & op13=1 & op0507=0x0 & VdUH_0004 & VuHF_0812 & $(END_PACKET) {
-   VdUH_0004 = v_vcvt_Vuhf(VuHF_0812);
+   VdUH_0004 = v_vcvt_Vuhf_uh(VuHF_0812);
    build EndPacket;
 }
 
@@ -711,7 +723,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  0  0  v  v  v  v  v  P  P  1  u  u  u  u  u  0  1  1  d  d  d  d  d
 :vmpy VdHF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7c & op13=1 & op0507=0x3 & VdHF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdHF_0004 = v_vmpy_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdHF_0004 = v_vmpy_Vuhf_Vvhf_hf(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -720,7 +732,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  0  0  0  1  0  v  v  v  v  v  P  P  1  u  u  u  u  u  0  1  0  x  x  x  x  x
 :vmpy+= VdHF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x62 & op13=1 & op0507=0x2 & vs5 & VdHF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdHF_0004 = v_vmpy_Vuhf_Vvhf_acc(vs5,VuHF_0812,VvHF_1620);
+   VdHF_0004 = v_vmpy_Vuhf_Vvhf_acc_hf(vs5,VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -774,7 +786,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  0  0  v  v  v  v  v  P  P  1  u  u  u  u  u  0  1  0  d  d  d  d  d
 :vmpy VddSF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7c & op13=1 & op0507=0x2 & VddSF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VddSF_0004 = v_vmpy_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VddSF_0004 = v_vmpy_Vuhf_Vvhf_sf(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -783,7 +795,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  0  0  0  1  0  v  v  v  v  v  P  P  1  u  u  u  u  u  0  0  1  x  x  x  x  x
 :vmpy+= VddSF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x62 & op13=1 & op0507=0x1 & Vss_0004 & VddSF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VddSF_0004 = v_vmpy_Vuhf_Vvhf_acc(Vss_0004,VuHF_0812,VvHF_1620);
+   VddSF_0004 = v_vmpy_Vuhf_Vvhf_acc_sf(Vss_0004,VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -882,7 +894,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  0  1  1  v  v  v  v  v  P  P  1  u  u  u  u  u  0  0  0  d  d  d  d  d
 :vsub VdHF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7b & op13=1 & op0507=0x0 & VdHF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VdHF_0004 = v_vsub_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VdHF_0004 = v_vsub_Vuhf_Vvhf_hf(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
@@ -909,7 +921,7 @@ define pcodeop v_zextract_Rt;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  0  1  1  1  1  1  1  0  0  v  v  v  v  v  P  P  1  u  u  u  u  u  1  0  1  d  d  d  d  d
 :vsub VddSF_0004,VuHF_0812,VvHF_1620 EndPacket  is iclass=1 & op2127=0x7c & op13=1 & op0507=0x5 & VddSF_0004 & VuHF_0812 & VvHF_1620 & $(END_PACKET) {
-   VddSF_0004 = v_vsub_Vuhf_Vvhf(VuHF_0812,VvHF_1620);
+   VddSF_0004 = v_vsub_Vuhf_Vvhf_sf(VuHF_0812,VvHF_1620);
    build EndPacket;
 }
 
