@@ -42,7 +42,7 @@ Used by `fission-cli`, `fission-decompiler`, `fission-static`,
 `fission-sleigh`, `fission-pcode`, `fission-midend-core`, `fission-cspec`,
 `fission-emulator`, `fission-dynamic`, `fission-dir`, `fission-analysis-db`,
 `fission-analysis-kernel`, `fission-project`, `fission-script`,
-`fission-quotient`, `fission-causal`, `fission-fuzz` and `fission-wasm`.
+`fission-causal`, `fission-fuzz` and `fission-wasm`.
 
 ## Testing
 

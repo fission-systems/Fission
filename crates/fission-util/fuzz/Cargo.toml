@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-util-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-util = { path = ".." }
+
+[[bin]]
+name = "fuzz_hex_encoding"
+path = "fuzz_targets/fuzz_hex_encoding.rs"
+test = false
+doc = false
+bench = false

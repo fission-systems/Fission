@@ -17,6 +17,8 @@ Sections
   Runner metrics    (--runner-metrics) job queue/run time by event, runner
                     minutes per merged PR, merge-group regenerations and the
                     PR-vs-merge-group duplicate cost.
+  Gate latency      successful first-attempt PR / merge-group decision time
+                    and observed pre-summary bottleneck candidates.
 
 `--raw-in FILE` replays a saved collection (`--raw-out`) instead of calling
 GitHub; the tests use it with a canned fixture.
@@ -500,9 +502,91 @@ def analyze(raw: dict) -> dict:
                    "changes_requested": triage.get("changes_requested", []),
                    "main": main_summary, "stale": stale},
     }
+    metrics["gate_latency"] = gate_latency(raw, since, now)
     if raw.get("runner_metrics"):
         metrics["runners"] = runner_metrics(raw, since, now)
     return metrics
+
+
+def _spread(values: list[float]) -> dict:
+    return {"p50": pct(values, 50), "p95": pct(values, 95), "max": max(values, default=None)}
+
+
+def _minutes(delta: timedelta) -> float:
+    return delta.total_seconds() / 60
+
+
+def _job_bounds(job: dict | None) -> tuple[datetime, datetime] | None:
+    """Start and end of a job, or None unless both are zoned and in order."""
+    try:
+        start, end = ts(job.get("started_at")), ts(job.get("completed_at"))
+        zoned = start.tzinfo and end.tzinfo
+        return (start, end) if zoned and start <= end else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _only(jobs: list[dict], name: str) -> dict | None:
+    matches = [j for j in jobs if j["name"] == name]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _in_order(*times: datetime) -> bool:
+    return all(a <= b for a, b in zip(times, times[1:]))
+
+
+def _gate_sample(run: dict, now: datetime) -> dict | str:
+    """The timings of one successful first attempt, or why the run is excluded."""
+    jobs = run.get("jobs")
+    if jobs is None:
+        return "missing_or_invalid_timing"
+    passed = [j for j in jobs if j.get("conclusion") == "success"]
+    summary = _only(jobs, "CI Summary")
+    if summary not in passed:
+        return "non_success"
+    if run.get("run_attempt") != 1:
+        return "rerun"
+    created = ts(run["created_at"])
+    detected, summarized = _job_bounds(_only(passed, "Detect changes")), _job_bounds(summary)
+    if None in (detected, summarized) or not _in_order(created, *detected, *summarized, now):
+        return "missing_or_invalid_timing"
+    timed = [(j["name"], _job_bounds(j)) for j in passed if j["name"] != "CI Summary"]
+    observed = [(name, *bounds) for name, bounds in timed
+                if bounds and _in_order(created, *bounds, summarized[0])]
+    return {"created": created, "detect_start": detected[0], "summary": summarized,
+            "tail": max(end for _, _, end in observed), "jobs": observed}
+
+
+def _event_latency(runs: list[dict], now: datetime) -> dict:
+    results = [_gate_sample(run, now) for run in runs]
+    excluded = Counter(r for r in results if isinstance(r, str))
+    samples = [r for r in results if isinstance(r, dict)]
+    last_jobs, durations = Counter(), defaultdict(list)
+    for s in samples:
+        last_jobs.update({name for name, _, end in s["jobs"] if end == s["tail"]})
+        for name, start, end in s["jobs"]:
+            durations[name].append(_minutes(end - start))
+    return {
+        "n": len(samples), "excluded": dict(sorted(excluded.items())),
+        "elapsed_min": _spread([_minutes(s["summary"][1] - s["created"]) for s in samples]),
+        "initial_wait_min": _spread([_minutes(s["detect_start"] - s["created"]) for s in samples]),
+        "pre_summary_gap_min": _spread([_minutes(s["summary"][0] - s["tail"]) for s in samples]),
+        "last_observed_jobs": dict(sorted(last_jobs.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "jobs": {name: {"n": len(values), "duration_min": _spread(values)}
+                 for name, values in sorted(durations.items())},
+    }
+
+
+def gate_latency(raw: dict, since: datetime, now: datetime) -> dict:
+    """Successful first-attempt Fast Gate decision latency, not workflow duration.
+
+    Job timestamps do not expose the workflow dependency graph. The last
+    observed successful job(s) before CI Summary starts are a bottleneck
+    candidate, not proof of a dependency or the exact critical path.
+    """
+    runs = [r for r in raw["runs"] if is_fast_gate(r) and since <= ts(r["created_at"]) < now]
+    return {event: _event_latency([r for r in runs if r["event"] == event], now)
+            for event in ("pull_request", "merge_group")}
 
 
 def concurrency(raw: dict, since: datetime, now: datetime) -> dict:
@@ -663,6 +747,31 @@ def pr_line(repo: str, item: dict, extra: str = "") -> str:
     return f"- #{item['number']} {item['title']}{extra}"
 
 
+def _gate_latency_lines(latency: dict) -> list[str]:
+    out = ["## Fast Gate decision latency", "",
+            "Successful first attempts only; elapsed ends at CI Summary, not at advisory job completion. "
+            "Last observed pre-summary jobs are bottleneck candidates, not a dependency critical path.", "",
+            "| Event | n | Decision p50 / p95 (min) | Initial wait p50 / p95 (min) | "
+            "Pre-summary gap p50 / p95 (min) | Excluded |",
+            "|---|---:|---|---|---|---|"]
+    for event, v in latency.items():
+        e, w, g = v["elapsed_min"], v["initial_wait_min"], v["pre_summary_gap_min"]
+        excluded = ", ".join(f"{k}: {n}" for k, n in v["excluded"].items()) or "none"
+        out.append(f"| {event} | {v['n']} | {fmt(e['p50'])} / {fmt(e['p95'])} | "
+                   f"{fmt(w['p50'])} / {fmt(w['p95'])} | {fmt(g['p50'])} / {fmt(g['p95'])} | {excluded} |")
+    for event, v in latency.items():
+        top = list(v["last_observed_jobs"].items())[:5]
+        out += ["", f"**{event}** — last observed jobs (ties counted): "
+                + (", ".join(f"{name}: {count}" for name, count in top) or "none") + "."]
+        slow = sorted(v["jobs"].items(), key=lambda kv: (-kv[1]["duration_min"]["p95"], kv[0]))[:5]
+        out += ["", "| Job | n | Duration p50 / p95 (min) |", "|---|---:|---|"]
+        for name, job in slow:
+            d = job["duration_min"]
+            out.append(f"| {name.replace('|', chr(92) + '|')} | {job['n']} | {fmt(d['p50'])} / {fmt(d['p95'])} |")
+    out.append("")
+    return out
+
+
 def render(metrics: dict, repo: str, sections: set[str]) -> str:
     m = metrics
     w = m["window"]
@@ -744,6 +853,9 @@ def render(metrics: dict, repo: str, sections: set[str]) -> str:
                 f"re-queues, {m['intervention']['workflow_reruns']} workflow re-runs; queue adds by "
                 f"{m['intervention']['queue_adds_by_actor'] or '{}'}.", ""]
 
+    if "flow" in sections and "gate_latency" in m:
+        out += _gate_latency_lines(m["gate_latency"])
+
     if "runners" in sections and "runners" in m:
         r = m["runners"]
         out += ["## Runners (all workflows)", "",
@@ -809,6 +921,12 @@ COMPARED = (
     ("intervention.force_pushes", "force pushes"),
     ("intervention.requeues_after_ejection", "re-queues after ejection"),
     ("intervention.workflow_reruns", "workflow re-runs"),
+    ("gate_latency.pull_request.n", "PR successful first attempts (n)"),
+    ("gate_latency.pull_request.elapsed_min.p50", "PR decision p50 (min)"),
+    ("gate_latency.pull_request.elapsed_min.p95", "PR decision p95 (min)"),
+    ("gate_latency.merge_group.n", "merge_group successful first attempts (n)"),
+    ("gate_latency.merge_group.elapsed_min.p50", "merge_group decision p50 (min)"),
+    ("gate_latency.merge_group.elapsed_min.p95", "merge_group decision p95 (min)"),
     ("runners.by_event.pull_request.jobs_per_hour", "PR jobs / hour (workload)"),
     ("runners.by_event.pull_request.queue_min.p95", "PR job queue p95 (min)"),
     ("runners.by_event.pull_request.queue_min.max", "PR job queue max (min)"),

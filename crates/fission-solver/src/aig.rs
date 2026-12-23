@@ -188,6 +188,10 @@ pub struct LoweringStats {
     pub aig_nodes_created: u64,
     /// Structural-hashing hits inside `add_and`.
     pub strash_hits: u64,
+    /// Constant-time Boolean rewrites applied during AIG construction.
+    pub aig_local_rewrites: u64,
+    /// XOR and ITE calls normalized to a shared circuit phase.
+    pub aig_phase_normalizations: u64,
     /// Number of nodes lowered via modular affine normalization.
     pub modular_affine_rewrites: u64,
     /// First lowering budget exhausted, if any.
@@ -616,6 +620,36 @@ impl AigManager {
         self.var_map.get(&ast_id)
     }
 
+    /// Inspect only the immediate children of a gate. The existing graph
+    /// remains immutable, including nodes already emitted to CNF.
+    fn and_children(&self, literal: AigLit) -> Option<(AigLit, AigLit)> {
+        let index = literal.index().checked_sub(1)? as usize;
+        match *self.nodes.get(index)? {
+            AigNode::And(left, right) => Some((left, right)),
+            AigNode::Var(_) => None,
+        }
+    }
+
+    /// Constant-time local absorption and restriction. A replacement pair is
+    /// interned without a recursive rewrite, so circuit construction remains
+    /// bounded even when its operands are deep, shared AIGs.
+    fn restrict_and(&self, a: AigLit, b: AigLit) -> Option<Result<AigLit, (AigLit, AigLit)>> {
+        let (left, right) = self.and_children(b)?;
+        for (matched, other) in [(left, right), (right, left)] {
+            if a == matched {
+                return Some(if b.is_inverted() {
+                    Err((a, other.not()))
+                } else {
+                    Ok(b)
+                });
+            }
+            if a == matched.not() {
+                return Some(Ok(if b.is_inverted() { a } else { AigLit::FALSE }));
+            }
+        }
+        None
+    }
+
     /// Add an AND gate, returning the literal. Applies structural hashing.
     pub fn add_and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         if a == AigLit::FALSE || b == AigLit::FALSE {
@@ -637,12 +671,34 @@ impl AigManager {
             return AigLit::FALSE;
         }
 
+        // Reuse an exact structural match before inspecting its children.
+        let key = (a.min(b), a.max(b));
+        if let Some(&idx) = self.strash.get(&key) {
+            self.stats.strash_hits += 1;
+            return AigLit::new(idx, false);
+        }
+        if let Some(rewrite) = self.restrict_and(a, b).or_else(|| self.restrict_and(b, a)) {
+            self.stats.aig_local_rewrites += 1;
+            return match rewrite {
+                Ok(literal) => literal,
+                Err((left, right)) => self.intern_and(left, right),
+            };
+        }
+        self.allocate_and(key)
+    }
+
+    /// Intern a normalized pair without invoking the local rewrite again.
+    fn intern_and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         // One key per unordered pair: `a & b` and `b & a` are one gate.
         let key = (a.min(b), a.max(b));
         if let Some(&idx) = self.strash.get(&key) {
             self.stats.strash_hits += 1;
             return AigLit::new(idx, false);
         }
+        self.allocate_and(key)
+    }
+
+    fn allocate_and(&mut self, key: (AigLit, AigLit)) -> AigLit {
         if self.aig_budget_reached() {
             self.record_budget_exceeded(LoweringBudgetKind::AigNodes {
                 limit: self.budget.max_aig_nodes,
@@ -657,13 +713,25 @@ impl AigManager {
         AigLit::new(idx, false)
     }
 
-    /// Add an XOR gate using AND and NOT.
+    /// Add an XOR gate using AND and NOT. Normalize input phases so all
+    /// complemented and commuted variants share the same structural keys.
     pub fn add_xor(&mut self, a: AigLit, b: AigLit) -> AigLit {
+        let inverted = a.is_inverted() ^ b.is_inverted();
+        if a.is_inverted() || b.is_inverted() {
+            self.stats.aig_phase_normalizations += 1;
+        }
+        let a = AigLit::new(a.index(), false);
+        let b = AigLit::new(b.index(), false);
+        let (a, b) = (a.min(b), a.max(b));
         // a XOR b = (a AND !b) OR (!a AND b)
-        // = !(!(a AND !b) AND !(!a AND b))
         let t1 = self.add_and(a, b.not());
         let t2 = self.add_and(a.not(), b);
-        self.add_and(t1.not(), t2.not()).not()
+        let result = self.add_and(t1.not(), t2.not()).not();
+        if inverted {
+            result.not()
+        } else {
+            result
+        }
     }
 
     pub fn add_or(&mut self, a: AigLit, b: AigLit) -> AigLit {
@@ -727,11 +795,50 @@ impl AigManager {
         out
     }
 
-    /// `c ? t : e` for one bit.
-    pub fn add_ite(&mut self, c: AigLit, t: AigLit, e: AigLit) -> AigLit {
+    /// `c ? t : e` for one bit. Normalize the selector and output phases
+    /// before interning the circuit, without changing existing nodes.
+    pub fn add_ite(&mut self, mut c: AigLit, mut t: AigLit, mut e: AigLit) -> AigLit {
+        if c == AigLit::TRUE || t == e {
+            return t;
+        }
+        if c == AigLit::FALSE {
+            return e;
+        }
+        // A constant arm is already a one-gate function. Do not
+        // complement both arms and materialize a redundant intermediate.
+        if t == AigLit::FALSE {
+            return self.add_and(c.not(), e);
+        }
+        if t == AigLit::TRUE {
+            return self.add_or(c, e);
+        }
+        if e == AigLit::FALSE {
+            return self.add_and(c, t);
+        }
+        if e == AigLit::TRUE {
+            return self.add_or(c.not(), t);
+        }
+        let swapped = c.is_inverted();
+        if swapped {
+            c = c.not();
+            std::mem::swap(&mut t, &mut e);
+        }
+        let inverted = t.is_inverted();
+        if inverted {
+            t = t.not();
+            e = e.not();
+        }
+        if swapped || inverted {
+            self.stats.aig_phase_normalizations += 1;
+        }
         let then_side = self.add_and(c, t);
         let else_side = self.add_and(c.not(), e);
-        self.add_or(then_side, else_side)
+        let result = self.add_or(then_side, else_side);
+        if inverted {
+            result.not()
+        } else {
+            result
+        }
     }
 
     /// Converts the entire AIG into a CNF formula.

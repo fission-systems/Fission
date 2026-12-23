@@ -260,13 +260,7 @@ obligation open.
   path splitting, forking, feasibility classification and concolic checkpoint
   correspondence. Test budget stops without claiming exploration completeness.
   Evaluate a small checked UNSAT certificate verifier separately from search.
-- **P2 research.** For WBCQ freeze the observation, horizon, hidden context,
-  call stubs and separated register, frame and non-aliasing region model.
-  Prove bisimulation implies observational equivalence, apartness supplies
-  a distinguishing trace, quotient steps preserve observations and finite
-  strict refinement terminates. Require reachability and distinguishability
-  for minimality. Test a pair diverging just past the horizon and retain
-  partial frontiers. For midend changes prove SSA, dominance, phi, CFG,
+- **P2 research.** For midend changes prove SSA, dominance, phi, CFG,
   loop, propagation, elimination and NIR/HIR obligations under explicit
   alias, effect order, fault and termination conditions. Test observable
   counterexamples per pass. For TTD, CSIC and evidence, prove restoration,

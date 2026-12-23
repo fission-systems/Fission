@@ -4,6 +4,12 @@ name: CodeQL
 # themselves. Results go to the Security tab; the job is not a required
 # check, so a finding never blocks the merge queue by itself. Rust is analysed
 # without a build (`build-mode: none`), so this adds no cargo build.
+#
+# Pull requests analyse the workflows only. The Rust analysis takes 17 minutes
+# (median), and while required Fast Gate jobs waited for one of the 60 runners
+# CodeQL held 22% of them (2026-12-20/22). It runs on every main push instead
+# (a newer push replaces one still waiting) and weekly, so a Rust finding shows
+# up after the merge.
 on:
   push:
     branches: [main]
@@ -31,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [rust, actions]
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["actions"]' || '["rust", "actions"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

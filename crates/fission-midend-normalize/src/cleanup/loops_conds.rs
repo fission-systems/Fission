@@ -1259,8 +1259,101 @@ fn expr_is_low_cost_inline_candidate(expr: &PreHirExpr) -> bool {
     }
 }
 
+/// A shared return can be represented once when both paths evaluate the
+/// same pure value (or both return void). Expression equality intentionally
+/// ignores call provenance, so do not use it to merge effectful return values.
+fn same_mergeable_terminal_return(left: &[PreHirStmt], right: &[PreHirStmt]) -> bool {
+    match (single_return_stmt_ref(left), single_return_stmt_ref(right)) {
+        (Some(a @ PreHirStmt::Return(value, _)), Some(b)) => {
+            a == b && value.as_ref().is_none_or(is_pure_return_collapse_rhs)
+        }
+        _ => false,
+    }
+}
+
+/// Fuse a two-level terminal decision tree with a shared return. The outer
+/// predicate stays on the left of a lazy logical operator, so the inner
+/// predicate is evaluated on exactly its original path. Exact single-return
+/// arms rule out intervening assignments, labels and other statements.
+fn merge_nested_terminal_returns(stmt: &PreHirStmt) -> Option<PreHirStmt> {
+    let (outer_cond, outer_then, outer_else) = if_parts(stmt)?;
+    let (nested_on_true, direct, nested) = if single_return_stmt_ref(outer_then).is_some() {
+        (false, outer_then, outer_else)
+    } else if single_return_stmt_ref(outer_else).is_some() {
+        (true, outer_else, outer_then)
+    } else {
+        return None;
+    };
+    let [inner] = nested else {
+        return None;
+    };
+    let (inner_cond, inner_then, inner_else) = if_parts(inner)?;
+    if expr_has_side_effects(outer_cond)
+        || expr_has_side_effects(inner_cond)
+        || single_return_stmt_ref(inner_then).is_none()
+        || single_return_stmt_ref(inner_else).is_none()
+        || inner_then == inner_else
+    {
+        return None;
+    }
+    let (shared_on_true, other) = if same_mergeable_terminal_return(direct, inner_then) {
+        (true, inner_else)
+    } else if same_mergeable_terminal_return(direct, inner_else) {
+        (false, inner_then)
+    } else {
+        return None;
+    };
+    // For a nested true arm, select the distinct return with A && B (or
+    // A && !B). For a nested false arm, select the shared return with A || B
+    // (or A || !B). In either case the inner predicate stays short-circuited.
+    let (op, negate_inner, then_body, else_body) = if nested_on_true {
+        (PreHirBinaryOp::LogicalAnd, shared_on_true, other, direct)
+    } else {
+        (PreHirBinaryOp::LogicalOr, !shared_on_true, direct, other)
+    };
+    let rhs = if negate_inner {
+        negate_expr(inner_cond.clone())
+    } else {
+        inner_cond.clone()
+    };
+    Some(PreHirStmt::If {
+        origin: stmt.origin(),
+        cond: fold_logical_chain(vec![outer_cond.clone(), rhs], op),
+        then_body: then_body.to_vec().into(),
+        else_body: else_body.to_vec().into(),
+    })
+}
+
+/// Two consecutive guards returning the same value have the same fallthrough
+/// path as one short-circuit OR guard. No statement may separate the guards.
+fn merge_adjacent_terminal_returns(first: &PreHirStmt, second: &PreHirStmt) -> Option<PreHirStmt> {
+    let (a, first_then, first_else) = if_parts(first)?;
+    let (b, second_then, second_else) = if_parts(second)?;
+    if !first_else.is_empty()
+        || !second_else.is_empty()
+        || !same_mergeable_terminal_return(first_then, second_then)
+        || expr_has_side_effects(a)
+        || expr_has_side_effects(b)
+    {
+        return None;
+    }
+    Some(PreHirStmt::If {
+        origin: first.origin(),
+        cond: fold_logical_chain(vec![a.clone(), b.clone()], PreHirBinaryOp::LogicalOr),
+        then_body: first_then.to_vec().into(),
+        else_body: Vec::new().into(),
+    })
+}
+
 pub fn collapse_redundant_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> bool {
     let has_collapse = stmts.iter().enumerate().any(|(idx, stmt)| {
+        if merge_nested_terminal_returns(stmt).is_some()
+            || stmts
+                .get(idx + 1)
+                .is_some_and(|next| merge_adjacent_terminal_returns(stmt, next).is_some())
+        {
+            return true;
+        }
         let PreHirStmt::If {
             then_body,
             else_body,
@@ -1293,7 +1386,19 @@ pub fn collapse_redundant_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> bo
     {
         let mut iter = stmts.drain(..).peekable();
 
-        while let Some(stmt) = iter.next() {
+        while let Some(mut stmt) = iter.next() {
+            if let Some(merged) = merge_nested_terminal_returns(&stmt) {
+                stmt = merged;
+                changed = true;
+            }
+            if let Some(merged) = iter
+                .peek()
+                .and_then(|next| merge_adjacent_terminal_returns(&stmt, next))
+            {
+                iter.next();
+                stmt = merged;
+                changed = true;
+            }
             let PreHirStmt::If {
                 cond,
                 then_body,

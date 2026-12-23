@@ -83,3 +83,15 @@ crates/fission-dir/fixtures/unrolled_remainder_clang18_x86_o2.elf x86 tier=groun
 # nested_loop_clang18.c (the x86-64 build adds -fno-vectorize).
 crates/fission-dir/fixtures/nested_loop_clang18_x64_o2.elf x86_64 tier=ground-truth
 crates/fission-dir/fixtures/nested_loop_clang18_x86_o2.elf x86 tier=ground-truth
+
+# Multi-architecture ground-truth regression guards (source: multi_arch_core.c,
+# built with zig cc 0.15.2). Only zero-divergence targets are gated here;
+# mips32/mips64/ppc64be/sparc64 found live divergences on `sum_to`/`dispatch_op`/
+# `clamp_add` and are tracked separately.
+crates/fission-dir/fixtures/multi_arch_core_arm32_o2.elf arm32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_thumbv7_o2.elf thumbv7 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_riscv32_o2.elf riscv32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_loongarch64_o2.elf loongarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_s390x_o2.elf s390x tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc64le_o2.elf ppc64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc32_o2.elf ppc32 tier=ground-truth runs=64

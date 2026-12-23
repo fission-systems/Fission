@@ -11,7 +11,7 @@ stale-quotient-gcc-o1	stale-quotient	scalar-975157737-gcc-O1-x86_64-unstripped	E
 stale-quotient-clang-o0	stale-quotient	scalar-975157737-clang-O0-x86_64-unstripped	Equivalent	round-trips under this build
 stale-quotient-clang-o1	stale-quotient	scalar-975157737-clang-O1-x86_64-unstripped	Equivalent	round-trips under this build
 stale-quotient-clang-o2	stale-quotient	scalar-975157737-clang-O2-x86_64-unstripped	Equivalent	round-trips under this build
-lost-loop-store-clang-o1	lost-loop-store	scalar-1602440007-clang-O1-x86_64-unstripped	SemanticMismatch	rotated loop dropped: its stores to g and f and the counter step vanish, and the counter is set to b
+lost-loop-store-clang-o1	lost-loop-store	scalar-1602440007-clang-O1-x86_64-unstripped	Equivalent	guard: a rotated loop whose latch sits above its header keeps its body (the loop and its stores to g and f were dropped until fixed, Dec 2026)
 lost-loop-store-gcc-o0	lost-loop-store	scalar-1602440007-gcc-O0-x86_64-unstripped	Equivalent	round-trips under this build
 lost-loop-store-gcc-o1	lost-loop-store	scalar-1602440007-gcc-O1-x86_64-unstripped	Equivalent	guard: a flag set by a guarded update in a loop is the variable zeroed before the loop (the store f = e took an unset register until fixed, Dec 2026)
 lost-loop-store-gcc-o2	lost-loop-store	scalar-1602440007-gcc-O2-x86_64-unstripped	Equivalent	guard: a flag set by a guarded update in a loop is the variable zeroed before the loop (the store f = e was dropped until fixed, Dec 2026)
