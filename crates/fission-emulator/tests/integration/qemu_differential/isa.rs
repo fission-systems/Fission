@@ -22,6 +22,8 @@ pub struct Isa {
     pub name: &'static str,
     pub language: &'static str,
     pub big_endian: bool,
+    /// Bytes of an address, and so the ELF class.
+    pub word_bytes: usize,
     pub elf_machine: u64,
     pub elf_flags: u64,
     pub triple: &'static str,
@@ -41,6 +43,9 @@ pub struct Isa {
     /// Record to registers, and back.
     pub load: &'static str,
     pub save: &'static str,
+    /// The record's memory to a `vector` case's registers after `load`, and
+    /// the result to its first 16 bytes before `save`.
+    pub vectors: Option<(&'static str, &'static str)>,
     /// Jump to `{label}`.
     pub jump: &'static str,
     /// `P += 256; if --counter != 0 goto {label}`.
@@ -54,6 +59,7 @@ pub const RISCV64: Isa = Isa {
     name: "riscv64",
     language: "RISCV:LE:64:default",
     big_endian: false,
+    word_bytes: 8,
     elf_machine: 243,
     elf_flags: 5,
     triple: "riscv64",
@@ -70,6 +76,7 @@ pub const RISCV64: Isa = Isa {
            addi a4, s0, 64; fsrmi 0",
     save: "sd a0, 128(s0); sd a1, 136(s0); sd a2, 144(s0); sd a3, 152(s0)
            fsd fa0, 160(s0); fsd fa1, 168(s0); fsd fa2, 176(s0)",
+    vectors: None,
     jump: "j {label}",
     next: "addi s0, s0, 256; addi s1, s1, -1; bnez s1, {label}",
     exit: "li a0, 1; lui a1, 0x20000; lui a2, {len64k}*16; li a7, 64; ecall
@@ -81,6 +88,7 @@ pub const LOONGARCH64: Isa = Isa {
     name: "loongarch64",
     language: "Loongarch:LE:64:lp64d",
     big_endian: false,
+    word_bytes: 8,
     elf_machine: 258,
     elf_flags: 0x43,
     triple: "loongarch64",
@@ -97,6 +105,7 @@ pub const LOONGARCH64: Isa = Isa {
            addi.d $a4, $s0, 64; movgr2fcsr $fcsr0, $zero",
     save: "st.d $a0, $s0, 128; st.d $a1, $s0, 136; st.d $a2, $s0, 144; st.d $a3, $s0, 152
            fst.d $fa0, $s0, 160; fst.d $fa1, $s0, 168; fst.d $fa2, $s0, 176",
+    vectors: None,
     jump: "b {label}",
     next: "addi.d $s0, $s0, 256; addi.d $s1, $s1, -1; bnez $s1, {label}",
     exit: "ori $a0, $zero, 1; lu12i.w $a1, 0x20000; lu12i.w $a2, {len64k}*16
@@ -111,16 +120,18 @@ pub const PPC64LE: Isa = Isa {
     name: "ppc64le",
     language: "PowerPC:LE:64:default",
     big_endian: false,
+    word_bytes: 8,
     elf_machine: 21,
     elf_flags: 2,
     triple: "powerpc64le",
-    attributes: "",
+    attributes: "+altivec,+power8-altivec,+power9-altivec,+crypto",
     qemu: "ppc64le",
     cpu: "power9",
     cases: include_str!("cases/ppc64le.txt"),
     record_register: "r14",
     directives: "",
-    enter: "lis 14, 0x2000",
+    // VSCR.NJ, which Linux sets, would flush denormals.
+    enter: "lis 14, 0x2000; vspltisw 0, 0; mtvscr 0",
     count: "li 16, {states}",
     load: "ld 3, 0(14); ld 4, 8(14); ld 5, 16(14); ld 6, 24(14)
            lfd 1, 32(14); lfd 2, 40(14); lfd 3, 48(14)
@@ -128,16 +139,32 @@ pub const PPC64LE: Isa = Isa {
     save: "std 3, 128(14); std 4, 136(14); std 5, 144(14); std 6, 152(14)
            stfd 1, 160(14); stfd 2, 168(14); stfd 3, 176(14)
            mfcr 7; std 7, 184(14); mfxer 7; rlwinm 7, 7, 0, 0, 2; std 7, 192(14)",
+    vectors: Some((
+        "li 7, 16; li 8, 32; li 9, 48; lvx 2, 0, 15; lvx 3, 7, 15; lvx 4, 8, 15; lvx 5, 9, 15",
+        "stvx 5, 0, 15",
+    )),
     jump: "b {label}",
     next: "addi 14, 14, 256; addi 16, 16, -1; cmpdi 16, 0; bne 0, {label}",
     exit: "li 3, 1; lis 4, 0x2000; lis 5, {len64k}; li 0, 4; sc; li 3, 0; li 0, 1; sc",
     single: Single::AsDouble,
 };
 
+/// The same instructions on the other byte order; ELF ABI 2, whose entry point
+/// is code and not a descriptor.
+pub const PPC64: Isa = Isa {
+    name: "ppc64",
+    language: "PowerPC:BE:64:default",
+    big_endian: true,
+    triple: "powerpc64",
+    qemu: "ppc64",
+    ..PPC64LE
+};
+
 pub const MIPS64: Isa = Isa {
     name: "mips64",
     language: "MIPS:BE:64:default",
     big_endian: true,
+    word_bytes: 8,
     elf_machine: 8,
     elf_flags: 0x8000_0000,
     triple: "mips64",
@@ -156,6 +183,7 @@ pub const MIPS64: Isa = Isa {
     save: "sd $2, 128($16); sd $3, 136($16); sd $4, 144($16); sd $5, 152($16)
            sdc1 $f0, 160($16); sdc1 $f12, 168($16); sdc1 $f13, 176($16)
            mfhi $9; sd $9, 184($16); mflo $9; sd $9, 192($16)",
+    vectors: None,
     jump: "b {label}; nop",
     next: "daddiu $17, $17, -1; bnez $17, {label}; daddiu $16, $16, 256",
     exit: "ori $4, $0, 1; lui $5, 0x2000; lui $6, {len64k}; ori $2, $0, 5001; syscall
@@ -167,6 +195,7 @@ pub const SPARC64: Isa = Isa {
     name: "sparc64",
     language: "sparc:BE:64:default",
     big_endian: true,
+    word_bytes: 8,
     elf_machine: 43,
     elf_flags: 0,
     triple: "sparcv9",
@@ -184,6 +213,7 @@ pub const SPARC64: Isa = Isa {
     save: "stx %o0, [%l0+128]; stx %o1, [%l0+136]; stx %o2, [%l0+144]; stx %o3, [%l0+152]
            std %f0, [%l0+160]; std %f2, [%l0+168]; std %f4, [%l0+176]
            rd %ccr, %l2; stx %l2, [%l0+184]; rd %y, %l2; stx %l2, [%l0+192]",
+    vectors: None,
     jump: "ba,pt %xcc, {label}; nop",
     next: "subcc %l1, 1, %l1; bne,pt %xcc, {label}; add %l0, 256, %l0",
     exit: "mov 1, %o0; sethi 0x80000, %o1; sethi {len64k}*64, %o2; mov 4, %g1; ta 0x6d
@@ -191,4 +221,45 @@ pub const SPARC64: Isa = Isa {
     single: Single::High,
 };
 
-pub const ALL: [&Isa; 5] = [&RISCV64, &LOONGARCH64, &PPC64LE, &MIPS64, &SPARC64];
+/// The inputs are the register pairs r1:0 to r7:6, and P3:0 gets the low word
+/// of the last. A line is a packet. USR.OVF, which every saturating
+/// instruction may set, is not compared: the spec does not model it.
+pub const HEXAGON: Isa = Isa {
+    name: "hexagon",
+    language: "Hexagon:LE:32:default",
+    big_endian: false,
+    word_bytes: 4,
+    elf_machine: 164,
+    elf_flags: 0x68,
+    triple: "hexagon",
+    attributes: "+v5,+v55,+v60,+v62,+v65,+v66,+v67,+v68,+audio",
+    qemu: "hexagon",
+    cpu: "v68",
+    cases: include_str!("cases/hexagon.txt"),
+    record_register: "R16",
+    directives: "",
+    enter: "r16.h = #0x2000; r16.l = #0",
+    count: "r17 = #{states}",
+    load: "r1:0 = memd(r16+#0); r3:2 = memd(r16+#8)
+           r5:4 = memd(r16+#16); r7:6 = memd(r16+#24)
+           p3:0 = r6; r8 = add(r16,#64)",
+    save: "memd(r16+#128) = r1:0; memd(r16+#136) = r3:2
+           memd(r16+#144) = r5:4; memd(r16+#152) = r7:6
+           r10 = p3:0; r11 = #0; memd(r16+#184) = r11:10",
+    vectors: None,
+    jump: "jump {label}",
+    next: "r16 = add(r16,#256); r17 = add(r17,#-1); p0 = cmp.eq(r17,#0); if (!p0) jump {label}",
+    exit: "r0 = #1; r1.h = #0x2000; r1.l = #0; r2.h = #{len64k}; r2.l = #0; r6 = #64; trap0(#1)
+           r0 = #0; r6 = #93; trap0(#1)",
+    single: Single::Low,
+};
+
+pub const ALL: [&Isa; 7] = [
+    &RISCV64,
+    &LOONGARCH64,
+    &PPC64LE,
+    &PPC64,
+    &MIPS64,
+    &SPARC64,
+    &HEXAGON,
+];

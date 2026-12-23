@@ -65,6 +65,7 @@ pub use midend::{
     render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
     structuring_cfg_edges, structuring_outcome_for_signature, summarize_callee_stack_frame,
     summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
+    with_plain_pure_userops,
 };
 pub use pcode::optimizer::{PcodeOptimizer, PcodeOptimizerConfig};
 pub use render::{

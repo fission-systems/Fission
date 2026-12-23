@@ -1103,7 +1103,9 @@ fn map_pcode_opcode(code: u32) -> Result<CompiledOpTplOpcode> {
         PcodeOpcode::FloatCeil => Ok(CompiledOpTplOpcode::FloatCeil),
         PcodeOpcode::FloatFloor => Ok(CompiledOpTplOpcode::FloatFloor),
         PcodeOpcode::FloatRound => Ok(CompiledOpTplOpcode::FloatRound),
-        PcodeOpcode::Unknown => bail!("unknown raw SLA p-code opcode {code}"),
+        PcodeOpcode::Unknown | PcodeOpcode::ValueUserOp => {
+            bail!("unknown raw SLA p-code opcode {code}")
+        }
     }
 }
 
