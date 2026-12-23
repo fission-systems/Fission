@@ -64,13 +64,17 @@ EDITS = {
             "\t#RESERVE = 1;\n\t#RESERVE_ADDRSS:$(REGISTER_SIZE) = ea;\n@ifdef BIT_64\n\tD = zext(*:4(ea));\n",
             "\tRESERVE = 1;\n@ifdef BIT_64\n\tD = zext(*:4(ea));\n",
         ),
+        # the ISA variants have their own ldarx (ppc_isa.sinc); the guard takes
+        # the two blank lines so that no later line moves
         (
-            "##ldarx r0,r0,r0	 0x7c 00 00 a8\n"
+            "\n##ldarx r0,r0,r0	 0x7c 00 00 a8\n"
             "#:ldarx T,RA_OR_ZERO,B	is $(NOTVLE) & OP=31 & T & RA_OR_ZERO & B & XOP_1_10=84 & TX\n"
-            "#{\n#	ea = RA_OR_ZERO+B;\n#	RESERVE = 1;\n#	RESERVE_ADDRSS = ea;\n#	T = *:8(ea);\n#}\n",
+            "#{\n#	ea = RA_OR_ZERO+B;\n#	RESERVE = 1;\n#	RESERVE_ADDRSS = ea;\n#	T = *:8(ea);\n#}\n\n",
+            "@ifndef IS_ISA\n"
             "#ldarx r0,r0,r0	 0x7c 00 00 a8\n"
             ":ldarx D,RA_OR_ZERO,B	is OP=31 & D & RA_OR_ZERO & B & XOP_1_10=84 & BIT_0=0\n"
-            "{\n\tea:$(REGISTER_SIZE) = RA_OR_ZERO+B;\n\tRESERVE = 1;\n\tD = *:8(ea);\n}\n",
+            "{\n\tea:$(REGISTER_SIZE) = RA_OR_ZERO+B;\n\tRESERVE = 1;\n\tD = *:8(ea);\n}\n"
+            "@endif\n",
         ),
         (LHBRX, '@if ENDIAN == "big"\n' + LHBRX + "@else\n"
          "\ttmp:$(REGISTER_SIZE) = zext(*:1(ea)) << 8;\n"

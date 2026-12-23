@@ -38,8 +38,10 @@ operation be added only where p-code cannot express it.
    p-code, the `.sla` format and the compiler do not change. The name is
    reserved: it means the same in every specification.
 4. The emulator answers all of them through `evaluate`. The decompiler takes
-   them as values, not calls. A consumer that knows none sees a `CALLOTHER`, as
-   before, and an operation outside the set is still refused.
+   them as values, not calls: before any analysis it renames their `CALLOTHER`
+   to `ValueUserOp`, a p-code opcode no specification lifts, so that no call
+   barrier or clobber rule sees one. A consumer that knows none sees a
+   `CALLOTHER`, as before, and an operation outside the set is still refused.
 5. A specification moves to the set with a script of `scripts/sleigh/` and a
    comparison with QEMU or a manual (Hexagon is the first, PowerPC the second).
 

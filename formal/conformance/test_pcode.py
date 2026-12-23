@@ -1,4 +1,5 @@
-"""FVI-16 and FVI-17 corpus, oracle and comparator tests. No Lean or Rust build required."""
+"""FVI-16 and FVI-17 corpus and oracle, and the comparator of the whole suite. No Lean or Rust
+build required. `test_pcode_paths.py` tests the programs and oracle of FVI-18."""
 
 import json
 from itertools import product
@@ -6,6 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from emulator_suite import first
 import pcode_run
 import pcode_vectors as v
 
@@ -106,6 +108,28 @@ class Oracle(unittest.TestCase):
         self.assertEqual(self.flow((ret,), endian="be")[2], f"j@{0x0102}")
         self.assertEqual(self.flow((v.Control("ret", 2, "i65535"),))[2], "j@65535")
 
+    def test_a_comparison_writes_one_byte(self):
+        """At two bytes, 0x0201 and 0x0403 in little-endian order."""
+        for kind, answer in dict(eq=0, ne=1, ult=1, ule=1, slt=1, sle=1).items():
+            self.assertEqual(self.flow((v.Op(kind, 2, "r1", "r0", "r2"),))[3], f"010{answer}0304", kind)
+        # 0x80 is the least signed byte and a large unsigned one.
+        for kind, answer in dict(ult=0, slt=1, ule=0, sle=1).items():
+            self.assertEqual(self.flow((v.Op(kind, 1, "r0", "i128", "i1"),))[3], f"0{answer}020304", kind)
+
+    def test_a_carry_says_whether_the_exact_result_fits(self):
+        for kind, a, b, answer in (
+                ("carry", 255, 1, 1), ("carry", 254, 1, 0), ("scarry", 127, 1, 1),
+                ("scarry", 128, 255, 1), ("scarry", 255, 1, 0), ("sborrow", 128, 1, 1),
+                ("sborrow", 0, 128, 1), ("sborrow", 0, 1, 0)):
+            seen = self.flow((v.Op(kind, 1, "r0", f"i{a}", f"i{b}"),))[3]
+            self.assertEqual(seen, f"0{answer}020304", (kind, a, b))
+
+    def test_any_nonzero_byte_is_true(self):
+        for kind, a, b, answer in (("and", 1, 2, 1), ("or", 0, 0, 0), ("xor", 1, 2, 0), ("xor", 0, 4, 1),
+                                   ("not", 2, None, 0), ("not", 0, None, 1)):
+            seen = self.flow((v.Op(kind, 1, "r0", f"i{a}", None if b is None else f"i{b}"),))[3]
+            self.assertEqual(seen, f"0{answer}020304", (kind, a, b))
+
     def test_a_run_without_end_is_not_an_answer(self):
         self.assertEqual(self.flow((v.goto("+0"),)), (v.LIMIT, 0, "endless", "01020304"))
 
@@ -120,7 +144,8 @@ class Corpus(unittest.TestCase):
         self.assertEqual(set().union(*(names for _, names in claimed)), set(v.CLAIMS))
         for claim in v.CLAIMS:
             cells = {(p.endian, n) for p, names in claimed if claim in names for n in widths(claim, p)}
-            sizes = {"overlap": range(2, 9)}.get(claim, [None] if claim in UNSIZED else range(1, 9))
+            sizes = {"overlap": range(2, 9), "boolean": [1]}.get(
+                claim, [None] if claim in UNSIZED else range(1, 9))
             self.assertLessEqual(set(product(v.ENDIANS, sizes)), cells, claim)
 
     def test_a_refusal_after_the_base_occurs_for_each_access_and_width(self):
@@ -148,9 +173,11 @@ class Corpus(unittest.TestCase):
             self.assertLessEqual(touched(p), set(v.Machine(p).bytes))
 
     def test_each_planted_error_is_detected(self):
-        self.assertEqual(set(pcode_run.controls(PROGRAMS)), set(v.MUTANTS))
-        with self.assertRaisesRegex(ValueError, "no program detects"):
-            pcode_run.controls(PROGRAMS[:1])
+        found = {name: first(name, (v.simulate(p, name) != v.simulate(p) for p in PROGRAMS))
+                 for name in v.MUTANTS}
+        self.assertEqual(set(found), set(v.MUTANTS))
+        with self.assertRaisesRegex(ValueError, "no case detects"):
+            pcode_run.SUITE.controls(PROGRAMS[:1])
 
 
 class Comparator(unittest.TestCase):
@@ -163,7 +190,7 @@ class Comparator(unittest.TestCase):
             out = Path(tmp)
             (out / "rust.txt").write_text("".join(rust))
             (out / "lean.txt").write_text("".join(lean))
-            stats = pcode_run.compare(self.programs, out)
+            stats = pcode_run.SUITE.compare(self.programs, out)
             return stats, (out / "failures.jsonl").read_text().splitlines()
 
     def test_agreement(self):
@@ -171,9 +198,9 @@ class Comparator(unittest.TestCase):
         self.assertEqual((stats["count"], stats["mismatches"], failures), (40, 0, []))
 
     def test_a_wrong_answer_on_either_side_or_both_is_a_mismatch(self):
-        head, windows = self.rows[7].rsplit(" ", 1)
+        head, windows, paths = self.rows[7].rsplit(" ", 2)
         wrong = list(self.rows)
-        wrong[7] = f"{head} {'0' if windows[0] != '0' else '1'}{windows[1:]}"
+        wrong[7] = f"{head} {'0' if windows[0] != '0' else '1'}{windows[1:]} {paths}"
         for rust, lean in ((wrong, self.rows), (self.rows, wrong), (wrong, wrong)):
             stats, failures = self.compare(rust, lean)
             self.assertEqual((stats["mismatches"], len(failures)), (1, 1))
@@ -195,9 +222,9 @@ class Comparator(unittest.TestCase):
     def test_a_thin_corpus_is_not_a_pass(self):
         stats, _ = self.compare(self.rows, self.rows)
         with self.assertRaisesRegex(ValueError, "no passing observation"):
-            pcode_run.require_population(stats)
+            pcode_run.SUITE.conclude(dict(stats, clean_tree=True))
         with self.assertRaisesRegex(ValueError, "cells"):
-            pcode_run.require_population(dict(stats, claims=dict.fromkeys(v.CLAIMS, 1)))
+            pcode_run.SUITE.require(dict(stats, claims=dict.fromkeys(pcode_run.SUITE.claims, 1)))
         self.programs = []
         with self.assertRaisesRegex(ValueError, "empty corpus"):
             self.compare([], [])
@@ -205,37 +232,41 @@ class Comparator(unittest.TestCase):
 
 class Claims(unittest.TestCase):
     def setUp(self):
-        self.record = json.loads(pcode_run.CLAIMS.read_text())
+        self.record = json.loads(pcode_run.SUITE.record.read_text())
         self.live = dict(self.record["statements"])
 
     def test_a_changed_statement_is_not_the_reviewed_one(self):
-        self.assertEqual(pcode_run.refresh(self.record, self.live), self.record)
+        self.assertEqual(pcode_run.SUITE.refresh(self.record, self.live), self.record)
         self.live[next(iter(self.live))] = "0" * 64
-        self.assertNotEqual(pcode_run.refresh(self.record, self.live), self.record)
+        self.assertNotEqual(pcode_run.SUITE.refresh(self.record, self.live), self.record)
 
     def test_missing_theorems_and_claims_are_refused(self):
         self.live.popitem()
         with self.assertRaisesRegex(ValueError, "incomplete theorem inspection"):
-            pcode_run.refresh(self.record, self.live)
+            pcode_run.SUITE.refresh(self.record, self.live)
         self.record["claims"]["load"]["theorems"] = []
         with self.assertRaisesRegex(ValueError, "names no theorem"):
-            pcode_run.theorems(self.record)
+            pcode_run.SUITE.theorems(self.record)
         del self.record["claims"]["load"]
         with self.assertRaisesRegex(ValueError, "claims differ"):
-            pcode_run.theorems(self.record)
+            pcode_run.SUITE.theorems(self.record)
 
 
 class Levels(unittest.TestCase):
-    PASSED = dict(mismatches=0, clean_tree=True, cells=114, claims=dict.fromkeys(v.CLAIMS, 1))
+    PASSED = dict(mismatches=0, clean_tree=True, cells=266, symbolic_cells=232,
+                  claims=dict.fromkeys(pcode_run.SUITE.claims, 1))
 
     def test_only_a_clean_passing_run_earns_levels(self):
         report = dict(self.PASSED)
-        self.assertEqual((pcode_run.conclude(report), report["status"]), (0, "pass"))
-        self.assertEqual(report["levels"], dict.fromkeys(v.CLAIMS, "F3"))
+        self.assertEqual((pcode_run.SUITE.conclude(report), report["status"]), (0, "pass"))
+        self.assertEqual(report["levels"], dict.fromkeys(pcode_run.SUITE.claims, "F3"))
         for change, code in ((dict(clean_tree=False), 0), (dict(mismatches=1), 1)):
             report = dict(self.PASSED, **change)
-            self.assertEqual(pcode_run.conclude(report), code)
+            self.assertEqual(pcode_run.SUITE.conclude(report), code)
             self.assertNotIn("levels", report)
+        for thin in (dict(cells=264), dict(symbolic_cells=231)):
+            with self.assertRaisesRegex(ValueError, "of operation, width and byte order"):
+                pcode_run.SUITE.conclude(dict(self.PASSED, **thin))
 
 
 if __name__ == "__main__":

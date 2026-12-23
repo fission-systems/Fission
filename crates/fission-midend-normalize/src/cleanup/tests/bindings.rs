@@ -30,6 +30,7 @@ fn constant_ptr_recovery_recovers_symbolic_addresses() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![
             // Exact match
             PreHirStmt::Assign {
@@ -499,4 +500,33 @@ fn prune_unused_dead_local_bindings_keeps_a_binding_read_by_an_initializer() {
     prune_unused_dead_local_bindings(&mut func);
 
     assert_eq!(local_names(&func), vec!["local_20", "xVar1_sub32"]);
+}
+
+/// PowerPC `r1` is the stack pointer: like x86 `rsp`, a body that still names
+/// it gets no register binding for it, while `r3` does.
+#[test]
+fn ppc_r1_is_not_declared_as_a_register_binding() {
+    let mut func = PreHirFunction {
+        name: "f".to_string(),
+        calling_convention: CallingConvention::PowerPc32,
+        abi_register_names: AbiRegisterNames {
+            stack_pointer: vec!["r1".to_owned()],
+            frame_pointer: vec!["r31".to_owned()],
+            return_values: vec!["r3".to_owned()],
+            ..AbiRegisterNames::default()
+        },
+        body: vec![
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("r3".to_string()),
+                rhs: PreHirExpr::Var("r1".to_string()),
+            },
+            PreHirStmt::Return(Some(PreHirExpr::Var("r3".to_string())), Default::default()),
+        ],
+        ..Default::default()
+    };
+    assert!(rescue_undeclared_bindings(&mut func));
+    let declared: Vec<&str> = func.locals.iter().map(|b| b.name.as_str()).collect();
+    assert!(declared.contains(&"r3"), "{declared:?}");
+    assert!(!declared.contains(&"r1"), "{declared:?}");
 }

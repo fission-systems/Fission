@@ -692,6 +692,62 @@ const RV64_CASES: &[Case] = &[
         mem: 0x0,
         out: ("a0", 0xfffffffffffffffe),
     },
+    // fmv.w.x fa0, a0; fcvt.w.s a0, fa0, rtz
+    Case {
+        name: "fcvt_w_s_rtz_nan_is_the_maximum",
+        code: "530505f0531505c0",
+        regs: &[("a0", 0x7fc00000)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_negative_infinity",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0xfff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff80000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_two_to_the_32",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0x41f0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_above_minus_one",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0xbfe0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_two_to_the_63",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0x43e0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x8000000000000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_nan_is_the_maximum",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.w.x fa0, a0; fcvt.lu.s a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_s_rtz_negative_infinity",
+        code: "530505f0531535c0",
+        regs: &[("a0", 0xff800000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
     // auipc ra, 0; addi ra, ra, 10; c.jalr ra; li a0, 7; nop
     Case {
         name: "c_jalr_ra_reads_its_target_first",

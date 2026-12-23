@@ -6,9 +6,9 @@ use super::super::analysis::defuse::{
 };
 use super::super::apply_rule_normalization;
 use super::super::arith::{
-    apply_conditional_move_pass, apply_double_precision_reconstruction_pass, apply_float_sign_pass,
-    apply_ignore_nan_pass, apply_or_compare_pass, apply_subfloat_flow_pass,
-    apply_three_way_compare_pass,
+    apply_conditional_move_pass, apply_double_precision_reconstruction_pass,
+    apply_float_constant_pass, apply_float_sign_pass, apply_ignore_nan_pass, apply_or_compare_pass,
+    apply_subfloat_flow_pass, apply_three_way_compare_pass,
 };
 use super::super::cleanup::{
     apply_byte_sum_index_trunc, apply_deindirect_pass, apply_expand_load_pass,
@@ -69,6 +69,9 @@ use tracing::debug_span;
 /// rather than blocking the rest of the stage.
 pub fn run_stage_proto_recovery_head(func: &mut PreHirFunction, _diag: bool, perf: bool) {
     let _hir_normalize = debug_span!("hir_normalize", fn_name = %func.name).entered();
+    // Before anything propagates the constants out of the variables that say
+    // what they are; the later run sees those typed since.
+    let _ = run_pass_logged(func, "float_constant_init", perf, apply_float_constant_pass);
     run_cleanup_family_passes(
         func,
         "init_1",
@@ -491,6 +494,7 @@ pub fn run_stage_memory_recovery(func: &mut PreHirFunction, diag: bool, perf: bo
             prune_unused_dead_local_bindings(f);
         });
     }
+    let _ = run_pass_logged(func, "float_constant", perf, apply_float_constant_pass);
     if run_pass_logged(func, "float_sign", perf, apply_float_sign_pass) {
         run_cleanup_block(func, "cleanup_float_sign", perf, |f| {
             cleanup_func_stmt_list(f);
@@ -838,6 +842,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![PreHirBinding {
                 name: "head".to_string(),
                 ty: NirType::Ptr(Box::new(int(8))),

@@ -297,7 +297,10 @@ MCP 서버는 `fission_cli mcp`입니다. 도구는 `info`, `list_functions`,
 `sandbox`, `fuzz`, `patch` 등 27개이며(`call`, `sandbox`, `fuzz`는 게스트 코드를
 에뮬레이터 안에서만 실행합니다), 각각 이름에 해당하는 명령을
 `--contract v1`으로 실행해 그 envelope을 돌려주므로 에이전트는 명령줄과 같은
-답을 받습니다. 서버만 추가하려면:
+답을 받습니다. `fission_cli mcp --tools static`은 정적 검사와 디컴파일 도구
+22개만 제공합니다. `verify`, `call`, `sandbox`, `fuzz`, `patch`를 빼므로 어떤
+도구도 바이너리의 코드를 실행하지 않고(에뮬레이터 안에서도), 파일을 쓰지도
+않습니다. 서버만 추가하려면:
 
 ```bash
 claude mcp add fission -- fission_cli mcp

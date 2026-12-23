@@ -1,6 +1,6 @@
 //! Bounded, offline qualification and developer evidence inspection:
-//! `arch matrix`, `workspace status`, `cache stats`, `corpus check`,
-//! `qualify`, `dashboard summary` and `repro plan`.
+//! `arch matrix`, `workspace status`, `cache stats`, `qualify`,
+//! `dashboard summary` and `repro plan`.
 //!
 //! Every report is an envelope (see `evidence`). Evidence that cannot be read
 //! or validated is reported as `incomplete` with exit 3, never as a pass.
@@ -28,7 +28,7 @@ const PUBLISH_ONLY: [&str; 4] = [
     "artifact_provenance",
     "draft_attachment_verification",
 ];
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 10] = [
     "impact",
     "junit_regression",
     "contract_inventory",
@@ -36,7 +36,6 @@ const KINDS: [&str; 11] = [
     "architecture_matrix",
     "workspace_status",
     "cache_inventory",
-    "corpus_inventory",
     "release_qualification",
     "dashboard",
     "reproduction_plan",
@@ -46,7 +45,6 @@ const MAX_REPORTS: usize = 32;
 const USAGE: &str = "usage: cargo xtask arch matrix [--report FILE]
        cargo xtask workspace status
        cargo xtask cache stats [--limit 1..10000]
-       cargo xtask corpus check
        cargo xtask qualify --evidence FILE [--commit REF] [--stage pre-tag|publish]
        cargo xtask dashboard summary REPORT...
        cargo xtask repro plan --record DIR";
@@ -398,99 +396,6 @@ fn cache_stats(limit: u64) -> Result<Outcome, String> {
     ))
 }
 
-// --- corpus inventory -------------------------------------------------------
-
-/// WBCQ source inventory: the manifest's declared sources, compared with HEAD.
-fn corpus_inventory(
-    manifest: &[u8],
-    mut committed: impl FnMut(&str) -> Result<Json, String>,
-) -> Result<Json, String> {
-    let data = json_unique(manifest)?;
-    let rows = data
-        .get("functions")
-        .and_then(Json::as_array)
-        .ok_or("invalid WBCQ inventory")?;
-    let mut names = BTreeSet::new();
-    let mut files = BTreeSet::new();
-    let mut expectations = Vec::new();
-    for row in rows {
-        let (name, source, expected) = corpus_entry(row)?;
-        if !names.insert(name.to_string()) {
-            return Err("invalid or duplicate corpus entry".into());
-        }
-        files.insert(source.to_string());
-        expectations.push(expected.to_string());
-    }
-    if names.is_empty() {
-        return Err("empty corpus".into());
-    }
-    let sources = files
-        .iter()
-        .map(|f| committed(f))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json::object()
-        .field("manifest_sha256", digest(manifest))
-        .field("entries", names.len())
-        .field("expectations", tally(expectations))
-        .field("sources", sources))
-}
-
-fn corpus_entry(row: &Json) -> Result<(&str, &str, &str), String> {
-    let invalid = || "invalid or duplicate corpus entry".to_string();
-    let name = text(row, "name").map_err(|_| invalid())?;
-    let source = text(row, "source").map_err(|_| invalid())?;
-    let expected = text(row, "expect").map_err(|_| invalid())?;
-    let valid = [name, source, expected].into_iter().all(is_token) && source.ends_with(".c");
-    if valid {
-        Ok((name, source, expected))
-    } else {
-        Err(invalid())
-    }
-}
-
-fn corpus_check() -> Result<Outcome, String> {
-    let checkout = root()?;
-    let directory = checkout.join("scripts/quality/wbcq/corpus");
-    let manifest = read_regular(&directory.join("manifest.json"))?;
-    let head = revision("HEAD")?;
-    let prefix = "scripts/quality/wbcq/corpus";
-    let source = |name: &str| -> Result<Json, String> {
-        let raw = read_regular(&directory.join(name))?;
-        let committed = git(&["show", &format!("{head}:{prefix}/{name}")])?;
-        Ok(Json::object()
-            .field("name", name)
-            .field("sha256", digest(&raw))
-            .field("matches_head", raw == committed))
-    };
-    let mut data = corpus_inventory(&manifest, source)?;
-    let committed = git(&["show", &format!("{head}:{prefix}/manifest.json")])?;
-    let manifest_matches = manifest == committed;
-    let all_sources_match = data
-        .get("sources")
-        .and_then(Json::as_array)
-        .is_some_and(|rows| {
-            rows.iter()
-                .all(|r| matches!(r.get("matches_head"), Some(Json::Bool(true))))
-        });
-    data = data
-        .field("commit", head)
-        .field("manifest_matches_head", manifest_matches);
-    let clean = manifest_matches && all_sources_match;
-    let status = if clean {
-        "matches_head"
-    } else {
-        "review_required"
-    };
-    let limitations = &[
-        "WBCQ declared C sources only; manifest and bytes compared to HEAD.",
-        "Does not validate semantics, compile, replay, or attest corpus origin.",
-    ];
-    Ok((
-        envelope("corpus_inventory", status, data, limitations),
-        u8::from(!clean),
-    ))
-}
-
 // --- release qualification --------------------------------------------------
 
 /// `[A-Za-z0-9_.-]{1,100}`
@@ -801,7 +706,6 @@ enum Task {
     Arch(Option<PathBuf>),
     Workspace,
     Cache(u64),
-    Corpus,
     Qualify {
         commit: String,
         stage: String,
@@ -818,7 +722,6 @@ impl Task {
             Task::Arch(_) => "architecture_matrix",
             Task::Workspace => "workspace_status",
             Task::Cache(_) => "cache_inventory",
-            Task::Corpus => "corpus_inventory",
             Task::Qualify { .. } => "release_qualification",
             Task::Dashboard(_) => "dashboard",
             Task::Repro(_) => "reproduction_plan",
@@ -830,7 +733,6 @@ impl Task {
             Task::Arch(report) => arch_matrix(report.as_deref()),
             Task::Workspace => workspace_status(),
             Task::Cache(limit) => cache_stats(*limit),
-            Task::Corpus => corpus_check(),
             Task::Qualify {
                 commit,
                 stage,
@@ -874,7 +776,6 @@ fn parse(name: &str, args: &[String]) -> Result<Task, Usage> {
             let parsed = only_action("cache", "stats", args, &[Flag("--limit")])?;
             Ok(Task::Cache(parse_limit(parsed.option(Flag("--limit")))?))
         }
-        "corpus" => only_action("corpus", "check", args, &[]).map(|_| Task::Corpus),
         "qualify" => parse_qualify(args),
         "dashboard" => parse_dashboard(args),
         "repro" => {
@@ -1159,59 +1060,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // --- corpus ---
-
-    fn no_sources(_: &str) -> Result<Json, String> {
-        Ok(Json::object())
-    }
-
-    #[test]
-    fn corpus_manifest_rejects_bad_entries() {
-        for entry in [
-            r#"{"name":"t","source":"../x.c","expect":"machine"}"#,
-            r#"{"name":"t","source":"x.h","expect":"machine"}"#,
-            r#"{"name":"t","source":"x.c","expect":"a b"}"#,
-            r#"{"name":"bad name","source":"x.c","expect":"m"}"#,
-            r#"{"name":"t","source":"x.c"}"#,
-            r#"{"name":1,"source":"x.c","expect":"m"}"#,
-            "7",
-        ] {
-            let raw = format!(r#"{{"functions":[{entry}]}}"#);
-            assert!(
-                corpus_inventory(raw.as_bytes(), no_sources).is_err(),
-                "{entry}"
-            );
-        }
-        let duplicate = r#"{"functions":[{"name":"t","source":"a.c","expect":"m"},{"name":"t","source":"b.c","expect":"m"}]}"#;
-        assert!(corpus_inventory(duplicate.as_bytes(), no_sources).is_err());
-        for raw in [
-            r#"{"functions":[]}"#,
-            r#"{"functions":{}}"#,
-            "[]",
-            r#"{"functions":[],"functions":[]}"#,
-        ] {
-            assert!(
-                corpus_inventory(raw.as_bytes(), no_sources).is_err(),
-                "{raw}"
-            );
-        }
-    }
-
-    #[test]
-    fn corpus_sources_are_deduplicated_and_sorted() {
-        let raw = r#"{"functions":[{"name":"a","source":"z.c","expect":"m"},{"name":"b","source":"y.c","expect":"m"},{"name":"c","source":"z.c","expect":"n"}]}"#;
-        let mut seen = Vec::new();
-        let data = corpus_inventory(raw.as_bytes(), |name| {
-            seen.push(name.to_string());
-            Ok(Json::object().field("name", name))
-        })
-        .unwrap();
-        assert_eq!(seen, ["y.c", "z.c"]);
-        assert_eq!(count(&data, &["entries"]), 3);
-        assert_eq!(count(&data, &["expectations", "m"]), 2);
-        assert!(corpus_inventory(raw.as_bytes(), |_| Err("missing".into())).is_err());
-    }
-
     // --- release ---
 
     fn gates(commit: &str, names: &[&str]) -> Json {
@@ -1490,7 +1338,6 @@ mod tests {
         assert!(!ok("arch", &["matrix", "extra"]));
         assert!(!ok("arch", &["matrix", "--nope"]));
         assert!(ok("workspace", &["status"]) && !ok("workspace", &["status", "x"]));
-        assert!(ok("corpus", &["check"]) && !ok("corpus", &[]));
         assert!(ok("cache", &["stats", "--limit", "10000"]));
         for limit in ["0", "10001", "-1", "x", ""] {
             assert!(!ok("cache", &["stats", "--limit", limit]), "{limit:?}");
@@ -1527,10 +1374,6 @@ mod tests {
             (
                 parse("cache", &strings(&["stats"])).unwrap(),
                 "cache_inventory",
-            ),
-            (
-                parse("corpus", &strings(&["check"])).unwrap(),
-                "corpus_inventory",
             ),
             (
                 parse("qualify", &strings(&["--evidence", "e"])).unwrap(),

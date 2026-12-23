@@ -42,7 +42,8 @@ pub struct EmulatorMetrics {
     #[serde(default)]
     pub unhandled_userops: BTreeMap<String, u64>,
     /// `CALLOTHER`s that ran with a symbolic or tainted input while a shadow mode was on, so the
-    /// output's (or the effect's) dependency on that input was dropped (name → count).
+    /// output's (or the effect's) dependency on that input was dropped (name → count). In
+    /// symbolic mode also every other p-code op with no symbolic model, under its opcode's name.
     ///
     /// The userop's concrete answer is written either way; no shadow model relates it to its
     /// inputs, so a symbolic or taint consumer downstream sees a constant (symbolic) or an
@@ -536,10 +537,10 @@ pub struct SymbolicExploreReport {
     /// Counts of exploration outcomes/failure reasons observed by the manager.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reasons: BTreeMap<String, usize>,
-    /// Forks whose solver model was replayed from the pre-step checkpoint.
+    /// Forks whose solver model took their path when run from the start.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub replay_successes: u64,
-    /// Forks that used the forced-PC fallback instead of a successful replay.
+    /// Forks no replay took, parked in `unverified`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub replay_fallbacks: u64,
 }

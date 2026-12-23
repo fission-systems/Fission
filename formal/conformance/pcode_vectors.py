@@ -1,11 +1,10 @@
-"""P-code programs (FVI-16, FVI-17) and an integer oracle. No dependency on the two backends.
+"""P-code programs (FVI-16 to FVI-18) and an integer oracle. No dependency on the two backends.
 
 A program is a list of guest instructions, each a list of operations. The
 oracle runs them the way SLEIGH defines them, one instruction at a time.
 """
 
 from dataclasses import dataclass, replace
-import hashlib
 from itertools import product
 import random
 
@@ -14,17 +13,47 @@ TOP = 1 << 64
 ENDIANS = ("le", "be")
 OPS = ("copy", "add", "load", "store")
 CONTROL = ("cond", "jump", "ret")  # Sized control operations. BRANCH has no operand.
+
+
+def signed(value, bits):
+    return value - (value >> bits - 1 << bits)
+
+
+def fits(value, bits):
+    """Whether an exact signed result has the width's range."""
+    return -(1 << bits - 1) <= value < 1 << bits - 1
+
+
+# Yes-or-no operations on two values of `bits` bits. They write one byte, 1 or 0.
+COMPARISONS = dict(
+    eq=lambda a, b, bits: a == b, ne=lambda a, b, bits: a != b,
+    ult=lambda a, b, bits: a < b, ule=lambda a, b, bits: a <= b,
+    slt=lambda a, b, bits: signed(a, bits) < signed(b, bits),
+    sle=lambda a, b, bits: signed(a, bits) <= signed(b, bits))
+CARRIES = dict(
+    carry=lambda a, b, bits: a + b >> bits != 0,
+    scarry=lambda a, b, bits: not fits(signed(a, bits) + signed(b, bits), bits),
+    sborrow=lambda a, b, bits: not fits(signed(a, bits) - signed(b, bits), bits))
+# Any nonzero byte is true, as in the emulator. `not` has one operand.
+BOOLEANS = {
+    "and": lambda a, b, bits: a != 0 and b != 0, "or": lambda a, b, bits: a != 0 or b != 0,
+    "xor": lambda a, b, bits: (a != 0) != (b != 0), "not": lambda a, b, bits: a == 0}
+TESTS = COMPARISONS | CARRIES | BOOLEANS
+# What planted errors compute instead.
+UNSIGNED = dict(slt="ult", sle="ule", scarry="carry", sborrow="ult")
+BITWISE = {"and": int.__and__, "or": int.__or__, "xor": int.__xor__}
 LIMIT = 512  # Operations a generated program may run.
 # `n` is mapped without any access. An absent page is not mapped at all.
 PERMISSIONS = ("n", "r", "w", "rw")
 MUTANTS = ("order", "last_byte", "subtract", "partial_store", "late_read", "base_address",
            "lost_prefix", "from_next", "from_start", "low_byte", "address_is_distance",
-           "end_leaves_block", "signed_jump")
+           "end_leaves_block", "signed_jump", "wide_answer", "unsigned", "wrapped", "bitwise")
 OP_CLAIMS = {"add": "int_add", "cond": "cond_branch", "jump": "exit_indirect",
-             "ret": "exit_indirect"}
+             "ret": "exit_indirect", **dict.fromkeys(COMPARISONS, "compare"),
+             **dict.fromkeys(CARRIES, "carry"), **dict.fromkeys(BOOLEANS, "boolean")}
 CLAIMS = ("copy", "int_add", "load", "store", "overlap", "round_trip", "sequence",
           "fault_read", "fault_write", "goto", "cond_branch", "exit_direct", "exit_indirect",
-          "loop", "block")
+          "loop", "block", "compare", "carry", "boolean")
 
 
 @dataclass(frozen=True)
@@ -46,6 +75,11 @@ class Op:
 
     def writes(self):
         return ("m", self.dst) if self.kind == "store" else place(self.dst)
+
+    @property
+    def out(self):
+        """How many bytes it writes."""
+        return 1 if self.kind in TESTS else self.size
 
 
 @dataclass(frozen=True)
@@ -78,6 +112,8 @@ class Program:
     windows: tuple  # (space, offset, initial bytes)
     insns: tuple    # of tuples of operations
     family: str = ""
+    inputs: tuple = ()  # (space, offset) of each byte that is an input
+    probes: tuple = ()  # values for all of them
 
     @property
     def ops(self):
@@ -87,16 +123,14 @@ class Program:
         pages = ",".join(f"{n}={p}" for n, p in self.pages) or "-"
         windows = ",".join(f"{s}:{o}:{d.hex()}" for s, o, d in self.windows)
         insns = "|".join(";".join(op.wire() for op in insn) or "-" for insn in self.insns)
-        return f"{i} {self.endian} {pages} {windows} {insns}\n"
+        inputs = ",".join(f"{s}{o}" for s, o in self.inputs) or "-"
+        probes = ",".join(probe.hex() for probe in self.probes) or "-"
+        return f"{i} {self.endian} {pages} {windows} {insns} {inputs} {probes}\n"
 
 
 def place(operand):
     """(space, offset) of a slot, or a constant's payload under space `i`."""
     return operand[0], int(operand[1:])
-
-
-def sha256(text):
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class Refused(Exception):
@@ -146,17 +180,31 @@ class Machine:
         for i, b in enumerate(data):
             self.bytes[space, where + i] = b
 
-    def step(self, op):
+    def answer(self, op, values):
+        """1 or 0 for a comparison, carry or boolean operation."""
+        a, b, bits = values[0], values[-1], 8 * op.size
+        if self.mutant == "bitwise" and op.kind in BITWISE:
+            return BITWISE[op.kind](a, b)
+        if self.mutant == "wrapped" and op.kind in CARRIES:
+            return 0  # A result that is cut to the width first always fits.
+        kind = UNSIGNED.get(op.kind, op.kind) if self.mutant == "unsigned" else op.kind
+        return int(TESTS[kind](a, b, bits))
+
+    def result(self, op):
         if op.kind == "add" and self.mutant == "late_read":
             # Commit the first operand before reading the second.
             self.store(*op.writes(), op.size, self.value(*op.reads()[0], op.size))
-            total = self.value(*op.writes(), op.size) + self.value(*op.reads()[1], op.size)
-        else:
-            values = [self.value(*x, op.size) for x in op.reads()]
-            if self.mutant == "subtract" and len(values) == 2:
-                values[1] = -values[1]
-            total = sum(values)
-        self.store(*op.writes(), op.size, total)
+            return self.value(*op.writes(), op.size) + self.value(*op.reads()[1], op.size)
+        values = [self.value(*x, op.size) for x in op.reads()]
+        if op.kind in TESTS:
+            return self.answer(op, values)
+        if self.mutant == "subtract" and len(values) == 2:
+            values[1] = -values[1]
+        return sum(values)
+
+    def step(self, op):
+        value = self.result(op)
+        self.store(*op.writes(), op.size if self.mutant == "wide_answer" else op.out, value)
 
     def distance(self, op, i, count):
         """How far a direct branch at operation `i` of `count` goes. An address leaves."""
@@ -217,19 +265,22 @@ def skipped(insn, moves):
 
 
 def simulate(program, mutant=None):
-    m = Machine(program, mutant)
+    return run_on(Machine(program, mutant), program)
+
+
+def run_on(m, program):
     start, run = dict(m.bytes), Run([])
     try:
         for insn in program.insns:
             run_insn(m, insn, run.moves)
             run.insns += 1
-            if mutant == "end_leaves_block" and skipped(insn, run.moves):
+            if m.mutant == "end_leaves_block" and skipped(insn, run.moves):
                 break
     except Left as left:
         run.stop = f"j@{left.args[0]}"
     except Refused as fault:
         run.stop = "{}@{}".format(*fault.args)
-        if mutant == "lost_prefix":
+        if m.mutant == "lost_prefix":
             m.bytes = start
     except Endless:
         run.stop = "endless"
@@ -241,7 +292,8 @@ def simulate(program, mutant=None):
 def overlapping(op):
     """Whether the destination shares a byte with an input without being the same range."""
     space, at = op.writes()
-    return any(s == space and x != at and abs(x - at) < op.size for s, x in op.reads())
+    return any(s == space and (x, op.size) != (at, op.out)
+               and x < at + op.out and at < x + op.size for s, x in op.reads())
 
 
 def reloads(store, load):
@@ -329,6 +381,31 @@ def value_programs(b):
             yield b.program(endian, [Op("store", n, m, u), Op("load", n, r, m)])
 
 
+def boundary(n):
+    """Zero, one, and both sides of the signed and the unsigned wrap."""
+    half = 1 << 8 * n - 1
+    return 0, 1, half - 1, half, 2 * half - 1
+
+
+def test_programs(b):
+    """Every pair of boundary values, five answers in one instruction each."""
+    for endian, n, kind in product(ENDIANS, range(1, 9), (*COMPARISONS, *CARRIES)):
+        for x in boundary(n):
+            ops = [Op(kind, n, f"r{REG + 8 + k}", COUNTER, f"i{y}") for k, y in enumerate(boundary(n))]
+            yield b.block(endian, [ops], **{COUNTER: number(endian, n, x)})
+        yield b.program(endian, [Op(kind, n, f"u{TEMP + 12}", f"r{REG}", f"u{TEMP + k}")
+                                 for k in range(4)])
+
+
+def boolean_programs(b):
+    """Operands of 0, 1 and other nonzero bytes, with and without a common bit."""
+    values = (0, 1, 2, 3, 128, 255)
+    for endian, kind, x in product(ENDIANS, BOOLEANS, values):
+        others = (None,) if kind == "not" else [f"i{y}" for y in values]
+        ops = [Op(kind, 1, f"r{REG + 8 + k}", COUNTER, y) for k, y in enumerate(others)]
+        yield b.block(endian, [ops], **{COUNTER: bytes([x])})
+
+
 def overlap_programs(b):
     """Every offset between a destination and one input, in the same space."""
     for endian, n in product(ENDIANS, range(1, 9)):
@@ -338,6 +415,7 @@ def overlap_programs(b):
                 yield b.program(endian, [Op("copy", n, dst, src)])
                 yield b.program(endian, [Op("add", n, dst, b.constant(n), src)])
                 yield b.program(endian, [Op("add", n, dst, src, dst)])
+                yield b.program(endian, [Op(b.rng.choice(("sle", "sborrow")), n, dst, src, dst)])
 
 
 def page_programs(b):
@@ -379,13 +457,13 @@ def random_op(b):
     def pointer():
         return RAM + rng.randrange(SPAN - n + 1)
 
-    kind = rng.choice(OPS)
+    kind = rng.choice((*OPS, *OPS, rng.choice((*COMPARISONS, *CARRIES))))
+    binary = lambda: (slot(), source(), source())
     return Op(kind, n, *{
         "copy": lambda: (slot(), source()),
-        "add": lambda: (slot(), source(), source()),
         "load": lambda: (slot(), pointer()),
         "store": lambda: (pointer(), source()),
-    }[kind]())
+    }.get(kind, binary)())
 
 
 def random_pages(rng):
@@ -536,10 +614,10 @@ def flow_programs(b):
             yield program
 
 
-FAMILIES = dict(value=value_programs, overlap=overlap_programs, page=page_programs,
-                edge=edge_programs, random=random_programs, place=place_programs,
-                cond=cond_programs, exit=exit_programs, loop=loop_programs,
-                empty=empty_programs, flow=flow_programs)
+FAMILIES = dict(value=value_programs, test=test_programs, boolean=boolean_programs,
+                overlap=overlap_programs, page=page_programs, edge=edge_programs,
+                random=random_programs, place=place_programs, cond=cond_programs,
+                exit=exit_programs, loop=loop_programs, empty=empty_programs, flow=flow_programs)
 
 
 def generate(seed):

@@ -1,5 +1,11 @@
 # WBCQ P3 evaluation: behavioural quotients on compiled, obfuscated and real code
 
+> **Removed.** `fission-quotient`, `fission_cli quotient` and
+> `scripts/quality/wbcq/` were deleted after v1.2.0, on the verdict in section
+> 12.4: 87% of the real step functions were outside the model. This document is
+> kept as the record of why. Its commands and paths work only in a checkout of
+> v1.2.0 or earlier.
+
 Date: 2026-11-23. RFC: #1093, stage P3. Status: **measured**. Engine at the
 commit of this document's PR (`fission-quotient`, `fission_cli quotient`).
 
