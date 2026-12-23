@@ -160,9 +160,14 @@ def delta(m, u, v):
     return u
 
 
-def lookup(u, table, count, lane, bits):
+def index_bits(lane):
+    """A half of the table has 32 bytes or 16 halfwords that an index numbers."""
+    return 5 if lane == 1 else 4
+
+
+def lookup(u, table, count, lane):
     """The lanes of one half of `table` that `u` numbers, and where the upper bits of `u` are those of `count`."""
-    body, count = u.body, count.word()
+    body, count, bits = u.body, count.word(), index_bits(lane)
     odd = count.scalar("(@ >> 1) & 1", 4).low(lane).splat(lane)
     index = (u.shl(1, lane) & body.lanes((1 << bits + 2) - 2, lane)) | odd
     wanted = count.scalar(f"(@ << {bits}) & 0xff", 4).low(lane).splat(lane)
@@ -170,8 +175,9 @@ def lookup(u, table, count, lane, bits):
     return table.call("lookup", lane, VECTOR, index), matches
 
 
-def chosen(u, count, bits, lane):
+def chosen(u, count, lane):
     """`u` with its upper bits replaced by those of `count`."""
+    bits = index_bits(lane)
     upper = count.word().scalar(f"(@ << {bits}) & 0xff", 4).low(lane).splat(lane)
     return (u & u.body.lanes((1 << bits) - 1, lane)) | upper
 
@@ -180,8 +186,8 @@ def chosen(u, count, bits, lane):
 def look_up_bytes(m, *operands):
     *x, u, table, count = operands
     if m[2]:
-        return lookup(chosen(u, count, 5, 1), table, count, 1, 5)[0]
-    found, matches = lookup(u, table, count, 1, 5)
+        return lookup(chosen(u, count, 1), table, count, 1)[0]
+    found, matches = lookup(u, table, count, 1)
     return x[0] | (found & matches) if m[1] else found & matches
 
 
@@ -191,9 +197,9 @@ def look_up_halves(m, *operands):
     halves = []
     for index in (u.evens(1, "u"), u.odds(1, "u")):
         if m[2]:
-            halves.append(lookup(chosen(index, count, 4, 2), table, count, 2, 4)[0])
+            halves.append(lookup(chosen(index, count, 2), table, count, 2)[0])
         else:
-            found, matches = lookup(index, table, count, 2, 4)
+            found, matches = lookup(index, table, count, 2)
             halves.append(found & matches)
     both = halves[0].pair(halves[1])
     return operands[0] | both if m[1] else both

@@ -128,18 +128,18 @@ def shift_by_lanes(m, u, v):
     return count.lt_s(zero, lane).choose(u.shlv(back, lane), right(ahead, lane))
 
 
-def rounded(x, count, lane, sign, shift):
-    """`x` shifted right by `count`, half added first; a count of 0 changes nothing."""
-    wide = getattr(x.shl(1, lane), f"{shift}_{sign}")(count, lane)
+def rounded(x, count, lane, shift):
+    """`x` shifted right by `shift`, half added first; a count of 0 changes nothing."""
+    wide = getattr(x.shl(1, lane), shift)(count, lane)
     wide = wide.add(x.body.lanes(1, lane, wide.size), lane)
-    return getattr(wide, f"shr_{sign}")(1, lane)
+    return getattr(wide, f"shr_{shift[-1]}")(1, lane)
 
 
-def narrowed(x, lane, to, signed_from, signed_to):
-    """Lanes of `lane` bytes saturated to `to` bytes."""
-    if not signed_from:
-        return x.sat_u(lane, to)
-    return x.sat_s(lane, to) if signed_to else x.sat_su(lane, to)
+def saturation(sign, signed_result):
+    """The operation that narrows lanes of `sign`."""
+    if sign == "u":
+        return "sat_u"
+    return "sat_s" if signed_result else "sat_su"
 
 
 @operation(r"(?:V(u?)[bh]_)?v(asr|round)_V(u?)([hw])Vu?\4(R?)(_rnd)?(_sat)?")
@@ -156,12 +156,12 @@ def narrowing_shift(m, u, v, r=None):
     halves = []
     for x in (v, u):
         if m[6] or m[2] == "round":
-            x = rounded(x.widened(lane, sign), count, 2 * lane, sign, "shr")
+            x = rounded(x.widened(lane, sign), count, 2 * lane, f"shr_{sign}")
             size = 2 * lane
         else:
             x = getattr(x, f"shr_{sign}")(count, lane)
             size = lane
-        halves.append(narrowed(x, size, to, sign == "s", signed_to) if m[7] else x.trunc(size, to))
+        halves.append(getattr(x, saturation(sign, signed_to))(size, to) if m[7] else x.trunc(size, to))
     return halves[0].interleave(halves[1], to)
 
 
@@ -175,10 +175,10 @@ def narrowing_shift_by_lanes(m, uu, v):
         size = lane
         if m[3]:
             size, counts = 2 * lane, counts.zext(lane)
-            x = rounded(x.widened(lane, sign), counts, size, sign, "shrv")
+            x = rounded(x.widened(lane, sign), counts, size, f"shrv_{sign}")
         else:
             x = getattr(x, f"shrv_{sign}")(counts, lane)
-        halves.append(narrowed(x, size, to, sign == "s", False))
+        halves.append(getattr(x, saturation(sign, False))(size, to))
     return halves[0].interleave(halves[1], to)
 
 

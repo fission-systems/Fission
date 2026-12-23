@@ -14,11 +14,9 @@ def scalar_lanes(r, lane, sign, wide=None):
     return x
 
 
-def one_lane(r, index, lane, sign, wide):
-    """Lane `index` of a scalar register in every lane of the result, of `wide` bytes."""
-    x = r.scalar(f"@({index * lane})", lane)
-    x = x.scalar(f"{'sext' if sign == 's' else 'zext'}(@)", wide)
-    return x.splat(wide)
+def everywhere(lane, sign, wide):
+    """A scalar value of one lane in every lane of a vector, of `wide` bytes."""
+    return lane.scalar(f"{'sext' if sign == 's' else 'zext'}(@)", wide).splat(wide)
 
 
 def as_vector(operand):
@@ -90,7 +88,7 @@ def multiply_high(_, u, v):
 @operation(r"vmpye(acc)?_(?:Vuw)?VuhRuh")
 def multiply_even(m, *operands):
     u, r = operands[-2:]
-    product = u.evens(2, "u").mul(one_lane(r, 0, 2, "u", 4), 4)
+    product = u.evens(2, "u").mul(everywhere(r.scalar("@(0)", 2), "u", 4), 4)
     return operands[0].add(product, 4) if m[1] else product
 
 
@@ -193,7 +191,7 @@ def multiply_pairs(m, *operands):
         if m[4] == "W":
             factors = [getattr(x, half)(lane, signs[1]) for x in (r.low(), r.high())]
         else:
-            factors = [one_lane(r, 2 * number + i, 1, signs[1], 2 * lane) for i in range(2)]
+            factors = [everywhere(r.scalar(f"@({2 * number + i})", 1), signs[1], 2 * lane) for i in range(2)]
         first, second = (getattr(x, half)(lane, signs[0]).mul(f, 2 * lane) for x, f in zip((u.low(), u.high()), factors))
         halves.append(first.add(second, 2 * lane))
     both = halves[0].pair(halves[1])
@@ -300,28 +298,30 @@ ROWS = {
 }
 
 
+def six_way_byte(u, name):
+    """The byte `name` of every word, unsigned."""
+    vector = u.high() if name[0] == "1" else u.low()
+    return vector.shr_u(8 * int(name[1]), 4) & u.body.lanes(0xFF, 4)
+
+
+def six_way_coefficient(v, which, index):
+    """A signed coefficient of ten bits, the upper two in the fourth byte of the word."""
+    word = v.high() if which else v.low()
+    upper = word.shr_u(24 + 2 * index, 4).shl(30, 4).shr_s(22, 4)
+    return upper | (word.shr_u(8 * index, 4) & v.body.lanes(0xFF, 4))
+
+
+def six_way_sum(u, v, rows):
+    terms = [(which, *term) for which, names in rows for term in enumerate(names.split())]
+    products_ = [six_way_byte(u, name).mul(six_way_coefficient(v, which, i), 4) for which, i, name in terms]
+    total = products_[0]
+    for product in products_[1:]:
+        total = total.add(product, 4)
+    return total
+
+
 @operation(r"Ww_v6mpy(acc)?_(?:Ww)?WubWbI_([hv])([0-3])")
 def six_way(m, *operands):
-    """Ten-bit coefficients, their upper two bits in the fourth byte of the word."""
-    u, v = operands[-2:]
-    body = u.body
-    low_byte = body.lanes(0xff, 4)
-
-    def byte(name):
-        return (u.high() if name[0] == "1" else u.low()).shr_u(8 * int(name[1]), 4) & low_byte
-
-    def coefficient(which, index):
-        word = v.high() if which else v.low()
-        upper = word.shr_u(24 + 2 * index, 4).shl(30, 4).shr_s(22, 4)
-        return upper | (word.shr_u(8 * index, 4) & low_byte)
-
-    halves = []
-    for rows in ROWS[m[2], int(m[3])]:
-        total = None
-        for which, names in rows:
-            for index, name in enumerate(names.split()):
-                product = byte(name).mul(coefficient(which, index), 4)
-                total = total.add(product, 4) if total else product
-        halves.append(total)
-    both = halves[1].pair(halves[0])
+    high, low = (six_way_sum(*operands[-2:], rows) for rows in ROWS[m[2], int(m[3])])
+    both = low.pair(high)
     return operands[0].add(both, 4) if m[1] else both

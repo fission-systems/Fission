@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "c7a1e1873f2ef7613cdcb0886baa699e8bb279de852cd8822dd64aa549e2a477",
+      "sha256": "00e59a2fe34d9569c7b4bd552af7ec0e0a7c8f0515f57e1ea62a5dabdb8a1711",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
