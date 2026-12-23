@@ -831,6 +831,74 @@ fn resize_bv(expr: fission_solver::SymExpr, width: u32) -> fission_solver::SymEx
     }
 }
 
+/// Whether `value` is nonzero, as one bit: what a CBRANCH asks of its
+/// condition, and the form the solver takes a constraint in.
+pub(crate) fn is_nonzero(value: fission_solver::SymExpr) -> fission_solver::SymExpr {
+    use fission_solver::SymExpr;
+    match value {
+        // A flag read back from its byte: the bit under zeros.
+        SymExpr::Concat(high, low) if matches!(*high, SymExpr::Const { val: 0, .. }) => {
+            is_nonzero(*low)
+        }
+        value if value.get_bit_width() == 1 => value,
+        value => {
+            let width = value.get_bit_width();
+            SymExpr::new_neq(value, SymExpr::new_const(0, width))
+        }
+    }
+}
+
+/// The bit that `INT_CARRY`, `INT_SCARRY`, `INT_SBORROW`, `BOOL_AND`,
+/// `BOOL_OR` or `BOOL_XOR` makes of `a` and `b`.
+pub(crate) fn one_bit_expression(
+    opcode: fission_pcode_ir::ir::PcodeOpcode,
+    a: fission_solver::SymExpr,
+    b: fission_solver::SymExpr,
+) -> fission_solver::SymExpr {
+    use fission_pcode_ir::ir::PcodeOpcode;
+    use fission_solver::SymExpr;
+    // Any nonzero byte is true, so two true operands may share no set bit.
+    match opcode {
+        PcodeOpcode::BoolAnd => SymExpr::new_and(is_nonzero(a), is_nonzero(b)),
+        PcodeOpcode::BoolOr => SymExpr::Or(Box::new(is_nonzero(a)), Box::new(is_nonzero(b))),
+        PcodeOpcode::BoolXor => SymExpr::new_xor(is_nonzero(a), is_nonzero(b)),
+        _ => overflow_expression(opcode, a, b),
+    }
+}
+
+/// `INT_CARRY`, `INT_SCARRY` or `INT_SBORROW` of `a` and `b` as one bit, at
+/// `a`'s width.
+///
+/// The unsigned sum carries out when it wraps below an operand. The signed sum
+/// overflows when its sign is neither operand's, the signed difference when
+/// the operands' signs differ and its own is not `a`'s.
+fn overflow_expression(
+    opcode: fission_pcode_ir::ir::PcodeOpcode,
+    a: fission_solver::SymExpr,
+    b: fission_solver::SymExpr,
+) -> fission_solver::SymExpr {
+    use fission_pcode_ir::ir::PcodeOpcode;
+    use fission_solver::SymExpr;
+    let width = a.get_bit_width().max(1);
+    let b = resize_bv(b, width);
+    if opcode == PcodeOpcode::IntCarry {
+        return SymExpr::new_ult(SymExpr::new_add(a.clone(), b), a);
+    }
+    let (result, operands_allow) = if opcode == PcodeOpcode::IntSCarry {
+        let sum = SymExpr::new_add(a.clone(), b.clone());
+        (sum.clone(), SymExpr::new_xor(b, sum))
+    } else {
+        let difference = SymExpr::new_sub(a.clone(), b.clone());
+        (difference, SymExpr::new_xor(a.clone(), b))
+    };
+    let lost = SymExpr::new_and(SymExpr::new_xor(a, result), operands_allow);
+    SymExpr::Extract {
+        expr: Box::new(lost),
+        lsb: width - 1,
+        size: 1,
+    }
+}
+
 /// A shift's operands at the shifted value's width.
 ///
 /// P-code lets the count be wider than the value. Cutting a wide count down

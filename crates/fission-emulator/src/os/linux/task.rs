@@ -1842,6 +1842,49 @@ mod tests {
         );
     }
 
+    /// A replay's values belong to positions in standard input: two reads into
+    /// one buffer each get their own, and a file read there keeps its bytes.
+    /// The same byte read again on another run is the same variable.
+    #[test]
+    fn a_replay_gives_its_values_to_standard_input_by_position() {
+        let env = LinuxEnv::new();
+        let mut emu = emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        emu.seed_stdin(b"AB");
+        let file = emu.vfs.open("file.bin", b"F".to_vec());
+        let ram = emu.state.ram_space();
+        let page = 0x5300_0000u64;
+        emu.state
+            .page_map
+            .map_region(page, 0x1000, crate::pcode::page_map::prot::RW, true);
+        let start = crate::concolic::ConcolicPathState::capture(&emu).expect("checkpoint");
+        let mut run = |values: &[(usize, u8)]| {
+            start.restore(&mut emu).expect("restore");
+            emu.set_symbolic_stdin_overrides(values.iter().copied().collect());
+            [0, 0, file].map(|fd| {
+                dispatch_syscall(&env, &mut emu, 0, [fd, page, 1, 0, 0, 0]);
+                assert_eq!(read_syscall_result(&mut emu), 1);
+                let byte = emu.state.read_space(ram, page, 1).unwrap()[0];
+                (byte, emu.state.get_shadow_memory(ram, page))
+            })
+        };
+
+        let [(a, first), (b, second), (from_file, none)] = run(&[]);
+        assert_eq!([a, b, from_file], *b"ABF");
+        assert!(first.is_some() && second.is_some() && first != second);
+        assert_eq!(none, None);
+        // Position 2 is the next standard-input byte, not the file's.
+        let replayed = run(&[(0, b'x'), (1, b'y'), (2, b'!')]);
+        assert_eq!(
+            replayed,
+            [(b'x', first), (b'y', second), (b'F', None)],
+            "the second run's bytes and variables"
+        );
+        assert_eq!(run(&[(1, b'z')])[0], (b'A', first));
+        assert_eq!(emu.symbolic_stdin_position(first.unwrap()), Some(0));
+        assert_eq!(emu.symbolic_stdin_position(second.unwrap()), Some(1));
+    }
+
     #[test]
     fn read_stdin_updates_symbolic_and_taint_only_for_transferred_bytes_and_caps_aggregates() {
         let env = LinuxEnv::new();

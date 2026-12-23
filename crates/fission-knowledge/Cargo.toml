@@ -7,12 +7,18 @@ description = "Integration layer between Fission and the Fission Knowledge Base 
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
 readme = "README.md"
-keywords = ["fission", "knowledge-base", "resolver", "fpk2"]
+keywords = ["fission", "knowledge-base", "resolver", "fpk3"]
 categories = ["development-tools::debugging"]
 
 [dependencies]
-fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "a86605fb466ce9f97860b24c03264e5c59e3fff1" }
+fission-kb = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
+tracing = "0.1"
+
+[dev-dependencies]
+# The FPK3 writer, to build test images from the test generation.
+fission-kb = { workspace = true, features = ["writer"] }
+fission-util = { path = "../fission-util" }
 
 [lints]
 workspace = true

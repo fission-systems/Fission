@@ -645,7 +645,6 @@ fn the_host_writing_and_unsafe_arguments_are_not_accepted() {
         "mcp",
         "schema",
         "skill",
-        "quotient",
         "fid_build",
         "evidence_import",
         "function_facts",

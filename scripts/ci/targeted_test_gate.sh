@@ -36,6 +36,7 @@ collect() {
   if printf '%s\n' "$CHANGED" | grep '\.rs$' | grep -v '/benches/' | grep -e "^crates/fission-pcode/src/midend/" \
       -e "^crates/fission-pcode/src/render/" \
       -e "^crates/fission-midend-structuring/" \
+      -e "^crates/fission-midend-ssa/" \
       -e "^crates/fission-midend-normalize/" \
       -e "^crates/fission-midend-core/" \
       -e "^crates/fission-presentation/" >/dev/null; then
@@ -47,6 +48,7 @@ collect() {
     ADDED_CODE=$(git diff --unified=0 "$BASE_SHA" HEAD -- \
         crates/fission-pcode/src/midend/ crates/fission-pcode/src/render/ \
         crates/fission-midend-structuring/ crates/fission-midend-normalize/ \
+        crates/fission-midend-ssa/ \
         crates/fission-midend-core/ crates/fission-presentation/ \
         ':(exclude,glob)**/benches/**' \
         | grep '^+[^+]' | grep -cvE '^\+[[:space:]]*(//.*)?$' || true)
@@ -58,6 +60,7 @@ collect() {
     elif git diff "$BASE_SHA" HEAD -- \
         crates/fission-pcode/src/midend/ crates/fission-pcode/src/render/ \
         crates/fission-midend-structuring/ crates/fission-midend-normalize/ \
+        crates/fission-midend-ssa/ \
         crates/fission-midend-core/ crates/fission-presentation/ \
         | grep "+.*#\[test\]" >/dev/null; then
       HAS_TARGETED_TEST=true

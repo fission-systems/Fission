@@ -27,11 +27,10 @@ import IR types through `fission_decompiler::`. Its own modules:
 | `disasm` | whole-function raw disassembly (`disassemble_function`) |
 
 `src/bin/export_call_param_rules.rs` writes the name-keyed call parameter
-rules to JSON offline. The worker binaries `fission_preview_worker` and
+rules to JSON offline, one file per pointer width. The worker binaries `fission_preview_worker` and
 `fission_nir_worker` are declared in `crates/fission-cli/Cargo.toml`.
 
-Used by `fission-cli`, `fission-dir`, `fission-analysis-kernel` and
-`fission-quotient`.
+Used by `fission-cli`, `fission-dir` and `fission-analysis-kernel`.
 
 ## Fixtures
 
