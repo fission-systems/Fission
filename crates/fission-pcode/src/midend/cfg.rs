@@ -56,13 +56,69 @@ pub(super) fn lsda_extra_edges(
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;
 
-/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body is
-/// empty (`options.cspec_callother_noops`), or `None` when it has none.
+/// The name of the userop `op` calls, when it is a `CALLOTHER` of a known one.
+fn userop_name<'a>(op: &PcodeOp, options: &'a MlilPreviewOptions) -> Option<&'a String> {
+    if op.opcode != PcodeOpcode::CallOther {
+        return None;
+    }
+    let index = op.inputs.first().filter(|index| index.is_constant)?;
+    let raw = if index.offset != 0 {
+        index.offset
+    } else {
+        u64::try_from(index.constant_val).ok()?
+    };
+    options.userops.get(&u32::try_from(raw).ok()?)
+}
+
+/// The RISC-V spec's userop for a truncation toward an unsigned integer
+/// (`FCVT.{WU,LU}`), which `FLOAT_TRUNC` cannot say.
+const FLOAT_TO_UNSIGNED_USEROP: &str = "float_to_unsigned";
+
+/// The p-code label (`PcodeOp::asm_mnemonic`) of a `FLOAT_TRUNC` that was a
+/// `float_to_unsigned`.
+pub(super) const UNSIGNED_FLOAT_TRUNC_LABEL: &str = "FLOAT_TRUNC_UNSIGNED";
+
+/// `pcode` with each `float_to_unsigned(x)` as a `FLOAT_TRUNC` of `x` labelled
+/// [`UNSIGNED_FLOAT_TRUNC_LABEL`], which the builder reads as an unsigned
+/// truncation; `None` when there is none.
+///
+/// Left a `CALLOTHER` it is an opaque call to the builder, which would end
+/// argument and return-value recovery where C has only a cast. One op replaces
+/// one, so relative branches keep their targets.
+pub(super) fn with_unsigned_float_truncs(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    let is_unsigned_trunc = |op: &PcodeOp| {
+        op.inputs.len() == 2
+            && userop_name(op, options).is_some_and(|name| name == FLOAT_TO_UNSIGNED_USEROP)
+    };
+    if !pcode
+        .blocks
+        .iter()
+        .any(|block| block.ops.iter().any(is_unsigned_trunc))
+    {
+        return None;
+    }
+    let mut rewritten = pcode.clone();
+    for op in rewritten.blocks.iter_mut().flat_map(|block| &mut block.ops) {
+        if is_unsigned_trunc(op) {
+            op.opcode = PcodeOpcode::FloatTrunc;
+            op.inputs.remove(0);
+            op.asm_mnemonic = Some(UNSIGNED_FLOAT_TRUNC_LABEL.to_string());
+        }
+    }
+    Some(rewritten)
+}
+
+/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body has
+/// no modeled effect (`options.cspec_callother_noops`: empty, comments, or
+/// identity register copies), or `None` when it has none.
 ///
 /// Ghidra reads such a fixup as the decompiler's view of the userop: nothing.
 /// Left in, the op is an opaque call to the builder, so it ends argument and
 /// return-value recovery exactly as a real call would. Only an op with no
-/// output is dropped; an empty body cannot define one.
+/// output is dropped; a no-effect body cannot define one.
 pub(super) fn without_callother_noops(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
@@ -71,21 +127,8 @@ pub(super) fn without_callother_noops(
         return None;
     }
     let is_noop = |op: &PcodeOp| {
-        op.opcode == PcodeOpcode::CallOther
-            && op.output.is_none()
-            && op
-                .inputs
-                .first()
-                .filter(|index| index.is_constant)
-                .and_then(|index| {
-                    let raw = if index.offset != 0 {
-                        index.offset
-                    } else {
-                        u64::try_from(index.constant_val).ok()?
-                    };
-                    u32::try_from(raw).ok()
-                })
-                .and_then(|index| options.userops.get(&index))
+        op.output.is_none()
+            && userop_name(op, options)
                 .is_some_and(|name| options.cspec_callother_noops.contains(name))
     };
     if !pcode
@@ -1190,7 +1233,7 @@ mod lsda_extra_edges_tests {
         let address_to_index = build_address_to_index_map(&pcode);
 
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -1354,7 +1397,7 @@ mod lsda_extra_edges_tests {
             ],
         };
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -1406,7 +1449,7 @@ mod lsda_extra_edges_tests {
         let (pcode, binary) = function_with_landing_pad();
         assert!(with_landing_pad_entry_definitions(&pcode, None, &eh_options()).is_none());
         let mut no_lsda = binary.clone();
-        no_lsda.eh_lsda.clear();
+        std::sync::Arc::make_mut(&mut no_lsda.eh_lsda).clear();
         assert!(
             with_landing_pad_entry_definitions(&pcode, Some(&no_lsda), &eh_options()).is_none()
         );

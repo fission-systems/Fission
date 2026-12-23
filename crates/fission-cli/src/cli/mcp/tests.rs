@@ -6,10 +6,22 @@ fn arguments(value: Value) -> Map<String, Value> {
     value.as_object().expect("object").clone()
 }
 
+/// The default server, and the one `mcp --tools static` starts.
+const ALL: FissionTools = FissionTools {
+    set: McpToolSet::All,
+};
+const STATIC: FissionTools = FissionTools {
+    set: McpToolSet::Static,
+};
+
 fn reply(line: &str) -> Value {
+    reply_from(&ALL, line)
+}
+
+fn reply_from(runner: &FissionTools, line: &str) -> Value {
     let protocol = Protocol {
-        info: server_info(),
-        tools: FissionTools.tools(),
+        info: server_info(runner),
+        tools: runner.tools(),
     };
     match protocol.dispatch(line) {
         Action::Reply(reply) => reply,
@@ -175,7 +187,7 @@ fn emulator_tools_always_deny_host_files() {
 /// the list covers every such variable the emulator reads.
 #[test]
 fn tool_children_never_inherit_host_file_env_vars() {
-    assert_eq!(FissionTools.removed_env_vars(), HOST_FILE_ENV_VARS);
+    assert_eq!(ALL.removed_env_vars(), HOST_FILE_ENV_VARS);
     let dynlink = concat!(
         include_str!("../../../../fission-emulator/src/os/linux/dynlink/mod.rs"),
         include_str!("../../../../fission-emulator/src/os/linux/dynlink/options.rs"),
@@ -645,7 +657,6 @@ fn the_host_writing_and_unsafe_arguments_are_not_accepted() {
         "mcp",
         "schema",
         "skill",
-        "quotient",
         "fid_build",
         "evidence_import",
         "function_facts",
@@ -844,7 +855,7 @@ fn decompile_results_drop_only_the_telemetry_fields() {
     let stdout = r#"{"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n","preview_build_stats":{"a":1},"preview_hint_stats":{"b":2}}],"ok":true}"#;
     let result = tool_result(
         "fission_cli",
-        FissionTools.dropped_item_fields("decompile"),
+        ALL.dropped_item_fields("decompile"),
         stdout,
         "",
     );
@@ -864,7 +875,7 @@ fn decompile_results_drop_only_the_telemetry_fields() {
         "sandbox",
         "disassemble",
     ] {
-        assert!(FissionTools.dropped_item_fields(tool).is_empty(), "{tool}");
+        assert!(ALL.dropped_item_fields(tool).is_empty(), "{tool}");
     }
 }
 
@@ -874,38 +885,38 @@ fn sandbox_and_decompile_timeout_ms_extend_per_call_timeout() {
         return;
     }
     assert_eq!(
-        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 200_000}))),
+        ALL.call_timeout("sandbox", &arguments(json!({"timeout_ms": 200_000}))),
         Some(Duration::from_millis(205_000))
     );
     assert_eq!(
-        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 5_000}))),
+        ALL.call_timeout("sandbox", &arguments(json!({"timeout_ms": 5_000}))),
         Some(Duration::from_secs(DEFAULT_CALL_TIMEOUT_SECS))
     );
     assert_eq!(
-        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 9_999_999}))),
+        ALL.call_timeout("sandbox", &arguments(json!({"timeout_ms": 9_999_999}))),
         Some(Duration::from_millis(MAX_SANDBOX_TIMEOUT_MS) + Duration::from_secs(5))
     );
     assert_eq!(
-        FissionTools.call_timeout("info", &arguments(json!({"timeout_ms": 200_000}))),
+        ALL.call_timeout("info", &arguments(json!({"timeout_ms": 200_000}))),
         None
     );
 }
 
 #[test]
 fn resources_and_prompts_expose_skill_guide_and_workflows() {
-    let resources = FissionTools.resources();
+    let resources = ALL.resources();
     assert!(resources.iter().any(|r| r.uri == "fission://skill"));
     assert!(resources.iter().any(|r| r.uri == "fission://instructions"));
-    let skill = FissionTools.read_resource("fission://skill").unwrap();
+    let skill = ALL.read_resource("fission://skill").unwrap();
     assert_eq!(skill[0].text.as_deref(), Some(crate::cli::skill::SKILL_MD));
     assert!(matches!(
-        FissionTools.read_resource("fission://nope"),
+        ALL.read_resource("fission://nope"),
         Err(fission_mcp::ResourceError::NotFound(_))
     ));
 
-    let prompts = FissionTools.prompts();
+    let prompts = ALL.prompts();
     assert_eq!(prompts.len(), 3);
-    let audit = FissionTools
+    let audit = ALL
         .get_prompt(
             "audit_function",
             &arguments(json!({"binary": "app.elf", "target": "0x401000"})),
@@ -913,22 +924,20 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
         .unwrap();
     assert!(audit.messages[0].text.contains("0x401000"));
     assert!(matches!(
-        FissionTools.get_prompt("audit_function", &arguments(json!({"binary": "app.elf"}))),
+        ALL.get_prompt("audit_function", &arguments(json!({"binary": "app.elf"}))),
         Err(fission_mcp::PromptError::InvalidArguments(_))
     ));
 
     // Every tool declares the canonical envelope `outputSchema`.
-    for tool in FissionTools.tools() {
+    for tool in ALL.tools() {
         assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
         assert_eq!(tool["outputSchema"]["required"], json!(["ok"]), "{tool}");
     }
 
     // Parameterized resource templates and completions work without spawning children.
-    let templates = FissionTools.resource_templates();
+    let templates = ALL.resource_templates();
     assert_eq!(templates.len(), 2);
-    let decomp_schema = FissionTools
-        .read_resource("fission://tool/decompile")
-        .unwrap();
+    let decomp_schema = ALL.read_resource("fission://tool/decompile").unwrap();
     assert!(
         decomp_schema[0]
             .text
@@ -936,9 +945,7 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
             .unwrap()
             .contains("\"name\": \"decompile\"")
     );
-    let section = FissionTools
-        .read_resource("fission://skill/decompile")
-        .unwrap();
+    let section = ALL.read_resource("fission://skill/decompile").unwrap();
     assert!(
         section[0]
             .text
@@ -947,7 +954,7 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
             .starts_with("## Decompile")
     );
 
-    let tool_completion = FissionTools.complete(
+    let tool_completion = ALL.complete(
         &fission_mcp::CompletionRef::Resource {
             uri: "fission://tool/{name}".to_string(),
         },
@@ -959,7 +966,7 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
     );
     assert_eq!(tool_completion.values, vec!["decompile"]);
 
-    let skill_completion = FissionTools.complete(
+    let skill_completion = ALL.complete(
         &fission_mcp::CompletionRef::Resource {
             uri: "fission://skill/{section}".to_string(),
         },
@@ -1024,4 +1031,162 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
         )
         .is_err()
     );
+}
+
+/// The tools that run guest code, even in the emulator, or write a file:
+/// what `mcp --tools static` leaves out.
+const RUNS_OR_WRITES: [&str; 5] = ["verify", "call", "sandbox", "fuzz", "patch"];
+
+/// The static server lists every other tool, in table order and with the same
+/// definition (but for `decompile`'s description, whose default names
+/// `verify`), and each one it lists declares itself read-only.
+#[test]
+fn the_static_set_is_every_tool_that_neither_runs_code_nor_writes() {
+    let listed = reply_from(&STATIC, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)["result"]
+        ["tools"]
+        .as_array()
+        .expect("tools")
+        .clone();
+    let names: Vec<&str> = listed.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let expected: Vec<&str> = TOOL_NAMES
+        .into_iter()
+        .filter(|name| !RUNS_OR_WRITES.contains(name))
+        .collect();
+    assert_eq!(names, expected);
+    assert_eq!(names, STATIC_TOOLS);
+    for definition in &listed {
+        let name = definition["name"].as_str().unwrap();
+        assert_eq!(definition["annotations"]["readOnlyHint"], true, "{name}");
+        let mut full = tool_definitions()
+            .into_iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        if name == "decompile" {
+            full["description"] = definition["description"].clone();
+        }
+        assert_eq!(definition, &full, "{name}");
+    }
+}
+
+/// A tool the static server leaves out is unknown to it: the call is refused
+/// before any command line is built, and it has no schema resource and no
+/// completion. Every other tool becomes the same command line as on the
+/// default server.
+#[test]
+fn a_static_server_refuses_the_tools_it_leaves_out() {
+    for (tool, args) in full_calls() {
+        if RUNS_OR_WRITES.contains(&tool) {
+            assert_eq!(
+                STATIC.argv(tool, &args),
+                Err(ArgvError::UnknownTool(tool.to_string()))
+            );
+            assert!(
+                matches!(
+                    STATIC.read_resource(&format!("fission://tool/{tool}")),
+                    Err(fission_mcp::ResourceError::NotFound(_))
+                ),
+                "{tool}"
+            );
+            assert!(ALL.argv(tool, &args).is_ok(), "{tool}");
+        } else {
+            assert_eq!(STATIC.argv(tool, &args), ALL.argv(tool, &args), "{tool}");
+        }
+    }
+    let completion = STATIC.complete(
+        &fission_mcp::CompletionRef::Resource {
+            uri: "fission://tool/{name}".to_string(),
+        },
+        &fission_mcp::CompletionArgument {
+            name: "name".to_string(),
+            value: String::new(),
+        },
+        &Map::new(),
+    );
+    assert_eq!(completion.values, STATIC_TOOLS);
+}
+
+/// Everything the static server tells the agent (its instructions, the
+/// instructions resource, every prompt and every tool definition) names only
+/// tools it offers.
+#[test]
+fn a_static_server_never_points_the_agent_at_a_tool_it_left_out() {
+    let texts = |runner: &FissionTools| {
+        let mut texts = vec![
+            reply_from(
+                runner,
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            )["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        ];
+        let resource = runner.read_resource("fission://instructions").unwrap();
+        texts.push(resource[0].text.clone().unwrap());
+        let prompt_arguments =
+            arguments(json!({"binary": "app.elf", "target": "0x401000", "sinks": "system:0"}));
+        for prompt in runner.prompts() {
+            texts.extend(prompt.title.clone());
+            texts.extend(prompt.description.clone());
+            let result = runner.get_prompt(&prompt.name, &prompt_arguments).unwrap();
+            texts.extend(result.description);
+            texts.extend(result.messages.into_iter().map(|message| message.text));
+        }
+        texts
+    };
+    let named_left_out_tools = |texts: &[String]| -> Vec<String> {
+        texts
+            .iter()
+            .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
+            .filter(|word| RUNS_OR_WRITES.contains(word))
+            .map(str::to_string)
+            .collect()
+    };
+    let static_texts = texts(&STATIC);
+    assert!(
+        named_left_out_tools(&static_texts).is_empty(),
+        "{static_texts:#?}"
+    );
+    assert!(static_texts[0].contains("fission_cli skill"));
+    // Tool definitions, as `tools/list` and `fission://tool/{name}` give them.
+    // "call" is an English word there ("call cross-references"), so it counts
+    // only when written as a tool name.
+    let definitions: Vec<String> = STATIC
+        .tools()
+        .iter()
+        .flat_map(|tool| {
+            let uri = format!("fission://tool/{}", tool["name"].as_str().unwrap());
+            let resource = STATIC.read_resource(&uri).unwrap();
+            [tool.to_string(), resource[0].text.clone().unwrap()]
+        })
+        .collect();
+    let mut named_in_definitions = named_left_out_tools(&definitions);
+    named_in_definitions.retain(|name| name != "call");
+    assert!(
+        named_in_definitions.is_empty(),
+        "{named_in_definitions:?}: {definitions:#?}"
+    );
+    assert!(definitions.iter().all(|text| !text.contains("`call`")));
+    assert_eq!(STATIC.prompts().len(), ALL.prompts().len());
+    // The default server names them, so the scan above can find them.
+    let mut named = named_left_out_tools(&texts(&ALL));
+    named.sort();
+    named.dedup();
+    assert_eq!(named, ["call", "fuzz", "patch", "sandbox", "verify"]);
+}
+
+#[test]
+fn the_tool_set_flag_is_not_forwarded_to_calls() {
+    let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+    assert_eq!(
+        forwarded_global_args(os(&[
+            "--no-db",
+            "mcp",
+            "--tools",
+            "static",
+            "--resource-root",
+            "/r",
+        ])),
+        os(&["--no-db", "--resource-root", "/r"])
+    );
+    assert!(forwarded_global_args(os(&["mcp", "--tools=static"])).is_empty());
 }

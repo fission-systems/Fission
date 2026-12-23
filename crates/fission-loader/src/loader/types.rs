@@ -643,24 +643,19 @@ pub struct LoadedBinaryInner {
     pub low_bit_mode_starts: Vec<u64>,
 }
 
-/// Parsed binary information with O(1) clone via Arc.
+/// Parsed binary information with O(1), allocation-free cloning.
 ///
-/// This wrapper provides Copy-on-Write semantics:
-/// - Clone is O(1) - only increments Arc reference count
-/// - Modifications use `Arc::make_mut` to clone only when needed
-/// - All fields are accessed through the inner Arc
+/// Every field is an `Arc` or an optional `Arc`. Cloning the wrapper increments
+/// a fixed number of reference counts, independent of image and metadata sizes.
+/// Writers replace handles or use `Arc::make_mut` for copy-on-write isolation.
+/// This guarantee does not extend to mutations of shared metadata.
 #[derive(Debug, Clone)]
 pub struct LoadedBinary {
     inner: Arc<LoadedBinaryInner>,
     /// DWARF debug information for functions (params, locals, return types).
     /// Keyed by function address for O(1) lookup during post-processing.
-    /// Not serialized — rebuilt on each load from debug sections. `Arc`-
-    /// wrapped (unlike most fields here, restored to the type's own "O(1)
-    /// clone" contract for this field) so `FactStore::try_from_program` can
-    /// share the same allocation instead of deep-cloning it -- a session
-    /// holds both a `LoadedBinary` and a `FactStore` built from it for its
-    /// entire lifetime, so an independent copy here is pure standing
-    /// duplication, not a one-off cost.
+    /// Not serialized — rebuilt on each load from debug sections. Shared
+    /// with `FactStore::try_from_program` rather than duplicating the table.
     pub dwarf_functions: Arc<std::collections::HashMap<u64, DwarfFunctionInfo>>,
     /// Named DWARF function-pointer typedefs, keyed by source alias.
     /// Not serialized: these are rebuilt from debug sections on each load and
@@ -675,33 +670,34 @@ pub struct LoadedBinary {
     /// available. `Arc`-wrapped for the same reason as `dwarf_functions`.
     pub pdb_functions: Arc<std::collections::HashMap<u64, PdbFunctionInfo>>,
     /// Structured compiler/packer/language hints with evidence (not an rkyv snapshot field).
-    pub identity_report: Option<super::identity::BinaryIdentityReport>,
+    pub identity_report: Option<Arc<super::identity::BinaryIdentityReport>>,
     /// Packed-binary detection fact for these bytes (see `loader::packers`).
     /// Not serialized; recomputed on each load.
-    pub packing: Option<super::packers::PackingReport>,
+    pub packing: Option<Arc<super::packers::PackingReport>>,
     /// Static VM-protection recognition fact for these bytes (see
     /// `loader::packers::vm`). Not serialized; recomputed on each load.
-    pub vm_protection: Option<super::packers::VmRecognitionReport>,
+    pub vm_protection: Option<Arc<super::packers::VmRecognitionReport>>,
     /// Set when these bytes are not the input file but an image Fission
     /// derived from it by static unpacking. Not serialized.
-    pub unpacked_from: Option<super::packers::UnpackProvenance>,
+    pub unpacked_from: Option<Arc<super::packers::UnpackProvenance>>,
     /// Go compiler version string detected from the `.go.buildinfo` section (e.g. `"go1.22.3"`).
     /// Not serialized — populated by `GoAnalyzer::detect_go_version` during post-load.
-    pub go_version: Option<String>,
+    pub go_version: Option<Arc<str>>,
     /// Ambiguous loader-derived function entries awaiting SLEIGH/static proof.
     /// Not serialized because they are inexpensive format facts rebuilt on load.
-    pub function_candidates: Vec<FunctionCandidateInfo>,
+    pub function_candidates: Arc<Vec<FunctionCandidateInfo>>,
     /// `.debug_line` address-to-source-line matrix, sorted ascending by
     /// `address` (required by [`LoadedBinary::line_for_address`]'s binary
     /// search). Not serialized — rebuilt on each load from debug sections.
-    pub dwarf_lines: Vec<DwarfLineRow>,
+    /// Shared across clones without copying the rows or their file names.
+    pub dwarf_lines: Arc<Vec<DwarfLineRow>>,
     /// GCC/Itanium-style C++ exception-handling tables, keyed by the
     /// covered function's start address. Not serialized — rebuilt on each
     /// load. Populated from ELF's `.eh_frame`/`.gcc_except_table` (see
     /// `elf::lsda::analyze_eh_lsda`) or, for a mingw-w64-`g++`-compiled PE,
     /// from `.pdata`/`.xdata` (see `pe::seh::analyze_seh_lsda`) — both
     /// produce the same [`super::gcc_lsda::LsdaInfo`] shape.
-    pub eh_lsda: std::collections::HashMap<u64, super::gcc_lsda::LsdaInfo>,
+    pub eh_lsda: Arc<std::collections::HashMap<u64, super::gcc_lsda::LsdaInfo>>,
     /// A separately-loaded companion binary holding this binary's *real*
     /// DWARF sections, resolved via `.gnu_debuglink`/`.note.gnu.build-id`
     /// when this binary is itself stripped of debug info (the standard
@@ -709,8 +705,9 @@ pub struct LoadedBinary {
     /// `objcopy --only-keep-debug` workflow). Not serialized — rebuilt on
     /// each load. See `dwarf::external::resolve_external_debug_binary`;
     /// `DwarfAnalyzer` prefers this binary's sections/bytes over the
-    /// primary binary's own (empty) debug sections when present.
-    pub external_debug_binary: Option<Box<LoadedBinary>>,
+    /// primary binary's own (empty) debug sections when present. Clones
+    /// share the companion rather than recursively cloning its metadata.
+    pub external_debug_binary: Option<Arc<LoadedBinary>>,
 }
 
 impl LoadedBinary {
@@ -727,9 +724,9 @@ impl LoadedBinary {
             vm_protection: None,
             unpacked_from: None,
             go_version: None,
-            function_candidates: Vec::new(),
-            dwarf_lines: Vec::new(),
-            eh_lsda: std::collections::HashMap::new(),
+            function_candidates: Arc::new(Vec::new()),
+            dwarf_lines: Arc::new(Vec::new()),
+            eh_lsda: Arc::new(std::collections::HashMap::new()),
             external_debug_binary: None,
         }
     }

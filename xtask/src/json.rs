@@ -28,26 +28,67 @@ impl Json {
 
     pub fn render(&self) -> String {
         let mut out = String::new();
-        self.write(&mut out, 0);
+        self.write(&mut out, 0, false);
         out.push('\n');
         out
+    }
+
+    /// Like [`render`](Self::render), but byte-for-byte what Python's
+    /// `json.dumps(value, indent=2)` prints: every non-ASCII character is
+    /// escaped as `\uXXXX` (a surrogate pair above U+FFFF) and `\b`, `\f`
+    /// keep their short forms. Reports consumed by tools written against the
+    /// earlier Python commands keep their exact bytes.
+    pub fn render_ascii(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out, 0, true);
+        out.push('\n');
+        out
+    }
+
+    /// The same value with every object's keys in sorted order, at any depth
+    /// (`sort_keys=True`). Keys of equal text keep their order.
+    pub fn sorted(self) -> Json {
+        match self {
+            Json::Array(items) => Json::Array(items.into_iter().map(Json::sorted).collect()),
+            Json::Object(fields) => {
+                let mut fields: Vec<(String, Json)> =
+                    fields.into_iter().map(|(k, v)| (k, v.sorted())).collect();
+                fields.sort_by(|a, b| a.0.cmp(&b.0));
+                Json::Object(fields)
+            }
+            other => other,
+        }
+    }
+
+    /// Whether any object, at any depth, repeats a key.
+    pub fn has_duplicate_keys(&self) -> bool {
+        match self {
+            Json::Array(items) => items.iter().any(Json::has_duplicate_keys),
+            Json::Object(fields) => {
+                let mut seen = std::collections::BTreeSet::new();
+                fields
+                    .iter()
+                    .any(|(key, value)| !seen.insert(key.as_str()) || value.has_duplicate_keys())
+            }
+            _ => false,
+        }
     }
 
     /// One line, for JSON Lines output.
     #[cfg(test)]
     pub fn render_compact(&self) -> String {
         let mut out = String::new();
-        self.write_compact(&mut out);
+        self.write_compact(&mut out, false);
         out
     }
 
-    fn write(&self, out: &mut String, indent: usize) {
+    fn write(&self, out: &mut String, indent: usize, ascii: bool) {
         match self {
             Json::Array(items) if !items.is_empty() => {
                 out.push_str("[\n");
                 for (index, item) in items.iter().enumerate() {
                     push_indent(out, indent + 1);
-                    item.write(out, indent + 1);
+                    item.write(out, indent + 1, ascii);
                     if index + 1 < items.len() {
                         out.push(',');
                     }
@@ -60,9 +101,9 @@ impl Json {
                 out.push_str("{\n");
                 for (index, (key, value)) in fields.iter().enumerate() {
                     push_indent(out, indent + 1);
-                    write_string(out, key);
+                    write_string(out, key, ascii);
                     out.push_str(": ");
-                    value.write(out, indent + 1);
+                    value.write(out, indent + 1, ascii);
                     if index + 1 < fields.len() {
                         out.push(',');
                     }
@@ -71,11 +112,11 @@ impl Json {
                 push_indent(out, indent);
                 out.push('}');
             }
-            other => other.write_compact(out),
+            other => other.write_compact(out, ascii),
         }
     }
 
-    fn write_compact(&self, out: &mut String) {
+    fn write_compact(&self, out: &mut String, ascii: bool) {
         match self {
             Json::Null => out.push_str("null"),
             Json::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
@@ -88,14 +129,14 @@ impl Json {
                 }
             }
             Json::Float(_) => out.push_str("null"),
-            Json::Str(value) => write_string(out, value),
+            Json::Str(value) => write_string(out, value, ascii),
             Json::Array(items) => {
                 out.push('[');
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
                         out.push(',');
                     }
-                    item.write_compact(out);
+                    item.write_compact(out, ascii);
                 }
                 out.push(']');
             }
@@ -105,9 +146,9 @@ impl Json {
                     if index > 0 {
                         out.push(',');
                     }
-                    write_string(out, key);
+                    write_string(out, key, ascii);
                     out.push(':');
-                    value.write_compact(out);
+                    value.write_compact(out, ascii);
                 }
                 out.push('}');
             }
@@ -121,20 +162,51 @@ fn push_indent(out: &mut String, indent: usize) {
     }
 }
 
-fn write_string(out: &mut String, value: &str) {
+fn write_string(out: &mut String, value: &str, ascii: bool) {
     out.push('"');
     for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
+        push_escaped(out, c, ascii);
     }
     out.push('"');
+}
+
+fn push_escaped(out: &mut String, c: char, ascii: bool) {
+    match short_escape(c, ascii) {
+        Some(escape) => out.push_str(escape),
+        None => push_plain(out, c, ascii),
+    }
+}
+
+/// The two-character escape for `c`, when JSON has one.
+fn short_escape(c: char, ascii: bool) -> Option<&'static str> {
+    match c {
+        '"' => Some("\\\""),
+        '\\' => Some("\\\\"),
+        '\n' => Some("\\n"),
+        '\r' => Some("\\r"),
+        '\t' => Some("\\t"),
+        '\u{8}' if ascii => Some("\\b"),
+        '\u{c}' if ascii => Some("\\f"),
+        _ => None,
+    }
+}
+
+fn push_plain(out: &mut String, c: char, ascii: bool) {
+    if (c as u32) < 0x20 {
+        out.push_str(&format!("\\u{:04x}", c as u32));
+    } else if ascii && !c.is_ascii() {
+        push_utf16_units(out, c);
+    } else {
+        out.push(c);
+    }
+}
+
+/// A non-ASCII character as `\uXXXX` escapes, a surrogate pair when needed.
+fn push_utf16_units(out: &mut String, c: char) {
+    let mut units = [0u16; 2];
+    for unit in c.encode_utf16(&mut units) {
+        out.push_str(&format!("\\u{unit:04x}"));
+    }
 }
 
 impl From<&str> for Json {
@@ -289,6 +361,20 @@ impl Json {
     pub fn as_array(&self) -> Option<&[Self]> {
         match self {
             Self::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    pub fn as_object(&self) -> Option<&[(String, Json)]> {
+        match self {
+            Self::Object(fields) => Some(fields),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Int(value) => Some(*value),
             _ => None,
         }
     }

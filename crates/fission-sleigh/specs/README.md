@@ -141,10 +141,17 @@ and logged here.
 | 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | MMX physical alias entry and destination high words for moves and basic packed integer arithmetic, EMMS | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-fxsave-fxrstor...feat/x87-mmx-alias) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 | 2026-12-16 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | AArch64 vector/FP fixes for BIF/BIT/BSL 64-bit zeroing, SABD `.4S` lane 2, FMOV half immediate and GPR↔H bit moves, FCVTXN round-to-odd, FJCVTZS NZCV, BFCVT/BFCVTN/BFCVTN2 BFloat16, and RMIF flag preservation (#1793, #1796–#1800, #1871); control: unchanged source reproduced all three pinned AARCH64 digests first | #2568 |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | VEX.128 scalar FP arithmetic (`VADDSD`/`VADDSS`/`VMULSD`/`VMULSS`/`VSUBSD`/`VSUBSS`) now keeps SRC1 bits 127:64 (SD) / 127:32 (SS) per SDM Vol. 2A instead of zeroing them through a scalar `zext` (#1807); control: unchanged source reproduced both pinned x86 digests first | #2568 |
 | 2026-12-17 | `Sparc/SparcV9_32`, `Sparc/SparcV9_64` | `save` spills `l2` from `l3` and `restore` reloads `l7` from `l6`'s slot, corrupting callee-saved `%l2`/`%l7` across register-window rotation | CAQP |
+| 2026-12-22 | `Sparc/SparcV9_{32,64}` | Branch conditions read before the delay slot, `cas`/`casx` address, `fdtoi`/`fstox` destinations, `ldd`/`std` register pairs; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_sparcv9_delay_slot_and_pairs.py` |
+| 2026-12-22 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fmv.x.{w,d}`, `fcvt` rounding mode and saturation, `c.jalr ra`, Zba/Zbb/Zbs semantics; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py` |
+| 2026-12-22 | `Loongarch/loongarch{32,64}_f{32,64}` | Fused multiply-add addend, `sc.{w,d}` result, `bytepick.{w,d}`, `revh.{d,2w}`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_loongarch_fma_sc_bytepick.py` |
+| 2026-12-22 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | `lwarx`/`ldarx` reservation and `stwcx.`/`stdcx.` result, `mfxer`/`mtxer` flags, little-endian `lhbrx`/`lwbrx`, OX in CR1; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_ppc_reservation_xer_byte_reverse.py` |
+| 2026-12-22 | `MIPS/*` (6) | `clz`/`clo` count the low word, `drotrv`, FP condition codes 1-7, `c.ueq`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_mips_word_count_and_fcc.py` |
+| 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -168,6 +175,21 @@ host `log` of macOS, which rounds `ln(5/13)` one ulp differently, an exact entro
 `languages/` is upstream `Ghidra/Processors/<P>/data/languages/` verbatim (without the
 `.sla` files), except for the following. Re-apply them when upgrading;
 each is recorded in `MANIFEST.sha256.json` (`source_path`).
+
+The re-apply scripts form one ordered series, `scripts/sleigh/patches.toml`, run by
+`cargo xtask sleigh-patches` (`scripts/sleigh/patch_series.py`). `apply` runs it in place on
+a languages tree: on a fresh upstream tree when upgrading, then recompile and update the
+digests as above. `replay` is the check: it applies the series to the pristine upstream
+snapshot in git history (the parent of the first script's commit, named in `patches.toml`)
+and requires the checked-in `languages/` back byte for byte, with every script a no-op on a
+second run right after the first (a later patch may rewrite what an earlier one matched, so
+the scripts are idempotent at their place in the series, not on the final tree). CI runs it
+(`SLEIGH patch series replay`) for any change under `specs/` or `scripts/sleigh/`. A new
+deviation adds its `apply_*.py` at the end of `patches.toml`; an edit made by hand to a spec
+file without a script fails `replay`. Two companion scripts record edits that belong to a
+deviation below but have no constructor text of their own: `apply_aarch64_fpmuladd_pcodeops.py`
+(the `NEON_fpmuladd`/`NEON_fpmulsub` `define pcodeop`s) and `apply_x86_x87_cspec_facts.py`
+(the `x86/*.cspec` additions).
 
 - `ARM/{ARMt,ARMtTHUMB,ARMt_v6,ARMt_v45,ARMCortex,ARM_v45}.pspec`: `ISAModeSwitch` and
   `TB` are marked `hidden="true"`, so decoder-only interworking state never surfaces as
@@ -275,7 +297,8 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   single-rounding IEEE-754 `mul_add` per lane. The vector rewrite also replaces upstream's
   wrong 32-bit lane widths on `.4H`/`.8H` `FMLA`/`FMLS` with `2:1` half-precision lanes and
   fixes vector `.2D` `FMLS` reading `Rd` instead of `Rm` as the second factor. Re-apply with
-  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py`.
+  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py` (the two `define pcodeop`s in
+  `AARCH64instructions.sinc` come from `apply_aarch64_fpmuladd_pcodeops.py`).
 - `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three
   `AARCH64*` digests in `compiled.sha256`): vector/FP fixes from the Apple M4 native
   differential — `BIF`/`BIT`/`BSL` 64-bit (`.8B`) forms zero bits 127:64 (`zext_zd`) (#1793);
@@ -363,6 +386,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   on waiting instructions (not FN forms). Re-apply with
   `scripts/sleigh/apply_x86_x87_stack_faults.py` after the stack-state script.
   Arithmetic empty operands, composite pushes and narrow stores are not yet covered.
+- `x86/ia.sinc` (both x86 entries): MMX physical alias entry for MOVD/MOVQ,
+  MOVNTQ, MOVQ2DQ/MOVDQ2Q and basic packed add/subtract/bitwise operations.
+  Entry rotates ST views to TOP=0, sets all physical tags valid, and writes
+  0xffff into the destination high word; EMMS rotates to TOP=0 and empties tags.
+  Re-apply using `scripts/sleigh/apply_x86_x87_mmx_alias.py` after stack faults.
+  Remaining MMX and 3DNow constructors and exact memory-fault ordering are not covered.
 - `x86/*.cspec` (all ten): two Fission additions read by `fission-cspec` for the decompiler;
   the lifted p-code and every digest are unchanged. A `<callotherfixup
   targetop="x87CheckPending">` with an empty body: Ghidra's contract, the decompiler sees
@@ -370,7 +399,8 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   element (Fission's own, not a Ghidra element) with the x87 state the calling convention
   fixes: an empty stack with TOP 0 on entry, and after a call an empty stack or one or two
   return values (ST0, or ST0 and ST1). The decompiler proves the stack-fault checks above
-  from it (`KnownBitsAnalysis` in `fission-pcode-ir`).
+  from it (`KnownBitsAnalysis` in `fission-pcode-ir`). Re-apply with
+  `scripts/sleigh/apply_x86_x87_cspec_facts.py`.
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A
@@ -503,6 +533,13 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `0x40000000`), `srli.d` of `1<<63` by 37 gives `0x4000000` (upstream shifted by 5),
   `bstrins.d a0, a1, 15, 8` with `a1 = 0xab` gives `0x111111111111ab11` (upstream cleared
   `a0[7:0]` instead). Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+- `Loongarch/loongarch.dwarf` (new) and the four `<language>` entries of `Loongarch/loongarch.ldefs`:
+  upstream Ghidra 12.2 ships no DWARF register mapping for LoongArch, so DWARF-described
+  LoongArch binaries had no DWARF-to-register table. The file maps the LoongArch ELF psABI's
+  DWARF numbering (0-31 the integer registers `zero`..`s8`, 32-63 `fa0`..`fs7`, CFA `sp` + 0)
+  and each language names it with `<external_name tool="DWARF.register.mapping.file"/>`.
+  No `.slaspec` changes, so `compiled.sha256` is unchanged. Re-apply with
+  `scripts/sleigh/apply_loongarch_dwarf_register_mapping.py`.
 - `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
   Power ISA `isel` constructor (identical to `quicciii.sinc`, which upstream includes only in
   `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
@@ -547,6 +584,40 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   returns with `%l2`/`%l7` changed (callee-saved ABI violation; see the emulator test
   `sparc_window_semantics::save_and_restore_preserve_callee_saved_locals`). Re-apply with
   `scripts/sleigh/apply_sparcv9_window_local_registers.py`.
+- `Sparc/SparcV9.sinc`: `br{z,lez,lz,nz,gz,gez}` and the `cs`, `neg` and `vs` conditions are read
+  before the delay instruction runs; `casa`/`casxa` with ASI 0x80 (`cas`, `casx`) use RS1 as the
+  address instead of the user op `segment`; `fdtoi` writes a single and `fstox` a double register;
+  `ldd`/`ldda`/`std`/`stda` move two words through the even/odd pair. Not changed: the quad
+  conversions and the `%asi` form of `casa`. Re-apply with
+  `scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`.
+- `RISCV/riscv.{table,rv32b,rv32d,rv32f,rv64b,rv64d,rv64f,rvc}.sinc`: `fmv.x.w`/`fmv.x.d` copy the
+  register's bits; `fcvt.{w,wu,l,lu}.{s,d}` round as `rm` (or `frm`) says, the signed forms as a
+  plain `trunc` and the unsigned ones as the user op `float_to_unsigned` (p-code has no unsigned
+  `trunc`), so a C cast lifts to a conversion and the out-of-range result (saturation, NaN to the
+  maximum) is the emulator's RISC-V rule (`TruncOverflow::SaturateNanMaximum`); `c.jalr`
+  reads its target before writing `ra`; Zba, Zbb and Zbs have semantics and their ratified
+  mnemonics instead of `unimpl`. Not changed: Zbc, the draft-only bit-manipulation instructions, and
+  `fcsr`, which is not linked to `frm`. Re-apply with
+  `scripts/sleigh/apply_riscv_float_moves_rounding_bitmanip.py`.
+- `Loongarch/{loongarch_main,loongarch32_instructions,loongarch64_instructions}.sinc`: `f[n]madd`
+  and `f[n]msub` add the register `fa` instead of its number; `sc.w`/`sc.d` write 1 to `rd` (the
+  store is modelled as always succeeding); `bytepick.{w,d}`, `revh.d` and `revh.2w` select the
+  manual's bytes. Re-apply with `scripts/sleigh/apply_loongarch_fma_sc_bytepick.py`.
+- `PowerPC/{ppc_common,ppc_embedded,ppc_instructions}.sinc`: `lwarx` sets the reservation, `ldarx`
+  exists beside `stdcx.` (only where `ppc_isa.sinc`, which has its own, is not included), and `stwcx.`/`stdcx.` store RS, set CR0 and clear the reservation;
+  `mfxer`/`mtxer` read and write the SO, OV and CA flags; `lhbrx`/`lwbrx` reverse in little-endian
+  mode too; the FP record forms put OX in CR1, not CR3. Not changed: arithmetic does not compute OV32
+  and CA32, and `lbarx`/`lharx`/`stbcx.`/`sthcx.` still store a user op's result. Re-apply with
+  `scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py`.
+- `MIPS/{mips,mips32Instructions,mips64Instructions,mipsfloat}.sinc`: `clz`/`clo` count in the low
+  word; `drotrv` complements the shift against 64; `c.cond.{s,d}`, `bc1{f,t}[l]`, `mov{f,t}` use the
+  FCSR bit of the condition code they name; `c.ueq` is true for unordered operands. Not changed:
+  the paired-single forms and microMIPS. Re-apply with
+  `scripts/sleigh/apply_mips_word_count_and_fcc.py`.
+
+  These five are checked by `risc_isa_semantics` (emulator; every group fails with the previous spec), whose
+  expected values also match QEMU 8.2.2. The section numbers in the script headers were cited from
+  memory and are not confirmed against the PDFs.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

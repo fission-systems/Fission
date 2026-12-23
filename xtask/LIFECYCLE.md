@@ -1,13 +1,15 @@
 # Developer lifecycle tooling
 
-These read-only commands use Python 3.12+ and existing repository tooling.
+These read-only commands are written in Rust (standard library only). Only
+`changelog` and `ci check` run repository scripts, which need Python 3 (3.12+).
 They do not install dependencies, dispatch workflows, publish, or build the
 product automatically.
 
 ## Setup
 
 - `cargo xtask setup check`: JSON availability and version probes for the
-  baseline developer tools, with nonzero exit on missing required tools.
+  baseline developer tools (each bounded to 10 seconds, and killed with its
+  process group on timeout), with nonzero exit on missing required tools.
 - `cargo xtask setup plan`: JSON installation guidance for missing tools;
   no commands from the plan are executed.
 
@@ -41,7 +43,10 @@ the native Rust host target, the canonical release profile, separate build
 directories, absolute profile paths and a job limit of 1–4. The output
 directory must be fresh and its parent must exist. JSON preserves argument
 boundaries and the repository's explicit target rustflags; inherited Cargo
-configuration and environment must be reviewed before use.
+configuration and environment must be reviewed before use. The repository
+rustflags are read from `.cargo/config.toml` with a strict TOML reader built
+into xtask; it covers TOML 1.0 except date-times and rejects anything it cannot
+read instead of guessing.
 
 This is a plan, not a PGO runner or performance claim. It never creates
 the output directory or executes the stages. Heavy builds and training
@@ -50,9 +55,10 @@ independent baseline/optimized results before using PGO for releases.
 
 ## CI integration
 
-`cargo xtask ci check` runs the lifecycle helper tests and the existing
-release-note tests. The same checks execute from the xtask Rust test suite
-through `lifecycle_ci_checks`, so the existing affected-crate nextest
-workflow covers this helper when xtask is selected. No new CI workflow or
+`cargo xtask ci check` runs the existing release-note unit tests
+(`scripts/release/test_draft_notes.py`); the lifecycle commands' own tests are
+part of the xtask Rust test suite. The same release-note check executes from
+that suite through `lifecycle_ci_checks`, so the existing affected-crate
+nextest workflow covers this helper when xtask is selected. No new CI workflow or
 runner dispatch is introduced. This bounded check is not full preflight,
 workspace-wide lint, platform qualification, or PGO qualification.

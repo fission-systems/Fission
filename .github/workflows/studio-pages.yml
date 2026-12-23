@@ -54,6 +54,11 @@ on:
       - "web/studio/**"
       - ".github/workflows/studio-pages.yml"
 
+# Pull requests supersede their own stale run; dispatches and calls each get a group of their own.
+concurrency:
+  group: studio-pages-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -143,7 +148,7 @@ jobs:
             echo
             echo "fission_wasm.wasm gzip -9: $(gzip -9c _site/fission_wasm.wasm | wc -c) bytes"
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: inputs.artifact_name == ''
         with:
           path: _site
@@ -171,4 +176,4 @@ jobs:
     environment: { name: github-pages, url: "${{ steps.d.outputs.page_url }}" }
     steps:
       - id: d
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

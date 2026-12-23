@@ -23,6 +23,9 @@ pub enum DebugBackendKind {
     MacOsNative,
     /// Feature-gated Win32 native debugger.
     WindowsNative,
+    /// Pure-Rust gdb Remote Serial Protocol (`gdb-remote://`) client.
+    #[serde(rename = "gdb_remote")]
+    GdbRemote,
     /// A third-party backend that has not declared its identity.
     Unknown,
 }

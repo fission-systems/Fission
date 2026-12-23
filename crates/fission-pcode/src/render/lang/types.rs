@@ -414,6 +414,127 @@ pub(crate) fn wrap_constant(value: i64, bits: u32, signed: bool) -> i128 {
     }
 }
 
+/// A float constant as IEEE bits: binary32 when `single`, else binary64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FloatBits {
+    pub(crate) raw: u64,
+    pub(crate) single: bool,
+}
+
+impl FloatBits {
+    /// The constant `HirExpr::Const(value, Float { bits })` means. The HIR
+    /// carries a 32- or 64-bit float constant as its IEEE bits. The C print
+    /// does not decode a wider (x87) one: it prints the integer value, so
+    /// that value is the constant here, as the nearest binary64.
+    pub(crate) fn of_const(value: i64, bits: u32) -> Self {
+        match bits {
+            32 => Self {
+                raw: u64::from(value as u32),
+                single: true,
+            },
+            64 => Self {
+                raw: value as u64,
+                single: false,
+            },
+            _ => Self::double(value as f64),
+        }
+    }
+
+    /// The integer `value` converted to a float of `bits`, rounded to
+    /// nearest as C's conversion is.
+    pub(crate) fn of_int(value: i128, bits: u32) -> Self {
+        if bits == 32 {
+            Self::single(value as f32)
+        } else {
+            Self::double(value as f64)
+        }
+    }
+
+    pub(crate) fn single(value: f32) -> Self {
+        Self {
+            raw: u64::from(value.to_bits()),
+            single: true,
+        }
+    }
+
+    pub(crate) fn double(value: f64) -> Self {
+        Self {
+            raw: value.to_bits(),
+            single: false,
+        }
+    }
+
+    fn sign_bit(self) -> u64 {
+        if self.single { 1 << 31 } else { 1 << 63 }
+    }
+
+    /// The value, exactly (a binary32 widens to binary64 without rounding;
+    /// a NaN's payload is not kept).
+    pub(crate) fn value(self) -> f64 {
+        if self.single {
+            f64::from(f32::from_bits(self.raw as u32))
+        } else {
+            f64::from_bits(self.raw)
+        }
+    }
+
+    /// The sign bit is set (`-0.0` and negative NaNs included).
+    pub(crate) fn is_negative(self) -> bool {
+        self.raw & self.sign_bit() != 0
+    }
+
+    pub(crate) fn is_nan(self) -> bool {
+        self.value().is_nan()
+    }
+
+    pub(crate) fn is_infinite(self) -> bool {
+        self.value().is_infinite()
+    }
+
+    pub(crate) fn is_negative_zero(self) -> bool {
+        self.raw == self.sign_bit()
+    }
+
+    /// `-self`: the sign bit flipped, as negation does even to zero and NaN.
+    pub(crate) fn negated(self) -> Self {
+        Self {
+            raw: self.raw ^ self.sign_bit(),
+            ..self
+        }
+    }
+
+    /// Converted to a float of `bits`, rounded to nearest as C's conversion
+    /// is; `None` for a NaN, whose payload the conversion leaves to the
+    /// machine.
+    pub(crate) fn to_width(self, bits: u32) -> Option<Self> {
+        if self.is_nan() {
+            return None;
+        }
+        Some(match (self.single, bits == 32) {
+            (true, true) | (false, false) => self,
+            (true, false) => Self::double(self.value()),
+            (false, true) => Self::single(self.value() as f32),
+        })
+    }
+
+    /// The shortest decimal that reads back as this value at its width,
+    /// with a `.0` when it has no point or exponent (`1.0`, `-0.1`, `1e20`);
+    /// `None` for an infinity or a NaN.
+    pub(crate) fn decimal(self) -> Option<String> {
+        let value = self.value();
+        if !value.is_finite() {
+            return None;
+        }
+        // `{:?}` is the shortest round-trip form and always has a `.` or
+        // an exponent.
+        Some(if self.single {
+            format!("{:?}", value as f32)
+        } else {
+            format!("{value:?}")
+        })
+    }
+}
+
 /// The unsigned integer with the same bits as a float or a small aggregate,
 /// which a bitwise operator on it reads.
 pub(crate) fn bits_view(value: Scalar) -> Option<Scalar> {

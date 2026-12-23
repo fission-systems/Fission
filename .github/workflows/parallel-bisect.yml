@@ -58,6 +58,11 @@ on:
         type: string
         default: ""
 
+# The same bisect is not run twice at once (also as a called workflow; the literal prefix cannot clash with a caller's group).
+concurrency:
+  group: parallel-bisect-${{ inputs.good }}-${{ inputs.bad }}-${{ inputs.probe }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

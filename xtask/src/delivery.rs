@@ -5,6 +5,8 @@
 //! Read-only except `dist pack`, which writes a new local directory. The
 //! documentation and coverage checks run the repository's own scripts.
 
+use crate::args::{Flag, Usage, split_args};
+use crate::evidence::TempDir;
 use crate::json::Json;
 use crate::sha256;
 use std::collections::BTreeMap;
@@ -40,85 +42,9 @@ fn usage<T>(message: impl Into<String>) -> Result<T, Fail> {
 
 // --- arguments --------------------------------------------------------------
 
-/// `--name value` / `--name=value` options and positional words.
-struct Args {
-    options: BTreeMap<String, String>,
-    positional: Vec<String>,
-    switches: Vec<String>,
-}
-
-/// How one command-line word is read.
-enum Word<'a> {
-    Switch(&'a str),
-    Valued(&'a str, Option<String>),
-    Unknown,
-    Positional,
-}
-
-fn classify<'a>(arg: &'a str, valued: &[&str], switches: &[&str]) -> Word<'a> {
-    let (name, inline) = option_name(arg);
-    if switches.contains(&name) && inline.is_none() {
-        Word::Switch(name)
-    } else if valued.contains(&name) {
-        Word::Valued(name, inline)
-    } else if arg.starts_with("--") {
-        Word::Unknown
-    } else {
-        Word::Positional
-    }
-}
-
-/// Parses `args`; `valued` take a value, `switches` do not. Repeats and
-/// unknown options are errors.
-fn split_args(args: &[String], valued: &[&str], switches: &[&str]) -> Result<Args, Fail> {
-    let mut parsed = Args {
-        options: BTreeMap::new(),
-        positional: Vec::new(),
-        switches: Vec::new(),
-    };
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match classify(arg, valued, switches) {
-            Word::Switch(name) => parsed.switches.push(name.to_string()),
-            Word::Valued(name, inline) => {
-                let value = inline.or_else(|| iter.next().cloned());
-                let Some(value) = value else {
-                    return usage(format!("{name} needs a value"));
-                };
-                parsed.set(name, value)?;
-            }
-            Word::Unknown => return usage(format!("unrecognized option {arg}")),
-            Word::Positional => parsed.positional.push(arg.clone()),
-        }
-    }
-    Ok(parsed)
-}
-
-/// `--name=value` splits into the name and its inline value.
-fn option_name(arg: &str) -> (&str, Option<String>) {
-    match arg.split_once('=') {
-        Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
-        _ => (arg, None),
-    }
-}
-
-impl Args {
-    fn set(&mut self, name: &str, value: String) -> Result<(), Fail> {
-        match self.options.insert(name.to_string(), value) {
-            Some(_) => usage(format!("{name} given twice")),
-            None => Ok(()),
-        }
-    }
-
-    fn required(&self, name: &str) -> Result<&str, Fail> {
-        match self.options.get(name) {
-            Some(value) => Ok(value),
-            None => usage(format!("{name} is required")),
-        }
-    }
-
-    fn has(&self, switch: &str) -> bool {
-        self.switches.iter().any(|s| s == switch)
+impl From<Usage> for Fail {
+    fn from(error: Usage) -> Self {
+        Fail::Usage(error.0)
     }
 }
 
@@ -239,7 +165,7 @@ fn verify_archive(
 }
 
 fn resources(root: &Path, args: &[String]) -> Result<u8, Fail> {
-    let parsed = split_args(&args[1..], &["--archive"], &[])?;
+    let parsed = split_args(&args[1..], &[Flag("--archive")], &[])?;
     let action = args[0].as_str();
     let wanted = usize::from(action == "verify");
     if parsed.positional.len() != wanted || (action != "verify" && !parsed.options.is_empty()) {
@@ -255,7 +181,7 @@ fn resources(root: &Path, args: &[String]) -> Result<u8, Fail> {
             entries.len()
         ),
         "verify" => {
-            let archive = PathBuf::from(parsed.required("--archive")?);
+            let archive = PathBuf::from(parsed.required(Flag("--archive"))?);
             let name = &parsed.positional[0];
             if !verify_archive(&entries, name, &archive)? {
                 return Err(Fail::Run(
@@ -385,14 +311,18 @@ fn pack(root: &Path, plan: &PackagePlan) -> Result<u8, String> {
 }
 
 fn dist(root: &Path, args: &[String]) -> Result<u8, Fail> {
-    let parsed = split_args(&args[1..], &["--target", "--binary", "--out"], &[])?;
+    let parsed = split_args(
+        &args[1..],
+        &[Flag("--target"), Flag("--binary"), Flag("--out")],
+        &[],
+    )?;
     if !parsed.positional.is_empty() {
         return usage("dist takes only --target, --binary and --out");
     }
     let plan = package_plan(
-        parsed.required("--target")?,
-        Path::new(parsed.required("--binary")?),
-        Path::new(parsed.required("--out")?),
+        parsed.required(Flag("--target"))?,
+        Path::new(parsed.required(Flag("--binary"))?),
+        Path::new(parsed.required(Flag("--out"))?),
     )?;
     match args[0].as_str() {
         "plan" => {
@@ -424,8 +354,8 @@ fn docs(root: &Path, args: &[String]) -> Result<u8, Fail> {
     if args.first().map(String::as_str) != Some("check") {
         return usage("docs needs the action: check");
     }
-    let parsed = split_args(&args[1..], &["--base"], &["--anchors-only"])?;
-    let anchors_only = parsed.has("--anchors-only");
+    let parsed = split_args(&args[1..], &[Flag("--base")], &[Flag("--anchors-only")])?;
+    let anchors_only = parsed.has(Flag("--anchors-only"));
     if !parsed.positional.is_empty() {
         return usage("docs check takes only --base or --anchors-only");
     }
@@ -453,25 +383,6 @@ fn docs(root: &Path, args: &[String]) -> Result<u8, Fail> {
     run_script(root, "scripts/ci/check_docs.py", &["--base", &commit])
 }
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Result<Self, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("{prefix}{}-{nanos}", std::process::id()));
-        std::fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
     if args.first().map(String::as_str) != Some("summary") {
         return usage("coverage needs the action: summary");
@@ -479,11 +390,11 @@ fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
     let parsed = split_args(
         &args[1..],
         &[
-            "--lcov",
-            "--crate",
-            "--threshold",
-            "--format",
-            "--generate-outcome",
+            Flag("--lcov"),
+            Flag("--crate"),
+            Flag("--threshold"),
+            Flag("--format"),
+            Flag("--generate-outcome"),
         ],
         &[],
     )?;
@@ -503,13 +414,13 @@ fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
             "--format is text or json; --generate-outcome is success, failure, cancelled or skipped",
         );
     }
-    let lcov = resolve_new(Path::new(parsed.required("--lcov")?));
+    let lcov = resolve_new(Path::new(parsed.required(Flag("--lcov"))?));
     let lcov = lcov.display().to_string();
     let crate_name = parsed
         .options
         .get("--crate")
         .map_or("fission-pcode", String::as_str);
-    let threshold = parsed.required("--threshold")?;
+    let threshold = parsed.required(Flag("--threshold"))?;
     let base = [
         "--lcov",
         &lcov,
@@ -529,8 +440,8 @@ fn coverage(root: &Path, args: &[String]) -> Result<u8, Fail> {
     }
     // The CI checker owns the schema and evidence status. Its Markdown output
     // is deliberately not mixed with JSON on stdout.
-    let temp = TempDir::new("fission-coverage-")?;
-    let summary = temp.0.join("summary.json");
+    let temp = TempDir::new()?;
+    let summary = temp.path().join("summary.json");
     let summary_arg = summary.display().to_string();
     let mut arguments = base.to_vec();
     arguments.extend(["--json-out", &summary_arg]);
@@ -792,30 +703,6 @@ mod tests {
         .collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn option_parsing_is_strict() {
-        let valued = ["--target", "--out"];
-        let parsed = split_args(
-            &strings(&["--target", "t", "--out=o", "word"]),
-            &valued,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(parsed.required("--target"), Ok("t"));
-        assert_eq!(parsed.required("--out"), Ok("o"));
-        assert_eq!(parsed.positional, ["word"]);
-        assert!(is_usage(parsed.required("--binary")));
-        assert!(
-            split_args(&strings(&["--target"]), &valued, &[]).is_err(),
-            "no value"
-        );
-        assert!(split_args(&strings(&["--target", "a", "--target", "b"]), &valued, &[]).is_err());
-        assert!(split_args(&strings(&["--nope"]), &valued, &[]).is_err());
-        let switch = split_args(&strings(&["--all"]), &[], &["--all"]).unwrap();
-        assert!(switch.has("--all"));
-        assert!(split_args(&strings(&["--all=1"]), &[], &["--all"]).is_err());
     }
 
     #[test]

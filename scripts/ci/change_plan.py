@@ -10,7 +10,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from gate_registry import path_flags, resolve
+
 SHA = re.compile(r"[0-9a-f]{40}")
+TEST_SOURCE = re.compile(r"crates/[^/]+/(?:tests|benches)/.+\.rs")
 SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
@@ -72,6 +75,12 @@ DECODE_DIFF = (
     "crates/fission-sleigh/", ".github/actions/setup-decode-oracles/",
     ".github/workflows/decode-differential.yml",
 )
+# What the QEMU differential checks: the SLEIGH lift and the p-code interpreter,
+# like the native differential, on ISAs no runner executes.
+QEMU_DIFF = NATIVE_DIFF[:-2] + (
+    "crates/fission-emulator/tests/integration/qemu_differential/",
+    ".github/actions/setup-decode-oracles/", ".github/actions/setup-qemu-user/",
+)
 # What `fission_cli verify` exercises on the gate's fixtures: the decompiler
 # that produced the code, the loader and static facts it starts from, the
 # PreHIR/HIR evaluators and harness (fission-dir), the emulator that runs the
@@ -87,7 +96,8 @@ VERIFY = tuple(path for path in DECOMPILER if path.startswith(("crates/", "utils
 # jobs proves the download, decompile and scoring path still works.
 SWEEP = (
     ".github/workflows/freshbench-sweep.yml", ".github/workflows/reusable-freshbench-sweep.yml",
-    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_corpus.py",
+    "scripts/ci/freshbench_sweep.py", "scripts/ci/freshbench_sweep_costs.json",
+    "scripts/ci/freshbench_tracks.py", "scripts/ci/freshbench_corpus.py",
 )
 
 # The sccache fallback self-test: an unreachable cache service must leave the
@@ -95,13 +105,37 @@ SWEEP = (
 # or the job that tests it, changes.
 SCCACHE_FALLBACK = (".github/actions/setup-sccache/", ".github/workflows/ci.yml")
 
+# What xtask/src/preflight.rs mirrors: the Fast Gate workflows it reads and
+# the scripts its checks invoke. xtask's tests fail when one drifts.
+PREFLIGHT_MIRRORS = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-lint-format.yml",
+    ".github/workflows/reusable-run-tests.yml", "scripts/ci/",
+)
+# The CI files each Rust lane is made of: a change to one runs that lane, a
+# change to any other CI file does not. test_change_plan.py follows ci.yml and
+# fails when a lane uses a file its list does not name.
+TEST_LANE = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-run-tests.yml",
+    ".github/actions/setup-utils/", ".github/actions/setup-sccache/",
+    "scripts/ci/test_crates.sh", "scripts/ci/feature_suite.sh",
+    "scripts/ci/change_plan.py", "scripts/ci/select_affected_crates.py",
+    "scripts/ci/gate_registry.py", "scripts/ci/split_packages.py",
+)
+CLI_SMOKE = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-cli-smoke.yml",
+    ".github/actions/setup-utils/", ".github/actions/install-mingw/", ".github/scripts/",
+    ".github/actions/download-shared-debug-cli/", "scripts/ci/shared_debug_cli.py",
+)
+WASM = (".github/workflows/ci.yml", ".github/actions/setup-sccache/")
+
 
 DOC_CHECKS = (
     "docs/", "scripts/ci/check_docs.py", "scripts/ci/check_contract_schemas.py",
     "scripts/ci/doc-check-requirements.txt", "crates/fission-cli/", ".github/workflows/ci.yml",
-    # Its report is the payload `check_contract_schemas.py` validates.
-    "crates/fission-quotient/",
 )
+# The SLEIGH spec patch series (scripts/sleigh/patch_series.py replay) must still rebuild the
+# checked-in specs from the pristine snapshot.
+SLEIGH_SERIES = ("crates/fission-sleigh/specs/", "scripts/sleigh/", ".github/workflows/ci.yml")
 DOC_ROOT = {"README.md", "CONTRIBUTING.md", "mkdocs.yml"}
 REPLAY_CHECKS = (
     "crates/fission-dir/", "crates/fission-emulator/", "scripts/test/replay_fixture.py",
@@ -109,6 +143,22 @@ REPLAY_CHECKS = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
     "crates/fission-decompiler/", "crates/fission-cspec/",
 )
+
+
+def is_test_source(path: str) -> bool:
+    """Rust source only its own crate's test or bench targets compile.
+
+    Not fixtures or examples: other crates' tests read those.
+    """
+    return bool(TEST_SOURCE.fullmatch(path)) and "/fixtures/" not in path
+
+
+def is_xtask_input(path: str) -> bool:
+    """Read by xtask's tests: what preflight mirrors, and the Lean proofs'
+    tools, which `cargo xtask formal` loads. No other crate's tests read
+    `formal/`, except fission-dir's ignored ones that formal.yml runs.
+    """
+    return path.startswith(PREFLIGHT_MIRRORS + ("formal/",)) and not path.endswith(".md")
 
 
 def git(*args: str) -> bytes:
@@ -174,12 +224,13 @@ def event_paths(event: str, payload: dict, checkout: str) -> list[str]:
     return names or ["Cargo.toml"]
 
 
-def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
+def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
     # Cargo.lock can already contain a dependency newly enabled by a manifest.
     dependency_change = any(
         path in DEPENDENCY_SET or path.rsplit("/", 1)[-1] == "Cargo.toml" for path in paths
     )
     rust = False
+    built_rust = False  # Rust-lane paths other than test sources
     scripts = False
     workflows = False
     security = False
@@ -190,62 +241,80 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             security = True
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
-        elif path.startswith("scripts/"):
+        elif path.startswith("scripts/") or path.startswith("formal/") and not path.endswith(".md"):
             scripts = True
         elif path.startswith(("crates/", "utils/", ".cargo/")) or path in SHARED:
             rust = True
+            built_rust |= not is_test_source(path)
         elif not path.startswith(("docs/", "wiki/", ".github/ISSUE_TEMPLATE/")) and not path.endswith(".md"):
-            rust = True
+            rust = built_rust = True
     lane = "rust" if rust else "ci" if workflows or security else "scripts" if scripts else "docs"
     full = any(path in SHARED or path.startswith(".cargo/") for path in paths)
     before_merge = event in {"pull_request", "merge_group"}
     lanes = before_merge and any(path.startswith(PREMERGE) for path in paths)
+    # What can change a built program. The lanes below that only run one skip
+    # a change to test sources; those that run a crate's tests look at `paths`.
+    built = [path for path in paths if not is_test_source(path)]
     native = full or lanes or any(path.startswith(DEBUGGER) for path in paths)
-    decomp_corpus = lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in paths))
-    loader_fixtures = lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in paths))
-    verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in paths))
-    single_binary = lanes or before_merge and (full or any(path.startswith(SINGLE_BINARY) for path in paths))
+    decomp_corpus = lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in built))
+    loader_fixtures = lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in built))
+    verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in built))
+    single_binary = lanes or before_merge and (full or any(path.startswith(SINGLE_BINARY) for path in built))
     return lane, {
-        "run_doc_checks": event == "workflow_dispatch" or any(
-            path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths
-        ),
-        "run_replay_checks": event == "workflow_dispatch" or any(
-            path.startswith(REPLAY_CHECKS) for path in paths
-        ),
-        "run_security": rust or security or dependency_change or event == "workflow_dispatch",
-        # A push to main always compiles the whole workspace: two PRs that are
-        # each green can still fail to build together, and a docs-only push is
-        # the next chance to notice.
-        "run_lint": rust or event == "push",
-        "run_advisories": event == "workflow_dispatch" or dependency_change,
-        "run_pass_gate": lane != "docs",
-        "run_script_checks": workflows or scripts or security or event == "workflow_dispatch",
-        "run_actionlint": workflows or event == "workflow_dispatch",
-        "run_tests": rust or workflows,
-        "run_debugger_tests": native,
-        "run_cli_smoke": workflows,
-        # Any crate in the module's graph can reach for a process, a thread
-        # or a file path the wasm target does not have.
-        "run_wasm": rust or workflows,
-        "run_macos_test": rust and not before_merge,
-        "run_platform_debugger": native and before_merge,
-        "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),
-        "run_native_diff": lanes or before_merge and (full or any(path.startswith(NATIVE_DIFF) for path in paths)),
-        "run_decode_diff": lanes or before_merge and (full or any(path.startswith(DECODE_DIFF) for path in paths)),
-        "run_loader_fixtures": loader_fixtures,
-        "run_decomp_corpus": decomp_corpus,
-        "run_verify_gate": verify_gate,
-        "run_single_binary": single_binary,
-        # The one Linux CLI those four run; on a main push it runs only to
-        # save the Rust cache pull requests restore (ci.yml release-cli).
-        "run_release_cli": (
-            decomp_corpus or loader_fixtures or verify_gate or single_binary or (event == "push" and rust)
-        ),
-        "run_package_check": before_merge and any(path.startswith(RELEASE) for path in paths),
-        "run_sweep_smoke": before_merge and any(path.startswith(SWEEP) for path in paths),
-        "run_sccache_fallback": event == "workflow_dispatch" or any(
-            path.startswith(SCCACHE_FALLBACK) for path in paths
-        ),
+        "dispatch": event == "workflow_dispatch",
+        "push": event == "push",
+        "docs_match": any(path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths),
+        "replay_match": any(path.startswith(REPLAY_CHECKS) for path in built),
+        "sleigh_series_match": any(path.startswith(SLEIGH_SERIES) for path in paths),
+        "rust": rust,
+        "built_rust": built_rust,
+        "test_lane_match": any(path.startswith(TEST_LANE) or is_xtask_input(path) for path in paths),
+        "cli_smoke_match": any(path.startswith(CLI_SMOKE) for path in paths),
+        "wasm_match": any(path.startswith(WASM) for path in paths),
+        "security": security,
+        "dependency_change": dependency_change,
+        "non_docs": lane != "docs",
+        "workflows": workflows,
+        "scripts": scripts,
+        "native": native,
+        "before_merge": before_merge,
+        "after_merge_or_dispatch": not before_merge,
+        "premerge_definition": lanes,
+        "full": full,
+        "solver_match": any(path.startswith("crates/fission-solver/") for path in paths),
+        "native_diff_match": any(path.startswith(NATIVE_DIFF) for path in paths),
+        "decode_diff_match": any(path.startswith(DECODE_DIFF) for path in paths),
+        "qemu_diff_match": any(path.startswith(QEMU_DIFF) for path in paths),
+        "loader_fixtures": loader_fixtures,
+        "decomp_corpus": decomp_corpus,
+        "verify_gate": verify_gate,
+        "single_binary": single_binary,
+        "release_match": any(path.startswith(RELEASE) for path in paths),
+        "sweep_match": any(path.startswith(SWEEP) for path in paths),
+        "sccache_match": any(path.startswith(SCCACHE_FALLBACK) for path in paths),
+    }
+
+
+def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
+    """Retain the existing path-only output contract for CI and preflight."""
+    lane, facts = classify_facts(paths, event)
+    return lane, path_flags(facts)
+
+
+def explain(paths: list[str], event: str, metadata: dict | None = None,
+            root: Path | None = None) -> dict:
+    from select_affected_crates import ROOT, affected_packages, test_partitions
+
+    paths = paths or ["Cargo.toml"]
+    lane, facts = classify_facts(paths, event)
+    selected = path_flags(facts)
+    packages = affected_packages(paths, metadata, root or ROOT) if selected["run_tests"] else set()
+    return {
+        "event": event,
+        "lane": lane,
+        "changed_paths": sorted(set(paths)),
+        "test_partitions": test_partitions(packages) if selected["run_tests"] else None,
+        **resolve(facts, packages),
     }
 
 
@@ -258,9 +327,15 @@ def main() -> None:
         help="Local (cargo xtask preflight): plan for the changed paths listed in this file",
     )
     parser.add_argument("--event", default="pull_request", help="event to plan for with --classify")
+    parser.add_argument("--explain", action="store_true", help="JSON gate and package selection with --classify")
     args = parser.parse_args()
+    if args.explain and args.classify is None:
+        parser.error("--explain requires --classify")
     if args.classify is not None:
         paths = [line for line in args.classify.read_text().splitlines() if line]
+        if args.explain:
+            print(json.dumps(explain(paths, args.event), indent=2, sort_keys=True))
+            return
         lane, jobs = plan(paths or ["Cargo.toml"], args.event)
         print(f"lane={lane}")
         for name, enabled in jobs.items():

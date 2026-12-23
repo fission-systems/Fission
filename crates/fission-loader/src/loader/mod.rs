@@ -105,12 +105,12 @@ impl LoadedBinary {
         options: &pipeline::LoadOptions<'_>,
     ) -> Result<Self> {
         let mut binary = pipeline::LoaderPipeline::load_with_options(data, path, options)?;
-        binary.identity_report = Some(identity::analyze(
+        binary.identity_report = Some(Arc::new(identity::analyze(
             &binary,
             identity::IdentityScanLimits::default(),
-        ));
-        binary.packing = Some(packers::detect_packing(&binary));
-        binary.vm_protection = Some(packers::detect_vm_protection(&binary));
+        )));
+        binary.packing = Some(Arc::new(packers::detect_packing(&binary)));
+        binary.vm_protection = Some(Arc::new(packers::detect_vm_protection(&binary)));
         let format = binary.format.clone();
 
         if format.starts_with("PE") && binary.inner().pdb_debug_info.is_some() {
@@ -119,10 +119,10 @@ impl LoadedBinary {
             }
         }
         if format.starts_with("ELF") {
-            binary.eh_lsda = elf::lsda::analyze_eh_lsda(&binary);
+            binary.eh_lsda = Arc::new(elf::lsda::analyze_eh_lsda(&binary));
         }
         if format.starts_with("PE") {
-            binary.eh_lsda = pe::seh::analyze_seh_lsda(&binary);
+            binary.eh_lsda = Arc::new(pe::seh::analyze_seh_lsda(&binary));
         }
         if resolve_external_debug
             && !binary
@@ -132,7 +132,7 @@ impl LoadedBinary {
         {
             let own_path = binary.path.clone();
             binary.external_debug_binary =
-                dwarf::external::resolve_external_debug_binary(&binary, &own_path).map(Box::new);
+                dwarf::external::resolve_external_debug_binary(&binary, &own_path).map(Arc::new);
         }
         merge_debug_function_sizes(&mut binary);
 
@@ -242,7 +242,7 @@ impl LoadedBinary {
         // ====================================================================
 
         // 1. Merge Go Results
-        binary.go_version = go_ver;
+        binary.go_version = go_ver.map(Arc::from);
         if let Some(Ok(go_functions)) = go_functions_result {
             // Merge Go functions into binary using a map for O(N) performance
             use std::collections::HashMap;
@@ -435,7 +435,7 @@ impl LoadedBinary {
         // dwarf_lines_res is already sorted ascending by address (see
         // DwarfAnalyzer::analyze_lines) -- required by line_for_address's
         // binary search.
-        binary.dwarf_lines = dwarf_lines_res;
+        binary.dwarf_lines = Arc::new(dwarf_lines_res);
 
         // 5. Merge C++ Results
         let cpp::CppAnalysis {

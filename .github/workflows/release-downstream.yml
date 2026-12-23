@@ -63,6 +63,11 @@ on:
         default: false
         type: boolean
 
+# One run per release at a time and never cancelled half way: it publishes.
+concurrency:
+  group: release-downstream-${{ inputs.tag || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

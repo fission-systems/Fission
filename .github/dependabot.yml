@@ -6,7 +6,25 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
 
+  # The workflows, and the composite actions under .github/actions/ (a `uses:` pin in an
+  # action.yml is only seen through `directories`). scripts/check/ci_hygiene.py requires
+  # an entry for every manifest tracked in git.
   - package-ecosystem: github-actions
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "monthly"
+
+  - package-ecosystem: docker
+    directories:
+      - "/packaging/container"
+      - "/crates/fission-decompiler/examples/fid_static_fixture"
+    schedule:
+      interval: "monthly"
+
+  - package-ecosystem: npm
+    directory: "/docs/assets/demo/remotion"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3

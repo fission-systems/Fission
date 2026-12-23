@@ -85,6 +85,8 @@ pub struct WindowsEnv {
     initterm: Mutex<Vec<InitTermCall>>,
     /// Built when imports are patched, because the IAT points into it.
     crt_globals: Mutex<Option<CrtGlobals>>,
+    /// Primary PE module `(image_base, image_size, is_64bit, exe_name)`.
+    image: Mutex<Option<(u64, u64, bool, String)>>,
     /// Guest threads, events and TLS. See `os::windows::threads`.
     threads: Mutex<WindowsThreads>,
     /// `Local*`/`Global*` lock counts. See `os::windows::legacy_api`.
@@ -127,6 +129,7 @@ impl WindowsEnv {
             imports: Mutex::new(ImportTable::default()),
             initterm: Mutex::new(Vec::new()),
             crt_globals: Mutex::new(None),
+            image: Mutex::new(None),
             threads: Mutex::new(WindowsThreads::default()),
             legacy: Mutex::new(LegacyState::default()),
         }
@@ -250,6 +253,7 @@ struct WindowsEnvSnapshot {
     imports: ImportTable,
     initterm: Vec<InitTermCall>,
     crt_globals: Option<CrtGlobals>,
+    image: Option<(u64, u64, bool, String)>,
     threads: WindowsThreads,
     legacy: LegacyState,
 }
@@ -271,6 +275,7 @@ impl OsEnvironment for WindowsEnv {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             crt_globals: *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()),
+            image: self.image.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             threads: self
                 .threads
                 .lock()
@@ -318,6 +323,7 @@ impl OsEnvironment for WindowsEnv {
         *self.imports.lock().unwrap_or_else(|e| e.into_inner()) = saved.imports.clone();
         *self.initterm.lock().unwrap_or_else(|e| e.into_inner()) = saved.initterm.clone();
         *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = saved.crt_globals;
+        *self.image.lock().unwrap_or_else(|e| e.into_inner()) = saved.image.clone();
         *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = saved.threads.clone();
         *self.legacy.lock().unwrap_or_else(|e| e.into_inner()) = saved.legacy.clone();
         Ok(())
@@ -346,6 +352,12 @@ impl OsEnvironment for WindowsEnv {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("image.exe");
+        *self.image.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+            inner.image_base,
+            image_size,
+            inner.is_64bit,
+            exe_name.to_string(),
+        ));
         crate::os::windows::ldr::install(
             state,
             inner.is_64bit,
@@ -376,8 +388,8 @@ impl OsEnvironment for WindowsEnv {
         emu.metrics.note_userop(&format!("win32:{func_name}"));
         let globals = *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner());
         match func_name {
-            "LoadLibraryA" | "LoadLibraryExA" => handle_load_library_a(emu)?,
-            "LoadLibraryW" | "LoadLibraryExW" => handle_load_library_w(emu)?,
+            "LoadLibraryA" | "LoadLibraryExA" => handle_load_library_a(emu, self)?,
+            "LoadLibraryW" | "LoadLibraryExW" => handle_load_library_w(emu, self)?,
             "GetProcAddress" => handle_get_proc_address(emu, self)?,
             "FreeLibrary" => {
                 emu.write_return_val(1)?;
@@ -889,10 +901,10 @@ impl OsEnvironment for WindowsEnv {
             "WideCharToMultiByte" => handle_wide_char_to_multi_byte(emu)?,
 
             // Module
-            "GetModuleHandleA" | "GetModuleHandleW" | "GetModuleHandleExA"
-            | "GetModuleHandleExW" => {
-                emu.write_return_val(0x140000000)?;
-            }
+            "GetModuleHandleA" => handle_get_module_handle_a(emu, self)?,
+            "GetModuleHandleW" => handle_get_module_handle_w(emu, self)?,
+            "GetModuleHandleExA" => handle_get_module_handle_ex(emu, self, false)?,
+            "GetModuleHandleExW" => handle_get_module_handle_ex(emu, self, true)?,
             "GetModuleFileNameA" => handle_get_module_file_name_a(emu)?,
             "GetModuleFileNameW" => handle_get_module_file_name_w(emu)?,
             "GetCommandLineA" => handle_get_command_line_a(emu, self)?,
@@ -1252,27 +1264,142 @@ pub(super) fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> 
 
 // ── Win32 API handlers ────────────────────────────────────────────────────────
 
-fn handle_load_library_a(emu: &mut Emulator) -> Result<()> {
+const ERROR_MOD_NOT_FOUND: u32 = 126;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u64 = 0x4;
+
+fn resolve_module_handle(env: &WindowsEnv, name: Option<&str>, is_64bit: bool) -> u64 {
+    let image = env.image.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(raw) = name else {
+        return image.map_or(0, |(base, _, _, _)| base);
+    };
+    let trimmed = raw.rsplit(['\\', '/']).next().unwrap_or(raw).trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Some((base, _, _, ref exe_name)) = image {
+        let exe_stem = crate::os::windows::ldr::strip_suffix_ignore_ascii_case(exe_name, ".exe")
+            .unwrap_or(exe_name);
+        let req_stem = crate::os::windows::ldr::strip_suffix_ignore_ascii_case(trimmed, ".exe")
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(trimmed);
+        if trimmed.eq_ignore_ascii_case(exe_name) || req_stem.eq_ignore_ascii_case(exe_stem) {
+            return base;
+        }
+    }
+    crate::os::windows::ldr::module_base(raw, is_64bit).unwrap_or(0)
+}
+
+/// The bytes the loader maps for an image whose last section ends at `size`:
+/// whole pages, so the tail of the last page still belongs to the image.
+fn mapped_image_span(size: u64) -> u64 {
+    const PAGE: u64 = 0x1000;
+    size.max(PAGE).saturating_add(PAGE - 1) & !(PAGE - 1)
+}
+
+fn resolve_module_from_address(env: &WindowsEnv, address: u64, is_64bit: bool) -> u64 {
+    if let Some((base, size, _, _)) = *env.image.lock().unwrap_or_else(|e| e.into_inner())
+        && address >= base
+        && address < base.saturating_add(mapped_image_span(size))
+    {
+        return base;
+    }
+    crate::os::windows::ldr::module_containing(address, is_64bit).unwrap_or(0)
+}
+
+fn handle_get_module_handle_a(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(0)?;
     let name = if addr == 0 {
-        String::from("<null>")
+        None
     } else {
-        read_string(emu, addr)?
+        Some(read_string(emu, addr)?)
     };
-    tracing::info!("LoadLibraryA(\"{}\")", name);
-    emu.write_return_val(0x10000000)?; // dummy HMODULE
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!("GetModuleHandleA({:?}) -> {:#X}", name, h_mod);
+    emu.write_return_val(h_mod)?;
     Ok(())
 }
 
-fn handle_load_library_w(emu: &mut Emulator) -> Result<()> {
+fn handle_get_module_handle_w(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(0)?;
     let name = if addr == 0 {
-        String::from("<null>")
+        None
     } else {
-        read_wide_string(emu, addr)?
+        Some(read_wide_string(emu, addr)?)
     };
-    tracing::info!("LoadLibraryW(\"{}\")", name);
-    emu.write_return_val(0x10000001)?; // dummy HMODULE
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!("GetModuleHandleW({:?}) -> {:#X}", name, h_mod);
+    emu.write_return_val(h_mod)?;
+    Ok(())
+}
+
+fn handle_get_module_handle_ex(emu: &mut Emulator, env: &WindowsEnv, wide: bool) -> Result<()> {
+    let flags = emu.read_arg(0)?;
+    let arg1 = emu.read_arg(1)?;
+    let out_ptr = emu.read_arg(2)?;
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = if (flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) != 0 {
+        resolve_module_from_address(env, arg1, is_64bit)
+    } else if arg1 == 0 {
+        resolve_module_handle(env, None, is_64bit)
+    } else {
+        let name = if wide {
+            read_wide_string(emu, arg1)?
+        } else {
+            read_string(emu, arg1)?
+        };
+        resolve_module_handle(env, Some(&name), is_64bit)
+    };
+    if out_ptr != 0 {
+        if is_64bit {
+            emu.hle_write(out_ptr, &h_mod.to_le_bytes())?;
+        } else {
+            emu.hle_write(out_ptr, &(h_mod as u32).to_le_bytes())?;
+        }
+    }
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    emu.write_return_val(u64::from(h_mod != 0))?;
+    Ok(())
+}
+
+fn handle_load_library_a(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
+    let addr = emu.read_arg(0)?;
+    let name = if addr == 0 {
+        None
+    } else {
+        Some(read_string(emu, addr)?)
+    };
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!(
+        "LoadLibraryA(\"{}\") -> {:#X}",
+        name.as_deref().unwrap_or("<null>"),
+        h_mod
+    );
+    emu.write_return_val(h_mod)?;
+    Ok(())
+}
+
+fn handle_load_library_w(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
+    let addr = emu.read_arg(0)?;
+    let name = if addr == 0 {
+        None
+    } else {
+        Some(read_wide_string(emu, addr)?)
+    };
+    let is_64bit = emu.arch.pointer_size >= 8;
+    let h_mod = resolve_module_handle(env, name.as_deref(), is_64bit);
+    emu.win_last_error = if h_mod == 0 { ERROR_MOD_NOT_FOUND } else { 0 };
+    tracing::info!(
+        "LoadLibraryW(\"{}\") -> {:#X}",
+        name.as_deref().unwrap_or("<null>"),
+        h_mod
+    );
+    emu.write_return_val(h_mod)?;
     Ok(())
 }
 
@@ -2244,20 +2371,13 @@ fn handle_read_console_a(emu: &mut Emulator) -> Result<()> {
     let p_chars_read = emu.read_arg(3)?;
     let _p_input_ctrl = emu.read_arg(4)?;
 
-    let data = emu.guest_stdin(chars_to_read);
+    let mut data = emu.guest_stdin(chars_to_read);
     let bytes_read = data.len();
 
     if bytes_read > 0 {
-        emu.hle_write(buf, &data[..bytes_read])?;
-        // Taint stdin bytes for symbolic execution
-        for i in 0..bytes_read {
-            let node = emu.solver.register_var(
-                format!("stdin_console_{}", buf + i as u64),
-                crate::bit_width_from_byte_size(1),
-            );
-            emu.state
-                .set_shadow_memory(emu.state.ram_space(), buf + i as u64, node);
-        }
+        emu.override_symbolic_stdin(0, &mut data);
+        emu.hle_write(buf, &data)?;
+        emu.mark_symbolic_stdin_range(buf, bytes_read, "stdin_console");
     }
     if p_chars_read != 0 {
         emu.hle_write(p_chars_read, &(bytes_read as u32).to_le_bytes())?;
@@ -3588,5 +3708,136 @@ mod nt_query_tests {
             emu.metrics.hle_miss_count("NtQueryInformationProcess"),
             before + 1
         );
+    }
+}
+
+#[cfg(test)]
+mod module_handle_tests {
+    use super::heap_realloc_tests::emulator;
+    use super::*;
+    use crate::pcode::page_map::prot;
+
+    const BUF: u64 = 0x5000_0000;
+    const OUT_PTR: u64 = 0x5000_0400;
+    const IMG_BASE: u64 = 0x1_4000_0000;
+
+    fn setup() -> (Emulator, WindowsEnv) {
+        let mut emu = emulator();
+        emu.state
+            .page_map
+            .map_region(BUF, 0x1000, prot::RW | prot::ANON, true);
+        let env = WindowsEnv::new();
+        *env.image.lock().unwrap() = Some((IMG_BASE, 0x4000, true, "sample.exe".to_string()));
+        (emu, env)
+    }
+
+    fn write_cstr(emu: &mut Emulator, addr: u64, s: &str) {
+        let mut bytes = s.as_bytes().to_vec();
+        bytes.push(0);
+        emu.state.write_ram_unwatched(addr, &bytes).unwrap();
+    }
+
+    fn write_wstr(emu: &mut Emulator, addr: u64, s: &str) {
+        let mut bytes = Vec::new();
+        for unit in s.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0, 0]);
+        emu.state.write_ram_unwatched(addr, &bytes).unwrap();
+    }
+
+    #[test]
+    fn non_ascii_module_names_are_not_found_instead_of_panicking() {
+        let (mut emu, env) = setup();
+        let ret_reg = emu.arch.cc.return_reg();
+        let arg0 = emu.arch.cc.arg_regs()[0];
+        // Six UTF-8 bytes: `len() - 4` lands inside the first character.
+        for name in ["中文", "中文.exe", "中文.dll"] {
+            assert_eq!(resolve_module_handle(&env, Some(name), true), 0, "{name}");
+            write_wstr(&mut emu, BUF, name);
+            emu.write_register_u64(arg0, BUF).unwrap();
+            handle_get_module_handle_w(&mut emu, &env).unwrap();
+            assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 0, "{name}");
+            assert_eq!(emu.win_last_error, ERROR_MOD_NOT_FOUND, "{name}");
+            emu.write_register_u64(arg0, BUF).unwrap();
+            handle_load_library_w(&mut emu, &env).unwrap();
+            assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 0, "{name}");
+            assert_eq!(emu.win_last_error, ERROR_MOD_NOT_FOUND, "{name}");
+        }
+        // The ASCII suffix rules still apply.
+        assert_eq!(
+            resolve_module_handle(&env, Some("C:\\dir\\SAMPLE.EXE"), true),
+            IMG_BASE
+        );
+        assert_eq!(resolve_module_handle(&env, Some("sample"), true), IMG_BASE);
+    }
+
+    #[test]
+    fn addresses_in_the_mapped_tail_of_the_last_page_belong_to_the_image() {
+        let env = WindowsEnv::new();
+        // The last section ends mid-page; the loader maps the whole page.
+        *env.image.lock().unwrap() = Some((IMG_BASE, 0x3123, true, "sample.exe".to_string()));
+        assert_eq!(
+            resolve_module_from_address(&env, IMG_BASE + 0x3200, true),
+            IMG_BASE
+        );
+        assert_eq!(
+            resolve_module_from_address(&env, IMG_BASE + 0x3fff, true),
+            IMG_BASE
+        );
+        assert_eq!(
+            resolve_module_from_address(&env, IMG_BASE + 0x4000, true),
+            0
+        );
+        assert_eq!(resolve_module_from_address(&env, IMG_BASE - 1, true), 0);
+    }
+
+    #[test]
+    fn load_library_and_get_module_handle_return_mapped_bases_or_zero() {
+        let (mut emu, env) = setup();
+        let ret_reg = emu.arch.cc.return_reg();
+        let arg0 = emu.arch.cc.arg_regs()[0];
+        let arg1 = emu.arch.cc.arg_regs()[1];
+        let arg2 = emu.arch.cc.arg_regs()[2];
+
+        // LoadLibraryA("C:\\Windows\\System32\\KERNEL32.DLL") -> mapped kernel32 base
+        write_cstr(&mut emu, BUF, "C:\\Windows\\System32\\KERNEL32.DLL");
+        emu.write_register_u64(arg0, BUF).unwrap();
+        handle_load_library_a(&mut emu, &env).unwrap();
+        assert_eq!(
+            emu.read_register_u64(ret_reg).unwrap(),
+            crate::os::windows::ldr::module_base("kernel32.dll", true).unwrap()
+        );
+        assert_eq!(emu.win_last_error, 0);
+
+        // LoadLibraryW("user32.dll") -> 0 + ERROR_MOD_NOT_FOUND (never unmapped 0x10000001)
+        write_wstr(&mut emu, BUF, "user32.dll");
+        emu.write_register_u64(arg0, BUF).unwrap();
+        handle_load_library_w(&mut emu, &env).unwrap();
+        assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 0);
+        assert_eq!(emu.win_last_error, ERROR_MOD_NOT_FOUND);
+
+        // GetModuleHandleA(NULL) -> image_base; GetModuleHandleW("ntdll") -> ntdll base
+        emu.write_register_u64(arg0, 0).unwrap();
+        handle_get_module_handle_a(&mut emu, &env).unwrap();
+        assert_eq!(emu.read_register_u64(ret_reg).unwrap(), IMG_BASE);
+        write_wstr(&mut emu, BUF, "ntdll");
+        emu.write_register_u64(arg0, BUF).unwrap();
+        handle_get_module_handle_w(&mut emu, &env).unwrap();
+        assert_eq!(
+            emu.read_register_u64(ret_reg).unwrap(),
+            crate::os::windows::ldr::module_base("ntdll.dll", true).unwrap()
+        );
+
+        // GetModuleHandleExA(FROM_ADDRESS, IMG_BASE + 0x100, &out) -> TRUE + IMG_BASE
+        emu.write_register_u64(arg0, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)
+            .unwrap();
+        emu.write_register_u64(arg1, IMG_BASE + 0x100).unwrap();
+        emu.write_register_u64(arg2, OUT_PTR).unwrap();
+        handle_get_module_handle_ex(&mut emu, &env, false).unwrap();
+        assert_eq!(emu.read_register_u64(ret_reg).unwrap(), 1);
+        let ram = emu.state.ram_space();
+        let out_bytes = emu.state.read_space(ram, OUT_PTR, 8).unwrap();
+        assert_eq!(u64::from_le_bytes(out_bytes.try_into().unwrap()), IMG_BASE);
     }
 }

@@ -14,15 +14,25 @@
 //!
 //! `cargo xtask bench` runs crate microbenchmarks and records normalized results.
 //!
+//! `cargo xtask new <adr|proposal|crate>` writes the files those things always need and
+//! registers them where CI looks; `cargo xtask install-hooks` installs a pre-push hook
+//! that runs the fast checks (see `scaffold`).
+//!
+//! `cargo xtask sleigh-patches` runs the ordered SLEIGH spec patch series and proves that
+//! it rebuilds the checked-in specs from the pristine upstream snapshot (see
+//! `sleigh_patches`).
+//!
 //! `cargo xtask semantic-fuzz` tests the decompiler end to end with Csmith
 //! programs: decompiled functions are recompiled in place of the originals
 //! and the two programs' behavior is compared (see `semantic_fuzz`, ADR 0026).
 
 mod agent_evidence;
+mod args;
 mod bench;
 mod cleanup;
 mod delivery;
 mod developer;
+mod evidence;
 mod formal;
 mod json;
 mod lifecycle;
@@ -30,9 +40,13 @@ mod preflight;
 mod qualification;
 mod registry;
 mod remote;
+mod scaffold;
 mod semantic_fuzz;
 mod sha256;
+mod sleigh_patches;
+mod toml;
 mod workspace;
+mod xml;
 
 use std::process::ExitCode;
 use xtask::workflow;

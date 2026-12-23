@@ -16,7 +16,7 @@ import run as scalar
 from vectors import PREFIX, VERSION, generate
 
 SEMANTICS = 1
-PENDING = {"dag.facts", "dag.opaque"}
+PENDING = {"dag.opaque"}
 
 
 def require(ok, message):
@@ -76,7 +76,7 @@ def check_dispatch(ids, source):
         require(len(body) == 2 and stop in body[1], f"unrecognized dispatcher {symbol}")
         return {op.lower() for op in re.findall(r"DagOp::(\w+)", body[1].split(stop, 1)[0])}
 
-    positive = {k.split(".")[0] for k in ids} - {"known", "range", "dag", "pass", "structural", "transfer", "interval", "equation"}
+    positive = {k.split(".")[0] for k in ids} - {"known", "range", "dag", "pass", "structural", "transfer", "interval", "equation", "circuit"}
     require(positive == operations("rewrite_dag_op_existing", "DagOp::Const"),
             "structural dispatch drift")
     for group, symbol in (("known", "rewrite_with_known_bits"), ("range", "range_rewriteable")):
@@ -120,8 +120,28 @@ def width_assumptions(key, family, op):
     return assumptions
 
 
+def circuit_scope(op):
+    if op in ("unit", "proof"):
+        return {"sort": "signed clause lists"}, [
+            "Explicit active clause hints and exact list deletion",
+            "No parser, buffer, search completeness or general RAT claim",
+        ]
+    assumptions = [
+        "Append-only acyclic arena with bounded edges and no constant gate operands",
+        "Successful lowering within index and resource limits. Total Boolean inputs",
+        "Finite bit formulas over earlier wires. Word helpers consume little-endian slices",
+    ]
+    if op in ("rename", "gate", "assert", "delta", "graph", "project", "sat", "query", "refute"):
+        assumptions.append("Stable positive injective names on represented IDs. Total model")
+    if op == "refute":
+        assumptions.append("Accepted hinted RUP trace for exactly the encoded assertions")
+    return {"sort": "Boolean circuit"}, assumptions
+
+
 def scope(key):
     family, op, *_ = key.split(".")
+    if family == "circuit":
+        return circuit_scope(op)
     if family == "equation":
         return {"sort": "pure bitvector", "min_width": 1, "max_width": 64}, [
             "Typed equalities with stable variable IDs and width-consistent terms",
@@ -148,6 +168,12 @@ def scope(key):
     assumptions.extend(width_assumptions(key, family, op))
     if ".merge_" in key:
         assumptions.append("Merged zero returns the remaining child, otherwise emit the operation")
+    if key == "dag.facts":
+        assumptions = [
+            "Typed scalar materializations with stable variable identities and ordered children",
+            "Canonical keys after rewrite and alias misses. External pristine flag and absolute budget",
+            "Abstract persistent maps and optional facts. No refinement of Rust storage or traversal",
+        ]
     if key == "dag.opaque":
         return {"sort": "opaque, wide, array or FP"}, ["Outside typed scalar model"]
     return {"sort": "pure bitvector", "min_width": 1, "max_width": 64}, assumptions
@@ -159,7 +185,8 @@ def target(key, row):
     domain, assumptions = scope(key)
     deps = row["dependencies"]
     return dict(id=PREFIX + key, component="fission-solver", owner="FVI",
-                kind="equation" if key.startswith("equation.") else
+                kind="circuit" if key.startswith("circuit.") else
+                     "equation" if key.startswith("equation.") else
                      "analysis" if key.startswith(("transfer.", "interval.")) else
                      "pass" if key.startswith("pass.") else
                      "dag" if key.startswith("dag.") else "rewrite_rule",
@@ -203,9 +230,14 @@ def bind_tests(targets):
         key = PREFIX + case.rule
         require(key in targets and case.vector(0)["theorem"] in targets[key]["theorems"],
                 f"unbound conformance case {key}")
-        if case.family != "budget":
+        if case.family == "circuit":
+            require(targets[key]["kind"] == "circuit", f"unexpected circuit binding {key}")
+            targets[key]["test_ids"] = ["circuit-v1/" + key]
+        elif case.family != "budget":
             targets[key]["test_ids"] = ["scalar-v1/" + key]
-    require(sum(bool(t["test_ids"]) for t in targets.values()) == 23, "scalar ID drift")
+    tested = [t for t in targets.values() if t["test_ids"]]
+    require(sum(t["kind"] != "circuit" for t in tested) == 23, "scalar ID drift")
+    require(sum(t["kind"] == "circuit" for t in tested) == 21, "circuit ID drift")
 
 
 def load(path=HERE / "rules.tsv"):
@@ -216,7 +248,7 @@ def load(path=HERE / "rules.tsv"):
     expected = {PREFIX + key for key in ids}
     require(expected == targets.keys(), f"inventory drift {sorted(expected ^ targets.keys())}")
     structural = sorted(k for k in targets if not k.removeprefix(PREFIX).startswith(
-        ("known.", "range.", "dag.", "pass.", "transfer.", "interval.", "equation.")))
+        ("known.", "range.", "dag.", "pass.", "transfer.", "interval.", "equation.", "circuit.")))
     for t in targets.values():
         if t["dependencies"] == [PREFIX + "@structural"]:
             t["dependencies"] = structural
@@ -227,10 +259,22 @@ def load(path=HERE / "rules.tsv"):
 
 def rust_binding(key, row):
     module, _, symbol = row["rust"].replace("{op}", key.split(".")[0]).rpartition(".")
-    require(module in ("", "aig", "expr_dag", "known_bits", "range", "equations") and symbol.isidentifier(), f"bad source {key}")
+    require(module in ("", "aig", "expr_dag", "known_bits", "range", "equations", "cnf", "sat") and symbol.isidentifier(), f"bad source {key}")
     source = Path("crates/fission-solver/src") / ((module or "simplify") + ".rs")
-    require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
+    if module == "aig":
+        require_one_definition(source, symbol)
+    else:
+        require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
     return source, symbol
+
+
+def require_one_definition(source, symbol):
+    """A module split into `<module>.rs` and `<module>/*.rs` keeps the former as its source."""
+    files = [ROOT / source, *sorted((ROOT / source.with_suffix("")).glob("*.rs"))]
+    definition = rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn {symbol}\b"
+    found = sum(len(re.findall(definition, f.read_text(), re.M)) for f in files)
+    require(found, f"missing {symbol}")
+    require(found == 1, f"duplicate definition of {symbol}")
 
 
 def proof_names(key, row):

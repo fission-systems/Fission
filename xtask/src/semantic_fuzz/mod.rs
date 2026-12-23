@@ -16,7 +16,7 @@ mod corpus;
 mod csource;
 mod mutate;
 mod pipeline;
-mod process;
+pub(crate) mod process;
 mod report;
 mod sandbox;
 mod tools;

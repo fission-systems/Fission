@@ -6,11 +6,13 @@
 
 use fission_emulator::arch::{ArchInfo, DefaultNan, MipsNanMode, NanPolicy};
 use fission_emulator::float_ops::{float_binop, float_trunc, float_unop, int_flag_op};
+use fission_emulator::loader::map_binary_to_state;
 use fission_emulator::metrics::EmulatorMetrics;
 use fission_emulator::pcode::eval::Evaluator;
 use fission_emulator::pcode::state::MachineState;
 use fission_emulator::softfloat::{self, Format, IntegralRound};
 use fission_emulator::taint::{TaintSource, TaintState};
+use fission_loader::loader::types::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_solver::Solver;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -171,7 +173,105 @@ fn taint_with_sources(count: usize) -> (TaintState, u32) {
     (taint, set.unwrap_or(0))
 }
 
+fn measure_image_mapping() {
+    // Keep fixture creation outside timing. Fresh state creation/drop is included
+    // in both mapping cases and separately measured as a fixed-cost control.
+    const BASE: u64 = 0x400000;
+    measure("image_map_empty_state", 100, || {
+        black_box(MachineState::new());
+    });
+    measure_alloc("alloc_image_map_empty_state", 100, || {
+        black_box(MachineState::new());
+    });
+
+    for (file_len, virtual_len, iters) in [
+        (4096usize, 4096u64, 100usize),
+        (65536, 65536, 30),
+        (65536, 1048576, 10),
+        (1048576, 1048576, 10),
+    ] {
+        let binary = LoadedBinaryBuilder::new(
+            "image-mapping-bench".into(),
+            DataBuffer::Heap(vec![0x5a; file_len]),
+        )
+        .format("RAW")
+        .is_64bit(true)
+        .image_base(BASE)
+        .entry_point(BASE)
+        .add_section(SectionInfo {
+            name: ".image".into(),
+            virtual_address: BASE,
+            virtual_size: virtual_len,
+            file_offset: 0,
+            file_size: file_len as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: true,
+        })
+        .build()
+        .expect("synthetic image");
+        let bytes = binary.view_bytes(BASE, file_len).unwrap();
+        assert_eq!(bytes.len(), file_len);
+        let common = || {
+            let mut state = MachineState::new();
+            state
+                .load_image_range(BASE, virtual_len, black_box(bytes))
+                .unwrap();
+            state
+        };
+        let generic = || {
+            let mut state = MachineState::new();
+            map_binary_to_state(&mut state, black_box(&binary)).unwrap();
+            state
+        };
+
+        // Check the file bytes and zero tail outside the measured closures.
+        // Report page counts separately from allocated bytes: sharing a page
+        // need not reduce the number of logical page entries.
+        for (kind, state) in [("common", common()), ("generic", generic())] {
+            let ram = state.ram_space();
+            assert_eq!(
+                state.read_space_readonly(ram, BASE, file_len).unwrap(),
+                bytes
+            );
+            let tail = (virtual_len - file_len as u64) as usize;
+            assert!(
+                state
+                    .read_space_readonly(ram, BASE + file_len as u64, tail)
+                    .unwrap()
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
+            println!(
+                "image_map_{kind} file_bytes={file_len} virtual_bytes={virtual_len} page_entries={}",
+                state.spaces.get(&ram).unwrap().pages.len()
+            );
+        }
+
+        let common_case = || {
+            black_box(common());
+        };
+        let generic_case = || {
+            black_box(generic());
+        };
+        let suffix = format!("{file_len}_{virtual_len}");
+        measure(&format!("image_map_common_{suffix}"), iters, common_case);
+        measure(&format!("image_map_generic_{suffix}"), iters, generic_case);
+        measure_alloc(
+            &format!("alloc_image_map_common_{suffix}"),
+            iters,
+            common_case,
+        );
+        measure_alloc(
+            &format!("alloc_image_map_generic_{suffix}"),
+            iters,
+            generic_case,
+        );
+    }
+}
+
 fn main() {
+    measure_image_mapping();
     let a32 = 1.5f32.to_bits() as u64;
     let b32 = 2.25f32.to_bits() as u64;
     let a64 = 1.5f64.to_bits();

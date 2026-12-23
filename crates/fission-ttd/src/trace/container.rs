@@ -148,15 +148,34 @@ impl TraceWriter {
 
 /// A trace that was read completely and verified.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Trace {
+pub struct Trace<P = Vec<u8>> {
     /// The writer's format version.
     pub version: u16,
-    sections: Vec<(SectionTag, Vec<u8>)>,
+    sections: Vec<(SectionTag, P)>,
 }
 
+/// A verified trace borrowing its payloads from an immutable input buffer.
+pub type TraceView<'a> = Trace<&'a [u8]>;
+
 impl Trace {
-    /// Read and verify `bytes`. Unknown sections are kept, not rejected.
+    /// Read and verify `bytes`, owning each payload. Unknown sections are kept.
     pub fn read(bytes: &[u8]) -> Result<Self, TraceError> {
+        Self::read_with(bytes, |payload| payload.to_vec())
+    }
+}
+
+impl<'a> TraceView<'a> {
+    /// Read and verify `bytes` without copying section payloads.
+    pub fn read_view(bytes: &'a [u8]) -> Result<Self, TraceError> {
+        Self::read_with(bytes, |payload| payload)
+    }
+}
+
+impl<P: AsRef<[u8]>> Trace<P> {
+    fn read_with<'a>(
+        bytes: &'a [u8],
+        mut store: impl FnMut(&'a [u8]) -> P,
+    ) -> Result<Self, TraceError> {
         if bytes.len() < HEADER_LEN || bytes[..8] != MAGIC {
             return Err(TraceError::BadMagic);
         }
@@ -204,7 +223,7 @@ impl Trace {
                 }
                 return Ok(Self { version, sections });
             }
-            sections.push((tag, payload.to_vec()));
+            sections.push((tag, store(payload)));
         }
     }
 
@@ -215,12 +234,12 @@ impl Trace {
         if found.next().is_some() {
             return Err(TraceError::Duplicate { tag });
         }
-        Ok(&first.1)
+        Ok(first.1.as_ref())
     }
 
     /// Every section in file order.
     pub fn sections(&self) -> impl Iterator<Item = (SectionTag, &[u8])> {
-        self.sections.iter().map(|(t, p)| (*t, p.as_slice()))
+        self.sections.iter().map(|(t, p)| (*t, p.as_ref()))
     }
 }
 

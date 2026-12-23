@@ -26,7 +26,7 @@ class CorpusTests(unittest.TestCase):
         rows = generate(17)
         self.assertEqual(rows, generate(17))
         self.assertNotEqual(rows, generate(18))
-        hits = {c.rule for c in rows if c.family != "budget" and c.shape != "miss"}
+        hits = {c.rule for c in rows if c.family not in ("budget", "circuit") and c.shape != "miss"}
         rejected = {c.rule for c in rows if c.shape == "miss"}
         self.assertEqual(len(hits), 23)
         self.assertEqual(hits, rejected)
@@ -36,6 +36,34 @@ class CorpusTests(unittest.TestCase):
                 other = rows[c.swap_of]
                 self.assertEqual((c.a, c.b), (other.b, other.a))
                 self.assertEqual(c.expected(), other.expected())
+
+    def test_circuit_coverage_and_fail_closed_population(self):
+        cases = generate(504)
+        scalar = [c for c in cases if c.family != "circuit"]
+        circuits = [c for c in cases if c.family == "circuit"]
+        self.assertEqual(cases, scalar + circuits)
+        self.assertEqual((len(scalar), len(circuits)), (15581, 1064))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rows = "".join(f"{i} {' '.join(map(str, c.expected()))}\n"
+                           for i, c in enumerate(circuits))
+            for name in ("rust.txt", "lean.txt"):
+                (out / name).write_text(rows)
+            stats = run.compare(circuits, out, {})
+            self.assertEqual(stats["mismatches"], 0)
+            self.assertEqual(len(stats["circuit_zero"]), 21)
+            self.assertEqual(set(stats["hits"]), set(stats["circuit_zero"]))
+            self.assertFalse(stats["near_misses"])
+        for c in scalar:
+            counts = stats["near_misses" if c.shape == "miss" else "hits"]
+            counts[c.vector(0)["rule_id"]] = 1
+        run.require_population(cases, stats)
+        for field in ("hits", "circuit_zero"):
+            for key in list(stats["circuit_zero"]):
+                broken = dict(stats[field])
+                del broken[key]
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    run.require_population(cases, {**stats, field: broken})
 
     def test_signed_and_shift_boundaries(self):
         self.assertEqual(reference("slt", 8, 128, 127), 1)
@@ -72,7 +100,7 @@ class EvidenceTests(unittest.TestCase):
     def rule_samples(self):
         hits, guards = {}, {}
         for case in generate(504):
-            if case.family != "budget":
+            if case.family not in ("budget", "circuit"):
                 (guards if case.shape == "miss" else hits).setdefault(case.rule, case)
         return hits, guards
 
@@ -87,6 +115,20 @@ class EvidenceTests(unittest.TestCase):
                 self.assertFalse(self.compare([case], hit, hit))
                 self.assertEqual(len(self.compare([case], miss, hit)), 1)
                 self.assertEqual(len(self.compare([guards[rule]], miss, hit)), 1)
+
+    def test_every_circuit_rejects_shared_wrong_values(self):
+        samples = {}
+        for c in generate(504):
+            if c.family == "circuit":
+                samples.setdefault((c.rule, c.expected()[-1] == 0), c)
+        self.assertEqual(len(samples), 42)
+        for case in samples.values():
+            rule, shape, w, value = case.expected()
+            good = f"0 {rule} {shape} {w} {value}\n"
+            bad = f"0 {rule} {shape} {w} {value ^ 1}\n"
+            with self.subTest(rule=rule, value=value):
+                self.assertEqual(len(self.compare([case], bad, bad)), 1)
+                self.assertEqual(len(self.compare([case], bad, good)), 1)
 
     def test_cardinality_and_wire_validation(self):
         case = Case("boundary", "xor", 1, 1, 1, 1, "xor.fold", "const")

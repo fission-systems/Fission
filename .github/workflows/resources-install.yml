@@ -11,6 +11,11 @@ on:
       - .github/workflows/resources-install.yml
   workflow_dispatch:
 
+# A pull request supersedes its own stale run.
+concurrency:
+  group: resources-install-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

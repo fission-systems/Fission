@@ -66,6 +66,14 @@ enum Task {
     Doctor,
     Tidy { strict_layout: bool },
     ReleaseCheck { tag: String },
+    ReleaseStatus { tag: String, json: bool },
+}
+
+fn release_tag(tag: &str) -> Result<String, String> {
+    if !tag.starts_with('v') || tag.len() < 2 || tag.chars().any(char::is_whitespace) {
+        return Err("expected a release tag beginning with v".into());
+    }
+    Ok(tag.to_string())
 }
 
 fn parse(command: &str, args: &[String]) -> Result<Task, String> {
@@ -78,10 +86,15 @@ fn parse(command: &str, args: &[String]) -> Result<Task, String> {
             strict_layout: true,
         }),
         ("release", [sub, flag, tag]) if sub == "check" && flag == "--tag" => {
-            if !tag.starts_with('v') || tag.len() < 2 || tag.chars().any(char::is_whitespace) {
-                return Err("expected a release tag beginning with v".into());
-            }
-            Ok(Task::ReleaseCheck { tag: tag.clone() })
+            release_tag(tag).map(|tag| Task::ReleaseCheck { tag })
+        }
+        ("release", [sub, flag, tag, rest @ ..]) if sub == "status" && flag == "--tag" => {
+            let json = match rest {
+                [] => false,
+                [one] if one == "--json" => true,
+                _ => return Err("usage: release status --tag vX.Y.Z [--json]".into()),
+            };
+            release_tag(tag).map(|tag| Task::ReleaseStatus { tag, json })
         }
         _ => Err(format!(
             "invalid {command} arguments; see cargo xtask --help"
@@ -153,6 +166,19 @@ pub fn dispatch(command: &str, args: &[String]) -> ExitCode {
     match task {
         Task::Doctor => doctor(&root),
         Task::Tidy { strict_layout } => tidy(&root, strict_layout),
+        Task::ReleaseStatus { tag, json } => {
+            // Read-only: GET requests through `gh api`; it prints the next command
+            // and never dispatches a workflow, tags, merges or publishes.
+            let mut args = vec!["scripts/release/release_flow.py", "status", "--tag", &tag];
+            if json {
+                args.push("--json");
+            }
+            if python_check(&root, &args) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         Task::ReleaseCheck { tag } => {
             if python_check(
                 &root,
@@ -189,6 +215,41 @@ mod tests {
             })
         );
         assert!(parse("release", &["check".into(), "--tag".into(), "1.2.0".into()]).is_err());
+        assert_eq!(
+            parse(
+                "release",
+                &[
+                    "status".into(),
+                    "--tag".into(),
+                    "v1.2.0".into(),
+                    "--json".into()
+                ]
+            ),
+            Ok(Task::ReleaseStatus {
+                tag: "v1.2.0".into(),
+                json: true
+            })
+        );
+        assert!(
+            parse(
+                "release",
+                &[
+                    "status".into(),
+                    "--tag".into(),
+                    "v1.2.0".into(),
+                    "--dispatch".into()
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "release",
+                &["status".into(), "--tag".into(), "1.2.0".into()]
+            )
+            .is_err()
+        );
+        assert!(parse("release", &["status".into()]).is_err());
     }
 
     #[test]

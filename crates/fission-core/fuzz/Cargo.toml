@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "fission-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-core = { path = ".." }
+
+[[bin]]
+name = "fuzz_work_budget"
+path = "fuzz_targets/fuzz_work_budget.rs"
+test = false
+doc = false
+bench = false
