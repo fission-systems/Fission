@@ -1,5 +1,10 @@
 # Decompiler Change Proposal: independent-bank scalar float entry parameter promotion
 
+> Superseded in part by
+> [float entry values decided by the builder](2026-12-22-float-entry-values-from-the-builder.md):
+> an unassigned local with a register's name is no longer taken as evidence of
+> a parameter.
+
 ## 1. Baseline Row Anchor
 
 - Binary: local FreshBench M1 sample row `armv7-gcc-O0 / milgra__sov / _fbbuild__draw`

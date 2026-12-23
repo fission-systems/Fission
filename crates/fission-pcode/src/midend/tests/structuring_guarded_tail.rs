@@ -369,6 +369,116 @@ fn reads_of(body: &[PreHirStmt], name: &str) -> usize {
         .sum()
 }
 
+fn assign_var(lhs: &str, rhs: &str) -> PreHirStmt {
+    PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var(lhs.to_string()),
+        rhs: PreHirExpr::Var(rhs.to_string()),
+    }
+}
+
+fn jump_when(cond: &str, label: &str) -> PreHirStmt {
+    PreHirStmt::If {
+        origin: Default::default(),
+        cond: PreHirExpr::Var(cond.to_string()),
+        then_body: vec![PreHirStmt::Goto(label.to_string())].into(),
+        else_body: Vec::new().into(),
+    }
+}
+
+fn return_tmp() -> PreHirStmt {
+    PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string())), Default::default())
+}
+
+/// The promoted tail must return `tmp` itself, and the promoted middle must
+/// still write it: a merge variable would not hold what `tmp` holds.
+fn assert_the_tail_keeps_tmp(mut body: Vec<PreHirStmt>) {
+    let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
+
+    assert_eq!(stats.guarded_tail_promoted_count, 1, "{stats:#?}");
+    assert_eq!(reads_of(&body, "tmp"), 1, "{body:#?}");
+    assert!(
+        body.iter().any(|stmt| matches!(
+            stmt,
+            PreHirStmt::If { then_body, else_body, .. }
+                if else_body.is_empty()
+                    && then_body.iter().any(|stmt| matches!(
+                        stmt,
+                        PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if name == "tmp"
+                    ))
+        )),
+        "{body:#?}"
+    );
+}
+
+/// A jump from in front of the guard also reaches the tail. The promoted `if`
+/// is not on that path, so a variable assigned only in its arms is unwritten
+/// there.
+#[test]
+fn a_tail_another_jump_enters_keeps_its_names() {
+    let mut body = vec![assign_var("tmp", "early"), jump_when("other", "block_tail")];
+    body.extend(guarded_middle_that_sets_tmp(vec![return_tmp()]));
+    assert_the_tail_keeps_tmp(body);
+}
+
+/// The same, with the jump landing on a label further down the tail.
+#[test]
+fn a_read_behind_a_label_another_jump_enters_keeps_its_name() {
+    let mut body = vec![assign_var("tmp", "early"), jump_when("other", "block_ret")];
+    body.extend(guarded_middle_that_sets_tmp(vec![
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "effect".to_string(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        ),
+        PreHirStmt::Label("block_ret".to_string()),
+        return_tmp(),
+    ]));
+    assert_the_tail_keeps_tmp(body);
+}
+
+/// `tmp = seed; seed = fresh; if (reg) goto tail;`: on the jump `tmp` holds the
+/// old `seed`, which nothing can spell any more.
+#[test]
+fn an_else_value_whose_operand_was_rewritten_is_not_copied() {
+    let mut body = guarded_middle_that_sets_tmp(vec![return_tmp()]);
+    body.insert(1, assign_var("seed", "fresh"));
+    assert_the_tail_keeps_tmp(body);
+}
+
+/// A jump that lands between `tmp = seed` and the guard brings its own `tmp`.
+#[test]
+fn an_else_value_from_in_front_of_an_entered_label_is_not_copied() {
+    let mut body =
+        guarded_middle_that_sets_tmp(vec![jump_when("again", "block_guard"), return_tmp()]);
+    body.insert(1, PreHirStmt::Label("block_guard".to_string()));
+    assert_the_tail_keeps_tmp(body);
+}
+
+/// `tmp = seed; { tmp = fresh; } if (reg) goto tail;`: the nearest write is
+/// inside a block, so `seed` is not what the jump carries.
+#[test]
+fn an_else_value_a_nested_write_replaced_is_not_copied() {
+    let mut body = guarded_middle_that_sets_tmp(vec![return_tmp()]);
+    body.insert(
+        1,
+        PreHirStmt::Block(vec![assign_var("tmp", "fresh")].into()),
+    );
+    assert_the_tail_keeps_tmp(body);
+}
+
+/// `tmp = probe; probe = fresh;` in the middle: the same at the other arm.
+#[test]
+fn a_then_value_whose_operand_was_rewritten_is_not_copied() {
+    let mut body = guarded_middle_that_sets_tmp(vec![return_tmp()]);
+    body.insert(3, assign_var("probe", "fresh"));
+    assert_the_tail_keeps_tmp(body);
+}
+
 /// The tail is one statement that gives `tmp` a new value and then tests it.
 /// That test reads the tail's value, whichever way the tail was reached, and
 /// must go on reading `tmp`.

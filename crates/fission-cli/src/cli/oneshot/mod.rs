@@ -268,7 +268,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
-        ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
+        ParsedInvocation::Mcp(args) => crate::cli::mcp::run_mcp(args),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
@@ -376,6 +376,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         reasons,
         kill: kill_total,
         oracle: oracle_totals,
+        undefined_reads,
     } = totals;
 
     if batch {
@@ -383,6 +384,10 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         for ((tier, category), n) in &counts {
             eprintln!("  {tier:<13} {category:<12} {n}");
         }
+        eprintln!(
+            "  undefined reads: {} functions on every path, {} on some paths, {} unresolved",
+            undefined_reads.every_path, undefined_reads.some_paths, undefined_reads.unresolved
+        );
         let mut top: Vec<_> = reasons.into_iter().collect();
         top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         eprintln!("most common reasons:");
@@ -428,6 +433,68 @@ pub(super) struct VerifyTotals {
     reasons: std::collections::BTreeMap<(String, String), usize>,
     kill: fission_dir::mutate::KillMatrix,
     oracle: OracleCrossTotals,
+    undefined_reads: UndefinedReadTotals,
+}
+
+/// Functions by their worst undefined read (`fission_dir::undefined_reads`).
+#[derive(Default)]
+struct UndefinedReadTotals {
+    every_path: usize,
+    some_paths: usize,
+    unresolved: usize,
+}
+
+impl UndefinedReadTotals {
+    fn add(&mut self, reads: Option<&[fission_dir::UndefinedRead]>) {
+        use fission_dir::UndefinedReach;
+        match reads.map(|reads| reads.iter().map(|read| read.reach).max()) {
+            None => self.unresolved += 1,
+            Some(Some(UndefinedReach::EveryPath)) => self.every_path += 1,
+            Some(Some(UndefinedReach::SomePaths)) => self.some_paths += 1,
+            Some(None) => {}
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.every_path += other.every_path;
+        self.some_paths += other.some_paths;
+        self.unresolved += other.unresolved;
+    }
+}
+
+/// `undefined_reads` of a `verify` row: the locals the printed text reads
+/// before anything defines them, or `null` when the check gave no answer.
+fn undefined_reads_fields(reads: Option<&[fission_dir::UndefinedRead]>) -> serde_json::Value {
+    let Some(reads) = reads else {
+        return serde_json::Value::Null;
+    };
+    reads
+        .iter()
+        .map(|read| {
+            serde_json::json!({
+                "name": read.name,
+                "reach": read.reach.as_str(),
+                "address": read.address.map(|address| format!("0x{address:x}")),
+            })
+        })
+        .collect()
+}
+
+fn undefined_reads_detail(reads: Option<&[fission_dir::UndefinedRead]>) -> String {
+    match reads {
+        None => "unresolved (the control flow did not settle)".into(),
+        Some([]) => "none".into(),
+        Some(reads) => reads
+            .iter()
+            .map(|read| match read.address {
+                Some(address) => {
+                    format!("{} ({} at 0x{address:x})", read.name, read.reach.as_str())
+                }
+                None => format!("{} ({})", read.name, read.reach.as_str()),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
 }
 
 impl VerifyTotals {
@@ -440,6 +507,7 @@ impl VerifyTotals {
         for (key, n) in other.reasons {
             *self.reasons.entry(key).or_default() += n;
         }
+        self.undefined_reads.merge(&other.undefined_reads);
     }
 }
 
@@ -485,6 +553,18 @@ pub(super) fn verify_function_value(
             ));
         }
         Ok(pair) => {
+            let reads = fission_dir::undefined_reads(&pair.hir);
+            totals.undefined_reads.add(reads.as_deref());
+            if !batch && !args.json {
+                println!(
+                    "undefined_reads: {}",
+                    undefined_reads_detail(reads.as_deref())
+                );
+            }
+            out.insert(
+                "undefined_reads".into(),
+                undefined_reads_fields(reads.as_deref()),
+            );
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
                 let report = fission_dir::diff_prehir_hir_with_return_policy(

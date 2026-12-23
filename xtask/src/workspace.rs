@@ -448,6 +448,10 @@ fn audit_checks(strict: bool) -> Vec<(&'static str, Vec<&'static str>)> {
             "enforced",
             vec!["python3", "scripts/check/phase_spec_anchors.py"],
         ),
+        (
+            "enforced",
+            vec!["python3", "scripts/test/x86_fallback_literals.py"],
+        ),
         (advisory, nir),
         (advisory, isolation),
     ]
@@ -753,14 +757,14 @@ mod tests {
     fn strict_audit_turns_the_advisory_scans_into_gates() {
         let loose = audit_checks(false);
         let strict = audit_checks(true);
-        assert_eq!(loose.len(), 4);
-        assert_eq!(loose[2].0, "advisory");
-        assert_eq!(strict[2].0, "strict");
-        assert!(strict[2].1.contains(&"--fail-on-violation"));
-        assert!(strict[3].1.contains(&"--fail-on-finding"));
-        assert!(!loose[2].1.contains(&"--fail-on-violation"));
+        assert_eq!(loose.len(), 5);
+        assert_eq!(loose[3].0, "advisory");
+        assert_eq!(strict[3].0, "strict");
+        assert!(strict[3].1.contains(&"--fail-on-violation"));
+        assert!(strict[4].1.contains(&"--fail-on-finding"));
+        assert!(!loose[3].1.contains(&"--fail-on-violation"));
         // The enforced checks do not depend on the flag.
-        assert_eq!(loose[..2], strict[..2]);
+        assert_eq!(loose[..3], strict[..3]);
     }
 
     #[test]

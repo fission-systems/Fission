@@ -69,7 +69,7 @@ fn test_options() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
-        calling_convention: Default::default(),
+        calling_convention: crate::midend::support::CallingConvention::WindowsX64,
         ..Default::default()
     }
 }
@@ -2894,10 +2894,34 @@ fn a_callee_saved_push_is_not_a_stack_argument() {
     let code = render_mlil_preview(&pcode, "push_save", 0x1000, &options).expect("render");
     assert!(code.contains("sub_2000(5)"), "{code}");
     // Control: a push of a register the convention does not preserve is
-    // still read as an argument.
+    // still read as an argument -- the seventh, once all six register
+    // slots are filled (a stack slot never stands in for an empty one).
     options.cspec_unaffected_offsets.clear();
+    let mut blocks = pcode.blocks.clone();
+    let call = blocks[0]
+        .ops
+        .iter()
+        .position(|op| op.opcode == PcodeOpcode::Call)
+        .expect("call");
+    let more_registers = [0x30, 0x10, 0x08, 0x80, 0x88]
+        .into_iter()
+        .zip(6_i64..)
+        .map(|(offset, value)| {
+            let mut copy = op(
+                3,
+                PcodeOpcode::Copy,
+                Some(register(offset, 8)),
+                vec![constant(value)],
+            );
+            copy.address = blocks[0].ops[call - 1].address;
+            copy
+        })
+        .collect::<Vec<_>>();
+    blocks[0].ops.splice(call..call, more_registers);
+    let pcode = pcode_function(blocks);
     let code = render_mlil_preview(&pcode, "push_save", 0x1000, &options).expect("render");
-    assert!(!code.contains("sub_2000(5)"), "{code}");
+    assert!(!code.contains("sub_2000(5, 6, 7, 8, 9, 10)"), "{code}");
+    assert!(code.contains("sub_2000(5, 6, 7, 8, 9, 10, "), "{code}");
 }
 
 /// `if (n == 0) n = 1; return f(p, n);` -- one arm writes the result register
@@ -4426,6 +4450,41 @@ fn float_unary_opcodes_all_lower_without_falling_back_to_unsupported() {
         !code.contains("trunc("),
         "FLOAT_TRUNC is a float-to-int conversion, not a call to trunc():\n{code}"
     );
+}
+
+#[test]
+fn single_precision_operations_take_the_single_precision_names() {
+    for (opcode, name) in [
+        (PcodeOpcode::FloatAbs, "fabs"),
+        (PcodeOpcode::FloatSqrt, "sqrt"),
+        (PcodeOpcode::FloatCeil, "ceil"),
+        (PcodeOpcode::FloatFloor, "floor"),
+        (PcodeOpcode::FloatRound, "round"),
+    ] {
+        for (size, suffix) in [(4, "f("), (8, "(")] {
+            let sized = |offset| Varnode {
+                size,
+                ..varnode(offset)
+            };
+            let pcode = pcode_function(vec![block_at(
+                0x1000,
+                0,
+                vec![
+                    op(0, opcode, Some(sized(0x9100)), vec![sized(0x9000)]),
+                    op(
+                        1,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![constant(0), sized(0x9100)],
+                    ),
+                ],
+            )]);
+            let code = render_mlil_preview(&pcode, "float_unary", 0x1000, &test_options())
+                .expect("render");
+            let expected = format!("{name}{suffix}");
+            assert!(code.contains(&expected), "{size} bytes: {expected}\n{code}");
+        }
+    }
 }
 
 #[test]
