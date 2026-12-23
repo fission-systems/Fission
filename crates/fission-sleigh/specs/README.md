@@ -232,11 +232,14 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   instructions in the generated `xop.sinc` (`scripts/sleigh/apply_x86_xop.py`; the encoding table is iced-x86's opcode
   info, checked against GNU as/objdump, because Ghidra has no XOP). `VPCMOV`, `VPROT*`/`VPSHL*`/`VPSHA*`, `VPCOM*`,
   `VPHADD*`/`VPHSUB*` and the lane-wise `VPMACSWW`/`VPMACSDD` have explicit p-code; `VPPERM`, `VFRCZ*` and the
-  saturating or lane-selecting `VPMACS*`/`VPMADCS*` are opaque user ops that take every input. The general-register
+  saturating or lane-selecting `VPMACS*`/`VPMADCS*` are opaque user ops that take every input. `VPCOM*` takes its
+  predicate from imm8[2:0] (AMD APM Vol. 4); the upper bits are ignored, as Bochs does. The general-register
   XOP forms are explicit too: the nine TBM instructions (`BLCFILL`...`BLCI`; CF is the carry/borrow of the +1/-1 in
   the formula, ZF/SF from the result, OF cleared, taken from the AMD APM and not run on TBM hardware) and `BEXTR` with an
   immediate. LWP (`LLWPCB`, `SLWPCB`, `LWPINS`, `LWPVAL`) is opaque: the control block is machine state this spec
-  does not model.
+  does not model. The `8F` prefix sets `vexMode=3`, so a VEX `C4` prefix with the reserved maps 8-10 selects no XOP
+  constructor. FMA4 and XOP p-code was not run on hardware; FMA4, like the FMA3 macros, rounds the product and the sum
+  separately (#1809).
   Tests: `crates/fission-sleigh/tests/integration/x86_decode_gaps.rs`.
 - `x86/x86-64-swift.cspec` and its `<compiler id="swift">` entry in `x86/x86.ldefs`:
   Ghidra 12.2 removed them (Swift moved to cspec extensions under

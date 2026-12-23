@@ -210,6 +210,57 @@ fn fma4_scalar_computes_one_element_and_writes_the_whole_register() {
     assert_eq!(ops[0].opcode, PcodeOpcode::Copy, "temporary starts at zero");
 }
 
+/// The instruction `bytes` decode to, if any.
+fn try_decode(bytes: &[u8]) -> Option<DecodedInstruction> {
+    let mut window = bytes.to_vec();
+    window.extend_from_slice(&[0u8; 16]);
+    frontend()
+        .decode_window(&window, 0x1000, 1)
+        .ok()
+        .and_then(|decoded| decoded.into_iter().next())
+}
+
+fn assert_rejected(bytes: &[u8]) {
+    if let Some(inst) = try_decode(bytes) {
+        panic!(
+            "{bytes:02x?} is #UD but decodes as {} {}",
+            inst.mnemonic, inst.operands_text
+        );
+    }
+}
+
+#[test]
+fn fma4_scalar_forms_need_the_vex_prefix() {
+    // The same opcodes behind an EVEX prefix (map 0F3A, pp = 66) are not instructions.
+    for opcode in [0x6a, 0x6b, 0x6e, 0x6f, 0x7a, 0x7b, 0x7e, 0x7f] {
+        assert_rejected(&[0x62, 0xf3, 0x7d, 0x08, opcode, 0xc2, 0x10]);
+        assert_rejected(&[0x62, 0xf3, 0xfd, 0x08, opcode, 0xc2, 0x10]);
+    }
+}
+
+#[test]
+fn xop_maps_need_the_xop_prefix() {
+    // VEX (C4) reserves maps 8-10, so the XOP encodings behind it are not instructions.
+    assert_rejected(&[0xc4, 0xe8, 0x78, 0xc2, 0xec, 0x0e]);
+    assert_rejected(&[0xc4, 0xe9, 0x68, 0x98, 0xcb]);
+    assert_rejected(&[0xc4, 0xea, 0x78, 0x10, 0xc1, 0x34, 0x12, 0x00, 0x00]);
+}
+
+#[test]
+fn slwpcb_zero_extends_its_32_bit_destination() {
+    // slwpcb ebx: a 32-bit register write in 64-bit mode clears bits 63:32 of RBX.
+    const RBX: u64 = 0x18;
+    let ops = lift(&[0x8f, 0xe9, 0x78, 0x12, 0xcb]);
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::IntZExt
+            && op
+                .output
+                .as_ref()
+                .is_some_and(|out| out.offset == RBX && out.size == 8)),
+        "{ops:#?}"
+    );
+}
+
 #[test]
 fn evex_broadcast_from_a_general_register_names_its_source() {
     for (bytes, name, ops) in [
@@ -413,6 +464,30 @@ fn xop_compare_and_horizontal_ops_have_the_expected_shape() {
     assert_eq!(count(&ops, PcodeOpcode::IntAnd), 2);
     assert_eq!(count(&ops, PcodeOpcode::IntNegate), 1);
     assert_eq!(count(&ops, PcodeOpcode::IntOr), 1);
+}
+
+#[test]
+fn xop_compare_predicate_is_imm8_bits_2_0() {
+    // AMD APM Vol. 4 (VPCOMB and siblings): imm8[2:0] is the comparison type, and no listed
+    // exception depends on the upper bits (Bochs masks the byte with 7).
+    for high in [0x08u8, 0xf8] {
+        for predicate in 0..8u8 {
+            let plain = [0x8f, 0xe8, 0x68, 0xec, 0xcb, predicate];
+            let with_high = [0x8f, 0xe8, 0x68, 0xec, 0xcb, predicate | high];
+            assert_eq!(
+                decode(&with_high).mnemonic,
+                decode(&plain).mnemonic,
+                "imm8 {:#04x}",
+                predicate | high
+            );
+            assert_eq!(
+                format!("{:?}", lift(&with_high)),
+                format!("{:?}", lift(&plain)),
+                "imm8 {:#04x}",
+                predicate | high
+            );
+        }
+    }
 }
 
 #[test]

@@ -50,9 +50,6 @@ x86_64 length rex2+aad 67d500896f5676cb87a06764bc3733 0x67 then 0xD5: Fission de
 # x86_64 accepts: 0xD5 in 64-bit mode decoded as AAD (invalid in 64-bit mode); candidate spec bug
 x86_64 accepts rex2+* 67d55f1e6cad3d501a14b2571cdf33 0xD5 in 64-bit mode decoded as AAD (invalid in 64-bit mode)
 
-# x86_64 rejects: two REX prefixes: only the one right before the opcode applies (SDM Vol. 2A, 2.2.1); Fission rejects the encoding. Candidate spec bug
-x86_64 rejects rexrex+* 4748b3c44512529dfa684ccdc0d618 two REX prefixes: only the one right before the opcode applies (SDM Vol. 2A, 2.2.1)
-
 # x86_64 accepts: FE /2-/7 and FF /7 decode as INC; both are #UD (SDM Vol. 2, opcode map groups 4 and 5). Candidate spec bug
 x86_64 accepts inc ff39c39dc55c565c16616e92435a15 FE /2-/7 and FF /7 decode as INC
 
@@ -115,11 +112,7 @@ x86_64 target xbegin c7f89ab244cad540ff59652e27435b XBEGIN rel32: Fission report
 
 # x86_64 rejects: AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode; extension gap or candidate spec bug, not triaged per encoding
 x86_64 rejects vaddpd 6231914c58a0b6a9c748928636badf AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
-x86_64 rejects vcvtsi2sdl c5e72a66883dfda0d233c9776be0b1 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
-x86_64 rejects vcvtsi2ss c5862aea93cc07769188d52ae2c985 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
-x86_64 rejects vfnmsubpd c443757d5625b120e45f0186052af0 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
 x86_64 rejects vpaddb 62896189fc4883b43c423393b61db7 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
-x86_64 rejects vsubsd c50f5c1db7e8f73a03bc83aaaf3299 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
 
 # i386 rejects: AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode; extension gap or candidate spec bug, not triaged per encoding
 i386 rejects vpshld 8f89a8967c2629fef9857b9d6e34b8 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode

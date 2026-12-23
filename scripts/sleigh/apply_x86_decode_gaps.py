@@ -144,7 +144,7 @@ def _scalar(name, op, size, mac):
         rm, is4 = f"XmmReg2_m{size}", "Xmm_imm8_7_4"
         third, fourth = (rm, is4) if w == 0 else (is4, rm)
         out += (
-            f":{name}{suffix} XmmReg1, vexVVVV_XmmReg, {third}, {fourth} is $(VEX_LIG) & $(VEX_PRE_66) & "
+            f":{name}{suffix} XmmReg1, vexVVVV_XmmReg, {third}, {fourth} is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & "
             f"$(VEX_0F3A) & $(VEX_W{w}) & vexVVVV_XmmReg; byte=0x{op:02x}; (XmmReg1 & ZmmReg1) ... & {rm}; {is4}\n{{\n"
             f"\tlocal res:16 = 0;\n"
             f"\t{mac}(res[0,{size}], vexVVVV_XmmReg[0,{size}], {third}[0,{size}], {fourth}[0,{size}]);\n"

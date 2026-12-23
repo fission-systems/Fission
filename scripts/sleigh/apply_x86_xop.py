@@ -9,7 +9,8 @@ as/objdump; it is not taken from Ghidra, which has no XOP.
 What is written:
 
 * `ia.sinc`: the XOP prefix (`8F`, then R X B mmmmm, then W vvvv L pp with pp = 0 and mmmmm 8..10;
-  `POP Ev` has a ModRM reg field of 0, so its mmmmm bits are always below 8).
+  `POP Ev` has a ModRM reg field of 0, so its mmmmm bits are always below 8). It sets `vexMode=3`,
+  which no other prefix does, so the VEX prefix `C4` with the reserved maps 8-10 selects nothing.
 * `x86-64.slaspec`: `@include "xop.sinc"`.
 * `xop.sinc` (new): the vector instructions.
 
@@ -43,11 +44,12 @@ PREFIX_MARK = "# AMD XOP prefix"
 PREFIX_BLOCK = (
     "# AMD XOP prefix: 0x8F, R X B mmmmm (mmmmm = 8, 9 or 10), W vvvv L pp (pp = 0).  POP Ev also starts with\n"
     "# 0x8F, but its ModRM reg field is 0, which keeps mmmmm below 8.  Decoded like the 3-byte VEX prefix, one\n"
-    "# constructor per map so that the context gets a constant.\n"
+    "# constructor per map so that the context gets a constant.  vexMode=3 marks XOP alone: the VEX prefix\n"
+    "# (0xC4) reserves maps 8-10, so the XOP constructors must not match behind it.\n"
     + "".join(
         ":^instruction is $(LONGMODE_ON) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0x8F; "
         f"vex_r & vex_x & vex_b & vex_mmmmm={m}; vex_w & vex_vvvv & vex_l & vex_pp=0; instruction\n"
-        "                       [ instrPhase=1; vexMode=1; rexRprefix=~vex_r; rexXprefix=~vex_x; rexBprefix=~vex_b; "
+        "                       [ instrPhase=1; vexMode=3; rexRprefix=~vex_r; rexXprefix=~vex_x; rexBprefix=~vex_b; "
         f"vexMMMMM={m}; rexWprefix=vex_w;  vexVVVV=~vex_vvvv; vexL=vex_l; ] {{}}\n"
         for m in (8, 9, 10)
     )
@@ -64,6 +66,7 @@ HEADER = """#
 # in assembly order.  Where VEX.W selects the layout, W0 puts the ModRM r/m operand before the
 # register one (data, count) and W1 after it.  Results are written zero-extended to ZMM.
 #
+@define XOP_MODE  "vexMode=3"
 @define XOP_MAP8  "vexMMMMM=8"
 @define XOP_MAP9  "vexMMMMM=9"
 @define XOP_MAP10 "vexMMMMM=10"
@@ -81,7 +84,7 @@ def reg(vec):  # (register family, memory-or-register operand, is4 operand, vvvv
 def head(name, ops, vec, mmm, w, opcode, tail, *, vvvv=False, rm=None, subtail=""):
     r, rmop, _, vv, _ = reg(vec)
     cons = (
-        f"$(VEX_NDS) & $(VEX_L{vec}) & $(VEX_PRE_NONE) & $(XOP_MAP{mmm}) & $(VEX_W{w})"
+        f"$(XOP_MODE) & $(VEX_L{vec}) & $(VEX_PRE_NONE) & $(XOP_MAP{mmm}) & $(VEX_W{w})"
         + (f" & {vv}" if vvvv else "")
     )
     return (
@@ -158,19 +161,19 @@ def rot_imm(name, opcode, w):
 PRED_MASKS = [("LT", 0b001), ("LE", 0b011), ("GT", 0b100), ("GE", 0b110),
               ("EQ", 0b010), ("NEQ", 0b101), ("FALSE", 0b000), ("TRUE", 0b111)]
 
-# imm8 >= 8 raises #UD on hardware.  The compiler needs these tables to cover every imm8 (as VCMPPD's
-# do), so the catch-alls print "?" and export an empty mask.
+# The comparison type is imm8[2:0] (AMD APM Vol. 4, VPCOMB and siblings); no listed exception depends
+# on imm8[7:3], so the tables test only the three low bits (Bochs masks the byte with 7).
+PRED_BITS = [f"imm8_2={(i >> 2) & 1} & imm8_1={(i >> 1) & 1} & imm8_0={i & 1}" for i in range(8)]
 PRED_TABLES = (
-    "".join(f'xop_pred: "{n}" is imm8={i} {{ }}\n' for i, (n, _) in enumerate(PRED_MASKS))
-    + 'xop_pred: "?" is imm8 { }\n'
-    + "".join(f'xop_pred_mask: "" is imm8={i} {{ export 0x{m:x}:1; }}\n' for i, (_, m) in enumerate(PRED_MASKS))
-    + 'xop_pred_mask: "" is imm8 { export 0x0:1; }\n\n'
+    "".join(f'xop_pred: "{n}" is {PRED_BITS[i]} {{ }}\n' for i, (n, _) in enumerate(PRED_MASKS))
+    + "".join(f'xop_pred_mask: "" is {PRED_BITS[i]} {{ export 0x{m:x}:1; }}\n' for i, (_, m) in enumerate(PRED_MASKS))
+    + "\n"
 )
 
 
 def vpcom(suffix, opcode, w, signed):
     r, rm, is4, vv, n = reg(128)
-    cons = f"$(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & {vv}"
+    cons = f"$(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & {vv}"
     out = (
         f":VPCOM^xop_pred^\"{suffix}\" {r}1, {vv}, {rm}^xop_pred_mask is {cons}; byte=0x{opcode:02x}; "
         f"({r}1 & ZmmReg1) ... & {rm}; xop_pred & xop_pred_mask\n"
@@ -202,7 +205,7 @@ def var_shift(name, opcode, w, kind, wflag):
     ops = [f"{r}1", data, count] if wflag == 0 else [f"{r}1", data, count]
     out = head(name, ops, 128, 9, wflag, opcode, "", vvvv=(wflag == 0 or True), rm=None) if False else None
     # head() orders the vvvv constraint itself; build the line directly for clarity
-    cons = f"$(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{wflag}) & {vv}"
+    cons = f"$(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{wflag}) & {vv}"
     out = f":{name} {', '.join(ops)} is {cons}; byte=0x{opcode:02x}; ({r}1 & ZmmReg1) ... & {rm}\n"
     wb = w // 8
     body = []
@@ -282,7 +285,7 @@ def tbm(name, opcode, regop, expr, cf, w):
     dst, src = f"vexVVVV_r{n}", f"rm{n}"
     chk = f" & check_vexVVVV_r32_dest" if n == 32 else ""
     out = (
-        f":{name} {dst}, {src} is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{w}) & {dst}; "
+        f":{name} {dst}, {src} is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{w}) & {dst}; "
         f"byte=0x{opcode:02x}; reg_opcode={regop} ... {'& check_vexVVVV_r32_dest ... ' if n == 32 else ''}& {src}\n"
         "{\n"
         f"\txo_s:{n // 8} = {src};\n"
@@ -299,7 +302,7 @@ def bextr_imm(w):
     n = 32 if w == 0 else 64
     reg_, src = f"Reg{n}", f"rm{n}"
     return (
-        f":BEXTR {reg_}, {src}, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W{w}) & vexVVVV=0; "
+        f":BEXTR {reg_}, {src}, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W{w}) & vexVVVV=0; "
         f"byte=0x10; {reg_} ... & {'check_Reg32_dest ... & ' if n == 32 else ''}{src}; imm32\n"
         "{\n"
         "\txo_imm:4 = imm32:4;\n"
@@ -316,18 +319,23 @@ def lwp():
     machine state this spec does not model, so each is an opaque op over its operands."""
     out = ""
     for n, w in ((32, 0), (64, 1)):
-        for mn, regop, call in (("LLWPCB", 0, "llwpcb({r});"), ("SLWPCB", 1, "{r} = slwpcb();")):
+        # SLWPCB writes a register: its 32-bit form clears bits 63:32 like any 32-bit write.
+        zero_check, zero_build = (" & check_Rmr32_dest", " build check_Rmr32_dest;") if n == 32 else ("", "")
+        for mn, regop, call, chk, build in (
+            ("LLWPCB", 0, "llwpcb({r});", "", ""),
+            ("SLWPCB", 1, "{r} = slwpcb();", zero_check, zero_build),
+        ):
             out += (
-                f":{mn} Rmr{n} is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{w}) & vexVVVV=0; "
-                f"byte=0x12; mod=3 & reg_opcode={regop} & Rmr{n}\n"
-                "{\n\t" + call.format(r=f"Rmr{n}") + "\n}\n\n"
+                f":{mn} Rmr{n} is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W{w}) & vexVVVV=0; "
+                f"byte=0x12; mod=3 & reg_opcode={regop} & Rmr{n}{chk}\n"
+                "{\n\t" + call.format(r=f"Rmr{n}") + build + "\n}\n\n"
             )
         for mn, regop, call in (
             ("LWPVAL", 1, "lwpval({d}, {s}, imm32:4);"),
             ("LWPINS", 0, "CF = lwpins({d}, {s}, imm32:4);"),
         ):
             out += (
-                f":{mn} vexVVVV_r{n}, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W{w}) & vexVVVV_r{n}; "
+                f":{mn} vexVVVV_r{n}, rm32, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W{w}) & vexVVVV_r{n}; "
                 f"byte=0x12; reg_opcode={regop} ... & rm32; imm32\n"
                 "{\n\t" + call.format(d=f"vexVVVV_r{n}", s="rm32") + "\n}\n\n"
             )

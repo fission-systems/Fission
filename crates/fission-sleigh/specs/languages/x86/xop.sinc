@@ -5,6 +5,7 @@
 # in assembly order.  Where VEX.W selects the layout, W0 puts the ModRM r/m operand before the
 # register one (data, count) and W1 after it.  Results are written zero-extended to ZMM.
 #
+@define XOP_MODE  "vexMode=3"
 @define XOP_MAP8  "vexMMMMM=8"
 @define XOP_MAP9  "vexMMMMM=9"
 @define XOP_MAP10 "vexMMMMM=10"
@@ -29,61 +30,59 @@ define pcodeop vpmadcsswd_xop;
 define pcodeop vpmadcswd_xop;
 define pcodeop vpperm_xop;
 
-xop_pred: "LT" is imm8=0 { }
-xop_pred: "LE" is imm8=1 { }
-xop_pred: "GT" is imm8=2 { }
-xop_pred: "GE" is imm8=3 { }
-xop_pred: "EQ" is imm8=4 { }
-xop_pred: "NEQ" is imm8=5 { }
-xop_pred: "FALSE" is imm8=6 { }
-xop_pred: "TRUE" is imm8=7 { }
-xop_pred: "?" is imm8 { }
-xop_pred_mask: "" is imm8=0 { export 0x1:1; }
-xop_pred_mask: "" is imm8=1 { export 0x3:1; }
-xop_pred_mask: "" is imm8=2 { export 0x4:1; }
-xop_pred_mask: "" is imm8=3 { export 0x6:1; }
-xop_pred_mask: "" is imm8=4 { export 0x2:1; }
-xop_pred_mask: "" is imm8=5 { export 0x5:1; }
-xop_pred_mask: "" is imm8=6 { export 0x0:1; }
-xop_pred_mask: "" is imm8=7 { export 0x7:1; }
-xop_pred_mask: "" is imm8 { export 0x0:1; }
+xop_pred: "LT" is imm8_2=0 & imm8_1=0 & imm8_0=0 { }
+xop_pred: "LE" is imm8_2=0 & imm8_1=0 & imm8_0=1 { }
+xop_pred: "GT" is imm8_2=0 & imm8_1=1 & imm8_0=0 { }
+xop_pred: "GE" is imm8_2=0 & imm8_1=1 & imm8_0=1 { }
+xop_pred: "EQ" is imm8_2=1 & imm8_1=0 & imm8_0=0 { }
+xop_pred: "NEQ" is imm8_2=1 & imm8_1=0 & imm8_0=1 { }
+xop_pred: "FALSE" is imm8_2=1 & imm8_1=1 & imm8_0=0 { }
+xop_pred: "TRUE" is imm8_2=1 & imm8_1=1 & imm8_0=1 { }
+xop_pred_mask: "" is imm8_2=0 & imm8_1=0 & imm8_0=0 { export 0x1:1; }
+xop_pred_mask: "" is imm8_2=0 & imm8_1=0 & imm8_0=1 { export 0x3:1; }
+xop_pred_mask: "" is imm8_2=0 & imm8_1=1 & imm8_0=0 { export 0x4:1; }
+xop_pred_mask: "" is imm8_2=0 & imm8_1=1 & imm8_0=1 { export 0x6:1; }
+xop_pred_mask: "" is imm8_2=1 & imm8_1=0 & imm8_0=0 { export 0x2:1; }
+xop_pred_mask: "" is imm8_2=1 & imm8_1=0 & imm8_0=1 { export 0x5:1; }
+xop_pred_mask: "" is imm8_2=1 & imm8_1=1 & imm8_0=0 { export 0x0:1; }
+xop_pred_mask: "" is imm8_2=1 & imm8_1=1 & imm8_0=1 { export 0x7:1; }
 
-:VPMACSSWW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x85; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSSWW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x85; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacssww_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x86; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x86; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacsswd_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSSDQL XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x87; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSSDQL XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x87; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacssdql_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSSDD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x8e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSSDD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x8e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacssdd_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSSDQH XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x8f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSSDQH XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x8f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacssdqh_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSWW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x95; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSWW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x95; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res[0,16] = vexVVVV_XmmReg[0,16] * XmmReg2_m128[0,16] + Xmm_imm8_7_4[0,16];
@@ -97,21 +96,21 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x96; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x96; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacswd_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSDQL XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x97; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSDQL XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x97; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacsdql_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSDD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSDD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res[0,32] = vexVVVV_XmmReg[0,32] * XmmReg2_m128[0,32] + Xmm_imm8_7_4[0,32];
@@ -121,70 +120,70 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPMACSDQH XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMACSDQH XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmacsdqh_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMADCSSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xa6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMADCSSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xa6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmadcsswd_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPMADCSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xb6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPMADCSWD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xb6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpmadcswd_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPCMOV XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xa2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPCMOV XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xa2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = (vexVVVV_XmmReg & Xmm_imm8_7_4) | (XmmReg2_m128 & ~Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPCMOV XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W1) & vexVVVV_XmmReg; byte=0xa2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPCMOV XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W1) & vexVVVV_XmmReg; byte=0xa2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = (vexVVVV_XmmReg & XmmReg2_m128) | (Xmm_imm8_7_4 & ~XmmReg2_m128);
 	ZmmReg1 = zext(res);
 }
 
-:VPCMOV YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_YmmReg; byte=0xa2; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+:VPCMOV YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(XOP_MODE) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_YmmReg; byte=0xa2; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
 {
 	local res:32 = 0;
 	res = (vexVVVV_YmmReg & Ymm_imm8_7_4) | (YmmReg2_m256 & ~Ymm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPCMOV YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W1) & vexVVVV_YmmReg; byte=0xa2; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+:VPCMOV YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(XOP_MODE) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W1) & vexVVVV_YmmReg; byte=0xa2; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
 {
 	local res:32 = 0;
 	res = (vexVVVV_YmmReg & YmmReg2_m256) | (Ymm_imm8_7_4 & ~YmmReg2_m256);
 	ZmmReg1 = zext(res);
 }
 
-:VPPERM XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xa3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPPERM XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xa3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpperm_xop(vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4);
 	ZmmReg1 = zext(res);
 }
 
-:VPPERM XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W1) & vexVVVV_XmmReg; byte=0xa3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+:VPPERM XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W1) & vexVVVV_XmmReg; byte=0xa3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
 {
 	local res:16 = 0;
 	res = vpperm_xop(vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128);
 	ZmmReg1 = zext(res);
 }
 
-:VPROTB XmmReg1, XmmReg2_m128, imm8 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc0; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
+:VPROTB XmmReg1, XmmReg2_m128, imm8 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc0; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
 {
 	local res:16 = 0;
 	local xo_k:1 = imm8 & 7;
@@ -208,7 +207,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTW XmmReg1, XmmReg2_m128, imm8 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
+:VPROTW XmmReg1, XmmReg2_m128, imm8 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
 {
 	local res:16 = 0;
 	local xo_k:1 = imm8 & 15;
@@ -224,7 +223,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTD XmmReg1, XmmReg2_m128, imm8 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
+:VPROTD XmmReg1, XmmReg2_m128, imm8 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
 {
 	local res:16 = 0;
 	local xo_k:1 = imm8 & 31;
@@ -236,7 +235,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTQ XmmReg1, XmmReg2_m128, imm8 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
+:VPROTQ XmmReg1, XmmReg2_m128, imm8 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0); byte=0xc3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; imm8
 {
 	local res:16 = 0;
 	local xo_k:1 = imm8 & 63;
@@ -246,7 +245,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"B" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xcc; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"B" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xcc; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -351,7 +350,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"W" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xcd; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"W" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xcd; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -408,7 +407,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"D" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xce; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"D" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xce; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -441,7 +440,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"Q" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xcf; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"Q" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xcf; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -462,7 +461,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"UB" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xec; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"UB" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xec; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -567,7 +566,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"UW" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xed; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"UW" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xed; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -624,7 +623,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"UD" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xee; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"UD" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xee; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -657,7 +656,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPCOM^xop_pred^"UQ" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xef; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
+:VPCOM^xop_pred^"UQ" XmmReg1, vexVVVV_XmmReg, XmmReg2_m128^xop_pred_mask is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP8) & $(VEX_W0) & vexVVVV_XmmReg; byte=0xef; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; xop_pred & xop_pred_mask
 {
 	local res:16 = 0;
 	local xo_pred_bit0:1 = xop_pred_mask & 1;
@@ -678,49 +677,49 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VFRCZPS XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x80; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VFRCZPS XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x80; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	res = vfrczps_xop(XmmReg2_m128);
 	ZmmReg1 = zext(res);
 }
 
-:VFRCZPS YmmReg1, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x80; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
+:VFRCZPS YmmReg1, YmmReg2_m256 is $(XOP_MODE) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x80; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
 {
 	local res:32 = 0;
 	res = vfrczps_xop(YmmReg2_m256);
 	ZmmReg1 = zext(res);
 }
 
-:VFRCZPD XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x81; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VFRCZPD XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x81; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	res = vfrczpd_xop(XmmReg2_m128);
 	ZmmReg1 = zext(res);
 }
 
-:VFRCZPD YmmReg1, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x81; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
+:VFRCZPD YmmReg1, YmmReg2_m256 is $(XOP_MODE) & $(VEX_L256) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x81; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
 {
 	local res:32 = 0;
 	res = vfrczpd_xop(YmmReg2_m256);
 	ZmmReg1 = zext(res);
 }
 
-:VFRCZSS XmmReg1, XmmReg2_m32 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x82; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32
+:VFRCZSS XmmReg1, XmmReg2_m32 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x82; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32
 {
 	local res:16 = 0;
 	res[0,32] = vfrczss_xop(XmmReg2_m32[0,32]);
 	ZmmReg1 = zext(res);
 }
 
-:VFRCZSD XmmReg1, XmmReg2_m64 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x83; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64
+:VFRCZSD XmmReg1, XmmReg2_m64 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0x83; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64
 {
 	local res:16 = 0;
 	res[0,64] = vfrczsd_xop(XmmReg2_m64[0,64]);
 	ZmmReg1 = zext(res);
 }
 
-:VPROTB XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTB XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = vexVVVV_XmmReg[0,8] & 7;
@@ -774,7 +773,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x90; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = XmmReg2_m128[0,8] & 7;
@@ -828,7 +827,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTW XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTW XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = vexVVVV_XmmReg[0,8] & 15;
@@ -858,7 +857,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x91; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = XmmReg2_m128[0,8] & 15;
@@ -888,7 +887,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTD XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTD XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = vexVVVV_XmmReg[0,8] & 31;
@@ -906,7 +905,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x92; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = XmmReg2_m128[0,8] & 31;
@@ -924,7 +923,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTQ XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTQ XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = vexVVVV_XmmReg[0,8] & 63;
@@ -936,7 +935,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPROTQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPROTQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x93; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_k0:1 = XmmReg2_m128[0,8] & 63;
@@ -948,7 +947,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLB XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x94; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLB XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x94; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1082,7 +1081,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x94; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x94; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -1216,7 +1215,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLW XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x95; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLW XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x95; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1286,7 +1285,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x95; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x95; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -1356,7 +1355,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLD XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x96; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLD XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x96; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1394,7 +1393,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x96; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x96; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -1432,7 +1431,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLQ XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x97; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLQ XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x97; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1454,7 +1453,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHLQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x97; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHLQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x97; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -1476,7 +1475,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAB XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x98; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAB XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x98; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1610,7 +1609,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x98; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAB XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x98; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -1744,7 +1743,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAW XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x99; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAW XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x99; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1814,7 +1813,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x99; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAW XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x99; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -1884,7 +1883,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAD XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAD XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1922,7 +1921,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x9a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x9a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -1960,7 +1959,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAQ XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAQ XmmReg1, XmmReg2_m128, vexVVVV_XmmReg is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x9b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = vexVVVV_XmmReg[0,8];
@@ -1982,7 +1981,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPSHAQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x9b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPSHAQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x9b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_c0:1 = XmmReg2_m128[0,8];
@@ -2004,7 +2003,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDBW XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDBW XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:2 = sext(XmmReg2_m128[0,8]);
@@ -2034,7 +2033,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDBD XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDBD XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:4 = sext(XmmReg2_m128[0,8]);
@@ -2060,7 +2059,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDBQ XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDBQ XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:8 = sext(XmmReg2_m128[0,8]);
@@ -2084,7 +2083,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDWD XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDWD XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:4 = sext(XmmReg2_m128[0,16]);
@@ -2102,7 +2101,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDWQ XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc7; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDWQ XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xc7; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:8 = sext(XmmReg2_m128[0,16]);
@@ -2118,7 +2117,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDDQ XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xcb; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDDQ XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xcb; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:8 = sext(XmmReg2_m128[0,32]);
@@ -2130,7 +2129,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDUBW XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDUBW XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:2 = zext(XmmReg2_m128[0,8]);
@@ -2160,7 +2159,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDUBD XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDUBD XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:4 = zext(XmmReg2_m128[0,8]);
@@ -2186,7 +2185,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDUBQ XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDUBQ XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:8 = zext(XmmReg2_m128[0,8]);
@@ -2210,7 +2209,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDUWD XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDUWD XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:4 = zext(XmmReg2_m128[0,16]);
@@ -2228,7 +2227,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDUWQ XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd7; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDUWQ XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xd7; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:8 = zext(XmmReg2_m128[0,16]);
@@ -2244,7 +2243,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHADDUDQ XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xdb; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHADDUDQ XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xdb; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:8 = zext(XmmReg2_m128[0,32]);
@@ -2256,7 +2255,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHSUBBW XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xe1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHSUBBW XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xe1; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:2 = sext(XmmReg2_m128[0,8]);
@@ -2286,7 +2285,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHSUBWD XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xe2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHSUBWD XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xe2; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:4 = sext(XmmReg2_m128[0,16]);
@@ -2304,7 +2303,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:VPHSUBDQ XmmReg1, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xe3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+:VPHSUBDQ XmmReg1, XmmReg2_m128 is $(XOP_MODE) & $(VEX_L128) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0); byte=0xe3; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
 	local res:16 = 0;
 	local xo_t0_0:8 = sext(XmmReg2_m128[0,32]);
@@ -2316,7 +2315,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	ZmmReg1 = zext(res);
 }
 
-:BLCFILL vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=1 ... & check_vexVVVV_r32_dest ... & rm32
+:BLCFILL vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=1 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = xo_s & (xo_s + 1);
@@ -2328,7 +2327,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCFILL vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=1 ... & rm64
+:BLCFILL vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=1 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = xo_s & (xo_s + 1);
@@ -2339,7 +2338,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLSFILL vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=2 ... & check_vexVVVV_r32_dest ... & rm32
+:BLSFILL vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=2 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = xo_s | (xo_s - 1);
@@ -2351,7 +2350,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLSFILL vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=2 ... & rm64
+:BLSFILL vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=2 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = xo_s | (xo_s - 1);
@@ -2362,7 +2361,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCS vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=3 ... & check_vexVVVV_r32_dest ... & rm32
+:BLCS vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=3 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = xo_s | (xo_s + 1);
@@ -2374,7 +2373,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCS vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=3 ... & rm64
+:BLCS vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=3 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = xo_s | (xo_s + 1);
@@ -2385,7 +2384,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:TZMSK vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=4 ... & check_vexVVVV_r32_dest ... & rm32
+:TZMSK vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=4 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = ~xo_s & (xo_s - 1);
@@ -2397,7 +2396,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:TZMSK vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=4 ... & rm64
+:TZMSK vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=4 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = ~xo_s & (xo_s - 1);
@@ -2408,7 +2407,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCIC vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=5 ... & check_vexVVVV_r32_dest ... & rm32
+:BLCIC vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=5 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = ~xo_s & (xo_s + 1);
@@ -2420,7 +2419,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCIC vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=5 ... & rm64
+:BLCIC vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=5 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = ~xo_s & (xo_s + 1);
@@ -2431,7 +2430,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLSIC vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=6 ... & check_vexVVVV_r32_dest ... & rm32
+:BLSIC vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=6 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = ~xo_s | (xo_s - 1);
@@ -2443,7 +2442,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLSIC vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=6 ... & rm64
+:BLSIC vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=6 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = ~xo_s | (xo_s - 1);
@@ -2454,7 +2453,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:T1MSKC vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=7 ... & check_vexVVVV_r32_dest ... & rm32
+:T1MSKC vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x01; reg_opcode=7 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = ~xo_s | (xo_s + 1);
@@ -2466,7 +2465,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:T1MSKC vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=7 ... & rm64
+:T1MSKC vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x01; reg_opcode=7 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = ~xo_s | (xo_s + 1);
@@ -2477,7 +2476,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCMSK vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x02; reg_opcode=1 ... & check_vexVVVV_r32_dest ... & rm32
+:BLCMSK vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x02; reg_opcode=1 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = xo_s ^ (xo_s + 1);
@@ -2489,7 +2488,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCMSK vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x02; reg_opcode=1 ... & rm64
+:BLCMSK vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x02; reg_opcode=1 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = xo_s ^ (xo_s + 1);
@@ -2500,7 +2499,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCI vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x02; reg_opcode=6 ... & check_vexVVVV_r32_dest ... & rm32
+:BLCI vexVVVV_r32, rm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV_r32; byte=0x02; reg_opcode=6 ... & check_vexVVVV_r32_dest ... & rm32
 {
 	xo_s:4 = rm32;
 	xo_r:4 = xo_s | ~(xo_s + 1);
@@ -2512,7 +2511,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BLCI vexVVVV_r64, rm64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x02; reg_opcode=6 ... & rm64
+:BLCI vexVVVV_r64, rm64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV_r64; byte=0x02; reg_opcode=6 ... & rm64
 {
 	xo_s:8 = rm64;
 	xo_r:8 = xo_s | ~(xo_s + 1);
@@ -2523,7 +2522,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	OF = 0;
 }
 
-:BEXTR Reg32, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV=0; byte=0x10; Reg32 ... & check_Reg32_dest ... & rm32; imm32
+:BEXTR Reg32, rm32, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV=0; byte=0x10; Reg32 ... & check_Reg32_dest ... & rm32; imm32
 {
 	xo_imm:4 = imm32:4;
 	xo_start:1 = xo_imm[0,8];
@@ -2535,7 +2534,7 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	CF = 0;
 }
 
-:BEXTR Reg64, rm64, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV=0; byte=0x10; Reg64 ... & rm64; imm32
+:BEXTR Reg64, rm64, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV=0; byte=0x10; Reg64 ... & rm64; imm32
 {
 	xo_imm:4 = imm32:4;
 	xo_start:1 = xo_imm[0,8];
@@ -2546,42 +2545,42 @@ xop_pred_mask: "" is imm8 { export 0x0:1; }
 	CF = 0;
 }
 
-:LLWPCB Rmr32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=0 & Rmr32
+:LLWPCB Rmr32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=0 & Rmr32
 {
 	llwpcb(Rmr32);
 }
 
-:SLWPCB Rmr32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=1 & Rmr32
+:SLWPCB Rmr32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W0) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=1 & Rmr32 & check_Rmr32_dest
 {
-	Rmr32 = slwpcb();
+	Rmr32 = slwpcb(); build check_Rmr32_dest;
 }
 
-:LWPVAL vexVVVV_r32, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV_r32; byte=0x12; reg_opcode=1 ... & rm32; imm32
+:LWPVAL vexVVVV_r32, rm32, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV_r32; byte=0x12; reg_opcode=1 ... & rm32; imm32
 {
 	lwpval(vexVVVV_r32, rm32, imm32:4);
 }
 
-:LWPINS vexVVVV_r32, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV_r32; byte=0x12; reg_opcode=0 ... & rm32; imm32
+:LWPINS vexVVVV_r32, rm32, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W0) & vexVVVV_r32; byte=0x12; reg_opcode=0 ... & rm32; imm32
 {
 	CF = lwpins(vexVVVV_r32, rm32, imm32:4);
 }
 
-:LLWPCB Rmr64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=0 & Rmr64
+:LLWPCB Rmr64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=0 & Rmr64
 {
 	llwpcb(Rmr64);
 }
 
-:SLWPCB Rmr64 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=1 & Rmr64
+:SLWPCB Rmr64 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP9) & $(VEX_W1) & vexVVVV=0; byte=0x12; mod=3 & reg_opcode=1 & Rmr64
 {
 	Rmr64 = slwpcb();
 }
 
-:LWPVAL vexVVVV_r64, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV_r64; byte=0x12; reg_opcode=1 ... & rm32; imm32
+:LWPVAL vexVVVV_r64, rm32, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV_r64; byte=0x12; reg_opcode=1 ... & rm32; imm32
 {
 	lwpval(vexVVVV_r64, rm32, imm32:4);
 }
 
-:LWPINS vexVVVV_r64, rm32, imm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV_r64; byte=0x12; reg_opcode=0 ... & rm32; imm32
+:LWPINS vexVVVV_r64, rm32, imm32 is $(XOP_MODE) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(XOP_MAP10) & $(VEX_W1) & vexVVVV_r64; byte=0x12; reg_opcode=0 ... & rm32; imm32
 {
 	CF = lwpins(vexVVVV_r64, rm32, imm32:4);
 }
