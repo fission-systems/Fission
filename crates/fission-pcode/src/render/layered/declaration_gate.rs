@@ -5,13 +5,15 @@
 //! the width and sign of a scalar, the stride of pointer arithmetic, and which
 //! member a field name reaches. New type facts are therefore accepted only
 //! when each statement is unchanged or is an access re-spelled as the field at
-//! the same offset with the same type, and every binding whose declaration
-//! changed is used only in ways its declaration cannot affect.
+//! the same offset with the same type, every binding whose declaration changed
+//! is used only in ways its declaration cannot affect, and everything declared
+//! outside the function reads the same once type names are followed.
 
 use super::aggregate_layouts::adopt_function_aggregate_layouts;
-use super::c_layout::TargetCLayout;
-use super::print::{AggregateMembers, PreparedPrint, prepare_print, render_aggregate_declarations};
-use super::surface_types::{collect_undefined_surface_types, lookup_function_type_alias};
+use super::print::{
+    AggregateMembers, PreparedPrint, UnitDecl, UnitDeclarations, prepare_print, unit_declarations,
+};
+use super::surface_types::lookup_function_type_alias;
 use super::variant_casts::insert_variant_casts;
 use super::*;
 use crate::render::printer::{
@@ -80,8 +82,11 @@ struct Declared {
 struct Declarations {
     body: HirFunction,
     typedefs: HashMap<String, String>,
-    function_aliases: HashSet<String>,
+    function_aliases: HashMap<String, String>,
     members: AggregateMembers,
+    /// What the print emits before the function.
+    unit: Vec<UnitDecl>,
+    include_stdio: bool,
     variants: AggregateVariantTable,
     /// The width of the target's `long`.
     long_bits: u32,
@@ -101,21 +106,33 @@ impl Declarations {
         insert_variant_casts(&mut printable, &aggregate_typedefs);
         let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
         let type_context = Some(function.type_context);
-        let mut function_aliases = HashSet::new();
+        let UnitDeclarations {
+            blocks,
+            type_names,
+            members,
+            include_stdio,
+            ..
+        } = unit_declarations(
+            &printable,
+            decls,
+            &aggregate_typedefs,
+            function.options,
+            type_context,
+            PrintProfile::Hir,
+        );
+        let mut function_aliases = HashMap::new();
         let mut typedefs = HashMap::new();
-        for (name, definition) in
-            collect_undefined_surface_types(&printable, function.options, type_context)
-        {
-            if lookup_function_type_alias(&name, function.options, type_context).is_some() {
-                function_aliases.insert(name);
-            } else {
-                typedefs.insert(name, definition);
+        for (name, definition) in type_names {
+            match lookup_function_type_alias(&name, function.options, type_context) {
+                Some(function_type) => {
+                    let spelled = render_function_type_definition(function_type, &name);
+                    function_aliases.insert(name, spelled);
+                }
+                None => {
+                    typedefs.insert(name, definition);
+                }
             }
         }
-        let (_, members) = render_aggregate_declarations(
-            &aggregate_typedefs,
-            TargetCLayout::from_options(function.options),
-        );
         let format = function.options.format.to_ascii_uppercase();
         let windows = format.starts_with("PE") || format.contains("COFF");
         let long_bits = if function.options.is_64bit && !windows {
@@ -128,6 +145,8 @@ impl Declarations {
             typedefs,
             function_aliases,
             members,
+            unit: blocks,
+            include_stdio,
             variants: aggregate_typedefs.variants.clone(),
             bindings: HashMap::new(),
             returns: Declared {
@@ -244,7 +263,7 @@ impl Declarations {
             };
         }
         if !tagged {
-            if self.function_aliases.contains(name) {
+            if self.function_aliases.contains_key(name) {
                 return CType {
                     base: CBase::Function,
                     stars: stars + 1,
@@ -265,6 +284,66 @@ impl Declarations {
     fn type_meaning(&self, ty: &NirType) -> CType {
         let _variant_names = AggregateVariantScope::enter(self.variants.clone());
         self.meaning(&print_type(ty), 0)
+    }
+
+    /// Every global and prototype of the unit, as C reads it. Struct
+    /// definitions and typedefs are the spellings it is read through: a
+    /// struct's size is in its name, members are compared access by access,
+    /// and each use of a typedef is followed.
+    fn declared_outside(&self) -> BTreeMap<(&'static str, &str), Vec<String>> {
+        self.unit
+            .iter()
+            .filter_map(|block| match block {
+                UnitDecl::Aggregates(_) | UnitDecl::Typedef { .. } => None,
+                UnitDecl::Global { name, text } => {
+                    Some((("object", name.as_str()), self.canonical(text)))
+                }
+                UnitDecl::Extern { name, text } => {
+                    Some((("callee", name.as_str()), self.canonical(text)))
+                }
+            })
+            .collect()
+    }
+
+    /// The tokens of `text` with each type name this output defines replaced by
+    /// its definition, and each struct held by value followed by its members.
+    fn canonical(&self, text: &str) -> Vec<String> {
+        let mut tokens = Vec::new();
+        self.expand(text, "", 0, &mut tokens);
+        let by_value = tokens
+            .iter()
+            .enumerate()
+            .filter(|(at, word)| {
+                *at > 0
+                    && tokens[at - 1] == "struct"
+                    && tokens.get(at + 1).is_none_or(|next| next != "*")
+                    && self.members.contains_key(word.as_str())
+            })
+            .flat_map(|(_, word)| &self.members[word.as_str()])
+            .map(|(offset, (_, c_type))| format!("{offset}:{c_type}"))
+            .collect::<Vec<_>>();
+        tokens.extend(by_value);
+        tokens
+    }
+
+    fn expand(&self, text: &str, defining: &str, depth: u8, tokens: &mut Vec<String>) {
+        for token in c_tokens(text) {
+            let tagged = matches!(
+                tokens.last().map(String::as_str),
+                Some("struct" | "union" | "enum")
+            );
+            let definition = (!tagged && token != defining && depth < 16)
+                .then(|| {
+                    self.typedefs
+                        .get(token)
+                        .or_else(|| self.function_aliases.get(token))
+                })
+                .flatten();
+            match definition {
+                Some(definition) => self.expand(definition, token, depth + 1, tokens),
+                None => tokens.push(token.to_string()),
+            }
+        }
     }
 
     /// `text` and every typedef name it goes through.
@@ -344,6 +423,16 @@ impl<'a> Comparison<'a> {
         {
             safe = false;
             candidate.names_behind(&after.text, &mut self.withdrawn);
+        }
+        // A global or a prototype declared another way changes what statements
+        // using it do. No one binding is at fault, so every name goes.
+        if baseline.include_stdio != candidate.include_stdio
+            || baseline.declared_outside() != candidate.declared_outside()
+        {
+            safe = false;
+            for declared in candidate.bindings.values().chain([&candidate.returns]) {
+                candidate.names_behind(&declared.text, &mut self.withdrawn);
+            }
         }
 
         let mut same_body = self.statements(&old.body, &new.body);
@@ -887,6 +976,24 @@ fn member_type(
     }
     let (member, c_type) = declarations.members.get(&aggregate)?.get(&offset)?;
     (member == name).then(|| declarations.meaning(c_type, 0))
+}
+
+/// The words and punctuation of a C declaration.
+fn c_tokens(text: &str) -> impl Iterator<Item = &str> {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        rest = rest.trim_start();
+        let first = rest.chars().next()?;
+        let length = if is_word(first) {
+            rest.find(|c| !is_word(c)).unwrap_or(rest.len())
+        } else {
+            first.len_utf8()
+        };
+        let (token, after) = rest.split_at(length);
+        rest = after;
+        Some(token)
+    })
 }
 
 /// Whether two recovered types print alike, aggregate member names aside.

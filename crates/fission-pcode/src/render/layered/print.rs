@@ -103,6 +103,108 @@ pub(super) fn render_aggregate_declarations(
     (declarations, members)
 }
 
+/// One block of what the C print emits before the function.
+pub(super) enum UnitDecl {
+    /// The struct definitions.
+    Aggregates(String),
+    /// A file-scope object.
+    Global { name: String, text: String },
+    /// A type name C does not define.
+    Typedef { text: String },
+    /// A prototype of a called function.
+    Extern { name: String, text: String },
+}
+
+impl UnitDecl {
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Self::Aggregates(text)
+            | Self::Global { text, .. }
+            | Self::Typedef { text }
+            | Self::Extern { text, .. } => text,
+        }
+    }
+}
+
+/// Everything the C print emits before the function. The declaration gate reads
+/// this too, so whatever is added here is compared.
+pub(super) struct UnitDeclarations {
+    /// In print order.
+    pub(super) blocks: Vec<UnitDecl>,
+    /// The type names the unit defines, with their definitions.
+    pub(super) type_names: Vec<(String, String)>,
+    pub(super) members: AggregateMembers,
+    pub(super) include_stdio: bool,
+    /// Names the unit declares as functions or objects.
+    ordinary: HashSet<String>,
+}
+
+/// The declarations `printable` prints with. The caller holds the variant scope
+/// of `aggregate_typedefs`.
+pub(super) fn unit_declarations(
+    printable: &HirFunction,
+    decls: BTreeMap<String, NirType>,
+    aggregate_typedefs: &AggregateLayouts,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+    profile: PrintProfile,
+) -> UnitDeclarations {
+    // A call to a name this unit does not define needs a declaration for the
+    // result to compile as a project rather than as one loose function.
+    let type_names = collect_undefined_surface_types(printable, options, type_context);
+    let mut called_externs = collect_called_externs(printable);
+    declare_internal_sentinels_as_printed(&mut called_externs, profile);
+    let calls_stdio = called_externs
+        .keys()
+        .any(|name| is_stdio_declared_symbol(name) || called_api_uses_file_surface(name));
+    called_externs.retain(|name, _| {
+        !decls.contains_key(name)
+            && (!is_stdio_declared_symbol(name) || options.declared_signatures.contains_key(name))
+    });
+    let include_stdio = function_uses_file_surface(printable) || calls_stdio;
+    // Names this output declares as functions or objects are not types here.
+    let ordinary = ordinary_names(printable, decls.keys().chain(called_externs.keys()));
+
+    let mut blocks = Vec::new();
+    let abi = TargetCLayout::from_options(options);
+    let (aggregates, members) = render_aggregate_declarations(aggregate_typedefs, abi);
+    if !aggregate_typedefs.layouts.is_empty() {
+        blocks.push(UnitDecl::Aggregates(aggregates));
+    }
+    for (name, ty) in decls {
+        let text = format!("{} {};\n", print_global_decl_type(&ty, options), name);
+        blocks.push(UnitDecl::Global { name, text });
+    }
+    for (name, definition) in &type_names {
+        let text = render_undefined_surface_type(name, definition, options, type_context);
+        blocks.push(UnitDecl::Typedef { text });
+    }
+    if !called_externs.is_empty() {
+        let argument_type = call_argument_type(printable, &options.global_names, profile);
+        for (target, call) in &called_externs {
+            let callee =
+                type_context.and_then(|context| context.call_prototype_summaries.get(target));
+            let text = render_called_extern(
+                target,
+                &call.return_type,
+                options.declared_signatures.get(target),
+                call.inferred_parameters(&argument_type, callee),
+            );
+            blocks.push(UnitDecl::Extern {
+                name: target.clone(),
+                text,
+            });
+        }
+    }
+    UnitDeclarations {
+        blocks,
+        type_names,
+        members,
+        include_stdio,
+        ordinary,
+    }
+}
+
 pub(crate) fn render_hir_function_with_provenance(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
@@ -122,57 +224,15 @@ pub(crate) fn render_hir_function_with_provenance(
     // names for as long as this function is being printed. Always entered,
     // so a table from an enclosing print can never apply to this one.
     let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
-    // A call to a name this unit does not define needs a declaration for the
-    // result to compile as a project rather than as one loose function.
-    let undefined_types = collect_undefined_surface_types(&printable, options, type_context);
-    let mut called_externs = collect_called_externs(&printable);
-    declare_internal_sentinels_as_printed(&mut called_externs, profile);
-    let calls_stdio = called_externs
-        .keys()
-        .any(|name| is_stdio_declared_symbol(name) || called_api_uses_file_surface(name));
-    called_externs.retain(|name, _| {
-        !decls.contains_key(name)
-            && (!is_stdio_declared_symbol(name) || options.declared_signatures.contains_key(name))
-    });
-    let include_stdio = function_uses_file_surface(&printable) || calls_stdio;
-    let has_declarations = !decls.is_empty()
-        || !aggregate_typedefs.layouts.is_empty()
-        || !called_externs.is_empty()
-        || !undefined_types.is_empty();
-    // Names this output declares as functions or objects are not types here.
-    let ordinary = ordinary_names(&printable, decls.keys().chain(called_externs.keys()));
-
-    let mut declarations = String::new();
-    let abi = TargetCLayout::from_options(options);
-    declarations.push_str(&render_aggregate_declarations(&aggregate_typedefs, abi).0);
-    for (name, ty) in decls {
-        declarations.push_str(&format!(
-            "{} {};\n",
-            print_global_decl_type(&ty, options),
-            name
-        ));
-    }
-    for (name, definition) in &undefined_types {
-        declarations.push_str(&render_undefined_surface_type(
-            name,
-            definition,
-            options,
-            type_context,
-        ));
-    }
-    if !called_externs.is_empty() {
-        let argument_type = call_argument_type(&printable, &options.global_names, profile);
-        for (target, call) in &called_externs {
-            let callee =
-                type_context.and_then(|context| context.call_prototype_summaries.get(target));
-            declarations.push_str(&render_called_extern(
-                target,
-                &call.return_type,
-                options.declared_signatures.get(target),
-                call.inferred_parameters(&argument_type, callee),
-            ));
-        }
-    }
+    let unit = unit_declarations(
+        &printable,
+        decls,
+        &aggregate_typedefs,
+        options,
+        type_context,
+        profile,
+    );
+    let declarations: String = unit.blocks.iter().map(UnitDecl::text).collect();
     let (code, mut mappings) = super::super::printer::print_hir_function_with_address_spelling(
         &printable,
         Some(&options.global_names),
@@ -183,11 +243,12 @@ pub(crate) fn render_hir_function_with_provenance(
     // The type names C does not define, wherever the text above or the
     // function itself uses them (#2765). They go first: the aggregate members
     // and prototypes in `declarations` are written in terms of them.
-    let mut prelude = TypePrelude::for_texts([declarations.as_str(), code.as_str()], &ordinary);
-    if include_stdio {
+    let mut prelude =
+        TypePrelude::for_texts([declarations.as_str(), code.as_str()], &unit.ordinary);
+    if unit.include_stdio {
         prelude.include("stdio.h");
     }
-    if !has_declarations && prelude.is_empty() {
+    if unit.blocks.is_empty() && prelude.is_empty() {
         return (code, mappings);
     }
 

@@ -175,7 +175,14 @@ fn options() -> MlilPreviewOptions {
 
 /// What printing gives with the plain hints, and with the typedef hints gated.
 fn print_both(source: &HirFunction, context: &NirTypeContext) -> (String, String) {
-    let options = options();
+    print_both_with(source, context, options())
+}
+
+fn print_both_with(
+    source: &HirFunction,
+    context: &NirTypeContext,
+    options: MlilPreviewOptions,
+) -> (String, String) {
     let print = |hir: &HirFunction, options: &MlilPreviewOptions, context: &NirTypeContext| {
         let tree = printed_hir_tree(hir, options);
         render_final_surface(&tree, options, Some(context), &Default::default())
@@ -424,4 +431,84 @@ fn one_unsafe_name_leaves_the_other_bindings_their_fields() {
     let (_, hinted) = print_both(&source, &context);
     assert!(hinted.contains("strm->avail_in"), "{hinted}");
     assert!(!hinted.contains("typedef void * voidp;"), "{hinted}");
+}
+
+/// The recovered layout `gzFile` leads to in the database.
+fn gz_file_context() -> NirTypeContext {
+    database(
+        &[("gzFile", "struct gzFile_s *")],
+        &[("gzFile", "gzFile_s")],
+        vec![layout(
+            "gzFile_s",
+            24,
+            &[("have", 0, 4), ("next", 8, 8), ("pos", 16, 8)],
+        )],
+    )
+}
+
+fn assign(name: &str, rhs: HirExpr) -> HirStmt {
+    HirStmt::Assign {
+        lhs: HirLValue::Var(name.to_string()),
+        rhs,
+        origin: Default::default(),
+    }
+}
+
+#[test]
+fn a_global_assigned_from_a_retyped_value_keeps_its_declaration() {
+    // `L = L + 5` moves five bytes while `L` is an integer, and 120 once `L`
+    // is a pointer to the 24-byte struct.
+    let source = function(
+        vec![param("file", "gzFile", U64)],
+        vec![
+            assign("L", var("file")),
+            assign(
+                "L",
+                HirExpr::Binary {
+                    op: HirBinaryOp::Add,
+                    lhs: Box::new(var("L")),
+                    rhs: Box::new(HirExpr::Const(5, U64)),
+                    ty: U64,
+                },
+            ),
+            returns(var("L")),
+        ],
+    );
+    let mut options = options();
+    options.global_names.insert(0x4000, "L".to_string());
+    let (plain, hinted) = print_both_with(&source, &gz_file_context(), options);
+    assert_eq!(plain, hinted);
+    assert!(plain.contains("unsigned long long L;"), "{plain}");
+}
+
+#[test]
+fn a_prototype_a_type_name_would_drop_is_kept() {
+    // Declared `gzFile`, `rbx` leaves the inferred prototype unprintable, and
+    // `e1(rbx, -1)` then passes a 32-bit -1.
+    let mut source = function(
+        vec![param("file", "gzFile", U64)],
+        vec![
+            assign(
+                "rbx",
+                HirExpr::Cast {
+                    ty: pointer(U32),
+                    expr: Box::new(var("file")),
+                },
+            ),
+            call("e1", vec![var("rbx"), HirExpr::Const(-1, U64)]),
+            returns(HirExpr::Const(0, U64)),
+        ],
+    );
+    source.locals.push(NirBinding {
+        name: "rbx".to_string(),
+        ty: pointer(U32),
+        surface_type_name: None,
+        origin: None,
+        initializer: None,
+    });
+    let printed = assert_unchanged(&source, &gz_file_context());
+    assert!(
+        printed.contains("e1(unsigned int *, unsigned long long);"),
+        "{printed}"
+    );
 }
