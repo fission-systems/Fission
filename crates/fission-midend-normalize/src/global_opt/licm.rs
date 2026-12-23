@@ -46,8 +46,7 @@ use crate::{HashMap, HashSet};
 /// Apply LICM to all loops in `func`.  Returns `true` if any statement was
 /// hoisted.
 pub fn apply_licm_pass(func: &mut PreHirFunction) -> bool {
-    let mut address_taken = HashSet::default();
-    collect_address_taken_in_func(func, &mut address_taken);
+    let address_taken = crate::analysis::exposure::exposed_locals(func);
     hoist_in_stmts(&mut func.body, &address_taken)
 }
 
@@ -281,6 +280,14 @@ fn extract_invariants_from_loop(
 fn collect_loop_effects(stmts: &[PreHirStmt], cond: &PreHirExpr, out: &mut LoopEffects) {
     collect_all_effects(stmts, out);
     collect_expr_effects(cond, out);
+}
+
+/// Whether running `stmts` may write memory: a call, or a store that is not an
+/// assignment to a variable.
+pub(super) fn stmts_write_memory(stmts: &[PreHirStmt]) -> bool {
+    let mut effects = LoopEffects::default();
+    collect_all_effects(stmts, &mut effects);
+    effects.writes_memory
 }
 
 fn collect_all_effects(stmts: &[PreHirStmt], out: &mut LoopEffects) {
