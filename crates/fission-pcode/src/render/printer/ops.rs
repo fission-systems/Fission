@@ -263,6 +263,16 @@ fn format_hex_f32(bits: u32) -> String {
     }
 }
 
+/// Shortest decimal for a finite value, given both ways Rust prints it: with
+/// an exponent where the plain form would be mostly zeros.
+fn shortest_decimal(magnitude: f64, plain: String, scientific: String) -> String {
+    if magnitude != 0.0 && !(1e-5..1e16).contains(&magnitude) {
+        scientific
+    } else {
+        format_decimal_with_point(plain)
+    }
+}
+
 fn format_decimal_with_point(s: String) -> String {
     if !s.contains('.') && !s.contains('e') && !s.contains('E') {
         format!("{s}.0")
@@ -316,7 +326,7 @@ fn print_float_const(value: i64, bits: u32) -> Option<String> {
             let quiet_bit = 1u64 << 51;
             let dec = val
                 .is_finite()
-                .then(|| format_decimal_with_point(format!("{val}")))
+                .then(|| shortest_decimal(val.abs(), format!("{val}"), format!("{val:e}")))
                 .filter(|s| s.parse::<f64>().is_ok_and(|parsed| parsed.to_bits() == raw));
             Some(format_ieee_float(
                 (raw >> 63) != 0,
@@ -337,7 +347,9 @@ fn print_float_const(value: i64, bits: u32) -> Option<String> {
             let quiet_bit = 1u32 << 22;
             let dec = val
                 .is_finite()
-                .then(|| format_decimal_with_point(format!("{val}")))
+                .then(|| {
+                    shortest_decimal(f64::from(val.abs()), format!("{val}"), format!("{val:e}"))
+                })
                 .filter(|s| s.parse::<f32>().is_ok_and(|parsed| parsed.to_bits() == raw));
             Some(format_ieee_float(
                 (raw >> 31) != 0,

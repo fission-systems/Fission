@@ -37,24 +37,11 @@ use crate::cleanup::expr_has_side_effects;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
-/// Callee-saved register names that can appear after register naming. This
-/// covers x86-64, AArch64, and ARM32 preserved GPR sets. Frame/link registers
-/// are included here because compiler prologues save and restore them as part
-/// of the same ABI-preserving stack scaffold.
-const CALLEE_SAVED_REGS: &[&str] = &[
-    "rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15", "x19", "x20", "x21", "x22", "x23",
-    "x24", "x25", "x26", "x27", "x28", "x29", "x30", "r4", "r5", "r6", "r7", "r8", "r9", "r10",
-    "r11", "lr", "ebx", "ebp", "esi", "edi",
-];
-
-fn is_callee_saved(name: &str, cc: CallingConvention) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if cc == CallingConvention::SystemVAmd64
-        && matches!(lower.as_str(), "rsi" | "rdi" | "esi" | "edi")
-    {
-        return false;
-    }
-    CALLEE_SAVED_REGS.contains(&lower.as_str())
+/// Whether `name` is a register the function's convention preserves across
+/// calls (`PreHirFunction::abi_register_names`). Unknown facts preserve
+/// nothing, so no save is taken for scaffold.
+fn is_callee_saved(name: &str, names: &AbiRegisterNames) -> bool {
+    names.is_preserved(name)
 }
 
 fn looks_like_stack_scaffold_name(name: &str) -> bool {
@@ -160,7 +147,7 @@ fn walking_scaffold_alias_binding<'a>(
 fn is_entry_walking_scaffold_store(
     stmt: &PreHirStmt,
     aliases: &HashSet<String>,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) -> bool {
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Deref { ptr, .. },
@@ -171,7 +158,7 @@ fn is_entry_walking_scaffold_store(
         return false;
     };
     expr_is_stack_alias(ptr, aliases)
-        && var_name_through_cast(rhs).is_some_and(|r| is_callee_saved(r, cc))
+        && var_name_through_cast(rhs).is_some_and(|r| is_callee_saved(r, names))
 }
 
 fn looks_like_stack_slot_name(name: &str) -> bool {
@@ -205,13 +192,13 @@ fn entry_stack_slot_scaffold_name(stmt: &PreHirStmt) -> Option<&str> {
     }
 }
 
-fn is_entry_stack_slot_callee_saved_store(stmt: &PreHirStmt, cc: CallingConvention) -> bool {
+fn is_entry_stack_slot_callee_saved_store(stmt: &PreHirStmt, names: &AbiRegisterNames) -> bool {
     matches!(
         stmt,
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs, .. } if looks_like_stack_slot_name(lhs)
-            && var_name_through_cast(rhs).is_some_and(|r| is_callee_saved(r, cc))
+            && var_name_through_cast(rhs).is_some_and(|r| is_callee_saved(r, names))
     )
 }
 
@@ -221,7 +208,7 @@ fn is_entry_stack_slot_callee_saved_store(stmt: &PreHirStmt, cc: CallingConventi
 /// only when the destination pointer is a synthetic stack scaffold name, so
 /// ordinary early stores through parameters or globals are left intact.
 pub fn remove_entry_stack_scaffold_stores(func: &mut PreHirFunction) -> bool {
-    remove_entry_stack_scaffold_stores_from_body(&mut func.body, &[], func.calling_convention)
+    remove_entry_stack_scaffold_stores_from_body(&mut func.body, &[], &func.abi_register_names)
 }
 
 struct EntryStackScaffoldRemovalPlan {
@@ -240,7 +227,11 @@ impl EntryStackScaffoldRemovalPlan {
     /// assigned -- observed on ARM Thumb, where `push {lr}` supplies the
     /// scaffold evidence and the two parameter spills follow it in the same
     /// block.
-    fn prove(body: &[PreHirStmt], outer: &[&[PreHirStmt]], cc: CallingConvention) -> Option<Self> {
+    fn prove(
+        body: &[PreHirStmt],
+        outer: &[&[PreHirStmt]],
+        names: &AbiRegisterNames,
+    ) -> Option<Self> {
         // The prefix has to be walked with state, not filtered statement by
         // statement: a pointer only counts as scaffold because an earlier
         // statement in this same prefix bound it to a stack address. ARM's
@@ -254,7 +245,7 @@ impl EntryStackScaffoldRemovalPlan {
                 prefix_len += 1;
                 continue;
             }
-            if is_entry_walking_scaffold_store(stmt, &aliases, cc) {
+            if is_entry_walking_scaffold_store(stmt, &aliases, names) {
                 walking_evidence = true;
                 prefix_len += 1;
                 continue;
@@ -281,7 +272,7 @@ impl EntryStackScaffoldRemovalPlan {
             || prefix.iter().any(is_entry_stack_scaffold_store)
             || prefix
                 .iter()
-                .any(|stmt| is_entry_stack_slot_callee_saved_store(stmt, cc));
+                .any(|stmt| is_entry_stack_slot_callee_saved_store(stmt, names));
         if !has_scaffold_evidence {
             return None;
         }
@@ -337,9 +328,9 @@ impl EntryStackScaffoldRemovalPlan {
 fn remove_entry_stack_scaffold_stores_from_body(
     body: &mut Vec<PreHirStmt>,
     outer: &[&[PreHirStmt]],
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) -> bool {
-    if let Some(plan) = EntryStackScaffoldRemovalPlan::prove(body, outer, cc)
+    if let Some(plan) = EntryStackScaffoldRemovalPlan::prove(body, outer, names)
         && plan.apply(body)
     {
         return true;
@@ -359,7 +350,7 @@ fn remove_entry_stack_scaffold_stores_from_body(
         return remove_entry_stack_scaffold_stores_from_body(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(inner),
             &nested,
-            cc,
+            names,
         );
     }
 
@@ -372,7 +363,7 @@ fn remove_entry_stack_scaffold_stores_from_body(
 /// `*<ptr_var> = <callee_saved_reg>`
 ///
 /// Returns `(ptr_var_name, reg_name)` on success.
-fn match_prologue_save(stmt: &PreHirStmt, cc: CallingConvention) -> Option<(String, String)> {
+fn match_prologue_save(stmt: &PreHirStmt, names: &AbiRegisterNames) -> Option<(String, String)> {
     let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
         return None;
     };
@@ -387,7 +378,7 @@ fn match_prologue_save(stmt: &PreHirStmt, cc: CallingConvention) -> Option<(Stri
         _ => return None,
     };
     let reg = match rhs {
-        PreHirExpr::Var(r) if is_callee_saved(r, cc) => r.as_str(),
+        PreHirExpr::Var(r) if is_callee_saved(r, names) => r.as_str(),
         _ => return None,
     };
     Some((ptr_var.to_string(), reg.to_string()))
@@ -397,12 +388,12 @@ fn match_prologue_save(stmt: &PreHirStmt, cc: CallingConvention) -> Option<(Stri
 /// `<callee_saved_reg> = *<ptr_var>` (or Cast-wrapped variant)
 ///
 /// Returns `(ptr_var_name, reg_name)` on success.
-fn match_epilogue_restore(stmt: &PreHirStmt, cc: CallingConvention) -> Option<(String, String)> {
+fn match_epilogue_restore(stmt: &PreHirStmt, names: &AbiRegisterNames) -> Option<(String, String)> {
     let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
         return None;
     };
     let reg = match lhs {
-        PreHirLValue::Var(r) if is_callee_saved(r, cc) => r.as_str(),
+        PreHirLValue::Var(r) if is_callee_saved(r, names) => r.as_str(),
         _ => return None,
     };
     // Match `Load { ptr: Var(v) }` or `Cast { Load { ptr: Var(v) } }`.
@@ -439,9 +430,7 @@ fn count_ptr_var_rvalue_uses(stmts: &[PreHirStmt], ptr_var: &str) -> usize {
 }
 
 fn count_ptr_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
-    let count = count_ptr_in_stmt_inner(stmt, name);
-    if count > 0 && name == "rbx" {}
-    count
+    count_ptr_in_stmt_inner(stmt, name)
 }
 
 fn count_ptr_in_stmt_inner(stmt: &PreHirStmt, name: &str) -> usize {
@@ -563,21 +552,21 @@ fn remove_matching_saves_restores(
     stmts: &mut Vec<PreHirStmt>,
     pairs: &HashMap<String, String>, // ptr_var → reg
     changed: &mut bool,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) {
     // Recurse into nested bodies.
     for stmt in stmts.iter_mut() {
-        remove_nested(stmt, pairs, changed, cc);
+        remove_nested(stmt, pairs, changed, names);
     }
     // Remove flat-level matches.
     stmts.retain(|stmt| {
-        if let Some((ptr, _)) = match_prologue_save(stmt, cc) {
+        if let Some((ptr, _)) = match_prologue_save(stmt, names) {
             if pairs.contains_key(&ptr) {
                 *changed = true;
                 return false;
             }
         }
-        if let Some((ptr, _)) = match_epilogue_restore(stmt, cc) {
+        if let Some((ptr, _)) = match_epilogue_restore(stmt, names) {
             if pairs.contains_key(&ptr) {
                 *changed = true;
                 return false;
@@ -591,14 +580,14 @@ fn remove_nested(
     stmt: &mut PreHirStmt,
     pairs: &HashMap<String, String>,
     changed: &mut bool,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) {
     match stmt {
         PreHirStmt::Block(body) => remove_matching_saves_restores(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             pairs,
             changed,
-            cc,
+            names,
         ),
         PreHirStmt::If {
             then_body,
@@ -609,13 +598,13 @@ fn remove_nested(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                 pairs,
                 changed,
-                cc,
+                names,
             );
             remove_matching_saves_restores(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                 pairs,
                 changed,
-                cc,
+                names,
             );
         }
         PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
@@ -623,14 +612,14 @@ fn remove_nested(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 pairs,
                 changed,
-                cc,
+                names,
             )
         }
         PreHirStmt::For { body, .. } => remove_matching_saves_restores(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             pairs,
             changed,
-            cc,
+            names,
         ),
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases.iter_mut() {
@@ -638,14 +627,14 @@ fn remove_nested(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                     pairs,
                     changed,
-                    cc,
+                    names,
                 );
             }
             remove_matching_saves_restores(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                 pairs,
                 changed,
-                cc,
+                names,
             );
         }
         _ => {}
@@ -657,13 +646,13 @@ fn remove_nested(
 /// Remove callee-saved register prologue/epilogue save-restore pairs from
 /// `func`.  Returns `true` if any statements were removed.
 pub fn remove_callee_save_prologue_epilogue(func: &mut PreHirFunction) -> bool {
-    let cc = func.calling_convention;
+    let names = &func.abi_register_names;
     // ── Step 1: Discover prologue saves in the first few top-level statements.
     let max_prologue_scan = 16usize;
     let mut candidate_pairs: HashMap<String, String> = HashMap::default(); // ptr_var → reg
 
     for stmt in func.body.iter().take(max_prologue_scan) {
-        if let Some((ptr, reg)) = match_prologue_save(stmt, cc) {
+        if let Some((ptr, reg)) = match_prologue_save(stmt, names) {
             candidate_pairs.insert(ptr, reg);
         } else {
             // Stop scanning at the first non-save statement to avoid false
@@ -688,7 +677,7 @@ pub fn remove_callee_save_prologue_epilogue(func: &mut PreHirFunction) -> bool {
 
     // Collect all epilogue restores anywhere in the body.
     let mut restores: HashMap<String, String> = HashMap::default(); // ptr_var → reg
-    collect_restores(&func.body, &mut restores, cc);
+    collect_restores(&func.body, &mut restores, names);
 
     for (ptr, reg) in &candidate_pairs {
         // Must have a matching restore.
@@ -702,7 +691,7 @@ pub fn remove_callee_save_prologue_epilogue(func: &mut PreHirFunction) -> bool {
         // The ptr variable must be used ONLY for the epilogue restore load.
         // We count all rvalue occurrences of `ptr` in the entire body;
         // it should equal exactly the number of restores for this ptr.
-        let restore_count = count_restores_for_ptr(&func.body, ptr, cc);
+        let restore_count = count_restores_for_ptr(&func.body, ptr, names);
         let total_uses = count_ptr_var_rvalue_uses(&func.body, ptr);
         if total_uses != restore_count {
             // ptr is used beyond just the restore loads — keep the pair.
@@ -720,7 +709,7 @@ pub fn remove_callee_save_prologue_epilogue(func: &mut PreHirFunction) -> bool {
 
     // ── Step 3: Remove all confirmed save and restore statements.
     let mut changed = false;
-    remove_matching_saves_restores(&mut func.body, &confirmed, &mut changed, cc);
+    remove_matching_saves_restores(&mut func.body, &confirmed, &mut changed, names);
 
     // ── Step 4: Remove now-unreferenced spill-slot bindings from locals.
     if changed {
@@ -745,64 +734,64 @@ pub fn remove_callee_save_prologue_epilogue(func: &mut PreHirFunction) -> bool {
 fn collect_restores(
     stmts: &[PreHirStmt],
     restores: &mut HashMap<String, String>,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) {
     for stmt in stmts {
-        if let Some((ptr, reg)) = match_epilogue_restore(stmt, cc) {
+        if let Some((ptr, reg)) = match_epilogue_restore(stmt, names) {
             restores.entry(ptr).or_insert(reg);
         }
         match stmt {
-            PreHirStmt::Block(body) => collect_restores(body, restores, cc),
+            PreHirStmt::Block(body) => collect_restores(body, restores, names),
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                collect_restores(then_body, restores, cc);
-                collect_restores(else_body, restores, cc);
+                collect_restores(then_body, restores, names);
+                collect_restores(else_body, restores, names);
             }
             PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-                collect_restores(body, restores, cc)
+                collect_restores(body, restores, names)
             }
-            PreHirStmt::For { body, .. } => collect_restores(body, restores, cc),
+            PreHirStmt::For { body, .. } => collect_restores(body, restores, names),
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    collect_restores(&case.body, restores, cc);
+                    collect_restores(&case.body, restores, names);
                 }
-                collect_restores(default, restores, cc);
+                collect_restores(default, restores, names);
             }
             _ => {}
         }
     }
 }
 
-fn count_restores_for_ptr(stmts: &[PreHirStmt], ptr: &str, cc: CallingConvention) -> usize {
+fn count_restores_for_ptr(stmts: &[PreHirStmt], ptr: &str, names: &AbiRegisterNames) -> usize {
     let mut count = 0;
     for stmt in stmts {
-        if let Some((p, _)) = match_epilogue_restore(stmt, cc) {
+        if let Some((p, _)) = match_epilogue_restore(stmt, names) {
             if p == ptr {
                 count += 1;
             }
         }
         match stmt {
-            PreHirStmt::Block(body) => count += count_restores_for_ptr(body, ptr, cc),
+            PreHirStmt::Block(body) => count += count_restores_for_ptr(body, ptr, names),
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                count += count_restores_for_ptr(then_body, ptr, cc);
-                count += count_restores_for_ptr(else_body, ptr, cc);
+                count += count_restores_for_ptr(then_body, ptr, names);
+                count += count_restores_for_ptr(else_body, ptr, names);
             }
             PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-                count += count_restores_for_ptr(body, ptr, cc)
+                count += count_restores_for_ptr(body, ptr, names)
             }
-            PreHirStmt::For { body, .. } => count += count_restores_for_ptr(body, ptr, cc),
+            PreHirStmt::For { body, .. } => count += count_restores_for_ptr(body, ptr, names),
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    count += count_restores_for_ptr(&case.body, ptr, cc);
+                    count += count_restores_for_ptr(&case.body, ptr, names);
                 }
-                count += count_restores_for_ptr(default, ptr, cc);
+                count += count_restores_for_ptr(default, ptr, names);
             }
             _ => {}
         }
@@ -822,13 +811,13 @@ fn count_restores_for_ptr(stmts: &[PreHirStmt], ptr: &str, cc: CallingConvention
 /// Returns `(slot_var_name, reg_name)` on success.
 fn match_slot_epilogue_restore(
     stmt: &PreHirStmt,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) -> Option<(String, String)> {
     let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
         return None;
     };
     let reg = match lhs {
-        PreHirLValue::Var(r) if is_callee_saved(r, cc) => r.as_str(),
+        PreHirLValue::Var(r) if is_callee_saved(r, names) => r.as_str(),
         _ => return None,
     };
     let slot_var = match rhs {
@@ -845,31 +834,31 @@ fn match_slot_epilogue_restore(
 fn collect_slot_restores(
     stmts: &[PreHirStmt],
     out: &mut Vec<(String, String)>,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) {
     for stmt in stmts {
-        if let Some(pair) = match_slot_epilogue_restore(stmt, cc) {
+        if let Some(pair) = match_slot_epilogue_restore(stmt, names) {
             out.push(pair);
         }
         match stmt {
-            PreHirStmt::Block(body) => collect_slot_restores(body, out, cc),
+            PreHirStmt::Block(body) => collect_slot_restores(body, out, names),
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                collect_slot_restores(then_body, out, cc);
-                collect_slot_restores(else_body, out, cc);
+                collect_slot_restores(then_body, out, names);
+                collect_slot_restores(else_body, out, names);
             }
             PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-                collect_slot_restores(body, out, cc)
+                collect_slot_restores(body, out, names)
             }
-            PreHirStmt::For { body, .. } => collect_slot_restores(body, out, cc),
+            PreHirStmt::For { body, .. } => collect_slot_restores(body, out, names),
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    collect_slot_restores(&case.body, out, cc);
+                    collect_slot_restores(&case.body, out, names);
                 }
-                collect_slot_restores(default, out, cc);
+                collect_slot_restores(default, out, names);
             }
             _ => {}
         }
@@ -924,13 +913,13 @@ fn remove_orphaned_slot_restores_from_stmts(
     stmts: &mut Vec<PreHirStmt>,
     slots: &HashSet<String>,
     changed: &mut bool,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) {
     for stmt in stmts.iter_mut() {
-        remove_orphaned_slot_restore_nested(stmt, slots, changed, cc);
+        remove_orphaned_slot_restore_nested(stmt, slots, changed, names);
     }
     stmts.retain(|stmt| {
-        if let Some((slot, _)) = match_slot_epilogue_restore(stmt, cc) {
+        if let Some((slot, _)) = match_slot_epilogue_restore(stmt, names) {
             if slots.contains(&slot) {
                 *changed = true;
                 return false;
@@ -944,14 +933,14 @@ fn remove_orphaned_slot_restore_nested(
     stmt: &mut PreHirStmt,
     slots: &HashSet<String>,
     changed: &mut bool,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) {
     match stmt {
         PreHirStmt::Block(body) => remove_orphaned_slot_restores_from_stmts(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             slots,
             changed,
-            cc,
+            names,
         ),
         PreHirStmt::If {
             then_body,
@@ -962,13 +951,13 @@ fn remove_orphaned_slot_restore_nested(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                 slots,
                 changed,
-                cc,
+                names,
             );
             remove_orphaned_slot_restores_from_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                 slots,
                 changed,
-                cc,
+                names,
             );
         }
         PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
@@ -976,14 +965,14 @@ fn remove_orphaned_slot_restore_nested(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 slots,
                 changed,
-                cc,
+                names,
             )
         }
         PreHirStmt::For { body, .. } => remove_orphaned_slot_restores_from_stmts(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             slots,
             changed,
-            cc,
+            names,
         ),
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases.iter_mut() {
@@ -991,14 +980,14 @@ fn remove_orphaned_slot_restore_nested(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                     slots,
                     changed,
-                    cc,
+                    names,
                 );
             }
             remove_orphaned_slot_restores_from_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                 slots,
                 changed,
-                cc,
+                names,
             );
         }
         _ => {}
@@ -1009,9 +998,9 @@ fn remove_orphaned_slot_restore_nested(
 /// `home_slot_var` has no remaining definition in the function body (its prologue
 /// save was already stripped by `remove_entry_stack_scaffold_stores`).
 fn remove_orphaned_slot_epilogue_restores(func: &mut PreHirFunction) -> bool {
-    let cc = func.calling_convention;
+    let names = &func.abi_register_names;
     let mut candidates: Vec<(String, String)> = Vec::new();
-    collect_slot_restores(&func.body, &mut candidates, cc);
+    collect_slot_restores(&func.body, &mut candidates, names);
 
     let orphaned_slots: HashSet<String> = candidates
         .iter()
@@ -1024,7 +1013,7 @@ fn remove_orphaned_slot_epilogue_restores(func: &mut PreHirFunction) -> bool {
     }
 
     let mut changed = false;
-    remove_orphaned_slot_restores_from_stmts(&mut func.body, &orphaned_slots, &mut changed, cc);
+    remove_orphaned_slot_restores_from_stmts(&mut func.body, &orphaned_slots, &mut changed, names);
 
     if changed {
         // `count_var_definitions` sees only by-name writes. A slot whose
@@ -1053,12 +1042,12 @@ fn remove_orphaned_slot_epilogue_restores(func: &mut PreHirFunction) -> bool {
 /// later replaces every use of `rbx` with the original parameter, leaving the
 /// initial assignment dead and the register name undeclared in the output.
 pub fn remove_dead_callee_saved_param_loads(func: &mut PreHirFunction) -> bool {
-    let cc = func.calling_convention;
+    let names = &func.abi_register_names;
     let mut candidates: HashSet<String> = HashSet::default();
-    collect_callee_assign_targets_no_slot_rhs(&func.body, &mut candidates, cc);
+    collect_callee_assign_targets_no_slot_rhs(&func.body, &mut candidates, names);
 
     for b in &func.locals {
-        if is_callee_saved(&b.name, cc) {
+        if is_callee_saved(&b.name, names) {
             candidates.insert(b.name.clone());
         }
     }
@@ -1098,7 +1087,7 @@ pub fn remove_dead_callee_saved_param_loads(func: &mut PreHirFunction) -> bool {
 fn collect_callee_assign_targets_no_slot_rhs(
     stmts: &[PreHirStmt],
     out: &mut HashSet<String>,
-    cc: CallingConvention,
+    names: &AbiRegisterNames,
 ) {
     for stmt in stmts {
         match stmt {
@@ -1106,7 +1095,7 @@ fn collect_callee_assign_targets_no_slot_rhs(
                 lhs: PreHirLValue::Var(name),
                 rhs,
                 ..
-            } if is_callee_saved(name, cc) => {
+            } if is_callee_saved(name, names) => {
                 let rhs_is_slot =
                     var_name_through_cast(rhs).is_some_and(looks_like_stack_slot_name);
                 if !rhs_is_slot {
@@ -1118,20 +1107,20 @@ fn collect_callee_assign_targets_no_slot_rhs(
                 else_body,
                 ..
             } => {
-                collect_callee_assign_targets_no_slot_rhs(then_body, out, cc);
-                collect_callee_assign_targets_no_slot_rhs(else_body, out, cc);
+                collect_callee_assign_targets_no_slot_rhs(then_body, out, names);
+                collect_callee_assign_targets_no_slot_rhs(else_body, out, names);
             }
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
             | PreHirStmt::For { body, .. } => {
-                collect_callee_assign_targets_no_slot_rhs(body, out, cc);
+                collect_callee_assign_targets_no_slot_rhs(body, out, names);
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    collect_callee_assign_targets_no_slot_rhs(&case.body, out, cc);
+                    collect_callee_assign_targets_no_slot_rhs(&case.body, out, names);
                 }
-                collect_callee_assign_targets_no_slot_rhs(default, out, cc);
+                collect_callee_assign_targets_no_slot_rhs(default, out, names);
             }
             _ => {}
         }
@@ -1232,12 +1221,12 @@ fn remove_dead_callee_assigns_from_stmts(
 /// it. `defuse_dead_assignment_pass` does not cover this because it only
 /// considers temp-like names, and these destinations are named locals.
 pub fn remove_entry_register_spills(func: &mut PreHirFunction) -> bool {
-    let cc = func.calling_convention;
+    let names = &func.abi_register_names;
     // Callee-saved registers with no definition anywhere: their only value is
     // the one they held on entry.
     let mut undefined_regs: HashSet<String> = HashSet::default();
     for b in &func.locals {
-        if is_callee_saved(&b.name, cc) && count_var_definitions(&func.body, &b.name) == 0 {
+        if is_callee_saved(&b.name, names) && count_var_definitions(&func.body, &b.name) == 0 {
             undefined_regs.insert(b.name.clone());
         }
     }
@@ -1444,6 +1433,7 @@ mod tests {
     #[test]
     fn orphaned_slot_restore_keeps_the_declaration_of_an_address_taken_slot() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::SystemVAmd64, None),
             name: "f".to_owned(),
             calling_convention: CallingConvention::SystemVAmd64,
             locals: vec![reg_binding("local_68"), reg_binding("p")],
@@ -1459,6 +1449,7 @@ mod tests {
 
         // Not address-taken: the declaration goes with the restore.
         let mut plain = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::SystemVAmd64, None),
             name: "g".to_owned(),
             calling_convention: CallingConvention::SystemVAmd64,
             locals: vec![reg_binding("local_68")],
@@ -1489,6 +1480,89 @@ mod tests {
             lhs: PreHirLValue::Var(dst.to_owned()),
             rhs,
         }
+    }
+
+    fn facts(preserved: &[&str]) -> AbiRegisterNames {
+        AbiRegisterNames {
+            preserved: preserved.iter().map(|name| (*name).to_owned()).collect(),
+            ..AbiRegisterNames::default()
+        }
+    }
+
+    /// The preserved set the builder fills for `cc`: its callee-saved table
+    /// plus `return_target` (ARM `lr`, MIPS `ra`), when the convention has one.
+    fn facts_for(cc: CallingConvention, return_target: Option<&str>) -> AbiRegisterNames {
+        let mut names = facts(cc.callee_saved_register_names());
+        names.preserved.extend(return_target.map(str::to_owned));
+        names
+    }
+
+    /// MIPS O32 `sw ra, 4(sp); sw s8, 0(sp)` lowered to slot stores no
+    /// statement reads: `ra` is the return address and `s8` is preserved, so
+    /// the pair is frame scaffold.
+    #[test]
+    fn removes_a_mips_ra_and_s8_entry_save() {
+        let mut func = PreHirFunction {
+            name: "callee6".to_owned(),
+            calling_convention: CallingConvention::Mips32,
+            abi_register_names: facts_for(CallingConvention::Mips32, Some("ra")),
+            locals: vec![reg_binding("local_4"), reg_binding("local_8")],
+            body: vec![
+                spill_assign("local_4", PreHirExpr::Var("ra".to_owned())),
+                spill_assign("local_8", PreHirExpr::Var("s8".to_owned())),
+                PreHirStmt::Return(Some(PreHirExpr::Var("a0".to_owned())), Default::default()),
+            ],
+            ..Default::default()
+        };
+        assert!(remove_entry_stack_scaffold_stores(&mut func));
+        assert_eq!(
+            func.body,
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("a0".to_owned())),
+                Default::default()
+            )]
+        );
+    }
+
+    /// PowerPC `r4` and `r5` carry arguments 2 and 3; a variadic prologue
+    /// spills them to the register save area, which `va_arg` reads through a
+    /// pointer, never by slot name. They are not callee-saved, so the spill
+    /// is no frame scaffold.
+    #[test]
+    fn keeps_a_ppc32_argument_register_spill() {
+        let body = vec![
+            spill_assign("local_8", PreHirExpr::Var("r4".to_owned())),
+            spill_assign("local_c", PreHirExpr::Var("r5".to_owned())),
+            PreHirStmt::Return(Some(PreHirExpr::Var("r3".to_owned())), Default::default()),
+        ];
+        let mut func = PreHirFunction {
+            name: "vlog".to_owned(),
+            calling_convention: CallingConvention::PowerPc32,
+            abi_register_names: facts_for(CallingConvention::PowerPc32, Some("lr")),
+            locals: vec![reg_binding("local_8"), reg_binding("local_c")],
+            body: body.clone(),
+            ..Default::default()
+        };
+        assert!(!remove_entry_stack_scaffold_stores(&mut func));
+        assert_eq!(func.body, body);
+    }
+
+    /// Without ABI facts no register is known to be preserved: every save
+    /// stays rather than one being guessed from another architecture.
+    #[test]
+    fn unknown_facts_keep_every_save() {
+        let body = vec![
+            spill_assign("home_0", PreHirExpr::Var("r15".to_owned())),
+            PreHirStmt::Return(None, Default::default()),
+        ];
+        let mut func = PreHirFunction {
+            name: "unknown".to_owned(),
+            abi_register_names: AbiRegisterNames::default(),
+            body: body.clone(),
+            ..Default::default()
+        };
+        assert!(!remove_entry_stack_scaffold_stores(&mut func));
+        assert_eq!(func.body, body);
     }
 
     fn reg_binding(name: &str) -> PreHirBinding {
@@ -1539,6 +1613,7 @@ mod tests {
             Default::default(),
         ));
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::Arm32, Some("lr")),
             name: "memset".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("mult_addr"), reg_binding("sp")],
@@ -1567,6 +1642,7 @@ mod tests {
         ));
         let before = body.len();
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::Arm32, Some("lr")),
             name: "vprintf".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("mult_addr"), reg_binding("sp")],
@@ -1588,6 +1664,7 @@ mod tests {
         ));
         let before = body.len();
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::Arm32, Some("lr")),
             name: "escapes".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("mult_addr"), reg_binding("sp")],
@@ -1603,6 +1680,7 @@ mod tests {
     #[test]
     fn removes_entry_frame_register_spill_overwritten_before_read() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "count_bits".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("rbp"), reg_binding("local_8")],
@@ -1634,6 +1712,7 @@ mod tests {
     #[test]
     fn keeps_entry_register_spill_whose_destination_is_read() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "keeps".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("rbp"), reg_binding("local_8")],
@@ -1655,6 +1734,7 @@ mod tests {
     #[test]
     fn keeps_frame_relative_address_computation() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "addr".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("rbp"), reg_binding("xVar10")],
@@ -1685,6 +1765,7 @@ mod tests {
     #[test]
     fn keeps_spill_of_a_register_the_function_defines() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "defined".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("rbx"), reg_binding("local_8")],
@@ -1705,6 +1786,7 @@ mod tests {
     #[test]
     fn treats_a_for_initializer_as_an_overwrite() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "loop_init".to_owned(),
             int_param_offsets: Vec::new(),
             locals: vec![reg_binding("ebp"), reg_binding("local_4")],
@@ -1731,6 +1813,7 @@ mod tests {
     #[test]
     fn removes_contiguous_entry_stack_scaffold_stores() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -1751,6 +1834,7 @@ mod tests {
     #[test]
     fn removes_aarch64_sp_based_entry_callee_saved_scaffold() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -1798,6 +1882,7 @@ mod tests {
     #[test]
     fn removes_aarch64_entry_stack_alias_callee_saved_scaffold() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -1838,6 +1923,7 @@ mod tests {
     #[test]
     fn removes_arm32_uvar_stack_alias_callee_saved_scaffold() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -1898,6 +1984,7 @@ mod tests {
     #[test]
     fn keeps_entry_stack_alias_when_used_after_prefix() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -1929,6 +2016,7 @@ mod tests {
     #[test]
     fn removes_contiguous_entry_stack_slot_callee_saved_saves() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -1957,6 +2045,7 @@ mod tests {
     #[test]
     fn keeps_live_stack_slot_initializers_after_callee_saved_prefix() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -1991,6 +2080,7 @@ mod tests {
     #[test]
     fn removes_entry_stack_slot_callee_saved_saves_inside_entry_block() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![PreHirStmt::Block(
@@ -2024,6 +2114,7 @@ mod tests {
     #[test]
     fn keeps_entry_stack_slot_initializers_without_callee_saved_evidence() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2050,6 +2141,7 @@ mod tests {
         // follows it inside the entry block, and the spill's only reads are
         // statements *after* that block.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "spill_then_use_after_block".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2090,6 +2182,7 @@ mod tests {
     #[test]
     fn keeps_non_entry_and_non_scaffold_stores() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2124,6 +2217,7 @@ mod tests {
     #[test]
     fn removes_orphaned_slot_epilogue_restore_with_uppercase_register() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "fill_matrix".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2155,6 +2249,7 @@ mod tests {
         // home_0 has no definition — its prologue save was already stripped.
         // `rbx = home_0` is an orphaned epilogue restore and should be removed.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2184,6 +2279,7 @@ mod tests {
     fn removes_multiple_orphaned_slot_restores() {
         // Both home_0 and home_8 have no definitions (prologue saves stripped).
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2224,6 +2320,7 @@ mod tests {
     fn keeps_slot_restore_when_slot_has_definition() {
         // home_0 IS defined in the body — not orphaned, must NOT be removed.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2257,6 +2354,7 @@ mod tests {
     fn removes_orphaned_slot_restore_inside_nested_block() {
         // Orphaned restores inside nested blocks are also removed.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2305,6 +2403,7 @@ mod tests {
     fn removes_dead_undeclared_callee_saved_assignment() {
         // rbx = param_3  but rbx has no binding and is never read → remove.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2326,6 +2425,7 @@ mod tests {
     fn keeps_live_callee_saved_assignment_that_is_read() {
         // rsi = param_2, but rsi IS read in the condition → keep.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2350,6 +2450,7 @@ mod tests {
         // rbx = param_3, rbx IS declared in locals but is never read.
         // The new strategy: 0 rvalue uses → remove assignment AND binding.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
@@ -2383,6 +2484,7 @@ mod tests {
         // rbx has already been deleted from body, but remains in locals.
         // It has 0 rvalue uses and should be pruned.
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "fill_matrix".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![PreHirStmt::Return(None, Default::default())],
@@ -2406,6 +2508,7 @@ mod tests {
     #[test]
     fn keeps_sysv_rdi_rsi_entry_stores() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::SystemVAmd64, None),
             name: "sysv_func".to_owned(),
             calling_convention: CallingConvention::SystemVAmd64,
             body: vec![
@@ -2432,6 +2535,7 @@ mod tests {
             ty: u64_ty(),
         };
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test_call".to_owned(),
             body: vec![
                 PreHirStmt::Assign {
@@ -2458,6 +2562,7 @@ mod tests {
     #[test]
     fn keeps_unoverwritten_entry_register_spill() {
         let mut func = PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::WindowsX64, None),
             name: "test_unoverwritten".to_owned(),
             body: vec![
                 PreHirStmt::Assign {

@@ -43,7 +43,7 @@ Supporting modules:
   observations over the scalar contract every evaluator implements.
 
 Used by `fission-cli` (`verify`, `call`, and the shared emulator harness in
-`src/cli/oneshot/`) and `fission-quotient` (`EmulatorHarness`, `call_sites`).
+`src/cli/oneshot/`).
 
 ## Testing
 

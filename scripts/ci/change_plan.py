@@ -13,6 +13,7 @@ from pathlib import Path
 from gate_registry import path_flags, resolve
 
 SHA = re.compile(r"[0-9a-f]{40}")
+TEST_SOURCE = re.compile(r"crates/[^/]+/(?:tests|benches)/.+\.rs")
 SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
@@ -104,12 +105,33 @@ SWEEP = (
 # or the job that tests it, changes.
 SCCACHE_FALLBACK = (".github/actions/setup-sccache/", ".github/workflows/ci.yml")
 
+# What xtask/src/preflight.rs mirrors: the Fast Gate workflows it reads and
+# the scripts its checks invoke. xtask's tests fail when one drifts.
+PREFLIGHT_MIRRORS = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-lint-format.yml",
+    ".github/workflows/reusable-run-tests.yml", "scripts/ci/",
+)
+# The CI files each Rust lane is made of: a change to one runs that lane, a
+# change to any other CI file does not. test_change_plan.py follows ci.yml and
+# fails when a lane uses a file its list does not name.
+TEST_LANE = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-run-tests.yml",
+    ".github/actions/setup-utils/", ".github/actions/setup-sccache/",
+    "scripts/ci/test_crates.sh", "scripts/ci/feature_suite.sh",
+    "scripts/ci/change_plan.py", "scripts/ci/select_affected_crates.py",
+    "scripts/ci/gate_registry.py", "scripts/ci/split_packages.py",
+)
+CLI_SMOKE = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-cli-smoke.yml",
+    ".github/actions/setup-utils/", ".github/actions/install-mingw/", ".github/scripts/",
+    ".github/actions/download-shared-debug-cli/", "scripts/ci/shared_debug_cli.py",
+)
+WASM = (".github/workflows/ci.yml", ".github/actions/setup-sccache/")
+
 
 DOC_CHECKS = (
     "docs/", "scripts/ci/check_docs.py", "scripts/ci/check_contract_schemas.py",
     "scripts/ci/doc-check-requirements.txt", "crates/fission-cli/", ".github/workflows/ci.yml",
-    # Its report is the payload `check_contract_schemas.py` validates.
-    "crates/fission-quotient/",
 )
 # The SLEIGH spec patch series (scripts/sleigh/patch_series.py replay) must still rebuild the
 # checked-in specs from the pristine snapshot.
@@ -121,6 +143,22 @@ REPLAY_CHECKS = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
     "crates/fission-decompiler/", "crates/fission-cspec/",
 )
+
+
+def is_test_source(path: str) -> bool:
+    """Rust source only its own crate's test or bench targets compile.
+
+    Not fixtures or examples: other crates' tests read those.
+    """
+    return bool(TEST_SOURCE.fullmatch(path)) and "/fixtures/" not in path
+
+
+def is_xtask_input(path: str) -> bool:
+    """Read by xtask's tests: what preflight mirrors, and the Lean proofs'
+    tools, which `cargo xtask formal` loads. No other crate's tests read
+    `formal/`, except fission-dir's ignored ones that formal.yml runs.
+    """
+    return path.startswith(PREFLIGHT_MIRRORS + ("formal/",)) and not path.endswith(".md")
 
 
 def git(*args: str) -> bytes:
@@ -192,6 +230,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         path in DEPENDENCY_SET or path.rsplit("/", 1)[-1] == "Cargo.toml" for path in paths
     )
     rust = False
+    built_rust = False  # Rust-lane paths other than test sources
     scripts = False
     workflows = False
     security = False
@@ -202,28 +241,36 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             security = True
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
-        elif path.startswith("scripts/"):
+        elif path.startswith("scripts/") or path.startswith("formal/") and not path.endswith(".md"):
             scripts = True
         elif path.startswith(("crates/", "utils/", ".cargo/")) or path in SHARED:
             rust = True
+            built_rust |= not is_test_source(path)
         elif not path.startswith(("docs/", "wiki/", ".github/ISSUE_TEMPLATE/")) and not path.endswith(".md"):
-            rust = True
+            rust = built_rust = True
     lane = "rust" if rust else "ci" if workflows or security else "scripts" if scripts else "docs"
     full = any(path in SHARED or path.startswith(".cargo/") for path in paths)
     before_merge = event in {"pull_request", "merge_group"}
     lanes = before_merge and any(path.startswith(PREMERGE) for path in paths)
+    # What can change a built program. The lanes below that only run one skip
+    # a change to test sources; those that run a crate's tests look at `paths`.
+    built = [path for path in paths if not is_test_source(path)]
     native = full or lanes or any(path.startswith(DEBUGGER) for path in paths)
-    decomp_corpus = lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in paths))
-    loader_fixtures = lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in paths))
-    verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in paths))
-    single_binary = lanes or before_merge and (full or any(path.startswith(SINGLE_BINARY) for path in paths))
+    decomp_corpus = lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in built))
+    loader_fixtures = lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in built))
+    verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in built))
+    single_binary = lanes or before_merge and (full or any(path.startswith(SINGLE_BINARY) for path in built))
     return lane, {
         "dispatch": event == "workflow_dispatch",
         "push": event == "push",
         "docs_match": any(path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths),
-        "replay_match": any(path.startswith(REPLAY_CHECKS) for path in paths),
+        "replay_match": any(path.startswith(REPLAY_CHECKS) for path in built),
         "sleigh_series_match": any(path.startswith(SLEIGH_SERIES) for path in paths),
         "rust": rust,
+        "built_rust": built_rust,
+        "test_lane_match": any(path.startswith(TEST_LANE) or is_xtask_input(path) for path in paths),
+        "cli_smoke_match": any(path.startswith(CLI_SMOKE) for path in paths),
+        "wasm_match": any(path.startswith(WASM) for path in paths),
         "security": security,
         "dependency_change": dependency_change,
         "non_docs": lane != "docs",

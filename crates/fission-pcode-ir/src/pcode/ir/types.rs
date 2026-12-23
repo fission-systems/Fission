@@ -118,6 +118,13 @@ pub enum PcodeOpcode {
     LzCount,
 
     Unknown,
+
+    /// A [`Self::CallOther`] whose operation only computes a value from its
+    /// operands; `inputs[0]` names the operation, as there. No specification
+    /// lifts it: a consumer that knows which user operations are values
+    /// renames them before analysis, so that none takes one for a call.
+    /// Declared last so that the other variants keep their numbers.
+    ValueUserOp,
 }
 
 /// Ghidra OpCode (1-based) to PcodeOpcode. Indices 0..=73; CPUI_COPY=1..CPUI_MAX=74.
@@ -206,6 +213,8 @@ fn rust_opcode_to_ghidra(o: PcodeOpcode) -> u32 {
         PcodeOpcode::Insert => 70, PcodeOpcode::Extract => 71,
         PcodeOpcode::PopCount => 72, PcodeOpcode::LzCount => 73,
         PcodeOpcode::Unknown => 0,
+        // Ghidra has no code of its own for it: it is a CALLOTHER.
+        PcodeOpcode::ValueUserOp => 9,
     }
 }
 
@@ -772,6 +781,11 @@ impl PcodeOpcode {
                 inputs: Range { min: 1, max: None },
                 category: ControlFlow,
             },
+            Self::ValueUserOp => PcodeShapeContract {
+                output: Required,
+                inputs: Range { min: 1, max: None },
+                category: DataFlow,
+            },
             Self::MultiEqual => PcodeShapeContract {
                 output: Required,
                 inputs: Range { min: 1, max: None },
@@ -813,6 +827,27 @@ impl PcodeOpcode {
 }
 
 impl PcodeOp {
+    /// The input this op copies unchanged into its output, if it is a copy:
+    /// `COPY x`, `x | 0`, `0 | x` or `x | x`. SLEIGH lowers MIPS and
+    /// LoongArch `move` as an or with the zero register and PowerPC `mr` as
+    /// an or of a register with itself, so a register move need not be a
+    /// `COPY`.
+    pub fn identity_copy_input(&self) -> Option<usize> {
+        match (self.opcode, self.inputs.as_slice()) {
+            (PcodeOpcode::Copy, [_]) => Some(0),
+            (PcodeOpcode::IntOr, [left, right]) => {
+                if right.is_zero() || left == right {
+                    Some(0)
+                } else if left.is_zero() {
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub fn validate_shape_at(
         &self,
         block_index: Option<u32>,
@@ -1282,6 +1317,59 @@ fn write_varnode(out: &mut Vec<u8>, vn: &Varnode) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_or_with_zero_or_with_itself_copies_its_other_input() {
+        let reg = |offset: u64| Varnode {
+            space_id: 2,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |opcode: PcodeOpcode, inputs: Vec<Varnode>| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output: Some(reg(0x78)),
+            inputs,
+            asm_mnemonic: None,
+        };
+        let (sp, r1) = (reg(0x74), reg(0x04));
+        let zero = Varnode::constant(0, 4);
+        assert_eq!(
+            op(PcodeOpcode::Copy, vec![sp.clone()]).identity_copy_input(),
+            Some(0)
+        );
+        assert_eq!(
+            op(PcodeOpcode::IntOr, vec![sp.clone(), zero.clone()]).identity_copy_input(),
+            Some(0)
+        );
+        assert_eq!(
+            op(PcodeOpcode::IntOr, vec![zero.clone(), sp.clone()]).identity_copy_input(),
+            Some(1)
+        );
+        assert_eq!(
+            op(PcodeOpcode::IntOr, vec![r1.clone(), r1.clone()]).identity_copy_input(),
+            Some(0)
+        );
+        assert_eq!(
+            op(PcodeOpcode::IntOr, vec![sp.clone(), r1]).identity_copy_input(),
+            None
+        );
+        assert_eq!(
+            op(
+                PcodeOpcode::IntOr,
+                vec![sp.clone(), Varnode::constant(1, 4)]
+            )
+            .identity_copy_input(),
+            None
+        );
+        assert_eq!(
+            op(PcodeOpcode::IntAdd, vec![sp, zero]).identity_copy_input(),
+            None
+        );
+    }
 
     #[test]
     fn test_opcode_parse() {

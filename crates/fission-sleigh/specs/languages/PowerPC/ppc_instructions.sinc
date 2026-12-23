@@ -2112,7 +2112,7 @@
 {
 	D = *:8(dPlusRaOrZeroAddress);
 }
-
+@ifndef IS_ISA
 #ldarx r0,r0,r0	 0x7c 00 00 a8
 :ldarx D,RA_OR_ZERO,B	is OP=31 & D & RA_OR_ZERO & B & XOP_1_10=84 & BIT_0=0
 {
@@ -2120,7 +2120,7 @@
 	RESERVE = 1;
 	D = *:8(ea);
 }
-
+@endif
 #ldu	r0,8(r2)	0xe8 02 00 09
 :ldu	D,dsPlusRaAddress	is $(NOTVLE) & OP=58 & D & dsPlusRaAddress & A & BITS_0_1=1
 {

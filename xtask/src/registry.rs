@@ -92,7 +92,6 @@ const COMMANDS: &[Spec] = &[
         "read_only",
         AgentEvidence
     ),
-    spec!("corpus", "corpus check", "read_only", Qualification),
     spec!(
         "coverage",
         "coverage summary --lcov FILE --threshold PERCENT [--format text|json]",
@@ -359,7 +358,7 @@ fn recordable(name: &str, args: &[String]) -> bool {
         "ci" => first == Some("diagnose"),
         "arch" => first == Some("matrix"),
         "cache" => first == Some("stats"),
-        "contract" | "corpus" => first == Some("check"),
+        "contract" => first == Some("check"),
         "dashboard" => first == Some("summary"),
         "repro" => first == Some("plan"),
         "workspace" => first == Some("status"),
@@ -634,7 +633,7 @@ mod tests {
             assert!(spec.usage.starts_with(spec.name));
             assert!(find(spec.name).is_some());
         }
-        assert_eq!(COMMANDS.len(), 37);
+        assert_eq!(COMMANDS.len(), 36);
     }
 
     #[test]

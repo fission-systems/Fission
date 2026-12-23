@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from change_plan import PREMERGE, TEST_LANE, is_test_source, is_xtask_input
 from gate_registry import package_flags
 
 
@@ -29,14 +30,6 @@ WORKSPACE_WIDE_PATHS = {
     "rust-toolchain",
     "rust-toolchain.toml",
 }
-
-
-# What xtask/src/preflight.rs mirrors: the Fast Gate workflows it reads and
-# the scripts its checks invoke.
-PREFLIGHT_MIRRORS = (
-    ".github/workflows/ci.yml", ".github/workflows/reusable-lint-format.yml",
-    ".github/workflows/reusable-run-tests.yml", "scripts/ci/",
-)
 
 
 def affected_packages(
@@ -64,13 +57,17 @@ def affected_packages(
                 reverse_dependencies[dependency_name].add(package["name"])
 
     owners: set[str] = set()
+    # Crates whose own test sources changed: no dependent compiles those.
+    tested: set[str] = set()
+    test_lane = False
     full_workspace = False
-    # `cargo xtask preflight` replays these files' CI steps, and its tests
+    # `cargo xtask formal` loads the Python under formal/, and
+    # `cargo xtask preflight` replays the other files' CI steps, and its tests
     # fail when a step drifts from what it runs (#1541 added an env var to the
     # nextest step; only the merge queue noticed). Added to, not instead of,
     # whatever else the change selects.
-    preflight = "xtask" in packages and any(
-        path.strip().removeprefix("./").startswith(PREFLIGHT_MIRRORS) for path in changed_paths
+    xtask = "xtask" in packages and any(
+        is_xtask_input(path.strip().removeprefix("./")) for path in changed_paths
     )
 
     for raw_path in changed_paths:
@@ -81,6 +78,8 @@ def affected_packages(
         if path in WORKSPACE_WIDE_PATHS or path.startswith(".cargo/"):
             full_workspace = True
             continue
+
+        test_lane |= path.startswith(TEST_LANE + PREMERGE)
 
         if path.startswith("crates/fission-sleigh/specs/"):
             # The SLEIGH spec source (crate fission-sleigh-specs) is compiled
@@ -99,14 +98,14 @@ def affected_packages(
         ]
         if matching_dirs:
             owner_dir = max(matching_dirs, key=len)
-            owners.add(manifest_dirs[owner_dir])
+            (tested if is_test_source(path) else owners).add(manifest_dirs[owner_dir])
             continue
 
         if path.startswith(("utils/", "crates/")):
             # Unknown checked-in resources or a deleted/new crate need the broad
             # workspace lane until an owner mapping is added here.
             full_workspace = True
-        elif path.startswith((".github/", "docs/", "wiki/", "scripts/", "benchmark/", "vendor/")) or path.endswith(".md"):
+        elif path.startswith((".github/", "docs/", "wiki/", "scripts/", "benchmark/", "vendor/", "formal/")) or path.endswith(".md"):
             continue
         else:
             # Unknown paths are rust-adjacent in the lane classifier. Preserve
@@ -115,7 +114,7 @@ def affected_packages(
 
     if full_workspace:
         selected = set(packages)
-    elif owners:
+    elif owners or tested:
         selected = set(owners)
         pending = list(owners)
         while pending:
@@ -123,28 +122,47 @@ def affected_packages(
             for dependent in reverse_dependencies[dependency] - selected:
                 selected.add(dependent)
                 pending.append(dependent)
+        selected |= tested
+    elif xtask and not test_lane:
+        # CI scripts no Rust lane runs, or Lean proofs: only xtask's tests read them.
+        selected = set()
     else:
         # A Rust lane without a crate or resource owner retains the previous
         # core package floor. Unknown paths are handled by full_workspace.
         selected = CORE_FALLBACK & set(packages)
 
-    if preflight:
+    if xtask:
         selected.add("xtask")
     return selected
 
 
 # Splitting nextest over two Linux jobs pays only where the tests, not their
-# compilation, take the time. In 25 Fast Gate core jobs (2026-12-01/02) every
-# run whose tests took 290-513 s selected fission-cli with at least 7 other
-# packages (its CLI, quotient and fission-dir integration suites); every set
-# without fission-cli ran its tests in 18-32 s, where a second job only
-# compiles the same tests again.
-PARTITION_MIN_PACKAGES = 8
+# compilation, take the time, and that follows fission-cli (its CLI, quotient
+# and fission-dir integration suites), not the number of packages. In 72 core
+# jobs of 2026-12-20/22, unsplit sets of 4 to 7 packages with fission-cli ran
+# their tests in 396-458 s (medians) after 238-300 s of compiling; sets without
+# it ran theirs in 79 s, where a second job only compiles the same tests again.
+#
+# Large sets get three jobs, each with its own packages (split_packages.py), so
+# the compilation is divided too. That needs enough work outside fission-cli,
+# which cannot be divided. Simulated from unit timings and test times of
+# 2026-12-22 for every set that a change to one crate selects, with all or none
+# of the selected libraries cached, the slowest of three package parts finishes
+# 29 to 146 s before the slowest of two count parts at 10 and 11 packages, and
+# 16 to 209 s before the slowest of three count parts at 14 to 31. Sets of 7 and
+# 8 gain 10 to 101 s for a third job, smaller ones can lose a minute.
+THREE_WAY_MIN_PACKAGES = 10
 
 
 def test_partitions(selected: set[str]) -> int:
-    """Number of nextest partitions for the selected packages (1 or 2)."""
-    return 2 if "fission-cli" in selected and len(selected) >= PARTITION_MIN_PACKAGES else 1
+    """Number of core test jobs for the selected packages (1 to 3).
+
+    Each value above 1 needs its row in the matrix of
+    .github/workflows/reusable-run-tests.yml.
+    """
+    if "fission-cli" not in selected:
+        return 1
+    return 3 if len(selected) >= THREE_WAY_MIN_PACKAGES else 2
 
 
 def main() -> int:

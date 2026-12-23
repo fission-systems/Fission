@@ -522,9 +522,10 @@ pub(super) fn peel_simple_deref_target(expr: &HirExpr) -> Option<&str> {
     match expr {
         // `*&g` is `g` itself, not `*g`, which reads through `g`'s value.
         // A same-width access was already spelled `g` by global symbol
-        // recovery; what reaches here reads part of `g`, and keeps its cast.
-        HirExpr::AddressOfGlobal(_) => None,
-        HirExpr::Var(name) | HirExpr::AddressOfLocal(name) => Some(name),
+        // recovery; what reaches here reads part of `g`, or its bits under
+        // another type, and keeps its cast. The same goes for a local.
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => None,
+        HirExpr::Var(name) => Some(name),
         HirExpr::Cast { expr, .. } => peel_simple_deref_target(expr),
         HirExpr::PtrOffset { base, offset } if *offset == 0 => peel_simple_deref_target(base),
         HirExpr::AggregateCopy { src, .. } => peel_simple_deref_target(src),
