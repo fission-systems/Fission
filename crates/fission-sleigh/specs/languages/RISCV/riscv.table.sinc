@@ -603,6 +603,11 @@ define pcodeop ecall;
 define pcodeop fence;
 define pcodeop fence.i;
 
+# Fission: fused multiply-add and rounding to integral
+# a * b + c and a * b - c, rounded once
+define pcodeop fused_multiply_add;
+define pcodeop fused_multiply_sub;
+
 
 # possible tokens:  r0711 r1519 r2024 r2731 cr0206 cr0711 cd0711
 rs1: r1519 is r1519  { export r1519; }
@@ -671,7 +676,9 @@ macro fassignS(dest, src) {
 @if FPSIZE == "32"
 	dest = src;
 @else
-	dest = zext(src);
+	# Fission: NaN boxing, the upper bits are all 1s
+	dest[0,32] = src;
+	dest[32,32] = 0xffffffff;
 @endif
 }
 

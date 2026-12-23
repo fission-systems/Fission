@@ -23,45 +23,14 @@
 #   sparc64      The SPARC Architecture Manual, Version 9 (appendix A)
 
 # riscv64
-riscv64 flw f0 fission D "NaN Boxing": a narrower transfer into f registers writes all 1s to the upper bits
-riscv64 fmv.w.x f0 fission D "NaN Boxing": a narrower transfer into f registers writes all 1s to the upper bits
-riscv64 fadd.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fsub.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fmul.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fdiv.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fsqrt.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fsgnj.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fsgnjn.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fsgnjx.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fmax.s f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fcvt.s.d f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fcvt.s.w f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fcvt.s.wu f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fcvt.s.l f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fcvt.s.lu f0 fission D "NaN Boxing": any operation that writes a narrower result writes all 1s to the upper bits
-riscv64 fmin.s f0 fission D "NaN Boxing" as above; F "Computational Instructions": -0.0 is less than +0.0
+riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
+riscv64 fmin.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmax.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmin.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fmadd.s f0 fission D "NaN Boxing" as above; F: fused multiply-add rounds once
-riscv64 fmsub.s f0 fission D "NaN Boxing" as above; F: fused multiply-add rounds once
-riscv64 fnmadd.s f0 fission D "NaN Boxing" as above; F: fused multiply-add rounds once
-riscv64 fnmsub.s f0 fission D "NaN Boxing" as above; F: fused multiply-add rounds once
-riscv64 fmadd.d f0 fission F "Computational Instructions": fused multiply-add rounds once
-riscv64 fmsub.d f0 fission F "Computational Instructions": fused multiply-add rounds once
-riscv64 fnmadd.d f0 fission F "Computational Instructions": fused multiply-add rounds once
-riscv64 fnmsub.d f0 fission F "Computational Instructions": fused multiply-add rounds once
 riscv64 fclass.s r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
 riscv64 fclass.d r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
 
 # loongarch64
-loongarch64 fmadd.s f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
-loongarch64 fmadd.d f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
-loongarch64 fmsub.s f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
-loongarch64 fmsub.d f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
-loongarch64 fnmadd.s f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
-loongarch64 fnmadd.d f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
-loongarch64 fnmsub.s f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
-loongarch64 fnmsub.d f0 fission FMADD: FP32/FP64_fusedMultiplyAdd rounds once
 loongarch64 fmax.s f0,f0~nan fission FMAX/FMIN: maxNum/minNum return the number when one operand is a NaN (the sign for +0 against -0 is open); of two NaNs, the one in fj ("Non-numerical Result of Instructions")
 loongarch64 fmax.d f0,f0~nan fission FMAX/FMIN: maxNum/minNum return the number when one operand is a NaN (the sign for +0 against -0 is open); of two NaNs, the one in fj ("Non-numerical Result of Instructions")
 loongarch64 fmin.s f0,f0~nan fission FMAX/FMIN: maxNum/minNum return the number when one operand is a NaN (the sign for +0 against -0 is open); of two NaNs, the one in fj ("Non-numerical Result of Instructions")
@@ -74,24 +43,16 @@ loongarch64 fcmp.cne.s r0 fission FCMP condition table: CNE and SNE are "GT LT",
 loongarch64 fcmp.cne.d r0 fission FCMP condition table: CNE and SNE are "GT LT", false for unordered operands
 loongarch64 fcmp.sne.s r0 fission FCMP condition table: CNE and SNE are "GT LT", false for unordered operands
 loongarch64 fcmp.sne.d r0 fission FCMP condition table: CNE and SNE are "GT LT", false for unordered operands
-loongarch64 frint.s f0 fission FRINT: a floating-point value rounded as FCSR.RM says; Fission goes through an integer
-loongarch64 frint.d f0 fission FRINT: a floating-point value rounded as FCSR.RM says; Fission goes through an integer
-loongarch64 ffint.s.l f0 fission FFINT.S.L: FP32_convertFromInt(FR[fj], SINT64)
-loongarch64 ftint.w.s r0 fission FTINT: rounds as FCSR.RM says (here to nearest even); Volume 1 does not state the out-of-range result
-loongarch64 ftint.w.d r0 fission FTINT: rounds as FCSR.RM says (here to nearest even); Volume 1 does not state the out-of-range result
-loongarch64 ftint.l.s r0 fission FTINT: rounds as FCSR.RM says (here to nearest even); Volume 1 does not state the out-of-range result
-loongarch64 ftint.l.d r0 fission FTINT: rounds as FCSR.RM says (here to nearest even); Volume 1 does not state the out-of-range result
-loongarch64 ftintrm.w.s r0 fission FTINTRM: rounds to negative infinity; the out-of-range result is not stated
-loongarch64 ftintrm.w.d r0 fission FTINTRM: rounds to negative infinity; the out-of-range result is not stated
-loongarch64 ftintrm.l.s r0 fission FTINTRM: rounds to negative infinity; the out-of-range result is not stated
-loongarch64 ftintrm.l.d r0 fission FTINTRM: rounds to negative infinity; the out-of-range result is not stated
-loongarch64 ftintrp.w.s r0 fission FTINTRP: rounds to positive infinity; the out-of-range result is not stated
-loongarch64 ftintrp.w.d r0 fission FTINTRP: rounds to positive infinity; the out-of-range result is not stated
-loongarch64 ftintrp.l.s r0 fission FTINTRP: rounds to positive infinity; the out-of-range result is not stated
-loongarch64 ftintrp.l.d r0 fission FTINTRP: rounds to positive infinity; the out-of-range result is not stated
-loongarch64 ftintrz.l.s r0 fission FTINTRZ.L.S: converts to a 64-bit integer; Fission keeps 32 bits
+loongarch64 ftint.w.s r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftint.w.d r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrm.w.s r0 undefined FTINTRM: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrm.w.d r0 undefined FTINTRM: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrp.w.s r0 undefined FTINTRP: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrp.w.d r0 undefined FTINTRP: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
 loongarch64 ftintrz.w.s r0 undefined FTINTRZ: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
 loongarch64 ftintrz.w.d r0 undefined FTINTRZ: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrne.w.s r0 undefined FTINTRNE: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrne.w.d r0 undefined FTINTRNE: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
 loongarch64 movcf2gr r0 fission MOVCF2GR: writes the lowest bit of rd "and clears the other bits"
 loongarch64 movcf2fr f0 undefined MOVCF2FR: writes the lowest bit of fd; the text does not say what the other bits become
 loongarch64 ldle.d r0 fission LDLE.D: loads a doubleword; Fission loads a byte
@@ -106,19 +67,12 @@ loongarch64 crc* refused unsupported no handler for the user operation the spec 
 loongarch64 fclass* refused unsupported no handler for the user operation the spec calls
 loongarch64 flogb* refused unsupported no handler for the user operation the spec calls
 loongarch64 fscaleb* refused unsupported no handler for the user operation the spec calls
-loongarch64 ftintrne* refused unsupported no handler for the user operation the spec calls
 
 # ppc64le
-ppc64le fmadd f0 fission 4.6.6.2 and 4.5.2: the product is not rounded before the addition
-ppc64le fmadds f0 fission 4.6.6.2 and 4.5.2: the product is not rounded before the addition
-ppc64le fmsub f0 fission 4.6.6.2 and 4.5.2: the product is not rounded before the addition
-ppc64le fmsubs f0 fission 4.6.6.2 and 4.5.2: the product is not rounded before the addition
-ppc64le fnmadd f0,f0~nan fission 4.6.6.2: the product is not rounded before the addition, and a QNaN result is not negated
-ppc64le fnmadds f0,f0~nan fission 4.6.6.2: the product is not rounded before the addition, and a QNaN result is not negated
-ppc64le fnmsub f0,f0~nan fission 4.6.6.2: the product is not rounded before the addition, and a QNaN result is not negated
-ppc64le fnmsubs f0,f0~nan fission 4.6.6.2: the product is not rounded before the addition, and a QNaN result is not negated
-ppc64le fctid f0,f0~nan fission 4.6.7.2: rounds as FPSCR.RN says (here to nearest even); Fission truncates
-ppc64le fctiw mem fission 4.6.7.2: rounds as FPSCR.RN says (here to nearest even); Fission truncates
+ppc64le fnmadd f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64le fnmadds f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64le fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64le fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64le lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
 ppc64le sradi. flags fission 3.3.14.2.1: Rc=1 sets CR0
 ppc64le popcnt* refused unsupported 3.3.13: the spec has no constructor
@@ -147,28 +101,6 @@ mips64 dsrlv r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 b
 mips64 dsrav r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
 mips64 ins.top r2 fission INS: the 32-bit result is sign-extended
 mips64 wsbh r0 fission WSBH: the 32-bit result is sign-extended
-mips64 cvt.w.s r0 fission CVT.L/CVT.W: rounds as FCSR.RM says; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 cvt.w.d r0 fission CVT.L/CVT.W: rounds as FCSR.RM says; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 cvt.l.s r0 fission CVT.L/CVT.W: rounds as FCSR.RM says; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 cvt.l.d r0 fission CVT.L/CVT.W: rounds as FCSR.RM says; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 cvt.w.s.rm* r0 fission CVT.L/CVT.W: rounds as FCSR.RM says; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 cvt.w.d.rm* r0 fission CVT.L/CVT.W: rounds as FCSR.RM says; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 round.w.s r0 fission ROUND: rounds to nearest even; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 round.w.d r0 fission ROUND: rounds to nearest even; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 round.l.s r0 fission ROUND: rounds to nearest even; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 round.l.d r0 fission ROUND: rounds to nearest even; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 trunc.w.s r0 fission TRUNC: rounds toward zero; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 trunc.w.d r0 fission TRUNC: rounds toward zero; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 trunc.l.s r0 fission TRUNC: rounds toward zero; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 trunc.l.d r0 fission TRUNC: rounds toward zero; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 ceil.w.s r0 fission CEIL: rounds up; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 ceil.w.d r0 fission CEIL: rounds up; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 ceil.l.s r0 fission CEIL: rounds up; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 ceil.l.d r0 fission CEIL: rounds up; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 floor.w.s r0 fission FLOOR: rounds down; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 floor.w.d r0 fission FLOOR: rounds down; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 floor.l.s r0 fission FLOOR: rounds down; NaN, infinity and out of range give 2^31-1 or 2^63-1
-mips64 floor.l.d r0 fission FLOOR: rounds down; NaN, infinity and out of range give 2^31-1 or 2^63-1
 mips64 nmadd.s f0 fission NMADD.fmt/NMSUB.fmt: fd = -((fs * ft) +- fr)
 mips64 nmsub.s f0 fission NMADD.fmt/NMSUB.fmt: fd = -((fs * ft) +- fr)
 mips64 recip.s f0 fission RECIP.fmt: 1.0 / fs within one ulp
