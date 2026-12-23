@@ -299,13 +299,13 @@ fn elf_os_requires_linux_evidence() {
     header[4] = 2; // 64-bit
     header[5] = 1; // little-endian
     header[7] = 3; // ELFOSABI_LINUX
-    assert_eq!(elf_linux_os(&header, None), Some("linux"));
+    assert_eq!(elf_linux_os(&header, None, []), Some("linux"));
 
     header[7] = 9; // FreeBSD
-    assert_eq!(elf_linux_os(&header, None), None);
+    assert_eq!(elf_linux_os(&header, None, []), None);
 
     header[7] = 0; // SYSV: ambiguous without a Linux ABI tag note
-    assert_eq!(elf_linux_os(&header, None), None);
+    assert_eq!(elf_linux_os(&header, None, []), None);
     let mut note = Vec::new();
     note.extend_from_slice(&4u32.to_le_bytes()); // namesz
     note.extend_from_slice(&16u32.to_le_bytes()); // descsz
@@ -315,10 +315,32 @@ fn elf_os_requires_linux_evidence() {
     note.extend_from_slice(&3u32.to_le_bytes());
     note.extend_from_slice(&2u32.to_le_bytes());
     note.extend_from_slice(&0u32.to_le_bytes());
-    assert_eq!(elf_linux_os(&header, Some(&note)), Some("linux"));
+    assert_eq!(elf_linux_os(&header, Some(&note), []), Some("linux"));
     let mut freebsd_note = note.clone();
     freebsd_note[16..20].copy_from_slice(&3u32.to_le_bytes());
     header[7] = 0;
-    assert_eq!(elf_linux_os(&header, Some(&freebsd_note)), None);
-    assert_eq!(elf_linux_os(b"not an elf", Some(&note)), None);
+    assert_eq!(elf_linux_os(&header, Some(&freebsd_note), []), None);
+    assert_eq!(elf_linux_os(b"not an elf", Some(&note), []), None);
+}
+
+#[test]
+fn glibc_versions_identify_a_shared_library_as_linux() {
+    // A shared library is SYSV and has no ABI tag note.
+    let mut header = [0u8; 16];
+    header[..4].copy_from_slice(b"\x7fELF");
+    header[4] = 2; // 64-bit
+    header[5] = 1; // little-endian
+    let glibc = ["GLIBC_2.2.5", "GLIBC_2.14"];
+    assert_eq!(elf_linux_os(&header, None, glibc), Some("linux"));
+
+    // Another C library, or a library's own versions, are not evidence.
+    let other = ["LIBC", "ZLIB_1.2.9", "GLIBCXX_3.4", "FBSD_1.0"];
+    assert_eq!(elf_linux_os(&header, None, other), None);
+
+    // A note that does not name Linux wins over the versions.
+    assert_eq!(elf_linux_os(&header, Some(&[0; 32]), glibc), None);
+    // So does another OSABI.
+    header[7] = 9; // FreeBSD
+    assert_eq!(elf_linux_os(&header, None, glibc), None);
+    assert_eq!(elf_linux_os(b"not an elf", None, glibc), None);
 }
