@@ -830,10 +830,9 @@ pub fn normalize_function_body(body: &mut Vec<PreHirStmt>) {
 }
 
 /// Names a store through a pointer or a call may change without assigning them:
-/// locals whose address is taken, and file-scope storage.
+/// the locals an address reaches, and file-scope storage.
 fn names_memory_may_change(func: &PreHirFunction) -> HashSet<String> {
-    let mut names = HashSet::default();
-    crate::global_opt::collect_address_taken_in_func(func, &mut names);
+    let mut names = crate::analysis::exposure::exposed_locals(func);
     names.extend(super::global_storage_names());
     names
 }

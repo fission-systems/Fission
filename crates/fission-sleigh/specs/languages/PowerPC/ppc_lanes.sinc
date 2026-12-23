@@ -1,0 +1,220 @@
+# Fission: extended p-code operations (ADR 0036), and macros over them.
+define pcodeop lane_sext;
+define pcodeop lane_zext;
+define pcodeop lane_trunc;
+define pcodeop lane_sat_s;
+define pcodeop lane_sat_su;
+define pcodeop lane_sat_u;
+define pcodeop lane_add;
+define pcodeop lane_sub;
+define pcodeop lane_mul;
+define pcodeop lane_min_s;
+define pcodeop lane_min_u;
+define pcodeop lane_max_s;
+define pcodeop lane_max_u;
+define pcodeop lane_eq;
+define pcodeop lane_lt_s;
+define pcodeop lane_lt_u;
+define pcodeop lane_shl;
+define pcodeop lane_shr_u;
+define pcodeop lane_shr_s;
+define pcodeop lane_shlv;
+define pcodeop lane_shrv_u;
+define pcodeop lane_shrv_s;
+define pcodeop lane_add_pairs;
+define pcodeop lane_even;
+define pcodeop lane_odd;
+define pcodeop lane_interleave;
+define pcodeop lane_splat;
+define pcodeop lane_sign_mask;
+define pcodeop lane_expand_mask;
+define pcodeop lane_popcount;
+define pcodeop lane_clz;
+define pcodeop lane_lookup;
+define pcodeop carryless_multiply;
+
+# CR6 of a compare: bit 0 when it holds in every element, bit 2 when in none
+macro vectorCompareRecord(mask)
+{
+	local others:16 = ~mask;
+	cr6 = ((others == 0) << 3) | ((mask == 0) << 1);
+}
+
+# The larger of two singles. The first NaN wins, quieted, and +0 is above -0.
+macro vectorMaximumElement(d, a, b)
+{
+	local less:4 = -zext(a f< b);
+	local same:4 = -zext(a f== b);
+	local nana:4 = -zext(nan(a));
+	local nanb:4 = -zext(nan(b)) & ~nana;
+	local value:4 = (b & less) | (a & b & same) | (a & ~(less | same));
+	d = (value & ~(nana | nanb)) | (nana & (a | 0x400000)) | (nanb & (b | 0x400000));
+}
+
+macro vectorMinimumElement(d, a, b)
+{
+	local less:4 = -zext(b f< a);
+	local same:4 = -zext(a f== b);
+	local nana:4 = -zext(nan(a));
+	local nanb:4 = -zext(nan(b)) & ~nana;
+	local value:4 = (b & less) | ((a | b) & same) | (a & ~(less | same));
+	d = (value & ~(nana | nanb)) | (nana & (a | 0x400000)) | (nanb & (b | 0x400000));
+}
+
+# The bits mb to me of an element, counted from its top, round the end where mb > me
+macro vectorRotateMask(mask, control, lane, low)
+{
+	local tops:16 = lane_splat(low, lane);
+	local first:16 = lane_shr_u(control, 16:1, lane);
+	local last:16 = lane_shr_u(control, 8:1, lane);
+	first = first & tops;
+	last = last & tops;
+	local after:16 = lane_sub(tops, last, lane);
+	local ones:16 = lane_eq(control, control, lane);
+	local from:16 = lane_shrv_u(ones, first, lane);
+	local upto:16 = lane_shlv(ones, after, lane);
+	local wraps:16 = lane_lt_u(last, first, lane);
+	mask = (from & upto) | (wraps & (from | upto));
+}
+
+# Fission: Power ISA 2.05 to 3.0 (apply_powerpc_vsx_operations.py).
+
+# A float to an integer: truncated from low up to high, else one of three constants
+macro floatToInteger(d, x, low, high, below, above, isnan)
+{
+	d = (trunc(x) & -zext((x f>= low) & (x f< high))) | (below & -zext(x f< low)) | (above & -zext(x f>= high)) | (isnan & -zext(nan(x)));
+}
+macro doubleToSignedDoubleword(d, x)
+{
+	floatToInteger(d, x, 0xc3e0000000000000:8, 0x43e0000000000000:8, 0x8000000000000000:8, 0x7fffffffffffffff:8, 0x8000000000000000:8);
+}
+macro doubleToSignedWord(d, x)
+{
+	floatToInteger(d, x, 0xc1e0000000000000:8, 0x41e0000000000000:8, 0x80000000:4, 0x7fffffff:4, 0x80000000:4);
+}
+macro doubleToUnsignedWord(d, x)
+{
+	local wide:8 = 0;
+	floatToInteger(wide, x, 0:8, 0x41f0000000000000:8, 0:8, 0xffffffff:8, 0:8);
+	d = wide:4;
+}
+macro doubleToUnsignedDoubleword(d, x)
+{
+	local low:8 = 0;
+	local high:8 = 0;
+	floatToInteger(low, x, 0:8, 0x43e0000000000000:8, 0:8, 0:8, 0:8);
+	local rest:8 = x f- 0x43e0000000000000:8;
+	floatToInteger(high, rest, 0:8, 0x43e0000000000000:8, 0:8, 0x7fffffffffffffff:8, 0:8);
+	d = low | high | (-zext(x f>= 0x43e0000000000000:8) & 0x8000000000000000:8);
+}
+
+
+# To an integral value, a half away from zero
+macro roundAwaySingle(d, x)
+{
+	local size:4 = abs(x);
+	local whole:4 = round_to_integral(size, 1:1);
+	local more:4 = zext((size f- whole) f>= 0x3f000000:4);
+	local up:4 = int2float(more);
+	d = (whole f+ up) | (x & 0x80000000:4);
+}
+# -x, but a NaN as it is
+macro negateNumberSingle(d, x)
+{
+	d = x ^ (zext(!nan(x)) << 31);
+}
+
+# May a / b, or the square root of b, need more than the estimate and its refinement?
+# `special` and `general` are the flags fe and fg of the manual, and are only ever set.
+macro testDivideSingle(special, general, a, b)
+{
+	local ea:4 = (a >> 23) & 0xff:4;
+	local eb:4 = (b >> 23) & 0xff:4;
+	local difference:4 = ea - eb;
+	local far:1 = (difference s>= 127) | (difference s<= -125) | (ea <= 24);
+	special = special | (ea == 0xff:4) | (eb <= 1) | (eb >= 252) | ((a f!= 0) & far);
+	general = general | ((a << 1) == (0x7f800000:4 << 1)) | ((b << 1) == (0x7f800000:4 << 1)) | (eb == 0);
+}
+macro testSquareRootSingle(special, general, b)
+{
+	local eb:4 = (b >> 23) & 0xff:4;
+	special = special | (b s< 0) | (eb == 0xff:4) | (eb <= 24);
+	general = general | ((b << 1) == (0x7f800000:4 << 1)) | (eb == 0);
+}
+
+# maxNum and minNum: a number over a quiet NaN, a signaling NaN over both, +0 above -0
+macro numberMaximumSingle(d, a, b)
+{
+	local signala:4 = -zext(nan(a) & ((a & 0x400000:4) == 0));
+	local signalb:4 = -zext(nan(b) & ((b & 0x400000:4) == 0)) & ~signala;
+	local second:4 = -zext((a f< b) | (nan(a) & !nan(b)));
+	local same:4 = -zext(a f== b);
+	local value:4 = (b & second) | (a & b & same) | (a & ~(second | same));
+	d = (value & ~(signala | signalb)) | (signala & (a | 0x400000:4)) | (signalb & (b | 0x400000:4));
+}
+
+# maxNum and minNum: a number over a quiet NaN, a signaling NaN over both, +0 above -0
+macro numberMinimumSingle(d, a, b)
+{
+	local signala:4 = -zext(nan(a) & ((a & 0x400000:4) == 0));
+	local signalb:4 = -zext(nan(b) & ((b & 0x400000:4) == 0)) & ~signala;
+	local second:4 = -zext((b f< a) | (nan(a) & !nan(b)));
+	local same:4 = -zext(a f== b);
+	local value:4 = (b & second) | ((a | b) & same) | (a & ~(second | same));
+	d = (value & ~(signala | signalb)) | (signala & (a | 0x400000:4)) | (signalb & (b | 0x400000:4));
+}
+
+# To an integral value, a half away from zero
+macro roundAwayDouble(d, x)
+{
+	local size:8 = abs(x);
+	local whole:8 = round_to_integral(size, 1:1);
+	local more:8 = zext((size f- whole) f>= 0x3fe0000000000000:8);
+	local up:8 = int2float(more);
+	d = (whole f+ up) | (x & 0x8000000000000000:8);
+}
+# -x, but a NaN as it is
+macro negateNumberDouble(d, x)
+{
+	d = x ^ (zext(!nan(x)) << 63);
+}
+
+# May a / b, or the square root of b, need more than the estimate and its refinement?
+# `special` and `general` are the flags fe and fg of the manual, and are only ever set.
+macro testDivideDouble(special, general, a, b)
+{
+	local ea:8 = (a >> 52) & 0x7ff:8;
+	local eb:8 = (b >> 52) & 0x7ff:8;
+	local difference:8 = ea - eb;
+	local far:1 = (difference s>= 1023) | (difference s<= -1021) | (ea <= 53);
+	special = special | (ea == 0x7ff:8) | (eb <= 1) | (eb >= 2044) | ((a f!= 0) & far);
+	general = general | ((a << 1) == (0x7ff0000000000000:8 << 1)) | ((b << 1) == (0x7ff0000000000000:8 << 1)) | (eb == 0);
+}
+macro testSquareRootDouble(special, general, b)
+{
+	local eb:8 = (b >> 52) & 0x7ff:8;
+	special = special | (b s< 0) | (eb == 0x7ff:8) | (eb <= 53);
+	general = general | ((b << 1) == (0x7ff0000000000000:8 << 1)) | (eb == 0);
+}
+
+# maxNum and minNum: a number over a quiet NaN, a signaling NaN over both, +0 above -0
+macro numberMaximumDouble(d, a, b)
+{
+	local signala:8 = -zext(nan(a) & ((a & 0x8000000000000:8) == 0));
+	local signalb:8 = -zext(nan(b) & ((b & 0x8000000000000:8) == 0)) & ~signala;
+	local second:8 = -zext((a f< b) | (nan(a) & !nan(b)));
+	local same:8 = -zext(a f== b);
+	local value:8 = (b & second) | (a & b & same) | (a & ~(second | same));
+	d = (value & ~(signala | signalb)) | (signala & (a | 0x8000000000000:8)) | (signalb & (b | 0x8000000000000:8));
+}
+
+# maxNum and minNum: a number over a quiet NaN, a signaling NaN over both, +0 above -0
+macro numberMinimumDouble(d, a, b)
+{
+	local signala:8 = -zext(nan(a) & ((a & 0x8000000000000:8) == 0));
+	local signalb:8 = -zext(nan(b) & ((b & 0x8000000000000:8) == 0)) & ~signala;
+	local second:8 = -zext((b f< a) | (nan(a) & !nan(b)));
+	local same:8 = -zext(a f== b);
+	local value:8 = (b & second) | ((a | b) & same) | (a & ~(second | same));
+	d = (value & ~(signala | signalb)) | (signala & (a | 0x8000000000000:8)) | (signalb & (b | 0x8000000000000:8));
+}

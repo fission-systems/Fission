@@ -23,11 +23,14 @@ pub(super) fn propagate_pure_var_aliases(
     // it.  A loop-carried register can initially be represented as
     // `carrier = param_2` and later write the remainder back to `param_2`.
     // Replacing every carrier use with the formal would then move the use
-    // across that write and change the loop's value flow.
+    // across that write and change the loop's value flow. A formal in
+    // `globals` is memory -- its address is taken -- so a call or a store can
+    // write it without naming it.
     let stable_formal: HashSet<&str> = formal
         .iter()
         .copied()
         .filter(|name| def_counts.get(*name).copied().unwrap_or(0) == 0)
+        .filter(|name| !globals.contains(*name))
         .collect();
 
     // Collect x → y for single-def pure var copies. Resolve short chains.

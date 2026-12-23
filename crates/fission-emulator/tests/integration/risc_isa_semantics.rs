@@ -1,11 +1,16 @@
-//! Single-instruction semantics of the SPARC, RISC-V, LoongArch, PowerPC and MIPS SLEIGH specs.
+//! Single-instruction semantics of the SPARC, RISC-V, LoongArch, PowerPC, MIPS, Hexagon
+//! and s390x SLEIGH specs.
 //!
 //! Every row failed before the spec fix it names (`scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`,
 //! `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_loongarch_fma_sc_bytepick.py`,
-//! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`) or pins a
-//! neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
+//! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`,
+//! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`,
+//! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`,
+//! `apply_loongarch_vector_operations.py`, `apply_s390x_operations.py`) or pins a neighbouring
+//! value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
-//! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64}` 8.2.2.
+//! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon,s390x}` 8.2.2. Hexagon's are worked out by
+//! hand from the V68 instruction names and have QEMU as their only reference.
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
@@ -92,7 +97,7 @@ fn run(isa: &Isa, case: &Case) -> Result<u64, String> {
         emu.write_register_u64(reg, value).unwrap();
     }
     emu.pc = CODE;
-    let outcome = emu.run_until_pc(end).map_err(|e| e.to_string())?;
+    let outcome = emu.run_until_pc(end).map_err(|e| format!("{e:#}"))?;
     if emu.pc != end {
         return Err(format!("stopped at {:#x}: {outcome:?}", emu.pc));
     }
@@ -145,6 +150,11 @@ const LOONG: Isa = Isa {
     cases: LOONG_CASES,
 };
 
+const LOONG_VECTOR: Isa = Isa {
+    cases: LOONG_VECTOR_CASES,
+    ..LOONG
+};
+
 const PPC: Isa = Isa {
     language: "PowerPC:LE:64:default",
     big_endian: false,
@@ -152,11 +162,37 @@ const PPC: Isa = Isa {
     cases: PPC_CASES,
 };
 
+const PPC_VECTOR: Isa = Isa {
+    cases: PPC_VECTOR_CASES,
+    ..PPC
+};
+
 const MIPS: Isa = Isa {
     language: "MIPS:BE:64:default",
     big_endian: true,
     stop: &[0x10, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00],
     cases: MIPS_CASES,
+};
+
+const MIPS_R6: Isa = Isa {
+    language: "MIPS:BE:64:R6",
+    big_endian: true,
+    stop: &[0x10, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00],
+    cases: MIPS_R6_CASES,
+};
+
+const HEXAGON: Isa = Isa {
+    language: "Hexagon:LE:32:default",
+    big_endian: false,
+    stop: &[0x00, 0xc0, 0x00, 0x58],
+    cases: HEXAGON_CASES,
+};
+
+const S390X: Isa = Isa {
+    language: "s390x:BE:64:default",
+    big_endian: true,
+    stop: &[0xa7, 0xf4, 0x00, 0x00],
+    cases: S390X_CASES,
 };
 
 #[test]
@@ -175,13 +211,53 @@ fn loongarch_fused_multiply_store_conditional_and_byte_pick() {
 }
 
 #[test]
+fn loongarch_vectors_out_of_extended_operations() {
+    check(&LOONG_VECTOR);
+}
+
+#[test]
 fn powerpc_reservations_xer_and_byte_reverse() {
     check(&PPC);
 }
 
 #[test]
+fn powerpc_vectors_out_of_extended_operations() {
+    check(&PPC_VECTOR);
+}
+
+#[test]
 fn mips64_word_counts_and_fp_conditions() {
     check(&MIPS);
+}
+
+#[test]
+fn hexagon_scalar_core_out_of_extended_operations() {
+    check(&HEXAGON);
+}
+
+#[test]
+fn s390x_storage_strings_rounding_and_vectors() {
+    check(&S390X);
+}
+
+#[test]
+fn mips64_release_6_invalid_conversions() {
+    check(&MIPS_R6);
+}
+
+/// Which NaN a LoongArch fused operation returns is unchecked, so it is not guessed.
+#[test]
+fn a_fused_operation_on_a_nan_is_refused_where_propagation_is_unverified() {
+    // fmadd.d $fa0, $fa1, $fa2, $fa3
+    let case = Case {
+        name: "",
+        code: "20882108",
+        regs: &[("fa1", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x0),
+    };
+    let error = run(&LOONG, &case).expect_err("a NaN operand");
+    assert!(error.contains("NaN propagation"), "{error}");
 }
 
 const SPARC_CASES: &[Case] = &[
@@ -1048,6 +1124,50 @@ const RV64_CASES: &[Case] = &[
         mem: 0x0,
         out: ("a0", 0xffffffff0),
     },
+    // fmadd.d fa0, fa1, fa2, fa3
+    Case {
+        name: "fmadd_d_rounds_once",
+        code: "43f5c56a",
+        regs: &[
+            ("fa1", 0x3ff0000000400000),
+            ("fa2", 0x3fefffffff800000),
+            ("fa3", 0xbff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0xbc30000000000000),
+    },
+    // fnmsub.d fa0, fa1, fa2, fa3
+    Case {
+        name: "fnmsub_d_rounds_once",
+        code: "4bf5c56a",
+        regs: &[
+            ("fa1", 0x3ff0000000400000),
+            ("fa2", 0x3fefffffff800000),
+            ("fa3", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0x3c30000000000000),
+    },
+    // fmadd.s fa0, fa1, fa2, fa3
+    Case {
+        name: "fmadd_s_rounds_once_and_is_boxed",
+        code: "43f5c568",
+        regs: &[
+            ("fa1", 0xffffffff3f800400),
+            ("fa2", 0xffffffff3f7ff800),
+            ("fa3", 0xffffffffbf800000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0xffffffffb2800000),
+    },
+    // fadd.s fa0, fa1, fa2
+    Case {
+        name: "fadd_s_is_boxed",
+        code: "53f5c500",
+        regs: &[("fa1", 0xffffffff3f800000), ("fa2", 0xffffffff40000000)],
+        mem: 0x0,
+        out: ("fa0", 0xffffffff40400000),
+    },
 ];
 
 const LOONG_CASES: &[Case] = &[
@@ -1195,6 +1315,66 @@ const LOONG_CASES: &[Case] = &[
         mem: 0x0,
         out: ("a0", 0x3344112277885566),
     },
+    // fmadd.d $fa0, $fa1, $fa2, $fa3
+    Case {
+        name: "fmadd_d_rounds_once",
+        code: "20882108",
+        regs: &[
+            ("fa1", 0x3ff0000000400000),
+            ("fa2", 0x3fefffffff800000),
+            ("fa3", 0xbff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0xbc30000000000000),
+    },
+    // ftintrne.w.d $fa0, $fa1
+    Case {
+        name: "ftintrne_takes_the_even_neighbour",
+        code: "20c81a01",
+        regs: &[("fa1", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x2),
+    },
+    // ftintrm.l.s $fa0, $fa1
+    Case {
+        name: "ftintrm_l_s_rounds_down_to_64_bits",
+        code: "20241a01",
+        regs: &[("fa1", 0xbfc00000)],
+        mem: 0x0,
+        out: ("fa0", 0xfffffffffffffffe),
+    },
+    // ftint.w.d $fa0, $fa1
+    Case {
+        name: "ftint_rounds_up_when_fcsr_says_so",
+        code: "20081b01",
+        regs: &[("fcsr", 0x200), ("fa1", 0x3ff4000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x2),
+    },
+    // frint.d $fa0, $fa1
+    Case {
+        name: "frint_keeps_a_large_value",
+        code: "20481e01",
+        regs: &[("fa1", 0x7e37e43c8800759c)],
+        mem: 0x0,
+        out: ("fa0", 0x7e37e43c8800759c),
+    },
+    // frint.d $fa0, $fa1
+    Case {
+        name: "frint_keeps_the_sign_of_zero",
+        code: "20481e01",
+        regs: &[("fa1", 0xbfd0000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x8000000000000000),
+    },
+    // ffint.s.l $fa0, $fa1
+    Case {
+        name: "ffint_s_l_reads_its_source",
+        code: "20181d01",
+        regs: &[("fa1", 0x10000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x53800000),
+    },
 ];
 
 const PPC_CASES: &[Case] = &[
@@ -1270,6 +1450,58 @@ const PPC_CASES: &[Case] = &[
         mem: 0x0,
         out: ("r3", 0x0),
     },
+    // fmadds 1, 2, 3, 4
+    Case {
+        name: "fmadds_rounds_a_double_sum_once_to_single",
+        code: "fa2022ec",
+        regs: &[
+            ("f2", 0x3e10000000000000),
+            ("f3", 0x3e10000000000000),
+            ("f4", 0x3ff0000010000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x3ff0000020000000),
+    },
+    // fmsub. 1, 2, 3, 4
+    Case {
+        name: "fmsub_record_form_is_a_fused_double",
+        code: "f92022fc",
+        regs: &[
+            ("f2", 0x3ff0000000400000),
+            ("f3", 0x3fefffffff800000),
+            ("f4", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0xbc30000000000000),
+    },
+    // fctid 1, 2
+    Case {
+        name: "fctid_rounds_to_nearest_even",
+        code: "5c1620fc",
+        regs: &[("f2", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("f1", 0xfffffffffffffffe),
+    },
+    // fctid 1, 2
+    Case {
+        name: "fctid_rounds_up_when_fpscr_says_so",
+        code: "5c1620fc",
+        regs: &[("fp_rn0", 0x1), ("f2", 0x3ff4000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x2),
+    },
+    // fmsub. 1, 2, 3, 4
+    Case {
+        name: "fmsub_leaves_the_sign_of_a_nan_addend",
+        code: "f92022fc",
+        regs: &[
+            ("f2", 0x3ff0000000000000),
+            ("f3", 0x3ff0000000000000),
+            ("f4", 0x7ff8000000000001),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000001),
+    },
 ];
 
 const MIPS_CASES: &[Case] = &[
@@ -1328,5 +1560,1291 @@ const MIPS_CASES: &[Case] = &[
         regs: &[("a0", 0x7ff7ffffffffffff)],
         mem: 0x0,
         out: ("v0", 0x1),
+    },
+    // round.w.d $f0, $f12
+    Case {
+        name: "round_takes_the_even_neighbour",
+        code: "4620600c",
+        regs: &[("f12", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x2),
+    },
+    // cvt.l.d $f0, $f12
+    Case {
+        name: "cvt_rounds_up_when_fcsr_says_so",
+        code: "46206025",
+        regs: &[("fcsr", 0x2), ("f12", 0x3ff4000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x2),
+    },
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_of_a_nan_is_the_maximum",
+        code: "4620600d",
+        regs: &[("f12", 0x7ff7ffffffffffff)],
+        mem: 0x0,
+        out: ("f0", 0x7fffffff),
+    },
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_below_the_range_is_the_maximum",
+        code: "4620600d",
+        regs: &[("f12", 0xfe37e43c8800759c)],
+        mem: 0x0,
+        out: ("f0", 0x7fffffff),
+    },
+    // trunc.l.s $f0, $f12
+    Case {
+        name: "trunc_l_s_writes_64_bits",
+        code: "46006009",
+        regs: &[("f12", 0x53800000)],
+        mem: 0x0,
+        out: ("f0", 0x10000000000),
+    },
+];
+
+const MIPS_R6_CASES: &[Case] = &[
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_of_a_nan_is_zero",
+        code: "4620600d",
+        regs: &[("f12", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x0),
+    },
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_below_the_range_is_the_minimum",
+        code: "4620600d",
+        regs: &[("f12", 0xfe37e43c8800759c)],
+        mem: 0x0,
+        out: ("f0", 0x80000000),
+    },
+];
+
+const HEXAGON_CASES: &[Case] = &[
+    // r1:0 = vmpyweh(r3:2,r5:4):<<1:rnd:sat
+    Case {
+        name: "vmpyweh_scales_rounds_and_saturates",
+        code: "a0c4a2e8",
+        regs: &[("R3R2", 0x4000000080000000), ("R5R4", 0x400000008000)],
+        mem: 0x0,
+        out: ("R1R0", 0x200000007fffffff),
+    },
+    // r0 = cmpy(r2,r4*):<<1:rnd:sat
+    Case {
+        name: "cmpy_conjugates_after_widening",
+        code: "c0c4e2ed",
+        regs: &[("R2", 0x20004000), ("R4", 0x40004000)],
+        mem: 0x0,
+        out: ("R0", 0xf0003000),
+    },
+    // r1:0 = vaddub(r3:2,r5:4):sat
+    Case {
+        name: "vaddub_saturates_each_byte",
+        code: "20c402d3",
+        regs: &[("R3R2", 0xff7f0100000000), ("R5R4", 0x101ff0100000001)],
+        mem: 0x0,
+        out: ("R1R0", 0x1ffff0200000001),
+    },
+    // r0 = vsathub(r3:2)
+    Case {
+        name: "vsathub_takes_signed_halfwords",
+        code: "00c00288",
+        regs: &[("R3R2", 0xffff010000ff0001)],
+        mem: 0x0,
+        out: ("R0", 0xffff01),
+    },
+    // r1:0 = vmux(p0,r3:2,r5:4)
+    Case {
+        name: "vmux_picks_a_byte_a_bit",
+        code: "00c402d1",
+        regs: &[
+            ("P0", 0xf),
+            ("R3R2", 0x1111111111111111),
+            ("R5R4", 0x2222222222222222),
+        ],
+        mem: 0x0,
+        out: ("R1R0", 0x2222222211111111),
+    },
+    // p0 = vcmph.gt(r3:2,r5:4)
+    Case {
+        name: "vcmph_sets_two_bits_a_halfword",
+        code: "80c402d2",
+        regs: &[("R3R2", 0x1ffff00007fff), ("R5R4", 0x8000)],
+        mem: 0x0,
+        out: ("P0", 0xc3),
+    },
+    // r1:0 = interleave(r3:2)
+    Case {
+        name: "interleave_puts_the_high_word_on_odd_bits",
+        code: "a0c0c280",
+        regs: &[("R3R2", 0xffffffff00000000)],
+        mem: 0x0,
+        out: ("R1R0", 0xaaaaaaaaaaaaaaaa),
+    },
+    // r1:0 = pmpyw(r2,r4)
+    Case {
+        name: "pmpyw_has_no_carries",
+        code: "e0c442e5",
+        regs: &[("R2", 0xffffffff), ("R4", 0x3)],
+        mem: 0x0,
+        out: ("R1R0", 0x100000001),
+    },
+    // r1:0 = vrmaxh(r3:2,r4)
+    Case {
+        name: "vrmaxh_keeps_the_first_address",
+        code: "24c022cb",
+        regs: &[
+            ("R1R0", 0x123400000000ffff),
+            ("R3R2", 0x500090009fffe),
+            ("R4", 0x100),
+        ],
+        mem: 0x0,
+        out: ("R1R0", 0x10200000009),
+    },
+    // r0 = clb(r2)
+    Case {
+        name: "clb_counts_ones",
+        code: "80c0028c",
+        regs: &[("R2", 0xfffffff0)],
+        mem: 0x0,
+        out: ("R0", 0x1c),
+    },
+    // r1:0 = brev(r3:2)
+    Case {
+        name: "brev_reverses_a_pair",
+        code: "c0c0c280",
+        regs: &[("R3R2", 0x1)],
+        mem: 0x0,
+        out: ("R1R0", 0x8000000000000000),
+    },
+    // r1:0 = vcrotate(r3:2,r4)
+    Case {
+        name: "vcrotate_multiplies_by_i",
+        code: "00c4c2c3",
+        regs: &[("R3R2", 0x4000300020001), ("R4", 0x6)],
+        mem: 0x0,
+        out: ("R1R0", 0xfffd00040001fffe),
+    },
+    // r0 = cround(r2,#2)
+    Case {
+        name: "cround_goes_to_even",
+        code: "00c2e28c",
+        regs: &[("R2", 0xa)],
+        mem: 0x0,
+        out: ("R0", 0x2),
+    },
+    // r0 = mpy(r2.l,r4.l):rnd
+    Case {
+        name: "mpy_rnd_keeps_the_low_half",
+        code: "00c422ec",
+        regs: &[("R2", 0x3), ("R4", 0x5)],
+        mem: 0x0,
+        out: ("R0", 0x800f),
+    },
+    // r0 = extract(r2,#8,#4)
+    Case {
+        name: "extract_extends_the_sign",
+        code: "80c8828d",
+        regs: &[("R2", 0xff0)],
+        mem: 0x0,
+        out: ("R0", 0xffffffff),
+    },
+    // r1:0 = packhl(r2,r4)
+    Case {
+        name: "packhl_interleaves_halfwords",
+        code: "00c482f5",
+        regs: &[("R2", 0x11112222), ("R4", 0x33334444)],
+        mem: 0x0,
+        out: ("R1R0", 0x1111333322224444),
+    },
+    // r0 = p1
+    Case {
+        name: "p1_is_the_second_byte_of_p3_0",
+        code: "00c04189",
+        regs: &[("P3P0", 0x44332211)],
+        mem: 0x0,
+        out: ("R0", 0x22),
+    },
+    // r0 = convert_sf2w(r2)
+    Case {
+        name: "convert_sf2w_rounds_to_nearest",
+        code: "00c0828b",
+        regs: &[("R2", 0x40600000)],
+        mem: 0x0,
+        out: ("R0", 0x4),
+    },
+    // r0 = convert_sf2uw(r2)
+    Case {
+        name: "convert_sf2uw_of_a_nan_is_all_ones",
+        code: "00c0628b",
+        regs: &[("R2", 0x7fc00000)],
+        mem: 0x0,
+        out: ("R0", 0xffffffff),
+    },
+];
+
+/// AltiVec, VSX and the instructions of ISA 2.05 to 3.0. A row puts its operands in v2 to v5.
+const PPC_VECTOR_CASES: &[Case] = &[
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 36, 8, 9; vperm 5, 2, 3, 4; mfvsrd 3, 37
+    Case {
+        name: "vperm_numbers_bytes_from_the_left",
+        code: "672b447c673b667c674b887c2b19a2106700a37c",
+        regs: &[
+            ("r4", 0x11223344556677),
+            ("r5", 0x8899aabbccddeeff),
+            ("r6", 0x1011121314151617),
+            ("r7", 0x18191a1b1c1d1e1f),
+            ("r8", 0x1f100f07180801),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1f10ff77188811),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vadduhm 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vadduhm_drops_each_carry",
+        code: "672b447c673b667c4018a2106700a37c",
+        regs: &[
+            ("r4", 0xffff000180007fff),
+            ("r5", 0x0),
+            ("r6", 0x1000180000001),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x200008000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vaddubs 5, 2, 3; mfvsrld 3, 37
+    Case {
+        name: "vaddubs_saturates_each_byte",
+        code: "672b447c673b667c001aa2106702a37c",
+        regs: &[
+            ("r4", 0x0),
+            ("r5", 0xf001807fff000102),
+            ("r6", 0x0),
+            ("r7", 0x2001807f01000304),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xff02fffeff000406),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vpkswss 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vpkswss_packs_the_first_operand_left",
+        code: "672b447c673b667cce19a2106700a37c",
+        regs: &[
+            ("r4", 0x1000000000002),
+            ("r5", 0xffff7ffffffffffe),
+            ("r6", 0x0),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7fff00028000fffe),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vmulesh 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vmulesh_takes_the_left_halves",
+        code: "672b447c673b667c481ba2106700a37c",
+        regs: &[
+            ("r4", 0xffff000200030004),
+            ("r5", 0x0),
+            ("r6", 0x5000600070008),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xfffffffb00000015),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vsrah 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vsrah_counts_in_each_lane",
+        code: "672b447c673b667c441ba2106700a37c",
+        regs: &[
+            ("r4", 0x8000800080007fff),
+            ("r5", 0x0),
+            ("r6", 0x1000f00100013),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc000ffff80000fff),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vcmpequw. 5, 2, 3; mfocrf 3, 2
+    Case {
+        name: "vcmpequw_record_sets_all_and_none",
+        code: "672b447c673b667c861ca2102620707c",
+        regs: &[("r4", 0x1), ("r5", 0x2), ("r6", 0x1), ("r7", 0x2)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x80),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vcmpequw. 5, 2, 3; mfocrf 3, 2
+    Case {
+        name: "vcmpequw_record_of_some_is_zero",
+        code: "672b447c673b667c861ca2102620707c",
+        regs: &[("r4", 0x1), ("r5", 0x2), ("r6", 0x1), ("r7", 0x3)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x0),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vclzw 5, 2; vpopcntw 5, 5; mfvsrd 3, 37
+    Case {
+        name: "vclzw_and_vpopcntw",
+        code: "672b447c673b667c8217a010832fa0106700a37c",
+        regs: &[
+            ("r4", 0xff000000000000),
+            ("r5", 0x0),
+            ("r6", 0x0),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x100000001),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vbpermq 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vbpermq_gathers_bits",
+        code: "672b447c673b667c4c1da2106700a37c",
+        regs: &[
+            ("r4", 0x8000000000000000),
+            ("r5", 0x1),
+            ("r6", 0x7f010203040506),
+            ("r7", 0x80ff000000000000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc03f),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 36, 8, 9; vmaddfp 5, 2, 3, 4; mfvsrd 3, 37
+    Case {
+        name: "vmaddfp_rounds_once",
+        code: "672b447c673b667c674b887cee20a2106700a37c",
+        regs: &[
+            ("r4", 0x3f8000013f800000),
+            ("r5", 0x0),
+            ("r6", 0x3f80000140000000),
+            ("r7", 0x0),
+            ("r8", 0xbf8000023f800000),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x2880000040400000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xsadddp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsadddp_adds_the_left_doublewords",
+        code: "672b447c673b667c0719a2f06700a37c",
+        regs: &[
+            ("r4", 0x3ff0000000000000),
+            ("r5", 0x0),
+            ("r6", 0x4000000000000000),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4008000000000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 37, 8, 9; xsmaddadp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsmaddadp_adds_the_target",
+        code: "672b447c673b667c674ba87c0f19a2f06700a37c",
+        regs: &[
+            ("r4", 0x4000000000000000),
+            ("r5", 0x0),
+            ("r6", 0x4008000000000000),
+            ("r7", 0x0),
+            ("r8", 0x3ff0000000000000),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x401c000000000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 37, 8, 9; xsmaddmdp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsmaddmdp_multiplies_by_the_target",
+        code: "672b447c673b667c674ba87c4f19a2f06700a37c",
+        regs: &[
+            ("r4", 0x4000000000000000),
+            ("r5", 0x0),
+            ("r6", 0x4008000000000000),
+            ("r7", 0x0),
+            ("r8", 0x3ff0000000000000),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4014000000000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xsmaxdp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsmaxdp_prefers_a_number_to_a_quiet_nan",
+        code: "672b447c673b667c071da2f06700a37c",
+        regs: &[
+            ("r4", 0x7ff8000000000000),
+            ("r5", 0x0),
+            ("r6", 0x3ff0000000000000),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x3ff0000000000000),
+    },
+    // mtvsrdd 34, 4, 5; xsrdpi 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xsrdpi_rounds_a_half_away_from_zero",
+        code: "672b447c2711a0f06700a37c",
+        regs: &[("r4", 0xc004000000000000), ("r5", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc008000000000000),
+    },
+    // mtvsrdd 34, 4, 5; xscvdpuxds 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xscvdpuxds_keeps_the_upper_half_of_the_range",
+        code: "672b447c2315a0f06700a37c",
+        regs: &[("r4", 0x43e8000000000000), ("r5", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc000000000000000),
+    },
+    // mtvsrdd 34, 4, 5; xvcvspsxws 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xvcvspsxws_saturates",
+        code: "672b447c6312a0f06700a37c",
+        regs: &[("r4", 0x4f000000ffc00000), ("r5", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7fffffff80000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xvcmpgtsp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xvcmpgtsp_gives_masks",
+        code: "672b447c673b667c5f1aa2f06700a37c",
+        regs: &[
+            ("r4", 0x400000007fc00000),
+            ("r5", 0x0),
+            ("r6", 0x3f8000003f800000),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xffffffff00000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xxpermdi 37, 34, 35, 2; mfvsrld 3, 37
+    Case {
+        name: "xxpermdi_takes_right_and_left",
+        code: "672b447c673b667c571aa2f06702a37c",
+        regs: &[("r4", 0x1), ("r5", 0x2), ("r6", 0x3), ("r7", 0x4)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x3),
+    },
+    // mtvsrdd 34, 4, 5; xxspltw 37, 34, 1; mfvsrd 3, 37
+    Case {
+        name: "xxspltw_numbers_words_from_the_left",
+        code: "672b447c9312a1f06700a37c",
+        regs: &[("r4", 0x11223344556677), ("r5", 0x8899aabbccddeeff)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4455667744556677),
+    },
+    // mtvsrdd 34, 4, 5; xxbrd 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xxbrd_reverses_bytes",
+        code: "672b447c6f17b7f06700a37c",
+        regs: &[("r4", 0x11223344556677), ("r5", 0x8899aabbccddeeff)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7766554433221100),
+    },
+    // li 4, 0; lis 5, 0; ori 5, 5, 0x8000; lxvw4x 37, 0, 5; mfvsrd 3, 37
+    Case {
+        name: "lxvw4x_puts_the_first_word_left",
+        code: "000080380000a03c0080a560192ea07c6700a37c",
+        regs: &[],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x5566778811223344),
+    },
+    // mtvsrdd 34, 4, 5; stxvw4x 34, 0, 8; ld 3, 0(8)
+    Case {
+        name: "stxvw4x_stores_the_left_word_first",
+        code: "672b447c1947407c000068e8",
+        regs: &[
+            ("r4", 0x11223344556677),
+            ("r5", 0x8899aabbccddeeff),
+            ("r8", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4455667700112233),
+    },
+    // mtvsrdd 34, 4, 5; stxsdx 34, 0, 8; ld 3, 0(8)
+    Case {
+        name: "stxsdx_stores_the_left_doubleword",
+        code: "672b447c9945407c000068e8",
+        regs: &[
+            ("r4", 0x11223344556677),
+            ("r5", 0x8899aabbccddeeff),
+            ("r8", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x11223344556677),
+    },
+    // divweu 3, 4, 5
+    Case {
+        name: "divweu_shifts_the_dividend",
+        code: "162b647c",
+        regs: &[("r4", 0x1), ("r5", 0x3)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x55555555),
+    },
+    // divde 3, 4, 5
+    Case {
+        name: "divde_shifts_the_dividend",
+        code: "522b647c",
+        regs: &[("r4", 0xffffffffffffffff), ("r5", 0x4)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc000000000000000),
+    },
+    // popcntb 3, 4
+    Case {
+        name: "popcntb_counts_each_byte",
+        code: "f400837c",
+        regs: &[("r4", 0xff017f0080000003)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x801070001000002),
+    },
+    // prtyw 3, 4
+    Case {
+        name: "prtyw_uses_the_low_bit_of_each_byte",
+        code: "3401837c",
+        regs: &[("r4", 0x101010001000100)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x100000000),
+    },
+    // cmpb 3, 4, 5
+    Case {
+        name: "cmpb_marks_equal_bytes",
+        code: "f82b837c",
+        regs: &[("r4", 0x1122334455667788), ("r5", 0x1100330055007700)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xff00ff00ff00ff00),
+    },
+    // bpermd 3, 4, 5
+    Case {
+        name: "bpermd_numbers_bits_from_the_left",
+        code: "f829837c",
+        regs: &[("r4", 0x3f0140ff000208), ("r5", 0xa000000000000001)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc6),
+    },
+    // cnttzw 3, 4
+    Case {
+        name: "cnttzw_looks_at_a_word",
+        code: "3404837c",
+        regs: &[("r4", 0x100000000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x20),
+    },
+    // addg6s 3, 4, 5
+    Case {
+        name: "addg6s_marks_digits_that_do_not_carry",
+        code: "9428647c",
+        regs: &[("r4", 0x19), ("r5", 0x9)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x6666666666666660),
+    },
+    // ldbrx 3, 0, 4
+    Case {
+        name: "ldbrx_reverses_a_doubleword",
+        code: "2824607c",
+        regs: &[("r4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x8877665544332211),
+    },
+    // lbarx 3, 4, 5; mr 3, 4
+    Case {
+        name: "lbarx_leaves_the_base_register",
+        code: "6828647c7823837c",
+        regs: &[("r4", 0x7ff8), ("r5", 0x8)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7ff8),
+    },
+    // stbcx. 4, 0, 5; ld 3, 0(5)
+    Case {
+        name: "stbcx_without_a_reservation_stores_nothing",
+        code: "6d2d807c000065e8",
+        regs: &[("r4", 0x0), ("r5", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1122334455667788),
+    },
+    // sradi. 4, 4, 1; mfocrf 3, 128
+    Case {
+        name: "sradi_record_sets_cr0",
+        code: "750e847c2600787c",
+        regs: &[("r4", 0x2)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x40000000),
+    },
+    // cmpdi 7, 4, 5; cmpdi 0, 4, 0; setb 3, 7
+    Case {
+        name: "setb_reads_the_field_it_names",
+        code: "0500a42f0000242c00017c7c",
+        regs: &[("r4", 0x2)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xffffffffffffffff),
+    },
+    // xscvdpspn 0, 1; mffprwz 3, 0
+    Case {
+        name: "xscvdpspn_copies_the_word_that_mffprwz_reads",
+        code: "2c0c00f0e600037c",
+        regs: &[("f1", 0x3ff8000000000000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x3fc00000),
+    },
+    // frin 1, 2
+    Case {
+        name: "frin_rounds_a_half_away_from_zero",
+        code: "101320fc",
+        regs: &[("f2", 0x4004000000000000)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0x4008000000000000),
+    },
+    // friz 1, 2
+    Case {
+        name: "friz_gives_a_float",
+        code: "501320fc",
+        regs: &[("f2", 0xc004000000000000)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0xc000000000000000),
+    },
+    // fctiduz 1, 2
+    Case {
+        name: "fctiduz_keeps_the_upper_half_of_the_range",
+        code: "5e1720fc",
+        regs: &[("f2", 0x43e8000000000000)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0xc000000000000000),
+    },
+    // fcfidu 1, 2
+    Case {
+        name: "fcfidu_reads_an_unsigned_doubleword",
+        code: "9c1720fc",
+        regs: &[("f2", 0xffffffffffffffff)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0x43f0000000000000),
+    },
+    // vrldmi's fields are bytes of each doubleword of the second operand: mask begin, mask end,
+    // rotate count. The other bits are ignored. QEMU is no reference for it (see
+    // qemu_differential/cases/ppc64le.txt).
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 37, 8, 9; vrldmi 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vrldmi_inserts_a_rotated_field",
+        code: "672b447c673b667c674ba87cc518a2106700a37c",
+        regs: &[
+            ("r4", 0x123456789abcdef),
+            ("r5", 0xfedcba9876543210),
+            ("r6", 0xffffffffffc8d7cc),
+            ("r7", 0x380704),
+            ("r8", 0x1111111111111111),
+            ("r9", 0x2222222222222222),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1156781111111111),
+    },
+    // the same, reading the low doubleword (mfvsrld 3, 37), whose mask wraps from bit 56 to 7
+    Case {
+        name: "vrldmi_mask_wraps_and_keeps_the_bits_outside_it",
+        code: "672b447c673b667c674ba87cc518a2106702a37c",
+        regs: &[
+            ("r4", 0x123456789abcdef),
+            ("r5", 0xfedcba9876543210),
+            ("r6", 0xffffffffffc8d7cc),
+            ("r7", 0x380704),
+            ("r8", 0x1111111111111111),
+            ("r9", 0x2222222222222222),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xed2222222222220f),
+    },
+];
+
+/// LSX, LASX and the scalar instructions `apply_loongarch_vector_operations.py` corrects.
+const LOONG_VECTOR_CASES: &[Case] = &[
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vsadd.b $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vsadd_b_saturates_each_byte",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72450c4670a4f0ef72",
+        regs: &[
+            ("a0", 0x7f807f8001ff10f0),
+            ("a1", 0x0),
+            ("a2", 0x17f80ff01ff2020),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x7fffff8002fe3010),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vmuh.hu $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vmuh_hu_keeps_the_upper_halves",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c8870a4f0ef72",
+        regs: &[
+            ("a0", 0xffff800000020010),
+            ("a1", 0x0),
+            ("a2", 0xffff000280001000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xfffe000100010001),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vdiv.w $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vdiv_w_wraps_and_gives_zero_for_zero",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72450ce170a4f0ef72",
+        regs: &[
+            ("a0", 0x80000000fffffff9),
+            ("a1", 0x0),
+            ("a2", 0xffffffff00000002),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x80000000fffffffd),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vmod.du $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vmod_du_by_zero_is_zero",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458ce770a4f0ef72",
+        regs: &[("a0", 0x7), ("a1", 0x0), ("a2", 0x0), ("a3", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x0),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vsrlrni.b.h $vr3, $vr2, 4; vpickve2gr.d $a0, $vr3, 0
+    Case {
+        name: "vsrlrni_b_h_rounds_and_keeps_the_old_half",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb724350447364f0ef72",
+        regs: &[
+            ("a0", 0x18001701000ff8),
+            ("a1", 0x0),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x2011000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vssran.bu.h $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vssran_bu_h_saturates_to_unsigned",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c0671a4f0ef72",
+        regs: &[
+            ("a0", 0x7fffffff010000ff),
+            ("a1", 0x0),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xff00ffff),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vpackev.h $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vpackev_h_takes_even_elements",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c1671a4f0ef72",
+        regs: &[
+            ("a0", 0x1111222233334444),
+            ("a1", 0x0),
+            ("a2", 0x5555666677778888),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x2222666644448888),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vshuf4i.w $vr5, $vr2, 0x1b; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vshuf4i_w_reverses_words",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72456c9873a4f0ef72",
+        regs: &[
+            ("a0", 0x1111111122222222),
+            ("a1", 0x3333333344444444),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x4444444433333333),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vor.v $vr5, $vr3, $vr3; vfrstp.b $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfrstp_b_places_the_first_negative_index",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72658c2671450c2b71a4f0ef72",
+        regs: &[
+            ("a0", 0x800000000000),
+            ("a1", 0x0),
+            ("a2", 0x2),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x50002),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vmskltz.h $vr5, $vr2; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vmskltz_h_packs_the_signs",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb7245449c72a4f0ef72",
+        regs: &[
+            ("a0", 0x8000000080000001),
+            ("a1", 0xffff000000000000),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x8a),
+    },
+    // vldi $vr5, -3675; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vldi_mode_1_shifts_the_byte_up",
+        code: "a534e273a4f0ef72",
+        regs: &[],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xa5000000a500),
+    },
+    // vldi $vr5, -912; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vldi_mode_12_is_a_double",
+        code: "058ee373a4f0ef72",
+        regs: &[],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x3ff0000000000000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vfmax.s $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfmax_s_prefers_the_number",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72458c3c71a4f0ef72",
+        regs: &[
+            ("a0", 0x800000007fc00000),
+            ("a1", 0x0),
+            ("a2", 0x3fc00000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x3fc00000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vftintrne.w.s $vr5, $vr2; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vftintrne_w_s_rounds_half_to_even_and_saturates",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb7245509e72a4f0ef72",
+        regs: &[
+            ("a0", 0x4f32d05e40200000),
+            ("a1", 0x0),
+            ("a2", 0x0),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x7fffffff00000002),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vfcmp.cne.s $vr5, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfcmp_cne_s_is_false_for_a_nan",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb72450c580ca4f0ef72",
+        regs: &[
+            ("a0", 0x3f8000007fc00000),
+            ("a1", 0x0),
+            ("a2", 0x400000003f800000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xffffffff00000000),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vinsgr2vr.d $vr2, $a1, 1; vinsgr2vr.d $vr3, $a2, 0; vinsgr2vr.d $vr3, $a3, 1; vfmadd.s $vr5, $vr2, $vr2, $vr3; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vfmadd_s_reads_the_fourth_register",
+        code: "82f0eb72a2f4eb72c3f0eb72e3f4eb7245881109a4f0ef72",
+        regs: &[
+            ("a0", 0x4040000040000000),
+            ("a1", 0x0),
+            ("a2", 0x3f0000003f800000),
+            ("a3", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x4118000040a00000),
+    },
+    // xvreplgr2vr.d $xr2, $a0; xvadd.d $xr5, $xr2, $xr2; xvpickve2gr.d $a0, $xr5, 3
+    Case {
+        name: "xvadd_d_reaches_the_upper_half",
+        code: "820c9f7645880b74a4ecef76",
+        regs: &[("a0", 0x21)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x42),
+    },
+    // xvinsgr2vr.d $xr2, $a0, 2; xvinsgr2vr.d $xr3, $a1, 2; xvilvl.d $xr5, $xr2, $xr3; xvpickve2gr.d $a0, $xr5, 3
+    Case {
+        name: "xvilvl_d_works_on_each_half",
+        code: "82e8eb76a3e8eb76458c1b75a4ecef76",
+        regs: &[("a0", 0x1234), ("a1", 0x5678)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1234),
+    },
+    // xvinsgr2vr.d $xr2, $a0, 0; xvpermi.q $xr5, $xr2, 0x01; xvpickve2gr.d $a0, $xr5, 2
+    Case {
+        name: "xvpermi_q_swaps_the_halves",
+        code: "82e0eb764504ec77a4e8ef76",
+        regs: &[("a0", 0x1234)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1234),
+    },
+    // vldrepl.w $vr5, $a4, 4; vpickve2gr.d $a0, $vr5, 0
+    Case {
+        name: "vldrepl_w_scales_its_offset",
+        code: "05052030a4f0ef72",
+        regs: &[("a4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1122334411223344),
+    },
+    // vinsgr2vr.d $vr2, $a0, 0; vstelm.h $vr2, $a4, 2, 3; ld.d $a0, $a4, 0
+    Case {
+        name: "vstelm_h_stores_one_element",
+        code: "82f0eb7202054c310401c028",
+        regs: &[("a0", 0xabcd000000000000), ("a4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x11223344abcd7788),
+    },
+    // movgr2fr.w $fa1, $a0; movgr2fr.w $fa2, $a1; fmax.s $fa0, $fa1, $fa2; movfr2gr.s $a0, $fa0
+    Case {
+        name: "fmax_s_prefers_the_number",
+        code: "81a41401a2a414012088080104b41401",
+        regs: &[("a0", 0x3fc00000), ("a1", 0x7fc00000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x3fc00000),
+    },
+    // movgr2fr.w $fa1, $a0; movgr2fr.w $fa2, $a1; fcmp.cne.s $fcc0, $fa1, $fa2; movcf2gr $a0, $fcc0
+    Case {
+        name: "fcmp_cne_s_is_false_for_a_nan",
+        code: "81a41401a2a414012008180c04dc1401",
+        regs: &[("a0", 0x3fc00000), ("a1", 0x7fc00000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x0),
+    },
+    // movgr2fr.d $fa1, $a0; fclass.d $fa0, $fa1; movfr2gr.d $a0, $fa0
+    Case {
+        name: "fclass_d_of_a_negative_subnormal",
+        code: "81a814012038140104b81401",
+        regs: &[("a0", 0x8000000000000001)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x10),
+    },
+    // movgr2fr.w $fa1, $a0; flogb.s $fa0, $fa1; movfr2gr.s $a0, $fa0
+    Case {
+        name: "flogb_s_of_a_subnormal",
+        code: "81a414012024140104b41401",
+        regs: &[("a0", 0x1)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0xffffffffc3150000),
+    },
+    // ldle.d $a0, $a4, $a4
+    Case {
+        name: "ldle_d_loads_a_doubleword",
+        code: "04a17b38",
+        regs: &[("a0", 0x0), ("a4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1122334455667788),
+    },
+    // movgr2cf $fcc1, $a1; movcf2gr $a0, $fcc1
+    Case {
+        name: "movcf2gr_clears_the_other_bits",
+        code: "a1d8140124dc1401",
+        regs: &[("a0", 0xffff), ("a1", 0x1)],
+        mem: 0x1122334455667788,
+        out: ("a0", 0x1),
+    },
+];
+
+/// `apply_s390x_operations.py`: storage, strings, digits, rounding and the vector facility.
+const S390X_CASES: &[Case] = &[
+    // popcnt %r2, %r3, 8
+    Case {
+        name: "popcnt_m3_counts_the_whole_register",
+        code: "b9e18023",
+        regs: &[("r3", 0xff00000000000001), ("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x9),
+    },
+    // mvc 1(7,%r6), 0(%r6); lg %r2, 0(%r6)
+    Case {
+        name: "mvc_repeats_a_byte_it_has_just_stored",
+        code: "d20660016000e32060000004",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x1111111111111111),
+    },
+    // mvc 3(5,%r6), 0(%r6); lg %r2, 0(%r6)
+    Case {
+        name: "mvc_with_a_gap_of_three_repeats_three_bytes",
+        code: "d20460036000e32060000004",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x1122331122331122),
+    },
+    // la %r1, 0(%r6); mvc 0(7,%r6), 1(%r1); lg %r2, 0(%r6)
+    Case {
+        name: "mvc_moves_seven_bytes_at_once_from_another_base",
+        code: "41106000d20660001001e32060000004",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x2233445566778888),
+    },
+    // xc 1(6,%r6), 1(%r6); lg %r2, 0(%r6)
+    Case {
+        name: "xc_of_a_field_with_itself_clears_it",
+        code: "d70560016001e32060000004",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x1100000000000088),
+    },
+    // mvc 8(6,%r6), 0(%r6); mvi 12(%r6), 0x54; clc 8(6,%r6), 0(%r6); ipm %r2; srl %r2, 28; llgfr %r2, %r2
+    Case {
+        name: "clc_orders_by_the_first_difference",
+        code: "d205600860009254600cd50560086000b22200208820001cb9160022",
+        regs: &[("r2", 0x0), ("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x1),
+    },
+    // mvcin 8(8,%r6), 7(%r6); lg %r2, 8(%r6)
+    Case {
+        name: "mvcin_reverses",
+        code: "e80760086007e32060080004",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x8877665544332211),
+    },
+    // mvc 8(8,%r6), 0(%r6); mvi 13(%r6), 0; lghi %r0, 0; la %r2, 8(%r6); lgr %r3, %r6; clst %r2, %r3; sgr %r2, %r6
+    Case {
+        name: "clst_stops_at_the_difference",
+        code: "d207600860009200600da709000041206008b9040036b25d0023b9090026",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0xd),
+    },
+    // la %r2, 0(%r6); lghi %r3, 8; la %r4, 6(%r6); lghi %r5, 2; mvcle %r2, %r4, 0x40; lg %r2, 0(%r6)
+    Case {
+        name: "mvcle_pads",
+        code: "41206000a739000841406006a7590002a8240040e32060000004",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x7788404040404040),
+    },
+    // cvd %r3, 0(%r6); lg %r2, 0(%r6)
+    Case {
+        name: "cvd_writes_digits_and_a_sign",
+        code: "4e306000e32060000004",
+        regs: &[("r3", 0xffffffff80000000), ("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x2147483648d),
+    },
+    // unpk 8(8,%r6), 5(3,%r6); lg %r2, 8(%r6)
+    Case {
+        name: "unpk_extends_with_zero_digits",
+        code: "f37260086005e32060080004",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0xf0f0f0f6f6f7f788),
+    },
+    // mvi 8(%r6), 0; mvi 9(%r6), 0; mvi 10(%r6), 0x5a; mvc 0(3,%r6), 8(%r6); mvi 2(%r6), 2; trt 1(2,%r6), 8(%r6); llgcr %r2, %r2
+    Case {
+        name: "trt_leaves_the_function_byte",
+        code: "9200600892006009925a600ad2026000600892026002dd0160016008b9840022",
+        regs: &[("r2", 0x0), ("r6", 0x8000)],
+        mem: 0x0,
+        out: ("r2", 0x5a),
+    },
+    // ldgr %f0, %r2; ldgr %f2, %r3; madbr %f0, %f2, %f2; lgdr %r2, %f0
+    Case {
+        name: "madbr_rounds_once",
+        code: "b3c10002b3c10023b31e0022b3cd0020",
+        regs: &[
+            ("r2", 0xbff0000000000002),
+            ("r3", 0x3ff0000000000001),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x3970000000000000),
+    },
+    // ldgr %f2, %r3; cgdbr %r2, 1, %f2
+    Case {
+        name: "cgdbr_method_1_rounds_ties_away",
+        code: "b3c10023b3a91022",
+        regs: &[("r3", 0xc004000000000000), ("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0xfffffffffffffffd),
+    },
+    // ldgr %f2, %r3; cgdbr %r2, 5, %f2; ipm %r2; srl %r2, 28; llgfr %r2, %r2
+    Case {
+        name: "cgdbr_code_3_for_what_does_not_fit",
+        code: "b3c10023b3a95022b22200208820001cb9160022",
+        regs: &[("r3", 0x43f0000000000000), ("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x3),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vaccb %v21, %v16, %v17; vlgvg %r2, %v21, 0
+    Case {
+        name: "vaccb_carries_out_of_each_byte",
+        code: "e70230000862e71450000862e75010000ef1e72500003421",
+        regs: &[
+            ("r2", 0xff01807f00ff1080),
+            ("r3", 0x0),
+            ("r4", 0x1ff808000ff1080),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x101010000010001),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vavgb %v21, %v16, %v17; vlgvg %r2, %v21, 0
+    Case {
+        name: "vavgb_rounds_up",
+        code: "e70230000862e71450000862e75010000ef2e72500003421",
+        regs: &[
+            ("r2", 0x180ff7f00000000),
+            ("r3", 0x0),
+            ("r4", 0x280007f00000000),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x280007f00000000),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vmhh %v21, %v16, %v17; vlgvg %r2, %v21, 0
+    Case {
+        name: "vmhh_keeps_the_upper_halves",
+        code: "e70230000862e71450000862e75010001ea3e72500003421",
+        regs: &[
+            ("r2", 0x80007fff00020010),
+            ("r3", 0x0),
+            ("r4", 0x8000000280001000),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x40000000ffff0001),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vpkshs %v21, %v16, %v17; vlgvg %r2, %v21, 0
+    Case {
+        name: "vpkshs_saturates",
+        code: "e70230000862e71450000862e75010101e97e72500003421",
+        regs: &[
+            ("r2", 0x7fff8000007fff80),
+            ("r3", 0x80ff7f00010002),
+            ("r4", 0x0),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x7f807f807f800102),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlvgp %v18, %r7, %r8; vperm %v21, %v16, %v17, %v18; vlgvg %r2, %v21, 0
+    Case {
+        name: "vperm_reads_both_operands",
+        code: "e70230000862e71450000862e72780000862e75010002f8ce72500003421",
+        regs: &[
+            ("r2", 0x1020304050607),
+            ("r3", 0x8090a0b0c0d0e0f),
+            ("r4", 0x1011121314151617),
+            ("r5", 0x18191a1b1c1d1e1f),
+            ("r7", 0x1f00100f3f201ee1),
+            ("r8", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x1f00100f1f001e01),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vfenezbs %v21, %v16, %v17; vlgvg %r2, %v21, 0
+    Case {
+        name: "vfenezbs_stops_at_a_zero",
+        code: "e70230000862e71450000862e75010300e81e72500003421",
+        regs: &[
+            ("r2", 0x4142430044454647),
+            ("r3", 0x0),
+            ("r4", 0x4142430055555555),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x3),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlvgp %v18, %r7, %r8; vstrcb %v21, %v16, %v17, %v18, 0; vlgvg %r2, %v21, 0
+    Case {
+        name: "vstrcb_finds_a_digit",
+        code: "e70230000862e71450000862e72780000862e75010002f8ae72500003421",
+        regs: &[
+            ("r2", 0x4142433544454647),
+            ("r3", 0x0),
+            ("r4", 0x3039000000000000),
+            ("r5", 0x0),
+            ("r7", 0xa0c0000000000000),
+            ("r8", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x3),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlvgp %v18, %r7, %r8; vstrsb %v21, %v16, %v17, %v18, 0; vlgvg %r2, %v21, 0
+    Case {
+        name: "vstrsb_finds_a_substring",
+        code: "e70230000862e71450000862e72780000862e75010002f8be72500003421",
+        regs: &[
+            ("r2", 0x6162636465666768),
+            ("r3", 0x0),
+            ("r4", 0x6465660000000000),
+            ("r5", 0x0),
+            ("r7", 0x3),
+            ("r8", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x3),
+    },
+    // mvc 8(8,%r6), 0(%r6); mvi 32(%r6), 0x99; mvc 33(7,%r6), 0(%r6); vlm %v17, %v19, 0(%r6); vlgvg %r2, %v19, 0
+    Case {
+        name: "vlm_loads_every_register",
+        code: "d2076008600092996020d20660216000e71360000c36e72300003421",
+        regs: &[("r6", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x9911223344556677),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vfmaxdb %v21, %v16, %v17, 0; vlgvg %r2, %v21, 0
+    Case {
+        name: "vfmaxdb_prefers_a_number_to_a_nan",
+        code: "e70230000862e71450000862e75010003eefe72500003421",
+        regs: &[
+            ("r2", 0x7ff8000000000000),
+            ("r3", 0x0),
+            ("r4", 0xc000000000000000),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0xc000000000000000),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vfnmadb %v21, %v16, %v17, %v17; vlgvg %r2, %v21, 0
+    Case {
+        name: "vfnmadb_keeps_the_sign_of_a_nan",
+        code: "e70230000862e71450000862e75013001f9fe72500003421",
+        regs: &[
+            ("r2", 0x7ff8000000000000),
+            ("r3", 0x0),
+            ("r4", 0x3ff0000000000000),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x7ff8000000000000),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlvgp %v18, %r7, %r8; vfmadb %v21, %v16, %v17, %v18; vlgvg %r2, %v21, 0
+    Case {
+        name: "vfmadb_passes_on_the_nan_of_the_third_operand",
+        code: "e70230000862e71450000862e72780000862e75013002f8fe72500003421",
+        regs: &[
+            ("r2", 0x7ff8000000000001),
+            ("r3", 0x0),
+            ("r4", 0x7ff8000000000002),
+            ("r5", 0x0),
+            ("r7", 0x3ff0000000000000),
+            ("r8", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x7ff8000000000002),
+    },
+    // lghi %r5, 0; vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlr %v21, %v16; vgeg %v21, 0(%v17,%r6), 1; vlgvg %r2, %v21, 1
+    Case {
+        name: "vgeg_adds_the_index_element",
+        code: "a7590000e70230000862e71450000862e75000000c56e75160001c12e72500013421",
+        regs: &[
+            ("r2", 0x0),
+            ("r3", 0x0),
+            ("r4", 0x9999),
+            ("r5", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x1122334455667788),
     },
 ];

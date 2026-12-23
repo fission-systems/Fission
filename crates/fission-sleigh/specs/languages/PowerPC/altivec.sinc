@@ -1,3 +1,5 @@
+# Fission: AltiVec out of extended p-code operations (ADR 0036).
+
 # altivec pcodes are stubbed out with pseudocode calls
 define pcodeop dataStreamStop;
 define pcodeop dataStreamStopAll;
@@ -5,157 +7,12 @@ define pcodeop dataStreamTouch;
 define pcodeop dataStreamTouchSoon;
 define pcodeop dataStreamTouchForStore;
 define pcodeop dataStreamTouchForStoreTransient;
-define pcodeop loadVectorElementByteIndexed;
-define pcodeop loadVectorElementHalfWordIndexed;
-define pcodeop loadVectorElementWordIndexed;
-define pcodeop loadVectorForShiftLeft;
-define pcodeop loadVectorForShiftRight;
-define pcodeop loadVectorIndexed;
-define pcodeop loadVectorIndexedLRU;
 define pcodeop moveFromVectorStatusAndControlRegister;
 define pcodeop moveToVectorStatusAndControlRegister;
-define pcodeop storeVectorElementByteIndexed;
-define pcodeop storeVectorElementHalfWordIndexed;
-define pcodeop storeVectorElementWordIndexed;
-define pcodeop storeVectorIndexed;
-define pcodeop storeVectorIndexedLRU;
-define pcodeop vectorAddCarryoutUnsignedWord;
-define pcodeop vectorAddFloatingPoint;
-define pcodeop vectorAddSignedByteSaturate;
-define pcodeop vectorAddSignedHalfWordSaturate;
-define pcodeop vectorAddSignedWordSaturate;
-define pcodeop vectorAddUnsignedByteSaturate;
-define pcodeop vectorAddUnsignedHalfWordModulo;
-define pcodeop vectorAddUnsignedHalfWordSaturate;
-define pcodeop vectorAddUnsignedWordSaturate;
-define pcodeop vectorLogicalAnd;
-define pcodeop vectorLogicalAndWithComplement;
-define pcodeop vectorAverageSignedByte;
-define pcodeop vectorAverageSignedHalfWord;
-define pcodeop vectorAverageSignedWord;
-define pcodeop vectorAverageUnsignedByte;
-define pcodeop vectorAverageUnsignedHalfWord;
-define pcodeop vectorAverageUnsignedWord;
-define pcodeop vectorConvertFromSignedFixedPointWord;
-define pcodeop vectorConvertFromUnsignedFixedPointWord;
-define pcodeop vectorCompareBoundsFloatingPoint;
-define pcodeop vectorCompareEqualToFloatingPoint;
-define pcodeop vectorCompareEqualToUnsignedByte;
-define pcodeop vectorCompareEqualToUnsignedHalfWord;
-define pcodeop vectorCompareEqualToUnsignedWord;
-define pcodeop vectorCompareGreaterThanOrEqualToFloatingPoint;
-define pcodeop vectorCompareGreaterThanFloatingPoint;
-define pcodeop vectorCompareGreaterThanSignedByte;
-define pcodeop vectorCompareGreaterThanConditionRegisterSignedHalfWord;
-define pcodeop vectorCompareGreaterThanSignedWord;
-define pcodeop vectorCompareGreaterThanUnsignedByte;
-define pcodeop vectorCompareGreaterThanUnsignedHalfWord;
-define pcodeop vectorCompareGreaterThanUnsignedWord;
-define pcodeop vectorConvertToSignedFixedPointWordSaturate;
-define pcodeop vectorConvertToUnsignedFixedPointWordSaturate;
 define pcodeop vector2RaisedToTheExponentEstimateFloatingPoint;
 define pcodeop vectorLog2EstimateFloatingPoint;
-define pcodeop vectorMultiplyAddFloatingPoint;
-define pcodeop vectorMaximumFloatingPoint;
-define pcodeop vectorMaximumSignedByte;
-define pcodeop vectorMaximumSignedHalfWord;
-define pcodeop vectorMaximumSignedWord;
-define pcodeop vectorMaximumUnsignedByte;
-define pcodeop vectorMaximumUnsignedHalfWord;
-define pcodeop vectorMaximumUnsignedWord;
-define pcodeop vectorMultiplyHighAndAddSignedHalfWordSaturate;
-define pcodeop vectorMultiplyHighRoundAndAddSignedHalfWordSaturate;
-define pcodeop vectorMinimumFloatingPoint;
-define pcodeop vectorMinimumSignedByte;
-define pcodeop vectorMinimumSignedHalfWord;
-define pcodeop vectorMinimumSignedWord;
-define pcodeop vectorMinimumUnsignedByte;
-define pcodeop vectorMinimumUnsignedHalfWord;
-define pcodeop vectorMinimumUnsignedWord;
-define pcodeop vectorMultiplyLowAndAddUnsignedHalfWordModulo;
-define pcodeop vectorMergeHighByte;
-define pcodeop vectorMergeHighHalfWord;
-define pcodeop vectorMergeHighWord;
-define pcodeop vectorMergeLowByte;
-define pcodeop vectorMergeLowHalfWord;
-define pcodeop vectorMergeLowWord;
-define pcodeop vectorMultiplySumMixedSignByteModulo;
-define pcodeop vectorMultiplySumSignedHalfWordModulo;
-define pcodeop vectorMultiplySumSignedHalfWordSaturate;
-define pcodeop vectorMultiplySumUnsignedByteModulo;
-define pcodeop vectorMultiplySumUnsignedHalfWordModulo;
-define pcodeop vectorMultiplySumUnsignedHalfWordSaturate;
-define pcodeop vectorMultiplyEvenSignedByte;
-define pcodeop vectorMultiplyEvenSignedHalfWord;
-define pcodeop vectorMultiplyEvenUnsignedByte;
-define pcodeop vectorMultiplyEvenUnsignedHalfWord;
-define pcodeop vectorMultiplyOddSignedByte;
-define pcodeop vectorMultiplyOddSignedHalfWord;
-define pcodeop vectorMultiplyOddUnsignedByte;
-define pcodeop vectorMultiplyOddUnsignedHalfWord;
-define pcodeop vectorNegativeMultiplySubtractFloatingPoint;
-define pcodeop vectorLogicalNOR;
-define pcodeop vectorLogicalOR;
-define pcodeop vectorPackPixel32;
-define pcodeop vectorPackSignedHalfWordSignedSaturate;
-define pcodeop vectorPackSignedHalfWordUnsignedSaturate;
-define pcodeop vectorPackSignedWordSignedSaturate;
-define pcodeop vectorPackSignedWordUnsignedSaturate;
-define pcodeop vectorPackUnsignedHalfWordUnsignedModulo;
-define pcodeop vectorPackUnsignedHalfWordUnsignedSaturate;
-define pcodeop vectorPackUnsignedWordUnsignedModulo;
-define pcodeop vectorPackUnsignedWordUnsignedSaturate;
 define pcodeop vectorReciprocalEstimateFloatingPoint;
-define pcodeop vectorRoundToFloatingPointIntegerTowardMinusInfinity;
-define pcodeop vectorRoundToFloatingPointIntegerNearest;
-define pcodeop vectorRoundToFloatingPointIntegerTowardPluInfinity;
-define pcodeop vectorRoundToFloatingPointIntegerTowardZero;
-define pcodeop vectorRotateLeftIntegerByte;
-define pcodeop vectorRotateLeftIntegerHalfWord;
-define pcodeop vectorRotateLeftIntegerWord;
 define pcodeop vectorReciprocalSquareRootEstimateFloatingPoint;
-define pcodeop vectorConditionalSelect;
-define pcodeop vectorShiftLeft;
-define pcodeop vectorShiftLeftIntegerByte;
-define pcodeop vectorShiftLeftDoubleByOctetImmediate;
-define pcodeop vectorShiftLeftIntegerHalfWord;
-define pcodeop vectorShiftLeftByOctet;
-define pcodeop vectorShiftLeftIntegerWord;
-define pcodeop vectorSplatByte;
-define pcodeop vectorSplatHalfWord;
-define pcodeop vectorSplatImmediateSignedByte;
-define pcodeop vectorSplatImmediateSignedHalfWord;
-define pcodeop vectorSplatImmediateSignedWord;
-define pcodeop vectorSplatWord;
-define pcodeop vectorShiftRight;
-define pcodeop vectorShiftRightAlgebraicByte;
-define pcodeop vectorShiftRightAlgebraicHalfWord;
-define pcodeop vectorShiftRightAlgebraicWord;
-define pcodeop vectorShiftRightByte;
-define pcodeop vectorShiftRightHalfWord;
-define pcodeop vectorShiftRightByOctet;
-define pcodeop vectorShiftRightWord;
-define pcodeop vectorSubtractCarryoutUnsignedWord;
-define pcodeop vectorSubtractFloatingPoint;
-define pcodeop vectorSubtractSignedByteSaturate;
-define pcodeop vectorSubtractSignedHalfWordSaturate;
-define pcodeop vectorSubtractSignedWordSaturate;
-define pcodeop vectorSubtractUnsignedByteModulo;
-define pcodeop vectorSubtractUnsignedByteSaturate;
-define pcodeop vectorSubtractUnsignedHalfWordSaturate;
-define pcodeop vectorSubtractUnsignedWordModulo;
-define pcodeop vectorSubtractUnsignedWordSaturate;
-define pcodeop vectorSumAcrossSignedWordSaturate;
-define pcodeop vectorSumAcrossPartialSignedWordSaturate;
-define pcodeop vectorSumAcrossPartialSignedByteSaturate;
-define pcodeop vectorSumAcrossPartialSignedHalfWordSaturate;
-define pcodeop vectorSumAcrossPartialUnsignedByteSaturate;
-define pcodeop vectorUnpackHighPixel16;
-define pcodeop vectorUnpackHighSignedByte;
-define pcodeop vectorUnpackHighSignedHalfWord;
-define pcodeop vectorUnpackLowPixel16;
-define pcodeop vectorUnpackLowSignedByte;
-define pcodeop vectorUnpackLowSignedHalfWord;
 
 # dss
 :dss STRM			is $(NOTVLE) & OP=31 & BIT_25=0 & BITS_23_24=0 & STRM & BITS_16_20=0 & BITS_11_15=0 & XOP_1_10=822 & Rc=0
@@ -190,47 +47,63 @@ define pcodeop vectorUnpackLowSignedHalfWord;
 }
 
 :lvebx vrD,RA_OR_ZERO,B		is OP=31 & vrD & RA_OR_ZERO & B & XOP_1_10=7 & Rc=0
-{	
-	tmp:$(REGISTER_SIZE) = (RA_OR_ZERO + B);
-	tmpb:1 = *[ram]:1 tmp;
-	eb:1 = tmp[0,4];
-# This looks backwards from what the manual says, but it's ok since byte 0 in the manual is MSB
-# where as for us byte 0 is LSB	
+{
+	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	ea = ea & ~0;
+	local place:1 = ea:1 & 0xf;
 @if ENDIAN == "big"
-	eb = 0xF - eb;
+	place = 15 - place;
 @endif
-	eb = eb * 8;
-	vrD = (zext(tmpb) << eb);	
-	#vrD = loadVectorElementByteIndexed(A,B);
+	place = place * 8;
+	local ones:1 = ~0;
+	local value:1 = *[ram]:1 ea;
+	vrD = (vrD & ~(zext(ones) << place)) | (zext(value) << place);
 }
 
-:lvehx vrD,A,B		is OP=31 & vrD & A & B & XOP_1_10=39 & Rc=0
-{	# TODO defintion
-	vrD = loadVectorElementHalfWordIndexed(A,B);
+:lvehx vrD,RA_OR_ZERO,B		is OP=31 & vrD & RA_OR_ZERO & B & XOP_1_10=39 & Rc=0
+{
+	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	ea = ea & ~1;
+	local place:1 = ea:1 & 0xf;
+@if ENDIAN == "big"
+	place = 14 - place;
+@endif
+	place = place * 8;
+	local ones:2 = ~0;
+	local value:2 = *[ram]:2 ea;
+	vrD = (vrD & ~(zext(ones) << place)) | (zext(value) << place);
 }
 
-:lvewx vrD,A,B		is OP=31 & vrD & A & B & XOP_1_10=71 & Rc=0
-{	# TODO definition
-	vrD = loadVectorElementWordIndexed(A,B);
+:lvewx vrD,RA_OR_ZERO,B		is OP=31 & vrD & RA_OR_ZERO & B & XOP_1_10=71 & Rc=0
+{
+	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	ea = ea & ~3;
+	local place:1 = ea:1 & 0xf;
+@if ENDIAN == "big"
+	place = 12 - place;
+@endif
+	place = place * 8;
+	local ones:4 = ~0;
+	local value:4 = *[ram]:4 ea;
+	vrD = (vrD & ~(zext(ones) << place)) | (zext(value) << place);
 }
 
-:lvsl vrD,A,B		is OP=31 & vrD & A & B & XOP_1_10=6 & Rc=0
-{   # TODO definition
-	vrD = loadVectorForShiftLeft(A,B);
+:lvsl vrD,RA_OR_ZERO,B		is OP=31 & vrD & RA_OR_ZERO & B & XOP_1_10=6 & Rc=0
+{
+	local value:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	local first:1 = value:1 & 0xf;
+	local bytes:16 = (zext(0x0001020304050607:8) << 64) | zext(0x08090a0b0c0d0e0f:8);
+	local starts:16 = lane_splat(first, 1:1);
+	vrD = lane_add(bytes, starts, 1:1);
 }
 
 :lvsr vrD,RA_OR_ZERO,B		is OP=31 & vrD & RA_OR_ZERO & B & XOP_1_10=38 & Rc=0
-{   
-	tmp:$(REGISTER_SIZE) = (RA_OR_ZERO + B);
-	eb:1 = tmp[0,4];
-	eb = eb * 8;
-	srca:32=0x0001020304050607;
-	srcb:32=0x08090a0b0c0d0e0f;
-	srcc:32=0x1011121314151617;
-	srcd:32=0x18191a1b1c1d1e1f;
-	src:32 = (srca << 192) | (srcb << 128) | (srcc << 64) | srcd;
-	src = src >> eb;
-	vrD = src:16;
+{
+	local value:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	local first:1 = 0x10 - (value:1 & 0xf);
+	local bytes:16 = (zext(0x0001020304050607:8) << 64) | zext(0x08090a0b0c0d0e0f:8);
+	local starts:16 = lane_splat(first, 1:1);
+	vrD = lane_add(bytes, starts, 1:1);
 }
 
 :lvx vrD,RA_OR_ZERO,B		is OP=31 & vrD & RA_OR_ZERO & B & XOP_1_10=103 & Rc=0
@@ -241,9 +114,11 @@ define pcodeop vectorUnpackLowSignedHalfWord;
 	vrD = *[ram]:16 tmp; 
 }
 
-:lvxl vrD,A,B		is OP=31 & vrD & A & B & XOP_1_10=359 & Rc=0
-{   # TODO definition
-	vrD = loadVectorIndexedLRU(A,B);
+:lvxl vrD,RA_OR_ZERO,B		is OP=31 & vrD & RA_OR_ZERO & B & XOP_1_10=359 & Rc=0
+{
+	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	ea = ea & ~0xf;
+	vrD = *[ram]:16 ea;
 }
 
 :mfvscr vrD			is OP=4 & vrD & vrAR=0 & vrBR=0 & XOP_1_10=770 & Rc=0
@@ -257,21 +132,42 @@ define pcodeop vectorUnpackLowSignedHalfWord;
 }
 
 :stvebx vrS,RA_OR_ZERO,B		is OP=31 & vrS & RA_OR_ZERO & B & XOP_1_10=135 & Rc=0
-{   # TODO definition
-	EA:$(REGISTER_SIZE) = RA_OR_ZERO + B;
-	*[ram]:1 EA = storeVectorElementByteIndexed(vrS,RA_OR_ZERO,B);
+{
+	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	ea = ea & ~0;
+	local place:1 = ea:1 & 0xf;
+@if ENDIAN == "big"
+	place = 15 - place;
+@endif
+	place = place * 8;
+	local value:16 = vrS >> place;
+	*[ram]:1 ea = value:1;
 }
 
 :stvehx vrS,RA_OR_ZERO,B		is OP=31 & vrS & RA_OR_ZERO & B & XOP_1_10=167 & Rc=0
-{   # TODO definition
-	EA:$(REGISTER_SIZE) = RA_OR_ZERO + B;
-	*[ram]:2 EA = storeVectorElementHalfWordIndexed(vrS,RA_OR_ZERO,B);
+{
+	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	ea = ea & ~1;
+	local place:1 = ea:1 & 0xf;
+@if ENDIAN == "big"
+	place = 14 - place;
+@endif
+	place = place * 8;
+	local value:16 = vrS >> place;
+	*[ram]:2 ea = value:2;
 }
 
 :stvewx vrS,RA_OR_ZERO,B		is OP=31 & vrS & RA_OR_ZERO & B & XOP_1_10=199 & Rc=0
-{   # TODO definition
-	EA:$(REGISTER_SIZE) = (RA_OR_ZERO + B) & 0xfffffffffffffffc;
-	*[ram]:4 EA = storeVectorElementWordIndexed(vrS,RA_OR_ZERO,B);
+{
+	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
+	ea = ea & ~3;
+	local place:1 = ea:1 & 0xf;
+@if ENDIAN == "big"
+	place = 12 - place;
+@endif
+	place = place * 8;
+	local value:16 = vrS >> place;
+	*[ram]:4 ea = value:4;
 }
 
 :stvx vrS,RA_OR_ZERO,B		is OP=31 & vrS & B & RA_OR_ZERO & XOP_1_10=231 & Rc=0
@@ -288,316 +184,553 @@ define pcodeop vectorUnpackLowSignedHalfWord;
 }
 
 :vaddcuw vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=384
-{  # TODO definition
-	vrD = vectorAddCarryoutUnsignedWord(vrA,vrB);
+{
+	local over:16 = lane_lt_u(~vrB, vrA, 4:1);
+	vrD = lane_shr_u(over, 31:1, 4:1);
 }
 
 :vaddfp vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=10
-{   # TODO definition
-	vrD = vectorAddFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = a_0 f+ b_0;
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = a_1 f+ b_1;
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = a_2 f+ b_2;
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = a_3 f+ b_3;
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vaddsbs vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=768
-{   # TODO definition
-	vrD = vectorAddSignedByteSaturate(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 1:1);
+	local b:32 = lane_sext(vrB, 1:1);
+	local wide:32 = lane_add(a, b, 2:1);
+	vrD = lane_sat_s(wide, 2:1);
 }
 
 :vaddshs vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=832
-{   # TODO definition
-	vrD = vectorAddSignedHalfWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local b:32 = lane_sext(vrB, 2:1);
+	local wide:32 = lane_add(a, b, 4:1);
+	vrD = lane_sat_s(wide, 4:1);
 }
 
 :vaddsws vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=896
-{   # TODO definition
-	vrD = vectorAddSignedWordSaturate(vrA,vrB);
-}
-
-vaddubm_part1: is  vrA_8_0 & vrA_8_1 & vrA_8_2 & vrA_8_3 & vrA_8_4 & vrA_8_5 & vrA_8_6 & vrA_8_7 
-            & vrB_8_0 & vrB_8_1 & vrB_8_2 & vrB_8_3 & vrB_8_4 & vrB_8_5 & vrB_8_6 & vrB_8_7
-            & vrD_8_0 & vrD_8_1 & vrD_8_2 & vrD_8_3 & vrD_8_4 & vrD_8_5 & vrD_8_6 & vrD_8_7
 {
-    vrD_8_0 = vrA_8_0 + vrB_8_0;
-    vrD_8_1 = vrA_8_1 + vrB_8_1;
-    vrD_8_2 = vrA_8_2 + vrB_8_2;
-    vrD_8_3 = vrA_8_3 + vrB_8_3;
-    vrD_8_4 = vrA_8_4 + vrB_8_4;
-    vrD_8_5 = vrA_8_5 + vrB_8_5;
-    vrD_8_6 = vrA_8_6 + vrB_8_6;
-    vrD_8_7 = vrA_8_7 + vrB_8_7;
-}
-
-vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13 & vrA_8_14 & vrA_8_15 
-            & vrB_8_8 & vrB_8_9 & vrB_8_10 & vrB_8_11 & vrB_8_12 & vrB_8_13 & vrB_8_14 & vrB_8_15 
-            & vrD_8_8 & vrD_8_9 & vrD_8_10 & vrD_8_11 & vrD_8_12 & vrD_8_13 & vrD_8_14 & vrD_8_15 
-{
-    vrD_8_8 = vrA_8_8 + vrB_8_8;
-    vrD_8_9 = vrA_8_9 + vrB_8_9;
-    vrD_8_10 = vrA_8_10 + vrB_8_10;
-    vrD_8_11 = vrA_8_11 + vrB_8_11;
-    vrD_8_12 = vrA_8_12 + vrB_8_12;
-    vrD_8_13 = vrA_8_13 + vrB_8_13;
-    vrD_8_14 = vrA_8_14 + vrB_8_14;
-    vrD_8_15 = vrA_8_15 + vrB_8_15;
+	local a:32 = lane_sext(vrA, 4:1);
+	local b:32 = lane_sext(vrB, 4:1);
+	local wide:32 = lane_add(a, b, 8:1);
+	vrD = lane_sat_s(wide, 8:1);
 }
 
 # A bug in sleigh compiler forces us to keep the number of imported symbols less than 35 (it slows to a halt pass there), that is why we have vaddubm_part1 & vaddubm_part2
-:vaddubm vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=0 & vaddubm_part1 & vaddubm_part2
-{   
+:vaddubm vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=0
+{
+	vrD = lane_add(vrA, vrB, 1:1);
 }
 
 :vaddubs vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=512
-{   # TODO definition
-	vrD = vectorAddUnsignedByteSaturate(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 1:1);
+	local b:32 = lane_zext(vrB, 1:1);
+	local wide:32 = lane_add(a, b, 2:1);
+	vrD = lane_sat_su(wide, 2:1);
 }
 
-:vadduhm vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=64 
-    & vrA_16_0 & vrA_16_1 & vrA_16_2 & vrA_16_3 & vrA_16_4 & vrA_16_5 & vrA_16_6 & vrA_16_7 
-    & vrB_16_0 & vrB_16_1 & vrB_16_2 & vrB_16_3 & vrB_16_4 & vrB_16_5 & vrB_16_6 & vrB_16_7 
-    & vrD_16_0 & vrD_16_1 & vrD_16_2 & vrD_16_3 & vrD_16_4 & vrD_16_5 & vrD_16_6 & vrD_16_7 
-{   
-    vrD_16_0 = vrA_16_0 + vrB_16_0;
-    vrD_16_1 = vrA_16_1 + vrB_16_1;
-    vrD_16_2 = vrA_16_2 + vrB_16_2;
-    vrD_16_3 = vrA_16_3 + vrB_16_3;
-    vrD_16_4 = vrA_16_4 + vrB_16_4;
-    vrD_16_5 = vrA_16_5 + vrB_16_5;
-    vrD_16_6 = vrA_16_6 + vrB_16_6;
-    vrD_16_7 = vrA_16_7 + vrB_16_7;
+:vadduhm vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=64
+{
+	vrD = lane_add(vrA, vrB, 2:1);
 }
 
 :vadduhs vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=576
-{   # TODO definition
-	vrD = vectorAddUnsignedHalfWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 2:1);
+	local b:32 = lane_zext(vrB, 2:1);
+	local wide:32 = lane_add(a, b, 4:1);
+	vrD = lane_sat_su(wide, 4:1);
 }
 
 :vadduwm vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=128
-    & vrA_32_0 & vrA_32_1 & vrA_32_2 & vrA_32_3 
-    & vrB_32_0 & vrB_32_1 & vrB_32_2 & vrB_32_3 
-    & vrD_32_0 & vrD_32_1 & vrD_32_2 & vrD_32_3 
-{   
-    vrD_32_0 = vrA_32_0 + vrB_32_0;
-    vrD_32_1 = vrA_32_1 + vrB_32_1;
-    vrD_32_2 = vrA_32_2 + vrB_32_2;
-    vrD_32_3 = vrA_32_3 + vrB_32_3;
+{
+	vrD = lane_add(vrA, vrB, 4:1);
 }
 
 :vadduws vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & XOP_0_10=640
-{   # TODO definition
-	vrD = vectorAddUnsignedWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 4:1);
+	local b:32 = lane_zext(vrB, 4:1);
+	local wide:32 = lane_add(a, b, 8:1);
+	vrD = lane_sat_su(wide, 8:1);
 }
 
 :vand vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1028
-{   # TODO definition
-	vrD = vectorLogicalAnd(vrA,vrB);
+{
+	vrD = vrA & vrB;
 }
 
 :vandc vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1092
-{   # TODO definition
-	vrD = vectorLogicalAndWithComplement(vrA,vrB);
+{
+	vrD = vrA & ~vrB;
 }
 
 :vavgsb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1282
-{   # TODO definition
-	vrD = vectorAverageSignedByte(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 1:1);
+	local b:32 = lane_sext(vrB, 1:1);
+	local one:32 = lane_splat(1:2, 2:1);
+	local sum:32 = lane_add(a, b, 2:1);
+	sum = lane_add(sum, one, 2:1);
+	sum = lane_shr_s(sum, 1:1, 2:1);
+	vrD = lane_trunc(sum, 2:1);
 }
 
 :vavgsh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1346
-{   # TODO definition
-	vrD = vectorAverageSignedHalfWord(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local b:32 = lane_sext(vrB, 2:1);
+	local one:32 = lane_splat(1:4, 4:1);
+	local sum:32 = lane_add(a, b, 4:1);
+	sum = lane_add(sum, one, 4:1);
+	sum = lane_shr_s(sum, 1:1, 4:1);
+	vrD = lane_trunc(sum, 4:1);
 }
 
 :vavgsw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1410
-{   # TODO definition
-	vrD = vectorAverageSignedWord(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 4:1);
+	local b:32 = lane_sext(vrB, 4:1);
+	local one:32 = lane_splat(1:8, 8:1);
+	local sum:32 = lane_add(a, b, 8:1);
+	sum = lane_add(sum, one, 8:1);
+	sum = lane_shr_s(sum, 1:1, 8:1);
+	vrD = lane_trunc(sum, 8:1);
 }
 
 :vavgub vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1026
-{   # TODO definition
-	vrD = vectorAverageUnsignedByte(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 1:1);
+	local b:32 = lane_zext(vrB, 1:1);
+	local one:32 = lane_splat(1:2, 2:1);
+	local sum:32 = lane_add(a, b, 2:1);
+	sum = lane_add(sum, one, 2:1);
+	sum = lane_shr_u(sum, 1:1, 2:1);
+	vrD = lane_trunc(sum, 2:1);
 }
 
 :vavguh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1090
-{   # TODO definition
-	vrD = vectorAverageUnsignedHalfWord(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 2:1);
+	local b:32 = lane_zext(vrB, 2:1);
+	local one:32 = lane_splat(1:4, 4:1);
+	local sum:32 = lane_add(a, b, 4:1);
+	sum = lane_add(sum, one, 4:1);
+	sum = lane_shr_u(sum, 1:1, 4:1);
+	vrD = lane_trunc(sum, 4:1);
 }
 
 :vavguw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1154
-{   # TODO definition
-	vrD = vectorAverageUnsignedWord(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 4:1);
+	local b:32 = lane_zext(vrB, 4:1);
+	local one:32 = lane_splat(1:8, 8:1);
+	local sum:32 = lane_add(a, b, 8:1);
+	sum = lane_add(sum, one, 8:1);
+	sum = lane_shr_u(sum, 1:1, 8:1);
+	vrD = lane_trunc(sum, 8:1);
 }
 
 :vcfsx vrD,vrB,A_BITS	is OP=4 & vrD & A_BITS & vrB & XOP_0_10=842
-{   # TODO definition
-	vrD = vectorConvertFromSignedFixedPointWord(vrB,A_BITS:1);
+{
+	local scale:4 = (127 - A_BITS:4) << 23;
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	local n_0:8 = sext(b_0);
+	local x_0:4 = int2float(n_0);
+	d_0 = x_0 f* scale;
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	local n_1:8 = sext(b_1);
+	local x_1:4 = int2float(n_1);
+	d_1 = x_1 f* scale;
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	local n_2:8 = sext(b_2);
+	local x_2:4 = int2float(n_2);
+	d_2 = x_2 f* scale;
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	local n_3:8 = sext(b_3);
+	local x_3:4 = int2float(n_3);
+	d_3 = x_3 f* scale;
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vcfux vrD,vrB,A_BITS	is OP=4 & vrD & A_BITS & vrB & XOP_0_10=778
-{   # TODO definition
-	vrD = vectorConvertFromUnsignedFixedPointWord(vrB,A_BITS:1);
+{
+	local scale:4 = (127 - A_BITS:4) << 23;
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	local n_0:8 = zext(b_0);
+	local x_0:4 = int2float(n_0);
+	d_0 = x_0 f* scale;
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	local n_1:8 = zext(b_1);
+	local x_1:4 = int2float(n_1);
+	d_1 = x_1 f* scale;
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	local n_2:8 = zext(b_2);
+	local x_2:4 = int2float(n_2);
+	d_2 = x_2 f* scale;
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	local n_3:8 = zext(b_3);
+	local x_3:4 = int2float(n_3);
+	d_3 = x_3 f* scale;
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vcmpbfp vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=966
-{   # TODO definition
-	vrD = vectorCompareBoundsFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = (zext(!(a_0 f<= b_0)) << 31) | (zext(!(f- b_0 f<= a_0)) << 30);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = (zext(!(a_1 f<= b_1)) << 31) | (zext(!(f- b_1 f<= a_1)) << 30);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = (zext(!(a_2 f<= b_2)) << 31) | (zext(!(f- b_2 f<= a_2)) << 30);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = (zext(!(a_3 f<= b_3)) << 31) | (zext(!(f- b_3 f<= a_3)) << 30);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vcmpbfp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=966
-{   # TODO definition
-	# TODO change CR6
-	vrD = vectorCompareBoundsFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = (zext(!(a_0 f<= b_0)) << 31) | (zext(!(f- b_0 f<= a_0)) << 30);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = (zext(!(a_1 f<= b_1)) << 31) | (zext(!(f- b_1 f<= a_1)) << 30);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = (zext(!(a_2 f<= b_2)) << 31) | (zext(!(f- b_2 f<= a_2)) << 30);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = (zext(!(a_3 f<= b_3)) << 31) | (zext(!(f- b_3 f<= a_3)) << 30);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
+	cr6 = (vrD == 0) << 1;
 }
 
 :vcmpeqfp vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=198
-{   # TODO definition
-    # TODO change CR6
-	vrD = vectorCompareEqualToFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = -zext(a_0 f== b_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = -zext(a_1 f== b_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = -zext(a_2 f== b_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = -zext(a_3 f== b_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vcmpeqfp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=198
-{   # TODO definition
-	vrD = vectorCompareEqualToFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = -zext(a_0 f== b_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = -zext(a_1 f== b_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = -zext(a_2 f== b_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = -zext(a_3 f== b_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpequb vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=6
-{   # TODO definition
-	# TODO change CR6
-	vrD = vectorCompareEqualToUnsignedByte(vrA,vrB);
+{
+	vrD = lane_eq(vrA, vrB, 1:1);
 }
 
 :vcmpequb. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=6
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareEqualToUnsignedByte(vrA,vrB);
+{
+	vrD = lane_eq(vrA, vrB, 1:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpequh vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=70
-{   # TODO definition 
-	# TODO change CR6
-	vrD = vectorCompareEqualToUnsignedHalfWord(vrA,vrB);
+{
+	vrD = lane_eq(vrA, vrB, 2:1);
 }
 
 :vcmpequh. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=70
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareEqualToUnsignedHalfWord(vrA,vrB);
+{
+	vrD = lane_eq(vrA, vrB, 2:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpequw vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=134
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareEqualToUnsignedWord(vrA,vrB);
+{
+	vrD = lane_eq(vrA, vrB, 4:1);
 }
 
 :vcmpequw. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=134
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareEqualToUnsignedWord(vrA,vrB);
+{
+	vrD = lane_eq(vrA, vrB, 4:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgefp vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=454
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanOrEqualToFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = -zext(b_0 f<= a_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = -zext(b_1 f<= a_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = -zext(b_2 f<= a_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = -zext(b_3 f<= a_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vcmpgefp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=454
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanOrEqualToFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = -zext(b_0 f<= a_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = -zext(b_1 f<= a_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = -zext(b_2 f<= a_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = -zext(b_3 f<= a_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgtfp vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=710
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = -zext(b_0 f< a_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = -zext(b_1 f< a_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = -zext(b_2 f< a_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = -zext(b_3 f< a_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vcmpgtfp. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=710
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = -zext(b_0 f< a_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = -zext(b_1 f< a_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = -zext(b_2 f< a_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = -zext(b_3 f< a_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgtsb vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=774
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanSignedByte(vrA,vrB);
+{
+	vrD = lane_lt_s(vrB, vrA, 1:1);
 }
 
 :vcmpgtsb. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=774
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanSignedByte(vrA,vrB);
+{
+	vrD = lane_lt_s(vrB, vrA, 1:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgtsh vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=838
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanConditionRegisterSignedHalfWord(vrA,vrB);
+{
+	vrD = lane_lt_s(vrB, vrA, 2:1);
 }
 
 :vcmpgtsh. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=838
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanConditionRegisterSignedHalfWord(vrA,vrB);
+{
+	vrD = lane_lt_s(vrB, vrA, 2:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgtsw vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=902
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanSignedWord(vrA,vrB);
+{
+	vrD = lane_lt_s(vrB, vrA, 4:1);
 }
 
 :vcmpgtsw. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=902
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanSignedWord(vrA,vrB);
+{
+	vrD = lane_lt_s(vrB, vrA, 4:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgtub vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=518
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanUnsignedByte(vrA,vrB);
+{
+	vrD = lane_lt_u(vrB, vrA, 1:1);
 }
 
 :vcmpgtub. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=518
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanUnsignedByte(vrA,vrB);
+{
+	vrD = lane_lt_u(vrB, vrA, 1:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgtuh vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=582
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanUnsignedHalfWord(vrA,vrB);
+{
+	vrD = lane_lt_u(vrB, vrA, 2:1);
 }
 
 :vcmpgtuh. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=582
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanUnsignedHalfWord(vrA,vrB);
+{
+	vrD = lane_lt_u(vrB, vrA, 2:1);
+	vectorCompareRecord(vrD);
 }
 
 :vcmpgtuw vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=0 & XOP_0_9=646
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanUnsignedWord(vrA,vrB);
+{
+	vrD = lane_lt_u(vrB, vrA, 4:1);
 }
 
 :vcmpgtuw. vrD,vrA,vrB	is OP=4 & vrD & vrA & vrB & BIT_10=1 & XOP_0_9=646
-{	# TODO definition
-	# TODO change CR6
-	vrD = vectorCompareGreaterThanUnsignedWord(vrA,vrB);
+{
+	vrD = lane_lt_u(vrB, vrA, 4:1);
+	vectorCompareRecord(vrD);
 }
 
 :vctsxs vrD,vrB,A_BITS	is OP=4 & vrD & A_BITS & vrB & XOP_0_10=970
-{	# TODO definition
-	vrD = vectorConvertToSignedFixedPointWordSaturate(vrB,A_BITS:1);
+{
+	local scale:8 = zext(1023 + A_BITS:2) << 52;
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	local x_0:8 = float2float(b_0);
+	x_0 = x_0 f* scale;
+	local n_0:8 = trunc(x_0);
+	d_0 = lane_sat_s(n_0, 8:1);
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	local x_1:8 = float2float(b_1);
+	x_1 = x_1 f* scale;
+	local n_1:8 = trunc(x_1);
+	d_1 = lane_sat_s(n_1, 8:1);
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	local x_2:8 = float2float(b_2);
+	x_2 = x_2 f* scale;
+	local n_2:8 = trunc(x_2);
+	d_2 = lane_sat_s(n_2, 8:1);
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	local x_3:8 = float2float(b_3);
+	x_3 = x_3 f* scale;
+	local n_3:8 = trunc(x_3);
+	d_3 = lane_sat_s(n_3, 8:1);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vctuxs vrD,vrB,A_BITS	is OP=4 & vrD & A_BITS & vrB & XOP_0_10=906
-{	# TODO definition
-	vrD = vectorConvertToUnsignedFixedPointWordSaturate(vrB,A_BITS:1);
+{
+	local scale:8 = zext(1023 + A_BITS:2) << 52;
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	local x_0:8 = float2float(b_0);
+	x_0 = x_0 f* scale;
+	local n_0:8 = trunc(x_0);
+	d_0 = lane_sat_su(n_0, 8:1);
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	local x_1:8 = float2float(b_1);
+	x_1 = x_1 f* scale;
+	local n_1:8 = trunc(x_1);
+	d_1 = lane_sat_su(n_1, 8:1);
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	local x_2:8 = float2float(b_2);
+	x_2 = x_2 f* scale;
+	local n_2:8 = trunc(x_2);
+	d_2 = lane_sat_su(n_2, 8:1);
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	local x_3:8 = float2float(b_3);
+	x_3 = x_3 f* scale;
+	local n_3:8 = trunc(x_3);
+	d_3 = lane_sat_su(n_3, 8:1);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vexptefp vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=394
@@ -611,198 +744,367 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 }
 
 :vmaddfp vrD,vrA,vrC,vrB	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=46
-{	# TODO definition
-	vrD = vectorMultiplyAddFloatingPoint(vrA,vrC,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local c_0:4 = vrC[96,32];
+	local d_0:4 = 0;
+	d_0 = fused_multiply_add(a_0, c_0, b_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local c_1:4 = vrC[64,32];
+	local d_1:4 = 0;
+	d_1 = fused_multiply_add(a_1, c_1, b_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local c_2:4 = vrC[32,32];
+	local d_2:4 = 0;
+	d_2 = fused_multiply_add(a_2, c_2, b_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local c_3:4 = vrC[0,32];
+	local d_3:4 = 0;
+	d_3 = fused_multiply_add(a_3, c_3, b_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vmaxfp vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1034
-{	# TODO definition
-	vrD = vectorMaximumFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	vectorMaximumElement(d_0, a_0, b_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	vectorMaximumElement(d_1, a_1, b_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	vectorMaximumElement(d_2, a_2, b_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	vectorMaximumElement(d_3, a_3, b_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vmaxsb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=258
-{	# TODO definition
-	vrD = vectorMaximumSignedByte(vrA,vrB);
+{
+	vrD = lane_max_s(vrA, vrB, 1:1);
 }
 
 :vmaxsh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=322
-{	# TODO definition
-	vrD = vectorMaximumSignedHalfWord(vrA,vrB);
+{
+	vrD = lane_max_s(vrA, vrB, 2:1);
 }
 
 :vmaxsw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=386
-{	# TODO definition
-	vrD = vectorMaximumSignedWord(vrA,vrB);
+{
+	vrD = lane_max_s(vrA, vrB, 4:1);
 }
 
 :vmaxub vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=2
-{	# TODO definition
-	vrD = vectorMaximumUnsignedByte(vrA,vrB);
+{
+	vrD = lane_max_u(vrA, vrB, 1:1);
 }
 
 :vmaxuh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=66
-{	# TODO definition
-	vrD = vectorMaximumUnsignedHalfWord(vrA,vrB);
+{
+	vrD = lane_max_u(vrA, vrB, 2:1);
 }
 
 :vmaxuw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=130
-{	# TODO definition
-	vrD = vectorMaximumUnsignedWord(vrA,vrB);
+{
+	vrD = lane_max_u(vrA, vrB, 4:1);
 }
 
 :vmhaddshs vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=32
-{	# TODO definition
-	vrD = vectorMultiplyHighAndAddSignedHalfWordSaturate(vrA,vrB,vrC);
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local b:32 = lane_sext(vrB, 2:1);
+	local c:32 = lane_sext(vrC, 2:1);
+	local product:32 = lane_mul(a, b, 4:1);
+	product = lane_shr_s(product, 15:1, 4:1);
+	product = lane_add(product, c, 4:1);
+	vrD = lane_sat_s(product, 4:1);
 }
 
 :vmhraddshs vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=33
-{	# TODO definition
-	vrD = vectorMultiplyHighRoundAndAddSignedHalfWordSaturate(vrA,vrB,vrC);
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local b:32 = lane_sext(vrB, 2:1);
+	local c:32 = lane_sext(vrC, 2:1);
+	local product:32 = lane_mul(a, b, 4:1);
+	local half:32 = lane_splat(0x4000:4, 4:1);
+	product = lane_add(product, half, 4:1);
+	product = lane_shr_s(product, 15:1, 4:1);
+	product = lane_add(product, c, 4:1);
+	vrD = lane_sat_s(product, 4:1);
 }
 
 :vminfp vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1098
-{	# TODO definition
-	vrD = vectorMinimumFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	vectorMinimumElement(d_0, a_0, b_0);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	vectorMinimumElement(d_1, a_1, b_1);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	vectorMinimumElement(d_2, a_2, b_2);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	vectorMinimumElement(d_3, a_3, b_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vminsb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=770
-{	# TODO definition
-	vrD = vectorMinimumSignedByte(vrA,vrB);
+{
+	vrD = lane_min_s(vrA, vrB, 1:1);
 }
 
 :vminsh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=834
-{	# TODO definition
-	vrD = vectorMinimumSignedHalfWord(vrA,vrB);
+{
+	vrD = lane_min_s(vrA, vrB, 2:1);
 }
 
 :vminsw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=898
-{	# TODO definition
-	vrD = vectorMinimumSignedWord(vrA,vrB);
+{
+	vrD = lane_min_s(vrA, vrB, 4:1);
 }
 
 :vminub vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=514
-{	# TODO definition
-	vrD = vectorMinimumUnsignedByte(vrA,vrB);
+{
+	vrD = lane_min_u(vrA, vrB, 1:1);
 }
 
 :vminuh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=578
-{	# TODO definition
-	vrD = vectorMinimumUnsignedHalfWord(vrA,vrB);
+{
+	vrD = lane_min_u(vrA, vrB, 2:1);
 }
 
 :vminuw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=642
-{	# TODO definition
-	vrD = vectorMinimumUnsignedWord(vrA,vrB);
+{
+	vrD = lane_min_u(vrA, vrB, 4:1);
 }
 
 :vmladduhm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=34
-{	# TODO definition
-	vrD = vectorMultiplyLowAndAddUnsignedHalfWordModulo(vrA,vrB,vrC);
+{
+	local product:16 = lane_mul(vrA, vrB, 2:1);
+	vrD = lane_add(product, vrC, 2:1);
 }
 
 :vmrghb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=12
-{	# TODO definition
-	vrD = vectorMergeHighByte(vrA,vrB);
+{
+	local a:8 = vrA(8);
+	local b:8 = vrB(8);
+	vrD = lane_interleave(b, a, 1:1);
 }
 
 :vmrghh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=76
-{	# TODO definition
-	vrD = vectorMergeHighHalfWord(vrA,vrB);
+{
+	local a:8 = vrA(8);
+	local b:8 = vrB(8);
+	vrD = lane_interleave(b, a, 2:1);
 }
 
 :vmrghw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=140
-{	# TODO definition
-	vrD = vectorMergeHighWord(vrA,vrB);
+{
+	local a:8 = vrA(8);
+	local b:8 = vrB(8);
+	vrD = lane_interleave(b, a, 4:1);
 }
 
 :vmrglb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=268
-{	# TODO definition
-	vrD = vectorMergeLowByte(vrA,vrB);
+{
+	local a:8 = vrA(0);
+	local b:8 = vrB(0);
+	vrD = lane_interleave(b, a, 1:1);
 }
 
 :vmrglh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=332
-{	# TODO definition
-	vrD = vectorMergeLowHalfWord(vrA,vrB);
+{
+	local a:8 = vrA(0);
+	local b:8 = vrB(0);
+	vrD = lane_interleave(b, a, 2:1);
 }
 
 :vmrglw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=396
-{	# TODO definition
-	vrD = vectorMergeLowWord(vrA,vrB);
+{
+	local a:8 = vrA(0);
+	local b:8 = vrB(0);
+	vrD = lane_interleave(b, a, 4:1);
 }
 
 :vmsummbm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=37
-{	# TODO definition
-	vrD = vectorMultiplySumMixedSignByteModulo(vrA,vrB,vrC);
+{
+	local a:32 = lane_sext(vrA, 1:1);
+	local b:32 = lane_zext(vrB, 1:1);
+	local product:32 = lane_mul(a, b, 2:1);
+	local wide:64 = lane_sext(product, 2:1);
+	local pairs:32 = lane_add_pairs(wide, 4:1);
+	local sum:16 = lane_add_pairs(pairs, 4:1);
+	vrD = lane_add(sum, vrC, 4:1);
 }
 
 :vmsumshm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=40
-{	# TODO definition
-	vrD = vectorMultiplySumSignedHalfWordModulo(vrA,vrB,vrC);
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local b:32 = lane_sext(vrB, 2:1);
+	local product:32 = lane_mul(a, b, 4:1);
+	local sum:16 = lane_add_pairs(product, 4:1);
+	vrD = lane_add(sum, vrC, 4:1);
 }
 
 :vmsumshs vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=41
-{	# TODO definition
-	vrD = vectorMultiplySumSignedHalfWordSaturate(vrA,vrB,vrC);
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local b:32 = lane_sext(vrB, 2:1);
+	local product:32 = lane_mul(a, b, 4:1);
+	local wide:64 = lane_sext(product, 4:1);
+	local sum:32 = lane_add_pairs(wide, 8:1);
+	local c:32 = lane_sext(vrC, 4:1);
+	sum = lane_add(sum, c, 8:1);
+	vrD = lane_sat_s(sum, 8:1);
 }
 
 :vmsumubm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=36
-{	# TODO definition
-	vrD = vectorMultiplySumUnsignedByteModulo(vrA,vrB,vrC);
+{
+	local a:32 = lane_zext(vrA, 1:1);
+	local b:32 = lane_zext(vrB, 1:1);
+	local product:32 = lane_mul(a, b, 2:1);
+	local wide:64 = lane_zext(product, 2:1);
+	local pairs:32 = lane_add_pairs(wide, 4:1);
+	local sum:16 = lane_add_pairs(pairs, 4:1);
+	vrD = lane_add(sum, vrC, 4:1);
 }
 
 :vmsumuhm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=38
-{	# TODO definition
-	vrD = vectorMultiplySumUnsignedHalfWordModulo(vrA,vrB,vrC);
+{
+	local a:32 = lane_zext(vrA, 2:1);
+	local b:32 = lane_zext(vrB, 2:1);
+	local product:32 = lane_mul(a, b, 4:1);
+	local sum:16 = lane_add_pairs(product, 4:1);
+	vrD = lane_add(sum, vrC, 4:1);
 }
 
 :vmsumuhs vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=39
-{	# TODO definition
-	vrD = vectorMultiplySumUnsignedHalfWordSaturate(vrA,vrB,vrC);
+{
+	local a:32 = lane_zext(vrA, 2:1);
+	local b:32 = lane_zext(vrB, 2:1);
+	local product:32 = lane_mul(a, b, 4:1);
+	local wide:64 = lane_zext(product, 4:1);
+	local sum:32 = lane_add_pairs(wide, 8:1);
+	local c:32 = lane_zext(vrC, 4:1);
+	sum = lane_add(sum, c, 8:1);
+	vrD = lane_sat_u(sum, 8:1);
 }
 
 :vmulesb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=776
-{	# TODO definition
-	vrD = vectorMultiplyEvenSignedByte(vrA,vrB);
+{
+	local a:8 = lane_odd(vrA, 1:1);
+	local b:8 = lane_odd(vrB, 1:1);
+	local widea:16 = lane_sext(a, 1:1);
+	local wideb:16 = lane_sext(b, 1:1);
+	vrD = lane_mul(widea, wideb, 2:1);
 }
 
 :vmulesh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=840
-{	# TODO definition
-	vrD = vectorMultiplyEvenSignedHalfWord(vrA,vrB);
+{
+	local a:8 = lane_odd(vrA, 2:1);
+	local b:8 = lane_odd(vrB, 2:1);
+	local widea:16 = lane_sext(a, 2:1);
+	local wideb:16 = lane_sext(b, 2:1);
+	vrD = lane_mul(widea, wideb, 4:1);
 }
 
 :vmuleub vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=520
-{	# TODO definition
-	vrD = vectorMultiplyEvenUnsignedByte(vrA,vrB);
+{
+	local a:8 = lane_odd(vrA, 1:1);
+	local b:8 = lane_odd(vrB, 1:1);
+	local widea:16 = lane_zext(a, 1:1);
+	local wideb:16 = lane_zext(b, 1:1);
+	vrD = lane_mul(widea, wideb, 2:1);
 }
 
 :vmuleuh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=584
-{	# TODO definition
-	vrD = vectorMultiplyEvenUnsignedHalfWord(vrA,vrB);
+{
+	local a:8 = lane_odd(vrA, 2:1);
+	local b:8 = lane_odd(vrB, 2:1);
+	local widea:16 = lane_zext(a, 2:1);
+	local wideb:16 = lane_zext(b, 2:1);
+	vrD = lane_mul(widea, wideb, 4:1);
 }
 
 :vmulosb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=264
-{	# TODO definition
-	vrD = vectorMultiplyOddSignedByte(vrA,vrB);	
+{
+	local a:8 = lane_even(vrA, 1:1);
+	local b:8 = lane_even(vrB, 1:1);
+	local widea:16 = lane_sext(a, 1:1);
+	local wideb:16 = lane_sext(b, 1:1);
+	vrD = lane_mul(widea, wideb, 2:1);
 }
 
 :vmulosh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=328
-{	# TODO definition
-	vrD = vectorMultiplyOddSignedHalfWord(vrA,vrB);
+{
+	local a:8 = lane_even(vrA, 2:1);
+	local b:8 = lane_even(vrB, 2:1);
+	local widea:16 = lane_sext(a, 2:1);
+	local wideb:16 = lane_sext(b, 2:1);
+	vrD = lane_mul(widea, wideb, 4:1);
 }
 
 :vmuloub vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=8
-{	# TODO definition
-	vrD = vectorMultiplyOddUnsignedByte(vrA,vrB);
+{
+	local a:8 = lane_even(vrA, 1:1);
+	local b:8 = lane_even(vrB, 1:1);
+	local widea:16 = lane_zext(a, 1:1);
+	local wideb:16 = lane_zext(b, 1:1);
+	vrD = lane_mul(widea, wideb, 2:1);
 }
 
 :vmulouh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=72
-{	# TODO definition
-	vrD = vectorMultiplyOddUnsignedHalfWord(vrA,vrB);
+{
+	local a:8 = lane_even(vrA, 2:1);
+	local b:8 = lane_even(vrB, 2:1);
+	local widea:16 = lane_zext(a, 2:1);
+	local wideb:16 = lane_zext(b, 2:1);
+	vrD = lane_mul(widea, wideb, 4:1);
 }
 
 :vnmsubfp vrD,vrA,vrC,vrB	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=47
-{	# TODO definition
-	vrD = vectorNegativeMultiplySubtractFloatingPoint(vrA,vrC,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local c_0:4 = vrC[96,32];
+	local d_0:4 = 0;
+	d_0 = fused_multiply_sub(a_0, c_0, b_0);
+	d_0 = d_0 ^ (zext(!nan(d_0)) << 31);
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local c_1:4 = vrC[64,32];
+	local d_1:4 = 0;
+	d_1 = fused_multiply_sub(a_1, c_1, b_1);
+	d_1 = d_1 ^ (zext(!nan(d_1)) << 31);
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local c_2:4 = vrC[32,32];
+	local d_2:4 = 0;
+	d_2 = fused_multiply_sub(a_2, c_2, b_2);
+	d_2 = d_2 ^ (zext(!nan(d_2)) << 31);
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local c_3:4 = vrC[0,32];
+	local d_3:4 = 0;
+	d_3 = fused_multiply_sub(a_3, c_3, b_3);
+	d_3 = d_3 ^ (zext(!nan(d_3)) << 31);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vnor vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1284
@@ -816,66 +1118,68 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 }
 
 :vperm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=43
-{	
-#	tmp:32 = (zext(vrA) << 128) | zext(vrB);
-#	tmp2:16 = 0;
-#	tmp3:32 = 0;
-#	cnt:1 = 15;
-#	<top>
-#	tmp2 = (vrC >> (cnt * 8)) & 0x1F;
-#	tmp3 = tmp >> ((31 - tmp2) * 8);
-#	vrD = vrD << 8;
-#	vrD[0,8] = tmp3[0,8];
-#	if (cnt == 0) goto <end>;
-#	cnt = cnt - 1;
-#	goto <top>;
-#	<end>
-	vrD = vectorPermute(vrA,vrB,vrC);
+{
+	local index:16 = ~vrC & lane_splat(0x1f:1, 1:1);
+	local other:16 = index ^ lane_splat(0x10:1, 1:1);
+	vrD = lane_lookup(vrB, index, 1:1) | lane_lookup(vrA, other, 1:1);
 }
 
 :vpkpx vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=782
-{	# TODO definition
-	vrD = vectorPackPixel32(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	local red:32 = lane_shr_u(pair, 9:1, 4:1) & lane_splat(0xfc00:4, 4:1);
+	local green:32 = lane_shr_u(pair, 6:1, 4:1) & lane_splat(0x3e0:4, 4:1);
+	local blue:32 = lane_shr_u(pair, 3:1, 4:1) & lane_splat(0x1f:4, 4:1);
+	local pixel:32 = red | green | blue;
+	vrD = lane_trunc(pixel, 4:1);
 }
 
 :vpkshss vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=398
-{	# TODO definition
-	vrD = vectorPackSignedHalfWordSignedSaturate(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_s(pair, 2:1);
 }
 
 :vpkshus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=270
-{	# TODO definition
-	vrD = vectorPackSignedHalfWordUnsignedSaturate(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_su(pair, 2:1);
 }
 
 :vpkswss vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=462
-{	# TODO definition
-	vrD = vectorPackSignedWordSignedSaturate(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_s(pair, 4:1);
 }
 
 :vpkswus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=334
-{	# TODO definition
-	vrD = vectorPackSignedWordUnsignedSaturate(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_su(pair, 4:1);
 }
 
 :vpkuhum vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=14
-{	# TODO definition
-	vrD = vectorPackUnsignedHalfWordUnsignedModulo(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_trunc(pair, 2:1);
 }
 
 :vpkuhus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=142
-{	# TODO definitionXTF = 
-	vrD = vectorPackUnsignedHalfWordUnsignedSaturate(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_u(pair, 2:1);
 }
 
 :vpkuwum vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=78
-{	# TODO definition
-	vrD = vectorPackUnsignedWordUnsignedModulo(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_trunc(pair, 4:1);
 }
 
 :vpkuwus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=206
-{	# TODO definition
-	vrD = vectorPackUnsignedWordUnsignedSaturate(vrA,vrB);
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_u(pair, 4:1);
 }
 
 :vrefp vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=266
@@ -884,38 +1188,95 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 }
 
 :vrfim vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=714
-{	# TODO definition
-	vrD = vectorRoundToFloatingPointIntegerTowardMinusInfinity(vrB);
+{
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = round_to_integral(b_0, 3:1);
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = round_to_integral(b_1, 3:1);
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = round_to_integral(b_2, 3:1);
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = round_to_integral(b_3, 3:1);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vrfin vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=522
-{	# TODO definition
-	vrD = vectorRoundToFloatingPointIntegerNearest(vrB);
+{
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = roundeven(b_0);
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = roundeven(b_1);
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = roundeven(b_2);
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = roundeven(b_3);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vrfip vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=650
-{	# TODO definition
-	vrD = vectorRoundToFloatingPointIntegerTowardPluInfinity(vrB);
+{
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = round_to_integral(b_0, 2:1);
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = round_to_integral(b_1, 2:1);
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = round_to_integral(b_2, 2:1);
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = round_to_integral(b_3, 2:1);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vrfiz vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=586
-{	# TODO definition
-	vrD = vectorRoundToFloatingPointIntegerTowardZero(vrB);
+{
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = round_to_integral(b_0, 1:1);
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = round_to_integral(b_1, 1:1);
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = round_to_integral(b_2, 1:1);
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = round_to_integral(b_3, 1:1);
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vrlb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=4
-{	# TODO definition
-	vrD = vectorRotateLeftIntegerByte(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(7:1, 1:1);
+	local t0:16 = lane_splat(8:1, 1:1);
+	local back:16 = lane_sub(t0, count, 1:1);
+	vrD = lane_shlv(vrA, count, 1:1) | lane_shrv_u(vrA, back, 1:1);
 }
 
 :vrlh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=68
-{	# TODO definition
-	vrD = vectorRotateLeftIntegerHalfWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(15:2, 2:1);
+	local t0:16 = lane_splat(16:2, 2:1);
+	local back:16 = lane_sub(t0, count, 2:1);
+	vrD = lane_shlv(vrA, count, 2:1) | lane_shrv_u(vrA, back, 2:1);
 }
 
 :vrlw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=132
-{	# TODO definition
-	vrD = vectorRotateLeftIntegerWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(31:4, 4:1);
+	local t0:16 = lane_splat(32:4, 4:1);
+	local back:16 = lane_sub(t0, count, 4:1);
+	vrD = lane_shlv(vrA, count, 4:1) | lane_shrv_u(vrA, back, 4:1);
 }
 
 :vrsqrtefp vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=330
@@ -924,40 +1285,48 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 }
 
 :vsel vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=42
-{	# TODO definition
-	vrD = vectorConditionalSelect(vrA,vrB,vrC);
+{
+	vrD = (vrA & ~vrC) | (vrB & vrC);
 }
 
 :vsl vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=452
-{	# TODO definition
-	vrD = vectorShiftLeft(vrA,vrB);
+{
+	local count:1 = vrB:1 & 7;
+	vrD = vrA << count;
 }
 
 :vslb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=260
-{	# TODO definition
-	vrD = vectorShiftLeftIntegerByte(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(7:1, 1:1);
+	vrD = lane_shlv(vrA, count, 1:1);
 }
 
 :vsldoi vrD,vrA,vrB,SHB		is OP=4 & vrD & vrA & vrB & BIT_10=0 & SHB & XOP_0_5=44
 {
-	tmp:32 = (zext(vrA) << 128) | zext(vrB);
-	tmp = tmp << (SHB:1 * 8);
-	vrD = tmp[128,128];
+	vrD = (vrA << (SHB:1 * 8)) | (vrB >> (128 - SHB:1 * 8));
+}
+
+:vsldoi vrD,vrA,vrB,0		is OP=4 & vrD & vrA & vrB & BIT_10=0 & SHB=0 & XOP_0_5=44
+{
+	vrD = vrA;
 }
 
 :vslh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=324
-{	# TODO definition
-	vrD = vectorShiftLeftIntegerHalfWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(15:2, 2:1);
+	vrD = lane_shlv(vrA, count, 2:1);
 }
 
 :vslo vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1036
-{	# TODO definition
-	vrD = vectorShiftLeftByOctet(vrA,vrB);
+{
+	local count:1 = vrB:1 & 0x78;
+	vrD = vrA << count;
 }
 
 :vslw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=388
-{	# TODO definition
-	vrD = vectorShiftLeftIntegerWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(31:4, 4:1);
+	vrD = lane_shlv(vrA, count, 4:1);
 }
 
 :vspltb vrD,vrB,UIMB	is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=524
@@ -969,18 +1338,21 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 }
 
 :vsplth vrD,vrB,UIMH	is OP=4 & vrD & BITS_19_20=0 & UIMH & vrB & XOP_0_10=588
-{	# TODO definition
-	vrD = vectorSplatHalfWord(vrB,UIMH:1);
+{
+	local value:16 = vrB >> ((7 - UIMH) * 16);
+	vrD = lane_splat(value:2, 2:1);
 }
 
 :vspltisb vrD,A_BITSS	is OP=4 & vrD & A_BITSS & B_BITS=0 & XOP_0_10=780
-{	# TODO definition
-	vrD = vectorSplatImmediateSignedByte(A_BITSS:1);
+{
+	local value:1 = A_BITSS;
+	vrD = lane_splat(value, 1:1);
 }
 
 :vspltish vrD,A_BITSS	is OP=4 & vrD & A_BITSS & B_BITS=0 & XOP_0_10=844
-{	# TODO definition
-	vrD = vectorSplatImmediateSignedHalfWord(A_BITSS:1);
+{
+	local value:2 = sext(A_BITSS:1);
+	vrD = lane_splat(value, 2:1);
 }
 
 :vspltisw vrD,A_BITSS	is OP=4 & vrD & A_BITSS & B_BITS=0 & XOP_0_10=908
@@ -1001,163 +1373,234 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 }
 
 :vsr vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=708
-{	# TODO definition
-	vrD = vectorShiftRight(vrA,vrB);
+{
+	local count:1 = vrB:1 & 7;
+	vrD = vrA >> count;
 }
 
 :vsrab vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=772
-{	# TODO definition
-	vrD = vectorShiftRightAlgebraicByte(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(7:1, 1:1);
+	vrD = lane_shrv_s(vrA, count, 1:1);
 }
 
 :vsrah vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=836
-{	# TODO definition
-	vrD = vectorShiftRightAlgebraicHalfWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(15:2, 2:1);
+	vrD = lane_shrv_s(vrA, count, 2:1);
 }
 
 :vsraw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=900
-{	# TODO definition
-	vrD = vectorShiftRightAlgebraicWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(31:4, 4:1);
+	vrD = lane_shrv_s(vrA, count, 4:1);
 }
 
 :vsrb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=516
-{	# TODO definition
-	vrD = vectorShiftRightByte(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(7:1, 1:1);
+	vrD = lane_shrv_u(vrA, count, 1:1);
 }
 
 :vsrh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=580
-{	# TODO definition
-	vrD = vectorShiftRightHalfWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(15:2, 2:1);
+	vrD = lane_shrv_u(vrA, count, 2:1);
 }
 
 :vsro vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1100
-{	# TODO definition
-	vrD = vectorShiftRightByOctet(vrA,vrB);
+{
+	local count:1 = vrB:1 & 0x78;
+	vrD = vrA >> count;
 }
 
 :vsrw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=644
-{	# TODO definition
-	vrD = vectorShiftRightWord(vrA,vrB);
+{
+	local count:16 = vrB & lane_splat(31:4, 4:1);
+	vrD = lane_shrv_u(vrA, count, 4:1);
 }
 
 :vsubcuw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1408
-{	# TODO definition
-	vrD = vectorSubtractCarryoutUnsignedWord(vrA,vrB);
+{
+	local under:16 = lane_lt_u(vrA, vrB, 4:1);
+	vrD = lane_shr_u(~under, 31:1, 4:1);
 }
 
 :vsubfp vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=74
-{	# TODO definition
-	vrD = vectorSubtractFloatingPoint(vrA,vrB);
+{
+	local a_0:4 = vrA[96,32];
+	local b_0:4 = vrB[96,32];
+	local d_0:4 = 0;
+	d_0 = a_0 f- b_0;
+	local a_1:4 = vrA[64,32];
+	local b_1:4 = vrB[64,32];
+	local d_1:4 = 0;
+	d_1 = a_1 f- b_1;
+	local a_2:4 = vrA[32,32];
+	local b_2:4 = vrB[32,32];
+	local d_2:4 = 0;
+	d_2 = a_2 f- b_2;
+	local a_3:4 = vrA[0,32];
+	local b_3:4 = vrB[0,32];
+	local d_3:4 = 0;
+	d_3 = a_3 f- b_3;
+	vrD = (zext(d_0) << 96) | (zext(d_1) << 64) | (zext(d_2) << 32) | zext(d_3);
 }
 
 :vsubsbs vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1792
-{	# TODO definition
-	vrD = vectorSubtractSignedByteSaturate(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 1:1);
+	local b:32 = lane_sext(vrB, 1:1);
+	local wide:32 = lane_sub(a, b, 2:1);
+	vrD = lane_sat_s(wide, 2:1);
 }
 
 :vsubshs vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1856
-{	# TODO definition
-	vrD = vectorSubtractSignedHalfWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local b:32 = lane_sext(vrB, 2:1);
+	local wide:32 = lane_sub(a, b, 4:1);
+	vrD = lane_sat_s(wide, 4:1);
 }
 
 :vsubsws vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1920
-{	# TODO definition
-	vrD = vectorSubtractSignedWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 4:1);
+	local b:32 = lane_sext(vrB, 4:1);
+	local wide:32 = lane_sub(a, b, 8:1);
+	vrD = lane_sat_s(wide, 8:1);
 }
 
 :vsububm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1024
-{	# TODO definition
-	vrD = vectorSubtractUnsignedByteModulo(vrA,vrB);
+{
+	vrD = lane_sub(vrA, vrB, 1:1);
 }
 
 :vsububs vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1536
-{	# TODO definition
-	vrD = vectorSubtractUnsignedByteSaturate(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 1:1);
+	local b:32 = lane_zext(vrB, 1:1);
+	local wide:32 = lane_sub(a, b, 2:1);
+	vrD = lane_sat_su(wide, 2:1);
 }
 
-:vsubuhm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1088 
-    & vrA_16_0 & vrA_16_1 & vrA_16_2 & vrA_16_3 & vrA_16_4 & vrA_16_5 & vrA_16_6 & vrA_16_7 
-    & vrB_16_0 & vrB_16_1 & vrB_16_2 & vrB_16_3 & vrB_16_4 & vrB_16_5 & vrB_16_6 & vrB_16_7 
-    & vrD_16_0 & vrD_16_1 & vrD_16_2 & vrD_16_3 & vrD_16_4 & vrD_16_5 & vrD_16_6 & vrD_16_7 
-{	
-    vrD_16_0 = vrA_16_0 - vrB_16_0;
-    vrD_16_1 = vrA_16_1 - vrB_16_1;
-    vrD_16_2 = vrA_16_2 - vrB_16_2;
-    vrD_16_3 = vrA_16_3 - vrB_16_3;
-    vrD_16_4 = vrA_16_4 - vrB_16_4;
-    vrD_16_5 = vrA_16_5 - vrB_16_5;
-    vrD_16_6 = vrA_16_6 - vrB_16_6;
-    vrD_16_7 = vrA_16_7 - vrB_16_7;
+:vsubuhm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1088
+{
+	vrD = lane_sub(vrA, vrB, 2:1);
 }
 
 :vsubuhs vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1600
-{	# TODO definition
-	vrD = vectorSubtractUnsignedHalfWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 2:1);
+	local b:32 = lane_zext(vrB, 2:1);
+	local wide:32 = lane_sub(a, b, 4:1);
+	vrD = lane_sat_su(wide, 4:1);
 }
 
 :vsubuwm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1152
-{	# TODO definition
-	vrD = vectorSubtractUnsignedWordModulo(vrA,vrB);
+{
+	vrD = lane_sub(vrA, vrB, 4:1);
 }
 
 :vsubuws vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1664
-{	# TODO definition
-	vrD = vectorSubtractUnsignedWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_zext(vrA, 4:1);
+	local b:32 = lane_zext(vrB, 4:1);
+	local wide:32 = lane_sub(a, b, 8:1);
+	vrD = lane_sat_su(wide, 8:1);
 }
 
 :vsumsws vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1928
-{	# TODO definition
-	vrD = vectorSumAcrossSignedWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 4:1);
+	local pairs:16 = lane_add_pairs(a, 8:1);
+	local sum:8 = lane_add_pairs(pairs, 8:1);
+	sum = sum + sext(vrB:4);
+	local value:4 = lane_sat_s(sum, 8:1);
+	vrD = zext(value);
 }
 
 :vsum2sws vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1672
-{	# TODO definition
-	vrD = vectorSumAcrossPartialSignedWordSaturate(vrA,vrB);
+{
+	local a:32 = lane_sext(vrA, 4:1);
+	local sum:16 = lane_add_pairs(a, 8:1);
+	local b:8 = lane_even(vrB, 4:1);
+	local c:16 = lane_sext(b, 4:1);
+	sum = lane_add(sum, c, 8:1);
+	local value:8 = lane_sat_s(sum, 8:1);
+	vrD = lane_zext(value, 4:1);
 }
 
 :vsum4sbs vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1800
-{	# TODO definition
-	vrD = vectorSumAcrossPartialSignedByteSaturate(vrA,vrB);	
+{
+	local a:32 = lane_sext(vrA, 1:1);
+	local pairs:16 = lane_add_pairs(a, 2:1);
+	local b:32 = lane_sext(pairs, 2:1);
+	local sum:16 = lane_add_pairs(b, 4:1);
+	local c:32 = lane_sext(vrB, 4:1);
+	local wide:32 = lane_sext(sum, 4:1);
+	wide = lane_add(wide, c, 8:1);
+	vrD = lane_sat_s(wide, 8:1);
 }
 
 :vsum4shs vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1608
-{	# TODO definition
-	vrD = vectorSumAcrossPartialSignedHalfWordSaturate(vrA,vrB);	
+{
+	local a:32 = lane_sext(vrA, 2:1);
+	local sum:16 = lane_add_pairs(a, 4:1);
+	local c:32 = lane_sext(vrB, 4:1);
+	local wide:32 = lane_sext(sum, 4:1);
+	wide = lane_add(wide, c, 8:1);
+	vrD = lane_sat_s(wide, 8:1);
 }
 
 :vsum4ubs vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1544
-{	# TODO definition
-	vrD = vectorSumAcrossPartialUnsignedByteSaturate(vrA,vrB);	
+{
+	local a:32 = lane_zext(vrA, 1:1);
+	local pairs:16 = lane_add_pairs(a, 2:1);
+	local b:32 = lane_zext(pairs, 2:1);
+	local sum:16 = lane_add_pairs(b, 4:1);
+	local c:32 = lane_zext(vrB, 4:1);
+	local wide:32 = lane_zext(sum, 4:1);
+	wide = lane_add(wide, c, 8:1);
+	vrD = lane_sat_u(wide, 8:1);
 }
 
 :vupkhpx vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=846
-{	# TODO definition
-	vrD = vectorUnpackHighPixel16(vrB);
+{
+	local half:8 = vrB(8);
+	local wide:16 = lane_sext(half, 2:1);
+	vrD = (wide & lane_splat(0xff00001f:4, 4:1)) | (lane_shl(wide, 6:1, 4:1) & lane_splat(0x1f0000:4, 4:1)) | (lane_shl(wide, 3:1, 4:1) & lane_splat(0x1f00:4, 4:1));
 }
 
 :vupkhsb vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=526
-{	# TODO definition
-	vrD = vectorUnpackHighSignedByte(vrB);
+{
+	local half:8 = vrB(8);
+	vrD = lane_sext(half, 1:1);
 }
 
 :vupkhsh vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=590
-{	# TODO definition
-	vrD = vectorUnpackHighSignedHalfWord(vrB);
+{
+	local half:8 = vrB(8);
+	vrD = lane_sext(half, 2:1);
 }
 
 :vupklpx vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=974
-{	# TODO definition
-	vrD = vectorUnpackLowPixel16(vrB);
+{
+	local half:8 = vrB(0);
+	local wide:16 = lane_sext(half, 2:1);
+	vrD = (wide & lane_splat(0xff00001f:4, 4:1)) | (lane_shl(wide, 6:1, 4:1) & lane_splat(0x1f0000:4, 4:1)) | (lane_shl(wide, 3:1, 4:1) & lane_splat(0x1f00:4, 4:1));
 }
 
 :vupklsb vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=654
-{	# TODO definition
-	vrD = vectorUnpackLowSignedByte(vrB);
+{
+	local half:8 = vrB(0);
+	vrD = lane_sext(half, 1:1);
 }
 
 :vupklsh vrD,vrB		is OP=4 & vrD & A_BITS=0 & vrB & XOP_0_10=718
-{	# TODO definition
-	vrD = vectorUnpackLowSignedHalfWord(vrB);
+{
+	local half:8 = vrB(0);
+	vrD = lane_sext(half, 2:1);
 }
 
 :vxor vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1220
@@ -1166,69 +1609,11 @@ vaddubm_part2: is  vrA_8_8 & vrA_8_9 & vrA_8_10 & vrA_8_11 & vrA_8_12 & vrA_8_13
 }
 
 
-define pcodeop altv207_1;
-define pcodeop altv207_2;
-define pcodeop altv207_3;
-define pcodeop altv207_4;
-define pcodeop altv207_5;
-define pcodeop altv207_6;
 define pcodeop altv207_7;
 define pcodeop altv207_8;
-define pcodeop altv207_9;
-define pcodeop altv207_10;
-define pcodeop altv207_11;
-define pcodeop altv207_12;
-define pcodeop altv207_13;
-define pcodeop altv207_14;
-define pcodeop altv207_15;
-define pcodeop altv207_16;
-define pcodeop altv207_17;
-define pcodeop altv207_18;
-define pcodeop altv207_19;
-define pcodeop altv207_20;
-define pcodeop altv207_21;
-define pcodeop altv207_22;
-define pcodeop altv207_23;
-define pcodeop altv207_24;
-define pcodeop altv207_25;
-define pcodeop altv207_26;
-define pcodeop altv207_27;
-define pcodeop altv207_28;
-define pcodeop altv207_29;
-define pcodeop altv207_30;
-define pcodeop altv207_31;
-define pcodeop altv207_32;
 define pcodeop altv207_33;
 define pcodeop altv207_34;
-define pcodeop altv207_35;
-define pcodeop altv207_36;
-define pcodeop altv207_37;
-define pcodeop altv207_38;
-define pcodeop altv207_39;
-define pcodeop altv207_40;
-define pcodeop altv207_41;
-define pcodeop altv207_42;
-define pcodeop altv207_43;
-define pcodeop altv207_44;
-define pcodeop altv207_45;
-define pcodeop altv207_46;
-define pcodeop altv207_47;
-define pcodeop altv207_48;
-define pcodeop altv207_49;
-define pcodeop altv207_50;
 define pcodeop altv207_51;
-define pcodeop altv207_52;
-define pcodeop altv207_53;
-define pcodeop altv207_54;
-define pcodeop altv207_55;
-define pcodeop altv207_56;
-define pcodeop altv207_57;
-define pcodeop altv207_58;
-define pcodeop altv207_59;
-define pcodeop altv207_60;
-define pcodeop altv207_61;
-define pcodeop altv207_62;
-define pcodeop altv207_63;
 define pcodeop altv207_64;
 define pcodeop altv207_65;
 
@@ -1242,63 +1627,9 @@ define pcodeop altv300_7;
 define pcodeop altv300_8;
 define pcodeop altv300_9;
 define pcodeop altv300_10;
-define pcodeop altv300_11;
 define pcodeop altv300_12;
 define pcodeop altv300_13;
 define pcodeop altv300_14;
-define pcodeop altv300_15;
-define pcodeop altv300_16;
-define pcodeop altv300_17;
-define pcodeop altv300_18;
-define pcodeop altv300_19;
-define pcodeop altv300_20;
-define pcodeop altv300_21;
-define pcodeop altv300_22;
-define pcodeop altv300_23;
-define pcodeop altv300_24;
-define pcodeop altv300_25;
-define pcodeop altv300_26;
-define pcodeop altv300_27;
-define pcodeop altv300_28;
-define pcodeop altv300_29;
-define pcodeop altv300_30;
-define pcodeop altv300_31;
-define pcodeop altv300_32;
-define pcodeop altv300_33;
-define pcodeop altv300_34;
-define pcodeop altv300_35;
-define pcodeop altv300_36;
-define pcodeop altv300_41;
-define pcodeop altv300_42;
-define pcodeop altv300_43;
-define pcodeop altv300_44;
-define pcodeop altv300_45;
-define pcodeop altv300_46;
-define pcodeop altv300_47;
-define pcodeop altv300_48;
-define pcodeop altv300_49;
-define pcodeop altv300_50;
-define pcodeop altv300_51;
-define pcodeop altv300_52;
-define pcodeop altv300_53;
-define pcodeop altv300_54;
-define pcodeop altv300_55;
-define pcodeop altv300_56;
-define pcodeop altv300_57;
-define pcodeop altv300_58;
-define pcodeop altv300_59;
-define pcodeop altv300_60;
-define pcodeop altv300_61;
-define pcodeop altv300_62;
-define pcodeop altv300_63;
-define pcodeop altv300_64;
-define pcodeop altv300_65;
-define pcodeop altv300_66;
-define pcodeop altv300_67;
-define pcodeop altv300_68;
-define pcodeop altv300_69;
-define pcodeop altv300_70;
-define pcodeop altv300_71;
 
 #################
 # 2.07 additions
@@ -1311,28 +1642,44 @@ define pcodeop altv300_71;
 }
 
 
-:vaddcuq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=320 {
-	vrD = altv207_1(vrA,vrB);
+:vaddcuq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=320
+{
+	vrD = zext(carry(vrA, vrB));
 }
 
-:vaddecuq vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=61 {
-	vrD = altv207_2(vrA,vrB,vrC);
+:vaddecuq vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=61
+{
+	local b:16 = vrB;
+	local sum:16 = vrA + b;
+	local in:16 = vrC & 1;
+	vrD = zext(carry(vrA, b) | carry(sum, in));
 }
 
-:vaddeuqm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=60 {
-	vrD = altv207_3(vrA,vrB,vrC);
+:vaddeuqm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=60
+{
+	vrD = vrA + vrB + (vrC & 1);
 }
 
-:vaddudm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=192 {
-	vrD = altv207_4(vrA,vrB);
+:vaddudm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=192
+{
+	vrD = lane_add(vrA, vrB, 8:1);
 }
 
-:vadduqm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=256 {
-	vrD = altv207_5(vrA,vrB);
+:vadduqm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=256
+{
+	vrD = vrA + vrB;
 }
 
-:vbpermq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1356 {
-	vrD = altv207_6(vrA,vrB);
+:vbpermq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1356
+{
+	local t0:16 = lane_splat(15:1, 1:1);
+	local t1:16 = lane_shr_u(vrB, 3:1, 1:1);
+	local place:16 = lane_sub(t0, t1, 1:1);
+	local bytes:16 = lane_lookup(vrA, place, 1:1);
+	local t2:16 = lane_splat(7:1, 1:1);
+	bytes = lane_shlv(bytes, vrB & t2, 1:1);
+	local bits:2 = lane_sign_mask(bytes, 1:1);
+	vrD = zext(bits) << 64;
 }
 
 :vcipher vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1288 {
@@ -1343,100 +1690,155 @@ define pcodeop altv300_71;
 	vrD = altv207_8(vrA,vrB);
 }
 
-:vclzb vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1794 {
-	vrD = altv207_9(vrB);
+:vclzb vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1794
+{
+	vrD = lane_clz(vrB, 1:1);
 }
 
-:vclzd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1986 {
-	vrD = altv207_10(vrB);
+:vclzd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1986
+{
+	vrD = lane_clz(vrB, 8:1);
 }
 
-:vclzh vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1858 {
-	vrD = altv207_11(vrB);
+:vclzh vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1858
+{
+	vrD = lane_clz(vrB, 2:1);
 }
 
-:vclzw vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1922 {
-	vrD = altv207_12(vrB);
+:vclzw vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1922
+{
+	vrD = lane_clz(vrB, 4:1);
 }
 
-:vcmpequd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=199 {
-	vrD = altv207_13(vrA,vrB);
+:vcmpequd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=199
+{
+	vrD = lane_eq(vrA, vrB, 8:1);
 }
 
-:vcmpequd. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=199 {
-	vrD = altv207_14(vrA,vrB);
+:vcmpequd. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=199
+{
+	vrD = lane_eq(vrA, vrB, 8:1);
+	vectorCompareRecord(vrD);
 }
 
-:vcmpgtsd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=967 {
-	vrD = altv207_15(vrA,vrB);
+:vcmpgtsd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=967
+{
+	vrD = lane_lt_s(vrB, vrA, 8:1);
 }
 
-:vcmpgtsd. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=967 {
-	vrD = altv207_16(vrA,vrB);
+:vcmpgtsd. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=967
+{
+	vrD = lane_lt_s(vrB, vrA, 8:1);
+	vectorCompareRecord(vrD);
 }
 
-:vcmpgtud vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=711 {
-	vrD = altv207_17(vrA,vrB);
+:vcmpgtud vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=711
+{
+	vrD = lane_lt_u(vrB, vrA, 8:1);
 }
 
-:vcmpgtud. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=711 {
-	vrD = altv207_18(vrA,vrB);
+:vcmpgtud. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=711
+{
+	vrD = lane_lt_u(vrB, vrA, 8:1);
+	vectorCompareRecord(vrD);
 }
 
-:veqv vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1668 {
-	vrD = altv207_19(vrA,vrB);
+:veqv vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1668
+{
+	vrD = ~(vrA ^ vrB);
 }
 
-:vgbbd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1292 {
-	vrD = altv207_20(vrB);
+:vgbbd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1292
+{
+	local value:16 = vrB;
+	local swap:16;
+	swap = (value ^ lane_shr_u(value, 7:1, 8:1)) & lane_splat(0x00aa00aa00aa00aa:8, 8:1);
+	value = value ^ swap ^ lane_shl(swap, 7:1, 8:1);
+	swap = (value ^ lane_shr_u(value, 14:1, 8:1)) & lane_splat(0x0000cccc0000cccc:8, 8:1);
+	value = value ^ swap ^ lane_shl(swap, 14:1, 8:1);
+	swap = (value ^ lane_shr_u(value, 28:1, 8:1)) & lane_splat(0x00000000f0f0f0f0:8, 8:1);
+	value = value ^ swap ^ lane_shl(swap, 28:1, 8:1);
+	vrD = value;
 }
 
-:vmaxsd vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=450 {
-	vrD = altv207_21(vrA,vrB);
+:vmaxsd vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=450
+{
+	vrD = lane_max_s(vrA, vrB, 8:1);
 }
 
-:vmaxud vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=194 {
-	vrD = altv207_22(vrA,vrB);
+:vmaxud vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=194
+{
+	vrD = lane_max_u(vrA, vrB, 8:1);
 }
 
-:vminsd vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=962 {
-	vrD = altv207_23(vrA,vrB);
+:vminsd vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=962
+{
+	vrD = lane_min_s(vrA, vrB, 8:1);
 }
 
-:vminud vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=706 {
-	altv207_24(vrA,vrB);
+:vminud vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=706
+{
+	vrD = lane_min_u(vrA, vrB, 8:1);
 }
 
-:vmrgew vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1932 {
-	vrD = altv207_25(vrA,vrB);
+:vmrgew vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1932
+{
+	local a:8 = lane_odd(vrA, 4:1);
+	local b:8 = lane_odd(vrB, 4:1);
+	vrD = lane_interleave(b, a, 4:1);
 }
 
-:vmrgow vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1676 {
-	vrD = altv207_26(vrA,vrB);
+:vmrgow vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1676
+{
+	local a:8 = lane_even(vrA, 4:1);
+	local b:8 = lane_even(vrB, 4:1);
+	vrD = lane_interleave(b, a, 4:1);
 }
 
-:vmulesw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=904 {
-	vrD = altv207_27(vrA,vrB);
+:vmulesw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=904
+{
+	local a:8 = lane_odd(vrA, 4:1);
+	local b:8 = lane_odd(vrB, 4:1);
+	local widea:16 = lane_sext(a, 4:1);
+	local wideb:16 = lane_sext(b, 4:1);
+	vrD = lane_mul(widea, wideb, 8:1);
 }
 
-:vmuleuw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=648 {
-	vrD = altv207_28(vrA,vrB);
+:vmuleuw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=648
+{
+	local a:8 = lane_odd(vrA, 4:1);
+	local b:8 = lane_odd(vrB, 4:1);
+	local widea:16 = lane_zext(a, 4:1);
+	local wideb:16 = lane_zext(b, 4:1);
+	vrD = lane_mul(widea, wideb, 8:1);
 }
 
-:vmulosw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=392 {
-	vrD = altv207_29(vrA,vrB);
+:vmulosw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=392
+{
+	local a:8 = lane_even(vrA, 4:1);
+	local b:8 = lane_even(vrB, 4:1);
+	local widea:16 = lane_sext(a, 4:1);
+	local wideb:16 = lane_sext(b, 4:1);
+	vrD = lane_mul(widea, wideb, 8:1);
 }
 
-:vmulouw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=136 {
-	vrD = altv207_30(vrA,vrB);
+:vmulouw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=136
+{
+	local a:8 = lane_even(vrA, 4:1);
+	local b:8 = lane_even(vrB, 4:1);
+	local widea:16 = lane_zext(a, 4:1);
+	local wideb:16 = lane_zext(b, 4:1);
+	vrD = lane_mul(widea, wideb, 8:1);
 }
 
-:vmuluwm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=137 {
-	vrD = altv207_31(vrA,vrB);
+:vmuluwm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=137
+{
+	vrD = lane_mul(vrA, vrB, 4:1);
 }
 
-:vnand vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1412 {
-	vrD = altv207_32(vrA,vrB);
+:vnand vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1412
+{
+	vrD = ~(vrA & vrB);
 }
 
 :vncipher vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1352 {
@@ -1447,116 +1849,310 @@ define pcodeop altv300_71;
 	vrD = altv207_34(vrA,vrB);
 }
 
-:vorc vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1348 {
-	vrD = altv207_35(vrA,vrB);
+:vorc vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1348
+{
+	vrD = vrA | ~vrB;
 }
 
-:vpermxor vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=45 {
-	vrD = altv207_36(vrA,vrB,vrC);
+:vpermxor vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=45
+{
+	local low:16 = ~vrC & lane_splat(0xf:1, 1:1);
+	local high:16 = lane_shr_u(~vrC, 4:1, 1:1);
+	vrD = lane_lookup(vrA, high, 1:1) ^ lane_lookup(vrB, low, 1:1);
 }
 
-:vpksdss vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1486 {
-	vrD = altv207_37(vrA,vrB);
+:vpksdss vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1486
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_s(pair, 8:1);
 }
 
-:vpksdus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1358 {
-	vrD = altv207_38(vrA,vrB);
+:vpksdus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1358
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_su(pair, 8:1);
 }
 
-:vpkudum vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1102 {
-	vrD = altv207_39(vrA,vrB);
+:vpkudum vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1102
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_trunc(pair, 8:1);
 }
 
-:vpkudus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1230 {
-	vrD = altv207_41(vrA,vrB);
+:vpkudus vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1230
+{
+	local pair:32 = (zext(vrA) << 128) | zext(vrB);
+	vrD = lane_sat_u(pair, 8:1);
 }
 
-:vpmsumb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1032 {
-	vrD = altv207_42(vrA,vrB);
+:vpmsumb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1032
+{
+	local sum:16 = 0;
+	local a0:1 = vrA(0);
+	local b0:1 = vrB(0);
+	local p0:2 = carryless_multiply(a0, b0);
+	sum = sum ^ (zext(p0) << 0);
+	local a1:1 = vrA(1);
+	local b1:1 = vrB(1);
+	local p1:2 = carryless_multiply(a1, b1);
+	sum = sum ^ (zext(p1) << 0);
+	local a2:1 = vrA(2);
+	local b2:1 = vrB(2);
+	local p2:2 = carryless_multiply(a2, b2);
+	sum = sum ^ (zext(p2) << 16);
+	local a3:1 = vrA(3);
+	local b3:1 = vrB(3);
+	local p3:2 = carryless_multiply(a3, b3);
+	sum = sum ^ (zext(p3) << 16);
+	local a4:1 = vrA(4);
+	local b4:1 = vrB(4);
+	local p4:2 = carryless_multiply(a4, b4);
+	sum = sum ^ (zext(p4) << 32);
+	local a5:1 = vrA(5);
+	local b5:1 = vrB(5);
+	local p5:2 = carryless_multiply(a5, b5);
+	sum = sum ^ (zext(p5) << 32);
+	local a6:1 = vrA(6);
+	local b6:1 = vrB(6);
+	local p6:2 = carryless_multiply(a6, b6);
+	sum = sum ^ (zext(p6) << 48);
+	local a7:1 = vrA(7);
+	local b7:1 = vrB(7);
+	local p7:2 = carryless_multiply(a7, b7);
+	sum = sum ^ (zext(p7) << 48);
+	local a8:1 = vrA(8);
+	local b8:1 = vrB(8);
+	local p8:2 = carryless_multiply(a8, b8);
+	sum = sum ^ (zext(p8) << 64);
+	local a9:1 = vrA(9);
+	local b9:1 = vrB(9);
+	local p9:2 = carryless_multiply(a9, b9);
+	sum = sum ^ (zext(p9) << 64);
+	local a10:1 = vrA(10);
+	local b10:1 = vrB(10);
+	local p10:2 = carryless_multiply(a10, b10);
+	sum = sum ^ (zext(p10) << 80);
+	local a11:1 = vrA(11);
+	local b11:1 = vrB(11);
+	local p11:2 = carryless_multiply(a11, b11);
+	sum = sum ^ (zext(p11) << 80);
+	local a12:1 = vrA(12);
+	local b12:1 = vrB(12);
+	local p12:2 = carryless_multiply(a12, b12);
+	sum = sum ^ (zext(p12) << 96);
+	local a13:1 = vrA(13);
+	local b13:1 = vrB(13);
+	local p13:2 = carryless_multiply(a13, b13);
+	sum = sum ^ (zext(p13) << 96);
+	local a14:1 = vrA(14);
+	local b14:1 = vrB(14);
+	local p14:2 = carryless_multiply(a14, b14);
+	sum = sum ^ (zext(p14) << 112);
+	local a15:1 = vrA(15);
+	local b15:1 = vrB(15);
+	local p15:2 = carryless_multiply(a15, b15);
+	sum = sum ^ (zext(p15) << 112);
+	vrD = sum;
 }
 
-:vpmsumd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1224 {
-	vrD = altv207_43(vrA,vrB);
+:vpmsumd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1224
+{
+	local sum:16 = 0;
+	local a0:8 = vrA(0);
+	local b0:8 = vrB(0);
+	local p0:16 = carryless_multiply(a0, b0);
+	sum = sum ^ p0;
+	local a1:8 = vrA(8);
+	local b1:8 = vrB(8);
+	local p1:16 = carryless_multiply(a1, b1);
+	sum = sum ^ p1;
+	vrD = sum;
 }
 
-:vpmsumh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1096 {
-	vrD = altv207_44(vrA,vrB);
+:vpmsumh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1096
+{
+	local sum:16 = 0;
+	local a0:2 = vrA(0);
+	local b0:2 = vrB(0);
+	local p0:4 = carryless_multiply(a0, b0);
+	sum = sum ^ (zext(p0) << 0);
+	local a1:2 = vrA(2);
+	local b1:2 = vrB(2);
+	local p1:4 = carryless_multiply(a1, b1);
+	sum = sum ^ (zext(p1) << 0);
+	local a2:2 = vrA(4);
+	local b2:2 = vrB(4);
+	local p2:4 = carryless_multiply(a2, b2);
+	sum = sum ^ (zext(p2) << 32);
+	local a3:2 = vrA(6);
+	local b3:2 = vrB(6);
+	local p3:4 = carryless_multiply(a3, b3);
+	sum = sum ^ (zext(p3) << 32);
+	local a4:2 = vrA(8);
+	local b4:2 = vrB(8);
+	local p4:4 = carryless_multiply(a4, b4);
+	sum = sum ^ (zext(p4) << 64);
+	local a5:2 = vrA(10);
+	local b5:2 = vrB(10);
+	local p5:4 = carryless_multiply(a5, b5);
+	sum = sum ^ (zext(p5) << 64);
+	local a6:2 = vrA(12);
+	local b6:2 = vrB(12);
+	local p6:4 = carryless_multiply(a6, b6);
+	sum = sum ^ (zext(p6) << 96);
+	local a7:2 = vrA(14);
+	local b7:2 = vrB(14);
+	local p7:4 = carryless_multiply(a7, b7);
+	sum = sum ^ (zext(p7) << 96);
+	vrD = sum;
 }
 
-:vpmsumw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1160 {
-	vrD = altv207_45(vrA,vrB);
+:vpmsumw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1160
+{
+	local sum:16 = 0;
+	local a0:4 = vrA(0);
+	local b0:4 = vrB(0);
+	local p0:8 = carryless_multiply(a0, b0);
+	sum = sum ^ (zext(p0) << 0);
+	local a1:4 = vrA(4);
+	local b1:4 = vrB(4);
+	local p1:8 = carryless_multiply(a1, b1);
+	sum = sum ^ (zext(p1) << 0);
+	local a2:4 = vrA(8);
+	local b2:4 = vrB(8);
+	local p2:8 = carryless_multiply(a2, b2);
+	sum = sum ^ (zext(p2) << 64);
+	local a3:4 = vrA(12);
+	local b3:4 = vrB(12);
+	local p3:8 = carryless_multiply(a3, b3);
+	sum = sum ^ (zext(p3) << 64);
+	vrD = sum;
 }
 
-:vpopcntb vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1795 {
-	vrD = altv207_46(vrB);
+:vpopcntb vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1795
+{
+	vrD = lane_popcount(vrB, 1:1);
 }
 
-:vpopcntd vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1987 {
-	vrD = altv207_47(vrB);
+:vpopcntd vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1987
+{
+	vrD = lane_popcount(vrB, 8:1);
 }
 
-:vpopcnth vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1859 {
-	vrD = altv207_48(vrB);
+:vpopcnth vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1859
+{
+	vrD = lane_popcount(vrB, 2:1);
 }
 
-:vpopcntw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1923 {
-	vrD = altv207_49(vrB);
+:vpopcntw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1923
+{
+	vrD = lane_popcount(vrB, 4:1);
 }
 
-:vrld vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=196 {
-	vrD = altv207_50(vrA,vrB);
+:vrld vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=196
+{
+	local count:16 = vrB & lane_splat(63:8, 8:1);
+	local t0:16 = lane_splat(64:8, 8:1);
+	local back:16 = lane_sub(t0, count, 8:1);
+	vrD = lane_shlv(vrA, count, 8:1) | lane_shrv_u(vrA, back, 8:1);
 }
 
 :vsbox vrD,vrA				is OP=4 & vrD & vrA & BITS_11_15=0 & XOP_0_10=1480 {
 	vrD = altv207_51(vrA);
 }
 
-:vshasigmad vrD,vrA,ST,SIX	is OP=4 & vrD & vrA & ST & SIX & XOP_0_10=1730 {
-	vrD = altv207_52(vrA,ST:1,SIX:1);
+:vshasigmad vrD,vrA,0,SIX	is OP=4 & vrD & vrA & ST=0 & SIX & XOP_0_10=1730
+{
+	local which:1 = ((SIX >> 1) & 1) | ((SIX >> 2) & 2);
+	local mask:16 = lane_expand_mask(which, 8:1);
+	local zero:16 = (lane_shr_u(vrA, 1:1, 8:1) | lane_shl(vrA, 63:1, 8:1)) ^ (lane_shr_u(vrA, 8:1, 8:1) | lane_shl(vrA, 56:1, 8:1)) ^ lane_shr_u(vrA, 7:1, 8:1);
+	local one:16 = (lane_shr_u(vrA, 19:1, 8:1) | lane_shl(vrA, 45:1, 8:1)) ^ (lane_shr_u(vrA, 61:1, 8:1) | lane_shl(vrA, 3:1, 8:1)) ^ lane_shr_u(vrA, 6:1, 8:1);
+	vrD = (zero & ~mask) | (one & mask);
 }
 
-:vshasigmaw vrD,vrA,ST,SIX	is OP=4 & vrD & vrA & ST & SIX & XOP_0_10=1666 {
-	vrD = altv207_53(vrA,ST:1,SIX:1);
+:vshasigmad vrD,vrA,1,SIX	is OP=4 & vrD & vrA & ST=1 & SIX & XOP_0_10=1730
+{
+	local which:1 = ((SIX >> 1) & 1) | ((SIX >> 2) & 2);
+	local mask:16 = lane_expand_mask(which, 8:1);
+	local zero:16 = (lane_shr_u(vrA, 28:1, 8:1) | lane_shl(vrA, 36:1, 8:1)) ^ (lane_shr_u(vrA, 34:1, 8:1) | lane_shl(vrA, 30:1, 8:1)) ^ (lane_shr_u(vrA, 39:1, 8:1) | lane_shl(vrA, 25:1, 8:1));
+	local one:16 = (lane_shr_u(vrA, 14:1, 8:1) | lane_shl(vrA, 50:1, 8:1)) ^ (lane_shr_u(vrA, 18:1, 8:1) | lane_shl(vrA, 46:1, 8:1)) ^ (lane_shr_u(vrA, 41:1, 8:1) | lane_shl(vrA, 23:1, 8:1));
+	vrD = (zero & ~mask) | (one & mask);
 }
 
-:vsld vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1476 {
-	vrD = altv207_54(vrA,vrB);
+:vshasigmaw vrD,vrA,0,SIX	is OP=4 & vrD & vrA & ST=0 & SIX & XOP_0_10=1666
+{
+	local which:1 = SIX;
+	local mask:16 = lane_expand_mask(which, 4:1);
+	local zero:16 = (lane_shr_u(vrA, 7:1, 4:1) | lane_shl(vrA, 25:1, 4:1)) ^ (lane_shr_u(vrA, 18:1, 4:1) | lane_shl(vrA, 14:1, 4:1)) ^ lane_shr_u(vrA, 3:1, 4:1);
+	local one:16 = (lane_shr_u(vrA, 17:1, 4:1) | lane_shl(vrA, 15:1, 4:1)) ^ (lane_shr_u(vrA, 19:1, 4:1) | lane_shl(vrA, 13:1, 4:1)) ^ lane_shr_u(vrA, 10:1, 4:1);
+	vrD = (zero & ~mask) | (one & mask);
 }
 
-:vsrad vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=964 {
-	vrD = altv207_55(vrA,vrB);
+:vshasigmaw vrD,vrA,1,SIX	is OP=4 & vrD & vrA & ST=1 & SIX & XOP_0_10=1666
+{
+	local which:1 = SIX;
+	local mask:16 = lane_expand_mask(which, 4:1);
+	local zero:16 = (lane_shr_u(vrA, 2:1, 4:1) | lane_shl(vrA, 30:1, 4:1)) ^ (lane_shr_u(vrA, 13:1, 4:1) | lane_shl(vrA, 19:1, 4:1)) ^ (lane_shr_u(vrA, 22:1, 4:1) | lane_shl(vrA, 10:1, 4:1));
+	local one:16 = (lane_shr_u(vrA, 6:1, 4:1) | lane_shl(vrA, 26:1, 4:1)) ^ (lane_shr_u(vrA, 11:1, 4:1) | lane_shl(vrA, 21:1, 4:1)) ^ (lane_shr_u(vrA, 25:1, 4:1) | lane_shl(vrA, 7:1, 4:1));
+	vrD = (zero & ~mask) | (one & mask);
 }
 
-:vsrd vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1732 {
-	vrD = altv207_56(vrA,vrB);
+:vsld vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1476
+{
+	local count:16 = vrB & lane_splat(63:8, 8:1);
+	vrD = lane_shlv(vrA, count, 8:1);
 }
 
-:vsubcuq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1344 {
-	vrD = altv207_57(vrA,vrB);
+:vsrad vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=964
+{
+	local count:16 = vrB & lane_splat(63:8, 8:1);
+	vrD = lane_shrv_s(vrA, count, 8:1);
 }
 
-:vsubecuq vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=63 {
-	vrD = altv207_58(vrA,vrB,vrC);
+:vsrd vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1732
+{
+	local count:16 = vrB & lane_splat(63:8, 8:1);
+	vrD = lane_shrv_u(vrA, count, 8:1);
 }
 
-:vsubeuqm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=62 {
-	vrD = altv207_59(vrA,vrB,vrC);
+:vsubcuq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1344
+{
+	vrD = zext(vrB <= vrA);
 }
 
-:vsubudm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1216 {
-	vrD = altv207_60(vrA,vrB);
+:vsubecuq vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=63
+{
+	local b:16 = ~vrB;
+	local sum:16 = vrA + b;
+	local in:16 = vrC & 1;
+	vrD = zext(carry(vrA, b) | carry(sum, in));
 }
 
-:vsubuqm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1280 {
-	vrD = altv207_61(vrA,vrB);
+:vsubeuqm vrD,vrA,vrB,vrC	is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=62
+{
+	vrD = vrA + ~vrB + (vrC & 1);
 }
 
-:vupkhsw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1614 {
-	vrD = altv207_62(vrB);
+:vsubudm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1216
+{
+	vrD = lane_sub(vrA, vrB, 8:1);
 }
 
-:vupklsw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1742 {
-	vrD = altv207_63(vrB);
+:vsubuqm vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1280
+{
+	vrD = vrA - vrB;
+}
+
+:vupkhsw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1614
+{
+	local half:8 = vrB(8);
+	vrD = lane_sext(half, 4:1);
+}
+
+:vupklsw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1742
+{
+	local half:8 = vrB(0);
+	vrD = lane_sext(half, 4:1);
 }
 
 ###################
@@ -1614,248 +2210,441 @@ define pcodeop altv300_71;
 	vrD = altv300_14(vrA,vrB);
 }
 
-:vabsdub vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1027 {
-	vrD = altv300_15(vrA,vrB);
+:vabsdub vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1027
+{
+	local high:16 = lane_max_u(vrA, vrB, 1:1);
+	local low:16 = lane_min_u(vrA, vrB, 1:1);
+	vrD = lane_sub(high, low, 1:1);
 }
 
-:vabsduh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1091 {
-	vrD = altv300_16(vrA,vrB);
+:vabsduh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1091
+{
+	local high:16 = lane_max_u(vrA, vrB, 2:1);
+	local low:16 = lane_min_u(vrA, vrB, 2:1);
+	vrD = lane_sub(high, low, 2:1);
 }
 
-:vabsduw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1155 {
-	vrD = altv300_17(vrA,vrB);
+:vabsduw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1155
+{
+	local high:16 = lane_max_u(vrA, vrB, 4:1);
+	local low:16 = lane_min_u(vrA, vrB, 4:1);
+	vrD = lane_sub(high, low, 4:1);
 }
 
-:vbpermd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1484 {
-	vrD = altv300_18(vrA,vrB);
+:vbpermd vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=1484
+{
+	local a0:8 = vrA(0);
+	local b0:8 = vrB(0);
+	local t0:8 = lane_splat(7:1, 1:1);
+	local t1:8 = lane_shr_u(b0, 3:1, 1:1);
+	local place0:8 = lane_sub(t0, t1, 1:1);
+	local bytes0:8 = lane_lookup(a0, place0, 1:1);
+	local t2:8 = lane_splat(7:1, 1:1);
+	bytes0 = lane_shlv(bytes0, b0 & t2, 1:1);
+	local bits0:1 = lane_sign_mask(bytes0, 1:1);
+	local a1:8 = vrA(8);
+	local b1:8 = vrB(8);
+	local t3:8 = lane_splat(7:1, 1:1);
+	local t4:8 = lane_shr_u(b1, 3:1, 1:1);
+	local place1:8 = lane_sub(t3, t4, 1:1);
+	local bytes1:8 = lane_lookup(a1, place1, 1:1);
+	local t5:8 = lane_splat(7:1, 1:1);
+	bytes1 = lane_shlv(bytes1, b1 & t5, 1:1);
+	local bits1:1 = lane_sign_mask(bytes1, 1:1);
+	vrD = (zext(bits1) << 64) | zext(bits0);
 }
 
-:vclzlsbb vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=0 & XOP_0_10=1538 {
-	vrD = altv300_19(vrB);
+:vclzlsbb D,vrB			is OP=4 & D & vrB & BITS_16_20=0 & XOP_0_10=1538
+{
+	local low:16 = lane_shl(vrB, 7:1, 1:1);
+	local odd:2 = lane_sign_mask(low, 1:1);
+	D = lzcount(odd);
 }
 
-:vcmpneb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=7 {
-	vrD = altv300_20(vrA,vrB);
+:vcmpneb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=7
+{
+	local same:16 = lane_eq(vrA, vrB, 1:1);
+	vrD = ~same;
 }
 
-:vcmpneb. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=7 {
-	vrD = altv300_21(vrA,vrB);
+:vcmpneb. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=7
+{
+	local same:16 = lane_eq(vrA, vrB, 1:1);
+	vrD = ~same;
+	vectorCompareRecord(vrD);
 }
 
-:vcmpneh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=71 {
-	vrD = altv300_22(vrA,vrB);
+:vcmpneh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=71
+{
+	local same:16 = lane_eq(vrA, vrB, 2:1);
+	vrD = ~same;
 }
 
-:vcmpneh. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=71 {
-	vrD = altv300_23(vrA,vrB);
+:vcmpneh. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=71
+{
+	local same:16 = lane_eq(vrA, vrB, 2:1);
+	vrD = ~same;
+	vectorCompareRecord(vrD);
 }
 
-:vcmpnew vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=135 {
-	vrD = altv300_24(vrA,vrB);
+:vcmpnew vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=135
+{
+	local same:16 = lane_eq(vrA, vrB, 4:1);
+	vrD = ~same;
 }
 
-:vcmpnew. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=135 {
-	vrD = altv300_25(vrA,vrB);
+:vcmpnew. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=135
+{
+	local same:16 = lane_eq(vrA, vrB, 4:1);
+	vrD = ~same;
+	vectorCompareRecord(vrD);
 }
 
-:vcmpnezb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=263 {
-	vrD = altv300_26(vrA,vrB);
+:vcmpnezb vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=263
+{
+	local none:16 = 0;
+	local same:16 = lane_eq(vrA, vrB, 1:1);
+	vrD = ~same | lane_eq(vrA, none, 1:1) | lane_eq(vrB, none, 1:1);
 }
 
-:vcmpnezb. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=263 {
-	vrD = altv300_27(vrA,vrB);
+:vcmpnezb. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=263
+{
+	local none:16 = 0;
+	local same:16 = lane_eq(vrA, vrB, 1:1);
+	vrD = ~same | lane_eq(vrA, none, 1:1) | lane_eq(vrB, none, 1:1);
+	vectorCompareRecord(vrD);
 }
 
-:vcmpnezh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=327 {
-	vrD = altv300_28(vrA,vrB);
+:vcmpnezh vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=327
+{
+	local none:16 = 0;
+	local same:16 = lane_eq(vrA, vrB, 2:1);
+	vrD = ~same | lane_eq(vrA, none, 2:1) | lane_eq(vrB, none, 2:1);
 }
 
-:vcmpnezh. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=327 {
-	vrD = altv300_29(vrA,vrB);
+:vcmpnezh. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=327
+{
+	local none:16 = 0;
+	local same:16 = lane_eq(vrA, vrB, 2:1);
+	vrD = ~same | lane_eq(vrA, none, 2:1) | lane_eq(vrB, none, 2:1);
+	vectorCompareRecord(vrD);
 }
 
-:vcmpnezw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=391 {
-	vrD = altv300_30(vrA,vrB);
+:vcmpnezw vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=0 & XOP_0_9=391
+{
+	local none:16 = 0;
+	local same:16 = lane_eq(vrA, vrB, 4:1);
+	vrD = ~same | lane_eq(vrA, none, 4:1) | lane_eq(vrB, none, 4:1);
 }
 
-:vcmpnezw. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=391 {
-	vrD = altv300_31(vrA,vrB);
+:vcmpnezw. vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & Rc2=1 & XOP_0_9=391
+{
+	local none:16 = 0;
+	local same:16 = lane_eq(vrA, vrB, 4:1);
+	vrD = ~same | lane_eq(vrA, none, 4:1) | lane_eq(vrB, none, 4:1);
+	vectorCompareRecord(vrD);
 }
 
-:vctzb vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=28 & XOP_0_10=1538 {
-	vrD = altv300_32(vrB);
+:vctzb vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=28 & XOP_0_10=1538
+{
+	local t0:16 = lane_splat(1:1, 1:1);
+	local below:16 = ~vrB & lane_sub(vrB, t0, 1:1);
+	vrD = lane_popcount(below, 1:1);
 }
 
-:vctzh vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=29 & XOP_0_10=1538 {
-	vrD = altv300_33(vrB);
+:vctzh vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=29 & XOP_0_10=1538
+{
+	local t0:16 = lane_splat(1:2, 2:1);
+	local below:16 = ~vrB & lane_sub(vrB, t0, 2:1);
+	vrD = lane_popcount(below, 2:1);
 }
 
-:vctzd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=31 & XOP_0_10=1538 {
-	vrD = altv300_34(vrB);
+:vctzd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=31 & XOP_0_10=1538
+{
+	local t0:16 = lane_splat(1:8, 8:1);
+	local below:16 = ~vrB & lane_sub(vrB, t0, 8:1);
+	vrD = lane_popcount(below, 8:1);
 }
 
-:vctzlsbb vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=1 & XOP_0_10=1538 {
-	vrD = altv300_35(vrB);
+:vctzlsbb D,vrB			is OP=4 & D & vrB & BITS_16_20=1 & XOP_0_10=1538
+{
+	local low:16 = lane_shl(vrB, 7:1, 1:1);
+	local odd:2 = lane_sign_mask(low, 1:1);
+	D = popcount(~odd & (odd - 1));
 }
 
-:vctzw vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=30 & XOP_0_10=1538 {
-	vrD = altv300_36(vrB);
+:vctzw vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=30 & XOP_0_10=1538
+{
+	local t0:16 = lane_splat(1:4, 4:1);
+	local below:16 = ~vrB & lane_sub(vrB, t0, 4:1);
+	vrD = lane_popcount(below, 4:1);
 }
 
-:vextractd vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=717 {
-	# if UIMB > 8 the result is undefined
-	vrD = (vrB >> (8 * (8 - UIMB))) & 0xffffffffffffffff;
+:vextractd vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=717
+{
+	local value:16 = vrB >> (8 - UIMB) * 8;
+	vrD = zext(value:8) << 64;
 }
 
-:vextractub vrD,vrB,UIMB	is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=525 {
-	# if UIMB > 15 the result is undefined
-	vrD = (vrB >> (16 * (15 - UIMB))) & 0xff;
+:vextractub vrD,vrB,UIMB	is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=525
+{
+	local value:16 = vrB >> (15 - UIMB) * 8;
+	vrD = zext(value:1) << 64;
 }
 
-:vextractuh vrD,vrB,UIMB	is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=589 {
-	# if UIMB > 14 the result is undefined
-	vrD = (vrB >> (16 * (14 - UIMB))) & 0xffff;
+:vextractuh vrD,vrB,UIMB	is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=589
+{
+	local value:16 = vrB >> (14 - UIMB) * 8;
+	vrD = zext(value:2) << 64;
 }
 
-:vextractuw vrD,vrB,UIMB	is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=653 {
-	# if UIMB > 12 the result is undefined
-	vrD = (vrB >> (16 * (12 - UIMB))) & 0xffffffff;
+:vextractuw vrD,vrB,UIMB	is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=653
+{
+	local value:16 = vrB >> (12 - UIMB) * 8;
+	vrD = zext(value:4) << 64;
 }
 
-:vextsb2d vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=24 & XOP_0_10=1538 {
-	vrD = altv300_41(vrB);
+:vextsb2d vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=24 & XOP_0_10=1538
+{
+	local high:16 = lane_shl(vrB, 56:1, 8:1);
+	vrD = lane_shr_s(high, 56:1, 8:1);
 }
 
-:vextsb2w vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=16 & XOP_0_10=1538 {
-	vrD = altv300_42(vrB);
+:vextsb2w vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=16 & XOP_0_10=1538
+{
+	local high:16 = lane_shl(vrB, 24:1, 4:1);
+	vrD = lane_shr_s(high, 24:1, 4:1);
 }
 
-:vextsh2d vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=25 & XOP_0_10=1538 {
-	vrD = altv300_43(vrB);
+:vextsh2d vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=25 & XOP_0_10=1538
+{
+	local high:16 = lane_shl(vrB, 48:1, 8:1);
+	vrD = lane_shr_s(high, 48:1, 8:1);
 }
 
-:vextsh2w vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=17 & XOP_0_10=1538 {
-	vrD = altv300_44(vrB);
+:vextsh2w vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=17 & XOP_0_10=1538
+{
+	local high:16 = lane_shl(vrB, 16:1, 4:1);
+	vrD = lane_shr_s(high, 16:1, 4:1);
 }
 
-:vextsw2d vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=26 & XOP_0_10=1538 {
-	vrD = altv300_45(vrB);
+:vextsw2d vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=26 & XOP_0_10=1538
+{
+	local high:16 = lane_shl(vrB, 32:1, 8:1);
+	vrD = lane_shr_s(high, 32:1, 8:1);
 }
 
-:vextublx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1549 {
-	D = altv300_46(A,vrB);
+:vextublx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1549
+{
+	local shift:2 = (15 - zext(A[0,4])) * 8;
+	local value:16 = vrB >> shift;
+	D = zext(value:1);
 }
 
-:vextubrx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1805 {
-	D = altv300_47(A,vrB);
+:vextubrx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1805
+{
+	local shift:2 = zext(A[0,4]) * 8;
+	local value:16 = vrB >> shift;
+	D = zext(value:1);
 }
 
-:vextuhlx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1613 {
-	D = altv300_48(A,vrB);
+:vextuhlx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1613
+{
+	local shift:2 = (14 - zext(A[0,4])) * 8;
+	local value:16 = vrB >> shift;
+	D = zext(value:2);
 }
 
-:vextuhrx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1869 {
-	D = altv300_49(A,vrB);
+:vextuhrx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1869
+{
+	local shift:2 = zext(A[0,4]) * 8;
+	local value:16 = vrB >> shift;
+	D = zext(value:2);
 }
 
 # beware the backwards bit/byte ordering in the manual
 :vextuwlx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1677
 {
-	local offs:2 = (12 - zext(A[0,4])) * 8;
-	local out:16 = (vrB >> offs) & 0xffffffff;
-	# No need for zext, as mask is already applied
-	D = out:$(REGISTER_SIZE);
+	local shift:2 = (12 - zext(A[0,4])) * 8;
+	local value:16 = vrB >> shift;
+	D = zext(value:4);
 }
 
-:vextuwrx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1933 {
-	D = altv300_51(A,vrB);
+:vextuwrx D,A,vrB			is OP=4 & D & A & vrB & XOP_0_10=1933
+{
+	local shift:2 = zext(A[0,4]) * 8;
+	local value:16 = vrB >> shift;
+	D = zext(value:4);
 }
 
-:vinsertb vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=781 {
-	vrD = altv300_52(vrB,UIMB:1);
+:vinsertb vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=781
+{
+	local value:1 = vrB(8);
+	local ones:1 = ~0;
+	local shift:1 = (15 - UIMB) * 8;
+	vrD = (vrD & ~(zext(ones) << shift)) | (zext(value) << shift);
 }
 
-:vinsertd vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=973 {
-	vrD = altv300_53(vrB,UIMB:1);
+:vinsertd vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=973
+{
+	local value:8 = vrB(8);
+	local ones:8 = ~0;
+	local shift:1 = (8 - UIMB) * 8;
+	vrD = (vrD & ~(zext(ones) << shift)) | (zext(value) << shift);
 }
 
-:vinserth vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=845 {
-	vrD = altv300_54(vrB,UIMB:1);
+:vinserth vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=845
+{
+	local value:2 = vrB(8);
+	local ones:2 = ~0;
+	local shift:1 = (14 - UIMB) * 8;
+	vrD = (vrD & ~(zext(ones) << shift)) | (zext(value) << shift);
 }
 
-:vinsertw vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=909 {
-	vrD = altv300_55(vrB,UIMB:1);
+:vinsertw vrD,vrB,UIMB		is OP=4 & vrD & BITS_20_20=0 & UIMB & vrB & XOP_0_10=909
+{
+	local value:4 = vrB(8);
+	local ones:4 = ~0;
+	local shift:1 = (12 - UIMB) * 8;
+	vrD = (vrD & ~(zext(ones) << shift)) | (zext(value) << shift);
 }
 
-:vmul10cuq vrD,vrA			is OP=4 & vrD & vrA & BITS_11_15=0 & XOP_0_10=1 {
-	vrD = altv300_56(vrA);
+:vmul10cuq vrD,vrA			is OP=4 & vrD & vrA & BITS_11_15=0 & XOP_0_10=1
+{
+	local bottom:8 = vrA:8;
+	local top:8 = vrA(8);
+	local low:16 = zext(bottom) * 10;
+	local high:16 = zext(top) * 10 + (low >> 64);
+	vrD = high >> 64;
 }
 
-:vmul10ecuq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=65 {
-	vrD = altv300_57(vrA,vrB);
+:vmul10ecuq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=65
+{
+	local bottom:8 = vrA:8;
+	local top:8 = vrA(8);
+	local low:16 = zext(bottom) * 10 + (vrB & 0xf);
+	local high:16 = zext(top) * 10 + (low >> 64);
+	vrD = high >> 64;
 }
 
-:vmul10euq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=577 {
-	vrD = altv300_58(vrA,vrB);
+:vmul10euq vrD,vrA,vrB		is OP=4 & vrD & vrA & vrB & XOP_0_10=577
+{
+	vrD = vrA * 10 + (vrB & 0xf);
 }
 
-:vmul10uq vrD,vrA			is OP=4 & vrD & vrA & BITS_11_15=0 & XOP_0_10=513 {
-	vrD = altv300_59(vrA);
+:vmul10uq vrD,vrA			is OP=4 & vrD & vrA & BITS_11_15=0 & XOP_0_10=513
+{
+	vrD = vrA * 10;
 }
 
-:vnegd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=7 & XOP_0_10=1538 {
-	vrD = altv300_60(vrB);
+:vnegd vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=7 & XOP_0_10=1538
+{
+	local none:16 = 0;
+	vrD = lane_sub(none, vrB, 8:1);
 }
 
-:vnegw vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=6 & XOP_0_10=1538 {
-	vrD = altv300_61(vrB);
+:vnegw vrD,vrB				is OP=4 & vrD & vrB & BITS_16_20=6 & XOP_0_10=1538
+{
+	local none:16 = 0;
+	vrD = lane_sub(none, vrB, 4:1);
 }
 
-:vpermr vrD,vrA,vrB,vrC		is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=59 {
-	vrD = altv300_62(vrA,vrB,vrC);
+:vpermr vrD,vrA,vrB,vrC		is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=59
+{
+	local index:16 = vrC & lane_splat(0x1f:1, 1:1);
+	local other:16 = index ^ lane_splat(0x10:1, 1:1);
+	vrD = lane_lookup(vrB, index, 1:1) | lane_lookup(vrA, other, 1:1);
 }
 
-:vprtybd vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=9 & XOP_0_10=1538 {
-	vrD = altv300_63(vrB);
+:vprtybd vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=9 & XOP_0_10=1538
+{
+	local low:16 = vrB & lane_splat(1:1, 1:1);
+	vrD = lane_popcount(low, 8:1) & lane_splat(1:8, 8:1);
 }
 
-:vprtybq vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=10 & XOP_0_10=1538 {
-	vrD = altv300_64(vrB);
+:vprtybq vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=10 & XOP_0_10=1538
+{
+	local low:16 = vrB & lane_splat(1:1, 1:1);
+	vrD = lane_popcount(low, 16:1) & 1;
 }
 
-:vprtybw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=8 & XOP_0_10=1538 {
-	vrD = altv300_65(vrB);
+:vprtybw vrD,vrB			is OP=4 & vrD & vrB & BITS_16_20=8 & XOP_0_10=1538
+{
+	local low:16 = vrB & lane_splat(1:1, 1:1);
+	vrD = lane_popcount(low, 4:1) & lane_splat(1:4, 4:1);
 }
 
-:vrldmi vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=197 {
-	vrD = altv300_66(vrA,vrB);
+:vrldmi vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=197
+{
+	local count:16 = vrB & lane_splat(63:8, 8:1);
+	local t0:16 = lane_splat(64:8, 8:1);
+	local back:16 = lane_sub(t0, count, 8:1);
+	local value:16 = lane_shlv(vrA, count, 8:1) | lane_shrv_u(vrA, back, 8:1);
+	local mask:16;
+	vectorRotateMask(mask, vrB, 8:1, 63:8);
+	vrD = (value & mask) | (vrD & ~mask);
 }
 
-:vrldnm vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=453 {
-	vrD = altv300_67(vrA,vrB);
+:vrldnm vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=453
+{
+	local count:16 = vrB & lane_splat(63:8, 8:1);
+	local t0:16 = lane_splat(64:8, 8:1);
+	local back:16 = lane_sub(t0, count, 8:1);
+	local value:16 = lane_shlv(vrA, count, 8:1) | lane_shrv_u(vrA, back, 8:1);
+	local mask:16;
+	vectorRotateMask(mask, vrB, 8:1, 63:8);
+	vrD = value & mask;
 }
 
-:vrlwmi vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=133 {
-	vrD = altv300_68(vrA,vrB);
+:vrlwmi vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=133
+{
+	local count:16 = vrB & lane_splat(31:4, 4:1);
+	local t0:16 = lane_splat(32:4, 4:1);
+	local back:16 = lane_sub(t0, count, 4:1);
+	local value:16 = lane_shlv(vrA, count, 4:1) | lane_shrv_u(vrA, back, 4:1);
+	local mask:16;
+	vectorRotateMask(mask, vrB, 4:1, 31:4);
+	vrD = (value & mask) | (vrD & ~mask);
 }
 
-:vrlwnm vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=389 {
-	vrD = altv300_69(vrA,vrB);
+:vrlwnm vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=389
+{
+	local count:16 = vrB & lane_splat(31:4, 4:1);
+	local t0:16 = lane_splat(32:4, 4:1);
+	local back:16 = lane_sub(t0, count, 4:1);
+	local value:16 = lane_shlv(vrA, count, 4:1) | lane_shrv_u(vrA, back, 4:1);
+	local mask:16;
+	vectorRotateMask(mask, vrB, 4:1, 31:4);
+	vrD = value & mask;
 }
 
-:vslv vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1860 {
-	vrD = altv300_70(vrA,vrB);
+:vslv vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1860
+{
+	local count:16 = vrB & lane_splat(7:1, 1:1);
+	local t0:16 = lane_splat(8:1, 1:1);
+	local back:16 = lane_sub(t0, count, 1:1);
+	local next:16 = vrA << 8;
+	vrD = lane_shlv(vrA, count, 1:1) | lane_shrv_u(next, back, 1:1);
 }
 
-:vsrv vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1796 {
-	vrD = altv300_71(vrA,vrB);
+:vsrv vrD,vrA,vrB			is OP=4 & vrD & vrA & vrB & XOP_0_10=1796
+{
+	local count:16 = vrB & lane_splat(7:1, 1:1);
+	local t0:16 = lane_splat(8:1, 1:1);
+	local back:16 = lane_sub(t0, count, 1:1);
+	local next:16 = vrA >> 8;
+	vrD = lane_shrv_u(vrA, count, 1:1) | lane_shlv(next, back, 1:1);
 }
 
 # vmsumudm 000100 ..... ..... ..... ..... 100011
 # Vector Multiply Sum Unsigned Doubleword Modulo
-:vmsumudm vrD,vrA,vrB,vrC			is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=35 {
-	local temp:16 = zext(vrC);
-	temp = temp + zext(vrA[ 0,32])*zext(vrB[ 0,32]);
-	temp = temp + zext(vrA[32,32])*zext(vrB[32,32]);
-	vrD = temp;
+:vmsumudm vrD,vrA,vrB,vrC			is OP=4 & vrD & vrA & vrB & vrC & XOP_0_5=35
+{
+	local a0:8 = vrA:8;
+	local b0:8 = vrB:8;
+	local a1:8 = vrA(8);
+	local b1:8 = vrB(8);
+	local low:16 = zext(a0) * zext(b0);
+	local high:16 = zext(a1) * zext(b1);
+	vrD = low + high + vrC;
 }

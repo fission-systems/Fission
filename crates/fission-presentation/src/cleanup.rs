@@ -210,22 +210,6 @@ fn unsigned_integer_width(expr: &HirExpr, var_types: &HashMap<String, NirType>) 
     }
 }
 
-/// Whether `name` is one the builder mints for a stack slot.
-///
-/// The origin alone is not enough by the time presentation runs: a binding
-/// pruned by a name-based liveness pass and then put back by
-/// `rescue_undeclared_bindings` comes back as `Temp`, losing the one field
-/// that said it was a frame slot. `local_2` -- the second half of a six-byte
-/// string `main` passes to two callees -- arrives here exactly that way. The
-/// prefixes are the same ones `partition.rs` and `slots.rs` already key on.
-fn name_is_stack_slot(name: &str) -> bool {
-    name.starts_with("local_")
-        || name.starts_with("stack_")
-        || name.starts_with("home_")
-        || name.starts_with("arg_out_")
-        || name.starts_with("ret_scaffold_")
-}
-
 pub(super) fn eliminate_pure_dead_assigns(
     func: &mut HirFunction,
     globals: &HashSet<String>,
@@ -249,7 +233,7 @@ pub(super) fn eliminate_pure_dead_assigns(
                         | NirBindingOrigin::HomeSlot(_)
                         | NirBindingOrigin::OutgoingArgSlot(_)
                 )
-            ) || name_is_stack_slot(&binding.name)
+            ) || fission_midend_core::ir::name_is_stack_slot(&binding.name)
         })
         .map(|binding| binding.name.as_str())
         .collect();

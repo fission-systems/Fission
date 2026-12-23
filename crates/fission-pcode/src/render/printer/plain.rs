@@ -305,7 +305,8 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             {
                 (format!("({})0x{:x}", print_type(ty), *value as u64), 110)
             } else {
-                let inner = print_expr_prec(expr, 110, depth + 1);
+                let inner = widened_constant_literal(ty, expr)
+                    .unwrap_or_else(|| print_expr_prec(expr, 110, depth + 1));
                 (format!("({}){}", print_type(ty), inner), 110)
             }
         }
@@ -343,10 +344,8 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 // No bindings here: a bare variable's type is unknown, so a
                 // comparison with one keeps its operands as they are.
                 let operand_ty = |operand: &HirExpr| compare_operand_type(operand, |_| None);
-                let [lhs_cast, rhs_cast] = signed_compare_operand_casts(
-                    *op,
-                    [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))],
-                );
+                let [lhs_cast, rhs_cast] =
+                    operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
                 let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast
                 {
                     Some(cast) => {

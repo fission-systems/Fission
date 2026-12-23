@@ -681,7 +681,6 @@ dependencies = [
  "fission-util",
  "libc",
  "rayon",
- "regex",
  "serde",
  "serde_json",
  "tracing",

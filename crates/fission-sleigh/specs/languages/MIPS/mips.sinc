@@ -878,6 +878,12 @@ RT32: rt      is rt & rt32         { export rt32; }
 RT32src: rt   is rt & rt32         { export rt32; }
 RT32src: rt   is rt & rt32=0       { export 0:4; }
 
+# Fission: fused multiply-add and rounding to integral
+# x rounded to an integral value of the same format, a NaN quieted
+define pcodeop roundeven;
+# mode 0 nearest even, 1 zero, 2 up, 3 down
+define pcodeop round_to_integral;
+
 @ifdef NEEDCAST
 macro MemSrcCast(dest,src) {
 	dest = *(src:$(ADDRSIZE));

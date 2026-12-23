@@ -207,6 +207,7 @@ fn collect_escaped_and_indirect_in_lvalue(
     match lhs {
         PreHirLValue::Var(_) => {}
         PreHirLValue::Deref { ptr, .. } => {
+            out.extend(address_aliases.exposed.iter().cloned());
             collect_call_escaped_vars_in_expr(ptr, address_aliases, out);
             collect_addr_or_alias_targets_in_expr(ptr, address_aliases, out);
         }
@@ -460,6 +461,9 @@ struct AddressAliases {
     /// Parameters: they hold what the caller passed, which is never an
     /// address in this frame.
     entry_values: HashSet<String>,
+    /// Locals any callee or store through a pointer can change
+    /// ([`crate::analysis::exposure::exposed_locals`]).
+    exposed: HashSet<String>,
     /// Variables no callee or store can reach: parameters and the builder's
     /// register temporaries. Every other variable may be frame storage.
     /// This reads binding origins as the builder sets them; SCCP runs before
@@ -476,6 +480,12 @@ impl AddressAliases {
     /// its value -- possibly the frame's own address -- is unknown.
     fn is_unknown_live_in(&self, name: &str) -> bool {
         !self.defined.contains(name) && !self.entry_values.contains(name)
+    }
+
+    /// Drop every constant that a callee or a store through a pointer may
+    /// have overwritten.
+    fn forget_exposed(&self, env: &mut ConstEnv) {
+        env.retain(|name, _| !self.exposed.contains(name));
     }
 
     /// Drop every constant that frame storage holds: an address into the
@@ -566,7 +576,10 @@ fn collect_function_address_aliases(func: &PreHirFunction) -> AddressAliases {
                 .map(|binding| binding.name.clone()),
         )
         .collect();
-    collect_address_aliases_with(&func.body, &initializers, entry_values, register_storage)
+    let mut aliases =
+        collect_address_aliases_with(&func.body, &initializers, entry_values, register_storage);
+    aliases.exposed = crate::analysis::exposure::exposed_locals(func);
+    aliases
 }
 
 #[cfg(test)]
@@ -716,6 +729,7 @@ fn collect_address_aliases_with(
         defined,
         entry_values,
         register_storage,
+        ..Default::default()
     }
 }
 
@@ -724,7 +738,10 @@ fn kill_locals_with_address_taken_in_calls(
     env: &mut ConstEnv,
     address_aliases: &AddressAliases,
 ) {
-    if let PreHirExpr::Call { args, .. } = expr {
+    if let PreHirExpr::Call { target, args, .. } = expr {
+        if !is_pure_intrinsic_call(target) {
+            address_aliases.forget_exposed(env);
+        }
         for arg in args {
             collect_address_taken_locals(arg, env, address_aliases);
         }
@@ -818,7 +835,10 @@ fn collect_call_escaped_vars_in_expr(
     address_aliases: &AddressAliases,
     out: &mut HashSet<String>,
 ) {
-    if let PreHirExpr::Call { args, .. } = expr {
+    if let PreHirExpr::Call { target, args, .. } = expr {
+        if !is_pure_intrinsic_call(target) {
+            out.extend(address_aliases.exposed.iter().cloned());
+        }
         for arg in args {
             collect_addr_or_alias_targets_in_expr(arg, address_aliases, out);
         }
@@ -876,6 +896,9 @@ fn expr_root_var_sccp(expr: &PreHirExpr) -> Option<&str> {
 }
 
 fn kill_locals_in_lvalue(lhs: &PreHirLValue, env: &mut ConstEnv, address_aliases: &AddressAliases) {
+    if matches!(lhs, PreHirLValue::Deref { .. }) {
+        address_aliases.forget_exposed(env);
+    }
     match lhs {
         PreHirLValue::Var(_) => {}
         PreHirLValue::Deref { ptr, .. } => {

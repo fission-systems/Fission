@@ -301,6 +301,10 @@ define token instr(32)
 	imm0_5    = ( 0, 4)
 	imm0_4    = ( 0, 3)
 	imm0_15   = ( 0,14)
+	imm5_8    = ( 5,12)
+	simm5_10  = ( 5,14) signed
+	imm13_4   = (13,16)
+	imm17_1   = (17,17)
 ;
 
 attach variables [ rD rJ rK ] [
@@ -501,9 +505,16 @@ define pcodeop rdtime.counterid;
 define pcodeop syscall;
 
 define pcodeop f_scaleb;
-define pcodeop f_logb;
-define pcodeop f_class;
 define pcodeop round_even;
+
+# Fission: fused multiply-add and rounding to integral
+# a * b + c and a * b - c, rounded once
+define pcodeop fused_multiply_add;
+define pcodeop fused_multiply_sub;
+# x rounded to an integral value of the same format, a NaN quieted
+define pcodeop roundeven;
+# mode 0 nearest even, 1 zero, 2 up, 3 down
+define pcodeop round_to_integral;
 
 #
 # MACROS
@@ -576,3 +587,172 @@ macro tzcount64(input, count) {
 	count = count -  1 * zext((v & 0x5555555555555555) != 0);
 }
 
+# Fission: lane operations (ADR 0036)
+define pcodeop lane_add;
+define pcodeop lane_clz;
+define pcodeop lane_div_s;
+define pcodeop lane_div_u;
+define pcodeop lane_eq;
+define pcodeop lane_even;
+define pcodeop lane_interleave;
+define pcodeop lane_lookup;
+define pcodeop lane_lt_s;
+define pcodeop lane_lt_u;
+define pcodeop lane_max_s;
+define pcodeop lane_max_u;
+define pcodeop lane_min_s;
+define pcodeop lane_min_u;
+define pcodeop lane_mul;
+define pcodeop lane_odd;
+define pcodeop lane_popcount;
+define pcodeop lane_sat_s;
+define pcodeop lane_sat_su;
+define pcodeop lane_sat_u;
+define pcodeop lane_sext;
+define pcodeop lane_shl;
+define pcodeop lane_shlv;
+define pcodeop lane_shr_s;
+define pcodeop lane_shr_u;
+define pcodeop lane_shrv_s;
+define pcodeop lane_shrv_u;
+define pcodeop lane_sign_mask;
+define pcodeop lane_splat;
+define pcodeop lane_sub;
+define pcodeop lane_trunc;
+define pcodeop lane_zext;
+
+# Fission: floating point that p-code has no operator for
+# maxNum: a number over a quiet NaN, a signaling NaN over both, zeros by their sign
+macro numberMaximumSingle(d, a, b) {
+	local signala:4 = -zext(nan(a) & ((a & 0x400000:4) == 0));
+	local signalb:4 = -zext(nan(b) & ((b & 0x400000:4) == 0)) & ~signala;
+	local signals:4 = signala | signalb;
+	local nana:4 = -zext(nan(a)) & ~signals;
+	local nanb:4 = -zext(nan(b)) & ~(signals | nana);
+	local usesb:4 = signalb | (nana & -zext(!nan(b))) | -zext(a f< b);
+	usesb = usesb & ~(signala | nanb);
+	local same:4 = -zext(a f== b);
+	d = (b & usesb) | (a & ~(usesb | same)) | ((a & b) & same) | (signals & 0x400000:4);
+}
+# The same by magnitude; equal magnitudes and NaNs as above
+macro magnitudeMaximumSingle(d, a, b) {
+	local sizea:4 = abs(a);
+	local sizeb:4 = abs(b);
+	local first:4 = -zext(sizeb f< sizea);
+	local second:4 = -zext(sizea f< sizeb);
+	local tied:4 = 0;
+	numberMaximumSingle(tied, a, b);
+	d = (a & first) | (b & second) | (tied & ~(first | second));
+}
+# minNum: a number over a quiet NaN, a signaling NaN over both, zeros by their sign
+macro numberMinimumSingle(d, a, b) {
+	local signala:4 = -zext(nan(a) & ((a & 0x400000:4) == 0));
+	local signalb:4 = -zext(nan(b) & ((b & 0x400000:4) == 0)) & ~signala;
+	local signals:4 = signala | signalb;
+	local nana:4 = -zext(nan(a)) & ~signals;
+	local nanb:4 = -zext(nan(b)) & ~(signals | nana);
+	local usesb:4 = signalb | (nana & -zext(!nan(b))) | -zext(b f< a);
+	usesb = usesb & ~(signala | nanb);
+	local same:4 = -zext(a f== b);
+	d = (b & usesb) | (a & ~(usesb | same)) | ((a | b) & same) | (signals & 0x400000:4);
+}
+# The same by magnitude; equal magnitudes and NaNs as above
+macro magnitudeMinimumSingle(d, a, b) {
+	local sizea:4 = abs(a);
+	local sizeb:4 = abs(b);
+	local first:4 = -zext(sizea f< sizeb);
+	local second:4 = -zext(sizeb f< sizea);
+	local tied:4 = 0;
+	numberMinimumSingle(tied, a, b);
+	d = (a & first) | (b & second) | (tied & ~(first | second));
+}
+# Bits 0 to 9: signaling NaN, quiet NaN, then infinity, normal, subnormal and zero, negative and positive
+macro floatClassSingle(d, x) {
+	local size:4 = x & 0x7fffffff:4;
+	local quiet:4 = zext(nan(x)) & zext((x & 0x400000:4) != 0);
+	local kind:4 = zext(size == 0x7f800000:4) << 2;
+	kind = kind | (zext((size >= 0x800000:4) & (size < 0x7f800000:4)) << 3);
+	kind = kind | (zext((size != 0) & (size < 0x800000:4)) << 4);
+	kind = kind | (zext(size == 0) << 5);
+	local shift:1 = (x s>= 0) * 4;
+	d = (kind << shift) | (quiet << 1) | (zext(nan(x)) & ~quiet);
+}
+# logB of IEEE 754-2008: the exponent of the magnitude, as a float
+macro floatExponentSingle(d, x) {
+	local size:4 = abs(x);
+	local zeros:4 = lane_clz(size, 4:1);
+	local small:4 = -zext(size < 0x800000:4);
+	local exponent:4 = ((size >> 23) & ~small) | ((9 - zeros) & small);
+	exponent = exponent - 127;
+	local value:4 = int2float(exponent);
+	local special:4 = -zext((size == 0) | (size >= 0x7f800000:4));
+	local other:4 = size | 0x7f800000:4 | (zext(size == 0) << 31) | (zext(nan(x)) * 0x400000:4) | (x & -zext(nan(x)));
+	d = (value & ~special) | (other & special);
+}
+# maxNum: a number over a quiet NaN, a signaling NaN over both, zeros by their sign
+macro numberMaximumDouble(d, a, b) {
+	local signala:8 = -zext(nan(a) & ((a & 0x8000000000000:8) == 0));
+	local signalb:8 = -zext(nan(b) & ((b & 0x8000000000000:8) == 0)) & ~signala;
+	local signals:8 = signala | signalb;
+	local nana:8 = -zext(nan(a)) & ~signals;
+	local nanb:8 = -zext(nan(b)) & ~(signals | nana);
+	local usesb:8 = signalb | (nana & -zext(!nan(b))) | -zext(a f< b);
+	usesb = usesb & ~(signala | nanb);
+	local same:8 = -zext(a f== b);
+	d = (b & usesb) | (a & ~(usesb | same)) | ((a & b) & same) | (signals & 0x8000000000000:8);
+}
+# The same by magnitude; equal magnitudes and NaNs as above
+macro magnitudeMaximumDouble(d, a, b) {
+	local sizea:8 = abs(a);
+	local sizeb:8 = abs(b);
+	local first:8 = -zext(sizeb f< sizea);
+	local second:8 = -zext(sizea f< sizeb);
+	local tied:8 = 0;
+	numberMaximumDouble(tied, a, b);
+	d = (a & first) | (b & second) | (tied & ~(first | second));
+}
+# minNum: a number over a quiet NaN, a signaling NaN over both, zeros by their sign
+macro numberMinimumDouble(d, a, b) {
+	local signala:8 = -zext(nan(a) & ((a & 0x8000000000000:8) == 0));
+	local signalb:8 = -zext(nan(b) & ((b & 0x8000000000000:8) == 0)) & ~signala;
+	local signals:8 = signala | signalb;
+	local nana:8 = -zext(nan(a)) & ~signals;
+	local nanb:8 = -zext(nan(b)) & ~(signals | nana);
+	local usesb:8 = signalb | (nana & -zext(!nan(b))) | -zext(b f< a);
+	usesb = usesb & ~(signala | nanb);
+	local same:8 = -zext(a f== b);
+	d = (b & usesb) | (a & ~(usesb | same)) | ((a | b) & same) | (signals & 0x8000000000000:8);
+}
+# The same by magnitude; equal magnitudes and NaNs as above
+macro magnitudeMinimumDouble(d, a, b) {
+	local sizea:8 = abs(a);
+	local sizeb:8 = abs(b);
+	local first:8 = -zext(sizea f< sizeb);
+	local second:8 = -zext(sizeb f< sizea);
+	local tied:8 = 0;
+	numberMinimumDouble(tied, a, b);
+	d = (a & first) | (b & second) | (tied & ~(first | second));
+}
+# Bits 0 to 9: signaling NaN, quiet NaN, then infinity, normal, subnormal and zero, negative and positive
+macro floatClassDouble(d, x) {
+	local size:8 = x & 0x7fffffffffffffff:8;
+	local quiet:8 = zext(nan(x)) & zext((x & 0x8000000000000:8) != 0);
+	local kind:8 = zext(size == 0x7ff0000000000000:8) << 2;
+	kind = kind | (zext((size >= 0x10000000000000:8) & (size < 0x7ff0000000000000:8)) << 3);
+	kind = kind | (zext((size != 0) & (size < 0x10000000000000:8)) << 4);
+	kind = kind | (zext(size == 0) << 5);
+	local shift:1 = (x s>= 0) * 4;
+	d = (kind << shift) | (quiet << 1) | (zext(nan(x)) & ~quiet);
+}
+# logB of IEEE 754-2008: the exponent of the magnitude, as a float
+macro floatExponentDouble(d, x) {
+	local size:8 = abs(x);
+	local zeros:8 = lane_clz(size, 8:1);
+	local small:8 = -zext(size < 0x10000000000000:8);
+	local exponent:8 = ((size >> 52) & ~small) | ((12 - zeros) & small);
+	exponent = exponent - 1023;
+	local value:8 = int2float(exponent);
+	local special:8 = -zext((size == 0) | (size >= 0x7ff0000000000000:8));
+	local other:8 = size | 0x7ff0000000000000:8 | (zext(size == 0) << 63) | (zext(nan(x)) * 0x8000000000000:8) | (x & -zext(nan(x)));
+	d = (value & ~special) | (other & special);
+}

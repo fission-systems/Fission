@@ -1,4 +1,4 @@
-//! The check of a dispatch (ADR 0036, the Case row): a `switch` in the view
+//! The check of a dispatch (ADR 0038, the Case row): a `switch` in the view
 //! sends every value of its selector where the original blocks send it.
 //!
 //! [`dispatch`](super::dispatch) finds the `switch` by dividing sets of values.

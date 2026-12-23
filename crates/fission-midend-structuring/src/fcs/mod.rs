@@ -19,8 +19,8 @@
 //! - `loop_form`: which of C's loops a loop is written as;
 //! - [`check`]: the independent local checker (§7);
 //! - [`census`]: every decline reason of a function (diagnostics only);
-//! - [`dispatch`]: the blocks that choose one way by one value (ADR 0036, P2);
-//! - [`view`]: the abstract graph and every question put to the host (ADR 0036);
+//! - [`dispatch`]: the blocks that choose one way by one value (ADR 0038, P2);
+//! - [`view`]: the abstract graph and every question put to the host (ADR 0038);
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 

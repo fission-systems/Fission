@@ -1,5 +1,5 @@
 //! View: the abstract graph FCS plans over, and every question put to the host
-//! (ADR 0036, stage 1).
+//! (ADR 0038, stage 1).
 //!
 //! The planner sees blocks, edges and leaves. What a host block means is settled
 //! here: which terminators are leaves, what a branch out of the function prints,
