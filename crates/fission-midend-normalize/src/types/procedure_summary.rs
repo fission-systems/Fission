@@ -129,6 +129,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             params: vec![empty_binding("param_1")],
             locals: vec![],
             return_type: NirType::Unknown,

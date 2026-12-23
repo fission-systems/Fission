@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from emulator_suite import first
 import pcode_run
 import pcode_vectors as v
 
@@ -172,11 +173,11 @@ class Corpus(unittest.TestCase):
             self.assertLessEqual(touched(p), set(v.Machine(p).bytes))
 
     def test_each_planted_error_is_detected(self):
-        found = {name: pcode_run.first(name, (v.simulate(p, name) != v.simulate(p) for p in PROGRAMS))
+        found = {name: first(name, (v.simulate(p, name) != v.simulate(p) for p in PROGRAMS))
                  for name in v.MUTANTS}
         self.assertEqual(set(found), set(v.MUTANTS))
-        with self.assertRaisesRegex(ValueError, "no program detects"):
-            pcode_run.controls(PROGRAMS[:1])
+        with self.assertRaisesRegex(ValueError, "no case detects"):
+            pcode_run.SUITE.controls(PROGRAMS[:1])
 
 
 class Comparator(unittest.TestCase):
@@ -189,7 +190,7 @@ class Comparator(unittest.TestCase):
             out = Path(tmp)
             (out / "rust.txt").write_text("".join(rust))
             (out / "lean.txt").write_text("".join(lean))
-            stats = pcode_run.compare(self.programs, out)
+            stats = pcode_run.SUITE.compare(self.programs, out)
             return stats, (out / "failures.jsonl").read_text().splitlines()
 
     def test_agreement(self):
@@ -221,9 +222,9 @@ class Comparator(unittest.TestCase):
     def test_a_thin_corpus_is_not_a_pass(self):
         stats, _ = self.compare(self.rows, self.rows)
         with self.assertRaisesRegex(ValueError, "no passing observation"):
-            pcode_run.require_population(stats)
+            pcode_run.SUITE.conclude(dict(stats, clean_tree=True))
         with self.assertRaisesRegex(ValueError, "cells"):
-            pcode_run.require_population(dict(stats, claims=dict.fromkeys(pcode_run.CLAIMS, 1)))
+            pcode_run.SUITE.require(dict(stats, claims=dict.fromkeys(pcode_run.SUITE.claims, 1)))
         self.programs = []
         with self.assertRaisesRegex(ValueError, "empty corpus"):
             self.compare([], [])
@@ -231,41 +232,41 @@ class Comparator(unittest.TestCase):
 
 class Claims(unittest.TestCase):
     def setUp(self):
-        self.record = json.loads(pcode_run.RECORD.read_text())
+        self.record = json.loads(pcode_run.SUITE.record.read_text())
         self.live = dict(self.record["statements"])
 
     def test_a_changed_statement_is_not_the_reviewed_one(self):
-        self.assertEqual(pcode_run.refresh(self.record, self.live), self.record)
+        self.assertEqual(pcode_run.SUITE.refresh(self.record, self.live), self.record)
         self.live[next(iter(self.live))] = "0" * 64
-        self.assertNotEqual(pcode_run.refresh(self.record, self.live), self.record)
+        self.assertNotEqual(pcode_run.SUITE.refresh(self.record, self.live), self.record)
 
     def test_missing_theorems_and_claims_are_refused(self):
         self.live.popitem()
         with self.assertRaisesRegex(ValueError, "incomplete theorem inspection"):
-            pcode_run.refresh(self.record, self.live)
+            pcode_run.SUITE.refresh(self.record, self.live)
         self.record["claims"]["load"]["theorems"] = []
         with self.assertRaisesRegex(ValueError, "names no theorem"):
-            pcode_run.theorems(self.record)
+            pcode_run.SUITE.theorems(self.record)
         del self.record["claims"]["load"]
         with self.assertRaisesRegex(ValueError, "claims differ"):
-            pcode_run.theorems(self.record)
+            pcode_run.SUITE.theorems(self.record)
 
 
 class Levels(unittest.TestCase):
     PASSED = dict(mismatches=0, clean_tree=True, cells=266, symbolic_cells=232,
-                  claims=dict.fromkeys(pcode_run.CLAIMS, 1))
+                  claims=dict.fromkeys(pcode_run.SUITE.claims, 1))
 
     def test_only_a_clean_passing_run_earns_levels(self):
         report = dict(self.PASSED)
-        self.assertEqual((pcode_run.conclude(report), report["status"]), (0, "pass"))
-        self.assertEqual(report["levels"], dict.fromkeys(pcode_run.CLAIMS, "F3"))
+        self.assertEqual((pcode_run.SUITE.conclude(report), report["status"]), (0, "pass"))
+        self.assertEqual(report["levels"], dict.fromkeys(pcode_run.SUITE.claims, "F3"))
         for change, code in ((dict(clean_tree=False), 0), (dict(mismatches=1), 1)):
             report = dict(self.PASSED, **change)
-            self.assertEqual(pcode_run.conclude(report), code)
+            self.assertEqual(pcode_run.SUITE.conclude(report), code)
             self.assertNotIn("levels", report)
         for thin in (dict(cells=264), dict(symbolic_cells=231)):
             with self.assertRaisesRegex(ValueError, "of operation, width and byte order"):
-                pcode_run.conclude(dict(self.PASSED, **thin))
+                pcode_run.SUITE.conclude(dict(self.PASSED, **thin))
 
 
 if __name__ == "__main__":

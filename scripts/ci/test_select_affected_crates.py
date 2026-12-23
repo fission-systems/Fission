@@ -143,7 +143,16 @@ class AffectedPackagesTests(unittest.TestCase):
             for count, jobs in rows
         }
         self.assertEqual(parts, {2: [1, 2], 3: [1, 2, 3]})
-        self.assertIn("PARTITION: ${{ matrix.part && format('{0}/{1}', matrix.part, inputs.partitions) || '' }}", text)
+        # Only large sets are split by package (split_packages.py).
+        by = {int(count): {job.get("by") for job in json.loads(jobs) if job["lane"] == "core"} for count, jobs in rows}
+        self.assertEqual(by, {2: {None}, 3: {"packages:"}})
+        self.assertIn(
+            "PARTITION: ${{ matrix.part && format('{0}{1}/{2}', matrix.by, matrix.part, inputs.partitions) || '' }}",
+            text,
+        )
+        # The parts build different dependencies. Only part 1, which has
+        # fission-cli, may save the cache the others restore.
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part || 1) == 1 }}", text)
         caller = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}", caller)
 

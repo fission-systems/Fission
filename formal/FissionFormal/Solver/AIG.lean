@@ -383,20 +383,17 @@ theorem xorForm_eval (v : Values) (a b : Lit) :
     cases Lit.read v ⟨a.idx, false⟩ <;> cases Lit.read v ⟨b.idx, false⟩ <;>
     cases ha : a.inv <;> cases hb : b.inv <;> simp_all
 
-/-- The mux after constant selectors and arms are gone. A complemented selector
-swaps the arms. A complemented then-arm moves to the output. -/
+/-- The mux after constant selectors and arms are gone. The arm of the positive
+selector fixes the output phase. The arms keep the caller's order. -/
 def muxCore (c t e : Lit) : Bit :=
-  let arms := if c.inv then (e, t) else (t, e)
-  if arms.1.inv then .neg (.mux (.wire c.plain) (.wire arms.1.flip) (.wire arms.2.flip))
-  else .mux (.wire c.plain) (.wire arms.1) (.wire arms.2)
+  if (if c.inv then e else t).inv then .neg (.mux (.wire c) (.wire t.flip) (.wire e.flip))
+  else .mux (.wire c) (.wire t) (.wire e)
 
 theorem muxCore_eval (v : Values) (c t e : Lit) :
     (muxCore c t e).eval v = (if c.read v then t.read v else e.read v) := by
-  rw [read_sign v c]
   unfold muxCore
-  cases c.inv <;> simp only [Bool.false_eq_true, ite_true, ite_false] <;> split <;>
-    simp only [Bit.eval, mux_eval, Lit.plain, flip_read] <;>
-    by_cases h : Lit.read v ⟨c.idx, false⟩ = true <;> simp [h]
+  generalize (if c.inv then e else t).inv = inverted
+  cases inverted <;> cases h : c.read v <;> simp [Bit.eval, h]
 
 /-- The case order of add_ite. A constant arm needs at most one gate. -/
 def muxForm (c t e : Lit) : Bit :=
@@ -447,8 +444,8 @@ theorem addIte_sound {g : Graph} (vg : Valid g) {c t e : Lit}
   have ok : (muxForm c t e).bound ≤ g.length := by
     have core : (muxCore c t e).bound ≤ g.length := by
       unfold muxCore
-      cases c.inv <;> simp only [Bool.false_eq_true, ite_true, ite_false] <;> split <;>
-        simp [Bit.mux, Bit.disj, Bit.bound, Lit.plain, Lit.flip] <;> omega
+      generalize (if c.inv then e else t).inv = inverted
+      cases inverted <;> simp [Bit.mux, Bit.disj, Bit.bound, Lit.flip] <;> omega
     unfold muxForm
     repeat' split
     all_goals first
