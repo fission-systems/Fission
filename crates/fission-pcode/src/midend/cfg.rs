@@ -56,6 +56,61 @@ pub(super) fn lsda_extra_edges(
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;
 
+/// The name of the userop `op` calls, when it is a `CALLOTHER` of a known one.
+fn userop_name<'a>(op: &PcodeOp, options: &'a MlilPreviewOptions) -> Option<&'a String> {
+    if op.opcode != PcodeOpcode::CallOther {
+        return None;
+    }
+    let index = op.inputs.first().filter(|index| index.is_constant)?;
+    let raw = if index.offset != 0 {
+        index.offset
+    } else {
+        u64::try_from(index.constant_val).ok()?
+    };
+    options.userops.get(&u32::try_from(raw).ok()?)
+}
+
+/// The RISC-V spec's userop for a truncation toward an unsigned integer
+/// (`FCVT.{WU,LU}`), which `FLOAT_TRUNC` cannot say.
+const FLOAT_TO_UNSIGNED_USEROP: &str = "float_to_unsigned";
+
+/// The p-code label (`PcodeOp::asm_mnemonic`) of a `FLOAT_TRUNC` that was a
+/// `float_to_unsigned`.
+pub(super) const UNSIGNED_FLOAT_TRUNC_LABEL: &str = "FLOAT_TRUNC_UNSIGNED";
+
+/// `pcode` with each `float_to_unsigned(x)` as a `FLOAT_TRUNC` of `x` labelled
+/// [`UNSIGNED_FLOAT_TRUNC_LABEL`], which the builder reads as an unsigned
+/// truncation; `None` when there is none.
+///
+/// Left a `CALLOTHER` it is an opaque call to the builder, which would end
+/// argument and return-value recovery where C has only a cast. One op replaces
+/// one, so relative branches keep their targets.
+pub(super) fn with_unsigned_float_truncs(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    let is_unsigned_trunc = |op: &PcodeOp| {
+        op.inputs.len() == 2
+            && userop_name(op, options).is_some_and(|name| name == FLOAT_TO_UNSIGNED_USEROP)
+    };
+    if !pcode
+        .blocks
+        .iter()
+        .any(|block| block.ops.iter().any(is_unsigned_trunc))
+    {
+        return None;
+    }
+    let mut rewritten = pcode.clone();
+    for op in rewritten.blocks.iter_mut().flat_map(|block| &mut block.ops) {
+        if is_unsigned_trunc(op) {
+            op.opcode = PcodeOpcode::FloatTrunc;
+            op.inputs.remove(0);
+            op.asm_mnemonic = Some(UNSIGNED_FLOAT_TRUNC_LABEL.to_string());
+        }
+    }
+    Some(rewritten)
+}
+
 /// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body has
 /// no modeled effect (`options.cspec_callother_noops`: empty, comments, or
 /// identity register copies), or `None` when it has none.
@@ -72,21 +127,8 @@ pub(super) fn without_callother_noops(
         return None;
     }
     let is_noop = |op: &PcodeOp| {
-        op.opcode == PcodeOpcode::CallOther
-            && op.output.is_none()
-            && op
-                .inputs
-                .first()
-                .filter(|index| index.is_constant)
-                .and_then(|index| {
-                    let raw = if index.offset != 0 {
-                        index.offset
-                    } else {
-                        u64::try_from(index.constant_val).ok()?
-                    };
-                    u32::try_from(raw).ok()
-                })
-                .and_then(|index| options.userops.get(&index))
+        op.output.is_none()
+            && userop_name(op, options)
                 .is_some_and(|name| options.cspec_callother_noops.contains(name))
     };
     if !pcode
@@ -559,21 +601,33 @@ fn backward_branch_target(block: &crate::pcode::PcodeBasicBlock, op_idx: usize) 
 }
 
 /// Whether the loop `head..=back` does only what the builder's instruction loops can
-/// express: it is closed by an unconditional branch and writes nothing but temporaries
-/// (the bit scans). Any other loop, a storage instruction that moves one byte at a time
-/// for one, needs its back edge in the CFG.
-fn is_scan_of_temporaries(block: &crate::pcode::PcodeBasicBlock, head: usize, back: usize) -> bool {
+/// express: it is closed by an unconditional branch, writes nothing but temporaries, and
+/// each branch in it goes forward, at the latest to the op after the loop (the bit
+/// scans). Any other loop needs its back edge in the CFG: a storage instruction that
+/// moves one byte at a time, or a compare whose two exits land at different ops.
+pub(super) fn is_scan_of_temporaries(
+    block: &crate::pcode::PcodeBasicBlock,
+    head: usize,
+    back: usize,
+) -> bool {
     use fission_pcode_ir::space::is_unique_space_id;
     block.ops[back].opcode == PcodeOpcode::Branch
-        && block.ops[head..back].iter().all(|op| {
-            let effect = matches!(
-                op.opcode,
-                PcodeOpcode::Store
-                    | PcodeOpcode::Call
-                    | PcodeOpcode::CallInd
-                    | PcodeOpcode::CallOther
-            );
-            !effect
+        && (head..back).all(|pos| {
+            let op = &block.ops[pos];
+            let expressible = match op.opcode {
+                PcodeOpcode::CBranch => relative_forward_branch_in_block(block, pos, op)
+                    .flatten()
+                    .is_some_and(|target| target <= back + 1),
+                PcodeOpcode::Branch
+                | PcodeOpcode::BranchInd
+                | PcodeOpcode::Return
+                | PcodeOpcode::Store
+                | PcodeOpcode::Call
+                | PcodeOpcode::CallInd
+                | PcodeOpcode::CallOther => false,
+                _ => true,
+            };
+            expressible
                 && op
                     .output
                     .as_ref()

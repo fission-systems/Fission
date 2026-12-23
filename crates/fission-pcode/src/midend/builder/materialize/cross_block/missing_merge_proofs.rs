@@ -190,7 +190,7 @@ impl<'a> PreviewBuilder<'a> {
             | PcodeOpcode::IntSCarry
             | PcodeOpcode::IntSBorrow => MergeBindingCandidateIncomingKind::Predicate,
             PcodeOpcode::Load => MergeBindingCandidateIncomingKind::LoadLike,
-            PcodeOpcode::CallOther if op.output.is_some() => {
+            PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp if op.output.is_some() => {
                 MergeBindingCandidateIncomingKind::UserOpValue
             }
             PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {

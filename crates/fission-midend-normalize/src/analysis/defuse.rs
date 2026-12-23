@@ -1471,6 +1471,12 @@ pub(crate) fn is_wide(ty: &NirType) -> bool {
     int_or_bool_bits(ty).is_some_and(|bits| bits > 64)
 }
 
+/// Whether a value of `ty` has bits an `i64` constant does not hold, so that a
+/// negative constant of it reads as their sign extension.
+pub(crate) fn is_wider_than_constant(ty: &NirType) -> bool {
+    is_wide(ty) || matches!(ty, NirType::Aggregate { size, .. } if *size > 8)
+}
+
 /// Whether an operand decides that the result of a wide type is zero.
 pub(crate) fn wide_fold_is_zero(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
     match op {
@@ -1543,6 +1549,12 @@ fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
         {
             Some(mask_to_bits(sign_extend_bits(a, *bits), dst_bits))
         }
+        // As above for a signed destination: the value is not the `-1` that the
+        // `i64` would read as in a wider type.
+        NirType::Int {
+            bits,
+            signed: false,
+        } if *bits < dst_bits && is_wide(dst_ty) && a < 0 => None,
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
@@ -2332,6 +2344,27 @@ mod tests {
         );
     }
 
+    /// No `i64` holds the zero extension of `0xffff_ffff_ffff_ffff:u64` to 128
+    /// bits, whatever the signedness of the destination: `-1` there is all ones.
+    #[test]
+    fn a_wide_widening_of_a_negative_unsigned_constant_is_not_folded() {
+        let ity = |bits, signed| NirType::Int { bits, signed };
+        for signed in [false, true] {
+            assert_eq!(
+                eval_cast_const(-1, &ity(64, false), &ity(128, signed)),
+                None
+            );
+            assert_eq!(
+                eval_cast_const(5, &ity(64, false), &ity(128, signed)),
+                Some(5)
+            );
+        }
+        assert_eq!(
+            eval_cast_const(-1, &ity(64, true), &ity(128, true)),
+            Some(-1)
+        );
+    }
+
     fn temp_binding(name: &str) -> PreHirBinding {
         PreHirBinding {
             name: name.to_string(),
@@ -2379,6 +2412,7 @@ mod tests {
             float_param_offsets: Vec::new(),
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
+            abi_register_names: Default::default(),
             is_64bit: true,
             is_big_endian: false,
             suppress_entry_register_params: false,

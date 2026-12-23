@@ -125,6 +125,7 @@ pub use fission_core::CallingConvention;
 
 pub use self::cfg::structuring_cfg_edges;
 pub use self::cspec::RegisterNamer;
+pub use self::pure_userops::with_plain_pure_userops;
 pub use self::tail_wrapper::{
     summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
 };

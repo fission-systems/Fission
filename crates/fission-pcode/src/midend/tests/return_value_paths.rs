@@ -412,3 +412,139 @@ fn a_pure_user_operation_defines_the_returned_value() {
         assert!(!code.contains("fused"), "{name}:\n{code}");
     }
 }
+
+/// One AArch64 block: `before`, a user operation named `name` that writes
+/// `x3` (through a temporary when `through_unique`, as a specification that
+/// computes into one does), `after`, `ret`.
+fn around_a_user_operation(
+    name: &str,
+    through_unique: bool,
+    before: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>,
+    after: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>,
+) -> String {
+    let abi = CallingConvention::AArch64;
+    let x = |n: u64| reg(0x4000 + n * 8, 8);
+    let value = if through_unique { uniq(0x900, 8) } else { x(3) };
+    let mut body = before;
+    body.push((
+        PcodeOpcode::CallOther,
+        Some(value.clone()),
+        vec![cst(9, 4), x(4), x(5), cst(2, 4)],
+    ));
+    if through_unique {
+        body.push((PcodeOpcode::Copy, Some(x(3)), vec![value]));
+    }
+    body.extend(after);
+    let mut ops: Vec<PcodeOp> = body
+        .into_iter()
+        .zip(0u32..)
+        .map(|((opcode, output, inputs), seq)| {
+            op(seq, BASE + u64::from(seq) * 4, opcode, output, inputs)
+        })
+        .collect();
+    let seq = ops.len() as u32;
+    ops.extend(ret(seq, BASE + u64::from(seq) * 4, abi));
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: BASE,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let mut options = preview_options_for(abi);
+    options.userops.insert(9, name.to_string());
+    crate::midend::render_mechanical_preview(&func, "f", BASE, &options).expect("preview render")
+}
+
+/// `name` with each local replaced by what its one assignment gives it.
+fn assigned_value<'a>(code: &'a str, mut name: &'a str) -> &'a str {
+    for _ in 0..code.lines().count() {
+        let value = code.lines().find_map(|line| {
+            let line = line.trim().strip_prefix(name)?;
+            line.strip_prefix(" = ")?.strip_suffix(';')
+        });
+        match value {
+            Some(value) => name = value,
+            None => break,
+        }
+    }
+    name
+}
+
+/// What `code` returns.
+fn returned_value(code: &str) -> Option<&str> {
+    let value = code
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("return ")?.strip_suffix(';'))?;
+    Some(assigned_value(code, value))
+}
+
+/// The arguments `code` passes to the function at `0x401100`.
+fn passed_arguments(code: &str) -> Vec<&str> {
+    let call = code
+        .lines()
+        .filter(|line| !line.starts_with("extern "))
+        .find_map(|line| line.split_once("sub_401100(")?.1.split_once(");"));
+    let Some((arguments, _)) = call else {
+        return Vec::new();
+    };
+    arguments
+        .split(", ")
+        .map(|argument| assigned_value(code, argument))
+        .collect()
+}
+
+/// The names that stand for a value and nothing else.
+const VALUE_USEROPS: [&str; 4] = ["lane_add", "lane_zext", "roundeven", "round_to_integral"];
+
+/// `{ r0 = add(r0, r1); r3 = memubh(r2) } jumpr r31`: the sum is returned,
+/// whatever a later operation computes into another register.
+#[test]
+fn a_value_user_operation_does_not_clobber_the_return_register() {
+    let x = |n: u64| reg(0x4000 + n * 8, 8);
+    let render = |name: &str, through_unique: bool| {
+        let sum = (PcodeOpcode::IntAdd, Some(x(0)), vec![x(0), x(1)]);
+        around_a_user_operation(name, through_unique, vec![sum], vec![])
+    };
+    for name in VALUE_USEROPS {
+        for through_unique in [false, true] {
+            let code = render(name, through_unique);
+            assert_eq!(
+                returned_value(&code),
+                Some("param_1 + param_2"),
+                "{name} (through a temporary: {through_unique}):\n{code}"
+            );
+        }
+    }
+    // A user operation that nothing defines may do what a call does.
+    let code = render("mystery_op", false);
+    assert!(code.lines().any(|line| line.starts_with("void ")), "{code}");
+}
+
+/// The arguments staged before a value operation still reach the call after
+/// it.
+#[test]
+fn a_value_user_operation_does_not_end_the_argument_scan() {
+    let x = |n: u64| reg(0x4000 + n * 8, 8);
+    let render = |name: &str, through_unique: bool| {
+        let arguments = vec![
+            (PcodeOpcode::Copy, Some(x(0)), vec![cst(5, 8)]),
+            (PcodeOpcode::Copy, Some(x(1)), vec![cst(7, 8)]),
+        ];
+        let call = (PcodeOpcode::Call, None, vec![cst(0x40_1100, 8)]);
+        around_a_user_operation(name, through_unique, arguments, vec![call])
+    };
+    for name in VALUE_USEROPS {
+        for through_unique in [false, true] {
+            let code = render(name, through_unique);
+            assert_eq!(
+                passed_arguments(&code),
+                ["5", "7"],
+                "{name} (through a temporary: {through_unique}):\n{code}"
+            );
+        }
+    }
+    let code = render("mystery_op", false);
+    assert_ne!(passed_arguments(&code), ["5", "7"], "{code}");
+}

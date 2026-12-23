@@ -1,4 +1,3 @@
-use crate::arch::x86::unique_x86_register_name;
 use crate::midend::cspec::{RegisterNamer, register_namer_for_abi};
 
 use super::support::{StackBase, is_register_varnode};
@@ -96,6 +95,9 @@ pub(crate) struct AbiState {
     /// Return-address stack size from .cspec prototype (`extrapop`).
     pub(crate) cspec_extrapop: Option<i64>,
     pub(crate) frame_pointer_established: bool,
+    /// Byte order of the target: where a value narrower than its stack slot
+    /// sits in that slot.
+    pub(crate) is_big_endian: bool,
     pub(crate) register_model: Option<std::sync::Arc<crate::midend::cspec::RegisterModel>>,
 }
 
@@ -115,6 +117,7 @@ impl AbiState {
             cspec_stack_arg_base: None,
             cspec_extrapop: None,
             frame_pointer_established: false,
+            is_big_endian: false,
             register_model: None,
         }
     }
@@ -138,6 +141,7 @@ impl AbiState {
             cspec_stack_arg_base,
             cspec_extrapop,
             frame_pointer_established: false,
+            is_big_endian: false,
             register_model: None,
         }
     }
@@ -145,6 +149,30 @@ impl AbiState {
     pub(crate) fn with_frame_pointer_established(mut self, established: bool) -> Self {
         self.frame_pointer_established = established;
         self
+    }
+
+    pub(crate) fn with_big_endian(mut self, is_big_endian: bool) -> Self {
+        self.is_big_endian = is_big_endian;
+        self
+    }
+
+    /// The start, from the first stack slot, of the slot an access of `size`
+    /// bytes at `relative` reads or writes. A slot-aligned access names its
+    /// slot. A narrower value promoted to a slot sits at the slot's end on a
+    /// big-endian target (`lbz r3, 11(r1)` reads the low byte of the slot at
+    /// 8), so an access that ends exactly at the end of a slot names that
+    /// slot there. Anything else names none.
+    fn stack_slot_start_of_access(&self, relative: i64, size: u32) -> Option<i64> {
+        let slot = i64::from(self.pointer_size);
+        if relative < 0 || slot == 0 {
+            return None;
+        }
+        let within = relative % slot;
+        if within == 0 {
+            return Some(relative);
+        }
+        let size = i64::from(size);
+        (self.is_big_endian && size < slot && within + size == slot).then_some(relative - within)
     }
 
     pub(crate) fn with_register_model(
@@ -202,18 +230,15 @@ impl AbiState {
                 .iter()
                 .position(|&off| off == vn.offset)
                 .or_else(|| {
-                    (!matches!(
-                        self.abi,
-                        CallingConvention::WindowsX64
-                            | CallingConvention::SystemVAmd64
-                            | CallingConvention::X86_32
-                    ))
-                    .then(|| self.register_namer().integer_param_slot_for_varnode(vn))
-                    .flatten()
+                    (!self.abi.is_x86())
+                        .then(|| self.register_namer().integer_param_slot_for_varnode(vn))
+                        .flatten()
                 });
         }
         if vn.space_id == UNIQUE_SPACE_ID
-            && let Some(name) = unique_x86_register_name(vn.offset, vn.size)
+            && let Some(name) = self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
         {
             return self.param_slot_for_name(name);
         }
@@ -247,17 +272,24 @@ impl AbiState {
             .hw_name_at(offset, self.register_namer().param_slot_size())
     }
 
+    /// Outgoing stack-argument slot for a store `offset` bytes above the
+    /// stack pointer a call starts with, from the cspec's stack parameter
+    /// base and `extrapop`; `None` without a cspec base. x86-32 arguments
+    /// belong to `recover_x86_32_stack_args_from_block` instead.
     pub(crate) fn stack_argument_index(&self, offset: i64) -> Option<usize> {
-        if !self.is_64bit {
+        self.stack_argument_index_of_access(offset, self.pointer_size)
+    }
+
+    /// [`Self::stack_argument_index`] for a store of `size` bytes, which on a
+    /// big-endian target may write only the end of its slot.
+    pub(crate) fn stack_argument_index_of_access(&self, offset: i64, size: u32) -> Option<usize> {
+        if self.abi == CallingConvention::X86_32 || self.pointer_size == 0 {
             return None;
         }
         let base = self.cspec_stack_arg_base?;
         let shift = self.cspec_extrapop.unwrap_or(0);
-        let ghidra_offset = offset + shift;
-        if ghidra_offset < base || (ghidra_offset - base) % i64::from(self.pointer_size) != 0 {
-            return None;
-        }
-        Some(((ghidra_offset - base) / i64::from(self.pointer_size)) as usize)
+        let start = self.stack_slot_start_of_access(offset + shift - base, size)?;
+        Some((start / i64::from(self.pointer_size)) as usize)
     }
 
     pub(crate) fn incoming_stack_argument_index(
@@ -299,16 +331,25 @@ impl AbiState {
         &self,
         entry_offset: i64,
     ) -> Option<usize> {
+        self.incoming_stack_parameter_index_of_access(entry_offset, self.pointer_size)
+    }
+
+    /// [`Self::incoming_stack_parameter_index_from_entry_offset`] for a load
+    /// of `size` bytes, which on a big-endian target may read only the end
+    /// of its slot.
+    pub(crate) fn incoming_stack_parameter_index_of_access(
+        &self,
+        entry_offset: i64,
+        size: u32,
+    ) -> Option<usize> {
         let slot_size = i64::from(self.pointer_size);
         if slot_size == 0 {
             return None;
         }
         let entry_arg_base = self.cspec_stack_arg_base?;
         let relative = entry_offset.checked_sub(entry_arg_base)?;
-        if relative < 0 || relative % slot_size != 0 {
-            return None;
-        }
-        let stack_index = usize::try_from(relative / slot_size).ok()?;
+        let start = self.stack_slot_start_of_access(relative, size)?;
+        let stack_index = usize::try_from(start / slot_size).ok()?;
         self.effective_param_offsets()
             .len()
             .checked_add(stack_index)

@@ -78,7 +78,6 @@ fission-sym = { path = "../fission-sym" }
 fission-fuzz = { path = "../fission-fuzz", optional = true }
 fission-dir = { path = "../fission-dir" }
 fission-crypto = { path = "../fission-crypto" }
-fission-quotient = { path = "../fission-quotient" }
 fission-mcp = { path = "../fission-mcp" }
 fission-dynamic = { path = "../fission-dynamic", optional = true, features = ["interactive_runtime"] }
 tracing = "0.1"
@@ -126,6 +125,8 @@ pkg-fmt = "zip"
 # (tests/integration/emu_wasm_parity_cli.rs). A dev-dependency cycle: the
 # module depends on this crate.
 [dev-dependencies]
+# The FPK3 writer, to build a test image from the test generation.
+fission-kb = { workspace = true, features = ["writer"] }
 fission-wasm = { path = "../fission-wasm" }
 
 [[bench]]

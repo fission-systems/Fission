@@ -348,6 +348,24 @@ fn parse_digest_manifest(manifest: &[u8], dir: &str) -> Result<Vec<DigestEntry>,
         .map_err(|e| format!("{dir} manifest: {e}"))
 }
 
+fn decode_hex_sha256(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = (nibble(bytes[i * 2])? << 4) | nibble(bytes[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
 /// `bytes` (reported as `name`) against one manifest entry.
 fn check_digest_entry(name: &str, bytes: &[u8], entry: &DigestEntry) -> Result<(), String> {
     if bytes.len() != entry.size {
@@ -357,17 +375,15 @@ fn check_digest_entry(name: &str, bytes: &[u8], entry: &DigestEntry) -> Result<(
             entry.size
         ));
     }
-    let digest: String = fission_util::sha256::sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if !digest.eq_ignore_ascii_case(&entry.sha256) {
-        return Err(format!(
-            "{name}: sha256 {digest}, manifest records {}",
-            entry.sha256
-        ));
+    let actual = fission_util::sha256::sha256(bytes);
+    if decode_hex_sha256(&entry.sha256) == Some(actual) {
+        return Ok(());
     }
-    Ok(())
+    let digest = fission_util::hex::to_hex(&actual);
+    Err(format!(
+        "{name}: sha256 {digest}, manifest records {}",
+        entry.sha256
+    ))
 }
 
 /// `manifest` (`{"files": [{"path", "sha256", "size"}]}`, paths relative to
@@ -378,16 +394,23 @@ fn verify_digest_manifest(
     dir: &str,
     files: &[(&str, &[u8])],
 ) -> Result<usize, String> {
-    let mut listed = std::collections::BTreeSet::new();
-    for entry in &parse_digest_manifest(manifest, dir)? {
+    let file_map: std::collections::HashMap<&str, &[u8]> = files.iter().copied().collect();
+    let entries = parse_digest_manifest(manifest, dir)?;
+    let mut listed: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(entries.len());
+    for entry in &entries {
         let path = format!("{dir}/{}", entry.path);
-        let Some((_, bytes)) = files.iter().find(|(name, _)| *name == path) else {
+        let Some(&bytes) = file_map.get(path.as_str()) else {
             return Err(format!("{path} is in the manifest but not embedded"));
         };
         check_digest_entry(&path, bytes, entry)?;
-        listed.insert(path);
+        listed.insert(entry.path.as_str());
     }
-    if let Some((extra, _)) = files.iter().find(|(name, _)| !listed.contains(*name)) {
+    let prefix_len = dir.len() + 1;
+    if let Some((extra, _)) = files.iter().find(|(name, _)| {
+        name.get(prefix_len..)
+            .is_none_or(|rel| !listed.contains(rel))
+    }) {
         return Err(format!("{extra} is embedded but not in the manifest"));
     }
     Ok(listed.len())
