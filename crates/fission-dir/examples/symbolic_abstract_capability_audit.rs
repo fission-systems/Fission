@@ -891,7 +891,7 @@ fn backend_catalog(
                         "crates/fission-emulator/src/interp.rs",
                         "crates/fission-emulator/src/shadow_ops.rs",
                         "crates/fission-emulator/src/pcode/eval.rs",
-                        "crates/fission-emulator/src/core.rs"
+                        "crates/fission-emulator/src/core/init.rs"
                     ]
                 },
                 "vector_userop_concrete_only": {
@@ -919,7 +919,7 @@ fn backend_catalog(
                     ],
                     "evidence": [
                         "crates/fission-emulator/src/interp.rs",
-                        "crates/fission-emulator/src/core.rs"
+                        "crates/fission-emulator/src/core/abi.rs"
                     ]
                 },
                 "interpreter_trap_before_dispatch": {
