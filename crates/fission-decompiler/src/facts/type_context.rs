@@ -12,7 +12,7 @@ use fission_static::analysis::decomp::facts::FactStore;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
-pub(super) fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
+fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
     let lower = name.to_ascii_lowercase();
     if lower == "main" || lower == "wmain" || lower == "winmain" || lower == "wwinmain" {
         return None;
@@ -56,7 +56,7 @@ pub(super) fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHin
 /// when something other than the spelling ties the function to a library: it
 /// is an import (or a thunk that jumps through an import slot, which the call
 /// target index already files as an import), or a FID match named it.
-pub(super) fn function_is_library_function(
+fn function_is_library_function(
     target_ref: &CallTargetRef,
     fact_store: &FactStore,
     address: u64,
@@ -70,7 +70,7 @@ pub(super) fn function_is_library_function(
         })
 }
 
-pub(super) fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option<NirFunctionHints> {
+fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option<NirFunctionHints> {
     let go_ver = binary.go_version.as_deref()?;
     let goos = GoTypeinfoDatabase::goos_from_format(&binary.format);
     let goarch = GoTypeinfoDatabase::goarch_from_spec(binary.is_64bit, &binary.arch_spec);
@@ -112,9 +112,9 @@ pub(super) fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option
 ///
 /// Keyed by the binary's Blake3 hash, so two different binaries in one process
 /// do not share an entry and the same binary re-decompiled reuses one.
-pub(super) const BINARY_SCOPED_RULES_CACHE_CAPACITY: usize = 256;
+const BINARY_SCOPED_RULES_CACHE_CAPACITY: usize = 256;
 
-pub(super) static BINARY_SCOPED_RULES: LazyLock<
+static BINARY_SCOPED_RULES: LazyLock<
     Mutex<fission_util::lru::LruCache<(String, bool, u128), Arc<Vec<NirCallParamRule>>>>,
 > = LazyLock::new(|| {
     Mutex::new(fission_util::lru::LruCache::new(
@@ -123,14 +123,14 @@ pub(super) static BINARY_SCOPED_RULES: LazyLock<
 });
 
 #[inline]
-pub(super) fn mix_u64(mut x: u64) -> u64 {
+fn mix_u64(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
 }
 
 #[inline]
-pub(super) fn fast_hash_bytes(mut seed: u64, bytes: &[u8]) -> u64 {
+fn fast_hash_bytes(mut seed: u64, bytes: &[u8]) -> u64 {
     seed = mix_u64(seed ^ (bytes.len() as u64));
     for chunk in bytes.chunks(8) {
         let mut word = 0u64;
@@ -142,7 +142,7 @@ pub(super) fn fast_hash_bytes(mut seed: u64, bytes: &[u8]) -> u64 {
     seed
 }
 
-pub(super) fn target_refs_fingerprint(all_target_refs: &HashMap<u64, CallTargetRef>) -> u128 {
+fn target_refs_fingerprint(all_target_refs: &HashMap<u64, CallTargetRef>) -> u128 {
     let mut lo = 0u64;
     let mut hi = 0u64;
     for (&address, target_ref) in all_target_refs {
@@ -156,17 +156,17 @@ pub(super) fn target_refs_fingerprint(all_target_refs: &HashMap<u64, CallTargetR
     (u128::from(hi) << 64) | u128::from(lo)
 }
 
-pub(super) const BASE_TYPE_CONTEXT_CACHE_CAPACITY: usize = 64;
+const BASE_TYPE_CONTEXT_CACHE_CAPACITY: usize = 64;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-pub(super) struct BaseTypeContextKey {
+struct BaseTypeContextKey {
     binary_hash: String,
     is_64bit: bool,
     fact_store_revision: u64,
     binary_shape_fingerprint: u64,
 }
 
-pub(super) static BASE_TYPE_CONTEXTS: LazyLock<
+static BASE_TYPE_CONTEXTS: LazyLock<
     Mutex<fission_util::lru::LruCache<BaseTypeContextKey, Arc<NirTypeContext>>>,
 > = LazyLock::new(|| {
     Mutex::new(fission_util::lru::LruCache::new(
@@ -174,7 +174,7 @@ pub(super) static BASE_TYPE_CONTEXTS: LazyLock<
     ))
 });
 
-pub(super) fn binary_shape_fingerprint(binary: &LoadedBinary) -> u64 {
+fn binary_shape_fingerprint(binary: &LoadedBinary) -> u64 {
     let mut h = mix_u64(binary.functions.len() as u64);
     h = mix_u64(h ^ (binary.iat_symbols.len() as u64));
     h = mix_u64(h ^ (binary.user_signatures.len() as u64));
@@ -200,7 +200,7 @@ pub(super) fn binary_shape_fingerprint(binary: &LoadedBinary) -> u64 {
     h
 }
 
-pub(super) fn call_param_rules_for_binary(
+fn call_param_rules_for_binary(
     binary: &LoadedBinary,
     all_target_refs: &HashMap<u64, CallTargetRef>,
 ) -> Arc<Vec<NirCallParamRule>> {
@@ -263,12 +263,23 @@ pub(crate) fn build_nir_type_context(
             function_hints = Some(go_hints);
         }
     }
+    if function_hints
+        .as_ref()
+        .and_then(|hints| hints.return_type_name.as_deref())
+        .is_none_or(|name| name.trim().is_empty())
+        && caller_returns::internal_function_result_unobserved(binary, address)
+        && !call_name_is_shared(binary, &base, address)
+    {
+        let mut hints = function_hints.unwrap_or_default();
+        hints.return_type_name = Some("void".to_string());
+        function_hints = Some(hints);
+    }
     let mut ctx = (*base).clone();
     ctx.function_hints = function_hints;
     ctx
 }
 
-pub(super) fn cached_base_nir_type_context(
+fn cached_base_nir_type_context(
     binary: &LoadedBinary,
     fact_store: &FactStore,
 ) -> Arc<NirTypeContext> {
@@ -281,18 +292,18 @@ pub(super) fn cached_base_nir_type_context(
         fact_store_revision: fact_store.cache_revision(),
         binary_shape_fingerprint: binary_shape_fingerprint(binary),
     };
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock()
-        && let Some(hit) = cache.get(&key)
-    {
+    // Hold the lock across the build (matching `BINARY_SCOPED_RULES` above) so
+    // concurrent `--all` workers do not all miss and rebuild the same context.
+    // Lock order is strictly `BASE_TYPE_CONTEXTS` -> `BINARY_SCOPED_RULES`.
+    let mut cache = match BASE_TYPE_CONTEXTS.lock() {
+        Ok(cache) => cache,
+        Err(_) => return Arc::new(build_base_nir_type_context_uncached(binary, fact_store)),
+    };
+    if let Some(hit) = cache.get(&key) {
         return Arc::clone(hit);
     }
     let built = Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock() {
-        if let Some(hit) = cache.get(&key) {
-            return Arc::clone(hit);
-        }
-        cache.put(key, Arc::clone(&built));
-    }
+    cache.put(key, Arc::clone(&built));
     built
 }
 

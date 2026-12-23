@@ -225,7 +225,7 @@ pub(crate) fn record_interprocedural_arity_facts(
 /// runtime call-arity evidence. A two-argument call uses the hosted C form;
 /// the third `envp` argument is the documented implementation-defined
 /// environment extension used by common CRTs.
-pub(super) fn c_main_runtime_hints(arity: usize) -> Option<NirFunctionHints> {
+fn c_main_runtime_hints(arity: usize) -> Option<NirFunctionHints> {
     let (param_names, param_types) = match arity {
         2 => (vec!["argc", "argv"], vec![(0, "int"), (1, "char **")]),
         3 => (
@@ -266,6 +266,9 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
     let type_context = build_nir_type_context(binary, fact_store, 0);
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
+    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
+        .as_ref()
+        .clone();
 
     let name_to_addr = unique_call_target_addrs_by_name(&type_context.call_targets);
 
@@ -300,6 +303,7 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
                 true,
             )
             .ok()?;
+            let pcode = with_value_userops(binary, pcode);
             let raw_hir = fission_pcode::build_raw_hir(
                 &pcode,
                 &f.name,

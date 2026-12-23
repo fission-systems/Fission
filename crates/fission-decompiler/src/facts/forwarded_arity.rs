@@ -46,14 +46,14 @@ pub(super) struct ArityResolution {
 /// Bodies a forwarding chain is followed through before its receivers count
 /// as unknown.
 pub(super) const FORWARDED_ARITY_DEPTH_LIMIT: usize = 8;
-pub(super) const FORWARDED_ARITY_CACHE_CAPACITY: usize = 8192;
+const FORWARDED_ARITY_CACHE_CAPACITY: usize = 8192;
 
 /// Body-derived arities that are facts about the callee alone (see
 /// [`ArityResolution::path_dependent`]), with the height their answer used:
 /// an entry answers a query `depth` deep when `depth + height` stays within
 /// [`FORWARDED_ARITY_DEPTH_LIMIT`], which is exactly when computing it afresh
 /// would have read the same bodies.
-pub(super) static FORWARDED_ARITY_CACHE: LazyLock<
+static FORWARDED_ARITY_CACHE: LazyLock<
     Mutex<fission_util::lru::LruCache<(String, u64), (ConsumedArgumentArity, usize)>>,
 > = LazyLock::new(|| {
     Mutex::new(fission_util::lru::LruCache::new(
@@ -61,7 +61,7 @@ pub(super) static FORWARDED_ARITY_CACHE: LazyLock<
     ))
 });
 
-pub(super) fn lock_forwarded_arity_cache() -> std::sync::MutexGuard<
+fn lock_forwarded_arity_cache() -> std::sync::MutexGuard<
     'static,
     fission_util::lru::LruCache<(String, u64), (ConsumedArgumentArity, usize)>,
 > {
@@ -75,7 +75,7 @@ pub(super) fn lock_forwarded_arity_cache() -> std::sync::MutexGuard<
 
 /// `FISSION_PREVIEW_DIAG`: why a forwarded slot's receiver could not be
 /// counted. `opaque` names the body that made the opaque transfer.
-pub(super) fn trace_forwarded_arity(address: u64, reason: &str) {
+fn trace_forwarded_arity(address: u64, reason: &str) {
     static ENABLED: LazyLock<bool> =
         LazyLock::new(|| std::env::var_os("FISSION_PREVIEW_DIAG").is_some());
     if *ENABLED {

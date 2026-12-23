@@ -988,15 +988,8 @@ impl EmulatorHarness {
         let load_spec = binary
             .load_spec()
             .context("binary lacks a load_spec (can't select a Sleigh frontend)")?;
-        let frontends =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                load_spec,
-            )
-            .context("failed to create Sleigh frontend candidates")?;
-        let sleigh = frontends
-            .into_iter()
-            .next()
-            .context("no suitable Sleigh frontend found")?;
+        let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec)
+            .context("failed to create Sleigh frontend")?;
 
         let lang_id = load_spec.pair.language_id.as_str();
         let arch = ArchInfo::from_language_id(lang_id, Some(&binary))
@@ -1171,34 +1164,6 @@ impl EmulatorHarness {
         self.baseline_state
             .write_space(ram, addr, bytes)
             .context("failed to write the baseline")
-    }
-
-    /// Map a readable/writable block holding `contents`, point `register`
-    /// at it, and make both part of the restored baseline. Returns the
-    /// block's address.
-    ///
-    /// For a register the caller sets up and a function only reads memory
-    /// through -- the thread pointer, whose block holds thread-local storage
-    /// such as the stack protector's canary. Without it that register is 0
-    /// at every call and the first such read faults.
-    pub fn install_register_block(&mut self, register: &str, contents: &[u8]) -> Result<u64> {
-        self.emu.state = self.baseline_state.clone();
-        let len = contents.len().max(1) as u64;
-        let addr = self
-            .emu
-            .state
-            .page_map
-            .mmap_anon(len, prot::READ | prot::WRITE);
-        let ram = self.emu.state.ram_space();
-        self.emu
-            .state
-            .write_space(ram, addr, contents)
-            .context("failed to fill the register's block")?;
-        self.emu
-            .write_register_u64(register, addr)
-            .with_context(|| format!("failed to point {register} at its block"))?;
-        self.baseline_state = self.emu.state.clone();
-        Ok(addr)
     }
 
     /// Read the machine registers a decompiled body might name, as they

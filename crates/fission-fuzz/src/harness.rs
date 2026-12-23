@@ -327,14 +327,8 @@ impl Harness {
         let load_spec = binary
             .load_spec()
             .context("binary has no load spec (cannot choose a Sleigh language)")?;
-        let sleigh =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                load_spec,
-            )
-            .context("failed to create a Sleigh frontend")?
-            .into_iter()
-            .next()
-            .context("no Sleigh frontend for this binary")?;
+        let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec)
+            .context("failed to create a Sleigh frontend")?;
         let lang_id = load_spec.pair.language_id.as_str().to_string();
         let arch = ArchInfo::from_language_id(&lang_id, Some(&binary))
             .with_context(|| format!("unsupported architecture: {lang_id}"))?;

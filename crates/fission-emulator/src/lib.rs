@@ -32,6 +32,7 @@ pub mod srd;
 pub mod taint;
 pub mod trace;
 mod typed_call;
+pub mod unpack;
 pub use typed_call::PreservedFpState;
 
 /// Convert a byte-oriented emulator size to the solver's bit-width unit.
@@ -64,6 +65,7 @@ pub use srd::{
     CaptureOpts, FieldDelta, MallocngProbe, OwnerLayer, SemanticReplayDelta, SemanticReplaySnapshot,
 };
 pub use taint::{TaintDependencyKind, TaintHit, TaintSource, TaintState};
+pub use unpack::{EmulatedUnpackError, UnpackBudgetKind, UnpackLimits, emulate_unpack};
 
 #[cfg(test)]
 mod tests {

@@ -170,7 +170,7 @@ pub(super) fn build_preview_callee_summaries(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_preview_callee_summaries_uncached(
+fn build_preview_callee_summaries_uncached(
     binary: &LoadedBinary,
     target_addr: u64,
     target_name: &str,
@@ -376,6 +376,7 @@ pub(super) fn build_preview_callee_summaries_uncached(
             true,
             true,
         )
+        .map(|prefix| with_value_userops(binary, prefix))
         // A callee shorter than the prefix limit decodes to the same body
         // either way, and the preview is a function of the p-code alone (the
         // evidence kind only labels diagnostics): it would reproduce the
@@ -394,7 +395,7 @@ pub(super) fn build_preview_callee_summaries_uncached(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DirectCalleePrototypeEvidence {
+enum DirectCalleePrototypeEvidence {
     Complete,
     StablePrefix,
 }
@@ -742,7 +743,7 @@ pub(super) fn summarize_modified_argument_register_slots(
 /// end with an explicit p-code Branch even though the decoded CFG has its
 /// successor. Requiring that exact single forward edge keeps effect proofs
 /// conservative for ambiguous or terminal blocks.
-pub(super) fn has_linear_fallthrough_successor(
+fn has_linear_fallthrough_successor(
     pcode: &PcodeFunction,
     block_position: usize,
     block: &crate::PcodeBasicBlock,
@@ -777,7 +778,7 @@ pub(super) fn merge_preview_argument_register_writes(
     incoming
 }
 
-pub(super) fn trace_preview_callee_effect_detail(
+fn trace_preview_callee_effect_detail(
     target_name: &str,
     target_addr: u64,
     function_size: u64,
@@ -869,7 +870,7 @@ pub(super) fn trace_preview_callee_effect_detail(
     }
 }
 
-pub(super) fn addr_within_function_bounds(
+fn addr_within_function_bounds(
     address: u64,
     start_addr: u64,
     function_size: u64,

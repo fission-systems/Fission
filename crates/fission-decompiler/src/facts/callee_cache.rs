@@ -205,6 +205,18 @@ pub(super) fn refine_callee_summaries(
                 .call_effect_summaries
                 .insert(target_ref.symbol.clone(), effect_summary);
         }
+        let had_existing_prototype = type_context
+            .call_prototype_summaries
+            .contains_key(&target_ref.symbol);
+        // `build_nir_call_prototype_summaries` omits a non-void DWARF function
+        // that has no parameters, so a missing prototype does not mean the
+        // function has no declared return type. The definition keeps that type
+        // (`build_nir_type_context`), and a call-site summary saying `void`
+        // would contradict it.
+        let target_returns_void = !had_existing_prototype
+            && !function_has_declared_return_type(binary, target_addr)
+            && caller_returns::internal_function_result_unobserved(binary, target_addr)
+            && !call_name_is_shared(binary, type_context, target_addr);
         if let Some(prototype_summary) = prototype_summary {
             if let Some(log) = restore.as_deref_mut() {
                 log.prototypes.push((
@@ -233,7 +245,49 @@ pub(super) fn refine_callee_summaries(
                     .insert(target_ref.symbol.clone(), prototype_summary);
             }
         }
+        if target_returns_void
+            && let Some(existing) = type_context
+                .call_prototype_summaries
+                .get_mut(&target_ref.symbol)
+        {
+            existing.returns_void = true;
+        }
     }
+}
+
+/// Call sites look a callee's prototype up by name, and names are cut at `(`:
+/// `emit(int)` and `emit(long)` are both `emit`. A fact proven about the body
+/// at `address` may be stored under its name only while no other function goes
+/// by that name, and the definition follows the same rule so both agree.
+pub(super) fn call_name_is_shared(
+    binary: &LoadedBinary,
+    context: &NirTypeContext,
+    address: u64,
+) -> bool {
+    let refs = || {
+        context
+            .call_target_refs
+            .iter()
+            .chain(context.iat_target_refs.iter())
+    };
+    let functions = || {
+        binary
+            .functions
+            .iter()
+            .map(|function| (function.address, sanitize_nir_symbol_name(&function.name)))
+    };
+    let names: BTreeSet<String> = functions()
+        .filter(|&(at, _)| at == address)
+        .map(|(_, name)| name)
+        .chain(
+            refs()
+                .filter(|&(&at, _)| at == address)
+                .map(|(_, target)| target.symbol.clone()),
+        )
+        .filter(|name| !name.is_empty())
+        .collect();
+    refs().any(|(&at, target)| at != address && names.contains(&target.symbol))
+        || functions().any(|(at, name)| at != address && names.contains(&name))
 }
 
 pub(super) fn collect_direct_internal_callee_targets(pcode: &PcodeFunction) -> BTreeSet<u64> {
@@ -252,7 +306,7 @@ pub(super) fn collect_direct_internal_callee_targets(pcode: &PcodeFunction) -> B
     callees
 }
 
-pub(super) type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)>;
+type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)>;
 
 #[derive(Clone)]
 pub(super) struct CachedCalleePcode {
@@ -277,7 +331,7 @@ pub(super) struct PreviewCalleeFacts {
 }
 
 /// The stack facts of a decoded callee body; nothing without the whole body.
-pub(super) fn callee_stack_frame(
+fn callee_stack_frame(
     binary: &LoadedBinary,
     pcode: &PcodeFunction,
     complete_decode: bool,
@@ -289,13 +343,13 @@ pub(super) fn callee_stack_frame(
     crate::summarize_callee_stack_frame(pcode, &register_namer, options.cspec_extrapop)
 }
 
-pub(super) type PreviewRenderOptionsEntry = (
+type PreviewRenderOptionsEntry = (
     std::sync::Weak<fission_loader::loader::types::LoadedBinaryInner>,
     Arc<crate::NirRenderOptions>,
     Arc<RegisterNamer>,
 );
 
-pub(super) static PREVIEW_RENDER_OPTIONS: LazyLock<Mutex<Vec<PreviewRenderOptionsEntry>>> =
+static PREVIEW_RENDER_OPTIONS: LazyLock<Mutex<Vec<PreviewRenderOptionsEntry>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub(super) fn cached_preview_render_options_and_namer(
@@ -314,6 +368,9 @@ pub(super) fn cached_preview_render_options_and_namer(
     }
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
+    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
+        .as_ref()
+        .clone();
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
     let arc_opts = Arc::new(options);
@@ -354,8 +411,8 @@ pub(super) fn cached_preview_render_options_and_namer(
 /// lived and would otherwise hold every callee of every binary it ever opened;
 /// the p-code cache is the smaller of the two because it stores decoded
 /// bodies, not summaries.
-pub(super) const CALLEE_SUMMARY_CACHE_CAPACITY: usize = 8192;
-pub(super) const CALLEE_PCODE_CACHE_CAPACITY: usize = 2048;
+const CALLEE_SUMMARY_CACHE_CAPACITY: usize = 8192;
+const CALLEE_PCODE_CACHE_CAPACITY: usize = 2048;
 
 /// Callee summaries coordinated through a generation-tagged single-flight
 /// LRU cache so concurrent workers outside Rayon deduplicate identical misses
@@ -385,7 +442,7 @@ pub fn callee_summary_single_flight_metrics() -> super::single_flight::SingleFli
 /// unlike the summary above it needs no context in its key. It is cached
 /// separately because the summary key cannot be built without it: the key
 /// names the callee's own callees, which only the decoded body knows.
-pub(super) static CALLEE_PCODE_CACHE: LazyLock<
+static CALLEE_PCODE_CACHE: LazyLock<
     Mutex<fission_util::lru::LruCache<(String, u64), CachedCalleePcode>>,
 > = LazyLock::new(|| {
     Mutex::new(fission_util::lru::LruCache::new(
@@ -393,7 +450,7 @@ pub(super) static CALLEE_PCODE_CACHE: LazyLock<
     ))
 });
 
-pub(super) fn lock_disposable_pcode_cache()
+fn lock_disposable_pcode_cache()
 -> std::sync::MutexGuard<'static, fission_util::lru::LruCache<(String, u64), CachedCalleePcode>> {
     match CALLEE_PCODE_CACHE.lock() {
         Ok(guard) => guard,
@@ -409,7 +466,7 @@ pub(super) fn lock_disposable_pcode_cache()
     }
 }
 
-pub(super) struct Fnv64(u64);
+struct Fnv64(u64);
 
 impl Default for Fnv64 {
     #[inline]
@@ -435,10 +492,7 @@ impl std::hash::Hasher for Fnv64 {
     }
 }
 
-pub(super) fn hash_prototype_summary<H: std::hash::Hasher>(
-    summary: &NirCallPrototypeSummary,
-    state: &mut H,
-) {
+fn hash_prototype_summary<H: std::hash::Hasher>(summary: &NirCallPrototypeSummary, state: &mut H) {
     use std::hash::Hash;
     summary.min_arity.hash(state);
     summary.max_arity.hash(state);
@@ -515,6 +569,14 @@ pub(super) fn callee_context_key(
     hasher.finish()
 }
 
+/// A callee's lifted body as the call and ABI analyses must read it: a user
+/// operation that only computes a value is not a call. Callee decodes leave
+/// the language's userop names out, so they are looked up here.
+pub(super) fn with_value_userops(binary: &LoadedBinary, pcode: PcodeFunction) -> PcodeFunction {
+    let userops = crate::pipeline::rust_sleigh::language_userops(binary);
+    fission_pcode::with_plain_pure_userops(&pcode, &userops).unwrap_or(pcode)
+}
+
 /// Decode a direct callee's whole body, through the process-wide p-code cache.
 pub(super) fn decode_direct_callee_cached(
     binary: &LoadedBinary,
@@ -545,9 +607,10 @@ pub(super) fn decode_direct_callee_cached(
         true,
     )
     .ok()?;
-    let stack_frame = callee_stack_frame(binary, &decoded.pcode, decoded.complete);
+    let pcode = with_value_userops(binary, decoded.pcode);
+    let stack_frame = callee_stack_frame(binary, &pcode, decoded.complete);
     let decoded = CachedCalleePcode {
-        pcode: Arc::new(decoded.pcode),
+        pcode: Arc::new(pcode),
         complete_decode: decoded.complete,
         lifted_every_path: decoded.lifted_every_path,
         single_pass_instructions: decoded.single_pass_instructions,

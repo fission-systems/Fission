@@ -33,6 +33,32 @@ use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition, is_string_literal_
 /// there anyway.
 const VARNODE_LOWERING_EXPR_NODE_CAP: usize = 256;
 
+/// The value of the p-code constant `vn`.
+///
+/// A p-code constant is an unsigned 64-bit number that a wider varnode
+/// zero-extends, but the IR holds a constant in an `i64` and reads a wider type
+/// as its sign extension (`~0` folds to `-1`). One with bit 63 set is therefore
+/// spelled as the zero extension of a 64-bit constant.
+pub(super) fn constant_value(vn: &Varnode) -> PreHirExpr {
+    if vn.size <= 8 || vn.constant_val >= 0 {
+        return PreHirExpr::Const(vn.constant_val, type_from_size(vn.size, false));
+    }
+    let wide = match vn.size {
+        16 => NirType::Int {
+            bits: 128,
+            signed: false,
+        },
+        size => NirType::Aggregate {
+            size,
+            fields: vec![],
+        },
+    };
+    PreHirExpr::Cast {
+        ty: wide,
+        expr: Box::new(PreHirExpr::Const(vn.constant_val, type_from_size(8, false))),
+    }
+}
+
 /// Whether `e` has more than `cap` nodes, counted with an early exit so the
 /// check costs O(cap) rather than O(size of e).
 fn expr_exceeds_node_cap(e: &PreHirExpr, cap: usize) -> bool {
@@ -88,14 +114,43 @@ enum ReturnRegisterInBlock {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// Whether `vn` is the stack pointer: the register namer's fact for a
+    /// register, the x86 lifter's register alias for a UNIQUE-space one.
+    pub(in crate::midend::builder) fn is_stack_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .is_x86_unique_stack_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_stack_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `vn` is the frame pointer, the same way as
+    /// [`Self::is_stack_pointer_operand`].
+    pub(in crate::midend::builder) fn is_frame_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .is_x86_unique_frame_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_frame_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::midend::builder) fn stack_pointer_register_name(
         &self,
         vn: &Varnode,
     ) -> Option<String> {
         match vn.space_id {
-            UNIQUE_SPACE_ID => {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size).map(str::to_string)
-            }
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
+                .map(str::to_string),
             space_id if is_register_space_id(space_id) => {
                 if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
                     match vn.offset {
@@ -140,7 +195,9 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
     ) -> Option<&'static str> {
         match vn.space_id {
-            UNIQUE_SPACE_ID => crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
                 .and_then(Self::canonical_stack_pointer_name),
             space_id if is_register_space_id(space_id) => {
                 if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
@@ -1201,10 +1258,7 @@ impl<'a> PreviewBuilder<'a> {
                 self.record_string_literal_address(&literal, address);
                 return Ok(PreHirExpr::AddressOfGlobal(literal));
             }
-            return Ok(PreHirExpr::Const(
-                vn.constant_val,
-                type_from_size(vn.size, false),
-            ));
+            return Ok(constant_value(vn));
         }
 
         // A pointer can be materialized as arithmetic over a literal's base
@@ -1257,6 +1311,10 @@ impl<'a> PreviewBuilder<'a> {
                     |this| this.lower_varnode(&source, visiting),
                 );
             }
+        }
+
+        if let Some(argument) = self.entry_float_register_read(vn) {
+            return Ok(argument);
         }
 
         let key = VarnodeKey::from(vn);
@@ -1593,7 +1651,9 @@ impl<'a> PreviewBuilder<'a> {
                 return Ok(PreHirExpr::Var(param));
             }
             if is_unique_space_id(vn.space_id)
-                && let Some(name) = crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+                && let Some(name) = self
+                    .register_namer()
+                    .x86_unique_register_name(vn.offset, vn.size)
             {
                 return Ok(PreHirExpr::Var(name.to_string()));
             }
@@ -1668,7 +1728,10 @@ impl<'a> PreviewBuilder<'a> {
                 return result;
             }
             let cycle_name = if is_unique_space_id(vn.space_id) {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size).map_or_else(
+                let unique_name = self
+                    .register_namer()
+                    .x86_unique_register_name(vn.offset, vn.size);
+                unique_name.map_or_else(
                     || {
                         let name = format!("tmp_{:x}", vn.offset);
                         self.ensure_live_register_binding(&name, vn.size)
@@ -1682,14 +1745,13 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(PreHirExpr::Var(cycle_name));
         }
 
-        let fallback_name = || -> Option<String> {
-            if is_unique_space_id(vn.space_id) {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
-                    .map(ToString::to_string)
-            } else {
-                None
-            }
+        let unique_register_name = if is_unique_space_id(vn.space_id) {
+            self.register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
+        } else {
+            None
         };
+        let fallback_name = || -> Option<String> { unique_register_name.map(ToString::to_string) };
 
         // Part of a named object, or a different width than it: read
         // through its address, so the name keeps meaning the whole object.

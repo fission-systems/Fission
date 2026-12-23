@@ -23,6 +23,7 @@ def Lit.read (v : Values) (a : Lit) : Bool :=
 inductive Node where
   | input
   | gate (a b : Lit)
+  deriving DecidableEq
 
 abbrev Graph := List Node
 
@@ -116,6 +117,124 @@ theorem Extends.trans {g h k : Graph} (a : Extends g h) (b : Extends h k) : Exte
 
 def zero : Lit := ⟨0, false⟩
 
+/-- The operands of the gate at one-based index `i`. -/
+def kids (i : Nat) : Graph → Option (Lit × Lit)
+  | [] => none
+  | t :: g =>
+    if i = g.length + 1 then
+      match t with
+      | .input => none
+      | .gate a b => some (a, b)
+    else kids i g
+
+theorem kids_sound {g : Graph} {i : Nat} {c d : Lit} (vg : Valid g)
+    (hit : kids i g = some (c, d)) :
+    (0 < c.idx ∧ c.idx ≤ g.length) ∧ (0 < d.idx ∧ d.idx ≤ g.length) ∧ i ≤ g.length ∧
+      ∀ x, Lit.read (run x g) ⟨i, false⟩ = (c.read (run x g) && d.read (run x g)) := by
+  induction g with
+  | nil => simp [kids] at hit
+  | cons t g ih =>
+    obtain ⟨valid, ok⟩ := vg
+    simp only [kids] at hit
+    split at hit
+    · rename_i hi
+      subst i
+      cases t with
+      | input => simp at hit
+      | gate a b =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at hit
+        obtain ⟨rfl, rfl⟩ := hit
+        obtain ⟨pa, ha, pb, hb⟩ := ok
+        refine ⟨⟨pa, Nat.le_succ_of_le ha⟩, ⟨pb, Nat.le_succ_of_le hb⟩, Nat.le_refl _, fun x => ?_⟩
+        rw [gate_read, read_agree (older x _ g) a ha, read_agree (older x _ g) b hb]
+    · obtain ⟨⟨pc, hc⟩, ⟨pd, hd⟩, bound, eq⟩ := ih valid hit
+      refine ⟨⟨pc, Nat.le_succ_of_le hc⟩, ⟨pd, Nat.le_succ_of_le hd⟩, Nat.le_succ_of_le bound,
+        fun x => ?_⟩
+      rw [read_agree (older x t g) ⟨i, false⟩ bound, read_agree (older x t g) c hc,
+          read_agree (older x t g) d hd, eq]
+
+/-- A local rewrite reuses a literal or interns one replacement pair. -/
+inductive Local where
+  | reuse (r : Lit)
+  | pair (a b : Lit)
+
+/-- Compare `a` with one operand `m` of the gate read by `b`. `o` is the other. -/
+def absorb (a b m o : Lit) : Option Local :=
+  if a = m then some (if b.inv then .pair a o.flip else .reuse b)
+  else if a = m.flip then some (.reuse (if b.inv then a else zero))
+  else none
+
+/-- One level of absorption and restriction, without recursion into the operands. -/
+def restrict (g : Graph) (a b : Lit) : Option Local :=
+  match kids b.idx g with
+  | none => none
+  | some (l, r) => (absorb a b l r).or (absorb a b r l)
+
+/-- Bounded, with the value of `a && b`. A new pair has no constant operand. -/
+def Local.ok (g : Graph) (a b : Lit) : Local → Prop
+  | .reuse r => r.idx ≤ g.length ∧
+      ∀ x, r.read (run x g) = (a.read (run x g) && b.read (run x g))
+  | .pair p q => (0 < p.idx ∧ p.idx ≤ g.length) ∧ (0 < q.idx ∧ q.idx ≤ g.length) ∧
+      ∀ x, (p.read (run x g) && q.read (run x g)) = (a.read (run x g) && b.read (run x g))
+
+theorem read_sign (v : Values) (b : Lit) : b.read v = (Lit.read v ⟨b.idx, false⟩ ^^ b.inv) := by
+  simp [Lit.read]
+
+theorem absorb_sound {g : Graph} {a b m o : Lit} {r : Local}
+    (ha : 0 < a.idx ∧ a.idx ≤ g.length) (hb : b.idx ≤ g.length)
+    (ho : 0 < o.idx ∧ o.idx ≤ g.length)
+    (eq : ∀ x, Lit.read (run x g) ⟨b.idx, false⟩ = (m.read (run x g) && o.read (run x g)))
+    (hit : absorb a b m o = some r) : r.ok g a b := by
+  unfold absorb at hit
+  split at hit
+  · subst a
+    injection hit with hit
+    subst r
+    cases hi : b.inv
+    · refine ⟨hb, fun x => ?_⟩
+      rw [read_sign _ b, eq, hi]
+      cases m.read (run x g) <;> simp
+    · refine ⟨ha, ho, fun x => ?_⟩
+      rw [read_sign _ b, eq, hi, flip_read]
+      cases m.read (run x g) <;> simp
+  split at hit
+  · subst a
+    injection hit with hit
+    subst r
+    cases hi : b.inv
+    · refine ⟨by simp [zero], fun x => ?_⟩
+      rw [read_sign _ b, eq, hi, flip_read]
+      cases m.read (run x g) <;> simp [zero, Lit.read]
+    · refine ⟨ha.2, fun x => ?_⟩
+      rw [read_sign _ b, eq, hi]
+      simp only [ite_true, flip_read]
+      cases m.read (run x g) <;> simp
+  · cases hit
+
+theorem restrict_sound {g : Graph} (vg : Valid g) {a b : Lit} {r : Local}
+    (ha : 0 < a.idx ∧ a.idx ≤ g.length) (hit : restrict g a b = some r) : r.ok g a b := by
+  unfold restrict at hit
+  split at hit
+  · cases hit
+  · rename_i c d found
+    obtain ⟨hc, hd, hb, eq⟩ := kids_sound vg found
+    rcases Option.or_eq_some_iff.mp hit with h | ⟨_, h⟩
+    · exact absorb_sound ha hb hd eq h
+    · exact absorb_sound ha hb hc (fun x => (eq x).trans (Bool.and_comm _ _)) h
+
+theorem Local.ok_comm {g : Graph} {a b : Lit} {r : Local} (h : r.ok g b a) : r.ok g a b := by
+  cases r with
+  | reuse r => exact ⟨h.1, fun x => (h.2 x).trans (Bool.and_comm _ _)⟩
+  | pair p q => exact ⟨h.1, h.2.1, fun x => (h.2.2 x).trans (Bool.and_comm _ _)⟩
+
+/-- Reuse or append one gate, with no local rewrite. -/
+def intern (g : Graph) (a b : Lit) : Graph × Lit :=
+  match lookup a b g with
+  | some i => (g, ⟨i, false⟩)
+  | none => (.gate a b :: g, ⟨g.length + 1, false⟩)
+
+/-- Constants and equal or opposite operands fold first. An exact structural
+match wins over a local rewrite, and a rewritten pair is not rewritten again. -/
 def addAnd (g : Graph) (a b : Lit) : Graph × Lit :=
   if a.idx = 0 then (g, if a.inv then b else zero)
   else if b.idx = 0 then (g, if b.inv then a else zero)
@@ -123,10 +242,25 @@ def addAnd (g : Graph) (a b : Lit) : Graph × Lit :=
   else if a = b.flip then (g, zero)
   else match lookup a b g with
     | some i => (g, ⟨i, false⟩)
-    | none => (.gate a b :: g, ⟨g.length + 1, false⟩)
+    | none =>
+      match (restrict g a b).or (restrict g b a) with
+      | some (.reuse r) => (g, r)
+      | some (.pair p q) => intern g p q
+      | none => intern g a b
 
 def Builds (g : Graph) (p : Graph × Lit) (f : Values → Bool) : Prop :=
   Extends g p.1 ∧ p.2.idx ≤ p.1.length ∧ ∀ x, p.2.read (run x p.1) = f x
+
+theorem intern_sound {g : Graph} (vg : Valid g) {a b : Lit}
+    (ha : 0 < a.idx ∧ a.idx ≤ g.length) (hb : 0 < b.idx ∧ b.idx ≤ g.length) :
+    Builds g (intern g a b) (fun x => a.read (run x g) && b.read (run x g)) := by
+  unfold intern
+  split
+  · rename_i i hit
+    obtain ⟨_, _, bound, eq⟩ := lookup_sound vg hit
+    exact ⟨Extends.refl vg, bound, eq⟩
+  · exact ⟨⟨⟨vg, ⟨ha.1, ha.2, hb.1, hb.2⟩⟩, Nat.le_succ _, fun x => older x _ _⟩,
+      Nat.le_refl _, gate_read g a b⟩
 
 theorem addAnd_sound {g : Graph} (vg : Valid g) {a b : Lit}
     (ha : a.idx ≤ g.length) (hb : b.idx ≤ g.length) :
@@ -146,12 +280,24 @@ theorem addAnd_sound {g : Graph} (vg : Valid g) {a b : Lit}
     refine ⟨Extends.refl vg, by simp [zero], fun x => ?_⟩
     simp only [flip_read]
     cases b.read (run x g) <;> rfl
+  have pa : 0 < a.idx ∧ a.idx ≤ g.length := ⟨by omega, ha⟩
+  have pb : 0 < b.idx ∧ b.idx ≤ g.length := ⟨by omega, hb⟩
   split
   · rename_i i hit
     obtain ⟨_, _, bound, eq⟩ := lookup_sound vg hit
     exact ⟨Extends.refl vg, bound, eq⟩
-  · exact ⟨⟨⟨vg, by exact ⟨by omega, ha, by omega, hb⟩⟩, Nat.le_succ _, fun x => older x _ _⟩,
-      Nat.le_refl _, gate_read g a b⟩
+  have sound {r : Local} (h : (restrict g a b).or (restrict g b a) = some r) : r.ok g a b := by
+    rcases Option.or_eq_some_iff.mp h with h | ⟨_, h⟩
+    · exact restrict_sound vg pa h
+    · exact Local.ok_comm (restrict_sound vg pb h)
+  split
+  · rename_i r h
+    exact ⟨Extends.refl vg, sound h⟩
+  · rename_i p q h
+    obtain ⟨hp, hq, eq⟩ := sound h
+    obtain ⟨ext, bound, value⟩ := intern_sound vg hp hq
+    exact ⟨ext, bound, fun x => (value x).trans (eq x)⟩
+  · exact intern_sound vg pa pb
 
 /-- A bit formula over wires in the original DAG. -/
 inductive Bit where
@@ -219,6 +365,94 @@ def Bit.mux (c a b : Bit) : Bit := .disj (.conj c a) (.conj (.neg c) b)
     (c.mux a b).eval v = (if c.eval v then a.eval v else b.eval v) := by
   simp only [Bit.mux, disj_eval, Bit.eval]
   cases c.eval v <;> simp
+
+def Lit.plain (a : Lit) : Lit := ⟨a.idx, false⟩
+
+/-- add_xor drops both input phases, orders the wires and restores the parity. -/
+def xorForm (a b : Lit) : Bit :=
+  let core := if a.idx ≤ b.idx then Bit.xor (.wire a.plain) (.wire b.plain)
+    else Bit.xor (.wire b.plain) (.wire a.plain)
+  if a.inv ^^ b.inv then .neg core else core
+
+theorem xorForm_eval (v : Values) (a b : Lit) :
+    (xorForm a b).eval v = (a.read v ^^ b.read v) := by
+  rw [read_sign v a, read_sign v b]
+  unfold xorForm
+  split <;> split <;> rename_i h <;>
+    simp only [Bit.eval, xor_eval, Lit.plain] <;>
+    cases Lit.read v ⟨a.idx, false⟩ <;> cases Lit.read v ⟨b.idx, false⟩ <;>
+    cases ha : a.inv <;> cases hb : b.inv <;> simp_all
+
+/-- The mux after constant selectors and arms are gone. The arm of the positive
+selector fixes the output phase. The arms keep the caller's order. -/
+def muxCore (c t e : Lit) : Bit :=
+  if (if c.inv then e else t).inv then .neg (.mux (.wire c) (.wire t.flip) (.wire e.flip))
+  else .mux (.wire c) (.wire t) (.wire e)
+
+theorem muxCore_eval (v : Values) (c t e : Lit) :
+    (muxCore c t e).eval v = (if c.read v then t.read v else e.read v) := by
+  unfold muxCore
+  generalize (if c.inv then e else t).inv = inverted
+  cases inverted <;> cases h : c.read v <;> simp [Bit.eval, h]
+
+/-- The case order of add_ite. A constant arm needs at most one gate. -/
+def muxForm (c t e : Lit) : Bit :=
+  if c = zero.flip ∨ t = e then .wire t
+  else if c = zero then .wire e
+  else if t = zero then .conj (.wire c.flip) (.wire e)
+  else if t = zero.flip then .disj (.wire c) (.wire e)
+  else if e = zero then .conj (.wire c) (.wire t)
+  else if e = zero.flip then .disj (.wire c.flip) (.wire t)
+  else muxCore c t e
+
+theorem zero_read (v : Values) : zero.read v = false := by simp [zero, Lit.read]
+
+theorem muxForm_eval (v : Values) (c t e : Lit) :
+    (muxForm c t e).eval v = (if c.read v then t.read v else e.read v) := by
+  unfold muxForm
+  split
+  · rename_i h
+    rcases h with h | h <;> subst h <;> simp [Bit.eval, zero_read]
+  split
+  · subst c; simp [Bit.eval, zero_read]
+  split
+  · subst t; cases h : c.read v <;> simp [Bit.eval, zero_read, h]
+  split
+  · subst t; cases h : c.read v <;> simp [Bit.eval, zero_read, h]
+  split
+  · subst e; cases h : c.read v <;> simp [Bit.eval, zero_read, h]
+  split
+  · subst e; cases h : c.read v <;> simp [Bit.eval, zero_read, h]
+  · exact muxCore_eval v c t e
+
+def addXor (g : Graph) (a b : Lit) : Graph × Lit := blast g (xorForm a b)
+def addIte (g : Graph) (c t e : Lit) : Graph × Lit := blast g (muxForm c t e)
+
+theorem addXor_sound {g : Graph} (vg : Valid g) {a b : Lit}
+    (ha : a.idx ≤ g.length) (hb : b.idx ≤ g.length) :
+    Builds g (addXor g a b) (fun x => a.read (run x g) ^^ b.read (run x g)) := by
+  have ok : (xorForm a b).bound ≤ g.length := by
+    unfold xorForm
+    split <;> split <;> simp [Bit.xor, Bit.disj, Bit.bound, Lit.plain] <;> omega
+  obtain ⟨ext, bound, eq⟩ := blast_sound vg _ ok
+  exact ⟨ext, bound, fun x => (eq x).trans (xorForm_eval _ a b)⟩
+
+theorem addIte_sound {g : Graph} (vg : Valid g) {c t e : Lit}
+    (hc : c.idx ≤ g.length) (ht : t.idx ≤ g.length) (he : e.idx ≤ g.length) :
+    Builds g (addIte g c t e)
+      (fun x => if c.read (run x g) then t.read (run x g) else e.read (run x g)) := by
+  have ok : (muxForm c t e).bound ≤ g.length := by
+    have core : (muxCore c t e).bound ≤ g.length := by
+      unfold muxCore
+      generalize (if c.inv then e else t).inv = inverted
+      cases inverted <;> simp [Bit.mux, Bit.disj, Bit.bound, Lit.flip] <;> omega
+    unfold muxForm
+    repeat' split
+    all_goals first
+      | exact core
+      | simp [Bit.disj, Bit.bound, Lit.flip] <;> omega
+  obtain ⟨ext, bound, eq⟩ := blast_sound vg _ ok
+  exact ⟨ext, bound, fun x => (eq x).trans (muxForm_eval _ c t e)⟩
 
 /-- Little-endian slices. As in add_eq, missing high bits are false. -/
 def bitAt (xs : List Bit) (i : Nat) := xs[i]?.getD (.wire zero)

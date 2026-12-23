@@ -46,6 +46,23 @@ pub(super) fn build_nir_call_result_facts(
 /// that `__mingw_setusermatherr` returns nothing -- and a call clobbers the
 /// result register, so the site materialises a receiver anyway and prints
 /// `rax = (uint *)(__mingw_setusermatherr(...))`, inventing a value.
+/// Whether the user or debug information declares a return type for the
+/// function at `address`.
+pub(super) fn function_has_declared_return_type(binary: &LoadedBinary, address: u64) -> bool {
+    let declared = |name: Option<&str>| name.is_some_and(|name| !name.trim().is_empty());
+    declared(
+        binary
+            .user_signatures
+            .get(&address)
+            .and_then(|signature| signature.return_type.as_deref()),
+    ) || declared(
+        binary
+            .dwarf_functions
+            .get(&address)
+            .and_then(|debug| debug.return_type.as_deref()),
+    )
+}
+
 pub(super) fn build_nir_call_prototype_summaries(
     call_target_refs: &HashMap<u64, CallTargetRef>,
     binary: &LoadedBinary,
@@ -364,10 +381,10 @@ pub(super) fn build_nir_struct_type_hints(
             blocked_legacy.insert(name.clone());
         }
     }
-    for selected in fkb_aggregates.resolved {
+    for selected in &fkb_aggregates.resolved {
         struct_types
             .entry(selected.hints.name.clone())
-            .or_insert(selected.hints);
+            .or_insert_with(|| selected.hints.clone());
     }
     for record in crate::typedb::aggregate_records() {
         let Some(hint) = crate::typedb::aggregate_hint(record) else {

@@ -6,6 +6,7 @@ mod call_param_rules;
 mod call_targets;
 mod callee_cache;
 mod callee_effects;
+mod caller_returns;
 mod forwarded_arity;
 mod function_hints;
 mod prototypes;
@@ -44,4 +45,4 @@ pub use self::call_arity::seed_whole_program_call_arity_facts;
 
 /// Exported for `bin/export_call_param_rules`: the static half of the call
 /// parameter rules, which the runtime should load rather than rediscover.
-pub use self::call_param_rules::name_keyed_call_param_rules;
+pub use self::call_param_rules::{call_param_rules_file, name_keyed_call_param_rules_for_bitness};

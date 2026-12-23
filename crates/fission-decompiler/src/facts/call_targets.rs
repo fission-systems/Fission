@@ -64,7 +64,7 @@ impl CandidateClass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CallTargetCandidate {
+struct CallTargetCandidate {
     symbol: String,
     class: CandidateClass,
 }
@@ -133,7 +133,7 @@ impl CallTargetIndex {
     }
 }
 
-pub(super) fn is_generic_loader_symbol(name: &str) -> bool {
+fn is_generic_loader_symbol(name: &str) -> bool {
     let stripped = name.strip_prefix('_').unwrap_or(name);
     is_generic_symbol_with_prefix(stripped, "sub_")
         || is_generic_symbol_with_prefix(stripped, "FUN_0x")
@@ -142,7 +142,7 @@ pub(super) fn is_generic_loader_symbol(name: &str) -> bool {
         || is_generic_symbol_with_prefix(stripped, "tmp_")
 }
 
-pub(super) fn is_generic_symbol_with_prefix(name: &str, prefix: &str) -> bool {
+fn is_generic_symbol_with_prefix(name: &str, prefix: &str) -> bool {
     let Some(rest) = name.strip_prefix(prefix) else {
         return false;
     };
@@ -237,7 +237,7 @@ pub(super) fn record_transitive_no_return(
     }
 }
 
-pub(super) fn ghidra_no_return_compiler_key(binary: &LoadedBinary) -> Option<&'static str> {
+fn ghidra_no_return_compiler_key(binary: &LoadedBinary) -> Option<&'static str> {
     let lang = binary
         .identity_report
         .as_ref()?

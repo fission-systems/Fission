@@ -35,7 +35,6 @@ const FORBIDDEN: &[&str] = &[
     "fission-midend-prehir",
     "fission-midend-structuring",
     "fission-pcode",
-    "fission-quotient",
     "fission-static",
 ];
 

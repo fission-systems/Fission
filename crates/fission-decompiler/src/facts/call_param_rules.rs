@@ -13,13 +13,10 @@ pub(crate) fn sanitize_nir_symbol_name(name: &str) -> String {
 ///
 /// Both inputs are static, so this is the same list in every process and for
 /// every binary; `callee_address` is the only part that varies, and it is
-/// attached in [`build_nir_call_param_rules`] from the binary's own call
-/// targets. Exported by `bin/export_call_param_rules` so the runtime can load
-/// ~716 rules instead of walking 151,408 signatures to rediscover them.
-pub fn name_keyed_call_param_rules() -> Vec<NirCallParamRule> {
-    name_keyed_call_param_rules_for_bitness(true)
-}
-
+/// attached in [`build_nir_call_param_rules_for_bitness`] from the binary's own
+/// call targets. `bin/export_call_param_rules` writes both lists to
+/// [`call_param_rules_file`] so the runtime can load ~716 rules instead of
+/// walking 151,408 signatures to rediscover them.
 pub fn name_keyed_call_param_rules_for_bitness(is_64bit: bool) -> Vec<NirCallParamRule> {
     let mut rules = Vec::new();
     let Ok(structures) = WindowsStructures::try_new() else {
@@ -64,21 +61,37 @@ pub fn name_keyed_call_param_rules_for_bitness(is_64bit: bool) -> Vec<NirCallPar
     rules
 }
 
-/// The precomputed rules, or `None` when the bundle does not carry them.
-///
-/// Falling back to computing them keeps a checkout without the file working;
-/// what the file buys is not having to read 151,408 signatures to rediscover
-/// 716 rules.
-pub(super) static PRECOMPUTED_RULES: LazyLock<Option<Vec<NirCallParamRule>>> =
-    LazyLock::new(|| {
-        let file = fission_core::resources::ResourceProvider::global()
-            .win32_typeinfo_file("call_param_rules.json")?;
-        let text = file.read_to_string().ok()?;
-        serde_json::from_str(&text).ok()
-    });
+/// The `typeinfo/win32/` file that holds the precomputed rules for one pointer
+/// width. The struct sizes differ between the two, so each has its own.
+pub fn call_param_rules_file(is_64bit: bool) -> &'static str {
+    if is_64bit {
+        "call_param_rules.json"
+    } else {
+        "call_param_rules_32.json"
+    }
+}
 
-pub(super) static PRECOMPUTED_RULES_32: LazyLock<Vec<NirCallParamRule>> =
-    LazyLock::new(|| name_keyed_call_param_rules_for_bitness(false));
+/// The precomputed rules, or `None` when the bundle does not carry them.
+pub(super) fn shipped_call_param_rules(is_64bit: bool) -> Option<Vec<NirCallParamRule>> {
+    let file = fission_core::resources::ResourceProvider::global()
+        .win32_typeinfo_file(call_param_rules_file(is_64bit))?;
+    let text = file.read_to_string().ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Falling back to computing the rules keeps a checkout without the file
+/// working; what the file buys is not having to read 151,408 signatures to
+/// rediscover 716 rules.
+fn load_call_param_rules(is_64bit: bool) -> Vec<NirCallParamRule> {
+    shipped_call_param_rules(is_64bit)
+        .unwrap_or_else(|| name_keyed_call_param_rules_for_bitness(is_64bit))
+}
+
+static CALL_PARAM_RULES_64: LazyLock<Vec<NirCallParamRule>> =
+    LazyLock::new(|| load_call_param_rules(true));
+
+static CALL_PARAM_RULES_32: LazyLock<Vec<NirCallParamRule>> =
+    LazyLock::new(|| load_call_param_rules(false));
 
 #[cfg(test)]
 pub(super) fn build_nir_call_param_rules(
@@ -91,13 +104,12 @@ pub(super) fn build_nir_call_param_rules_for_bitness(
     call_target_refs: &HashMap<u64, CallTargetRef>,
     is_64bit: bool,
 ) -> Vec<NirCallParamRule> {
-    if !is_64bit {
-        return attach_addresses(&PRECOMPUTED_RULES_32, call_target_refs);
-    }
-    if let Some(precomputed) = PRECOMPUTED_RULES.as_ref() {
-        return attach_addresses(precomputed, call_target_refs);
-    }
-    build_nir_call_param_rules_from_signatures(call_target_refs, is_64bit)
+    let rules = if is_64bit {
+        &CALL_PARAM_RULES_64
+    } else {
+        &CALL_PARAM_RULES_32
+    };
+    attach_addresses(rules, call_target_refs)
 }
 
 /// Expand name-keyed rules into per-address ones for this binary.
@@ -106,7 +118,7 @@ pub(super) fn build_nir_call_param_rules_for_bitness(
 /// as the signature walk produced it: `collect_call_hints_from_expr` matches on
 /// `callee_name` as well as address, so a call rendered by bare name still
 /// finds its rule.
-pub(super) fn attach_addresses(
+fn attach_addresses(
     rules: &[NirCallParamRule],
     call_target_refs: &HashMap<u64, CallTargetRef>,
 ) -> Vec<NirCallParamRule> {
@@ -131,16 +143,6 @@ pub(super) fn attach_addresses(
         }
     }
     out
-}
-
-pub(super) fn build_nir_call_param_rules_from_signatures(
-    call_target_refs: &HashMap<u64, CallTargetRef>,
-    is_64bit: bool,
-) -> Vec<NirCallParamRule> {
-    attach_addresses(
-        &name_keyed_call_param_rules_for_bitness(is_64bit),
-        call_target_refs,
-    )
 }
 
 pub(super) fn resolve_nir_struct_name(

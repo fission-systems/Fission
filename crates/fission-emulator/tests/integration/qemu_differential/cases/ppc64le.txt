@@ -1,0 +1,924 @@
+# 64-bit Power ISA, little-endian, as `ppc_64_le` decodes it.
+# `<name> [single] [word] [divisor] [in-range]: <instruction>; ...`, one case per line
+# (options: ../state.rs).
+# Inputs r3-r6 and f1-f3, memory at r15, scratch r7-r9, CTR and LR. CR and XER start as the
+# top bits of r6. Results the ISA leaves undefined (the high word of `mulhw`, `divw`, `fctiw`) are
+# overwritten in the case.
+
+# Integer
+add: add 3, 3, 4
+subf: subf 3, 3, 4
+mulld: mulld 3, 3, 4
+mulhd: mulhd 3, 3, 4
+mulhdu: mulhdu 3, 3, 4
+and: and 3, 3, 4
+or: or 3, 3, 4
+xor: xor 3, 3, 4
+nand: nand 3, 3, 4
+nor: nor 3, 3, 4
+eqv: eqv 3, 3, 4
+andc: andc 3, 3, 4
+orc: orc 3, 3, 4
+addc: addc 3, 3, 4
+subfc: subfc 3, 3, 4
+adde: adde 3, 3, 4
+subfe: subfe 3, 3, 4
+addco.: addco. 3, 3, 4
+subfco.: subfco. 3, 3, 4
+addeo.: addeo. 3, 3, 4
+subfeo.: subfeo. 3, 3, 4
+mulldo.: mulldo. 3, 3, 4
+nego.: nego. 3, 3
+sld.: sld. 3, 3, 4
+srd.: srd. 3, 3, 4
+srad.: srad. 3, 3, 4
+slw.: slw. 3, 3, 4
+srw.: srw. 3, 3, 4
+sraw.: sraw. 3, 3, 4
+cntlzd.: cntlzd. 3, 3
+cntlzw.: cntlzw. 3, 3
+extsb.: extsb. 3, 3
+extsh.: extsh. 3, 3
+extsw.: extsw. 3, 3
+neg: neg 3, 3
+addme: addme 3, 3
+addze: addze 3, 3
+subfme: subfme 3, 3
+subfze: subfze 3, 3
+addmeo.: addmeo. 3, 3
+addzeo.: addzeo. 3, 3
+and.: and. 3, 3, 4
+or.: or. 3, 3, 4
+mullw: mullw 3, 3, 4
+mulhw: mulhw 3, 3, 4; extsw 3, 3
+mulhwu: mulhwu 3, 3, 4; extsw 3, 3
+divw word divisor: divw 3, 3, 4; extsw 3, 3
+divwu word divisor: divwu 3, 3, 4; extsw 3, 3
+divd word divisor: divd. 3, 3, 4
+divdu word divisor: divdu. 3, 3, 4
+divdo word divisor: divdo. 3, 3, 4
+addi: addi 3, 4, -5
+addis: addis 3, 4, -5
+addic: addic 3, 4, -5
+addic.: addic. 3, 4, -5
+subfic: subfic 3, 4, 7
+mulli: mulli 3, 4, -5
+andi.: andi. 3, 4, 255
+andis.: andis. 3, 4, 32768
+ori: ori 3, 4, 255
+oris: oris 3, 4, 32768
+xori: xori 3, 4, 255
+xoris: xoris 3, 4, 32768
+srawi.: srawi. 3, 4, 5
+sradi.: sradi. 3, 4, 37
+rlwinm: rlwinm. 3, 4, 5, 3, 28
+rlwinm.wrap: rlwinm. 3, 4, 5, 28, 3
+rlwimi: rlwimi. 3, 4, 5, 3, 20
+rlwnm: rlwnm. 3, 4, 5, 3, 28
+rldicl: rldicl. 3, 4, 37, 9
+rldicr: rldicr. 3, 4, 37, 40
+rldic: rldic. 3, 4, 7, 9
+rldimi: rldimi. 3, 4, 7, 9
+rldcl: rldcl. 3, 4, 5, 9
+rldcr: rldcr. 3, 4, 5, 40
+popcntb: popcntb 3, 3
+popcntw: popcntw 3, 3
+popcntd: popcntd 3, 3
+prtyw: .long 0x7c630134
+prtyd: .long 0x7c630174
+cmpb: cmpb 3, 3, 4
+bpermd: bpermd 3, 3, 4
+
+# Compares, condition register, XER
+cmpw: cmpw 1, 3, 4
+cmplw: cmplw 1, 3, 4
+cmpd: cmpd 1, 3, 4
+cmpld: cmpld 1, 3, 4
+cmpwi: cmpwi 1, 3, -5
+cmplwi: cmplwi 1, 3, 7
+cmpdi: cmpdi 1, 3, -5
+cmpldi: cmpldi 1, 3, 7
+crand: crand 5, 2, 31
+cror: cror 5, 2, 31
+crxor: crxor 5, 2, 31
+crnand: crnand 5, 2, 31
+crnor: crnor 5, 2, 31
+creqv: creqv 5, 2, 31
+crandc: crandc 5, 2, 31
+crorc: crorc 5, 2, 31
+mcrf: mcrf 2, 7
+mtcrf: mtcrf 0x24, 3
+mfcr: mfcr 3
+mfxer: mfxer 3; rlwinm 3, 3, 0, 0, 2
+mtxer: rlwinm 3, 3, 0, 0, 2; mtxer 3
+isel: cmpd 1, 3, 4; isel 3, 5, 6, 5
+blt: blt 7, 1f; addi 5, 5, 1; 1: nop
+bgt: bgt 7, 1f; addi 5, 5, 1; 1: nop
+beq: beq 7, 1f; addi 5, 5, 1; 1: nop
+bge: bge 7, 1f; addi 5, 5, 1; 1: nop
+ble: ble 7, 1f; addi 5, 5, 1; 1: nop
+bne: bne 7, 1f; addi 5, 5, 1; 1: nop
+bso: bso 7, 1f; addi 5, 5, 1; 1: nop
+bns: bns 7, 1f; addi 5, 5, 1; 1: nop
+bdnz: li 8, 3; mtctr 8; 1: addi 3, 3, 1; bdnz 1b; mfctr 4
+bl: bl 1f; 1: mflr 8; bl 2f; 2: mflr 9; subf 3, 8, 9
+
+# Memory
+lbz: lbz 3, 8(15)
+lhz: lhz 3, 8(15)
+lha: lha 3, 8(15)
+lwz: lwz 3, 8(15)
+lwa: lwa 3, 8(15)
+ld: ld 3, 8(15)
+stb: stb 3, 8(15)
+sth: sth 3, 8(15)
+stw: stw 3, 8(15)
+std: std 3, 8(15)
+lbzu: mr 8, 15; lbzu 3, 8(8); subf 4, 15, 8
+lhzu: mr 8, 15; lhzu 3, 8(8); subf 4, 15, 8
+lwzu: mr 8, 15; lwzu 3, 8(8); subf 4, 15, 8
+ldu: mr 8, 15; ldu 3, 8(8); subf 4, 15, 8
+stbu: mr 8, 15; stbu 3, 8(8); subf 4, 15, 8
+sthu: mr 8, 15; sthu 3, 8(8); subf 4, 15, 8
+stwu: mr 8, 15; stwu 3, 8(8); subf 4, 15, 8
+stdu: mr 8, 15; stdu 3, 8(8); subf 4, 15, 8
+lbzx: li 8, 8; lbzx 3, 15, 8
+lhzx: li 8, 8; lhzx 3, 15, 8
+lhax: li 8, 8; lhax 3, 15, 8
+lwzx: li 8, 8; lwzx 3, 15, 8
+lwax: li 8, 8; lwax 3, 15, 8
+ldx: li 8, 8; ldx 3, 15, 8
+stbx: li 8, 8; stbx 3, 15, 8
+sthx: li 8, 8; sthx 3, 15, 8
+stwx: li 8, 8; stwx 3, 15, 8
+stdx: li 8, 8; stdx 3, 15, 8
+lhbrx: li 8, 8; lhbrx 3, 15, 8
+lwbrx: li 8, 8; lwbrx 3, 15, 8
+ldbrx: li 8, 8; ldbrx 3, 15, 8
+sthbrx: li 8, 8; sthbrx 3, 15, 8
+stwbrx: li 8, 8; stwbrx 3, 15, 8
+stdbrx: li 8, 8; stdbrx 3, 15, 8
+lwarx_stwcx: lwarx 3, 0, 15; stwcx. 4, 0, 15
+ldarx_stdcx: ldarx 3, 0, 15; stdcx. 4, 0, 15
+stwcx.lost: lwarx 3, 0, 15; stwcx. 4, 0, 15; stwcx. 5, 0, 15
+stdcx.lost: ldarx 3, 0, 15; stdcx. 4, 0, 15; stdcx. 5, 0, 15
+lbarx_stbcx: lbarx 3, 0, 15; stbcx. 4, 0, 15
+lharx_sthcx: lharx 3, 0, 15; sthcx. 4, 0, 15
+lfs: lfs 1, 8(15)
+lfd: lfd 1, 8(15)
+stfs single: stfs 1, 8(15)
+stfd: stfd 1, 8(15)
+lfiwax: li 8, 8; lfiwax 1, 15, 8
+lfiwzx: li 8, 8; lfiwzx 1, 15, 8
+stfiwx: li 8, 8; stfiwx 1, 15, 8
+
+# Floating point
+fadd: fadd 1, 1, 2
+fsub: fsub 1, 1, 2
+fmul: fmul 1, 1, 2
+fdiv: fdiv 1, 1, 2
+fcpsgn: fcpsgn 1, 1, 2
+fadds single: fadds 1, 1, 2
+fsubs single: fsubs 1, 1, 2
+fmuls single: fmuls 1, 1, 2
+fdivs single: fdivs 1, 1, 2
+fmadd: fmadd 1, 1, 2, 3
+fmsub: fmsub 1, 1, 2, 3
+fnmadd: fnmadd 1, 1, 2, 3
+fnmsub: fnmsub 1, 1, 2, 3
+fsel: fsel 1, 1, 2, 3
+fmadds single: fmadds 1, 1, 2, 3
+fmsubs single: fmsubs 1, 1, 2, 3
+fnmadds single: fnmadds 1, 1, 2, 3
+fnmsubs single: fnmsubs 1, 1, 2, 3
+fsqrt: fsqrt 1, 1
+fabs: fabs 1, 1
+fneg: fneg 1, 1
+fnabs: fnabs 1, 1
+fmr: fmr 1, 1
+frsp: frsp 1, 1
+frin: frin 1, 1
+friz: friz 1, 1
+frip: frip 1, 1
+frim: frim 1, 1
+fctidz: fctidz 1, 1
+fctid: fctid 1, 1
+fctidu: fctidu 1, 1
+fctiduz: fctiduz 1, 1
+fcfid: fcfid 1, 1
+fcfids: fcfids 1, 1
+fcfidu: fcfidu 1, 1
+fcfidus: fcfidus 1, 1
+fctiw: fctiw 1, 1; stfiwx 1, 0, 15; fmr 1, 2
+fctiwz: fctiwz 1, 1; stfiwx 1, 0, 15; fmr 1, 2
+fcmpu: fcmpu 2, 1, 2
+fcmpo: fcmpo 2, 1, 2
+fsqrts single: fsqrts 1, 1
+mffprd: mffprd 3, 1
+mtfprd: mtfprd 1, 3
+
+# AltiVec: v2, v3, v4 and v5 are the record's memory, and v5 goes back to its first 16 bytes.
+# An immediate is part of the name.
+vaddcuw vector: vaddcuw 5, 2, 3
+vaddfp vector single: vaddfp 5, 2, 3
+vaddsbs vector: vaddsbs 5, 2, 3
+vaddshs vector: vaddshs 5, 2, 3
+vaddsws vector: vaddsws 5, 2, 3
+vaddubm vector: vaddubm 5, 2, 3
+vaddubs vector: vaddubs 5, 2, 3
+vadduhm vector: vadduhm 5, 2, 3
+vadduhs vector: vadduhs 5, 2, 3
+vadduwm vector: vadduwm 5, 2, 3
+vadduws vector: vadduws 5, 2, 3
+vand vector: vand 5, 2, 3
+vandc vector: vandc 5, 2, 3
+vavgsb vector: vavgsb 5, 2, 3
+vavgsh vector: vavgsh 5, 2, 3
+vavgsw vector: vavgsw 5, 2, 3
+vavgub vector: vavgub 5, 2, 3
+vavguh vector: vavguh 5, 2, 3
+vavguw vector: vavguw 5, 2, 3
+vcfsx/0 vector: vcfsx 5, 3, 0
+vcfsx/9 vector: vcfsx 5, 3, 9
+vcfsx/31 vector: vcfsx 5, 3, 31
+vcfux/0 vector: vcfux 5, 3, 0
+vcfux/9 vector: vcfux 5, 3, 9
+vcfux/31 vector: vcfux 5, 3, 31
+vcmpbfp vector single: vcmpbfp 5, 2, 3
+vcmpbfp. vector single: vcmpbfp. 5, 2, 3
+vcmpeqfp vector single: vcmpeqfp 5, 2, 3
+vcmpeqfp. vector single: vcmpeqfp. 5, 2, 3
+vcmpequb vector: vcmpequb 5, 2, 3
+vcmpequb. vector: vcmpequb. 5, 2, 3
+vcmpequh vector: vcmpequh 5, 2, 3
+vcmpequh. vector: vcmpequh. 5, 2, 3
+vcmpequw vector: vcmpequw 5, 2, 3
+vcmpequw. vector: vcmpequw. 5, 2, 3
+vcmpgefp vector single: vcmpgefp 5, 2, 3
+vcmpgefp. vector single: vcmpgefp. 5, 2, 3
+vcmpgtfp vector single: vcmpgtfp 5, 2, 3
+vcmpgtfp. vector single: vcmpgtfp. 5, 2, 3
+vcmpgtsb vector: vcmpgtsb 5, 2, 3
+vcmpgtsb. vector: vcmpgtsb. 5, 2, 3
+vcmpgtsh vector: vcmpgtsh 5, 2, 3
+vcmpgtsh. vector: vcmpgtsh. 5, 2, 3
+vcmpgtsw vector: vcmpgtsw 5, 2, 3
+vcmpgtsw. vector: vcmpgtsw. 5, 2, 3
+vcmpgtub vector: vcmpgtub 5, 2, 3
+vcmpgtub. vector: vcmpgtub. 5, 2, 3
+vcmpgtuh vector: vcmpgtuh 5, 2, 3
+vcmpgtuh. vector: vcmpgtuh. 5, 2, 3
+vcmpgtuw vector: vcmpgtuw 5, 2, 3
+vcmpgtuw. vector: vcmpgtuw. 5, 2, 3
+vctsxs/0 vector single: vctsxs 5, 3, 0
+vctsxs/9 vector single: vctsxs 5, 3, 9
+vctsxs/31 vector single: vctsxs 5, 3, 31
+vctuxs/0 vector single: vctuxs 5, 3, 0
+vctuxs/9 vector single: vctuxs 5, 3, 9
+vctuxs/31 vector single: vctuxs 5, 3, 31
+vexptefp vector single: vexptefp 5, 3
+vlogefp vector single: vlogefp 5, 3
+vmaddfp vector single: vmaddfp 5, 2, 4, 3
+vmaxfp vector single: vmaxfp 5, 2, 3
+vmaxsb vector: vmaxsb 5, 2, 3
+vmaxsh vector: vmaxsh 5, 2, 3
+vmaxsw vector: vmaxsw 5, 2, 3
+vmaxub vector: vmaxub 5, 2, 3
+vmaxuh vector: vmaxuh 5, 2, 3
+vmaxuw vector: vmaxuw 5, 2, 3
+vmhaddshs vector: vmhaddshs 5, 2, 3, 4
+vmhraddshs vector: vmhraddshs 5, 2, 3, 4
+vminfp vector single: vminfp 5, 2, 3
+vminsb vector: vminsb 5, 2, 3
+vminsh vector: vminsh 5, 2, 3
+vminsw vector: vminsw 5, 2, 3
+vminub vector: vminub 5, 2, 3
+vminuh vector: vminuh 5, 2, 3
+vminuw vector: vminuw 5, 2, 3
+vmladduhm vector: vmladduhm 5, 2, 3, 4
+vmrghb vector: vmrghb 5, 2, 3
+vmrghh vector: vmrghh 5, 2, 3
+vmrghw vector: vmrghw 5, 2, 3
+vmrglb vector: vmrglb 5, 2, 3
+vmrglh vector: vmrglh 5, 2, 3
+vmrglw vector: vmrglw 5, 2, 3
+vmsummbm vector: vmsummbm 5, 2, 3, 4
+vmsumshm vector: vmsumshm 5, 2, 3, 4
+vmsumshs vector: vmsumshs 5, 2, 3, 4
+vmsumubm vector: vmsumubm 5, 2, 3, 4
+vmsumuhm vector: vmsumuhm 5, 2, 3, 4
+vmsumuhs vector: vmsumuhs 5, 2, 3, 4
+vmulesb vector: vmulesb 5, 2, 3
+vmulesh vector: vmulesh 5, 2, 3
+vmuleub vector: vmuleub 5, 2, 3
+vmuleuh vector: vmuleuh 5, 2, 3
+vmulosb vector: vmulosb 5, 2, 3
+vmulosh vector: vmulosh 5, 2, 3
+vmuloub vector: vmuloub 5, 2, 3
+vmulouh vector: vmulouh 5, 2, 3
+vnmsubfp vector single: vnmsubfp 5, 2, 4, 3
+vnor vector: vnor 5, 2, 3
+vor vector: vor 5, 2, 3
+vperm vector: vperm 5, 2, 3, 4
+vpkpx vector: vpkpx 5, 2, 3
+vpkshss vector: vpkshss 5, 2, 3
+vpkshus vector: vpkshus 5, 2, 3
+vpkswss vector: vpkswss 5, 2, 3
+vpkswus vector: vpkswus 5, 2, 3
+vpkuhum vector: vpkuhum 5, 2, 3
+vpkuhus vector: vpkuhus 5, 2, 3
+vpkuwum vector: vpkuwum 5, 2, 3
+vpkuwus vector: vpkuwus 5, 2, 3
+vrefp vector single: vrefp 5, 3
+vrfim vector single: vrfim 5, 3
+vrfin vector single: vrfin 5, 3
+vrfip vector single: vrfip 5, 3
+vrfiz vector single: vrfiz 5, 3
+vrlb vector: vrlb 5, 2, 3
+vrlh vector: vrlh 5, 2, 3
+vrlw vector: vrlw 5, 2, 3
+vrsqrtefp vector single: vrsqrtefp 5, 3
+vsel vector: vsel 5, 2, 3, 4
+vsl vector: vspltb 3, 3, 15; vsl 5, 2, 3
+vslb vector: vslb 5, 2, 3
+vsldoi/0 vector: vsldoi 5, 2, 3, 0
+vsldoi/5 vector: vsldoi 5, 2, 3, 5
+vslh vector: vslh 5, 2, 3
+vslo vector: vslo 5, 2, 3
+vslw vector: vslw 5, 2, 3
+vspltb/0 vector: vspltb 5, 3, 0
+vspltb/5 vector: vspltb 5, 3, 5
+vspltb/12 vector: vspltb 5, 3, 12
+vsplth/0 vector: vsplth 5, 3, 0
+vsplth/6 vector: vsplth 5, 3, 6
+vspltisb/-16 vector: vspltisb 5, -16
+vspltisb/7 vector: vspltisb 5, 7
+vspltish/-16 vector: vspltish 5, -16
+vspltish/7 vector: vspltish 5, 7
+vspltisw/-16 vector: vspltisw 5, -16
+vspltisw/7 vector: vspltisw 5, 7
+vspltw/1 vector: vspltw 5, 3, 1
+vspltw/3 vector: vspltw 5, 3, 3
+vsr vector: vspltb 3, 3, 15; vsr 5, 2, 3
+vsrab vector: vsrab 5, 2, 3
+vsrah vector: vsrah 5, 2, 3
+vsraw vector: vsraw 5, 2, 3
+vsrb vector: vsrb 5, 2, 3
+vsrh vector: vsrh 5, 2, 3
+vsro vector: vsro 5, 2, 3
+vsrw vector: vsrw 5, 2, 3
+vsubcuw vector: vsubcuw 5, 2, 3
+vsubfp vector single: vsubfp 5, 2, 3
+vsubsbs vector: vsubsbs 5, 2, 3
+vsubshs vector: vsubshs 5, 2, 3
+vsubsws vector: vsubsws 5, 2, 3
+vsububm vector: vsububm 5, 2, 3
+vsububs vector: vsububs 5, 2, 3
+vsubuhm vector: vsubuhm 5, 2, 3
+vsubuhs vector: vsubuhs 5, 2, 3
+vsubuwm vector: vsubuwm 5, 2, 3
+vsubuws vector: vsubuws 5, 2, 3
+vsumsws vector: vsumsws 5, 2, 3
+vsum2sws vector: vsum2sws 5, 2, 3
+vsum4sbs vector: vsum4sbs 5, 2, 3
+vsum4shs vector: vsum4shs 5, 2, 3
+vsum4ubs vector: vsum4ubs 5, 2, 3
+vupkhpx vector: vupkhpx 5, 3
+vupkhsb vector: vupkhsb 5, 3
+vupkhsh vector: vupkhsh 5, 3
+vupklpx vector: vupklpx 5, 3
+vupklsb vector: vupklsb 5, 3
+vupklsh vector: vupklsh 5, 3
+vxor vector: vxor 5, 2, 3
+vaddcuq vector: vaddcuq 5, 2, 3
+vaddecuq vector: vaddecuq 5, 2, 3, 4
+vaddeuqm vector: vaddeuqm 5, 2, 3, 4
+vaddudm vector: vaddudm 5, 2, 3
+vadduqm vector: vadduqm 5, 2, 3
+vbpermq vector: vbpermq 5, 2, 3
+vcipher vector: vcipher 5, 2, 3
+vcipherlast vector: vcipherlast 5, 2, 3
+vclzb vector: vclzb 5, 3
+vclzd vector: vclzd 5, 3
+vclzh vector: vclzh 5, 3
+vclzw vector: vclzw 5, 3
+vcmpequd vector: vcmpequd 5, 2, 3
+vcmpequd. vector: vcmpequd. 5, 2, 3
+vcmpgtsd vector: vcmpgtsd 5, 2, 3
+vcmpgtsd. vector: vcmpgtsd. 5, 2, 3
+vcmpgtud vector: vcmpgtud 5, 2, 3
+vcmpgtud. vector: vcmpgtud. 5, 2, 3
+veqv vector: veqv 5, 2, 3
+vgbbd vector: vgbbd 5, 3
+vmaxsd vector: vmaxsd 5, 2, 3
+vmaxud vector: vmaxud 5, 2, 3
+vminsd vector: vminsd 5, 2, 3
+vminud vector: vminud 5, 2, 3
+vmrgew vector: vmrgew 5, 2, 3
+vmrgow vector: vmrgow 5, 2, 3
+vmulesw vector: vmulesw 5, 2, 3
+vmuleuw vector: vmuleuw 5, 2, 3
+vmulosw vector: vmulosw 5, 2, 3
+vmulouw vector: vmulouw 5, 2, 3
+vmuluwm vector: vmuluwm 5, 2, 3
+vnand vector: vnand 5, 2, 3
+vncipher vector: vncipher 5, 2, 3
+vncipherlast vector: vncipherlast 5, 2, 3
+vorc vector: vorc 5, 2, 3
+vpermxor vector: vpermxor 5, 2, 3, 4
+vpksdss vector: vpksdss 5, 2, 3
+vpksdus vector: vpksdus 5, 2, 3
+vpkudum vector: vpkudum 5, 2, 3
+vpkudus vector: vpkudus 5, 2, 3
+vpmsumb vector: vpmsumb 5, 2, 3
+vpmsumd vector: vpmsumd 5, 2, 3
+vpmsumh vector: vpmsumh 5, 2, 3
+vpmsumw vector: vpmsumw 5, 2, 3
+vpopcntb vector: vpopcntb 5, 3
+vpopcntd vector: vpopcntd 5, 3
+vpopcnth vector: vpopcnth 5, 3
+vpopcntw vector: vpopcntw 5, 3
+vrld vector: vrld 5, 2, 3
+vsbox vector: vsbox 5, 2
+vshasigmad/0/0 vector: vshasigmad 5, 2, 0, 0
+vshasigmad/0/9 vector: vshasigmad 5, 2, 0, 9
+vshasigmad/1/0 vector: vshasigmad 5, 2, 1, 0
+vshasigmad/1/9 vector: vshasigmad 5, 2, 1, 9
+vshasigmaw/0/0 vector: vshasigmaw 5, 2, 0, 0
+vshasigmaw/0/9 vector: vshasigmaw 5, 2, 0, 9
+vshasigmaw/1/0 vector: vshasigmaw 5, 2, 1, 0
+vshasigmaw/1/9 vector: vshasigmaw 5, 2, 1, 9
+vsld vector: vsld 5, 2, 3
+vsrad vector: vsrad 5, 2, 3
+vsrd vector: vsrd 5, 2, 3
+vsubcuq vector: vsubcuq 5, 2, 3
+vsubecuq vector: vsubecuq 5, 2, 3, 4
+vsubeuqm vector: vsubeuqm 5, 2, 3, 4
+vsubudm vector: vsubudm 5, 2, 3
+vsubuqm vector: vsubuqm 5, 2, 3
+vupkhsw vector: vupkhsw 5, 3
+vupklsw vector: vupklsw 5, 3
+vabsdub vector: vabsdub 5, 2, 3
+vabsduh vector: vabsduh 5, 2, 3
+vabsduw vector: vabsduw 5, 2, 3
+vbpermd vector: vbpermd 5, 2, 3
+vclzlsbb vector: vclzlsbb 3, 3
+vcmpneb vector: vcmpneb 5, 2, 3
+vcmpneb. vector: vcmpneb. 5, 2, 3
+vcmpneh vector: vcmpneh 5, 2, 3
+vcmpneh. vector: vcmpneh. 5, 2, 3
+vcmpnew vector: vcmpnew 5, 2, 3
+vcmpnew. vector: vcmpnew. 5, 2, 3
+vcmpnezb vector: vcmpnezb 5, 2, 3
+vcmpnezb. vector: vcmpnezb. 5, 2, 3
+vcmpnezh vector: vcmpnezh 5, 2, 3
+vcmpnezh. vector: vcmpnezh. 5, 2, 3
+vcmpnezw vector: vcmpnezw 5, 2, 3
+vcmpnezw. vector: vcmpnezw. 5, 2, 3
+vctzb vector: vctzb 5, 3
+vctzh vector: vctzh 5, 3
+vctzd vector: vctzd 5, 3
+vctzlsbb vector: vctzlsbb 3, 3
+vctzw vector: vctzw 5, 3
+vextractd/0 vector: vextractd 5, 3, 0
+vextractd/5 vector: vextractd 5, 3, 5
+vextractd/8 vector: vextractd 5, 3, 8
+vextractub/0 vector: vextractub 5, 3, 0
+vextractub/5 vector: vextractub 5, 3, 5
+vextractub/12 vector: vextractub 5, 3, 12
+vextractuh/0 vector: vextractuh 5, 3, 0
+vextractuh/5 vector: vextractuh 5, 3, 5
+vextractuh/12 vector: vextractuh 5, 3, 12
+vextractuw/0 vector: vextractuw 5, 3, 0
+vextractuw/5 vector: vextractuw 5, 3, 5
+vextractuw/12 vector: vextractuw 5, 3, 12
+vextsb2d vector: vextsb2d 5, 3
+vextsb2w vector: vextsb2w 5, 3
+vextsh2d vector: vextsh2d 5, 3
+vextsh2w vector: vextsh2w 5, 3
+vextsw2d vector: vextsw2d 5, 3
+vextublx vector: andi. 4, 4, 12; vextublx 3, 4, 3
+vextubrx vector: andi. 4, 4, 12; vextubrx 3, 4, 3
+vextuhlx vector: andi. 4, 4, 12; vextuhlx 3, 4, 3
+vextuhrx vector: andi. 4, 4, 12; vextuhrx 3, 4, 3
+vextuwlx vector: andi. 4, 4, 12; vextuwlx 3, 4, 3
+vextuwrx vector: andi. 4, 4, 12; vextuwrx 3, 4, 3
+vinsertb/0 vector: vinsertb 5, 3, 0
+vinsertb/5 vector: vinsertb 5, 3, 5
+vinsertb/12 vector: vinsertb 5, 3, 12
+vinsertd/0 vector: vinsertd 5, 3, 0
+vinsertd/5 vector: vinsertd 5, 3, 5
+vinsertd/8 vector: vinsertd 5, 3, 8
+vinserth/0 vector: vinserth 5, 3, 0
+vinserth/5 vector: vinserth 5, 3, 5
+vinserth/12 vector: vinserth 5, 3, 12
+vinsertw/0 vector: vinsertw 5, 3, 0
+vinsertw/5 vector: vinsertw 5, 3, 5
+vinsertw/12 vector: vinsertw 5, 3, 12
+vmul10cuq vector: vmul10cuq 5, 2
+vmul10ecuq vector: vspltisb 4, 7; vand 3, 3, 4; vmul10ecuq 5, 2, 3
+vmul10euq vector: vspltisb 4, 7; vand 3, 3, 4; vmul10euq 5, 2, 3
+vmul10uq vector: vmul10uq 5, 2
+vnegd vector: vnegd 5, 3
+vnegw vector: vnegw 5, 3
+vpermr vector: vpermr 5, 2, 3, 4
+vprtybd vector: vprtybd 5, 3
+vprtybq vector: vprtybq 5, 3
+vprtybw vector: vprtybw 5, 3
+# vrldmi is not compared: QEMU 8.2.2 gives it the vector expansion of vrldnm, which drops the
+# insert, when the host has AVX-512VL, and the correct helper otherwise (do_vrlmi,
+# target/ppc/translate/vmx-impl.c.inc). risc_isa_semantics holds it against the ISA.
+vrldnm vector: vrldnm 5, 2, 3
+vrlwmi vector: vrlwmi 5, 2, 3
+vrlwnm vector: vrlwnm 5, 2, 3
+vslv vector: vslv 5, 2, 3
+vsrv vector: vsrv 5, 2, 3
+vmsumudm vector: vmsumudm 5, 2, 3, 4
+lvebx vector: andi. 3, 3, 63; lvebx 5, 15, 3
+lvebx/ra0 vector: andi. 3, 3, 63; add 3, 15, 3; lvebx 5, 0, 3; li 3, 0
+lvehx vector: andi. 3, 3, 63; lvehx 5, 15, 3
+lvehx/ra0 vector: andi. 3, 3, 63; add 3, 15, 3; lvehx 5, 0, 3; li 3, 0
+lvewx vector: andi. 3, 3, 63; lvewx 5, 15, 3
+lvewx/ra0 vector: andi. 3, 3, 63; add 3, 15, 3; lvewx 5, 0, 3; li 3, 0
+lvx vector: andi. 3, 3, 63; lvx 5, 15, 3
+lvx/ra0 vector: andi. 3, 3, 63; add 3, 15, 3; lvx 5, 0, 3; li 3, 0
+lvxl vector: andi. 3, 3, 63; lvxl 5, 15, 3
+lvxl/ra0 vector: andi. 3, 3, 63; add 3, 15, 3; lvxl 5, 0, 3; li 3, 0
+lvsl vector: andi. 3, 3, 63; lvsl 5, 15, 3
+lvsl/ra0 vector: andi. 3, 3, 63; add 3, 15, 3; lvsl 5, 0, 3; li 3, 0
+lvsr vector: andi. 3, 3, 63; lvsr 5, 15, 3
+lvsr/ra0 vector: andi. 3, 3, 63; add 3, 15, 3; lvsr 5, 0, 3; li 3, 0
+stvebx vector: andi. 3, 3, 31; addi 3, 3, 16; stvebx 2, 15, 3
+stvebx/ra0 vector: andi. 3, 3, 31; addi 3, 3, 16; add 3, 15, 3; stvebx 2, 0, 3; li 3, 0
+stvehx vector: andi. 3, 3, 31; addi 3, 3, 16; stvehx 2, 15, 3
+stvehx/ra0 vector: andi. 3, 3, 31; addi 3, 3, 16; add 3, 15, 3; stvehx 2, 0, 3; li 3, 0
+stvewx vector: andi. 3, 3, 31; addi 3, 3, 16; stvewx 2, 15, 3
+stvewx/ra0 vector: andi. 3, 3, 31; addi 3, 3, 16; add 3, 15, 3; stvewx 2, 0, 3; li 3, 0
+stvx vector: andi. 3, 3, 31; addi 3, 3, 16; stvx 2, 15, 3
+stvx/ra0 vector: andi. 3, 3, 31; addi 3, 3, 16; add 3, 15, 3; stvx 2, 0, 3; li 3, 0
+stvxl vector: andi. 3, 3, 31; addi 3, 3, 16; stvxl 2, 15, 3
+stvxl/ra0 vector: andi. 3, 3, 31; addi 3, 3, 16; add 3, 15, 3; stvxl 2, 0, 3; li 3, 0
+# Overlapping operands: the destination is also a source
+vaddubs/da vector: vmr 5, 2; vaddubs 5, 5, 3
+vaddubs/db vector: vmr 5, 3; vaddubs 5, 2, 5
+vmrghb/da vector: vmr 5, 2; vmrghb 5, 5, 3
+vmrghb/db vector: vmr 5, 3; vmrghb 5, 2, 5
+vpkuhum/da vector: vmr 5, 2; vpkuhum 5, 5, 3
+vpkuhum/db vector: vmr 5, 3; vpkuhum 5, 2, 5
+vmuleub/da vector: vmr 5, 2; vmuleub 5, 5, 3
+vmuleub/db vector: vmr 5, 3; vmuleub 5, 2, 5
+vmaxfp/da vector single: vmr 5, 2; vmaxfp 5, 5, 3
+vmaxfp/db vector single: vmr 5, 3; vmaxfp 5, 2, 5
+vrlw/db vector: vmr 5, 3; vrlw 5, 2, 5
+vperm/dc vector: vmr 5, 4; vperm 5, 2, 3, 5
+vcmpequb./da vector: vmr 5, 2; vcmpequb. 5, 5, 3
+vcmpeqfp/db vector single: vmr 5, 3; vcmpeqfp 5, 2, 5
+vctsxs/db vector single: vmr 5, 3; vctsxs 5, 5, 0
+vabsduw/db vector: vmr 5, 3; vabsduw 5, 2, 5
+
+# VSX: vs34 to vs37 are v2 to v5. A scalar result is doubleword 0; 1 is undefined and cleared.
+xxsldwi/0 vector: xxsldwi 37, 34, 35, 0
+xxsldwi/1 vector: xxsldwi 37, 34, 35, 1
+xxsldwi/2 vector: xxsldwi 37, 34, 35, 2
+xxsldwi/3 vector: xxsldwi 37, 34, 35, 3
+xxsel vector: xxsel 37, 34, 35, 36
+xxpermdi/0 vector: xxpermdi 37, 34, 35, 0
+xxpermdi/1 vector: xxpermdi 37, 34, 35, 1
+xxpermdi/2 vector: xxpermdi 37, 34, 35, 2
+xxpermdi/3 vector: xxpermdi 37, 34, 35, 3
+xxmrghw vector: xxmrghw 37, 34, 35
+xsadddp vector double: xsadddp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaddadp vector double: xsmaddadp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscmpudp vector double: xscmpudp 1, 34, 35
+xssubdp vector double: xssubdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaddmdp vector double: xsmaddmdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscmpodp vector double: xscmpodp 1, 34, 35
+xsmuldp vector double: xsmuldp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmsubadp vector double: xsmsubadp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xxmrglw vector: xxmrglw 37, 34, 35
+xsdivdp vector double: xsdivdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmsubmdp vector double: xsmsubmdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xstdivdp vector double: xstdivdp 1, 34, 35
+xvaddsp vector single: xvaddsp 37, 34, 35
+xvmaddasp vector single: xvmaddasp 37, 34, 35
+xvcmpeqsp vector single: xvcmpeqsp 37, 34, 35
+xvcmpeqsp. vector single: xvcmpeqsp. 37, 34, 35
+xvsubsp vector single: xvsubsp 37, 34, 35
+xscvdpuxws vector double: xscvdpuxws 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvmaddmsp vector single: xvmaddmsp 37, 34, 35
+xsrdpi vector double: xsrdpi 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsrsqrtedp vector double: xsrsqrtedp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xssqrtdp vector double: xssqrtdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvcmpgtsp vector single: xvcmpgtsp 37, 34, 35
+xvcmpgtsp. vector single: xvcmpgtsp. 37, 34, 35
+xvmulsp vector single: xvmulsp 37, 34, 35
+xvmsubasp vector single: xvmsubasp 37, 34, 35
+xvcmpgesp vector single: xvcmpgesp 37, 34, 35
+xvcmpgesp. vector single: xvcmpgesp. 37, 34, 35
+xvdivsp vector single: xvdivsp 37, 34, 35
+xscvdpsxws vector double: xscvdpsxws 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvmsubmsp vector single: xvmsubmsp 37, 34, 35
+xsrdpiz vector double: xsrdpiz 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsredp vector double: xsredp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvtdivsp vector single: xvtdivsp 1, 34, 35
+xvadddp vector double: xvadddp 37, 34, 35
+xvmaddadp vector double: xvmaddadp 37, 34, 35
+xvcmpeqdp vector double: xvcmpeqdp 37, 34, 35
+xvcmpeqdp. vector double: xvcmpeqdp. 37, 34, 35
+xvsubdp vector double: xvsubdp 37, 34, 35
+xvmaddmdp vector double: xvmaddmdp 37, 34, 35
+xsrdpip vector double: xsrdpip 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xstsqrtdp vector double: xstsqrtdp 1, 35
+xsrdpic vector double: xsrdpic 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvcmpgtdp vector double: xvcmpgtdp 37, 34, 35
+xvcmpgtdp. vector double: xvcmpgtdp. 37, 34, 35
+xvmuldp vector double: xvmuldp 37, 34, 35
+xvmsubadp vector double: xvmsubadp 37, 34, 35
+xvcmpgedp vector double: xvcmpgedp 37, 34, 35
+xvcmpgedp. vector double: xvcmpgedp. 37, 34, 35
+xvdivdp vector double: xvdivdp 37, 34, 35
+xvmsubmdp vector double: xvmsubmdp 37, 34, 35
+xsrdpim vector double: xsrdpim 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvtdivdp vector double: xvtdivdp 1, 34, 35
+xxland vector: xxland 37, 34, 35
+xvcvspuxws vector single: xvcvspuxws 37, 35
+xvrspi vector single: xvrspi 37, 35
+xxlandc vector: xxlandc 37, 34, 35
+xvrsqrtesp vector single: xvrsqrtesp 37, 35
+xvsqrtsp vector single: xvsqrtsp 37, 35
+xxlor vector: xxlor 37, 34, 35
+xvcvspsxws vector single: xvcvspsxws 37, 35
+xvrspiz vector single: xvrspiz 37, 35
+xxlxor vector: xxlxor 37, 34, 35
+xvresp vector single: xvresp 37, 35
+xsmaxdp vector double: xsmaxdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnmaddadp vector double: xsnmaddadp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xxlnor vector: xxlnor 37, 34, 35
+xxspltw/0 vector: xxspltw 37, 35, 0
+xxspltw/3 vector: xxspltw 37, 35, 3
+xsmindp vector double: xsmindp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvcvuxwsp vector: xvcvuxwsp 37, 35
+xsnmaddmdp vector double: xsnmaddmdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvrspip vector single: xvrspip 37, 35
+xvtsqrtsp vector single: xvtsqrtsp 1, 35
+xvrspic vector single: xvrspic 37, 35
+xscpsgndp vector double: xscpsgndp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnmsubadp vector double: xsnmsubadp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvcvsxwsp vector: xvcvsxwsp 37, 35
+xsnmsubmdp vector double: xsnmsubmdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvrspim vector single: xvrspim 37, 35
+xvmaxsp vector single: xvmaxsp 37, 34, 35
+xvnmaddasp vector single: xvnmaddasp 37, 34, 35
+xvminsp vector single: xvminsp 37, 34, 35
+xvcvdpuxws vector double: xvcvdpuxws 37, 35
+xvnmaddmsp vector single: xvnmaddmsp 37, 34, 35
+xvrdpi vector double: xvrdpi 37, 35
+xvrsqrtedp vector double: xvrsqrtedp 37, 35
+xvsqrtdp vector double: xvsqrtdp 37, 35
+xvcpsgnsp vector single: xvcpsgnsp 37, 34, 35
+xvnmsubasp vector single: xvnmsubasp 37, 34, 35
+xvcvdpsxws vector double: xvcvdpsxws 37, 35
+xvnmsubmsp vector single: xvnmsubmsp 37, 34, 35
+xvrdpiz vector double: xvrdpiz 37, 35
+xvredp vector double: xvredp 37, 35
+xvmaxdp vector double: xvmaxdp 37, 34, 35
+xvnmaddadp vector double: xvnmaddadp 37, 34, 35
+xvmindp vector double: xvmindp 37, 34, 35
+xvnmaddmdp vector double: xvnmaddmdp 37, 34, 35
+xvcvuxwdp vector: xvcvuxwdp 37, 35
+xvrdpip vector double: xvrdpip 37, 35
+xvtsqrtdp vector double: xvtsqrtdp 1, 35
+xvrdpic vector double: xvrdpic 37, 35
+xvcpsgndp vector double: xvcpsgndp 37, 34, 35
+xvnmsubadp vector double: xvnmsubadp 37, 34, 35
+xvcvsxwdp vector: xvcvsxwdp 37, 35
+xvnmsubmdp vector double: xvnmsubmdp 37, 34, 35
+xvrdpim vector double: xvrdpim 37, 35
+xscvdpsp vector double: xscvdpsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvdpuxds vector double: xscvdpuxds 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvspdp vector single: xscvspdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvdpsxds vector double: xscvdpsxds 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsabsdp vector double: xsabsdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvuxddp vector: xscvuxddp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnabsdp vector double: xsnabsdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvsxddp vector: xscvsxddp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnegdp vector double: xsnegdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xvcvspuxds vector single: xvcvspuxds 37, 35
+xvcvdpsp vector double: xvcvdpsp 37, 35
+xvcvspsxds vector single: xvcvspsxds 37, 35
+xvabssp vector single: xvabssp 37, 35
+xvcvuxdsp vector: xvcvuxdsp 37, 35
+xvnabssp vector single: xvnabssp 37, 35
+xvcvsxdsp vector: xvcvsxdsp 37, 35
+xvnegsp vector single: xvnegsp 37, 35
+xvcvdpuxds vector double: xvcvdpuxds 37, 35
+xvcvspdp vector single: xvcvspdp 37, 35
+xvcvdpsxds vector double: xvcvdpsxds 37, 35
+xvabsdp vector double: xvabsdp 37, 35
+xvcvuxddp vector: xvcvuxddp 37, 35
+xvnabsdp vector double: xvnabsdp 37, 35
+xvcvsxddp vector: xvcvsxddp 37, 35
+xvnegdp vector double: xvnegdp 37, 35
+xsaddsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsaddsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvdpspn vector double: xsrsp 35, 35; xscvdpspn 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvspdpn vector single: xscvspdpn 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvsxdsp vector: xscvsxdsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvuxdsp vector: xscvuxdsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsdivsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsdivsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaddasp vector double: xsrsp 34, 34; xsrsp 35, 35; xsmaddasp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaddmsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsmaddmsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmsubasp vector double: xsrsp 34, 34; xsrsp 35, 35; xsmsubasp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmsubmsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsmsubmsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmulsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsmulsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnmaddasp vector double: xsrsp 34, 34; xsrsp 35, 35; xsnmaddasp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnmaddmsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsnmaddmsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnmsubasp vector double: xsrsp 34, 34; xsrsp 35, 35; xsnmsubasp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnmsubmsp vector double: xsrsp 34, 34; xsrsp 35, 35; xsnmsubmsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsresp vector double: xsresp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsrsp vector double: xsrsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsrsqrtesp vector double: xsrsqrtesp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xssqrtsp vector double: xssqrtsp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xssubsp vector double: xsrsp 34, 34; xsrsp 35, 35; xssubsp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xxleqv vector: xxleqv 37, 34, 35
+xxlnand vector: xxlnand 37, 34, 35
+xxlorc vector: xxlorc 37, 34, 35
+xsabsqp vector: xsabsqp 5, 3
+xscmpeqdp vector double: xscmpeqdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscmpexpdp vector double: xscmpexpdp 1, 34, 35
+xscmpgedp vector double: xscmpgedp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscmpgtdp vector double: xscmpgtdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscpsgnqp vector: xscpsgnqp 5, 2, 3
+xscvdphp vector double: xscvdphp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xscvhpdp vector: xscvhpdp 37, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsiexpdp vector: xsiexpdp 37, 3, 4; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaxcdp vector double: xsmaxcdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaxjdp vector double: xsmaxjdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmincdp vector double: xsmincdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsminjdp vector double: xsminjdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsnabsqp vector: xsnabsqp 5, 3
+xsnegqp vector: xsnegqp 5, 3
+xststdcdp/64 vector double: xststdcdp 1, 35, 64
+xststdcdp/21 vector double: xststdcdp 1, 35, 21
+xststdcdp/42 vector double: xststdcdp 1, 35, 42
+xststdcsp/64 vector double: xststdcsp 1, 35, 64
+xststdcsp/21 vector double: xststdcsp 1, 35, 21
+xststdcsp/42 vector double: xststdcsp 1, 35, 42
+xsxexpdp vector double: xsxexpdp 3, 35
+xsxsigdp vector double: xsxsigdp 3, 35
+xvcvhpsp vector: xvcvhpsp 37, 35
+xvcvsphp vector single: xvcvsphp 37, 35
+xviexpdp vector: xviexpdp 37, 34, 35
+xviexpsp vector: xviexpsp 37, 34, 35
+xvtstdcdp/64 vector double: xvtstdcdp 37, 35, 64
+xvtstdcdp/21 vector double: xvtstdcdp 37, 35, 21
+xvtstdcdp/42 vector double: xvtstdcdp 37, 35, 42
+xvtstdcsp/64 vector single: xvtstdcsp 37, 35, 64
+xvtstdcsp/21 vector single: xvtstdcsp 37, 35, 21
+xvtstdcsp/42 vector single: xvtstdcsp 37, 35, 42
+xvxexpdp vector double: xvxexpdp 37, 35
+xvxexpsp vector single: xvxexpsp 37, 35
+xvxsigdp vector double: xvxsigdp 37, 35
+xvxsigsp vector single: xvxsigsp 37, 35
+xxbrd vector: xxbrd 37, 35
+xxbrh vector: xxbrh 37, 35
+xxbrq vector: xxbrq 37, 35
+xxbrw vector: xxbrw 37, 35
+xxextractuw/0 vector: xxextractuw 37, 35, 0
+xxextractuw/5 vector: xxextractuw 37, 35, 5
+xxextractuw/12 vector: xxextractuw 37, 35, 12
+xxinsertw/0 vector: xxinsertw 37, 35, 0
+xxinsertw/5 vector: xxinsertw 37, 35, 5
+xxinsertw/12 vector: xxinsertw 37, 35, 12
+xxperm vector: xxperm 37, 34, 35
+xxpermr vector: xxpermr 37, 34, 35
+xxspltib/133 vector: xxspltib 37, 133
+lxsdx vector: andi. 3, 3, 31; lxsdx 37, 15, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxsdx/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxsdx 37, 0, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0; li 3, 0
+lxsspx vector single: andi. 3, 3, 31; lxsspx 37, 15, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxsspx/ra0 vector single: andi. 3, 3, 28; add 3, 15, 3; lxsspx 37, 0, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0; li 3, 0
+lxsiwax vector: andi. 3, 3, 31; lxsiwax 37, 15, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxsiwax/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxsiwax 37, 0, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0; li 3, 0
+lxsiwzx vector: andi. 3, 3, 31; lxsiwzx 37, 15, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxsiwzx/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxsiwzx 37, 0, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0; li 3, 0
+lxsibzx vector: andi. 3, 3, 31; lxsibzx 37, 15, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxsibzx/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxsibzx 37, 0, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0; li 3, 0
+lxsihzx vector: andi. 3, 3, 31; lxsihzx 37, 15, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxsihzx/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxsihzx 37, 0, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0; li 3, 0
+lxvd2x vector: andi. 3, 3, 31; lxvd2x 37, 15, 3
+lxvd2x/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxvd2x 37, 0, 3; li 3, 0
+lxvw4x vector: andi. 3, 3, 31; lxvw4x 37, 15, 3
+lxvw4x/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxvw4x 37, 0, 3; li 3, 0
+lxvdsx vector: andi. 3, 3, 31; lxvdsx 37, 15, 3
+lxvdsx/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxvdsx 37, 0, 3; li 3, 0
+lxvwsx vector: andi. 3, 3, 31; lxvwsx 37, 15, 3
+lxvwsx/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxvwsx 37, 0, 3; li 3, 0
+lxvb16x vector: andi. 3, 3, 31; lxvb16x 37, 15, 3
+lxvb16x/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxvb16x 37, 0, 3; li 3, 0
+lxvh8x vector: andi. 3, 3, 31; lxvh8x 37, 15, 3
+lxvh8x/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxvh8x 37, 0, 3; li 3, 0
+lxvx vector: andi. 3, 3, 31; lxvx 37, 15, 3
+lxvx/ra0 vector: andi. 3, 3, 28; add 3, 15, 3; lxvx 37, 0, 3; li 3, 0
+stxsdx vector: andi. 3, 3, 31; addi 3, 3, 16; stxsdx 34, 15, 3
+stxsdx/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxsdx 34, 0, 3; li 3, 0
+stxsspx vector double: andi. 3, 3, 31; addi 3, 3, 16; xsrsp 34, 34; stxsspx 34, 15, 3
+stxsspx/ra0 vector double: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; xsrsp 34, 34; stxsspx 34, 0, 3; li 3, 0
+stxsiwx vector: andi. 3, 3, 31; addi 3, 3, 16; stxsiwx 34, 15, 3
+stxsiwx/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxsiwx 34, 0, 3; li 3, 0
+stxsibx vector: andi. 3, 3, 31; addi 3, 3, 16; stxsibx 34, 15, 3
+stxsibx/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxsibx 34, 0, 3; li 3, 0
+stxsihx vector: andi. 3, 3, 31; addi 3, 3, 16; stxsihx 34, 15, 3
+stxsihx/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxsihx 34, 0, 3; li 3, 0
+stxvd2x vector: andi. 3, 3, 31; addi 3, 3, 16; stxvd2x 34, 15, 3
+stxvd2x/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxvd2x 34, 0, 3; li 3, 0
+stxvw4x vector: andi. 3, 3, 31; addi 3, 3, 16; stxvw4x 34, 15, 3
+stxvw4x/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxvw4x 34, 0, 3; li 3, 0
+stxvb16x vector: andi. 3, 3, 31; addi 3, 3, 16; stxvb16x 34, 15, 3
+stxvb16x/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxvb16x 34, 0, 3; li 3, 0
+stxvh8x vector: andi. 3, 3, 31; addi 3, 3, 16; stxvh8x 34, 15, 3
+stxvh8x/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxvh8x 34, 0, 3; li 3, 0
+stxvx vector: andi. 3, 3, 31; addi 3, 3, 16; stxvx 34, 15, 3
+stxvx/ra0 vector: andi. 3, 3, 28; addi 3, 3, 16; add 3, 15, 3; stxvx 34, 0, 3; li 3, 0
+lxsd vector: lxsd 5, 24(15); xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxssp vector single: lxssp 5, 20(15); xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+lxv vector: lxv 37, 16(15)
+lxv/low vector: lxv 1, 32(15); xxlor 37, 1, 1
+stxsd vector: stxsd 2, 24(15)
+stxssp vector double: xsrsp 34, 34; stxssp 2, 20(15)
+stxv vector: stxv 34, 32(15)
+stxv/low vector: xxlor 1, 34, 34; stxv 1, 48(15)
+mfvsrd vector: mfvsrd 3, 35
+mfvsrd/fpr: mfvsrd 3, 2
+mfvsrwz vector: mfvsrwz 3, 35
+mfvsrwz/fpr: mfvsrwz 3, 2
+mfvsrld vector: mfvsrld 3, 35
+mtvsrd vector: mtvsrd 37, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+mtvsrd/fpr: mtvsrd 1, 3
+mtvsrwa vector: mtvsrwa 37, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+mtvsrwa/fpr: mtvsrwa 1, 3
+mtvsrwz vector: mtvsrwz 37, 3; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+mtvsrwz/fpr: mtvsrwz 1, 3
+mtvsrdd vector: mtvsrdd 37, 3, 4
+mtvsrdd/ra0 vector: mtvsrdd 37, 0, 4
+mtvsrws vector: mtvsrws 37, 3
+# The FPRs are doublewords 0 of registers 0 to 31
+xsadddp/fpr: xsadddp 1, 1, 2
+xsaddsp/fpr: frsp 1, 1; frsp 2, 2; xsaddsp 1, 1, 2
+xxpermdi/fpr vector: xxlor 1, 34, 34; xxpermdi 1, 1, 35, 2; xxlor 37, 1, 1
+xxsel/ta vector: xxsel 37, 37, 35, 36
+xvadddp/ta vector double: xvadddp 37, 37, 35
+xvcvdpsp/t vector double: xvcvdpsp 37, 37
+xvcvsxwdp/t vector: xvcvsxwdp 37, 37
+xxpermdi/ta vector: xxpermdi 37, 35, 37, 3
+xxmrghw/ta vector: xxmrghw 37, 37, 35
+xsmaxcdp/zeros vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmaxcdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaxcdp/zeros2 vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmaxcdp 37, 35, 34; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmincdp/zeros vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmincdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmincdp/zeros2 vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmincdp 37, 35, 34; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaxjdp/zeros vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmaxjdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaxjdp/zeros2 vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmaxjdp 37, 35, 34; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsminjdp/zeros vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsminjdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsminjdp/zeros2 vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsminjdp 37, 35, 34; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaxdp/zeros vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmaxdp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmaxdp/zeros2 vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmaxdp 37, 35, 34; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmindp/zeros vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmindp 37, 34, 35; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+xsmindp/zeros2 vector: xxlxor 34, 34, 34; xvnegdp 35, 34; xsmindp 37, 35, 34; xxlxor 40, 40, 40; xxpermdi 37, 37, 40, 0
+# ISA 2.05 to 3.0, fixed point
+addg6s: addg6s 3, 3, 4
+cnttzw: cnttzw. 3, 3
+cnttzd: cnttzd. 3, 3
+modsw word divisor: modsw 3, 3, 4; extsw 3, 3
+moduw word divisor: moduw 3, 3, 4; extsw 3, 3
+modsd word divisor: modsd 3, 3, 4
+modud word divisor: modud 3, 3, 4
+maddhd: maddhd 3, 3, 4, 5
+maddhdu: maddhdu 3, 3, 4, 5
+maddld: maddld 3, 3, 4, 5
+extswsli: extswsli 3, 3, 13
+extswsli.: extswsli. 3, 3, 40
+cmprb/0: cmprb 1, 0, 3, 4
+cmprb/1: cmprb 1, 1, 3, 4
+cmpeqb: cmpeqb 1, 3, 4
+setb: setb 3, 1
+addpcis: addpcis 3, -300
+mcrxrx: mcrxrx 1
+divwe/in-range word divisor: srawi 3, 3, 31; rlwinm 4, 4, 0, 2, 30; ori 4, 4, 2; divwe 3, 3, 4; extsw 3, 3
+divweu/in-range word divisor: clrlwi 3, 3, 2; oris 4, 4, 0x8000; divweu 3, 3, 4; extsw 3, 3
+divde/in-range word divisor: sradi 3, 3, 63; rldicr 4, 4, 0, 62; clrldi 4, 4, 1; ori 4, 4, 2; divde 3, 3, 4
+divdeu/in-range word divisor: clrldi 3, 3, 2; rldicr 5, 4, 0, 0; li 5, 1; rldicr 5, 5, 63, 0; or 4, 4, 5; divdeu 3, 3, 4
+divweo word divisor: divweo 3, 3, 4; li 3, 0
+divweuo word divisor: divweuo 3, 3, 4; li 3, 0
+divdeo word divisor: divdeo 3, 3, 4; li 3, 0
+divdeuo word divisor: divdeuo 3, 3, 4; li 3, 0
+divde. word divisor: sradi 3, 3, 63; rldicr 4, 4, 0, 62; clrldi 4, 4, 1; ori 4, 4, 2; divde. 3, 3, 4
+fmrgew: .long 0xfc21178c
+fmrgow: .long 0xfc21168c
+fctiwuz: fctiwuz 1, 1; mffprwz 3, 1; mtfprwz 1, 3
+fctiwu: fctiwu 1, 1; mffprwz 3, 1; mtfprwz 1, 3
+mfocrf: mfocrf 3, 4
+mtocrf: mtocrf 4, 3
+ftdiv: ftdiv 1, 1, 2
+ftsqrt: ftsqrt 1, 2
+setb/7: setb 3, 7
+lwarx/hint: lwarx 3, 0, 15, 1
+lqarx_stqcx: lqarx 4, 0, 15; stqcx. 6, 0, 15
+stqcx.lost: lqarx 4, 0, 15; stqcx. 6, 0, 15; stqcx. 4, 0, 15

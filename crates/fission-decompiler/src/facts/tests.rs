@@ -1332,6 +1332,24 @@ fn name_keyed_call_param_rules_use_32bit_sizes_on_32bit_targets() {
     );
 }
 
+/// The runtime reads the shipped files and never looks at the signature
+/// tables again, so a table or layout change that is not exported would
+/// leave it with the old rules.
+#[test]
+fn shipped_call_param_rules_match_the_signature_tables() {
+    for is_64bit in [true, false] {
+        let file = super::call_param_rules_file(is_64bit);
+        let shipped = super::shipped_call_param_rules(is_64bit)
+            .unwrap_or_else(|| panic!("{file} is not shipped, or does not parse"));
+        assert!(
+            shipped == super::name_keyed_call_param_rules_for_bitness(is_64bit),
+            "{file} is stale: regenerate it with `cargo run -p fission-decompiler \
+             --bin export_call_param_rules -- \
+             crates/fission-resources/data/signatures/typeinfo/win32`"
+        );
+    }
+}
+
 /// An ELF carrying one function named `name` at 0x1000, imported or not.
 fn named_function_binary(name: &str, is_import: bool) -> fission_loader::loader::LoadedBinary {
     LoadedBinaryBuilder::new("named.elf".to_string(), DataBuffer::Heap(vec![0u8; 0x3000]))
@@ -1356,6 +1374,105 @@ fn named_function_binary(name: &str, is_import: bool) -> fission_loader::loader:
         })
         .build()
         .expect("build named fixture")
+}
+
+/// A RISC-V ELF whose `.text` at 0x1000 holds `words`, with `functions`
+/// as `(name, address, size)`.
+fn rv64_binary(
+    words: &[u32],
+    functions: &[(&str, u64, u64)],
+) -> fission_loader::loader::LoadedBinary {
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let len = code.len() as u64;
+    let mut builder = LoadedBinaryBuilder::new("rv64.elf".to_string(), DataBuffer::Heap(code))
+        .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0x1000,
+            "RISCV:LE:64:default",
+            "gcc",
+            "test",
+        ))
+        .format("ELF")
+        .is_64bit(true)
+        .add_section(fission_loader::loader::SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: len,
+            file_offset: 0,
+            file_size: len,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        });
+    for &(name, address, size) in functions {
+        builder = builder.add_function(fission_loader::loader::types::FunctionInfo {
+            name: name.to_string(),
+            address,
+            size,
+            ..Default::default()
+        });
+    }
+    builder.build().expect("build rv64 fixture")
+}
+
+/// `fcvt.wu.d` is a user operation in p-code; left a call, it ends the
+/// argument recovery of the call after it.
+#[test]
+fn an_unsigned_float_conversion_does_not_hide_a_callers_arguments() {
+    // caller: li a0,1; li a1,2; fcvt.wu.d a2,fa0,rtz; jal callee; ret
+    // callee: ret
+    let binary = rv64_binary(
+        &[
+            0x0010_0513,
+            0x0020_0593,
+            0xc215_1653,
+            0x0080_00ef,
+            0x0000_8067,
+            0x0000_8067,
+        ],
+        &[("caller", 0x1000, 20), ("callee", 0x1014, 4)],
+    );
+    let mut facts = FactStore::from_binary_without_signature_matches(&binary);
+    super::seed_whole_program_call_arity_facts(&binary, &mut facts);
+    let arity = facts
+        .structuring_hints(0x1014)
+        .map(|hints| hints.param_names.len());
+    assert_eq!(arity, Some(3));
+}
+
+/// The same in a callee's typed preview: its pointer parameter is proven
+/// by the call it makes after the conversion.
+#[test]
+fn an_unsigned_float_conversion_does_not_hide_a_callees_pointer_evidence() {
+    // outer: fcvt.wu.d a1,fa0,rtz; jal inner; ret
+    // inner: sd a1,0(a0); ret
+    let binary = rv64_binary(
+        &[
+            0xc215_15d3,
+            0x0080_00ef,
+            0x0000_8067,
+            0x00b5_3023,
+            0x0000_8067,
+        ],
+        &[("outer", 0x1000, 12), ("inner", 0x100c, 8)],
+    );
+    let facts = FactStore::from_binary_without_signature_matches(&binary);
+    let mut context = super::build_nir_type_context(&binary, &facts, 0);
+    let (_, prototype) = super::build_preview_callee_summaries(
+        &binary,
+        0x1000,
+        "outer",
+        &mut context,
+        super::CALLEE_SUMMARY_TRANSITIVE_DEPTH,
+        &mut Vec::new(),
+    )
+    .and_then(|preview| preview.summaries)
+    .expect("a preview of outer");
+    let prototype = prototype.expect("a prototype for outer");
+    assert!(
+        prototype.param_pointer_pointees[0].is_some(),
+        "{prototype:?}"
+    );
 }
 
 /// A function whose body is defined in the binary does not take a library
@@ -1488,6 +1605,50 @@ fn build_nir_call_prototype_summaries_sanitizes_user_and_dwarf_keys() {
     assert_eq!(summaries.get("dwarf_helper").map(|s| s.min_arity), Some(1));
 }
 
+/// A non-void DWARF function with no parameters gets no call prototype, so
+/// "no prototype" must not be read as "no declared return type": the
+/// definition keeps that type and a `void` call-site summary would
+/// contradict it.
+#[test]
+fn declared_return_types_come_from_user_signatures_and_debug_info() {
+    let mut binary = LoadedBinaryBuilder::new(
+        "declared.elf".to_string(),
+        DataBuffer::Heap(vec![0u8; 0x3000]),
+    )
+    .format("ELF")
+    .is_64bit(true)
+    .build()
+    .expect("build declared-return fixture");
+    let debug = |return_type: Option<&str>| DwarfFunctionInfo {
+        address: 0x2000,
+        name: "no_params".to_string(),
+        return_type: return_type.map(str::to_string),
+        params: Vec::new(),
+        variadic: false,
+        local_vars: Vec::new(),
+        frame_base: DwarfFrameBase::Unknown,
+        size: 0,
+    };
+    binary.dwarf_functions = std::sync::Arc::new(HashMap::from([
+        (0x2000, debug(Some("int"))),
+        (0x2100, debug(None)),
+        (0x2200, debug(Some("  "))),
+    ]));
+    binary.user_signatures.insert(
+        0x3000,
+        fission_loader::loader::types::UserSignature {
+            return_type: Some("char *".to_string()),
+            ..Default::default()
+        },
+    );
+
+    assert!(super::function_has_declared_return_type(&binary, 0x2000));
+    assert!(super::function_has_declared_return_type(&binary, 0x3000));
+    assert!(!super::function_has_declared_return_type(&binary, 0x2100));
+    assert!(!super::function_has_declared_return_type(&binary, 0x2200));
+    assert!(!super::function_has_declared_return_type(&binary, 0x9999));
+}
+
 /// On a 32-bit target a debug-info parameter is wider than a stack slot by
 /// its type's size; without a size, only a name known to fit counts as
 /// one slot. Debug info names a struct by its bare tag (`rec`), so a
@@ -1530,6 +1691,63 @@ fn dwarf_parameter_width_uses_the_type_size_and_fails_closed_without_one() {
     assert_eq!(
         summaries["widths"].param_exceeds_stack_slot,
         [true, false, true, false, false]
+    );
+}
+
+/// A callee that computes a value by a user operation has called
+/// nothing: its effect summary stays exact.
+#[test]
+fn a_value_user_operation_is_not_a_call_in_a_callee_summary() {
+    use fission_core::architecture::{
+        BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,
+    };
+    // Bytes of its own: the userop table is cached by the binary's hash.
+    let binary = LoadedBinaryBuilder::new(
+        "value_userop.elf".to_string(),
+        DataBuffer::Heap(b"a callee with a value user operation".to_vec()),
+    )
+    .load_spec(BinaryLoadSpec {
+        format: "ELF".to_string(),
+        image_base: 0,
+        pair: LanguageCompilerSpecPair {
+            language_id: GhidraLanguageId("Hexagon:LE:32:default".to_string()),
+            compiler_spec_id: CompilerSpecId("default".to_string()),
+        },
+        preferred: true,
+        source: "test".to_string(),
+    })
+    .build()
+    .expect("build test binary");
+    let index = crate::pipeline::rust_sleigh::language_userops(&binary)
+        .iter()
+        .find_map(|(&index, name)| (name == "lane_add").then_some(index))
+        .expect("Hexagon declares lane_add");
+    let register = |offset| Varnode {
+        space_id: 1,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mut lanes = op(0, PcodeOpcode::CallOther);
+    lanes.output = Some(register(0x08));
+    lanes.inputs = vec![
+        Varnode::constant(index.into(), 4),
+        register(0x10),
+        register(0x14),
+        Varnode::constant(2, 4),
+    ];
+    let leaf =
+        super::with_value_userops(&binary, test_pcode(vec![lanes, op(1, PcodeOpcode::Return)]));
+
+    let (summary, _) = summarize_preview_callee_effects(&leaf);
+    assert_eq!(summary.may_call_unknown, Some(false));
+    assert_eq!(summary.may_exit, Some(false));
+    let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
+    register_namer.int_param_offsets = vec![0x00, 0x08];
+    assert_eq!(
+        summarize_modified_argument_register_slots(&leaf, &register_namer, true),
+        Some(vec![1])
     );
 }
 

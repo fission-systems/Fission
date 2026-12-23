@@ -10,10 +10,7 @@ use std::collections::{HashMap, HashSet};
 /// Rides on the binary, put there by an analysis database after load (see
 /// `fission-project`), so this layer does not have to know where decisions
 /// are stored -- only that the binary may carry some.
-pub(super) fn nir_hints_from_user_signature(
-    binary: &LoadedBinary,
-    address: u64,
-) -> Option<NirFunctionHints> {
+fn nir_hints_from_user_signature(binary: &LoadedBinary, address: u64) -> Option<NirFunctionHints> {
     let signature = binary.user_signatures.get(&address)?;
 
     let mut hints = NirFunctionHints::default();
@@ -59,7 +56,7 @@ pub(super) fn build_nir_function_hints(
     merge_nir_function_hints(debug_hints, fact_store.structuring_hints(address))
 }
 
-pub(super) fn typedb_function_hints(
+fn typedb_function_hints(
     binary: &LoadedBinary,
     fact_store: &FactStore,
     address: u64,
@@ -120,7 +117,7 @@ pub(super) fn record_unambiguous_register_type_hint(
     }
 }
 
-pub(super) fn register_local_hints_from_debug_function(
+fn register_local_hints_from_debug_function(
     debug: &fission_loader::loader::types::DwarfFunctionInfo,
     binary: &LoadedBinary,
 ) -> (HashMap<u64, String>, HashMap<u64, String>) {
@@ -378,7 +375,7 @@ pub(super) fn merge_nir_function_hints(
     (!nir_function_hints_are_empty(&merged)).then_some(merged)
 }
 
-pub(super) fn nir_function_hints_are_empty(hints: &NirFunctionHints) -> bool {
+fn nir_function_hints_are_empty(hints: &NirFunctionHints) -> bool {
     hints.param_names.iter().all(String::is_empty)
         && hints.param_type_names.is_empty()
         && hints.variadic_fixed_arity.is_none()

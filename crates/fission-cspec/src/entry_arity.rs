@@ -1824,6 +1824,59 @@ mod tests {
         assert_eq!(infer_entry_register_param_arity(&func, &namer), None);
     }
 
+    /// `R1R0` makes R0 and R1 one alias family; each is its own parameter.
+    #[test]
+    fn hexagon_halves_of_one_register_pair_are_two_parameters() {
+        use crate::apply::ensure_cspec;
+        use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
+
+        let mut options = NirRenderOptions {
+            calling_convention: CallingConvention::Generic,
+            language_id: Some("Hexagon:LE:32:default".to_string()),
+            compiler_spec_id: Some("default".to_string()),
+            format: "ELF".to_string(),
+            is_64bit: false,
+            is_big_endian: false,
+            pointer_size: 4,
+            ..Default::default()
+        };
+        ensure_cspec(&mut options, &Default::default());
+        let namer = RegisterNamer::from_options(&options);
+        let register = |offset, size| Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        // R0, R1, R1.h, R1R0.
+        for (offset, size, slot) in [(0, 4, 0), (4, 4, 1), (6, 2, 1), (0, 8, 0)] {
+            let vn = register(offset, size);
+            assert_eq!(namer.integer_param_slot_for_varnode(&vn), Some(slot));
+            assert_eq!(
+                namer.register_name_with_param_owned(offset, size),
+                Some((format!("param_{}", slot + 1), Some(slot)))
+            );
+        }
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntSub,
+                        Some(register(0, 4)),
+                        vec![register(0, 4), register(4, 4)],
+                    ),
+                    op(1, PcodeOpcode::Return, None, vec![register(0, 4)]),
+                ],
+            }],
+        };
+        assert_eq!(infer_entry_register_param_arity(&func, &namer), Some(2));
+    }
+
     #[test]
     fn hexagon_pair_store_then_lower_lane_load_confirms_only_that_slot() {
         use crate::apply::ensure_cspec;

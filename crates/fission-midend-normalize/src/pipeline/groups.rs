@@ -636,6 +636,12 @@ pub fn run_normalize_pipeline(
     run_normalize_pipeline_with_mode(func, diag, perf, decomp_facts, ValidationMode::from_env());
 }
 
+fn normalize_pipeline() -> &'static Pipeline {
+    static NORMALIZE_PIPELINE: std::sync::LazyLock<Pipeline> =
+        std::sync::LazyLock::new(build_normalize_pipeline);
+    &NORMALIZE_PIPELINE
+}
+
 pub(crate) fn run_normalize_pipeline_with_mode(
     func: &mut PreHirFunction,
     diag: bool,
@@ -661,7 +667,6 @@ pub(crate) fn run_normalize_pipeline_with_mode(
     }
 
     {
-        let pipeline = build_normalize_pipeline();
         let mut ctx = PassCtx {
             func,
             perf,
@@ -673,7 +678,7 @@ pub(crate) fn run_normalize_pipeline_with_mode(
         // (VerifyEach) checks every normalize pass contract, observing and
         // recording the first violation without altering the output. The
         // driver stops between groups on cancellation or an exhausted budget.
-        pipeline.run_with_mode(&mut ctx, mode);
+        normalize_pipeline().run_with_mode(&mut ctx, mode);
     }
 
     if perf {
@@ -851,5 +856,10 @@ mod tests {
                 (0, 0, 0)
             );
         }
+    }
+
+    #[test]
+    fn normalize_pipeline_is_reused_across_calls() {
+        assert!(std::ptr::eq(normalize_pipeline(), normalize_pipeline()));
     }
 }

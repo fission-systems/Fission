@@ -8,10 +8,27 @@ use fission_core::architecture::BinaryLoadSpec;
 use super::{build_default_intrinsic_registry, frontend};
 
 /// The tables the emulator/lifter read out of a packaged `.sla`.
-pub(super) struct SlaRuntimeMaps {
+pub struct SlaRuntimeMaps {
     registers: HashMap<String, (u64, u64, u32)>,
     userops: BTreeMap<u32, String>,
     pub(super) spec_version: String,
+}
+
+impl SlaRuntimeMaps {
+    /// Register name → `(space_index, offset, size)`.
+    pub fn registers(&self) -> &HashMap<String, (u64, u64, u32)> {
+        &self.registers
+    }
+
+    /// Sleigh USEROP id → name table.
+    pub fn userops(&self) -> &BTreeMap<u32, String> {
+        &self.userops
+    }
+
+    /// Deterministic version fingerprint of the backing `.sla` bytes.
+    pub fn spec_version(&self) -> &str {
+        &self.spec_version
+    }
 }
 
 pub(super) fn compute_sla_spec_version(bytes: &[u8]) -> String {
@@ -105,7 +122,8 @@ pub(super) fn sla_runtime_maps_for_language(
     language_id: &str,
 ) -> Result<Option<std::sync::Arc<SlaRuntimeMaps>>> {
     use crate::compiler::{
-        packaged_sla_image_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
+        packaged_sla_with_stream_for_entry_spec,
+        sla::{load_runtime_maps_from_sla_bytes, load_runtime_maps_from_sla_stream},
     };
 
     let entries = crate::compiler::runtime_entry_specs()?;
@@ -115,7 +133,7 @@ pub(super) fn sla_runtime_maps_for_language(
     else {
         return Ok(None);
     };
-    let Some(sla) = packaged_sla_image_for_entry_spec(&entry.path)
+    let Some((sla, inflated_stream)) = packaged_sla_with_stream_for_entry_spec(&entry.path)
         .with_context(|| format!("resolve the .sla of {}", entry.path.display()))?
     else {
         return Ok(None);
@@ -134,15 +152,19 @@ pub(super) fn sla_runtime_maps_for_language(
         return Ok(Some(maps.clone()));
     }
 
-    // The checked bytes feed both the version fingerprint and the table
-    // decode; the cached file is not read again.
+    // Reuse the stream inflated during digest verification when present so the
+    // `.sla` is inflated once, and decode only register/userop tables without
+    // parsing constructor templates or decision trees.
     let spec_version = compute_sla_spec_version(&sla.image);
-    let library = load_construct_templates_from_sla_bytes(&sla.path, &sla.image)
-        .with_context(|| format!("decode {}", sla.path.display()))?;
+    let tables = match inflated_stream {
+        Some(stream) => load_runtime_maps_from_sla_stream(&sla.path, &stream),
+        None => load_runtime_maps_from_sla_bytes(&sla.path, &sla.image),
+    }
+    .with_context(|| format!("decode {}", sla.path.display()))?;
     #[cfg(test)]
     SLA_RUNTIME_MAP_PARSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let maps = std::sync::Arc::new(SlaRuntimeMaps {
-        registers: library
+        registers: tables
             .register_map
             .into_iter()
             .map(|(name, varnode)| {
@@ -152,7 +174,7 @@ pub(super) fn sla_runtime_maps_for_language(
                 )
             })
             .collect(),
-        userops: library.userops,
+        userops: tables.userops,
         spec_version,
     });
     Ok(Some(
@@ -178,6 +200,16 @@ pub fn register_map_for_load_spec(
     load_spec: &BinaryLoadSpec,
 ) -> Option<std::collections::HashMap<String, (u64, u64, u32)>> {
     Some(sla_runtime_maps(load_spec)?.registers.clone())
+}
+
+/// Shared cached `.sla` register and userop tables for `load_spec`.
+///
+/// Prefer this over calling [`try_register_map_for_load_spec`] and
+/// [`try_userop_map_for_load_spec`] separately: one cache lookup, zero table clones.
+pub fn try_sla_runtime_maps_for_load_spec(
+    load_spec: &BinaryLoadSpec,
+) -> Result<Option<std::sync::Arc<SlaRuntimeMaps>>> {
+    sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())
 }
 
 /// [`register_map_for_load_spec`] for callers that need the table: `Ok(None)`

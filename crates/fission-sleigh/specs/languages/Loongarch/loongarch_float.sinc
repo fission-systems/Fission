@@ -81,7 +81,7 @@ define pcodeop uncertain_fcsr;
 #la-fp.txt movfcc2gr mask=0x0114dc00	[@orig_name=movcf2gr]
 #0x0114dc00	0xffffff00	r0:5,c5:3	['reg0_5_s0', 'fcc5_3_s0']
 :movcf2gr  RD, fccJ                  is op10_31=0x4537 & RD & fccJ {
-	RD[0,1] = fccJ[0,1];
+	RD = zext(fccJ & 1);
 }
 
 
@@ -140,63 +140,51 @@ define pcodeop uncertain_fcsr;
 #la-fp-s.txt fmadd.s mask=0x08100000	
 #0x08100000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fmadd.s  frD, frJ, frK, frA         is op20_31=0x81 & frD & frJ & frK & frA {
-	frD = (frJ f* frK) f+ frA;
+	frD = fused_multiply_add(frJ, frK, frA);
 }
 
 #la-fp-s.txt fmsub.s mask=0x08500000	
 #0x08500000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fmsub.s  frD, frJ, frK, frA         is op20_31=0x85 & frD & frJ & frK & frA {
-	frD = (frJ f* frK) f- frA;
+	frD = fused_multiply_sub(frJ, frK, frA);
 }
 
 #la-fp-s.txt fnmadd.s mask=0x08900000	
 #0x08900000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmadd.s  frD, frJ, frK, frA        is op20_31=0x89 & frD & frJ & frK & frA {
-	frD = f- ((frJ f* frK) f+ frA);
+	frD = f- fused_multiply_add(frJ, frK, frA);
 }
 
 #la-fp-s.txt fnmsub.s mask=0x08d00000	
 #0x08d00000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmsub.s  frD, frJ, frK, frA        is op20_31=0x8d & frD & frJ & frK & frA {
-	frD = f- ((frJ f* frK) f- frA);
+	frD = f- fused_multiply_sub(frJ, frK, frA);
 }
 
 
 #la-fp-s.txt fmax.s mask=0x01088000	
 #0x01088000	0xffff8000	f0:5, f5:5, f10:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0']
 :fmax.s  frD, frJ, frK               is op15_31=0x211 & frD & frJ & frK {
-	local jval = frJ;
-	local kval = frK;
-	local test = (jval f>= kval);
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	local r:4 = 0; numberMaximumSingle(r, frJ, frK); frD = r;
 }
 
 #la-fp-s.txt fmin.s mask=0x010a8000	
 #0x010a8000	0xffff8000	f0:5, f5:5, f10:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0']
 :fmin.s  frD, frJ, frK               is op15_31=0x215 & frD & frJ & frK {
-	local jval = frJ;
-	local kval = frK;
-	local test = (jval f<= kval);
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	local r:4 = 0; numberMinimumSingle(r, frJ, frK); frD = r;
 }
 
 
 #la-fp-s.txt fmaxa.s mask=0x010c8000	
 #0x010c8000	0xffff8000	f0:5, f5:5, f10:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0']
 :fmaxa.s  frD, frJ, frK              is op15_31=0x219 & frD & frJ & frK {
-	local jval = frJ;
-	local kval = frK;
-	local test = (abs(jval) f>= abs(kval));
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	local r:4 = 0; magnitudeMaximumSingle(r, frJ, frK); frD = r;
 }
 
 #la-fp-s.txt fmina.s mask=0x010e8000	
 #0x010e8000	0xffff8000	f0:5, f5:5, f10:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0']
 :fmina.s  frD, frJ, frK              is op15_31=0x21d & frD & frJ & frK {
-	local jval = frJ;
-	local kval = frK;
-	local test = (abs(jval) f<= abs(kval));
-	frD = (zext(test) * jval) + (zext(!test) * kval);
+	local r:4 = 0; magnitudeMinimumSingle(r, frJ, frK); frD = r;
 }
 
 
@@ -244,7 +232,7 @@ define pcodeop uncertain_fcsr;
 #la-fp-s.txt flogb.s mask=0x01142400	
 #0x01142400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :flogb.s  frD, frJ                   is op10_31=0x4509 & frD & frJ {
-	frD = f_logb(frJ);
+	local r:4 = 0; floatExponentSingle(r, frJ); frD = r;
 }
 
 #la-fp-s.txt fcopysign.s mask=0x01128000	
@@ -259,7 +247,7 @@ define pcodeop uncertain_fcsr;
 #la-fp-s.txt fclass.s mask=0x01143400	
 #0x01143400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :fclass.s  frD, frJ                  is op10_31=0x450d & frD & frJ {
-	frD = f_class(frJ);
+	local r:4 = 0; floatClassSingle(r, frJ); frD = r;
 }
 
 
@@ -299,70 +287,77 @@ define pcodeop uncertain_fcsr;
 #la-fp-s.txt ftintrm.w.s mask=0x011a0400	
 #0x011a0400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrm.w.s  frD, frJ               is op10_31=0x4681 & frD & frJ {
-	frD = trunc(frJ);
+	local r:4 = floor(frJ);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrm.l.s mask=0x011a2400	
 #0x011a2400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrm.l.s  frD, frJ               is op10_31=0x4689 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftintrm.l.s  drD, frJ               is op10_31=0x4689 & drD & frJ {
+	local r:4 = floor(frJ);
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftintrp.w.s mask=0x011a4400	
 #0x011a4400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrp.w.s  frD, frJ               is op10_31=0x4691 & frD & frJ {
-	frD = trunc(frJ);
+	local r:4 = ceil(frJ);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrp.l.s mask=0x011a6400	
 #0x011a6400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrp.l.s  frD, frJ               is op10_31=0x4699 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftintrp.l.s  drD, frJ               is op10_31=0x4699 & drD & frJ {
+	local r:4 = ceil(frJ);
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftintrz.w.s mask=0x011a8400	
 #0x011a8400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrz.w.s  frD, frJ               is op10_31=0x46a1 & frD & frJ {
-	frD = trunc(frJ);
+	local r:4 = frJ;
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrz.l.s mask=0x011aa400	
 #0x011aa400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrz.l.s  frD, frJ               is op10_31=0x46a9 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftintrz.l.s  drD, frJ               is op10_31=0x46a9 & drD & frJ {
+	local r:4 = frJ;
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftintrne.w.s mask=0x011ac400	
 #0x011ac400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftintrne.w.s  frD, frJ              is op10_31=0x46b1 & frD & frJ {
-	frD = round_even(frJ);
+	local r:4 = roundeven(frJ);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftintrne.l.s mask=0x011ae400	
 #0x011ae400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftintrne.l.s  frD, frJ              is op10_31=0x46b9 & frD & frJ {
-	local val:8 = round_even(frJ);
-	frD = val(0);
+:ftintrne.l.s  drD, frJ              is op10_31=0x46b9 & drD & frJ {
+	local r:4 = roundeven(frJ);
+	drD = trunc(r);
 }
 
 
 #la-fp-s.txt ftint.w.s mask=0x011b0400	
 #0x011b0400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
 :ftint.w.s  frD, frJ                 is op10_31=0x46c1 & frD & frJ {
-	frD = trunc(frJ);
+	local rm:1 = fcsr[8,2];
+	local r:4 = round_to_integral(frJ, rm);
+	frD = trunc(r);
 }
 
 #la-fp-s.txt ftint.l.s mask=0x011b2400	
 #0x011b2400	0xfffffc00	f0:5, f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ftint.l.s  frD, frJ                 is op10_31=0x46c9 & frD & frJ {
-	local val:8 = trunc(frJ);
-	frD = val(0);
+:ftint.l.s  drD, frJ                 is op10_31=0x46c9 & drD & frJ {
+	local rm:1 = fcsr[8,2];
+	local r:4 = round_to_integral(frJ, rm);
+	drD = trunc(r);
 }
 
 
@@ -375,16 +370,17 @@ define pcodeop uncertain_fcsr;
 
 #la-fp-s.txt ffint.s.l mask=0x011d1800	
 #0x011d1800	0xfffffc00	f0:5,f5:5	['freg0_5_s0', 'freg5_5_s0']
-:ffint.s.l  frD, drD                  is op10_31=0x4746 & frD & drD {
-	frD = int2float(drD);
+:ffint.s.l  frD, drJ                  is op10_31=0x4746 & frD & drJ {
+	frD = int2float(drJ);
 }
 
 
 #la-fp-s.txt frint.s mask=0x011e4400	
 #0x011e4400	0xfffffc00	f0:5,f5:5	['freg0_5_s0', 'freg5_5_s0']
 :frint.s  frD,frJ                    is op10_31=0x4791 & frD & frJ {
-	local val:4 = trunc(frJ);
-	frD = int2float(val);
+	local rm:1 = fcsr[8,2];
+	local r:4 = round_to_integral(frJ, rm);
+	frD = r;
 }
 
 
@@ -425,7 +421,7 @@ fcond: SNaN^"un"   is ccf=0x4 & SNaN { FCMPR = nan(FCMP1) || nan(FCMP2); }
 fcond: SNaN^"ult"  is ccf=0x5 & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f< FCMP2); }
 fcond: SNaN^"ueq"  is ccf=0x6 & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f== FCMP2); }
 fcond: SNaN^"ule"  is ccf=0x7 & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f<= FCMP2); }
-fcond: SNaN^"ne"   is ccf=0x8 & SNaN { FCMPR = FCMP1 f!= FCMP2; }
+fcond: SNaN^"ne"   is ccf=0x8 & SNaN { FCMPR = (FCMP1 f< FCMP2) || (FCMP2 f< FCMP1); }
 fcond: SNaN^"or"   is ccf=0xa & SNaN { FCMPR = !(nan(FCMP1) || nan(FCMP2)); }
 fcond: SNaN^"une"  is ccf=0xc & SNaN { FCMPR = (nan(FCMP1) || nan(FCMP2)) || (FCMP1 f!= FCMP2); }
 
