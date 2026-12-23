@@ -1,4 +1,6 @@
 use super::Emulator;
+#[cfg(doc)]
+use super::types::RunOutcome;
 use super::types::{
     DEFAULT_TTD_RUNTIME_BUDGET_BYTES, HOST_FILE_LOG_LIMIT, HOST_STDIN_LOG_LIMIT,
     SEEK_SETTLE_DISPATCH_LIMIT, SymbolicAddressPolicy, SymbolicStdin, UnansweredUserop,

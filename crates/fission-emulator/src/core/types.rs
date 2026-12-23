@@ -1,3 +1,5 @@
+#[cfg(doc)]
+use super::Emulator;
 use std::collections::BTreeMap;
 
 pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =

@@ -1,4 +1,6 @@
 use super::Emulator;
+#[cfg(doc)]
+use super::types::SEEK_SETTLE_DISPATCH_LIMIT;
 use super::types::{RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 use crate::concolic::GuestRuntimeState;
 use crate::pcode::state::MachineState;

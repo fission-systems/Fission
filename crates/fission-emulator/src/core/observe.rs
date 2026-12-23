@@ -1,6 +1,8 @@
 use super::Emulator;
 use super::types::WatchHit;
 use crate::os::env::HleResult;
+#[cfg(doc)]
+use crate::pcode::state::MachineState;
 use anyhow::Result;
 use std::sync::Arc;
 
