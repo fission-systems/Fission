@@ -439,9 +439,10 @@ impl<'a> PreviewBuilder<'a> {
                     type_from_size(output.size, false),
                 )
             }
-            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {
-                self.lower_call(op, None, visiting)
-            }
+            PcodeOpcode::Call
+            | PcodeOpcode::CallInd
+            | PcodeOpcode::CallOther
+            | PcodeOpcode::ValueUserOp => self.lower_call(op, None, visiting),
             PcodeOpcode::Piece => self.lower_piece_op(op, visiting),
             PcodeOpcode::SubPiece => self.lower_subpiece_op(op, visiting),
             PcodeOpcode::MultiEqual => self.lower_multiequal(op, visiting),
