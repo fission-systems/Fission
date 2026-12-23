@@ -328,24 +328,30 @@ impl<'a> LlvmEmitter<'a> {
                 );
                 continue;
             };
-            let mut fits = true;
+            let mut params_fit = true;
             if !callee.from_signature_data {
                 for (param, arg) in signature.params.iter_mut().zip(&args) {
                     match join(*param, *arg, pointer_bits) {
                         Some(joined) => *param = joined,
-                        None => fits = false,
+                        None => params_fit = false,
                     }
                 }
             }
             // A return register holds one format: two float widths are not a
             // truncation of each other.
             let floats = signature.ret.is_float() || ret.is_float();
-            match join(signature.ret, ret, pointer_bits) {
-                Some(joined) if !floats || signature.ret == ret => signature.ret = joined,
-                _ => fits = false,
+            let ret_fits = match join(signature.ret, ret, pointer_bits) {
+                Some(joined) if !floats || signature.ret == ret => {
+                    signature.ret = joined;
+                    true
+                }
+                _ => false,
+            };
+            if !params_fit {
+                self.refuse("llvm-ir: call sites of one function pass different argument classes");
             }
-            if !fits {
-                self.refuse("llvm-ir: call sites of one function disagree on a type's class");
+            if !ret_fits {
+                self.refuse("llvm-ir: call sites of one function read different result classes");
             }
         }
     }
@@ -1591,15 +1597,31 @@ impl<'a> LlvmEmitter<'a> {
             return Value::new(value.operand, to);
         }
         // Reading a slot as another type is a copy only when both hold the
-        // same bytes; otherwise it reads past the slot or drops some.
+        // same bytes; otherwise it would read past the slot or drop some.
         if self.env.scalar_size(value.ty) != self.env.scalar_size(to) {
-            self.refuse("llvm-ir: a copy between values of different sizes");
-            return Value::new(zero_value(to), to);
+            return self.resize(value, to);
         }
         let slot = self.temp_slot(value.ty);
         self.emit(format!("store {from_llvm} {}, ptr {slot}", value.operand));
         // The slot is only as aligned as the type it was made for.
         self.inst(to, format!("load {to_llvm}, ptr {slot}, align 1"))
+    }
+
+    /// A conversion between values of different sizes, one of them an
+    /// aggregate. The C print types an aggregate of 1, 2, 4, 8 or 16 bytes as
+    /// an integer, so the low bits carry over and the rest are filled as C
+    /// widens the source.
+    fn resize(&mut self, value: Value, to: Scalar) -> Value {
+        let pointer_bits = self.pointer_bits();
+        let (Some(from_int), Some(to_int)) =
+            (int_view(value.ty, pointer_bits), int_view(to, pointer_bits))
+        else {
+            self.refuse("llvm-ir: a copy between values of different sizes");
+            return Value::new(zero_value(to), to);
+        };
+        let value = self.reinterpret(value, from_int);
+        let value = self.conv(value, to_int);
+        self.reinterpret(value, to)
     }
 
     fn bool_from_i1(&mut self, cond: &str) -> Value {
@@ -1780,8 +1802,32 @@ impl<'a> LlvmEmitter<'a> {
     }
 }
 
+/// The integer with the same bytes as `value`, when C reads it as one.
+fn int_view(value: Scalar, pointer_bits: u32) -> Option<Scalar> {
+    let unsigned = |bits| Scalar::Int {
+        bits,
+        signed: false,
+    };
+    match value {
+        Scalar::Int { .. } => Some(value),
+        Scalar::Bool => Some(unsigned(8)),
+        Scalar::Ptr { .. } => Some(unsigned(pointer_bits)),
+        Scalar::Float { bits: 80 } => None,
+        other => bits_view(other),
+    }
+}
+
 /// The type both `a` and `b` convert to without losing bits, if there is one.
 fn join(a: Scalar, b: Scalar, pointer_bits: u32) -> Option<Scalar> {
+    if a == b {
+        return Some(a);
+    }
+    // Beside another type, an aggregate C types as an integer is one.
+    let integral = |value| match value {
+        Scalar::Agg { .. } => bits_view(value).unwrap_or(value),
+        other => other,
+    };
+    let (a, b) = (integral(a), integral(b));
     match (a, b) {
         _ if a == b => Some(a),
         (Scalar::Ptr { .. }, Scalar::Ptr { .. }) => Some(a),

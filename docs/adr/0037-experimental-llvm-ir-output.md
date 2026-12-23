@@ -74,13 +74,15 @@ accepts.
      otherwise from all its call sites, so that no later argument is truncated
      to the first site's type; a variadic call spells the variadic function
      type;
+   - an aggregate of 1, 2, 4, 8 or 16 bytes converts as the unsigned integer
+     the C print types it as, so a change of size keeps the low bits;
    - **fail closed:** a function the subset cannot express without changing
      what the tree does is refused with an `llvm-ir:` reason instead of being
      printed. Examples are a jump with no destination, an indirect transfer
-     with no target, a store into a value that has no address, a copy between
-     values of different sizes, a memory width or floating-point width with no
-     matching type, and call sites whose argument classes cannot be declared
-     together.
+     with no target, a store into a value that has no address, a copy between a
+     structure and a value of another size, a memory width or floating-point
+     width with no matching type, and call sites whose argument classes cannot
+     be declared together.
 4. **Dialect and common subset.** The emitter prints only the following
    conservative subset, valid from LLVM 15 onward with opaque pointers:
    - types: `iN`, `float`, `double`, `x86_fp80`, `ptr`, `void`, `[N x i8]`;

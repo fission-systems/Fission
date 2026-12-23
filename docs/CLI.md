@@ -1559,11 +1559,11 @@ and `&&`/`||` preserve short-circuit evaluation by branching, arithmetic is
 wrapping (no `nsw`/`nuw`), shifts are guarded for counts at or past the width,
 and vector-typed functions are refused. A function that cannot be written in
 this subset without changing what it does (for example a jump with no
-destination, a store into a value with no address, or a copy between values of
-different sizes) is refused too: its row carries an `error` beginning with
-`llvm-ir:` and no `code`, never a different program. In text mode everything
-that is not the printed module (errors, prehir, banners) is a `;` comment. The
-module header names its dialect and minimum version
+destination, a store into a value with no address, or a copy between a
+structure and a value of another size) is refused too: its row carries an
+`error` beginning with `llvm-ir:` and no `code`, never a different program. In
+text mode everything that is not the printed module (errors, prehir, banners)
+is a `;` comment. The module header names its dialect and minimum version
 (`; fission llvm-ir dialect: opaque-ptr-v1 (minimum LLVM 15, opaque pointers)`).
 The emitter prints one conservative common subset rather than adapting to a
 local LLVM version; `va_start` lowers to a declared external

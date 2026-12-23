@@ -502,6 +502,32 @@ fn field_writes_through_aggregate_lvalues_reach_the_object() {
 }
 
 #[test]
+fn a_wide_aggregate_converts_like_the_integer_the_c_print_types_it_as() {
+    let function = custom_function(
+        int(32, true),
+        vec![
+            binding("s", aggregate(16)),
+            binding("low", int(64, false)),
+            binding("d", float(64)),
+        ],
+        vec![
+            assign("low", var("s")),
+            assign("d", var("s")),
+            assign("s", var("low")),
+            ret(k32(0)),
+        ],
+    );
+    let text = llvm_of(&function);
+    // The low 64 bits are read out of all 128.
+    assert_eq!(text.matches("= trunc i128 ").count(), 2, "{text}");
+    // Widening fills the high bytes instead of reading past an 8-byte slot.
+    let widened = text
+        .lines()
+        .find(|line| line.contains("= zext i64 ") && line.ends_with(" to i128"));
+    assert!(widened.is_some(), "{text}");
+}
+
+#[test]
 fn a_function_name_used_as_a_value_is_the_function() {
     let function = custom_function(
         int(32, true),
@@ -662,7 +688,7 @@ fn constructs_without_an_exact_form_are_refused() {
         (
             "a copy between different sizes",
             with_locals(
-                vec![binding("s", aggregate(16))],
+                vec![binding("s", aggregate(24))],
                 vec![assign("s", k32(1)), ret(k32(0))],
             ),
         ),
