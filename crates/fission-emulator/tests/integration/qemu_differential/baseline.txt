@@ -188,3 +188,4 @@ s390x clfxbr.* error unsupported as above
 s390x clgxbr.* error unsupported as above
 s390x fixbr.* error unsupported as above
 s390x tcxb.* error unsupported as above
+s390x_vx vfmsdb mem qemu figure 19-24: of two quiet NaNs the third operand's is passed on; QEMU 8.2.2 passes the second's (fixed upstream in e1f1ccb8f0)

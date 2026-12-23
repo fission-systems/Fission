@@ -157,6 +157,7 @@ and logged here.
 | 2026-12-22 | `PowerPC/ppc_*` (18) | The same for VSX and the ISA 2.05 to 3.0 instructions, which the two 64-bit default languages now decode; control: no other digest moved | `apply_powerpc_vsx_operations.py` |
 | 2026-12-22 | `Loongarch/*` (4) | LSX and LASX compute with the extended p-code operations instead of a user operation an instruction, and scalar `fmax`/`fmin`, `fcmp.cne`, `ldle.d`, `movcf2gr`, `fclass` and `flogb` are fixed; control: no other digest moved | `apply_loongarch_vector_operations.py` |
 | 2026-12-22 | `s390x/s390x` | Storage-to-storage and string instructions, the vector facility and the rounding of binary floating point compute with p-code and the extended operations instead of user operations; `VLM`/`VSTM` and `POPCNT` are fixed; control: no other digest moved | `apply_s390x_operations.py` |
+| 2026-12-23 | `s390x/s390x` | The vector fused multiply-add and subtract take the third operand before the second, as the scalar forms do, so the right NaN is passed on; control: no other digest moved | `apply_s390x_operations.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

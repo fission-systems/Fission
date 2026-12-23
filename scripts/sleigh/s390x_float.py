@@ -115,7 +115,8 @@ def both(spec, name, n, code):
 def vector_fused(spec):
     for n, (_, z, sign, *_) in FORMATS.items():
         for op, name in (("add", "ma"), ("sub", "ms")):
-            fused = f"local res:{n} = fused_multiply_{op}(a, b, c);"
+            # The third operand before the second, as in the scalar forms: the order picks the NaN that is passed on
+            fused = f"local res:{n} = fused_multiply_{op}(b, a, c);"
             both(spec, f"f{name}{z}", n, fused)
             # The sign of a NaN result stays (p. 24-43)
             both(spec, f"fn{name}{z}", n, f"{fused} res = res ^ ({sign} & -zext(!nan(res)));")

@@ -2728,6 +2728,22 @@ const S390X_CASES: &[Case] = &[
         mem: 0x1122334455667788,
         out: ("r2", 0x7ff8000000000000),
     },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlvgp %v18, %r7, %r8; vfmadb %v21, %v16, %v17, %v18; vlgvg %r2, %v21, 0
+    Case {
+        name: "vfmadb_passes_on_the_nan_of_the_third_operand",
+        code: "e70230000862e71450000862e72780000862e75013002f8fe72500003421",
+        regs: &[
+            ("r2", 0x7ff8000000000001),
+            ("r3", 0x0),
+            ("r4", 0x7ff8000000000002),
+            ("r5", 0x0),
+            ("r7", 0x3ff0000000000000),
+            ("r8", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x7ff8000000000002),
+    },
     // lghi %r5, 0; vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlr %v21, %v16; vgeg %v21, 0(%v17,%r6), 1; vlgvg %r2, %v21, 1
     Case {
         name: "vgeg_adds_the_index_element",
