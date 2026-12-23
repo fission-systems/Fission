@@ -175,6 +175,8 @@ mod tests {
                 struct_types: std::collections::HashMap::new(),
                 function_type_aliases: std::collections::HashMap::new(),
                 pointer_type_aliases: std::collections::HashMap::new(),
+                typedef_aliases: std::collections::HashMap::new(),
+                database_typedefs: Default::default(),
             },
             language_id: Some("x86:LE:64:default".to_string()),
         };
@@ -645,6 +647,8 @@ mod tests {
             struct_types: std::collections::HashMap::new(),
             function_type_aliases: std::collections::HashMap::new(),
             pointer_type_aliases: std::collections::HashMap::new(),
+            typedef_aliases: std::collections::HashMap::new(),
+            database_typedefs: Default::default(),
         };
 
         let request = make_nir_request(

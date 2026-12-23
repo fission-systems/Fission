@@ -116,6 +116,7 @@ pub struct TypeDatabase {
     by_id: HashMap<String, usize>,
     prototypes_by_symbol: HashMap<String, Vec<usize>>,
     aggregates_by_name: HashMap<String, Vec<usize>>,
+    typedefs_by_name: HashMap<String, Vec<usize>>,
     by_function_id: HashMap<String, Vec<usize>>,
 }
 
@@ -166,6 +167,7 @@ impl TypeDatabase {
         let mut by_id = HashMap::new();
         let mut prototypes_by_symbol: HashMap<String, Vec<usize>> = HashMap::new();
         let mut aggregates_by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut typedefs_by_name: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_function_id: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, record) in records.iter().enumerate() {
             by_id.insert(record.type_id.clone(), index);
@@ -177,6 +179,12 @@ impl TypeDatabase {
             }
             if matches!(record.kind.as_str(), "struct" | "union" | "enum") {
                 aggregates_by_name
+                    .entry(record.qualified_name.clone())
+                    .or_default()
+                    .push(index);
+            }
+            if record.kind == "typedef" {
+                typedefs_by_name
                     .entry(record.qualified_name.clone())
                     .or_default()
                     .push(index);
@@ -194,6 +202,7 @@ impl TypeDatabase {
             by_id,
             prototypes_by_symbol,
             aggregates_by_name,
+            typedefs_by_name,
             by_function_id,
         })
     }
@@ -226,6 +235,19 @@ impl TypeDatabase {
             .get(name)
             .map(|ids| ids.iter().map(|&index| &self.records[index]).collect())
             .unwrap_or_default()
+    }
+
+    pub fn find_typedef(&self, name: &str) -> Vec<&TypeDbRecord> {
+        self.typedefs_by_name
+            .get(name)
+            .map(|ids| ids.iter().map(|&index| &self.records[index]).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn typedefs(&self) -> impl Iterator<Item = &TypeDbRecord> {
+        self.records
+            .iter()
+            .filter(|record| record.kind == "typedef")
     }
 
     pub fn types_for_function(&self, function_id: &str) -> Vec<&TypeDbRecord> {
@@ -327,5 +349,33 @@ mod tests {
             TypeDatabase::from_bytes(pack, "bad.fpk"),
             Err(TypeDbError::WrongKind(1))
         ));
+    }
+
+    #[test]
+    fn indexes_typedef_records() {
+        let mut td: serde_json::Value =
+            serde_json::from_str(&record_json("typedef", "Bytef")).expect("parse typedef json");
+        td["fields"] = serde_json::json!([]);
+        td["underlying_type"] = serde_json::json!("unsigned char");
+        td["underlying_type_canonical"] = serde_json::json!("u8");
+        let records = vec![
+            format!(
+                "type:test:1:linux-x86_64:prototype:foo|{}",
+                record_json("prototype", "foo")
+            ),
+            format!(
+                "type:test:1:linux-x86_64:struct:item|{}",
+                record_json("struct", "item")
+            ),
+            format!("type:test:1:linux-x86_64:typedef:Bytef|{td}"),
+        ];
+        let pack = pack_with(&records, TYPE_FPK_KIND, CODEC_ZLIB, 0, 64 * 1024);
+        let db = TypeDatabase::from_bytes(pack, "types.fpk").expect("TypeDB pack");
+        let found = db.find_typedef("Bytef");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].underlying_type.as_deref(), Some("unsigned char"));
+        assert!(db.find_typedef("foo").is_empty());
+        assert!(db.find_typedef("item").is_empty());
+        assert_eq!(db.typedefs().count(), 1);
     }
 }

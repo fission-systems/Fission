@@ -44,11 +44,11 @@ impl TargetCLayout {
 }
 
 pub(super) struct ResolvedField {
-    offset: u32,
-    name: String,
-    c_type: String,
+    pub(super) offset: u32,
+    pub(super) name: String,
+    pub(super) c_type: String,
     layout: CTypeLayout,
-    is_byte_array: bool,
+    pub(super) is_byte_array: bool,
 }
 
 pub(super) fn align_up(value: u32, align: u32) -> Option<u32> {
@@ -457,15 +457,14 @@ pub(super) fn render_aggregate_typedef_with_variant(
     (defs, emitted)
 }
 
-pub(super) fn render_aggregate_body_with_layout(
+/// The members a definition of `size` bytes declares for `fields`, and the
+/// ones it leaves out, each with its offset.
+pub(super) fn resolve_aggregate_members(
     size: u32,
-    variant: u32,
     fields: &BTreeMap<u32, (String, NirType)>,
     abi: TargetCLayout,
     known_agg_layouts: &HashMap<(u32, u32), EmittedAggregate>,
-    defined: &mut HashSet<u32>,
-    defs: &mut String,
-) -> (String, EmittedAggregate) {
+) -> (Vec<ResolvedField>, Vec<(String, u32)>, HashSet<String>) {
     let filtered: BTreeMap<u32, (String, NirType)> = fields
         .iter()
         .filter(|(_, (_, ty))| !field_would_be_self_referential(size, ty))
@@ -509,6 +508,21 @@ pub(super) fn render_aggregate_body_with_layout(
             is_byte_array,
         });
     }
+
+    (resolved, omitted, used_names)
+}
+
+pub(super) fn render_aggregate_body_with_layout(
+    size: u32,
+    variant: u32,
+    fields: &BTreeMap<u32, (String, NirType)>,
+    abi: TargetCLayout,
+    known_agg_layouts: &HashMap<(u32, u32), EmittedAggregate>,
+    defined: &mut HashSet<u32>,
+    defs: &mut String,
+) -> (String, EmittedAggregate) {
+    let (resolved, omitted, mut used_names) =
+        resolve_aggregate_members(size, fields, abi, known_agg_layouts);
 
     // `undefinedN` members of a width the output declares no integer for need a
     // definition of their own; each width is defined once per output.

@@ -94,6 +94,7 @@ pub use layered::PrintedGlobal;
 pub(crate) use layered::file_scope_storage_names;
 #[cfg(test)]
 pub(crate) use layered::render_layered_pseudocode_with_provenance;
+pub(crate) use layered::{PrintedFunction, compare_printed_accesses};
 pub(crate) use layered::{
     printed_declared_callees, printed_globals, printed_string_literals,
     with_printed_aggregate_names,

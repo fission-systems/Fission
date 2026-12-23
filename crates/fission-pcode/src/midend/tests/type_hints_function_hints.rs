@@ -52,6 +52,8 @@ fn preview_type_hints_rename_params_from_function_hints() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: vec!["hwnd".to_string(), "lpRect".to_string()],
             param_type_names: HashMap::default(),
@@ -126,6 +128,8 @@ fn preview_type_hints_rename_stack_locals_from_function_hints() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: Vec::new(),
             param_type_names: HashMap::default(),
@@ -374,6 +378,8 @@ fn preview_type_hints_surface_param_types_from_function_hints() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: Vec::new(),
             param_type_names: HashMap::from([(0, "HWND".to_string()), (1, "LPRECT".to_string())]),
@@ -436,6 +442,8 @@ fn preview_type_hints_surface_stack_local_types_from_function_hints() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: Vec::new(),
             param_type_names: HashMap::default(),
@@ -483,6 +491,8 @@ fn preview_type_hints_surface_return_type_from_function_hints() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: Vec::new(),
             param_type_names: HashMap::default(),
@@ -631,6 +641,8 @@ fn preview_type_hints_elide_surface_implied_return_cast() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: vec!["a".to_string(), "b".to_string()],
             param_type_names: HashMap::from([(0, "int".to_string()), (1, "int".to_string())]),
@@ -790,6 +802,8 @@ fn preview_type_hints_create_missing_surface_params_from_function_hints() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: vec!["param_1".to_string()],
             param_type_names: HashMap::from([(0, "_func_5014 *".to_string())]),
@@ -2023,6 +2037,421 @@ fn knowledge_application_events_name_only_the_struct_layout_actually_applied() {
     assert!(stats.knowledge_applications.is_empty());
 }
 
+fn z_stream_like_hint() -> NirStructTypeHint {
+    NirStructTypeHint {
+        name: "z_stream_s".to_string(),
+        size: 112,
+        fields: vec![
+            NirStructFieldHint {
+                name: "state".to_string(),
+                type_name: "struct internal_state *".to_string(),
+                offset: 56,
+                size: 8,
+            },
+            NirStructFieldHint {
+                name: "zfree".to_string(),
+                type_name: "free_func".to_string(),
+                offset: 72,
+                size: 8,
+            },
+            NirStructFieldHint {
+                name: "opaque".to_string(),
+                type_name: "voidpf".to_string(),
+                offset: 80,
+                size: 8,
+            },
+        ],
+        knowledge_id: Some("typelayout:z_stream_s".to_string()),
+    }
+}
+
+#[test]
+fn preview_type_hints_promote_typedef_pointer_and_slot_aliases_to_named_fields() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let ptr_u64 = NirType::Ptr(Box::new(u64_ty.clone()));
+    let ptr_i64 = NirType::Ptr(Box::new(i64_ty.clone()));
+    let slot_init = |offset: i64, ptr_ty: NirType| {
+        Some(HirExpr::Cast {
+            ty: ptr_ty,
+            expr: Box::new(HirExpr::PtrOffset {
+                base: Box::new(HirExpr::Var("strm".to_string())),
+                offset,
+            }),
+        })
+    };
+    let mut func = HirFunction {
+        name: "stream_end_like".to_string(),
+        params: vec![NirBinding {
+            name: "param_1".to_string(),
+            ty: ptr_i64.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![
+            NirBinding {
+                name: "slot_38".to_string(),
+                ty: ptr_i64.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::DerivedFromStackOffset(0)),
+                initializer: slot_init(56, ptr_i64.clone()),
+            },
+            NirBinding {
+                name: "slot_48".to_string(),
+                ty: ptr_u64.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::DerivedFromStackOffset(0)),
+                initializer: slot_init(72, ptr_u64.clone()),
+            },
+            NirBinding {
+                name: "slot_50".to_string(),
+                ty: ptr_u64.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::DerivedFromStackOffset(0)),
+                initializer: slot_init(80, ptr_u64.clone()),
+            },
+            NirBinding {
+                name: "st".to_string(),
+                ty: i64_ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: None,
+            },
+        ],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("st".to_string()),
+                rhs: HirExpr::Index {
+                    base: Box::new(HirExpr::Var("param_1".to_string())),
+                    index: Box::new(HirExpr::Const(7, i64_ty.clone())),
+                    elem_ty: i64_ty.clone(),
+                },
+            },
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "__indirect__".to_string(),
+                    args: vec![
+                        HirExpr::Load {
+                            ptr: Box::new(HirExpr::Var("slot_48".to_string())),
+                            ty: u64_ty.clone(),
+                        },
+                        HirExpr::Load {
+                            ptr: Box::new(HirExpr::Var("slot_50".to_string())),
+                            ty: u64_ty.clone(),
+                        },
+                        HirExpr::Var("st".to_string()),
+                    ],
+                    ty: u64_ty.clone(),
+                },
+                Default::default(),
+            ),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Var("slot_38".to_string())),
+                    ty: i64_ty.clone(),
+                },
+                rhs: HirExpr::Const(0, i64_ty),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let mut context = PreviewTypeContext::default();
+    context
+        .struct_types
+        .insert("z_stream_s".to_string(), z_stream_like_hint());
+    context
+        .typedef_aliases
+        .insert("z_stream".to_string(), "struct z_stream_s".to_string());
+    context
+        .typedef_aliases
+        .insert("z_streamp".to_string(), "z_stream *".to_string());
+    context.pointer_type_aliases.insert(
+        "z_streamp".to_string(),
+        NirPointerTypeAlias {
+            pointee_name: "z_stream_s".to_string(),
+            pointer_depth: 1,
+        },
+    );
+    context.function_hints = Some(PreviewFunctionHints {
+        param_names: vec!["strm".to_string()],
+        param_type_names: HashMap::from([(0, "z_streamp".to_string())]),
+        ..Default::default()
+    });
+
+    let stats = apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    assert_eq!(stats.debug_struct_promotions, 1);
+    assert!(
+        func.locals
+            .iter()
+            .all(|binding| !binding.name.starts_with("slot_")),
+        "dead slot aliases must be removed: {:?}",
+        func.locals
+    );
+    let rendered = print_hir_function(&func);
+    assert!(rendered.contains("strm->state"), "{rendered}");
+    assert!(rendered.contains("strm->zfree"), "{rendered}");
+    assert!(rendered.contains("strm->opaque"), "{rendered}");
+    assert!(!rendered.contains("strm[7]"), "{rendered}");
+    assert!(!rendered.contains("slot_38"), "{rendered}");
+    assert!(!rendered.contains("slot_48"), "{rendered}");
+    assert!(!rendered.contains("slot_50"), "{rendered}");
+    assert!(
+        stats
+            .knowledge_applications
+            .iter()
+            .any(|event| event.knowledge_id == "typelayout:z_stream_s"
+                && event.location == "struct_promotion"),
+        "expected struct_promotion provenance: {:?}",
+        stats.knowledge_applications
+    );
+}
+
+#[test]
+fn preview_type_hints_resolve_chained_struct_typedef_pointer_and_reject_double_pointer() {
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let mut context = PreviewTypeContext::default();
+    context
+        .struct_types
+        .insert("z_stream_s".to_string(), z_stream_like_hint());
+    context
+        .typedef_aliases
+        .insert("z_stream".to_string(), "struct z_stream_s".to_string());
+    context
+        .typedef_aliases
+        .insert("z_streamp".to_string(), "z_stream *".to_string());
+    context.pointer_type_aliases.insert(
+        "z_streamp".to_string(),
+        NirPointerTypeAlias {
+            pointee_name: "z_stream_s".to_string(),
+            pointer_depth: 1,
+        },
+    );
+    context.function_hints = Some(PreviewFunctionHints {
+        param_names: vec!["strm".to_string()],
+        param_type_names: HashMap::from([(0, "const z_stream*".to_string())]),
+        ..Default::default()
+    });
+
+    let mut func = HirFunction {
+        name: "read_state".to_string(),
+        params: vec![NirBinding {
+            name: "param_1".to_string(),
+            ty: NirType::Ptr(Box::new(i64_ty.clone())),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: i64_ty.clone(),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::PtrOffset {
+                    base: Box::new(HirExpr::Var("param_1".to_string())),
+                    offset: 56,
+                }),
+                ty: i64_ty.clone(),
+            }),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+
+    let stats = apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    assert_eq!(stats.debug_struct_promotions, 1);
+    let rendered = print_hir_function(&func);
+    assert!(rendered.contains("strm->state"), "{rendered}");
+
+    // Negative control: pointer to a pointer typedef (`z_streamp*`) has depth 2.
+    let mut double_ptr = func.clone();
+    double_ptr.params[0] = NirBinding {
+        name: "param_1".to_string(),
+        ty: NirType::Ptr(Box::new(i64_ty.clone())),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::ParamIndex(0)),
+        initializer: None,
+    };
+    double_ptr.body = vec![HirStmt::Return(
+        Some(HirExpr::Load {
+            ptr: Box::new(HirExpr::PtrOffset {
+                base: Box::new(HirExpr::Var("param_1".to_string())),
+                offset: 56,
+            }),
+            ty: i64_ty,
+        }),
+        Default::default(),
+    )];
+    let mut double_ctx = context;
+    double_ctx
+        .function_hints
+        .as_mut()
+        .unwrap()
+        .param_type_names
+        .insert(0, "z_streamp*".to_string());
+    let stats = apply_preview_type_hints(&mut double_ptr, &double_ctx, &HashMap::default());
+    assert_eq!(stats.debug_struct_promotions, 0);
+}
+
+#[test]
+fn preview_type_hints_slot_alias_respects_reassignment_width_and_remaining_uses() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let u128_ty = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let ptr_u64 = NirType::Ptr(Box::new(u64_ty.clone()));
+    let slot_init = |offset: i64| {
+        Some(HirExpr::Cast {
+            ty: ptr_u64.clone(),
+            expr: Box::new(HirExpr::PtrOffset {
+                base: Box::new(HirExpr::Var("strm".to_string())),
+                offset,
+            }),
+        })
+    };
+    let mut context = PreviewTypeContext::default();
+    context
+        .struct_types
+        .insert("z_stream_s".to_string(), z_stream_like_hint());
+    context.function_hints = Some(PreviewFunctionHints {
+        param_names: vec!["strm".to_string()],
+        param_type_names: HashMap::from([(0, "struct z_stream_s*".to_string())]),
+        ..Default::default()
+    });
+
+    // 1. Reassigned base: slot must NOT rewrite.
+    let mut reassigned = HirFunction {
+        name: "reassigned_base".to_string(),
+        params: vec![NirBinding {
+            name: "strm".to_string(),
+            ty: ptr_u64.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "slot_38".to_string(),
+            ty: ptr_u64.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::DerivedFromStackOffset(0)),
+            initializer: slot_init(56),
+        }],
+        return_type: u64_ty.clone(),
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("strm".to_string()),
+                rhs: HirExpr::Const(0, u64_ty.clone()),
+            },
+            HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("slot_38".to_string())),
+                    ty: u64_ty.clone(),
+                }),
+                Default::default(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let stats = apply_preview_type_hints(&mut reassigned, &context, &HashMap::default());
+    assert_eq!(stats.debug_struct_promotions, 0);
+    assert!(reassigned.locals.iter().any(|l| l.name == "slot_38"));
+
+    // 2. Oversized read (16 bytes > 8-byte field): slot must NOT rewrite.
+    let mut too_wide = HirFunction {
+        name: "too_wide_read".to_string(),
+        params: vec![NirBinding {
+            name: "strm".to_string(),
+            ty: ptr_u64.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "slot_38".to_string(),
+            ty: ptr_u64.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::DerivedFromStackOffset(0)),
+            initializer: slot_init(56),
+        }],
+        return_type: u128_ty.clone(),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("slot_38".to_string())),
+                ty: u128_ty,
+            }),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let stats = apply_preview_type_hints(&mut too_wide, &context, &HashMap::default());
+    assert_eq!(stats.debug_struct_promotions, 0);
+    assert!(too_wide.locals.iter().any(|l| l.name == "slot_38"));
+
+    // 3. Remaining non-deref value use: rewrite deref but keep slot declaration.
+    let mut escaped = HirFunction {
+        name: "escaped_slot".to_string(),
+        params: vec![NirBinding {
+            name: "strm".to_string(),
+            ty: ptr_u64.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "slot_38".to_string(),
+            ty: ptr_u64.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::DerivedFromStackOffset(0)),
+            initializer: slot_init(56),
+        }],
+        return_type: u64_ty.clone(),
+        body: vec![
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "take_ptr".to_string(),
+                    args: vec![HirExpr::Var("slot_38".to_string())],
+                    ty: u64_ty.clone(),
+                },
+                Default::default(),
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("slot_38".to_string())),
+                    ty: u64_ty,
+                }),
+                Default::default(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let stats = apply_preview_type_hints(&mut escaped, &context, &HashMap::default());
+    assert_eq!(stats.debug_struct_promotions, 1);
+    assert!(escaped.locals.iter().any(|l| l.name == "slot_38"));
+    let rendered = print_hir_function(&escaped);
+    assert!(rendered.contains("return strm->state;"), "{rendered}");
+}
+
 /// The formals the ABI gives `declared`: `(kind, body uses it)` in recovered
 /// order, then rendered under the declaration.
 fn render_declared(
@@ -2158,4 +2587,234 @@ fn shared_slots_and_unknown_classes_keep_the_recovered_numbers() {
             .map(|index| Some(NirBindingOrigin::ParamIndex(index)))
             .collect::<Vec<_>>()
     );
+}
+
+/// `slot_50 = strm + 80` over a `struct z_stream_s *strm`, whose 8-byte field
+/// at offset 80 is `opaque`, followed by `body`.
+fn slot_alias_over_opaque(body: Vec<HirStmt>) -> (HirFunction, PreviewTypeContext) {
+    let ptr = NirType::Ptr(Box::new(NirType::Int {
+        bits: 8,
+        signed: false,
+    }));
+    let func = HirFunction {
+        name: "slot_user".to_string(),
+        params: vec![NirBinding {
+            name: "strm".to_string(),
+            ty: ptr.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "slot_50".to_string(),
+            ty: ptr.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::DerivedFromStackOffset(0)),
+            initializer: Some(HirExpr::Cast {
+                ty: ptr,
+                expr: Box::new(HirExpr::PtrOffset {
+                    base: Box::new(HirExpr::Var("strm".to_string())),
+                    offset: 80,
+                }),
+            }),
+        }],
+        return_type: NirType::Int {
+            bits: 64,
+            signed: false,
+        },
+        body,
+        ..Default::default()
+    };
+    let mut context = PreviewTypeContext::default();
+    context
+        .struct_types
+        .insert("z_stream_s".to_string(), z_stream_like_hint());
+    context.function_hints = Some(PreviewFunctionHints {
+        param_names: vec!["strm".to_string()],
+        param_type_names: HashMap::from([(0, "struct z_stream_s*".to_string())]),
+        ..Default::default()
+    });
+    (func, context)
+}
+
+fn return_slot_load(bits: u32) -> HirStmt {
+    HirStmt::Return(
+        Some(HirExpr::Load {
+            ptr: Box::new(HirExpr::Var("slot_50".to_string())),
+            ty: NirType::Int {
+                bits,
+                signed: false,
+            },
+        }),
+        Default::default(),
+    )
+}
+
+#[test]
+fn preview_type_hints_slot_alias_keeps_narrow_accesses_explicit() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(HirExpr::Var("slot_50".to_string())),
+            ty: u8_ty.clone(),
+        },
+        rhs: HirExpr::Const(0, u8_ty),
+    };
+    let (mut func, context) = slot_alias_over_opaque(vec![store, return_slot_load(8)]);
+    apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    let rendered = print_hir_function(&func);
+    // `strm->opaque = 0` would write all eight bytes of the field.
+    assert!(!rendered.contains("strm->opaque"), "{rendered}");
+    assert!(
+        func.locals.iter().any(|l| l.name == "slot_50"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn preview_type_hints_slot_alias_skips_address_taken_slot_or_base() {
+    // Whoever holds `&slot_50` can repoint it, and whoever holds `&strm` can
+    // move `strm` away from the address the slot captured.
+    for taken in ["slot_50", "strm"] {
+        let escape = HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "update".to_string(),
+                args: vec![HirExpr::AddressOfLocal(taken.to_string())],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        );
+        let (mut func, context) = slot_alias_over_opaque(vec![escape, return_slot_load(64)]);
+        apply_preview_type_hints(&mut func, &context, &HashMap::default());
+        let rendered = print_hir_function(&func);
+        assert!(!rendered.contains("strm->opaque"), "&{taken}:\n{rendered}");
+        assert!(
+            func.locals.iter().any(|l| l.name == "slot_50"),
+            "&{taken}:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn preview_type_hints_struct_pointer_alias_does_not_follow_interior_pointers() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let word_ptr = NirType::Ptr(Box::new(u64_ty.clone()));
+    let byte_ptr = NirType::Ptr(Box::new(NirType::Int {
+        bits: 8,
+        signed: false,
+    }));
+    let local = |name: &str, ty: &NirType| NirBinding {
+        name: name.to_string(),
+        ty: ty.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let strm_plus = |offset: i64, ty: &NirType| HirExpr::Cast {
+        ty: ty.clone(),
+        expr: Box::new(HirExpr::PtrOffset {
+            base: Box::new(HirExpr::Var("strm".to_string())),
+            offset,
+        }),
+    };
+    let assign = |name: &str, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs,
+    };
+    let store = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(HirExpr::Var(name.to_string())),
+            ty: u64_ty.clone(),
+        },
+        rhs: HirExpr::Const(0, u64_ty.clone()),
+    };
+    let mut func = HirFunction {
+        name: "flush_like".to_string(),
+        params: vec![NirBinding {
+            name: "strm".to_string(),
+            ty: byte_ptr.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![
+            local("addr", &word_ptr),
+            local("past", &word_ptr),
+            local("iter", &byte_ptr),
+        ],
+        return_type: u64_ty.clone(),
+        body: vec![
+            assign("addr", strm_plus(32, &word_ptr)),
+            // Past the struct, as in an object that embeds it first.
+            assign("past", strm_plus(112, &word_ptr)),
+            // Walking an array of streams one element at a time.
+            assign("iter", HirExpr::Var("strm".to_string())),
+            assign(
+                "iter",
+                HirExpr::PtrOffset {
+                    base: Box::new(HirExpr::Var("iter".to_string())),
+                    offset: 112,
+                },
+            ),
+            store("addr"),
+            store("past"),
+            store("iter"),
+        ],
+        ..Default::default()
+    };
+    let mut hint = z_stream_like_hint();
+    hint.fields.insert(
+        0,
+        NirStructFieldHint {
+            name: "next_in".to_string(),
+            type_name: "Bytef *".to_string(),
+            offset: 0,
+            size: 8,
+        },
+    );
+    let mut context = PreviewTypeContext::default();
+    context.struct_types.insert("z_stream_s".to_string(), hint);
+    context
+        .typedef_aliases
+        .insert("z_streamp".to_string(), "struct z_stream_s *".to_string());
+    context.pointer_type_aliases.insert(
+        "z_streamp".to_string(),
+        NirPointerTypeAlias {
+            pointee_name: "z_stream_s".to_string(),
+            pointer_depth: 1,
+        },
+    );
+    context.function_hints = Some(PreviewFunctionHints {
+        param_names: vec!["strm".to_string()],
+        param_type_names: HashMap::from([(0, "z_streamp".to_string())]),
+        ..Default::default()
+    });
+
+    apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    let rendered = print_hir_function(&func);
+    let local = |name: &str| func.locals.iter().find(|l| l.name == name).expect(name);
+    // Neither is a `z_streamp`: named one, the store through `addr` reads as
+    // `addr->next_in`, a different field.
+    for name in ["addr", "past"] {
+        assert_eq!(local(name).surface_type_name, None, "{rendered}");
+        assert_eq!(local(name).ty, word_ptr, "{rendered}");
+        assert!(!rendered.contains(&format!("{name}->")), "{rendered}");
+    }
+    // The walking pointer stays a pointer to the struct.
+    assert_eq!(
+        local("iter").surface_type_name.as_deref(),
+        Some("z_streamp"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("iter->next_in"), "{rendered}");
 }
