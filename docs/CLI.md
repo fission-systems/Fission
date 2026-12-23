@@ -1127,6 +1127,15 @@ but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the `unsupported` count alongside the `diverged` count.
 
+Every row also carries `undefined_reads`: the locals the pseudocode reads
+before anything assigns them, each with its `name`, the `address` of the first
+such read and its `reach` (`every_path`, or `some_paths` when only some paths
+into the read leave it unassigned). An empty array means none; `null` means
+the check gave no answer. It is a finding of its own and changes no tier
+outcome: such a function can still be `inconclusive` or `unsupported` in every
+tier. Address-taken locals and aggregates are not checked. A batch adds the
+totals to the stderr summary.
+
 The `concrete` tier compares the pre-structuring tree with the printed one on
 boundary inputs, and `symbolic` asks the solver to prove them equivalent for
 loop-free bodies; neither consults the machine code.
