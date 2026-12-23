@@ -1173,6 +1173,192 @@ fn hir_presentation_keeps_an_unused_read_of_a_global() {
 }
 
 #[test]
+fn seed_folds_keep_stores_to_global_and_protected_memory_targets() {
+    let ty = int_ty(32, true);
+    let add_one = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.into()),
+        rhs: HirExpr::Binary {
+            op: HirBinaryOp::Add,
+            lhs: Box::new(HirExpr::Var(name.into())),
+            rhs: Box::new(HirExpr::Const(1, ty.clone())),
+            ty: ty.clone(),
+        },
+    };
+    let globals = HashSet::from(["g".to_string()]);
+
+    let mut self_update = vec![assign("g", const_i(5)), add_one("g")];
+    let self_before = self_update.clone();
+    assert!(
+        !fold_self_update_after_seed(&mut self_update, &globals, &globals),
+        "a global seed update must keep both stores"
+    );
+    assert_eq!(self_update, self_before);
+
+    let mut transform = vec![
+        assign("g", HirExpr::Var("p".into())),
+        assign(
+            "g",
+            HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("g".into())),
+                ty: ty.clone(),
+            },
+        ),
+    ];
+    let transform_before = transform.clone();
+    assert!(
+        !fold_seed_transform(&mut transform, &globals, &globals),
+        "a global transform seed must keep the seed store"
+    );
+    assert_eq!(transform, transform_before);
+
+    // The real driver computes the protected set from the function too:
+    // address-taken locals and stack slots are observable stores even when no
+    // global name is involved. Moving the seed past `f()` would let `f` see
+    // the old slot value through the pointer.
+    for (target, take_address, stack_slot) in [
+        ("x", true, false),
+        ("slot", false, false),
+        ("local_2", false, true),
+    ] {
+        let mut body = Vec::new();
+        if take_address {
+            body.push(assign("p", HirExpr::AddressOfLocal("x".into())));
+        }
+        body.push(assign(target, const_i(5)));
+        body.push(assign(
+            "y",
+            HirExpr::Call {
+                origin: None,
+                target: "f".into(),
+                args: vec![],
+                ty: ty.clone(),
+            },
+        ));
+        body.push(add_one(target));
+        body.push(ret(HirExpr::Binary {
+            op: HirBinaryOp::Add,
+            lhs: Box::new(HirExpr::Var(target.into())),
+            rhs: Box::new(HirExpr::Var("y".into())),
+            ty: ty.clone(),
+        }));
+        let mut slot_binding = local(if stack_slot { "local_2" } else { "slot" });
+        slot_binding.origin = Some(NirBindingOrigin::StackOffset(0));
+        let mut func = HirFunction {
+            name: "seed_target".into(),
+            locals: vec![local(target), local("p"), local("y"), slot_binding],
+            return_type: ty.clone(),
+            body,
+            ..Default::default()
+        };
+        apply_hir_presentation_with_globals(&mut func, &HashSet::new());
+        let seed_pos = func.body.iter().position(|stmt| {
+            matches!(
+                stmt,
+                HirStmt::Assign {
+                    lhs: HirLValue::Var(name),
+                    rhs: HirExpr::Const(5, _),
+                    ..
+                } if name == target
+            )
+        });
+        let call_pos = func.body.iter().position(|stmt| {
+            matches!(
+                stmt,
+                HirStmt::Assign {
+                    rhs: HirExpr::Call { target, .. },
+                    ..
+                } if target == "f"
+            )
+        });
+        assert!(
+            seed_pos
+                .zip(call_pos)
+                .is_some_and(|(seed, call)| seed < call),
+            "{target}: seed store moved past call: {:#?}",
+            func.body
+        );
+    }
+}
+
+/// A stack slot's seed store goes when nothing can read it before the update
+/// overwrites it (`local_4 = rdi; local_4 -= 43;`), and stays when a load or a
+/// call in between could reach the slot through a pointer.
+#[test]
+fn seed_folds_drop_a_stack_slot_store_only_when_nothing_can_read_it() {
+    let ty = int_ty(32, true);
+    let globals = HashSet::new();
+    let protected = HashSet::from(["local_4".to_string()]);
+    let sub = |rhs: HirExpr| HirExpr::Binary {
+        op: HirBinaryOp::Sub,
+        lhs: Box::new(HirExpr::Var("local_4".into())),
+        rhs: Box::new(rhs),
+        ty: ty.clone(),
+    };
+    let load = || HirExpr::Load {
+        ptr: Box::new(HirExpr::Var("p".into())),
+        ty: ty.clone(),
+    };
+    let call = || HirExpr::Call {
+        origin: None,
+        target: "f".into(),
+        args: vec![],
+        ty: ty.clone(),
+    };
+    let seed = || assign("local_4", HirExpr::Var("rdi".into()));
+    let folded = vec![assign(
+        "local_4",
+        HirExpr::Binary {
+            op: HirBinaryOp::Sub,
+            lhs: Box::new(HirExpr::Var("rdi".into())),
+            rhs: Box::new(const_i(43)),
+            ty: ty.clone(),
+        },
+    )];
+
+    let mut adjacent = vec![seed(), assign("local_4", sub(const_i(43)))];
+    assert!(fold_self_update_after_seed(
+        &mut adjacent,
+        &globals,
+        &protected
+    ));
+    assert_eq!(adjacent, folded);
+
+    let mut across_pure = vec![
+        seed(),
+        assign("y", const_i(1)),
+        assign("local_4", sub(const_i(43))),
+    ];
+    assert!(fold_seed_transform(&mut across_pure, &globals, &protected));
+    assert_eq!(across_pure.last(), folded.last());
+
+    let mut update_loads = vec![seed(), assign("local_4", sub(load()))];
+    let before = update_loads.clone();
+    assert!(!fold_self_update_after_seed(
+        &mut update_loads,
+        &globals,
+        &protected
+    ));
+    assert!(!fold_seed_transform(
+        &mut update_loads,
+        &globals,
+        &protected
+    ));
+    assert_eq!(update_loads, before);
+
+    for observer in [load(), call()] {
+        let mut across = vec![
+            seed(),
+            assign("y", observer),
+            assign("local_4", sub(const_i(43))),
+        ];
+        let before = across.clone();
+        assert!(!fold_seed_transform(&mut across, &globals, &protected));
+        assert_eq!(across, before);
+    }
+}
+
+#[test]
 fn hir_presentation_keeps_a_global_seed_unconditional() {
     // `x = g; if (c) { x = 1; } return x;` read `g` once, always. As
     // `x = c ? 1 : g` it is read only when `c` is false.
