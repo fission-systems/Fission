@@ -185,8 +185,9 @@ Residual conservatism/tradeoff:
     loaded value leaving through `jmp`, and two functions with one call name,
     each with a case that is still inferred.
   - Negative control: with the first implementation's `caller_returns.rs` the
-    first six hazard tests fail; with the sources before conditions 1 and 5 were
-    tightened the last five fail. All fail at their hazard assertion.
+    first six hazard tests fail; with the sources before the later-call,
+    tail-jump and call-name rules the last five fail. All fail at their hazard
+    assertion.
   - CLI fixtures: `crates/fission-loader/fixtures/void_unobserved_return.{c,elf}`
     and `float_forwarded_return.{c,elf}`. Over those and the verify-gate
     fixtures (506 functions) one function is inferred `void` (`latch`).
