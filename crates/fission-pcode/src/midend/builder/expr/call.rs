@@ -94,7 +94,7 @@ impl<'a> PreviewBuilder<'a> {
         recovered_args: Option<Vec<PreHirExpr>>,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        if matches!(op.opcode, PcodeOpcode::CallOther) {
+        if matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp) {
             return self.lower_callother(op, recovered_args, visiting);
         }
         let target = if let Some(target) = op.inputs.first() {

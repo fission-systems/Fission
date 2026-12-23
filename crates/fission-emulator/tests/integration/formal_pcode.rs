@@ -1,10 +1,11 @@
-//! The Rust side of the Lean comparison of P-code execution (FVI-16, FVI-17).
+//! The Rust side of the Lean comparison of P-code execution (FVI-16 to FVI-18).
 //!
 //! Each input line is a block of guest instructions over small windows of
 //! register, temporary and guest memory. It runs through the block
 //! interpreter, the path guest code takes, with and without threaded runs. It
 //! runs again through the evaluator one op at a time. All must agree before
-//! the answer is written. Expected results stay in the runner:
+//! the answer is written. A program with input bytes also runs symbolically,
+//! in [`crate::formal_pcode_paths`]. Expected results stay in the runner:
 //! `formal/conformance/pcode_run.py`, which also describes the format.
 
 use fission_emulator::block::GuestInsn;
@@ -17,14 +18,16 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_solver::Solver;
 use std::io::{BufRead, Write};
 
-const PC: u64 = 0x10_0000;
+use crate::formal_pcode_paths::answer;
+
+pub(crate) const PC: u64 = 0x10_0000;
 
 /// More than any program needs, so that a wrong branch fails and never hangs.
-const LIMIT: u64 = 4096;
+pub(crate) const LIMIT: u64 = 4096;
 
 /// An emulator to run blocks in. No byte of an image is involved: every
 /// program brings its own state.
-fn engine() -> Emulator {
+pub(crate) fn engine() -> Emulator {
     Emulator::from_image(
         MachineState::new(),
         "x86:LE:64:default",
@@ -43,7 +46,7 @@ fn space(state: &MachineState, name: &str) -> u64 {
     }
 }
 
-fn constant(value: u64, size: u32) -> Varnode {
+pub(crate) fn constant(value: u64, size: u32) -> Varnode {
     Varnode::constant(value as i64, size)
 }
 
@@ -63,7 +66,7 @@ fn slot(state: &MachineState, text: &str, size: u32) -> Varnode {
     }
 }
 
-fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+pub(crate) fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
     PcodeOp {
         seq_num: 0,
         opcode,
@@ -89,6 +92,23 @@ fn target(state: &MachineState, text: &str) -> Varnode {
     }
 }
 
+/// The ops that write one byte, 1 or 0.
+const TESTS: [(&str, PcodeOpcode); 13] = [
+    ("eq", PcodeOpcode::IntEqual),
+    ("ne", PcodeOpcode::IntNotEqual),
+    ("ult", PcodeOpcode::IntLess),
+    ("ule", PcodeOpcode::IntLessEqual),
+    ("slt", PcodeOpcode::IntSLess),
+    ("sle", PcodeOpcode::IntSLessEqual),
+    ("carry", PcodeOpcode::IntCarry),
+    ("scarry", PcodeOpcode::IntSCarry),
+    ("sborrow", PcodeOpcode::IntSBorrow),
+    ("and", PcodeOpcode::BoolAnd),
+    ("or", PcodeOpcode::BoolOr),
+    ("xor", PcodeOpcode::BoolXor),
+    ("not", PcodeOpcode::BoolNegate),
+];
+
 fn parse_op(state: &MachineState, text: &str) -> PcodeOp {
     let fields: Vec<&str> = text.split(':').collect();
     if let ["goto", to] = fields[..] {
@@ -96,6 +116,10 @@ fn parse_op(state: &MachineState, text: &str) -> PcodeOp {
     }
     let size: u32 = fields[1].parse().expect("operand size");
     let vn = |text: &str| slot(state, text, size);
+    if let Some(&(_, opcode)) = TESTS.iter().find(|(name, _)| *name == fields[0]) {
+        let inputs = fields[3..].iter().map(|text| vn(text)).collect();
+        return op(opcode, Some(slot(state, fields[2], 1)), inputs);
+    }
     let pointer = |text: &str| constant(text.parse().expect("address"), 8);
     let ram = || constant(state.ram_space(), 8);
     match (fields[0], &fields[2..]) {
@@ -118,16 +142,25 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-struct Program {
-    state: MachineState,
-    windows: Vec<(u64, u64, usize)>,
-    insns: Vec<GuestInsn>,
+pub(crate) struct Program {
+    pub(crate) state: MachineState,
+    pub(crate) windows: Vec<(u64, u64, usize)>,
+    pub(crate) insns: Vec<GuestInsn>,
+    /// Space and offset of each byte that is an input.
+    pub(crate) inputs: Vec<(u64, u64)>,
+    /// Values for all of them.
+    pub(crate) probes: Vec<Vec<u8>>,
 }
 
-/// `text` is `endian pages windows instructions`.
+/// The entries of a list, which is `-` when it is empty.
+fn entries(text: &str) -> impl Iterator<Item = &str> {
+    text.split(',').filter(|entry| *entry != "-")
+}
+
+/// `text` is `endian pages windows instructions inputs probes`.
 fn parse(base: &MachineState, text: &str) -> Program {
     let fields: Vec<&str> = text.split(' ').collect();
-    let [endian, pages, windows, insns] = fields[..] else {
+    let [endian, pages, windows, insns, inputs, probes] = fields[..] else {
         panic!("malformed program {text}");
     };
     let mut layout = base.spaces_layout.clone();
@@ -137,7 +170,7 @@ fn parse(base: &MachineState, text: &str) -> Program {
         _ => panic!("unknown byte order {endian}"),
     };
     let mut state = MachineState::with_layout(layout).with_page_faults(true);
-    for page in pages.split(',').filter(|page| *page != "-") {
+    for page in entries(pages) {
         map_page(&mut state, page);
     }
     let windows = windows
@@ -153,7 +186,13 @@ fn parse(base: &MachineState, text: &str) -> Program {
             ops: parse_insn(&state, text),
         })
         .collect();
+    let place = |text: &str| {
+        let (name, offset) = text.split_at(1);
+        (space(&state, name), offset.parse().expect("input offset"))
+    };
     Program {
+        inputs: entries(inputs).map(place).collect(),
+        probes: entries(probes).map(unhex).collect(),
         state,
         windows,
         insns,
@@ -190,12 +229,17 @@ fn fill_window(state: &mut MachineState, window: &str) -> (u64, u64, usize) {
     let offset = offset.parse::<u64>().expect("window offset");
     let bytes = unhex(bytes);
     assert!(!bytes.is_empty(), "a window with nothing to observe");
-    if name == "m" {
-        state.write_ram_unprotected(offset, &bytes).unwrap();
-    } else {
-        state.write_space(id, offset, &bytes).unwrap();
-    }
+    place_bytes(state, (id, offset), &bytes);
     (id, offset, bytes.len())
+}
+
+/// Write initial bytes, whatever the pages of guest memory allow.
+pub(crate) fn place_bytes(state: &mut MachineState, (space, offset): (u64, u64), bytes: &[u8]) {
+    if space == state.ram_space() {
+        state.write_ram_unprotected(offset, bytes).unwrap();
+    } else {
+        state.write_space(space, offset, bytes).unwrap();
+    }
 }
 
 /// How a program ended: ops completed, instructions ended, where control went
@@ -209,7 +253,7 @@ struct Outcome {
 }
 
 /// Only a page fault is a stop the model knows. Anything else fails the run.
-fn refusal(error: &anyhow::Error) -> String {
+pub(crate) fn refusal(error: &anyhow::Error) -> String {
     let (addr, kind) = match error.downcast_ref::<PageFault>() {
         Some(PageFault::NotMapped { addr, kind } | PageFault::Prot { addr, kind, .. }) => {
             (addr, kind)
@@ -226,6 +270,10 @@ fn refusal(error: &anyhow::Error) -> String {
 fn observed(program: &Program, state: &MachineState) -> Vec<Vec<u8>> {
     let read = |&(space, at, len)| state.read_space_readonly(space, at, len).unwrap();
     program.windows.iter().map(read).collect()
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Where one op sends control. Distances are resolved here, apart from the
@@ -320,7 +368,7 @@ fn by_interpreter(emu: &mut Emulator, program: &Program) -> Outcome {
     }
 }
 
-fn observe(emu: &mut Emulator, line: &str) -> String {
+pub(crate) fn observe(emu: &mut Emulator, line: &str) -> String {
     let (id, text) = line.split_once(' ').expect("id and program");
     let program = parse(&emu.state, text);
     let seen = by_evaluator(&program);
@@ -332,10 +380,13 @@ fn observe(emu: &mut Emulator, line: &str) -> String {
             "threaded: {threaded}, engines disagree on {line}"
         );
     }
-    let hex = |window: &Vec<u8>| window.iter().map(|b| format!("{b:02x}")).collect();
-    let bytes: Vec<String> = seen.windows.iter().map(hex).collect();
+    let bytes: Vec<String> = seen.windows.iter().map(|w| hex(w)).collect();
     let bytes = bytes.join(",");
-    format!("{id} {} {} {} {bytes}", seen.steps, seen.ended, seen.exit)
+    let paths = answer(emu, &program);
+    format!(
+        "{id} {} {} {} {bytes} {paths}",
+        seen.steps, seen.ended, seen.exit
+    )
 }
 
 /// Answers worked out by hand, so the adapter is checked without the runner.
@@ -389,8 +440,15 @@ fn programs_report_bytes_and_stops() {
             "8 le 1=rw r:0:00 cond:1:r0:+2;goto:+2;store:1:8192:i3;add:1:r0:r0:i1;cond:1:r0:-4",
             "8 5 0 w@8192 01",
         ),
+        // The answer is one byte. Signed, 0x80 is below 1. A sum that wraps
+        // carries, and any nonzero byte is true.
+        (
+            "9 le - r:0:800102ffff slt:1:r3:r0:r1;carry:1:r4:r0:i128|and:1:r0:r1:r2;not:1:r1:r2",
+            "9 4 2 ok 0100020101",
+        ),
     ] {
-        assert_eq!(observe(emu, line), expected, "{line}");
+        let line = format!("{line} - -");
+        assert_eq!(observe(emu, &line), format!("{expected} -"), "{line}");
     }
 }
 

@@ -37,7 +37,6 @@ members = [
     "crates/fission-solver",
     "crates/fission-dir",
     "crates/fission-causal",
-    "crates/fission-quotient",
     "crates/fission-crypto",
     "crates/fission-wasm",
     "xtask",
@@ -48,6 +47,10 @@ members = [
 # a config file overrides Cargo.toml key by key: release said `lto = true`
 # here while every release since at least 2026-09-24 was built with thin LTO.
 # docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
+
+[workspace.dependencies]
+# One pin for the consumer crate and for the tests that build FPK3 images.
+fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "865fc5f788ca703ad105cfd3f799603b186a3461" }
 
 # Opt-in policy: crates inherit this with [lints] workspace = true.
 [workspace.lints.rust]

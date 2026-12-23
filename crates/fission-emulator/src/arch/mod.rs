@@ -109,6 +109,12 @@ pub enum TruncOverflow {
     /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
     /// `FLOAT_TRUNC`.
     Modulo,
+    /// Saturate at the destination signed width; a NaN gives the signed
+    /// maximum. RISC-V `FCVT.{W,L}` (unprivileged ISA, "F", domains of the
+    /// float-to-integer conversions). Its unsigned forms have no p-code
+    /// operator: the spec calls `float_to_unsigned`, answered by
+    /// [`crate::float_ops::float_trunc_unsigned`].
+    SaturateNanMaximum,
 }
 
 /// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).
@@ -2999,7 +3005,7 @@ impl ArchInfo {
             // an input NaN payload; fail closed on NaN propagation until
             // canonical-NaN mode is wired into the float evaluator.
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            trunc_overflow: TruncOverflow::SaturateNanMaximum,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -3020,7 +3026,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            trunc_overflow: TruncOverflow::SaturateNanMaximum,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",

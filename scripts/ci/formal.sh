@@ -80,13 +80,20 @@ else
     measure scalar "${formal[@]}" conformance --output "$out/scalar" --json > "$out/check.json"
 fi
 measure prove "${formal[@]}" prove "${replay[@]}" --json > "$out/prove.json"
-pcode=(conformance --output "$out/pcode" --suite pcode --timeout 1200 --json)
+# The suites that compare the emulator: P-code programs and time travel.
+emulator() {
+    "${formal[@]}" conformance --output "$out/$1" --suite "$1" --timeout 1200 --json "${@:2}"
+}
+unless=()
 if [[ "$SUITE" == candidate ]]; then
     # Unrelated changes skip the emulator build. An unavailable diff never does.
-    pcode+=(--base "$BASE")
+    unless=(--base "$BASE")
 fi
-measure pcode "${formal[@]}" "${pcode[@]}" > "$out/pcode.json"
-jq -r '"P-code conformance \(.status): \(.reason)"' "$out/pcode.json" | tee -a "$summary"
+for suite in pcode replay; do
+    measure "$suite" emulator "$suite" "${unless[@]}" > "$out/$suite.json"
+    jq -r --arg suite "$suite" '"\($suite) conformance \(.status): \(.reason)"' "$out/$suite.json" |
+        tee -a "$summary"
+done
 evidence=()
 if [[ -d "$out/scalar" ]]; then
     evidence=(--evidence "$out/scalar")
@@ -103,11 +110,13 @@ if [[ "$SUITE" == release ]]; then
         cd "$repeat"
         unset CARGO_TARGET_DIR
         "${formal[@]}" conformance --output "$out/scalar" --json > /dev/null
-        "${formal[@]}" "${pcode[@]}" > /dev/null
+        emulator pcode > /dev/null
+        emulator replay > /dev/null
         "${formal[@]}" report --evidence "$out/scalar" --json
     ) > "$out/repeat.json"
     cmp "$out/report.json" "$out/repeat.json"
-    cmp "$out/scalar/results.jsonl" "$repeat/$out/scalar/results.jsonl"
-    cmp "$out/pcode/results.jsonl" "$repeat/$out/pcode/results.jsonl"
+    for suite in scalar pcode replay; do
+        cmp "$out/$suite/results.jsonl" "$repeat/$out/$suite/results.jsonl"
+    done
 fi
 [[ "$missing_base" == 0 ]]

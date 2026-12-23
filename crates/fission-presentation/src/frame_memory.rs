@@ -115,9 +115,9 @@ mod tests {
         }
     }
 
-    /// What the return of `slot = 7; <body>; return slot` prints as, in a frame
-    /// with `local_28`, `local_20`, `local_18` and `local_10`, lowest first.
-    fn returned(slot: &str, body: Vec<HirStmt>) -> HirExpr {
+    /// `stmts` after presentation, in a frame with `local_28`, `local_20`,
+    /// `local_18` and `local_10`, lowest first.
+    fn polished(stmts: Vec<HirStmt>) -> Vec<HirStmt> {
         let local = |(name, offset): (&str, i64)| NirBinding {
             name: name.into(),
             ty: INT,
@@ -131,9 +131,6 @@ mod tests {
             ("local_18", -24),
             ("local_10", -16),
         ];
-        let mut stmts = vec![assign(slot, HirExpr::Const(7, INT))];
-        stmts.extend(body);
-        stmts.push(HirStmt::Return(Some(var(slot)), Default::default()));
         let mut func = HirFunction {
             params: vec![NirBinding {
                 name: "list".into(),
@@ -148,10 +145,48 @@ mod tests {
             ..Default::default()
         };
         apply_hir_presentation(&mut func);
-        match func.body.pop() {
+        func.body
+    }
+
+    fn ret(expr: HirExpr) -> HirStmt {
+        HirStmt::Return(Some(expr), Default::default())
+    }
+
+    fn last_returned(mut body: Vec<HirStmt>) -> HirExpr {
+        match body.pop() {
             Some(HirStmt::Return(Some(expr), _)) => expr,
             other => panic!("expected a return, got {other:?}"),
         }
+    }
+
+    /// What the return of `slot = 7; <body>; return slot` prints as.
+    fn returned(slot: &str, body: Vec<HirStmt>) -> HirExpr {
+        let mut stmts = vec![assign(slot, HirExpr::Const(7, INT))];
+        stmts.extend(body);
+        stmts.push(ret(var(slot)));
+        last_returned(polished(stmts))
+    }
+
+    fn binary(op: HirBinaryOp, lhs: HirExpr, rhs: HirExpr, ty: NirType) -> HirExpr {
+        HirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty,
+        }
+    }
+
+    fn if_else(cond: HirExpr, then_body: Vec<HirStmt>, else_body: Vec<HirStmt>) -> HirStmt {
+        HirStmt::If {
+            origin: Default::default(),
+            cond,
+            then_body,
+            else_body,
+        }
+    }
+
+    fn fill_local_10() -> HirStmt {
+        call("fill", vec![HirExpr::AddressOfLocal("local_10".into())])
     }
 
     #[test]
@@ -211,5 +246,75 @@ mod tests {
         assert_eq!(returned("local_18", save(vec![read_back])), kept);
         let found = call("fill", vec![HirExpr::AddressOfLocal("local_10".into())]);
         assert_eq!(returned("local_18", save(vec![found])), kept);
+    }
+
+    #[test]
+    fn a_shared_return_of_an_exposed_local_is_still_copied_over_the_goto() {
+        // fill(&local_10); if (list) goto out; step(); out: return local_10;
+        let body = polished(vec![
+            fill_local_10(),
+            if_else(var("list"), vec![HirStmt::Goto("out".into())], vec![]),
+            call("step", vec![]),
+            HirStmt::Label("out".into()),
+            ret(var("local_10")),
+        ]);
+        let mut targets = HashSet::new();
+        goto_recovery::collect_goto_targets(&body, &mut targets);
+        assert!(targets.is_empty(), "the polish was undone: {body:?}");
+    }
+
+    #[test]
+    fn a_loop_bounded_by_an_exposed_local_still_becomes_a_for_loop() {
+        // fill(&local_10); i = 0; while (i < local_10) { step(); i = i + 1; }
+        let test = binary(HirBinaryOp::SLt, var("i"), var("local_10"), NirType::Bool);
+        let next = binary(HirBinaryOp::Add, var("i"), HirExpr::Const(1, INT), INT);
+        let body = polished(vec![
+            fill_local_10(),
+            assign("i", HirExpr::Const(0, INT)),
+            HirStmt::While {
+                origin: Default::default(),
+                cond: test,
+                body: vec![call("step", vec![]), assign("i", next)],
+            },
+            HirStmt::Return(None, Default::default()),
+        ]);
+        let is_for = |stmt: &HirStmt| matches!(stmt, HirStmt::For { .. });
+        assert!(body.iter().any(is_for), "the polish was undone: {body:?}");
+    }
+
+    #[test]
+    fn comparisons_of_an_exposed_local_in_a_row_become_a_switch() {
+        let arm = |value, target, rest| {
+            let value = HirExpr::Const(value, INT);
+            let test = binary(HirBinaryOp::Eq, var("local_10"), value, NirType::Bool);
+            if_else(test, vec![call(target, vec![])], rest)
+        };
+        let last = arm(3, "c", vec![call("d", vec![])]);
+        let chain = arm(1, "a", vec![arm(2, "b", vec![last])]);
+        let body = polished(vec![fill_local_10(), chain]);
+        assert!(
+            matches!(body.last(), Some(HirStmt::Switch { expr, .. }) if *expr == var("local_10")),
+            "{body:?}"
+        );
+    }
+
+    /// `x = list; fill(&list);`: `x` keeps the value `list` had before the call.
+    fn copy_then_fill() -> Vec<HirStmt> {
+        let fill = call("fill", vec![HirExpr::AddressOfLocal("list".into())]);
+        vec![assign("x", var("list")), fill]
+    }
+
+    #[test]
+    fn a_copy_of_an_exposed_parameter_is_not_replaced_by_it() {
+        let mut body = copy_then_fill();
+        body.push(ret(var("x")));
+        assert_eq!(last_returned(polished(body)), var("x"));
+    }
+
+    #[test]
+    fn a_copy_of_an_exposed_parameter_read_twice_is_not_replaced_by_it() {
+        let mut body = copy_then_fill();
+        body.extend([call("show", vec![var("x")]), ret(var("x"))]);
+        assert_eq!(last_returned(polished(body)), var("x"));
     }
 }

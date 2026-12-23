@@ -12,10 +12,7 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return false;
         }
-        if !self
-            .stack_pointer_register_name(&op.inputs[1])
-            .is_some_and(|name| matches!(name.as_str(), "rsp" | "esp" | "sp"))
-        {
+        if !self.is_stack_pointer_operand(&op.inputs[1]) {
             return false;
         }
         let Some(term_idx) = terminator_index else {
@@ -36,8 +33,7 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         output: &Varnode,
     ) -> bool {
-        self.stack_pointer_register_name(output)
-            .is_some_and(|name| matches!(name.as_str(), "rsp" | "esp" | "sp"))
+        self.is_stack_pointer_operand(output)
     }
 
     /// True when `op` defines a condition flag from stack-pointer arithmetic only
