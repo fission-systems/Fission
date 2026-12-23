@@ -575,7 +575,9 @@ fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
             .unwrap_or_else(|| panic!("missing {needle:?} in:\n{code}"))
     };
     assert!(pos("typedef unsigned long uLong_like;") < pos("typedef uLong_like count_t;"));
-    assert!(pos("typedef struct node node_t;") < pos("typedef node_t * node_ptr;"));
+    // The output never defines `struct node`, so the chain ends at the layout
+    // `head->next` reads through.
+    assert!(pos("typedef struct s16 node_t;") < pos("typedef node_t * node_ptr;"));
     assert!(code.contains("count_t list_len(node_ptr head)"), "{code}");
     assert!(code.contains("head->next"), "{code}");
 }

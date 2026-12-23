@@ -351,8 +351,10 @@ pub(super) fn apply_preview_type_hints(
     let _hints = trace_span!("preview_type_hints", fn_name = %func.name).entered();
     let mut stats =
         apply_function_name_hints(func, context, register_origins, debug_cfa_stack_offset_bias);
-    let alias_promoted = apply_debug_pointer_type_aliases(func, context);
-    stats.local_surface_hits += propagate_pointer_surface_aliases(func);
+    let mut alias_promoted = apply_debug_pointer_type_aliases(func, context);
+    stats.local_surface_hits += propagate_pointer_surface_aliases(func, context);
+    // A propagated name declares what it stands for, so the type follows it.
+    alias_promoted.extend(apply_debug_pointer_type_aliases(func, context));
     preserve_surface_pointer_byte_offsets(func);
     apply_debug_struct_promotions(func, context, &alias_promoted, &mut stats, pointer_size);
     apply_debug_struct_field_names(func, context, &mut stats);
@@ -1268,7 +1270,13 @@ fn apply_debug_struct_promotions(
     let mut direct_copies: HashMap<String, String> = HashMap::default();
     collect_assign_stats_in_stmts(&func.body, &mut assign_counts, &mut direct_copies);
     extend_with_copy_aliases_from_stats(direct_copies, &assign_counts, &mut eligible);
-    let slot_aliases = collect_slot_field_aliases(&func.locals, &assign_counts, &eligible);
+    let mut uses = NameUses::default();
+    collect_var_refs_in_stmts(&func.body, &mut uses);
+    for init in func.locals.iter().filter_map(|b| b.initializer.as_ref()) {
+        collect_var_refs_in_expr(init, &mut uses);
+    }
+    let slot_aliases =
+        collect_slot_field_aliases(&func.locals, &assign_counts, &uses.address_taken, &eligible);
 
     let mut promoted_names: HashSet<String> = HashSet::default();
     let mut used_slot_aliases: HashSet<String> = HashSet::default();
@@ -1281,17 +1289,18 @@ fn apply_debug_struct_promotions(
         &mut used_slot_aliases,
     );
     if !used_slot_aliases.is_empty() {
-        let mut remaining_refs: HashSet<String> = HashSet::default();
-        collect_var_refs_in_stmts(&func.body, &mut remaining_refs);
+        let mut remaining = NameUses::default();
+        collect_var_refs_in_stmts(&func.body, &mut remaining);
         for binding in &func.locals {
             if !used_slot_aliases.contains(&binding.name)
                 && let Some(init) = binding.initializer.as_ref()
             {
-                collect_var_refs_in_expr(init, &mut remaining_refs);
+                collect_var_refs_in_expr(init, &mut remaining);
             }
         }
         func.locals.retain(|binding| {
-            !used_slot_aliases.contains(&binding.name) || remaining_refs.contains(&binding.name)
+            !used_slot_aliases.contains(&binding.name)
+                || remaining.referenced.contains(&binding.name)
         });
     }
     if promoted_names.is_empty() {
@@ -1371,14 +1380,20 @@ fn extract_base_and_const_offset(expr: &HirExpr) -> Option<(&str, i64)> {
     }
 }
 
+/// A slot alias stands for its initializer only while neither it nor its base
+/// can change: no assignment names either one, and neither has its address
+/// taken, since a write through that address is not an assignment to the name.
 fn collect_slot_field_aliases<'a>(
     locals: &[NirBinding],
     assign_counts: &HashMap<String, u32>,
+    address_taken: &HashSet<String>,
     eligible: &HashMap<String, &'a NirStructTypeHint>,
 ) -> HashMap<String, SlotFieldAlias<'a>> {
     let mut aliases = HashMap::default();
     for binding in locals {
-        if assign_counts.get(&binding.name).copied().unwrap_or(0) != 0 {
+        if assign_counts.get(&binding.name).copied().unwrap_or(0) != 0
+            || address_taken.contains(&binding.name)
+        {
             continue;
         }
         let Some(init) = binding.initializer.as_ref() else {
@@ -1387,7 +1402,10 @@ fn collect_slot_field_aliases<'a>(
         let Some((base_name, offset)) = extract_base_and_const_offset(init) else {
             continue;
         };
-        if offset < 0 || assign_counts.get(base_name).copied().unwrap_or(0) != 0 {
+        if offset < 0
+            || assign_counts.get(base_name).copied().unwrap_or(0) != 0
+            || address_taken.contains(base_name)
+        {
             continue;
         }
         let Some(struct_hint) = eligible.get(base_name) else {
@@ -1416,29 +1434,36 @@ fn collect_slot_field_aliases<'a>(
     aliases
 }
 
-fn collect_var_refs_in_stmts(body: &[HirStmt], refs: &mut HashSet<String>) {
+/// The names a body or initializer reads, and those whose address it takes.
+#[derive(Default)]
+struct NameUses {
+    referenced: HashSet<String>,
+    address_taken: HashSet<String>,
+}
+
+fn collect_var_refs_in_stmts(body: &[HirStmt], uses: &mut NameUses) {
     for stmt in body {
         match stmt {
             HirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     HirLValue::Var(_) => {}
                     HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
-                        collect_var_refs_in_expr(ptr, refs)
+                        collect_var_refs_in_expr(ptr, uses)
                     }
                     HirLValue::Index { base, index, .. } => {
-                        collect_var_refs_in_expr(base, refs);
-                        collect_var_refs_in_expr(index, refs);
+                        collect_var_refs_in_expr(base, uses);
+                        collect_var_refs_in_expr(index, uses);
                     }
                 }
-                collect_var_refs_in_expr(rhs, refs);
+                collect_var_refs_in_expr(rhs, uses);
             }
             HirStmt::Expr(expr, _)
             | HirStmt::Return(Some(expr), _)
-            | HirStmt::VaStart { va_list: expr, .. } => collect_var_refs_in_expr(expr, refs),
-            HirStmt::Block(stmts) => collect_var_refs_in_stmts(stmts, refs),
+            | HirStmt::VaStart { va_list: expr, .. } => collect_var_refs_in_expr(expr, uses),
+            HirStmt::Block(stmts) => collect_var_refs_in_stmts(stmts, uses),
             HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
-                collect_var_refs_in_expr(cond, refs);
-                collect_var_refs_in_stmts(body, refs);
+                collect_var_refs_in_expr(cond, uses);
+                collect_var_refs_in_stmts(body, uses);
             }
             HirStmt::For {
                 init,
@@ -1448,15 +1473,15 @@ fn collect_var_refs_in_stmts(body: &[HirStmt], refs: &mut HashSet<String>) {
                 ..
             } => {
                 if let Some(init) = init {
-                    collect_var_refs_in_stmts(std::slice::from_ref(init.as_ref()), refs);
+                    collect_var_refs_in_stmts(std::slice::from_ref(init.as_ref()), uses);
                 }
                 if let Some(cond) = cond {
-                    collect_var_refs_in_expr(cond, refs);
+                    collect_var_refs_in_expr(cond, uses);
                 }
                 if let Some(update) = update {
-                    collect_var_refs_in_stmts(std::slice::from_ref(update.as_ref()), refs);
+                    collect_var_refs_in_stmts(std::slice::from_ref(update.as_ref()), uses);
                 }
-                collect_var_refs_in_stmts(body, refs);
+                collect_var_refs_in_stmts(body, uses);
             }
             HirStmt::Switch {
                 expr,
@@ -1464,11 +1489,11 @@ fn collect_var_refs_in_stmts(body: &[HirStmt], refs: &mut HashSet<String>) {
                 default,
                 ..
             } => {
-                collect_var_refs_in_expr(expr, refs);
+                collect_var_refs_in_expr(expr, uses);
                 for case in cases {
-                    collect_var_refs_in_stmts(&case.body, refs);
+                    collect_var_refs_in_stmts(&case.body, uses);
                 }
-                collect_var_refs_in_stmts(default, refs);
+                collect_var_refs_in_stmts(default, uses);
             }
             HirStmt::If {
                 cond,
@@ -1476,9 +1501,9 @@ fn collect_var_refs_in_stmts(body: &[HirStmt], refs: &mut HashSet<String>) {
                 else_body,
                 ..
             } => {
-                collect_var_refs_in_expr(cond, refs);
-                collect_var_refs_in_stmts(then_body, refs);
-                collect_var_refs_in_stmts(else_body, refs);
+                collect_var_refs_in_expr(cond, uses);
+                collect_var_refs_in_stmts(then_body, uses);
+                collect_var_refs_in_stmts(else_body, uses);
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
@@ -1489,25 +1514,29 @@ fn collect_var_refs_in_stmts(body: &[HirStmt], refs: &mut HashSet<String>) {
     }
 }
 
-fn collect_var_refs_in_expr(expr: &HirExpr, refs: &mut HashSet<String>) {
+fn collect_var_refs_in_expr(expr: &HirExpr, uses: &mut NameUses) {
     match expr {
         HirExpr::Var(name) => {
-            refs.insert(name.clone());
+            uses.referenced.insert(name.clone());
+        }
+        HirExpr::AddressOfLocal(name) => {
+            uses.referenced.insert(name.clone());
+            uses.address_taken.insert(name.clone());
         }
         HirExpr::Cast { expr, .. }
         | HirExpr::Unary { expr, .. }
         | HirExpr::Load { ptr: expr, .. }
         | HirExpr::PtrOffset { base: expr, .. }
         | HirExpr::FieldAccess { base: expr, .. }
-        | HirExpr::AggregateCopy { src: expr, .. } => collect_var_refs_in_expr(expr, refs),
+        | HirExpr::AggregateCopy { src: expr, .. } => collect_var_refs_in_expr(expr, uses),
         HirExpr::Binary { lhs, rhs, .. }
         | HirExpr::Index {
             base: lhs,
             index: rhs,
             ..
         } => {
-            collect_var_refs_in_expr(lhs, refs);
-            collect_var_refs_in_expr(rhs, refs);
+            collect_var_refs_in_expr(lhs, uses);
+            collect_var_refs_in_expr(rhs, uses);
         }
         HirExpr::Select {
             cond,
@@ -1515,16 +1544,16 @@ fn collect_var_refs_in_expr(expr: &HirExpr, refs: &mut HashSet<String>) {
             else_expr,
             ..
         } => {
-            collect_var_refs_in_expr(cond, refs);
-            collect_var_refs_in_expr(then_expr, refs);
-            collect_var_refs_in_expr(else_expr, refs);
+            collect_var_refs_in_expr(cond, uses);
+            collect_var_refs_in_expr(then_expr, uses);
+            collect_var_refs_in_expr(else_expr, uses);
         }
         HirExpr::Call { args, .. } => {
             for arg in args {
-                collect_var_refs_in_expr(arg, refs);
+                collect_var_refs_in_expr(arg, uses);
             }
         }
-        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) | HirExpr::Const(_, _) => {}
+        HirExpr::AddressOfGlobal(_) | HirExpr::Const(_, _) => {}
     }
 }
 
@@ -1631,7 +1660,10 @@ fn collect_assign_stats_in_stmts(
 /// once the initial source assignment establishes the surface type.  Unknown
 /// pointer sources, memory loads, pointer/ptr arithmetic, and non-pointer
 /// assignments keep the local unannotated.
-fn propagate_pointer_surface_aliases(func: &mut HirFunction) -> usize {
+fn propagate_pointer_surface_aliases(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+) -> usize {
     let mut assignments: HashMap<String, Vec<HirExpr>> = HashMap::default();
     collect_pointer_assignments_in_stmts(&func.body, &mut assignments);
     if assignments.is_empty() {
@@ -1656,6 +1688,17 @@ fn propagate_pointer_surface_aliases(func: &mut HirFunction) -> usize {
             else {
                 continue;
             };
+            // A struct pointer's name stands for the struct pointer only: an
+            // address inside the struct keeps its own type, or it would be
+            // read as the struct itself, starting at its first field.
+            if let Some(struct_hint) = resolve_struct_pointer_name(&surface_type_name, context)
+                .and_then(|struct_name| context.struct_types.get(struct_name))
+                && !rhses
+                    .iter()
+                    .all(|rhs| keeps_struct_pointer(rhs, name, struct_hint.size))
+            {
+                continue;
+            }
             updates.push((name.clone(), surface_type_name));
         }
 
@@ -1672,6 +1715,26 @@ fn propagate_pointer_surface_aliases(func: &mut HirFunction) -> usize {
         }
     }
     propagated
+}
+
+/// Whether `expr`, assigned to `destination`, is still a pointer to a whole
+/// struct of `struct_size` bytes when the pointer it derives from is one: a
+/// copy, a pointer cast, or `destination` walking by whole elements. A fixed
+/// offset from another pointer is a field, even past the struct's own size: the
+/// struct may sit at the start of a larger object.
+fn keeps_struct_pointer(expr: &HirExpr, destination: &str, struct_size: u32) -> bool {
+    match expr {
+        HirExpr::Var(_) => true,
+        HirExpr::Cast { ty, expr } if is_pointer_type(ty) => {
+            keeps_struct_pointer(expr, destination, struct_size)
+        }
+        HirExpr::PtrOffset { base, offset } => {
+            let walks = matches!(strip_expr_casts(base), HirExpr::Var(name) if name == destination)
+                && offset.checked_rem(i64::from(struct_size)) == Some(0);
+            (*offset == 0 || walks) && keeps_struct_pointer(base, destination, struct_size)
+        }
+        _ => false,
+    }
 }
 
 fn collect_pointer_assignments_in_stmts(
@@ -2408,11 +2471,10 @@ fn slot_alias_field_for_deref<'a>(
         return None;
     };
     let alias = slot_aliases.get(slot_name)?;
+    // The printer spells a field access with the field's own width, so any
+    // other width would read or write more or fewer bytes than the code does.
     let access_size = binding_byte_size(access_ty, pointer_size)?;
-    if alias.field_size != 0 && access_size > alias.field_size {
-        return None;
-    }
-    Some((slot_name.clone(), alias))
+    (access_size == alias.field_size).then(|| (slot_name.clone(), alias))
 }
 
 fn promote_field_access_in_lvalue(

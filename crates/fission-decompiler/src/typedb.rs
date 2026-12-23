@@ -413,80 +413,115 @@ fn collect_unambiguous_typedefs_from_records<'a>(
         .collect()
 }
 
-/// Resolve typedef, function-pointer typedef, and pointer typedef hints from
-/// FKB v2 and legacy TypeDB into `context`, preserving existing DWARF/user
-/// entries. Ambiguous or rejected FKB typedefs block legacy fallback.
-pub fn populate_typedef_hints(
-    binary: &LoadedBinary,
-    context: &mut crate::NirTypeContext,
-    seed_names: &[String],
-) {
-    let mut resolved = collect_unambiguous_legacy_typedefs();
-    let mut blocked_legacy = std::collections::HashSet::new();
+/// What FKB says about one typedef name.
+enum TypedefDecision {
+    /// FKB has no usable opinion; whatever legacy TypeDB says stands.
+    Undecided,
+    /// The underlying spelling FKB selected.
+    Defined(String),
+    /// Ambiguous, rejected or anonymous: neither source may define the name.
+    Blocked,
+}
 
-    if let Some(knowledge) = FissionKnowledge::from_env_cached()
-        && let Some(consumer_context) =
-            fission_static::analysis::decomp::fkb_consumer_context(binary)
-    {
-        let mut queue: std::collections::VecDeque<String> = seed_names.iter().cloned().collect();
-        // Legacy entries might also reference typedefs shadowed or conflicted in FKB.
-        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-        while let Some(name) = queue.pop_front() {
-            if !is_c_identifier(&name) || !visited.insert(name.clone()) {
-                continue;
+fn fkb_typedef_decision(
+    knowledge: &FissionKnowledge,
+    consumer_context: &ConsumerContext,
+    name: &str,
+) -> TypedefDecision {
+    let Ok(Some(resolution)) = knowledge.resolve_type_unfiltered(name, consumer_context) else {
+        return TypedefDecision::Undecided;
+    };
+    if resolution.kind != "typedef" {
+        return TypedefDecision::Undecided;
+    }
+    match select_usable_layout(&resolution) {
+        LayoutSelection::Selected(layout) => match layout
+            .underlying_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) if raw.contains("<anonymous>") => TypedefDecision::Blocked,
+            Some(raw) => TypedefDecision::Defined(normalize_c_type_spelling(raw)),
+            None => TypedefDecision::Undecided,
+        },
+        LayoutSelection::Ambiguous { .. } | LayoutSelection::Rejected { .. } => {
+            TypedefDecision::Blocked
+        }
+        LayoutSelection::NotFound => TypedefDecision::Undecided,
+    }
+}
+
+/// Apply FKB's decision to every name reachable from `seed_names`, on top of
+/// the legacy definitions in `resolved`.
+fn follow_typedef_definitions(
+    mut resolved: std::collections::HashMap<String, String>,
+    seed_names: &[String],
+    mut decide: impl FnMut(&str) -> TypedefDecision,
+) -> std::collections::HashMap<String, String> {
+    let mut queue: std::collections::VecDeque<String> = seed_names.iter().cloned().collect();
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(name) = queue.pop_front() {
+        if !is_c_identifier(&name) || !visited.insert(name.clone()) {
+            continue;
+        }
+        match decide(&name) {
+            TypedefDecision::Defined(underlying) => {
+                resolved.insert(name.clone(), underlying);
             }
-            let Ok(Some(resolution)) = knowledge.resolve_type_unfiltered(&name, &consumer_context)
-            else {
-                continue;
-            };
-            if resolution.kind != "typedef" {
-                continue;
+            TypedefDecision::Blocked => {
+                resolved.remove(&name);
             }
-            match select_usable_layout(&resolution) {
-                LayoutSelection::Selected(layout) => {
-                    if let Some(raw) = layout
-                        .underlying_type
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        if raw.contains("<anonymous>") {
-                            resolved.remove(&name);
-                            blocked_legacy.insert(name);
-                            continue;
-                        }
-                        let normalized = normalize_c_type_spelling(raw);
-                        for next in type_identifier_tokens(&normalized) {
-                            if !visited.contains(&next) {
-                                queue.push_back(next);
-                            }
-                        }
-                        resolved.insert(name, normalized);
-                    }
-                }
-                LayoutSelection::Ambiguous { .. } | LayoutSelection::Rejected { .. } => {
-                    resolved.remove(&name);
-                    blocked_legacy.insert(name);
-                }
-                LayoutSelection::NotFound => {}
-            }
+            TypedefDecision::Undecided => {}
+        }
+        // Whichever source's definition survives, the names it refers to need
+        // a decision of their own.
+        if let Some(underlying) = resolved.get(&name) {
+            queue.extend(type_identifier_tokens(underlying));
         }
     }
+    resolved
+}
 
-    for blocked in &blocked_legacy {
-        resolved.remove(blocked);
+/// Whether `name` has a definition that can be declared, and so has every name
+/// that definition refers to. `seen` holds the answers found so far.
+fn typedef_is_defined<'a>(
+    name: &str,
+    resolved: &'a std::collections::HashMap<String, String>,
+    seen: &mut std::collections::HashMap<&'a str, bool>,
+) -> bool {
+    let Some((name, underlying)) = resolved.get_key_value(name) else {
+        return false;
+    };
+    if let Some(&defined) = seen.get(name.as_str()) {
+        return defined;
     }
+    // Undefined until proven otherwise, so a cycle back to `name` fails.
+    seen.insert(name, false);
+    // An array, or a function pointer that does not parse, cannot be declared
+    // from its spelling.
+    let defined = (!underlying.contains(['(', '['])
+        || parse_function_pointer_typedef(underlying).is_some())
+        && type_identifier_tokens(underlying)
+            .iter()
+            .all(|dep| typedef_is_defined(dep, resolved, seen));
+    seen.insert(name, defined);
+    defined
+}
 
+/// Turn the surviving typedef definitions into the hints the builder and the
+/// renderer read, preserving existing DWARF/user entries.
+fn apply_typedef_definitions(
+    context: &mut crate::NirTypeContext,
+    resolved: std::collections::HashMap<String, String>,
+) {
     let mut function_aliases = std::collections::HashMap::new();
+    let mut seen = std::collections::HashMap::new();
     for (name, underlying) in &resolved {
         let Some(fn_ty) = parse_function_pointer_typedef(underlying) else {
             continue;
         };
-        let deps_ok = std::iter::once(fn_ty.return_type.as_str())
-            .chain(fn_ty.param_types.iter().map(String::as_str))
-            .flat_map(type_identifier_tokens)
-            .all(|dep| resolved.contains_key(&dep));
-        if deps_ok {
+        if typedef_is_defined(name, &resolved, &mut seen) {
             function_aliases.insert(name.clone(), fn_ty);
         }
     }
@@ -513,6 +548,26 @@ pub fn populate_typedef_hints(
         }
         context.typedef_aliases.entry(name).or_insert(underlying);
     }
+}
+
+/// Resolve typedef, function-pointer typedef, and pointer typedef hints from
+/// FKB v2 and legacy TypeDB into `context`, preserving existing DWARF/user
+/// entries. Ambiguous or rejected FKB typedefs block legacy fallback.
+pub fn populate_typedef_hints(
+    binary: &LoadedBinary,
+    context: &mut crate::NirTypeContext,
+    seed_names: &[String],
+) {
+    let mut resolved = collect_unambiguous_legacy_typedefs();
+    if let Some(knowledge) = FissionKnowledge::from_env_cached()
+        && let Some(consumer_context) =
+            fission_static::analysis::decomp::fkb_consumer_context(binary)
+    {
+        resolved = follow_typedef_definitions(resolved, seed_names, |name| {
+            fkb_typedef_decision(&knowledge, &consumer_context, name)
+        });
+    }
+    apply_typedef_definitions(context, resolved);
 }
 
 fn legacy_knowledge_id(record: &TypeDbRecord) -> String {
@@ -1443,5 +1498,57 @@ mod tests {
         );
         assert!(!resolved.contains_key("conflict"));
         assert!(!resolved.contains_key("anon_enum"));
+    }
+
+    fn definitions(entries: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        entries
+            .iter()
+            .map(|(name, underlying)| ((*name).to_owned(), (*underlying).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn fkb_decisions_follow_legacy_typedef_chains() {
+        // FKB has no record of `Count`, so its legacy definition leads to
+        // `Base`, which FKB does decide.
+        let legacy = definitions(&[("Count", "Base"), ("Base", "int")]);
+        let seeds = vec!["Count".to_owned()];
+        let decide_base = |decision: fn() -> TypedefDecision| {
+            follow_typedef_definitions(legacy.clone(), &seeds, move |name| match name {
+                "Base" => decision(),
+                _ => TypedefDecision::Undecided,
+            })
+        };
+        let blocked = decide_base(|| TypedefDecision::Blocked);
+        assert!(!blocked.contains_key("Base"), "{blocked:?}");
+        let defined = decide_base(|| TypedefDecision::Defined("long".to_owned()));
+        assert_eq!(defined.get("Base").map(String::as_str), Some("long"));
+    }
+
+    #[test]
+    fn function_typedef_needs_its_whole_dependency_closure() {
+        let mut context = crate::NirTypeContext::default();
+        apply_typedef_definitions(
+            &mut context,
+            definitions(&[
+                ("missing_cb", "void (*)(Handle)"),
+                ("Handle", "Missing *"),
+                ("cyclic_cb", "void (*)(Loop)"),
+                ("Loop", "Pool *"),
+                ("Pool", "Loop"),
+                ("array_cb", "void (*)(Values)"),
+                ("Values", "int[4]"),
+                ("size_cb", "void (*)(Size, Size)"),
+                ("Size", "unsigned long"),
+                ("nested_cb", "int (*)(size_cb)"),
+            ]),
+        );
+        let mut accepted = context
+            .function_type_aliases
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        accepted.sort_unstable();
+        assert_eq!(accepted, ["nested_cb", "size_cb"]);
     }
 }

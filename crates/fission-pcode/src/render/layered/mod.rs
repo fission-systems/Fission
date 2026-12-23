@@ -11,9 +11,9 @@ use super::printer::has_unknown_arity_declaration;
 use super::printer::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, C_TYPE_KEYWORDS,
     aggregate_shape_key, aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name,
-    c_surface_type_name, call_argument_type, is_aggregate_type_name, is_output_declared_type,
-    print_inferred_extern, print_unknown_arity_extern, surface_type_alias_name,
-    surface_type_definition_source, type_byte_size,
+    c_surface_type_name, call_argument_type, is_aggregate_type_name, is_implementation_type_name,
+    is_output_declared_type, print_inferred_extern, print_unknown_arity_extern,
+    surface_type_alias_name, surface_type_definition_source, type_byte_size,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,

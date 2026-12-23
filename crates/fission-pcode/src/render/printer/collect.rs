@@ -17,7 +17,7 @@ pub(super) fn count_var_assignments<'a>(stmts: &'a [HirStmt], out: &mut HashMap<
 }
 
 /// Apply `visit` to every statement, including nested bodies.
-pub(super) fn for_each_stmt<'a>(stmts: &'a [HirStmt], visit: &mut impl FnMut(&'a HirStmt)) {
+pub(crate) fn for_each_stmt<'a>(stmts: &'a [HirStmt], visit: &mut impl FnMut(&'a HirStmt)) {
     for stmt in stmts {
         visit(stmt);
         match stmt {
