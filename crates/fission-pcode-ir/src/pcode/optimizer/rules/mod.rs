@@ -95,15 +95,25 @@ fn unsigned_value(v: &Varnode) -> u64 {
 }
 
 /// The same constant as a signed number: the top bit of its width is the sign.
-fn signed_value(v: &Varnode) -> i64 {
+/// A constant wider than 8 bytes is the zero extension of 64 bits, so that bit
+/// is clear.
+fn signed_value(v: &Varnode) -> i128 {
     let bits = v.size.saturating_mul(8);
     match bits {
         1..=63 => {
             let shift = 64 - bits;
-            ((v.constant_val as u64) << shift) as i64 >> shift
+            i128::from(((v.constant_val as u64) << shift) as i64 >> shift)
         }
-        _ => v.constant_val,
+        65.. => i128::from(v.constant_val as u64),
+        _ => i128::from(v.constant_val),
     }
+}
+
+/// The constant for a fold at `size` bytes that gave `value`, having carried or
+/// borrowed out of 64 bits if `overflow`. A constant wider than 8 bytes is the
+/// zero extension of 64 bits, so such a result has none there.
+fn fold_at_width(size: u32, (value, overflow): (u64, bool)) -> Option<i64> {
+    (size <= 8 || !overflow).then_some(value as i64)
 }
 
 fn safe_shl_u64(value: u64, shift: u32) -> u64 {
@@ -360,9 +370,8 @@ impl OptimizationRules {
 
         // Constant folding: const + const
         if op.inputs[0].is_constant && op.inputs[1].is_constant {
-            let result =
-                unsigned_value(&op.inputs[0]).wrapping_add(unsigned_value(&op.inputs[1])) as i64;
-            return Some(self.make_constant(op, result));
+            let sum = unsigned_value(&op.inputs[0]).overflowing_add(unsigned_value(&op.inputs[1]));
+            return Some(self.make_constant(op, fold_at_width(op.inputs[0].size, sum)?));
         }
 
         None
@@ -385,9 +394,9 @@ impl OptimizationRules {
 
         // Constant folding
         if op.inputs[0].is_constant && op.inputs[1].is_constant {
-            let result =
-                unsigned_value(&op.inputs[0]).wrapping_sub(unsigned_value(&op.inputs[1])) as i64;
-            return Some(self.make_constant(op, result));
+            let difference =
+                unsigned_value(&op.inputs[0]).overflowing_sub(unsigned_value(&op.inputs[1]));
+            return Some(self.make_constant(op, fold_at_width(op.inputs[0].size, difference)?));
         }
 
         None
@@ -413,9 +422,9 @@ impl OptimizationRules {
 
         // Constant folding
         if op.inputs[0].is_constant && op.inputs[1].is_constant {
-            let result =
-                unsigned_value(&op.inputs[0]).wrapping_mul(unsigned_value(&op.inputs[1])) as i64;
-            return Some(self.make_constant(op, result));
+            let product =
+                unsigned_value(&op.inputs[0]).overflowing_mul(unsigned_value(&op.inputs[1]));
+            return Some(self.make_constant(op, fold_at_width(op.inputs[0].size, product)?));
         }
 
         None
@@ -444,7 +453,7 @@ impl OptimizationRules {
                 if rhs == 0 {
                     return None;
                 }
-                signed_value(&op.inputs[0]).wrapping_div(rhs)
+                signed_value(&op.inputs[0]).wrapping_div(rhs) as i64
             };
             return Some(self.make_constant(op, result));
         }
@@ -475,7 +484,7 @@ impl OptimizationRules {
                 if rhs == 0 {
                     return None;
                 }
-                signed_value(&op.inputs[0]).wrapping_rem(rhs)
+                signed_value(&op.inputs[0]).wrapping_rem(rhs) as i64
             };
             return Some(self.make_constant(op, result));
         }
@@ -586,7 +595,7 @@ impl OptimizationRules {
             let result = if shift >= bit_width {
                 if lhs < 0 { -1 } else { 0 }
             } else {
-                lhs >> (shift as u32)
+                (lhs >> (shift as u32)) as i64
             };
             return Some(self.make_constant(op, result));
         }
@@ -1012,7 +1021,8 @@ impl OptimizationRules {
             return None;
         }
 
-        let new_c = truncate_to_varnode_width(c1.wrapping_add(c2), const_size) as i64;
+        let sum = fold_at_width(const_size, c1.overflowing_add(c2))?;
+        let new_c = truncate_to_varnode_width(sum as u64, const_size) as i64;
         let new_inputs = vec![base.clone(), Varnode::constant(new_c, const_size)];
 
         Some(PcodeOp {

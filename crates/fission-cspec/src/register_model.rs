@@ -13,7 +13,8 @@ use super::ldefs::global_language_slaspec_index;
 use super::slaspec_parse::{ParsedRegister, parse_registers_from_slaspec};
 use fission_core::CallingConvention;
 use fission_pcode_ir::arch::x86::{
-    X86_REG_BASE, unique_x86_register_name, x86_register_space_flag_name,
+    X86_REG_BASE, unique_x86_is_frame_pointer, unique_x86_is_stack_pointer,
+    unique_x86_register_name, x86_register_space_flag_name,
 };
 use fission_pcode_ir::pcode::Varnode;
 use fission_pcode_ir::space::{
@@ -661,58 +662,85 @@ impl RegisterNamer {
         }
     }
 
-    /// Returns whether `vn` names the stack pointer recognized for this ABI.
-    pub fn is_stack_pointer_varnode(&self, vn: &Varnode) -> bool {
-        if is_register_space_id(vn.space_id) && self.stack_pointer_offset == Some(vn.offset) {
-            return true;
-        }
-        let Some(name) = self.hw_name_cow(vn) else {
-            return false;
-        };
+    /// The names the stack pointer goes by under this ABI.
+    pub fn stack_pointer_names(&self) -> &'static [&'static str] {
         match self.abi {
             CallingConvention::WindowsX64
             | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => {
-                matches!(name.as_ref(), "rsp" | "esp" | "sp")
-            }
-            CallingConvention::AArch64 => name.as_ref() == "sp",
-            CallingConvention::Arm32 => matches!(name.as_ref(), "sp" | "r13"),
-            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => name.as_ref() == "r1",
-            CallingConvention::Mips32
+            | CallingConvention::X86_32 => &["rsp", "esp", "sp"],
+            CallingConvention::Arm32 => &["sp", "r13"],
+            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => &["r1"],
+            CallingConvention::AArch64
+            | CallingConvention::Mips32
             | CallingConvention::Mips64
             | CallingConvention::LoongArch32
             | CallingConvention::LoongArch64
             | CallingConvention::RiscV32
             | CallingConvention::RiscV64
-            | CallingConvention::Generic => name.as_ref() == "sp",
+            | CallingConvention::Generic => &["sp"],
         }
+    }
+
+    /// The names the frame pointer goes by under this ABI.
+    pub fn frame_pointer_names(&self) -> &'static [&'static str] {
+        match self.abi {
+            CallingConvention::WindowsX64
+            | CallingConvention::SystemVAmd64
+            | CallingConvention::X86_32 => &["rbp", "ebp", "bp", "bpl"],
+            CallingConvention::AArch64 => &["x29", "w29", "fp"],
+            CallingConvention::Arm32 => &["r11", "fp"],
+            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => &["r31"],
+            CallingConvention::Mips32 | CallingConvention::Mips64 => &["s8", "fp"],
+            CallingConvention::LoongArch32 | CallingConvention::LoongArch64 => &["fp", "s9", "r22"],
+            CallingConvention::RiscV32 | CallingConvention::RiscV64 => &["s0", "fp"],
+            CallingConvention::Generic => &["fp"],
+        }
+    }
+
+    /// Returns whether `vn` names the stack pointer recognized for this ABI.
+    pub fn is_stack_pointer_varnode(&self, vn: &Varnode) -> bool {
+        if is_register_space_id(vn.space_id) && self.stack_pointer_offset == Some(vn.offset) {
+            return true;
+        }
+        self.hw_name_cow(vn)
+            .is_some_and(|name| self.stack_pointer_names().contains(&name.as_ref()))
     }
 
     /// Returns whether `vn` names the frame pointer recognized for this ABI.
     pub fn is_frame_pointer_varnode(&self, vn: &Varnode) -> bool {
-        let Some(name) = self.hw_name_cow(vn) else {
-            return false;
-        };
-        match self.abi {
-            CallingConvention::WindowsX64
-            | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => {
-                matches!(name.as_ref(), "rbp" | "ebp" | "bp")
-            }
-            CallingConvention::AArch64 => matches!(name.as_ref(), "x29" | "w29" | "fp"),
-            CallingConvention::Arm32 => matches!(name.as_ref(), "r11" | "fp"),
-            CallingConvention::PowerPc32 | CallingConvention::PowerPc64 => name.as_ref() == "r31",
-            CallingConvention::Mips32 | CallingConvention::Mips64 => {
-                matches!(name.as_ref(), "s8" | "fp")
-            }
-            CallingConvention::LoongArch32 | CallingConvention::LoongArch64 => {
-                matches!(name.as_ref(), "fp" | "s9" | "r22")
-            }
-            CallingConvention::RiscV32 | CallingConvention::RiscV64 => {
-                matches!(name.as_ref(), "s0" | "fp")
-            }
-            CallingConvention::Generic => name.as_ref() == "fp",
+        self.hw_name_cow(vn)
+            .is_some_and(|name| self.frame_pointer_names().contains(&name.as_ref()))
+    }
+
+    /// The name of the register a call leaves its return address in (`lr`,
+    /// `x30`, `ra`), when the register model has one. None where the return
+    /// address lives on the stack (x86).
+    pub fn return_target_name(&self) -> Option<String> {
+        let (offset, size) = self.return_target?;
+        self.hw_name_at(offset, size)
+    }
+
+    /// The x86 name of a register the x86 lifter placed in the UNIQUE space
+    /// (from `X86_REG_BASE`), under an x86 convention only: another ISA's
+    /// UNIQUE varnodes at those offsets are ordinary temporaries.
+    pub fn x86_unique_register_name(&self, offset: u64, size: u32) -> Option<&'static str> {
+        if self.abi.is_x86() {
+            unique_x86_register_name(offset, size)
+        } else {
+            None
         }
+    }
+
+    /// Whether a UNIQUE-space varnode is the x86 lifter's stack pointer; see
+    /// [`Self::x86_unique_register_name`].
+    pub fn is_x86_unique_stack_pointer(&self, offset: u64, size: u32) -> bool {
+        self.abi.is_x86() && unique_x86_is_stack_pointer(offset, size)
+    }
+
+    /// Whether a UNIQUE-space varnode is the x86 lifter's frame pointer; see
+    /// [`Self::x86_unique_register_name`].
+    pub fn is_x86_unique_frame_pointer(&self, offset: u64, size: u32) -> bool {
+        self.abi.is_x86() && unique_x86_is_frame_pointer(offset, size)
     }
 
     /// Returns the hardware register name for `vn`, if it is recognized.
@@ -723,12 +751,7 @@ impl RegisterNamer {
     /// Returns the hardware register name for `vn` as a borrowed or owned string.
     pub fn hw_name_cow(&self, vn: &Varnode) -> Option<Cow<'_, str>> {
         if vn.space_id == UNIQUE_SPACE_ID {
-            if matches!(
-                self.abi,
-                CallingConvention::WindowsX64
-                    | CallingConvention::SystemVAmd64
-                    | CallingConvention::X86_32
-            ) {
+            if self.abi.is_x86() {
                 if let Some(name) = unique_x86_register_name(vn.offset, vn.size) {
                     return Some(Cow::Borrowed(name));
                 }
@@ -1216,7 +1239,8 @@ impl RegisterNamer {
     /// Returns whether `vn` belongs to the ABI's primary return carrier.
     pub fn is_primary_return_register(&self, vn: &Varnode) -> bool {
         if vn.space_id == UNIQUE_SPACE_ID {
-            return unique_x86_register_name(vn.offset, vn.size)
+            return self
+                .x86_unique_register_name(vn.offset, vn.size)
                 .is_some_and(|n| n == "rax" || n == "eax");
         }
         if !is_register_space_id(vn.space_id) {

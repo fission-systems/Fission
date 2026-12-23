@@ -716,6 +716,62 @@ const RV64_CASES: &[Case] = &[
         mem: 0x0,
         out: ("a0", 0xfffffffffffffffe),
     },
+    // fmv.w.x fa0, a0; fcvt.w.s a0, fa0, rtz
+    Case {
+        name: "fcvt_w_s_rtz_nan_is_the_maximum",
+        code: "530505f0531505c0",
+        regs: &[("a0", 0x7fc00000)],
+        mem: 0x0,
+        out: ("a0", 0x7fffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.w.d a0, fa0, rtz
+    Case {
+        name: "fcvt_w_d_rtz_negative_infinity",
+        code: "530505f2531505c2",
+        regs: &[("a0", 0xfff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff80000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_two_to_the_32",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0x41f0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.d.x fa0, a0; fcvt.wu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_wu_d_rtz_above_minus_one",
+        code: "530505f2531515c2",
+        regs: &[("a0", 0xbfe0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_two_to_the_63",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0x43e0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x8000000000000000),
+    },
+    // fmv.d.x fa0, a0; fcvt.lu.d a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_d_rtz_nan_is_the_maximum",
+        code: "530505f2531535c2",
+        regs: &[("a0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffffffffffff),
+    },
+    // fmv.w.x fa0, a0; fcvt.lu.s a0, fa0, rtz
+    Case {
+        name: "fcvt_lu_s_rtz_negative_infinity",
+        code: "530505f0531535c0",
+        regs: &[("a0", 0xff800000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
     // auipc ra, 0; addi ra, ra, 10; c.jalr ra; li a0, 7; nop
     Case {
         name: "c_jalr_ra_reads_its_target_first",
@@ -2727,6 +2783,22 @@ const S390X_CASES: &[Case] = &[
         ],
         mem: 0x1122334455667788,
         out: ("r2", 0x7ff8000000000000),
+    },
+    // vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlvgp %v18, %r7, %r8; vfmadb %v21, %v16, %v17, %v18; vlgvg %r2, %v21, 0
+    Case {
+        name: "vfmadb_passes_on_the_nan_of_the_third_operand",
+        code: "e70230000862e71450000862e72780000862e75013002f8fe72500003421",
+        regs: &[
+            ("r2", 0x7ff8000000000001),
+            ("r3", 0x0),
+            ("r4", 0x7ff8000000000002),
+            ("r5", 0x0),
+            ("r7", 0x3ff0000000000000),
+            ("r8", 0x0),
+            ("r6", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r2", 0x7ff8000000000002),
     },
     // lghi %r5, 0; vlvgp %v16, %r2, %r3; vlvgp %v17, %r4, %r5; vlr %v21, %v16; vgeg %v21, 0(%v17,%r6), 1; vlgvg %r2, %v21, 1
     Case {

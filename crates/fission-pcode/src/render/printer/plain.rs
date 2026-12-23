@@ -305,7 +305,8 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             {
                 (format!("({})0x{:x}", print_type(ty), *value as u64), 110)
             } else {
-                let inner = print_expr_prec(expr, 110, depth + 1);
+                let inner = widened_constant_literal(ty, expr)
+                    .unwrap_or_else(|| print_expr_prec(expr, 110, depth + 1));
                 (format!("({}){}", print_type(ty), inner), 110)
             }
         }
@@ -521,9 +522,10 @@ pub(super) fn peel_simple_deref_target(expr: &HirExpr) -> Option<&str> {
     match expr {
         // `*&g` is `g` itself, not `*g`, which reads through `g`'s value.
         // A same-width access was already spelled `g` by global symbol
-        // recovery; what reaches here reads part of `g`, and keeps its cast.
-        HirExpr::AddressOfGlobal(_) => None,
-        HirExpr::Var(name) | HirExpr::AddressOfLocal(name) => Some(name),
+        // recovery; what reaches here reads part of `g`, or its bits under
+        // another type, and keeps its cast. The same goes for a local.
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => None,
+        HirExpr::Var(name) => Some(name),
         HirExpr::Cast { expr, .. } => peel_simple_deref_target(expr),
         HirExpr::PtrOffset { base, offset } if *offset == 0 => peel_simple_deref_target(base),
         HirExpr::AggregateCopy { src, .. } => peel_simple_deref_target(src),

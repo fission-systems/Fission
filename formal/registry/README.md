@@ -91,8 +91,8 @@ No level here establishes correctness of the default Rust pass.
    tables. The scanner checks symbols and opcode sets. Review helper guards,
    priorities, scope, assumptions and semantic links manually.
 2. Each audit runs `lake build` and [Inspect.lean](Inspect.lean). It reuses
-   the [namespace audit](../Tests/Axioms.lean) on Foundation, Solver and PCode.Execution,
-   keeps the statement inventory solver-only,
+   the [namespace audit](../Tests/Axioms.lean) on Foundation, Solver, PCode.Execution,
+   PCode.Symbolic and Replay, keeps the statement inventory solver-only,
    accepts only actual theorem declarations, and checks their modules and
    statement digests against [review.json](review.json). The strict profile
    permits `propext`, `Quot.sound` and `Classical.choice`.

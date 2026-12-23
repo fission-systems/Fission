@@ -49,6 +49,16 @@ KINDS = frozenset({
     "verify_diverged", "native_differential_mismatch", "fuzz_crash", "flaky_test", "test_failure",
 })
 ARCHES = frozenset({"x86", "x86_64", "aarch64", "arm", "thumb", "riscv64", "mips", "ppc", "unknown"})
+# Verify-gate manifest labels name the fixture's ISA exactly (`arm32`, `ppc64le`, ...); the
+# reporting contract keeps only the families above. Labels with no family there report as
+# `unknown` rather than borrowing a neighbouring ISA's name.
+FIXTURE_ARCH_FAMILIES = {"arm32": "arm", "thumbv7": "thumb", "ppc32": "ppc", "ppc64le": "ppc", "ppc64be": "ppc"}
+
+
+def contract_arch(label: str) -> str:
+    """Map a manifest/fixture arch label to a contract arch (`unknown` when it has none)."""
+    label = FIXTURE_ARCH_FAMILIES.get(label, label)
+    return label if label in ARCHES else "unknown"
 STAGES = frozenset({
     "lift", "sleigh", "emulator", "normalize", "structuring", "render", "verify", "loader",
     "solver", "dir", "cli", "test", "unknown",
@@ -694,7 +704,7 @@ def scan(directory: Path, ctx: RunContext) -> Ledger:
                     continue
                 arch = meta.get("arch", "unknown") if isinstance(meta, dict) else "unknown"
                 binary = meta.get("binary", "") if isinstance(meta, dict) else ""
-                ledger.extend(parse_verify(path, ctx, str(binary), str(arch), base=directory))
+                ledger.extend(parse_verify(path, ctx, str(binary), contract_arch(str(arch)), base=directory))
     return ledger
 
 
@@ -801,7 +811,7 @@ def run(args: argparse.Namespace, env: dict, opener=None) -> tuple[str, list[dic
         target, _, directory = spec.partition("=")
         ledger.extend(scan_fuzz_dir(Path(directory), target, ctx))
     for path in args.verify_json:
-        ledger.extend(parse_verify(Path(path), ctx, args.verify_binary, args.verify_arch, args.verify_addr))
+        ledger.extend(parse_verify(Path(path), ctx, args.verify_binary, contract_arch(args.verify_arch), args.verify_addr))
 
     refusal = ctx.refusal()
     dsn = env.get("SENTRY_DSN", "").strip()

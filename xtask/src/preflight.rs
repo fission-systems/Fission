@@ -591,6 +591,17 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         checks.push(owner);
         checks.push(
             Check::new(
+                "x86-register-literals",
+                "python3",
+                &["scripts/test/x86_fallback_literals.py"],
+            )
+            .in_ci(
+                CI_WORKFLOW,
+                "x86 register literal ratchet (zero x86 fallback)",
+            ),
+        );
+        checks.push(
+            Check::new(
                 "resource-path-literals",
                 "bash",
                 &["scripts/test/check_resource_path_literals.sh"],
@@ -1548,6 +1559,7 @@ mod tests {
                 "pass-gate-patterns",
                 "max-structuring-passes",
                 "owner-boundaries",
+                "x86-register-literals",
                 "resource-path-literals",
                 "phase-spec-anchors",
                 "targeted-tests",
@@ -1995,7 +2007,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 24, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 25, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),
