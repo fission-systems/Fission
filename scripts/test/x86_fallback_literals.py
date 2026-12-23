@@ -37,6 +37,7 @@ SCAN_ROOTS = (
     "crates/fission-decompiler/src",
     "crates/fission-dir/src",
     "crates/fission-emulator/src/core.rs",
+    "crates/fission-emulator/src/core",
     "crates/fission-emulator/src/interp.rs",
     "crates/fission-emulator/src/os/linux",
 )

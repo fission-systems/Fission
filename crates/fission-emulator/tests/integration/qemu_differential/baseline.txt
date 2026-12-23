@@ -24,6 +24,7 @@
 #   sparc64      The SPARC Architecture Manual, Version 9 (appendix A)
 #   s390x[_vx]   SA22-7832-12, z/Architecture Principles of Operation (page numbers)
 #   hexagon      none: the V68 manual was not available, so QEMU is the only reference
+#   hexagon_hvx  80-N2040-54, Hexagon V73 HVX Programmer's Reference Manual (section titles)
 
 # riscv64
 riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
@@ -187,3 +188,17 @@ s390x clgxbr.* error unsupported as above
 s390x fixbr.* error unsupported as above
 s390x tcxb.* error unsupported as above
 s390x_vx vfmsdb mem qemu figure 19-24: of two quiet NaNs the third operand's is passed on; QEMU 8.2.2 passes the second's (fixed upstream in e1f1ccb8f0)
+
+# hexagon_hvx
+hexagon_hvx v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w v fission 5.2 "Vector load/store", load-temp: the loaded vector is a source of the packet's other instructions; Fission reads the old register, because the load is the packet's last word
+hexagon_hvx v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w v fission as above, load-current
+hexagon_hvx if_p1_v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w v fission as above, load-current
+hexagon_hvx w0_tmp_vcombine_v2_v4_v3_w_vadd_v0_w_v1_w_v0_v3 v fission as above, `Vdd.tmp=vcombine(Vu,Vv)`
+hexagon_hvx v0_1_vcombine_v2_v4 v qemu 2.1.1 "Unaligned vector pairs": since V69 a pair can be v0:1; QEMU writes one of its registers
+hexagon_hvx v0_1_w_vadd_v2_3_w_v4_5_w v qemu as above
+hexagon_hvx if_p1_v0_1_vcombine_v2_v4 v qemu as above
+hexagon_hvx vhist* refused unsupported a histogram reads and writes the whole register file: a user operation
+hexagon_hvx vwhist* refused unsupported as above
+hexagon_hvx vscatter* refused unsupported scatter is a user operation on memory
+hexagon_hvx if_q1_vscatter* refused unsupported as above
+hexagon_hvx vmem_r8* refused unsupported `:scatter_release`, a user operation

@@ -44,7 +44,7 @@ operation be added only where p-code cannot express it.
    `CALLOTHER`, as before, and an operation outside the set is still refused.
 5. A specification moves to the set with a script of `scripts/sleigh/` and a
    comparison with QEMU or a manual (Hexagon is the first, PowerPC the second,
-   LoongArch the third, s390x the fourth).
+   LoongArch the third, s390x the fourth, HVX the fifth).
 
 Not decided here: operations that touch memory or status, floating-point lanes
 and estimates. They need their own contracts. `fused_multiply_add`,
@@ -70,4 +70,7 @@ and estimates. They need their own contracts. `fused_multiply_add`,
 - s390x (2,264 cases) followed with none: its strings and storage moves are
   loops inside one instruction. The decompiler gives such a loop its own blocks
   when it writes storage or registers; before, its body ran once in the output.
-- Hexagon HVX (about 500 user operations) is the next candidate.
+- Hexagon HVX (vectors of 128 bytes, pairs of 256) followed with none: the
+  operand width was never limited, only the lane. 360 of its 512 user operations
+  are gone; the rest are floating-point forms, for which QEMU 8.2.2 is no
+  reference, histograms, and scatter and gather.

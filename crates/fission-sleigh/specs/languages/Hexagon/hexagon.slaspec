@@ -965,6 +965,7 @@ VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 [
 #
 # Vector Instruction Set (HVX extension)
 #       
+@include "hexagon_hvx_lanes.sinc"
 @include "hexagon_hvx.sinc"
 
 

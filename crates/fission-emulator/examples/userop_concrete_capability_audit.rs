@@ -1076,7 +1076,7 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
             fallback_on_false: false,
             evidence: &[
                 "crates/fission-emulator/src/os/env.rs",
-                "crates/fission-emulator/src/core.rs",
+                "crates/fission-emulator/src/core/init.rs",
                 "crates/fission-sleigh/specs/languages/ARM/ARM.sinc",
                 "crates/fission-sleigh/specs/languages/MIPS/mips.sinc",
                 "crates/fission-emulator/tests/integration/cortex_m_system_registers.rs",
