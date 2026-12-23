@@ -1,4 +1,6 @@
+use crate::midend::builder::state::WholeGraph;
 use crate::midend::ir::MlilPreviewError;
+use crate::midend::pass::whole_graph::commit_unsplit_by_fcs;
 use crate::midend::pass::{AnalysisStore, InvariantBasis, NirFunc, NirPass, PassResult};
 use crate::midend::structuring::irreducible::{compute_fas_virtual_gotos, compute_node_splits};
 use fission_midend_core::ir::{IrInvariant, IrInvariantSet, PassContract};
@@ -167,6 +169,10 @@ impl NirPass for IrreducibleReductionPass {
         );
         let force_linear = !matches!(admission, StructuringAdmissionReason::GraphCollapse);
 
+        if ir.builder.whole_graph == WholeGraph::Wanted {
+            return commit_unsplit_by_fcs(ir).map(|()| PassResult::Changed);
+        }
+
         let mut changed = false;
         if scc_irreducible_count > 0 && !force_linear {
             let block_stmt_counts: Vec<usize> = ir
@@ -258,7 +264,7 @@ fn oracle_enabled(env_present: bool) -> bool {
 /// may intentionally produce worse output** -- measured, forcing DREAM took
 /// `user_name` from GED 3 to 35. It is therefore refused unless the oracle is
 /// also on, so no single misplaced variable can put it on a production run.
-fn forced_driver() -> Option<String> {
+pub(super) fn forced_driver() -> Option<String> {
     forced_driver_from(oracle_mode(), std::env::var(FORCE_VAR).ok())
 }
 

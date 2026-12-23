@@ -16,14 +16,17 @@
 
 use std::rc::Rc;
 
-use fission_midend_core::ir::MlilPreviewError;
-use fission_midend_prehir::{PreHirStmt, PreHirSwitchCase, negate_expr};
+use fission_midend_core::ir::{MlilPreviewError, StmtOrigin};
+use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_expr};
 
+use super::assemble::structure_parts;
 use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term, bits};
-use super::chart::{Config, Outcome, Plan, plan};
+use super::chart::{Config, Outcome, Plan};
 use super::check::{CheckError, check, check_view};
 use super::dispatch::Original;
 use super::emit::{Case, Stmt, materialize};
+use super::loop_form::repeated;
+use super::partition::partition;
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
 use super::view::{
     View, capture, drop_jump_targets, edge_returns, rewrite, shared_returns, successors_agree,
@@ -43,7 +46,7 @@ pub enum HostDecline {
     /// successor and no return (A5).
     /// Carries the block index.
     UnsupportedTerminator(usize),
-    /// Virtual blocks, feedback-arc or irreducible edges (A2).
+    /// Blocks copied, or edges taken out, in front of FCS (A2).
     VirtualOrIrreducible,
     /// Exception landing pads or active switch targets: entries FCS cannot see (A6).
     OutOfBandEntry,
@@ -206,13 +209,14 @@ pub fn preview_by_fcs<H: StructuringHost>(
     })
 }
 
-/// A2: virtual blocks, feedback-arc or irreducible edges.
+/// A2: blocks copied, or edges taken out, in front of FCS. A cycle entered at
+/// several blocks is no reason by itself: [`partition`] cuts it.
 pub(super) fn has_virtual_or_irreducible(host: &impl StructuringHost) -> bool {
     let n = host.block_count();
     let map = host.virtual_block_map();
     let identity =
         map.is_empty() || (map.len() == n && map.iter().enumerate().all(|(i, &v)| i == v));
-    !identity || !host.fas_virtual_edges().is_empty() || !host.irreducible_edges().is_empty()
+    !identity || !host.fas_virtual_edges().is_empty()
 }
 
 /// A6: entries into the function that FCS cannot see.
@@ -254,6 +258,9 @@ fn to_pre_hir(
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }
             Stmt::Return(HostTerm::Leave(stmt)) => out.push(stmt.clone()),
+            Stmt::Loop(body) => out.extend(repeated(to_pre_hir(host, blocks, body)?)),
+            Stmt::Break => out.push(PreHirStmt::Break),
+            Stmt::Continue => out.push(PreHirStmt::Continue),
             Stmt::Return(HostTerm::Cond(..) | HostTerm::Switch(..)) => {
                 unreachable!("a Return statement carries a Ret or Leave terminator")
             }
@@ -310,7 +317,7 @@ fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
                 .collect::<Result<Vec<_>, _>>()
         })
         .map_err(|_| HostDecline::LoweringFailed)?;
-    let cfg = Cfg::new(terms_of(host, &observed)?).map_err(HostDecline::Admission)?;
+    let cfg = Cfg::whole(terms_of(host, &observed)?).map_err(HostDecline::Admission)?;
     if !successors_agree(host, &cfg) {
         return Err(HostDecline::SuccessorMismatch);
     }
@@ -354,7 +361,11 @@ fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, config: &HostConfig) -> 
         Ok(view) => view,
         Err(d) => return HostOutcome::Declined(d),
     };
-    let plan = match plan(&view.cfg, &config.fcs) {
+    let tree = match partition(&view.cfg, config.fcs.max_n) {
+        Ok(tree) => tree,
+        Err(why) => return HostOutcome::Declined(HostDecline::Admission(why)),
+    };
+    let plan = match structure_parts(&view.cfg, &tree, &config.fcs) {
         Outcome::Declined(d) => return HostOutcome::Declined(HostDecline::Admission(d)),
         Outcome::Inconclusive { work } => return HostOutcome::Inconclusive { work },
         Outcome::Closed(p) => p,
@@ -379,19 +390,24 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
     run_attempt(host, config, true)
 }
 
-/// Whether the view of `cfg` is certain to exceed the planner's size limit.
-/// Every edge into a shared `return` may take its own, which removes at most
-/// the join, and a decision reached from one other decision only may fold into
-/// it, so lowering anything for a larger function would be wasted.
+/// Whether some region of the view of `cfg` is sure to exceed the planner's size
+/// limit. Every edge into a shared `return` may take its own, which removes at
+/// most the join, and a decision reached from one other decision only may fold
+/// into it, so lowering anything for a larger function would be wasted.
 fn too_large(cfg: &Cfg, config: &HostConfig) -> Option<Decline> {
-    let (n, max) = (cfg.n(), config.fcs.max_n);
+    let max = config.fcs.max_n;
+    let n = match partition(cfg, max) {
+        Ok(tree) => tree.largest(),
+        Err(why) => return Some(why),
+    };
     let may_fold = |&b: &usize| {
         let mut preds = bits(cfg.pred(b));
         let above = (preds.next(), preds.next());
         cfg.term(b).is_decision() && matches!(above, (Some(p), None) if cfg.term(p).is_decision())
     };
     let foldable = (0..cfg.n()).filter(may_fold).count();
-    (n - shared_returns(cfg) - foldable > max).then_some(Decline::TooLargeForMode { n, max })
+    let shrunk = n.saturating_sub(shared_returns(cfg) + foldable);
+    (shrunk > max).then_some(Decline::TooLargeForMode { n, max })
 }
 
 /// The attempt itself. `commit` picks the fork that keeps its host state on

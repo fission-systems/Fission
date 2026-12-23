@@ -7,6 +7,7 @@
 use super::*;
 use crate::PcodeBasicBlock;
 use crate::midend::builder::materialize::test_support::test_options;
+use crate::midend::builder::state::WholeGraph;
 use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 
 fn reg(offset: u64, size: u32) -> Varnode {
@@ -142,7 +143,7 @@ fn cmov_with_inner_branch() -> PcodeFunction {
 fn a_cmov_default_survives_the_join_select() {
     let pcode = cmov_with_inner_branch();
     let options = test_options();
-    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::No);
     let function = builder.build_hir_pass("cmov_merge", 0x1000).expect("build");
     let body = format!("{:?}", function.body);
     // The join reads `rax` from the guarded `rdi + 28` write as well as the
@@ -247,7 +248,7 @@ fn cmov_then_add_after_a_predecessor() -> PcodeFunction {
 fn a_return_after_a_cmov_reads_the_guarded_variable() {
     let pcode = cmov_then_add_after_a_predecessor();
     let options = test_options();
-    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::No);
     let function = builder.build_hir_pass("cmov_ret", 0x1000).expect("build");
     let text = format!("{:?}", function.body);
     // The cmov block's return (the first one): it must read the variable the

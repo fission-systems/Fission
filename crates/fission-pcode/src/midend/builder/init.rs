@@ -1,4 +1,5 @@
-use super::state::{BuilderCacheMap, BuilderCacheSet};
+use super::definition_index::{DefinitionIndex, count_uses};
+use super::state::{BuilderCacheMap, BuilderCacheSet, WholeGraph};
 use super::*;
 use fission_loader::loader::LoadedBinary;
 
@@ -119,7 +120,7 @@ pub(super) fn call_result_definition_varnodes(
 /// every call a definition of both made an integer call's result the
 /// definition of `s0`/`d0` too, and on AArch64 the function's own `return s0`
 /// read the integer call instead (`return x0`).
-fn call_result_read_as_float(
+pub(super) fn call_result_read_as_float(
     pcode: &PcodeFunction,
     block_idx: usize,
     op_idx: usize,
@@ -173,96 +174,24 @@ impl<'a> PreviewBuilder<'a> {
         options: &'a MlilPreviewOptions,
         type_context: Option<&'a PreviewTypeContext>,
     ) -> Self {
-        Self::new_with_binary(pcode, options, None, type_context)
+        Self::new_with_binary(pcode, options, None, type_context, WholeGraph::No)
     }
 
+    /// `whole_graph` keeps every edge the p-code has. Otherwise the edges that
+    /// make a graph irreducible are left out, with the values they carry.
     pub(crate) fn new_with_binary(
         pcode: &'a PcodeFunction,
         options: &'a MlilPreviewOptions,
         binary: Option<&'a LoadedBinary>,
         type_context: Option<&'a PreviewTypeContext>,
+        whole_graph: WholeGraph,
     ) -> Self {
-        let mut defs = HashMap::default();
-        let mut def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>> = HashMap::default();
-        let mut block_defs = Vec::with_capacity(pcode.blocks.len());
-        let mut use_counts: HashMap<VarnodeKey, usize> = HashMap::default();
-        for block in &pcode.blocks {
-            for op in &block.ops {
-                for input in &op.inputs {
-                    if input.is_constant {
-                        continue;
-                    }
-                    *use_counts.entry(VarnodeKey::from(input)).or_insert(0) += 1;
-                }
-            }
-        }
-        // SLEIGH models a call as a transfer, not a definition: `Call` carries
-        // the target and declares no output. Which register holds the result
-        // is a fact of the calling convention, and until it is stated here a
-        // read of that register after the call resolves to the last definition
-        // *before* it.
-        //
-        // At `-O0` that is wrong in one specific, very common way. Arguments
-        // are staged through the return register (`lea RAX, [..]; mov RSI,
-        // RAX`), so the definition standing when the call returns is an
-        // argument. Measured before this: `stat("/run/initctl", &s) < 0`
-        // lowered to `if (__buf < 0)` and `unlink(p) < 0` to `if (__name <
-        // 0)`, while an argument-less `getpid() < 0` was right -- there being
-        // no earlier definition to find.
-        let (primary_result_registers, float_result_registers) =
-            call_result_definition_varnodes(pcode, options);
-        for (block_idx, block) in pcode.blocks.iter().enumerate() {
-            let mut block_def_map: HashMap<VarnodeKey, Vec<usize>> = HashMap::default();
-            for (op_idx, op) in block.ops.iter().enumerate() {
-                let record =
-                    |key: VarnodeKey,
-                     block_def_map: &mut HashMap<VarnodeKey, Vec<usize>>,
-                     def_sites: &mut HashMap<VarnodeKey, Vec<DefSite<'a>>>,
-                     defs: &mut HashMap<VarnodeKey, DefSite<'a>>| {
-                        let site = DefSite {
-                            block_idx,
-                            op_idx,
-                            _marker: std::marker::PhantomData,
-                        };
-                        block_def_map.entry(key.clone()).or_default().push(op_idx);
-                        def_sites.entry(key.clone()).or_default().push(site);
-                        defs.insert(key, site);
-                    };
-                if let Some(output) = &op.output {
-                    record(
-                        VarnodeKey::from(output),
-                        &mut block_def_map,
-                        &mut def_sites,
-                        &mut defs,
-                    );
-                } else if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                    && !op_is_lifted_return(block, op_idx)
-                {
-                    let float_result = call_result_read_as_float(
-                        pcode,
-                        block_idx,
-                        op_idx,
-                        &float_result_registers,
-                        &primary_result_registers,
-                    );
-                    let registers = primary_result_registers.iter().chain(
-                        float_result
-                            .then_some(float_result_registers.iter())
-                            .into_iter()
-                            .flatten(),
-                    );
-                    for vn in registers {
-                        record(
-                            VarnodeKey::from(vn),
-                            &mut block_def_map,
-                            &mut def_sites,
-                            &mut defs,
-                        );
-                    }
-                }
-            }
-            block_defs.push(block_def_map);
-        }
+        let use_counts = count_uses(pcode);
+        let DefinitionIndex {
+            defs,
+            def_sites,
+            block_defs,
+        } = DefinitionIndex::of(pcode, options);
         let address_to_index = build_address_to_index_map(pcode);
         let block_target_keys = build_block_target_keys(pcode);
         let target_key_to_index: HashMap<u64, usize> = block_target_keys
@@ -303,7 +232,10 @@ impl<'a> PreviewBuilder<'a> {
         let mut dom_tree = crate::midend::structuring::DomTree::analyze(&successors, &predecessors);
         let cfg_analysis =
             crate::midend::structuring::CfgAnalysis::analyze(&successors, &predecessors);
-        let irreducible_edges = cfg_analysis.irreducible_edges(&dom_tree);
+        let irreducible_edges = match whole_graph {
+            WholeGraph::No => cfg_analysis.irreducible_edges(&dom_tree),
+            WholeGraph::Wanted | WholeGraph::Structured => HashSet::default(),
+        };
 
         let loop_bodies = crate::midend::structuring::loop_analysis::LoopBody::identify_loops(
             &successors,
@@ -440,6 +372,7 @@ impl<'a> PreviewBuilder<'a> {
             cfg_facts,
             dom_tree,
             irreducible_edges,
+            whole_graph,
             virtual_block_map: Vec::new(),
             loop_bodies,
             extra_absorbed_members: Vec::new(),

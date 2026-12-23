@@ -51,7 +51,7 @@ mod tests {
     }
 
     #[test]
-    fn recovered_switch_case_values_ignore_incomplete_proof_payload() {
+    fn recovered_switch_case_values_keep_the_labels_of_an_incomplete_proof() {
         let proof = proof_with_cases(
             vec![(0, 0x1100), (1, 0x1200)],
             2,
@@ -60,8 +60,10 @@ mod tests {
         );
         let (cases, used_proof_payload) =
             recovered_switch_case_values(&[0x1100, 0x1200], Some(0x1300), 7, Some(&proof));
+        // Not a proof the structurer may build arms from, but its labels are
+        // the only ones known: numbering the targets would invent them.
         assert!(!used_proof_payload);
-        assert_eq!(cases, vec![(7, 0x1100), (8, 0x1200)]);
+        assert_eq!(cases, vec![(0, 0x1100), (1, 0x1200)]);
     }
 
     #[test]

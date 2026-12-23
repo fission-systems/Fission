@@ -371,6 +371,7 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
                 check_region(a);
                 check_region(b);
             }
+            Region::Loop { .. } => unreachable!("a region's own certificate has no loop"),
         }
     }
     for cfg in [t01(), t02(), t03(), s01(), s02()] {
@@ -638,6 +639,7 @@ fn relabel(rng: &mut Rng, terms: &[Term]) -> Vec<Term> {
             Term::Cond(x, y) => Term::Cond(perm[x], perm[y]),
             Term::Switch(set) => switch_to(&bits(set).map(|x| perm[x]).collect::<Vec<_>>()),
             Term::Ret => Term::Ret,
+            Term::Loop { .. } => unreachable!("a block is no loop"),
         };
     }
     out
@@ -829,6 +831,7 @@ fn mutate(r: &Region, rng: &mut Rng) -> Region {
                 Region::Sequence(a2, b2)
             }
         }
+        Region::Loop { .. } => unreachable!("a graph without a cycle has no loop"),
     }
 }
 
@@ -837,7 +840,7 @@ fn toggle_exit(exit: &Exit, block: usize, slot: u8) -> Exit {
     let e = Edge { src: block, slot };
     match exit {
         Exit::Fallthrough(_) => Exit::Goto(e),
-        Exit::Goto(_) => Exit::Fallthrough(e),
+        _ => Exit::Fallthrough(e),
     }
 }
 

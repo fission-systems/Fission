@@ -22,10 +22,47 @@ impl Edge {
 }
 
 /// How an edge leaves a region (RFC §3).
+///
+/// The certificate of one region has `Goto` for every jump; the certificate of
+/// the function ([`super::assemble`]) says which of them are the `break` or
+/// `continue` of the innermost loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Fallthrough(Edge),
     Goto(Edge),
+    Break(Edge),
+    Continue(Edge),
+}
+
+/// Where control goes when a loop is left by `break`: a statement behind the
+/// loop, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// To whatever is next in the text.
+    Flow,
+    Goto(usize),
+    /// These two belong to the loop around.
+    Break,
+    Continue,
+}
+
+impl Exit {
+    /// The jump, if there is one.
+    fn write_canon(self, s: &mut String) {
+        let e = match self {
+            Exit::Fallthrough(_) => return,
+            Exit::Goto(e) => e,
+            Exit::Break(e) => {
+                s.push('b');
+                e
+            }
+            Exit::Continue(e) => {
+                s.push('c');
+                e
+            }
+        };
+        e.write_canon(s);
+    }
 }
 
 /// One arm of a `Conditional` or a `Switch`. The edge a nested arm realizes is
@@ -79,6 +116,13 @@ pub enum Region {
         arms: Vec<Arm>,
     },
     Sequence(Rc<Region>, Rc<Region>),
+    /// `while (1) { body }`. The body starts at the block every round starts
+    /// at, and its end leads there. Only in the certificate of a function: in a
+    /// region's own, a loop is a node like any other.
+    Loop {
+        body: Rc<Region>,
+        after: After,
+    },
 }
 
 impl Region {
@@ -89,6 +133,7 @@ impl Region {
             Region::Return(b) => *b,
             Region::Conditional { block, .. } | Region::Switch { block, .. } => *block,
             Region::Sequence(a, _) => a.entry(),
+            Region::Loop { body, .. } => body.entry(),
         }
     }
 
@@ -104,11 +149,9 @@ impl Region {
             Region::Basic { block, exit } => {
                 let _ = match exit {
                     Exit::Fallthrough(_) => write!(s, "B{block}"),
-                    Exit::Goto(_) => write!(s, "G{block}"),
+                    _ => write!(s, "G{block}"),
                 };
-                if let Exit::Goto(e) = exit {
-                    e.write_canon(s);
-                }
+                exit.write_canon(s);
             }
             Region::Return(b) => {
                 let _ = write!(s, "R{b}");
@@ -135,6 +178,16 @@ impl Region {
                 b.write_canon(s);
                 s.push(')');
             }
+            Region::Loop { body, after } => {
+                s.push_str("L(");
+                body.write_canon(s);
+                let _ = match after {
+                    After::Flow => write!(s, ")"),
+                    After::Goto(to) => write!(s, ",>{to})"),
+                    After::Break => write!(s, ",b)"),
+                    After::Continue => write!(s, ",c)"),
+                };
+            }
         }
     }
 
@@ -146,7 +199,7 @@ impl Region {
                 s.push('}');
             }
             Arm::Transfer(Exit::Fallthrough(_)) => s.push('~'),
-            Arm::Transfer(Exit::Goto(e)) => e.write_canon(s),
+            Arm::Transfer(exit) => exit.write_canon(s),
         }
     }
 
@@ -160,6 +213,7 @@ impl Region {
                 arms.iter().fold(1 << block, |own, arm| own | arm.own())
             }
             Region::Sequence(a, b) => a.own() | b.own(),
+            Region::Loop { body, .. } => body.own(),
         }
     }
 }

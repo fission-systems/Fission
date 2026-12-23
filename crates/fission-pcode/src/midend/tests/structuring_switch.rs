@@ -811,8 +811,11 @@ fn test_direct_switch_dispatcher_with_join() {
     let code =
         render_mechanical_preview(&func, "direct_switch", 0x6000, &opts).expect("preview render");
     assert!(code.contains("switch ("));
-    assert!(code.contains("case 1:"));
-    assert!(code.contains("case 2:"));
+    // There is no table here, so no value is known for any arm: each is
+    // labelled with the address the jump takes.
+    assert!(code.contains("case 24608:"), "{code}");
+    assert!(code.contains("case 24624:"), "{code}");
+    assert!(!code.contains("case 1:"), "{code}");
     assert!(code.contains("default:"));
     assert!(!code.contains("__fission_branchind("));
     assert!(!code.contains("goto block_6040"));

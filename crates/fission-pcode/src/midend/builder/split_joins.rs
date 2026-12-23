@@ -31,6 +31,7 @@ use super::inline_selects::{replace_selects, replace_selects_in_body};
 use super::join_web::{JoinWebCheckpoint, join_web_diag_enabled, reads_before_assignment};
 use super::merge_selects::{SelectRepairs, stmt_address};
 use super::stale_reads::StaleReadRepairs;
+use super::state::WholeGraph;
 use super::*;
 use fission_midend_prehir::util::var_rename::{rename_var_in_expr, rename_vars_in_stmts};
 use fission_midend_structuring::guarded_tail_pure::{slice_defines_var, stmt_defines_var};
@@ -566,6 +567,7 @@ impl<'a> PreviewBuilder<'a> {
             self.options,
             self.binary,
             self.type_context,
+            WholeGraph::No,
         );
         let name = self.current_function_name.as_deref()?;
         builder.run_prelude(name, address).ok()?;

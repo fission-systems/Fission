@@ -8,7 +8,7 @@ use crate::cleanup::{cleanup_redundant_labels_protecting, finalize_structured_bo
 use crate::guarded_tail::{
     discover_guarded_tail_candidates, promote_guarded_tail_regions_until_stable,
 };
-use crate::helpers::{block_label, ordinal_goto_cases, recovered_switch_case_values};
+use crate::helpers::{block_label, goto_cases, ordinal_goto_cases, recovered_switch_case_values};
 use crate::host::StructuringHost;
 use crate::linear_types::{LinearExit, LoweredTerminator};
 use crate::regions::EmitReadyDecision;
@@ -315,15 +315,13 @@ pub fn build_linear_multiblock_body(
                     && EmitReadyDecision::from_dispatcher_proof(Some(proof)).emit_ready
                 {
                     host.bump_proof_payload_direct_emit();
-                    proof
-                        .recovered_cases
-                        .iter()
-                        .filter(|(_, target)| Some(*target) != default_target)
-                        .map(|(value, target)| PreHirSwitchCase {
-                            values: vec![*value],
-                            body: std::rc::Rc::new(vec![PreHirStmt::Goto(block_label(*target))]),
-                        })
-                        .collect()
+                    goto_cases(
+                        proof
+                            .recovered_cases
+                            .iter()
+                            .copied()
+                            .filter(|(_, target)| Some(*target) != default_target),
+                    )
                 } else {
                     ordinal_goto_cases(&targets, default_target, min_val)
                 };

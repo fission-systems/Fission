@@ -1027,6 +1027,9 @@ impl<'a> PreviewBuilder<'a> {
         // Entries a range check proves. The check bounds the selector, so the table
         // is exactly that long; the cap only guards against a garbage bound.
         const MAX_PROVEN_JUMP_TABLE_CASES: u64 = 1 << 16;
+        // Entries read with no proven bound; a table longer than this is not
+        // taken at all.
+        const MAX_UNBOUNDED_JUMP_TABLE_CASES: u64 = 4096;
 
         let binary = self.binary?;
         let selector =
@@ -1064,30 +1067,46 @@ impl<'a> PreviewBuilder<'a> {
             )
         });
         let max_selector = match (direct_bound, alias_family_bound) {
-            (Some(direct), Some(alias_family)) => direct.max(alias_family),
-            (Some(bound), None) | (None, Some(bound)) => bound,
-            (None, None) => return None,
+            (Some(direct), Some(alias_family)) => Some(direct.max(alias_family)),
+            (bound, other) => bound.or(other),
         };
         if preview_builder_diag_enabled() {
             eprintln!(
-                "[DIAG] branchind_switch_bound block=0x{:x} normalized_selector={} max_selector={} min={}",
+                "[DIAG] branchind_switch_bound block=0x{:x} normalized_selector={} max_selector={:?} min={}",
                 self.block_start_address(idx),
                 print_prehir_expr(&normalized_selector),
                 max_selector,
                 selector.min_val
             );
         }
-        let proven_case_count = max_selector
-            .saturating_add(1)
-            .min(MAX_PROVEN_JUMP_TABLE_CASES);
-        if proven_case_count < 2 || selector.entry_size == 0 {
+        let proven_case_count =
+            max_selector.map(|max| max.saturating_add(1).min(MAX_PROVEN_JUMP_TABLE_CASES));
+        if proven_case_count.is_some_and(|count| count < 2) || selector.entry_size == 0 {
+            return None;
+        }
+        // Without a range check the table's length is not proven. It is then
+        // read while its entries lead to the blocks the lifter wired the
+        // dispatch to, which came from reading this same table.
+        let wired: BTreeSet<u64> = self.pcode.blocks[self.pcode_block_idx(idx)]
+            .successors
+            .iter()
+            .map(|&succ| self.block_target_key(succ as usize))
+            .collect();
+        if proven_case_count.is_none() && wired.is_empty() {
             return None;
         }
 
-        // A table of narrow scaled offsets is not read here (see
-        // `wide_entry_width`). The emulator fallback runs the dispatch itself
-        // for each index, which reads any entry width the code does.
-        let entry_width = selector.wide_entry_width(u64::from(self.options.pointer_size.max(1)))?;
+        // A narrow entry is a scaled offset from the base, a wide one an
+        // address or a displacement. A narrow table is read only as far as a
+        // proven bound: the padding after it decodes to the base too.
+        let narrow = selector.narrow_entry;
+        if narrow.is_some() && proven_case_count.is_none() {
+            return None;
+        }
+        let entry_width = match narrow {
+            Some(entry) => usize::try_from(entry.width).ok()?,
+            None => selector.wide_entry_width(u64::from(self.options.pointer_size.max(1)))?,
+        };
         let little_endian = binary.is_little_endian();
         let decode_modes = branchind_decode_modes(
             selector.relative_entries,
@@ -1101,23 +1120,43 @@ impl<'a> PreviewBuilder<'a> {
         for (decode_mode, relative_entries, relative_base) in decode_modes {
             let mut recovered_cases = Vec::new();
             let mut unique_targets = Vec::new();
-            for ordinal in 0..MAX_JUMP_TABLE_CASES.max(proven_case_count) {
+            let limit = match proven_case_count {
+                Some(count) if narrow.is_some() => count,
+                Some(count) => MAX_JUMP_TABLE_CASES.max(count),
+                None => MAX_UNBOUNDED_JUMP_TABLE_CASES,
+            };
+            let proven = proven_case_count.unwrap_or(0);
+            let mut ran_to_limit = true;
+            for ordinal in 0..limit {
                 let Some(entry_addr) = selector
                     .table_base
                     .checked_add(ordinal.saturating_mul(selector.entry_size))
                 else {
+                    ran_to_limit = false;
                     break;
                 };
-                if ordinal >= proven_case_count && self.address_to_index.contains_key(&entry_addr) {
+                if ordinal >= proven && self.address_to_index.contains_key(&entry_addr) {
+                    ran_to_limit = false;
                     break;
                 }
                 let Some(raw) = binary.get_bytes(entry_addr, entry_width) else {
+                    ran_to_limit = false;
                     break;
                 };
-                let Some(target_addr) =
-                    decode_jump_table_target(&raw, little_endian, relative_entries, relative_base)
-                else {
-                    if ordinal >= proven_case_count {
+                let decoded = match narrow {
+                    Some(entry) => relative_base
+                        .filter(|_| relative_entries)
+                        .and_then(|base| entry.target(&raw, little_endian, base)),
+                    None => decode_jump_table_target(
+                        &raw,
+                        little_endian,
+                        relative_entries,
+                        relative_base,
+                    ),
+                };
+                let Some(target_addr) = decoded else {
+                    if ordinal >= proven {
+                        ran_to_limit = false;
                         break;
                     }
                     continue;
@@ -1127,12 +1166,17 @@ impl<'a> PreviewBuilder<'a> {
                     &self.address_to_index,
                     target_addr,
                 ) else {
-                    if ordinal >= proven_case_count {
+                    if ordinal >= proven {
+                        ran_to_limit = false;
                         break;
                     }
                     continue;
                 };
                 let target = self.block_target_key(target_idx);
+                if proven_case_count.is_none() && !wired.contains(&target) {
+                    ran_to_limit = false;
+                    break;
+                }
                 recovered_cases.push((selector.min_val + ordinal as i64, target));
                 if !unique_targets.contains(&target) {
                     unique_targets.push(target);
@@ -1141,7 +1185,14 @@ impl<'a> PreviewBuilder<'a> {
             if unique_targets.len() < 2 || recovered_cases.len() < 2 {
                 continue;
             }
-            let selector_cardinality = (proven_case_count as usize).max(recovered_cases.len());
+            // An unproven table is taken only when it ended and accounts for
+            // every block the dispatch is wired to.
+            if proven_case_count.is_none() && (ran_to_limit || unique_targets.len() != wired.len())
+            {
+                continue;
+            }
+            let selector_cardinality =
+                (proven_case_count.unwrap_or(0) as usize).max(recovered_cases.len());
             let candidate = InferredJumpTableTargets {
                 unique_targets,
                 recovered_cases,
@@ -1681,14 +1732,38 @@ impl<'a> PreviewBuilder<'a> {
         selector_alias: &Varnode,
         min_val: i64,
     ) -> Option<u64> {
-        let selector_family = (selector_alias.space_id, selector_alias.offset);
+        let source = self.copy_source_in_block(idx, selector_alias);
+        let families = [selector_alias, &source].map(|vn| (vn.space_id, vn.offset));
         self.infer_bound_across_predecessors(idx, min_val, |this, pred_idx, _cond, on_true| {
-            this.extract_selector_upper_bound_from_predicate_family(
-                pred_idx,
-                selector_family,
-                on_true,
-            )
+            families.into_iter().find_map(|family| {
+                this.extract_selector_upper_bound_from_predicate_family(pred_idx, family, on_true)
+            })
         })
+    }
+
+    /// What `alias` was copied from inside block `idx`. The table load indexes
+    /// with the copy; a range check in front of the block compared the source.
+    fn copy_source_in_block(&self, idx: usize, alias: &Varnode) -> Varnode {
+        let block = &self.pcode.blocks[self.pcode_block_idx(idx)];
+        let mut current = alias.clone();
+        for op in block.ops.iter().rev() {
+            let defines_current = op.output.as_ref().is_some_and(|out| {
+                out.space_id == current.space_id && out.offset == current.offset
+            });
+            if !defines_current {
+                continue;
+            }
+            current = match (op.opcode, op.inputs.as_slice()) {
+                (PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt, [source]) => {
+                    source.clone()
+                }
+                (PcodeOpcode::IntLeft, [source, by]) if const_offset(by) == Some(0) => {
+                    source.clone()
+                }
+                _ => break,
+            };
+        }
+        current
     }
 
     pub(super) fn extract_selector_upper_bound_from_predicate_family(
@@ -2135,8 +2210,9 @@ pub(super) fn indirect_branches_own_their_successors(
 #[cfg(test)]
 mod tests {
     use super::indirect_branches_own_their_successors;
-    use crate::midend::builder::PreviewBuilder;
+    use crate::midend::builder::{LoweredTerminator, PreviewBuilder};
     use crate::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
 
     fn block(index: u32, opcode: PcodeOpcode, successors: Vec<u32>) -> PcodeBasicBlock {
         let address = 0x1000 + u64::from(index) * 0x10;
@@ -2214,6 +2290,120 @@ mod tests {
         let mut detached = dispatch_and_another(vec![4]);
         detached.blocks[0].successors.clear();
         assert!(!indirect_branches_own_their_successors(&detached, 0));
+    }
+
+    const TABLE: u64 = 0x2000;
+
+    /// Read-only data at `TABLE`: a relative table of `targets`.
+    fn image_of_a_table(targets: &[u64]) -> LoadedBinary {
+        let entry = |target: &u64| (target.wrapping_sub(TABLE) as u32).to_le_bytes();
+        let bytes: Vec<u8> = targets.iter().flat_map(entry).collect();
+        let size = bytes.len() as u64;
+        LoadedBinaryBuilder::new("table.elf".to_string(), DataBuffer::Heap(bytes))
+            .format("ELF64")
+            .is_64bit(true)
+            .add_section(SectionInfo {
+                name: ".rodata".to_string(),
+                virtual_address: TABLE,
+                virtual_size: size,
+                file_offset: 0,
+                file_size: size,
+                is_executable: false,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("test image")
+    }
+
+    /// `shr rdi, 8; lea rax, [table]; movsxd rcx, [rax+rdi*4]; add rcx, rax;
+    /// jmp rcx`, with no range check, wired to the returns at 0x1020 and 0x1030.
+    /// The shift keeps small values of `rdi` on the first entry, so running the
+    /// block over them does not show the table.
+    fn unbounded_relative_dispatch() -> PcodeFunction {
+        let reg = |offset, size| Varnode {
+            space_id: 4,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let cst = |value| Varnode::constant(value, 8);
+        let (rax, rcx, rdi) = (reg(0, 8), reg(8, 8), reg(0x38, 8));
+        let (scaled, slot) = (reg(0x900, 8), reg(0x910, 8));
+        let index = reg(0x940, 8);
+        let (entry, wide) = (reg(0x920, 4), reg(0x930, 8));
+        let steps = [
+            (PcodeOpcode::IntRight, &index, vec![rdi, cst(8)]),
+            (PcodeOpcode::Copy, &rax, vec![cst(TABLE as i64)]),
+            (PcodeOpcode::IntMult, &scaled, vec![index.clone(), cst(4)]),
+            (
+                PcodeOpcode::IntAdd,
+                &slot,
+                vec![rax.clone(), scaled.clone()],
+            ),
+            (PcodeOpcode::Load, &entry, vec![cst(0), slot.clone()]),
+            (PcodeOpcode::IntSExt, &wide, vec![entry.clone()]),
+            (PcodeOpcode::IntAdd, &rcx, vec![wide.clone(), rax.clone()]),
+        ];
+        let mut pcode = dispatch_and_another(vec![4]);
+        let mut jump = pcode.blocks[0].ops.remove(0);
+        jump.inputs = vec![rcx.clone()];
+        jump.seq_num = steps.len() as u32;
+        let ops = steps.into_iter().zip(0..);
+        pcode.blocks[0].ops = ops
+            .map(|((opcode, output, inputs), seq_num)| PcodeOp {
+                seq_num,
+                opcode,
+                output: Some(output.clone()),
+                inputs,
+                ..jump.clone()
+            })
+            .collect();
+        pcode.blocks[0].ops.push(jump);
+        pcode
+    }
+
+    /// The labels of the dispatch in block 0, given a table of `entries`.
+    fn case_labels(entries: &[u64]) -> Vec<(i64, u64)> {
+        let pcode = unbounded_relative_dispatch();
+        let options = crate::midend::builder::MlilPreviewOptions {
+            sections: vec![(TABLE, TABLE + 4 * entries.len() as u64)],
+            pointer_size: 8,
+            is_64bit: true,
+            ..Default::default()
+        };
+        let image = image_of_a_table(entries);
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.binary = Some(&image);
+        match builder.lower_block_terminator(0).expect("terminator") {
+            LoweredTerminator::Switch {
+                proof: Some(proof), ..
+            } => proof.recovered_cases,
+            other => panic!("expected a switch, got {other:?}"),
+        }
+    }
+
+    /// With no range check the labels still come from the table: the entries
+    /// are read while they lead to the blocks the dispatch is wired to. The
+    /// block named twice gets both of its values.
+    #[test]
+    fn a_table_with_no_range_check_labels_cases_by_its_entries() {
+        let (two, three, nowhere) = (0x1020, 0x1030, 0x1888);
+        assert_eq!(
+            case_labels(&[three, two, three, nowhere]),
+            vec![(0, three), (1, two), (2, three)]
+        );
+    }
+
+    /// A table that does not lead to every wired block is not this dispatch's,
+    /// and no value is known for any block. Each is labelled with the address
+    /// the jump would have to take, never with its place among the successors.
+    #[test]
+    fn a_dispatch_with_no_readable_table_is_labelled_by_target_address() {
+        let (three, nowhere) = (0x1030, 0x1888);
+        let labels = case_labels(&[three, three, nowhere]);
+        assert_eq!(labels, vec![(0x1020, 0x1020), (0x1030, 0x1030)]);
     }
 
     #[test]

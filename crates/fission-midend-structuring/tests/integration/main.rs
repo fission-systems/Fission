@@ -12,6 +12,8 @@
 //!   comparisons and tables they stand for;
 //! - `fcs_host`: the FCS host adapter over a mock `StructuringHost`
 //!   (admission, decline, emission, and an interpreter-based trace check);
+//! - `fcs_loops`: FCS on graphs with cycles, its output run next to a walk over
+//!   the graph;
 //! - `virtual_goto_soundness`: regression tests for virtualized `Cond` and
 //!   `Fallthrough` edges across `collapse_driver` and `reaching_driver`.
 
@@ -19,4 +21,5 @@ mod collapse_graph_property;
 mod fcs;
 mod fcs_dispatch;
 mod fcs_host;
+mod fcs_loops;
 mod virtual_goto_soundness;

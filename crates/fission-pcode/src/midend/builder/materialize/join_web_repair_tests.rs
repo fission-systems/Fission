@@ -10,6 +10,7 @@ use crate::midend::builder::join_web::{
     JoinWebDecline, JoinWebPlacement, JoinWebRepairFailure, JoinWebSeed, unassigned_temp_reads,
 };
 use crate::midend::builder::materialize::test_support::test_options;
+use crate::midend::builder::state::WholeGraph;
 use crate::midend::support::LoweringSite;
 use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 
@@ -212,11 +213,11 @@ fn name_webs(builder: &mut PreviewBuilder<'_>) -> Result<PreHirFunction, MlilPre
 
 fn runs(pcode: &PcodeFunction) -> Runs {
     let options = options();
-    let mut first = PreviewBuilder::new_with_binary(pcode, &options, None, None);
+    let mut first = PreviewBuilder::new_with_binary(pcode, &options, None, None, WholeGraph::No);
     let first_hir = first
         .build_hir_pass("join_web", 0x1000)
         .expect("first pass");
-    let mut last = PreviewBuilder::new_with_binary(pcode, &options, None, None);
+    let mut last = PreviewBuilder::new_with_binary(pcode, &options, None, None, WholeGraph::No);
     let last_hir = name_webs(&mut last).expect("final pass");
     Runs {
         first: first_hir,
@@ -584,7 +585,7 @@ fn declined_edge_copy_a_phi_operand_is_not_coalesced_with_its_output() {
     // naming it would need a copy on an edge, and no statement may be added.
     let pcode = three_arm_join_before_last_write();
     let options = options();
-    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::No);
     builder
         .build_hir_pass("join_web", 0x1000)
         .expect("first pass");
@@ -691,12 +692,12 @@ fn reevaluated_across_a_later_write() -> PcodeFunction {
 fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
     let pcode = reevaluated_across_a_later_write();
     let options = options();
-    let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::No);
     first
         .build_hir_pass("join_web", 0x1000)
         .expect("first pass");
     let seed = first.join_web.repair.take().expect("a repairable web");
-    let mut fresh = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    let mut fresh = PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::No);
     fresh.join_web.seed = Some(std::rc::Rc::new(seed.clone()));
     // A rebuild that already fails a check stops lowering and returns an
     // error; the placements and leaks it recorded are what the tests read.
@@ -855,12 +856,12 @@ fn join_reader_is_a_call_argument() -> PcodeFunction {
 fn rebuilt_builder(pcode: &PcodeFunction) -> (PreviewBuilder<'static>, JoinWebSeed) {
     let options: &'static MlilPreviewOptions = Box::leak(Box::new(options()));
     let pcode: &'static PcodeFunction = Box::leak(Box::new(pcode.clone()));
-    let mut first = PreviewBuilder::new_with_binary(pcode, options, None, None);
+    let mut first = PreviewBuilder::new_with_binary(pcode, options, None, None, WholeGraph::No);
     first
         .build_hir_pass("join_web", 0x1000)
         .expect("first pass");
     let seed = first.join_web.repair.take().expect("a repairable web");
-    let mut fresh = PreviewBuilder::new_with_binary(pcode, options, None, None);
+    let mut fresh = PreviewBuilder::new_with_binary(pcode, options, None, None, WholeGraph::No);
     fresh.join_web.seed = Some(std::rc::Rc::new(seed.clone()));
     // A rebuild that already fails a check stops lowering and returns an
     // error; the placements and leaks it recorded are what the tests read.
@@ -1106,7 +1107,7 @@ fn a_merge_select_lowered_past_a_later_write_declines_the_rebuild() {
     );
     // The same decision through the production entry point.
     let opts = options();
-    let mut builder = PreviewBuilder::new_with_binary(&pcode, &opts, None, None);
+    let mut builder = PreviewBuilder::new_with_binary(&pcode, &opts, None, None, WholeGraph::No);
     builder.build_hir("join_web", 0x1000).expect("final pass");
     assert!(
         builder.join_web.applied.is_empty(),
@@ -1282,7 +1283,8 @@ fn prepare_six_rejects_a_snapshot_reader_by_name_before_terminator_lowering() {
 
     for (name, expected) in [("independent_condition", true), ("lr", false)] {
         let previous_origins = take_register_origins();
-        let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+        let mut first =
+            PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::No);
         let mut checkpoint = None;
         first
             .build_hir_pass_with_checkpoint("join_web", 0x1000, &mut checkpoint)
@@ -1652,7 +1654,7 @@ fn build_under_budget(
         normalize: u64::MAX,
         render: u64::MAX,
     });
-    let mut builder = PreviewBuilder::new_with_binary(pcode, &options, None, None);
+    let mut builder = PreviewBuilder::new_with_binary(pcode, &options, None, None, WholeGraph::No);
     let result = with_work_scope(meter.clone(), || name_webs(&mut builder));
     (result, meter, builder.telemetry.materialization.clone())
 }
@@ -1793,7 +1795,7 @@ fn the_raw_prepass_build_is_not_repaired() {
     let options = options();
     let raw = crate::midend::build_raw_hir(&pcode, "join_web", 0x1000, &options, None, None)
         .expect("raw build");
-    let mut plain = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    let mut plain = PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::No);
     let first = plain.build_hir_pass("join_web", 0x1000).expect("first");
     assert_eq!(raw, first, "the raw build is the first lowering");
     assert_ne!(

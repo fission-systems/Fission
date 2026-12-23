@@ -217,40 +217,62 @@ fn a_flag_intrinsic_keeps_computing_at_the_narrow_width() {
     );
 }
 
-#[test]
-fn a_widening_cast_reads_the_extension_the_declared_type_gives() {
-    // `(long long)narrow` extends by the declared (unsigned) type of the
-    // narrow variable. The signed 32-bit table read assigned to it would be
-    // sign-extended in the wide storage, so the assignment is made explicit.
+/// `if ((to)temp_narrow != 0)`, with `temp_narrow` declared `declared` and
+/// assigned a table read of type `loaded`; the assignment after the merge.
+fn assignment_read_by_a_cast(to: NirType, declared: NirType, loaded: NirType) -> PreHirExpr {
     let mut func = function_with_reader(int(32, true), |narrow, _| {
         compare(
             PreHirBinaryOp::Ne,
             PreHirExpr::Cast {
-                ty: int(64, true),
+                ty: to.clone(),
                 expr: Box::new(narrow),
             },
-            PreHirExpr::Const(0, int(64, true)),
+            PreHirExpr::Const(0, to.clone()),
         )
     });
-    for stmt in &mut func.body {
-        if let PreHirStmt::Assign {
-            lhs: PreHirLValue::Var(name),
-            rhs,
-            ..
-        } = stmt
-        {
-            if name == "temp_narrow" {
-                *rhs = load(int(32, true));
-            }
-        }
-    }
+    func.locals[1].ty = declared;
+    let PreHirStmt::Assign { rhs, .. } = &mut func.body[2] else {
+        panic!("{:?}", func.body);
+    };
+    *rhs = load(loaded);
     assert!(apply_variable_merge_pass(&mut func));
     assert_eq!(func.locals.len(), 1);
-    let rhs = narrow_assign(&func);
-    assert!(
-        matches!(rhs, PreHirExpr::Cast { ty, .. } if *ty == int(32, false)),
-        "{rhs:?}"
-    );
+    narrow_assign(&func).clone()
+}
+
+#[test]
+fn a_widening_cast_reads_the_extension_its_destination_names() {
+    // The cast's destination says which extension it is (`INT_ZEXT` is a cast
+    // to the unsigned wider type), whatever signedness type recovery gave the
+    // variable. An index that was zero-extended must not become a
+    // sign-extended one because the variable was typed `int`.
+    for signed in [false, true] {
+        for declared in [false, true] {
+            let rhs =
+                assignment_read_by_a_cast(int(64, signed), int(32, declared), int(32, !signed));
+            assert!(
+                matches!(&rhs, PreHirExpr::Cast { ty, .. } if *ty == int(32, signed)),
+                "cast signed={signed}, declared signed={declared}: {rhs:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reads_that_extend_both_ways_are_not_widened() {
+    let mut func = function_with_reader(int(32, true), |narrow, _| {
+        let view = |signed, narrow: &PreHirExpr| PreHirExpr::Cast {
+            ty: int(64, signed),
+            expr: Box::new(narrow.clone()),
+        };
+        compare(
+            PreHirBinaryOp::Ne,
+            view(true, &narrow),
+            view(false, &narrow),
+        )
+    });
+    apply_variable_merge_pass(&mut func);
+    assert_eq!(func.locals.len(), 2);
 }
 
 #[test]

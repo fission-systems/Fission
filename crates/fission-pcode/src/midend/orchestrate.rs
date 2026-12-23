@@ -9,6 +9,7 @@
 //!
 //! This module must not re-implement owner logic; it only sequences stages.
 
+use super::builder::state::WholeGraph;
 use super::builder::{
     apply_pre_hir_debug_array_hints_with_pointer_size,
     apply_preview_type_hints_with_stack_bias_and_pointer_size,
@@ -144,7 +145,8 @@ pub fn build_raw_hir(
         super::cfg::split_external_conditional_branches(pcode, binary, type_context);
     let pcode = external_exits.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
-        let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
+        let mut builder =
+            PreviewBuilder::new_with_binary(pcode, options, binary, type_context, WholeGraph::No);
         // Only call arities and parameter types are read from this build.
         builder.disable_join_web_repair();
         builder.build_hir(name, address)
@@ -207,6 +209,31 @@ fn boundary_violation(
 thread_local! {
     pub(crate) static INJECT_HIR_BOUNDARY_FINDING: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+}
+
+/// Build an irreducible function on its whole graph. `None` when FCS declines
+/// it; the build leaves nothing behind then.
+fn build_on_whole_graph<'a>(
+    pcode: &'a PcodeFunction,
+    name: &str,
+    address: u64,
+    options: &'a MlilPreviewOptions,
+    binary: Option<&'a LoadedBinary>,
+    type_context: Option<&'a PreviewTypeContext>,
+) -> Option<(PreviewBuilder<'a>, super::PreHirFunction)> {
+    super::builder::with_isolated_register_origins(|| {
+        let mut builder = PreviewBuilder::new_with_binary(
+            pcode,
+            options,
+            binary,
+            type_context,
+            WholeGraph::Wanted,
+        );
+        let hir = builder.build_hir(name, address)?;
+        let taken = builder.whole_graph == WholeGraph::Structured;
+        Ok::<_, MlilPreviewError>(taken.then_some((builder, hir)))
+    })
+    .unwrap_or(None)
 }
 
 fn reborrow_decomp_facts<'borrow, 'facts>(
@@ -329,8 +356,21 @@ fn render_mlil_preview_with_binary_and_context_output(
         eprintln!("[mlil-preview] stage=build_hir start fn=0x{address:x}");
     }
     debug_log("build_hir_start");
-    let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
-    let mut hir = builder.build_hir(name, address).map_err(|err| {
+    let mut builder =
+        PreviewBuilder::new_with_binary(pcode, options, binary, type_context, WholeGraph::No);
+    let whole = if builder.irreducible_edges.is_empty() || !super::pass::fcs_takes_whole_graphs() {
+        None
+    } else {
+        build_on_whole_graph(pcode, name, address, options, binary, type_context)
+    };
+    let built = match whole {
+        Some((whole, hir)) => {
+            builder = whole;
+            Ok(hir)
+        }
+        None => builder.build_hir(name, address),
+    };
+    let mut hir = built.map_err(|err| {
         if debug.preview_debug {
             eprintln!("[mlil-preview] stage=build_hir error fn=0x{address:x} err={err}");
         }

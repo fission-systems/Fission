@@ -156,7 +156,7 @@ impl Rewrite<'_> {
                     }
                 }
             }
-            Term::Switch(_) => return None,
+            Term::Switch(_) | Term::Loop { .. } => return None,
             Term::Ret => Piece::new(body, Term::Ret, leaf),
         })
     }
@@ -237,7 +237,7 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     }
     Ok(View {
         blocks,
-        cfg: Cfg::new(terms).map_err(HostDecline::Admission)?,
+        cfg: Cfg::whole(terms).map_err(HostDecline::Admission)?,
         tables,
     })
 }
@@ -294,17 +294,24 @@ pub enum CaptureOrder {
     AntiTopological,
 }
 
+///
+/// In a loop the first block comes after what enters the loop, not after what
+/// ends a round: the edges that lead back in a depth-first walk do not count.
 pub(super) fn capture_order(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
     let n = cfg.n();
     if order == CaptureOrder::AntiTopological {
         return (0..n).rev().collect();
     }
-    let mut indegree: Vec<usize> = (0..n).map(|b| bits(cfg.pred(b)).count()).collect();
+    let forward = forward_edges(cfg);
+    let mut indegree = vec![0usize; n];
+    for x in forward.iter().flat_map(|&set| bits(set)) {
+        indegree[x] += 1;
+    }
     let mut ready: BTreeSet<usize> = (0..n).filter(|&b| indegree[b] == 0).collect();
     let mut out = Vec::with_capacity(n);
     while let Some(b) = take_ready(&mut ready, order) {
         out.push(b);
-        for s in bits(cfg.succ(b)) {
+        for s in bits(forward[b]) {
             indegree[s] -= 1;
             if indegree[s] == 0 {
                 ready.insert(s);
@@ -312,6 +319,26 @@ pub(super) fn capture_order(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
         }
     }
     out
+}
+
+/// The successors of each block, without the edges that lead back to a block
+/// whose walk is not over in a depth-first walk from the entry.
+fn forward_edges(cfg: &Cfg) -> Vec<u64> {
+    fn walk(cfg: &Cfg, b: usize, (open, seen): (u64, &mut u64), forward: &mut [u64]) {
+        let open = open | 1 << b;
+        *seen |= 1 << b;
+        for x in cfg.term(b).targets() {
+            if open & (1 << x) == 0 {
+                forward[b] |= 1 << x;
+                if *seen & (1 << x) == 0 {
+                    walk(cfg, x, (open, seen), forward);
+                }
+            }
+        }
+    }
+    let mut forward = vec![0u64; cfg.n()];
+    walk(cfg, 0, (0, &mut 0), &mut forward);
+    forward
 }
 
 /// Remove the next ready block: smallest or largest index first.

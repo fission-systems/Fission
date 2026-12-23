@@ -86,6 +86,7 @@
 //! V8), results that are not a bare name, and phis with no binding. V5
 //! covers the operand read through another site; the rest is not checked.
 use super::ssa_emission::ssa_piece_type;
+use super::state::WholeGraph;
 use super::*;
 use fission_midend_core::ir::SsaStorageKey;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2270,6 +2271,7 @@ impl<'a> PreviewBuilder<'a> {
                         self.options,
                         self.binary,
                         self.type_context,
+                        WholeGraph::No,
                     );
                     fresh.join_web.seed = Some(seed.clone());
                     (fresh, false)

@@ -791,9 +791,16 @@ impl<'a> PreviewBuilder<'a> {
                                     );
                                 let dispatcher_recovered =
                                     recovered_selector.is_some() || single_target_dispatcher;
+                                // Without a case map no table position is known
+                                // for any successor, and an index would not
+                                // say which block it leads to. The dispatch is
+                                // then written on the jump's target value, with
+                                // each block's address as its case.
+                                let has_case_map = recovered_case_map.is_some();
+                                let indexed_selector =
+                                    recovered_selector.as_ref().filter(|_| has_case_map);
                                 let (expr, min_val) =
-                                    recovered_selector
-                                        .as_ref()
+                                    indexed_selector
                                         .map(|selector| {
                                             let render_expr =
                                                 if Self::selector_expr_is_side_effect_free(
@@ -820,8 +827,19 @@ impl<'a> PreviewBuilder<'a> {
                                                 selector.min_val,
                                             )
                                         })
-                                        .unwrap_or_else(|| (switch_expr.clone(), 0));
-                                let normalization = recovered_selector.as_ref().map(|selector| {
+                                        .unwrap_or_else(|| {
+                                            let target = (!has_case_map)
+                                                .then(|| {
+                                                    this.lower_wrapped_varnode(
+                                                        switch_var,
+                                                        &mut HashSet::default(),
+                                                    )
+                                                    .ok()
+                                                })
+                                                .flatten();
+                                            (target.unwrap_or_else(|| switch_expr.clone()), 0)
+                                        });
+                                let normalization = indexed_selector.map(|selector| {
                                     this.selector_normalization_for_branchind(
                                         &expr,
                                         selector.min_val,
@@ -835,11 +853,8 @@ impl<'a> PreviewBuilder<'a> {
                                     targets
                                         .iter()
                                         .copied()
-                                        .enumerate()
-                                        .filter_map(|(ordinal, target)| {
-                                            (Some(target) != default_target)
-                                                .then_some((min_val + ordinal as i64, target))
-                                        })
+                                        .filter(|target| Some(*target) != default_target)
+                                        .map(|target| (target as i64, target))
                                         .collect::<Vec<_>>()
                                 });
                                 let selector_cardinality =

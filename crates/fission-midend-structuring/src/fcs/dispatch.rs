@@ -677,7 +677,9 @@ impl<'a> Tree<'a> {
     /// Whether block `b` can go into the tree when entered from `parent`.
     fn may_fold(&self, parent: usize, b: usize) -> bool {
         let from = &self.from;
-        from.cfg.pred(b) == 1 << parent
+        // The function itself enters block 0.
+        b != 0
+            && from.cfg.pred(b) == 1 << parent
             && !from.own.contains_key(&(parent, b))
             && from.cfg.term(b).is_decision()
             && from.is_droppable(b)
