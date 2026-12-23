@@ -6,9 +6,17 @@ use fission_kb::fpk3::writer::{WriterOptions, write_generation};
 use fission_knowledge::{FissionKnowledge, KnowledgeSource, c_consumer_context};
 use fission_util::tempdir::{TempDir, tempdir};
 
-const CODE: [u8; 11] = [
-    0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-];
+/// The function in the mini FKB generation with `operand` in its relocation
+/// slot. It is long enough outside that slot for its bytes to identify it.
+fn mini_function(operand: [u8; 4]) -> Vec<u8> {
+    [
+        &[0x55, 0x48, 0x89, 0xE5, 0xB8][..],
+        &operand,
+        &[0x83, 0xC0, 0x01].repeat(9),
+        &[0x5D, 0xC3],
+    ]
+    .concat()
+}
 
 fn generation() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini-generation")
@@ -39,11 +47,11 @@ fn images_answer_like_their_generation() {
     for image_root in [None, Some(root.as_str())] {
         let actual = source(&path, image_root).open().unwrap();
 
-        let mut linked = CODE;
-        linked[5..9].copy_from_slice(&[0x3C, 0x12, 0x00, 0x00]);
-        let mut other = CODE;
+        let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
+        let linked = mini_function([0x3C, 0x12, 0x00, 0x00]);
+        let mut other = code.clone();
         other[0] = 0;
-        for (code, matches) in [(CODE, 1), (linked, 1), (other, 0)] {
+        for (code, matches) in [(code, 1), (linked, 1), (other, 0)] {
             let identified = actual.identify_function_bytes(&code, &context).unwrap();
             assert_eq!(identified.len(), matches);
             assert_eq!(

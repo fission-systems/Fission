@@ -271,3 +271,13 @@ args = ["Loongarch"]
 id = "s390x_operations"
 form = "in-place"
 args = ["s390x"]
+
+[[patch]]
+id = "hexagon_hvx_operations"
+form = "in-place"
+args = ["Hexagon"]
+
+[[patch]]
+id = "hexagon_hvx_forwarding"
+form = "in-place"
+args = ["Hexagon"]

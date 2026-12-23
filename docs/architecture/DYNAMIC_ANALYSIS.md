@@ -21,7 +21,17 @@ The emulator is a core pillar for future dynamic reasoning capabilities:
 
 ```
 fission-emulator
-  ├── core.rs          — Emulator state, main run loop, register I/O, TTD hooks
+  ├── core.rs          — Emulator state
+  ├── core/
+  │   ├── init.rs      — Construction, image loading, policies, runtime configuration
+  │   ├── exec.rs      — Translation blocks, main run loop
+  │   ├── abi.rs       — Register I/O, calling convention, syscall ABI, guest stdio
+  │   ├── ttd.rs       — TTD hooks: snapshots, seek
+  │   ├── debug.rs     — Single step, watchpoints, breakpoints
+  │   ├── observe.rs   — Observers and behavior hooks
+  │   ├── faults.rs    — Signals and memory faults
+  │   ├── taint_tracking.rs — Taint marking and propagation
+  │   └── types.rs     — Policies, outcomes and errors
   ├── pcode/
   │   ├── eval.rs      — P-Code opcode evaluator (taint-aware)
   │   └── state.rs     — MachineState: address spaces + shadow memory
@@ -70,7 +80,7 @@ The emulator uses High-Level Emulation (HLE) rather than emulating an actual OS 
 | OS | HLE Handler | Key syscalls |
 |---|---|---|
 | Linux x86-64 | `os/linux/mod.rs` | `read`, `write`, `mmap`, `brk`, `exit_group`, `open`, `close`, `fstat`, `stat` |
-| Windows x86-64 | `os/windows/hle.rs` | `VirtualAlloc`, `HeapAlloc`, `WriteFile`, `ExitProcess`, and common NT stubs |
+| Windows x86-64 | `os/windows/hle.rs` and `os/windows/hle/` | `VirtualAlloc`, `HeapAlloc`, `WriteFile`, `ExitProcess`, and common NT stubs |
 | Bare Metal | `os/bare_metal/mod.rs` | Minimal: `semihosting` stubs only |
 
 HLE handlers can intercept function calls by name (via PLT/IAT hooks) or by recognized calling patterns.
