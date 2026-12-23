@@ -559,21 +559,33 @@ fn backward_branch_target(block: &crate::pcode::PcodeBasicBlock, op_idx: usize) 
 }
 
 /// Whether the loop `head..=back` does only what the builder's instruction loops can
-/// express: it is closed by an unconditional branch and writes nothing but temporaries
-/// (the bit scans). Any other loop, a storage instruction that moves one byte at a time
-/// for one, needs its back edge in the CFG.
-fn is_scan_of_temporaries(block: &crate::pcode::PcodeBasicBlock, head: usize, back: usize) -> bool {
+/// express: it is closed by an unconditional branch, writes nothing but temporaries, and
+/// each branch in it goes forward, at the latest to the op after the loop (the bit
+/// scans). Any other loop needs its back edge in the CFG: a storage instruction that
+/// moves one byte at a time, or a compare whose two exits land at different ops.
+pub(super) fn is_scan_of_temporaries(
+    block: &crate::pcode::PcodeBasicBlock,
+    head: usize,
+    back: usize,
+) -> bool {
     use fission_pcode_ir::space::is_unique_space_id;
     block.ops[back].opcode == PcodeOpcode::Branch
-        && block.ops[head..back].iter().all(|op| {
-            let effect = matches!(
-                op.opcode,
-                PcodeOpcode::Store
-                    | PcodeOpcode::Call
-                    | PcodeOpcode::CallInd
-                    | PcodeOpcode::CallOther
-            );
-            !effect
+        && (head..back).all(|pos| {
+            let op = &block.ops[pos];
+            let expressible = match op.opcode {
+                PcodeOpcode::CBranch => relative_forward_branch_in_block(block, pos, op)
+                    .flatten()
+                    .is_some_and(|target| target <= back + 1),
+                PcodeOpcode::Branch
+                | PcodeOpcode::BranchInd
+                | PcodeOpcode::Return
+                | PcodeOpcode::Store
+                | PcodeOpcode::Call
+                | PcodeOpcode::CallInd
+                | PcodeOpcode::CallOther => false,
+                _ => true,
+            };
+            expressible
                 && op
                     .output
                     .as_ref()

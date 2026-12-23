@@ -137,35 +137,19 @@ impl<'a> PreviewBuilder<'a> {
                 .map(|head| (head, pos))
         });
         let (head, back) = back_edges.next()?;
-        if back_edges.next().is_some() || back + 1 >= end {
+        // The CFG split leaves a loop in its block by the same test.
+        if back_edges.next().is_some()
+            || back + 1 >= end
+            || !crate::midend::cfg::is_scan_of_temporaries(block, head, back)
+        {
             return None;
         }
-        let exit = back + 1;
 
         let mut writes: HashMap<VarnodeKey, Vec<usize>> = HashMap::default();
         let mut reads: HashMap<VarnodeKey, Vec<usize>> = HashMap::default();
         for pos in head..back {
             let op = &block.ops[pos];
-            match op.opcode {
-                PcodeOpcode::CBranch => {
-                    let target = local_target(pos)?;
-                    if !(target > pos && target <= back || target == exit) {
-                        return None;
-                    }
-                }
-                PcodeOpcode::Branch
-                | PcodeOpcode::BranchInd
-                | PcodeOpcode::Call
-                | PcodeOpcode::CallInd
-                | PcodeOpcode::CallOther
-                | PcodeOpcode::Return
-                | PcodeOpcode::Store => return None,
-                _ => {}
-            }
             if let Some(output) = &op.output {
-                if !is_unique_space_id(output.space_id) {
-                    return None;
-                }
                 writes
                     .entry(VarnodeKey::from(output))
                     .or_default()

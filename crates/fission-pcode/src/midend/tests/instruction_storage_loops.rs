@@ -1,5 +1,6 @@
-//! A storage instruction that moves one byte at a time (`MVC`) is a loop inside one
-//! instruction: its back edge and its counter must reach the output.
+//! A storage instruction that moves one byte at a time (`MVC`) or a string compare
+//! (`CLST`) is a loop inside one instruction: its back edge and what it carries must
+//! reach the output.
 use super::unrolled_remainder_loop::lift_code;
 use super::*;
 
@@ -27,6 +28,14 @@ const COPIES_IN_A_LOOP: [u8; 136] = [
     0xeb, 0xef, 0xf0, 0x70, 0x00, 0x04, 0x07, 0xfe,
 ];
 
+/// `strcmp` up to the first difference, as `lgr %r4,%r2; lghi %r0,0; clst %r2,%r3; jo .-4;
+/// sgr %r2,%r4`: `CLST` writes no memory, and its two ways out of the loop land at
+/// different ops.
+const COMPARE_STRINGS: [u8; 22] = [
+    0xb9, 0x04, 0x00, 0x42, 0xa7, 0x09, 0x00, 0x00, 0xb2, 0x5d, 0x00, 0x23, 0xa7, 0x14, 0xff, 0xfe,
+    0xb9, 0x09, 0x00, 0x24, 0x07, 0xfe,
+];
+
 fn render(code: &[u8]) -> String {
     let language = "s390x:BE:64:default";
     let pcode = lift_code(language, code, BASE);
@@ -48,6 +57,14 @@ fn render(code: &[u8]) -> String {
 fn assert_copies(code: &str, copies: usize) {
     assert_eq!(code.matches("< 37)").count(), copies, "{code}");
     assert_eq!(code.matches(" = 0;").count(), copies, "{code}");
+    assert!(!code.contains("tmp_"), "{code}");
+}
+
+#[test]
+fn a_string_compare_is_a_loop_over_both_strings() {
+    let code = render(&COMPARE_STRINGS);
+    assert!(code.contains("while (1)"), "{code}");
+    assert_eq!(code.matches(" + 1;").count(), 2, "{code}");
     assert!(!code.contains("tmp_"), "{code}");
 }
 
