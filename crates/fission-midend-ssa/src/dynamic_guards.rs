@@ -16,12 +16,12 @@ use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PointerRange {
-    pub(crate) region: SsaMemoryRegion,
+pub struct PointerRange {
+    pub region: SsaMemoryRegion,
     pub(crate) minimum: i128,
-    pub(crate) maximum: i128,
+    pub maximum: i128,
     pub(crate) step: u64,
-    pub(crate) exact: bool,
+    pub exact: bool,
 }
 
 impl PointerRange {
@@ -399,7 +399,7 @@ struct ResolvedPointer {
 /// operands once per path that reaches it, which doubles at every join. A
 /// range that did not depend on where the walk came from is therefore kept
 /// and reused for as long as this resolver lives.
-pub(crate) struct PointerResolver<'a> {
+pub struct PointerResolver<'a> {
     pcode: &'a PcodeFunction,
     ssa: &'a NirScalarSsa,
     options: &'a MlilPreviewOptions,
@@ -415,7 +415,7 @@ pub(crate) struct PointerResolver<'a> {
 }
 
 impl<'a> PointerResolver<'a> {
-    pub(crate) fn new(
+    pub fn new(
         pcode: &'a PcodeFunction,
         ssa: &'a NirScalarSsa,
         options: &'a MlilPreviewOptions,
@@ -443,7 +443,7 @@ impl<'a> PointerResolver<'a> {
     }
 
     /// The range of the pointer held by `value_id`.
-    pub(crate) fn value(&mut self, value_id: SsaValueId) -> Option<PointerRange> {
+    pub fn value(&mut self, value_id: SsaValueId) -> Option<PointerRange> {
         self.begin_query();
         self.resolve_value(value_id, POINTER_RESOLUTION_BUDGET)
     }
@@ -1661,7 +1661,7 @@ mod tests {
     #[test]
     fn kept_ranges_answer_as_a_fresh_walk_does() {
         let options = MlilPreviewOptions {
-            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
             ..MlilPreviewOptions::default()
         };
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
@@ -1765,7 +1765,7 @@ mod tests {
     fn a_stack_pointer_chain_through_joins_is_walked_once() {
         const JOINS: usize = 14;
         let options = MlilPreviewOptions {
-            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
             ..MlilPreviewOptions::default()
         };
         let sp = stack_pointer(&options);
@@ -1840,7 +1840,7 @@ mod tests {
     #[test]
     fn a_write_behind_a_same_block_skip_proves_no_later_address() {
         let options = MlilPreviewOptions {
-            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
             ..MlilPreviewOptions::default()
         };
         let r0 = register(0);
@@ -1906,7 +1906,7 @@ mod tests {
     #[test]
     fn a_write_behind_a_same_block_skip_proves_nothing_through_a_join() {
         let options = MlilPreviewOptions {
-            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
             ..MlilPreviewOptions::default()
         };
         let r0 = register(0);
