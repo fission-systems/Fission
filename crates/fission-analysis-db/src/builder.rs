@@ -174,6 +174,7 @@ pub struct ProgramSnapshotBuilder {
     pub(super) functions: Vec<FunctionRecord>,
     pub(super) symbols: Vec<SymbolRecord>,
     pub(super) relocations: Vec<RelocationRecord>,
+    pub(super) constant_pool: Vec<ConstantPoolRecord>,
     pub(super) staging_ids: StagingIds,
     /// Per-table flag tracking whether `rows[i].id == i` (all IDs unique and `< UNRESOLVED_ID`).
     pub(super) dense_unique_ids: [bool; 4],
@@ -189,6 +190,7 @@ impl PartialEq for ProgramSnapshotBuilder {
             && self.functions == other.functions
             && self.symbols == other.symbols
             && self.relocations == other.relocations
+            && self.constant_pool == other.constant_pool
             && self.staging_ids == other.staging_ids
             && self.project_decision_revision == other.project_decision_revision
             && self.has_project_decisions == other.has_project_decisions
@@ -375,6 +377,14 @@ pub(crate) fn symbol_order(left: &SymbolRecord, right: &SymbolRecord) -> Orderin
     (left.address, left.kind, &left.name).cmp(&(right.address, right.kind, &right.name))
 }
 
+/// Canonical order of the constant-pool table: its lookup key.
+pub(crate) fn constant_pool_order(
+    left: &ConstantPoolRecord,
+    right: &ConstantPoolRecord,
+) -> Ordering {
+    (left.space, left.token).cmp(&(right.space, right.token))
+}
+
 pub(crate) fn relocation_order(left: &RelocationRecord, right: &RelocationRecord) -> Ordering {
     (left.address, left.relocation_type, &left.symbol_name).cmp(&(
         right.address,
@@ -420,6 +430,7 @@ impl ProgramSnapshotBuilder {
             functions,
             symbols,
             relocations,
+            constant_pool: Vec::new(),
             staging_ids,
             dense_unique_ids,
             project_decision_revision: IdentityField::Unavailable,
@@ -460,7 +471,16 @@ impl ProgramSnapshotBuilder {
         );
         builder.project_decision_revision = IdentityField::Available(decision_rev);
         builder.has_project_decisions = has_decisions;
+        builder.constant_pool = build_constant_pool(binary);
         builder
+    }
+
+    /// Stage the constant-pool table exactly as given. Rows are not edited by
+    /// deltas; [`Self::canonicalize`] sorts them by `(space, token)` and
+    /// numbers them.
+    pub fn with_constant_pool(mut self, constant_pool: Vec<ConstantPoolRecord>) -> Self {
+        self.constant_pool = constant_pool;
+        self
     }
 
     pub fn with_schema(mut self, schema: impl Into<String>) -> Self {
@@ -756,6 +776,10 @@ impl ProgramSnapshotBuilder {
             relocation_order,
             |row, id| row.id = RelocationId(id),
         );
+        self.constant_pool.sort_by(constant_pool_order);
+        for (index, row) in self.constant_pool.iter_mut().enumerate() {
+            row.id = ConstantPoolId(index as u32);
+        }
         self.dense_unique_ids = [block_dense, fn_dense, symbol_dense, reloc_dense];
         self.staging_ids = StagingIds::above(
             &self.memory_blocks,
@@ -808,6 +832,7 @@ impl ProgramSnapshotBuilder {
             functions: &self.functions,
             symbols: &self.symbols,
             relocations: &self.relocations,
+            constant_pool: &self.constant_pool,
         })
     }
 
@@ -823,6 +848,7 @@ impl ProgramSnapshotBuilder {
             &self.functions,
             &self.symbols,
             &self.relocations,
+            &self.constant_pool,
             self.project_decision_revision,
             self.has_project_decisions,
         );
@@ -833,6 +859,7 @@ impl ProgramSnapshotBuilder {
             functions: self.functions,
             symbols: self.symbols,
             relocations: self.relocations,
+            constant_pool: self.constant_pool,
             function_intervals,
             memory_block_intervals,
             program_identity: Arc::new(program_identity),
@@ -847,6 +874,7 @@ impl ProgramSnapshotBuilder {
             functions: self.functions,
             symbols: self.symbols,
             relocations: self.relocations,
+            constant_pool: self.constant_pool,
             report,
         }
     }

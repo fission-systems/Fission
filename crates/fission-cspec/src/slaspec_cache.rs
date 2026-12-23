@@ -54,7 +54,8 @@ pub(crate) fn entry_path(dir: &Path, entry_spec: &Path) -> PathBuf {
 }
 
 fn parser_fingerprint() -> u64 {
-    content_hash(include_bytes!("slaspec_parse.rs"))
+    static HASH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *HASH.get_or_init(|| content_hash(include_bytes!("slaspec_parse.rs")))
 }
 
 pub(crate) fn content_hash(bytes: &[u8]) -> u64 {

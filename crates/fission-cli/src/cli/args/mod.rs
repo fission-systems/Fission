@@ -97,16 +97,16 @@ pub enum ParsedInvocation {
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
     Skill(SkillArgs),
+    /// The runtime module that `decomp --lang python` output imports
+    Runtime(RuntimeArgs),
     /// A Model Context Protocol server on stdio
-    Mcp,
+    Mcp(McpArgs),
     /// The SLEIGH language IDs this build can lift
     Languages(LanguagesArgs),
     /// Call one function in the emulator with chosen arguments
     Call(CallArgs),
     /// A known API's prototype from the bundled type library
     Api(ApiArgs),
-    /// The minimal observable state machine of a step function (experimental)
-    Quotient(QuotientArgs),
     /// Import runtime traces and explain what they say about a function
     Evidence(EvidenceArgs),
     /// Build FID databases from the user's own libraries
@@ -306,160 +306,6 @@ pub enum FidCommand {
     },
 }
 
-/// `fission_cli quotient`: the minimal observable state machine of one step
-/// function (experimental, RFC #1093).
-#[derive(Args, Clone, Debug, PartialEq, Eq)]
-#[command(
-    long_about = "Compute the minimal observable state machine of a step function (experimental).\n\nThe function is treated as one step of a protocol or state machine: each call receives fresh inputs in argument registers and a pointer to a context buffer that persists between calls. Instead of structuring its control-flow graph, the command learns the smallest machine with the same observable behaviour -- the result of every call, for every input sequence -- and asks the solver to certify it.\n\nThe lifted P-code is executed symbolically to get every feasible path of one call; branch sides no input or state can take (opaque predicates) are pruned. Context fields that reach a branch or the result become control state; the rest become data registers with symbolic updates. The emulator answers the learner's queries, and every pair of states comes with an input sequence the emulator re-ran to tell them apart. `status` says how far the result reaches: `proved_under_model` (the solver refuted every distinguishing word up to the reported horizon: --horizon, deepened for results towards states + --max-states), `empirically_consistent` (the solver could not decide; probes found no difference), `partial_frontier` (more than --max-states states), `refuted` (a data effect the control states cannot express) or `unsupported_semantics` (calls, user-defined operations, globals or other effects outside the model).\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
-    after_help = "Examples:\n  fission_cli quotient proto.elf --name parser_step --json\n  fission_cli quotient proto.elf --addr 0x401130 --input cmd:1:8 --context-bytes 16 --horizon 6 --json"
-)]
-pub struct QuotientArgs {
-    /// Path to the binary (ELF or PE)
-    pub binary: PathBuf,
-
-    /// Address of the step function
-    #[arg(long, value_parser = parse_hex_address, required_unless_present = "name", conflicts_with = "name")]
-    pub addr: Option<u64>,
-
-    /// Name of the step function (exact, as `list` prints it)
-    #[arg(long)]
-    pub name: Option<String>,
-
-    /// An input port, `NAME:ARG:BITS`: the low BITS of integer argument ARG
-    /// (0-based), drawn afresh at every step; repeatable. Default `input:1:32`
-    #[arg(long = "input", value_name = "NAME:ARG:BITS", value_parser = parse_input_port)]
-    pub inputs: Vec<QuotientInputArg>,
-
-    /// Integer argument (0-based) that carries the context pointer
-    #[arg(long, default_value_t = 0)]
-    pub context_arg: usize,
-
-    /// Size of the context buffer, zero-filled at the start
-    #[arg(long, default_value_t = 8, conflicts_with = "context_init")]
-    pub context_bytes: usize,
-
-    /// Initial context bytes as hex (e.g. `0100000000000000`); its length is
-    /// the context size
-    #[arg(long, value_name = "HEX", value_parser = parse_hex_bytes)]
-    pub context_init: Option<HexBytes>,
-
-    /// Bits of the return register that are observed
-    #[arg(long, default_value_t = 32)]
-    pub output_bits: u32,
-
-    /// A context pointer field with a memory region of its own:
-    /// `FIELD=HEX` (the region's initial bytes) or `FIELD:SIZE` (zeroed);
-    /// repeatable. Fields the step dereferences without one are found and
-    /// given a zeroed region automatically.
-    #[arg(long = "region", value_name = "FIELD=HEX|FIELD:SIZE", value_parser = parse_region)]
-    pub regions: Vec<QuotientRegionArg>,
-
-    /// Shortest input words the certificate covers (H); the result check is
-    /// deepened from here towards states + --max-states
-    #[arg(long, default_value_t = 4)]
-    pub horizon: u32,
-
-    /// Largest machine to learn (K_max); past it the result is partial
-    #[arg(long, default_value_t = 32)]
-    pub max_states: usize,
-
-    /// SAT conflicts per solver query; past it the query is undecided
-    #[arg(long, default_value_t = 200_000)]
-    pub conflict_budget: u64,
-
-    /// Instruction budget for each emulated step
-    #[arg(long, default_value_t = 1_000_000)]
-    pub max_inst: u64,
-
-    /// Output in JSON format
-    #[arg(short, long)]
-    pub json: bool,
-}
-
-/// One `--region` of `quotient`: a context pointer field and its region's
-/// initial bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuotientRegionArg {
-    pub field: u32,
-    pub initial: Vec<u8>,
-}
-
-/// `FIELD=HEX` or `FIELD:SIZE`; FIELD and SIZE are decimal or `0x` hex.
-pub fn parse_region(s: &str) -> Result<QuotientRegionArg, String> {
-    let number = |text: &str| -> Result<u32, String> {
-        let t = text.trim();
-        match t.strip_prefix("0x") {
-            Some(hex) => u32::from_str_radix(hex, 16),
-            None => t.parse::<u32>(),
-        }
-        .map_err(|e| format!("`{s}`: {e}"))
-    };
-    let (field, initial) = if let Some((field, hex)) = s.split_once('=') {
-        (number(field)?, parse_hex_bytes(hex)?.0)
-    } else if let Some((field, size)) = s.split_once(':') {
-        let size = number(size)?;
-        if size == 0 || size > 1 << 16 {
-            return Err(format!("`{s}`: a region holds 1 to 65536 bytes"));
-        }
-        (number(field)?, vec![0; size as usize])
-    } else {
-        return Err(format!(
-            "`{s}`: expected FIELD=HEX or FIELD:SIZE, e.g. 8:256"
-        ));
-    };
-    Ok(QuotientRegionArg { field, initial })
-}
-
-/// One `--input` port of `quotient`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuotientInputArg {
-    pub name: String,
-    pub arg_index: usize,
-    pub bits: u32,
-}
-
-/// `NAME:ARG:BITS`, e.g. `cmd:1:8`.
-pub fn parse_input_port(s: &str) -> Result<QuotientInputArg, String> {
-    let parts = s.split(':').collect::<Vec<_>>();
-    let [name, arg, bits] = parts.as_slice() else {
-        return Err(format!("`{s}`: expected NAME:ARG:BITS, e.g. cmd:1:8"));
-    };
-    if name.is_empty() {
-        return Err(format!("`{s}`: the port needs a name"));
-    }
-    let arg_index = arg
-        .parse::<usize>()
-        .map_err(|e| format!("`{s}`: argument index: {e}"))?;
-    let bits = bits
-        .parse::<u32>()
-        .map_err(|e| format!("`{s}`: bit width: {e}"))?;
-    if bits == 0 || bits > 64 || bits % 8 != 0 {
-        return Err(format!("`{s}`: the width must be 8, 16, ..., 64 bits"));
-    }
-    Ok(QuotientInputArg {
-        name: (*name).to_string(),
-        arg_index,
-        bits,
-    })
-}
-
-/// Bytes given on the command line as hex.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HexBytes(pub Vec<u8>);
-
-/// An even-length hex string as bytes.
-pub fn parse_hex_bytes(s: &str) -> Result<HexBytes, String> {
-    let t = s.trim().trim_start_matches("0x");
-    if t.is_empty() || t.len() % 2 != 0 {
-        return Err(format!("`{s}`: expected an even number of hex digits"));
-    }
-    (0..t.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&t[at..at + 2], 16).map_err(|e| format!("`{s}`: {e}")))
-        .collect::<Result<_, _>>()
-        .map(HexBytes)
-}
-
 /// An integer argument for `call`: decimal, `0x` hex, or a negative decimal
 /// taken as its two's-complement 64-bit pattern.
 pub fn parse_call_argument(s: &str) -> Result<u64, String> {
@@ -532,6 +378,39 @@ pub struct SkillArgs {
     pub force: bool,
     /// Output the install report in JSON format
     #[arg(short, long, requires = "install")]
+    pub json: bool,
+}
+
+/// The languages `fission_cli runtime` has a runtime module for.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeLanguage {
+    /// `fission_rt.py`, imported by `decomp --lang python` output
+    Python,
+}
+
+impl RuntimeLanguage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+        }
+    }
+}
+
+/// `fission_cli runtime`: print or write the runtime module printed code imports.
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeArgs {
+    /// The output language whose runtime module to print or write
+    // `language` is taken by the global `--language` (SLEIGH language ID).
+    #[arg(value_enum, id = "runtime_language", value_name = "LANGUAGE")]
+    pub language: RuntimeLanguage,
+    /// Write the module here instead of stdout: a directory gets fission_rt.py, any other path is the file itself
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+    /// Replace a file that differs from this build's module
+    #[arg(long, requires = "out")]
+    pub force: bool,
+    /// Output the write report in JSON format
+    #[arg(short, long, requires = "out")]
     pub json: bool,
 }
 
@@ -614,8 +493,9 @@ struct CliArgs {
     #[arg(long = "resource-root", global = true, value_name = "DIR")]
     resource_root: Option<PathBuf>,
 
-    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`),
-    /// searched after the bundled ones. Repeatable. Also read from
+    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`)
+    /// and IDA FLIRT signature files (`*.sig`), searched after the bundled ones.
+    /// Repeatable. Also read from
     /// FISSION_SIGNATURE_PATH (a platform path list). A directory that does not
     /// exist is an error, not a silent no-op.
     #[arg(long = "signature-path", global = true, value_name = "DIR")]
@@ -804,8 +684,6 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Languages(LanguagesArgs),
     /// Call one function in the emulator with chosen arguments
     Call(CallArgs),
-    /// Minimal observable state machine of a step function (experimental)
-    Quotient(QuotientArgs),
     /// Import runtime traces and explain indirect targets with their provenance
     Evidence(EvidenceArgs),
     /// Build FID (Function ID) databases from your own libraries
@@ -818,12 +696,36 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
         after_help = "Examples:\n  fission_cli skill\n  fission_cli skill --install\n  fission_cli skill --install --dry-run\n  fission_cli skill --install --dir .claude/skills\n  fission_cli --contract v1 skill --install --json"
     )]
     Skill(SkillArgs),
+    /// Print or write the runtime module that `decomp --lang python` output imports
+    #[command(
+        long_about = "Print the runtime module that code printed with `decomp --lang python` imports (`from fission_rt import *`), or write it to a file.\n\nThe module is compiled into the binary and uses only the Python standard library (CPython 3.10+). Its first line names its API number (`# fission_rt api 1`), which is the number the printed header asks for. --out DIR writes DIR/fission_rt.py; --out FILE writes FILE. A file that differs from this build's module is left alone unless --force is given; an identical one is not rewritten. Nothing is fetched from the network and nothing is executed.",
+        after_help = "Examples:\n  fission_cli runtime python > fission_rt.py\n  fission_cli runtime python --out .\n  fission_cli runtime python --out lib/fission_rt.py --force\n  fission_cli --contract v1 runtime python --out . --json"
+    )]
+    Runtime(RuntimeArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
-        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, quotient, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
-        after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  fission_cli --resource-root /opt/fission/share/fission mcp"
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). `--tools static` offers only the 22 tools that inspect and decompile: verify, call, sandbox, fuzz and patch are left out, so no tool runs guest code, not even in the emulator, and none writes a file. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
+        after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  claude mcp add fission-static -- fission_cli mcp --tools static\n  fission_cli --resource-root /opt/fission/share/fission mcp"
     )]
-    Mcp,
+    Mcp(McpArgs),
+}
+
+/// Which tools `fission_cli mcp` offers.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpToolSet {
+    /// Every tool
+    #[default]
+    All,
+    /// Static inspection and decompilation only: no tool runs guest code, not even in Fission's emulator, and none writes a file (no verify, call, sandbox, fuzz or patch)
+    Static,
+}
+
+/// `fission_cli mcp`: serve tools to AI agents over stdio.
+#[derive(Args, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct McpArgs {
+    /// Which tools to offer
+    #[arg(long, value_enum, value_name = "SET", default_value_t = McpToolSet::All)]
+    pub tools: McpToolSet,
 }
 
 // ── Verify subcommand types ────────────────────────────────────────────────
@@ -1064,6 +966,15 @@ pub struct VerifyArgs {
     #[arg(long)]
     pub json: bool,
 
+    /// Functions verified at once in a batch (`--all`, `--addresses-file`).
+    /// Each worker decompiles and verifies whole functions with an emulator
+    /// of its own, and the output keeps the function order, so the result
+    /// does not depend on this number. Default: the available cores, at most
+    /// 4. `1` verifies one function at a time. `--mutate` and
+    /// `--cross-check-oracle` always do.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(std::num::NonZeroUsize))]
+    pub jobs: Option<std::num::NonZeroUsize>,
+
     /// The global load flags, copied in by the canonical parser (never a
     /// flag of this command's own).
     #[arg(skip)]
@@ -1157,6 +1068,20 @@ pub struct SandboxArgs {
     /// Exploration bound: how many rounds of stepping every live path
     #[arg(long, value_name = "N", default_value_t = 64, requires = "sym_explore")]
     pub sym_max_steps: u64,
+
+    /// Treat Linux ELF argv[1..] strings as symbolic inputs for --sym-explore
+    #[arg(long, requires = "sym_explore")]
+    pub sym_argv: bool,
+
+    /// Mark a guest memory range ADDR:SIZE as symbolic input for --sym-explore
+    /// (repeatable; e.g. a loaded file buffer at a known address)
+    #[arg(
+        long = "sym-range",
+        value_name = "ADDR:SIZE",
+        value_parser = parse_memory_range,
+        requires = "sym_explore"
+    )]
+    pub sym_ranges: Vec<(u64, usize)>,
 
     /// Accepted and ignored: the emulator has only the p-code interpreter
     /// now, so there is no other engine to choose. Kept so existing command
@@ -1732,7 +1657,7 @@ struct LeadsArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. Install the default packs with scripts/install-resources.sh or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
+    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. The legacy packs are an optional install (scripts/install-resources.sh fid; release archives ship bin/fission-install-resources), or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.\n\nIDA FLIRT `.sig` files found in a `--signature-path` directory are read as well and reported in a separate `flirt` block (JSON) or `flirt:` lines (text): the name a `.sig` gives a function nothing else has named. The FID counts are unchanged; without a `.sig` there is no `flirt` output.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
 struct IdentifyArgs {
@@ -1757,7 +1682,7 @@ struct TypesArgs {
     binary: PathBuf,
 
     /// Only types from this analysis (`cpp_rtti`, `dwarf`, `pdb`, `go`,
-    /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`, `te_header`)
+    /// `rust_vtable`, `objc`, `swift`, `pe_header`, `elf_header`, `te_header`, `mz_header`)
     #[arg(long, value_name = "SOURCE")]
     source: Option<String>,
 
@@ -2001,10 +1926,10 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "db",
     "schema",
     "skill",
+    "runtime",
     "mcp",
     "languages",
     "call",
-    "quotient",
     "evidence",
     "fid",
     "fuzz",
@@ -2168,10 +2093,10 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
         ParsedInvocation::Skill(_) => ("skill", "skill"),
-        ParsedInvocation::Mcp => ("mcp", "mcp"),
+        ParsedInvocation::Runtime(_) => ("runtime", "runtime"),
+        ParsedInvocation::Mcp(_) => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
-        ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
         ParsedInvocation::Fid(_) => ("fid", "fid build"),
         ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
@@ -2223,6 +2148,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
         &["build", "lib.a", "-o", "out"],
         &["strlen"],
         &["capabilities"],
+        &["python"],
     ];
     for tail in TAILS {
         let argv: Vec<&str> = ["fission_cli"]
@@ -2381,6 +2307,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.no_header = decomp.no_header;
                     args.no_warnings = decomp.no_warnings;
                     args.ghidra_compat = decomp.ghidra_compat;
+                    args.no_stats = decomp.no_stats;
                     args.benchmark = decomp.benchmark;
                     args.debug_decomp = decomp.debug_decomp;
                     args.debug_decomp_bundle = decomp.debug_decomp_bundle;
@@ -2558,12 +2485,12 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Verify(verify) => return ParsedInvocation::Verify(verify),
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
                 CliCommand::Skill(skill) => return ParsedInvocation::Skill(skill),
-                CliCommand::Mcp => return ParsedInvocation::Mcp,
+                CliCommand::Runtime(runtime) => return ParsedInvocation::Runtime(runtime),
+                CliCommand::Mcp(mcp) => return ParsedInvocation::Mcp(mcp),
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
                 }
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
-                CliCommand::Quotient(quotient) => return ParsedInvocation::Quotient(quotient),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
                 CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
@@ -2624,11 +2551,11 @@ mod tests {
             ParsedInvocation::Verify(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Skill(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Runtime(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Mcp(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Quotient(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
@@ -2711,44 +2638,6 @@ mod tests {
                 ])
                 .is_err()
         );
-    }
-
-    #[test]
-    fn quotient_ports_and_context_bytes_parse() {
-        assert_eq!(
-            parse_input_port("cmd:1:8"),
-            Ok(QuotientInputArg {
-                name: "cmd".to_string(),
-                arg_index: 1,
-                bits: 8,
-            })
-        );
-        for bad in ["cmd:1:7", "cmd:1:72", "cmd:1", ":1:8", "cmd:-1:8"] {
-            assert!(parse_input_port(bad).is_err(), "{bad}");
-        }
-        assert_eq!(parse_hex_bytes("0x0102ff"), Ok(HexBytes(vec![1, 2, 0xff])));
-        assert!(parse_hex_bytes("012").is_err());
-        assert!(parse_hex_bytes("zz").is_err());
-
-        let ParsedInvocation::Quotient(args) = parse_oneshot_args_from([
-            "fission_cli",
-            "quotient",
-            "a.elf",
-            "--addr",
-            "0x1000",
-            "--input",
-            "cmd:1:8",
-            "--input",
-            "key:2:32",
-            "--horizon",
-            "6",
-        ]) else {
-            panic!("expected quotient");
-        };
-        assert_eq!(args.addr, Some(0x1000));
-        assert_eq!(args.inputs.len(), 2);
-        assert_eq!(args.horizon, 6);
-        assert_eq!((args.context_arg, args.context_bytes), (0, 8));
     }
 
     #[test]
@@ -3246,6 +3135,48 @@ mod tests {
     }
 
     #[test]
+    fn canonical_decomp_accepts_no_stats_and_brief_alias() {
+        let parsed = parse_canonical(&[
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--no-stats",
+            "--json",
+        ]);
+        assert!(parsed.no_stats);
+        assert!(parsed.json);
+
+        let parsed = parse_canonical(&[
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--brief",
+            "--json",
+        ]);
+        assert!(parsed.no_stats);
+        assert!(parsed.json);
+    }
+
+    #[test]
+    fn decomp_no_stats_conflicts_with_benchmark() {
+        let err = CliArgs::try_parse_from([
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--no-stats",
+            "--benchmark",
+        ])
+        .expect_err("--no-stats and --benchmark are mutually exclusive");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
     fn canonical_decomp_accepts_prehir() {
         let parsed = parse_canonical(&[
             "fission_cli",
@@ -3522,5 +3453,34 @@ mod tests {
             "0x1234",
         ]);
         assert_eq!(graph.callgraph_function, Some(0x1234));
+    }
+
+    /// `mcp` offers every tool by default; `--tools static` (before or after
+    /// a global flag) selects the static set, and an unknown set is refused
+    /// rather than read as "all".
+    #[test]
+    fn mcp_offers_every_tool_unless_asked_for_the_static_set() {
+        let tool_set = |args: &[&str]| {
+            let ParsedInvocation::Mcp(mcp) = parse_oneshot_args_from(args.iter().copied()) else {
+                panic!("mcp invocation expected: {args:?}");
+            };
+            mcp.tools
+        };
+        assert_eq!(tool_set(&["fission_cli", "mcp"]), McpToolSet::All);
+        assert_eq!(
+            tool_set(&["fission_cli", "mcp", "--tools", "all"]),
+            McpToolSet::All
+        );
+        assert_eq!(
+            tool_set(&["fission_cli", "--no-db", "mcp", "--tools", "static"]),
+            McpToolSet::Static
+        );
+        assert_eq!(
+            tool_set(&["fission_cli", "mcp", "--tools=static", "--no-db"]),
+            McpToolSet::Static
+        );
+        let err = CliArgs::try_parse_from(["fission_cli", "mcp", "--tools", "readonly"])
+            .expect_err("unknown tool set");
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
     }
 }

@@ -260,14 +260,8 @@ impl EmulatorBackend {
             .load_spec()
             .cloned()
             .ok_or_else(|| fission_core::err!(debug, "no load spec for {}", path))?;
-        let sleigh =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                &load_spec,
-            )
-            .map_err(|e| fission_core::err!(debug, "Sleigh init failed: {}", e))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| fission_core::err!(debug, "no SLEIGH frontend for {}", path))?;
+        let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(&load_spec)
+            .map_err(|e| fission_core::err!(debug, "Sleigh init failed: {}", e))?;
         let arch = fission_emulator::arch::ArchInfo::from_language_id(
             load_spec.pair.language_id.as_str(),
             Some(&binary),
@@ -1616,7 +1610,7 @@ mod stdout_cursor_tests {
 
     fn printf_backend() -> Option<EmulatorBackend> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/x64_static_printf_malloc.elf");
+            .join("../fission-emulator/fixtures/x64_static_printf_malloc.elf");
         let bytes = std::fs::read(&path).ok()?;
         let binary =
             fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
@@ -1755,7 +1749,7 @@ mod stdout_cursor_tests {
     #[test]
     fn a_seek_cut_in_a_stub_chain_reports_no_stop() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let Ok(bytes) = std::fs::read(&path) else {
             return;
         };

@@ -33,6 +33,14 @@ FORBIDDEN = (
 # not match; `microbenchmark/` or `freshbench` do not either.
 BENCHMARK_DIR = re.compile(r'(?:"|/)benchmark(?:/|")')
 
+# A bare `"benchmark"` (no `/` on either side) is a path only where a path is
+# being built: `.join("benchmark")`, `.push(...)`, `Path::new(...)`,
+# `PathBuf::from(...)`. Elsewhere it is an identifier (a clap argument id in
+# `conflicts_with = "benchmark"`, a JSON key, a mode name) and says nothing
+# about the corpus.
+BARE_BENCHMARK = '"benchmark"'
+PATH_CALL_BEFORE = re.compile(r'(?:\.join|\.push|Path::new|PathBuf::from)\(\s*$')
+
 # Build output is not source.
 SKIPPED_DIRS = {"target"}
 
@@ -47,6 +55,13 @@ def strip_line_comment(line: str) -> str | None:
     return line.rstrip("\n")
 
 
+def benchmark_dir_reference(code: str) -> str | None:
+    for match in BENCHMARK_DIR.finditer(code):
+        if match.group(0) != BARE_BENCHMARK or PATH_CALL_BEFORE.search(code[: match.start()]):
+            return match.group(0)
+    return None
+
+
 def scan_file(path: Path) -> list[tuple[str, int]]:
     hits: list[tuple[str, int]] = []
     try:
@@ -59,8 +74,7 @@ def scan_file(path: Path) -> list[tuple[str, int]]:
             continue
         needle = next((n for n in FORBIDDEN if n in kept), None)
         if needle is None:
-            match = BENCHMARK_DIR.search(kept)
-            needle = match.group(0) if match else None
+            needle = benchmark_dir_reference(kept)
         if needle is not None:
             hits.append((needle, lineno))
     return hits

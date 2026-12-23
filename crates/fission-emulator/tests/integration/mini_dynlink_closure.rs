@@ -668,7 +668,7 @@ fn missing_transitive_dep_bad_reloc_and_traversal_fail_cleanly_preserving_state(
 
 #[test]
 fn pinned_prelinked_fixture_requires_configured_root_and_records_identity() {
-    let testdata = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let testdata = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let main_path = testdata.join("x64_needs_prelinked.elf");
     let binary = LoadedBinary::from_file(&main_path).unwrap();
 

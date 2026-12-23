@@ -17,7 +17,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn started(fixture: &str) -> (Emulator, u64) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let image_base = binary.inner().image_base;

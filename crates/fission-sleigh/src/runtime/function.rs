@@ -203,6 +203,59 @@ pub fn build_cfg_blocks_with_hints(
     inferred_indirect_edges: &BTreeMap<u64, Vec<u64>>,
     cfg_hints: &InstructionCfgHints,
 ) -> Vec<PcodeBasicBlock> {
+    build_cfg_blocks_with_hints_and_hosts(
+        entry_address,
+        reachable_instruction_addresses,
+        instruction_lengths,
+        ops,
+        indirect_targets,
+        inferred_indirect_edges,
+        cfg_hints,
+        None,
+    )
+}
+
+/// Build pcode blocks using an explicit per-op host instruction address.
+///
+/// Delay-slot ops lifted inline inside a host instruction carry the slot's PC
+/// as `op.address`, which is absent from `reachable_instruction_addresses` and
+/// may appear *before* any op carrying the host PC (e.g. MIPS `j` or SPARC
+/// `ba`). Supplying the originating host PC lets every op land in its true
+/// enclosing block instead of being dropped or attributed to the previous
+/// instruction's block.
+pub(super) fn build_cfg_blocks_with_hosts(
+    entry_address: u64,
+    reachable_instruction_addresses: &[u64],
+    instruction_lengths: &BTreeMap<u64, u64>,
+    ops: Vec<PcodeOp>,
+    host_addresses: &[u64],
+    indirect_targets: &BTreeSet<u64>,
+    inferred_indirect_edges: &BTreeMap<u64, Vec<u64>>,
+    cfg_hints: &InstructionCfgHints,
+) -> Vec<PcodeBasicBlock> {
+    build_cfg_blocks_with_hints_and_hosts(
+        entry_address,
+        reachable_instruction_addresses,
+        instruction_lengths,
+        ops,
+        indirect_targets,
+        inferred_indirect_edges,
+        cfg_hints,
+        Some(host_addresses),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cfg_blocks_with_hints_and_hosts(
+    entry_address: u64,
+    reachable_instruction_addresses: &[u64],
+    instruction_lengths: &BTreeMap<u64, u64>,
+    ops: Vec<PcodeOp>,
+    indirect_targets: &BTreeSet<u64>,
+    inferred_indirect_edges: &BTreeMap<u64, Vec<u64>>,
+    cfg_hints: &InstructionCfgHints,
+    host_addresses: Option<&[u64]>,
+) -> Vec<PcodeBasicBlock> {
     if ops.is_empty() {
         return Vec::new();
     }
@@ -218,7 +271,7 @@ pub fn build_cfg_blocks_with_hints(
     );
 
     let reachable: BTreeSet<u64> = reachable_instruction_addresses.iter().copied().collect();
-    let snapshot = build_instruction_cfg_snapshot(
+    let (snapshot, owners) = build_instruction_cfg_snapshot_with_owners(
         entry_address,
         reachable_instruction_addresses,
         instruction_lengths,
@@ -249,22 +302,36 @@ pub fn build_cfg_blocks_with_hints(
         })
         .collect();
 
+    if let Some(hosts) = host_addresses {
+        debug_assert_eq!(hosts.len(), ops.len());
+    }
     let mut last_reachable_addr: Option<u64> = None;
     let mut last_block_idx: Option<usize> = None;
-    for op in ops {
-        let block_idx = if let Some(leader) = leader_for_target(op.address, &leaders, &reachable) {
-            last_reachable_addr = Some(op.address);
+    for (op_idx, op) in ops.into_iter().enumerate() {
+        let lookup_addr = host_addresses
+            .and_then(|hosts| hosts.get(op_idx).copied())
+            .unwrap_or(op.address);
+        let leader = match &owners {
+            Some(owners) => owners.get(&lookup_addr).copied(),
+            None => leader_for_target(lookup_addr, &leaders, &reachable),
+        };
+        let block_idx = if let Some(leader) = leader {
+            last_reachable_addr = Some(lookup_addr);
             let Some(&idx) = leader_to_index.get(&leader) else {
                 continue;
             };
             last_block_idx = Some(idx as usize);
             idx as usize
-        } else if let (Some(base), Some(idx)) = (last_reachable_addr, last_block_idx) {
-            // Delay-slot ops lifted inline inside a terminal branch/return carry
-            // the slot address, which is absent from `reachable`; keep them in the
-            // enclosing instruction's block instead of dropping them.
-            if op_is_in_host_delay_slot(base, op.address, instruction_lengths) {
-                idx
+        } else if host_addresses.is_none() {
+            if let (Some(base), Some(idx)) = (last_reachable_addr, last_block_idx) {
+                // Delay-slot ops lifted inline inside a terminal branch/return carry
+                // the slot address, which is absent from `reachable`; keep them in the
+                // enclosing instruction's block instead of dropping them.
+                if op_is_in_host_delay_slot(base, op.address, instruction_lengths) {
+                    idx
+                } else {
+                    continue;
+                }
             } else {
                 continue;
             }
@@ -713,15 +780,73 @@ pub fn build_instruction_cfg_snapshot(
     cfg_hints: &InstructionCfgHints,
     stop_at_indirect_branch: bool,
 ) -> AddressCfgSnapshot {
+    build_instruction_cfg_snapshot_with_owners(
+        entry_address,
+        reachable_instruction_addresses,
+        instruction_lengths,
+        ops,
+        indirect_targets,
+        inferred_indirect_edges,
+        cfg_hints,
+        stop_at_indirect_branch,
+    )
+    .0
+}
+
+/// Whether some reachable instruction starts strictly inside the bytes of
+/// another reachable one: the code contains overlapping instruction streams
+/// (a jump into the middle of an instruction, as opaque-predicate
+/// obfuscation produces). Delay-slot ops carry addresses that are not in the
+/// reachable set, so they never count.
+fn has_overlapping_instructions(
+    reachable_instruction_addresses: &[u64],
+    instruction_lengths: &BTreeMap<u64, u64>,
+) -> bool {
+    let mut sorted = reachable_instruction_addresses.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.windows(2).any(|pair| {
+        instruction_lengths
+            .get(&pair[0])
+            .is_some_and(|len| pair[0].saturating_add(*len) > pair[1])
+    })
+}
+
+/// [`build_instruction_cfg_snapshot`], plus -- only when the code has
+/// overlapping instruction streams -- which block each instruction belongs
+/// to.
+///
+/// Without overlap, a block is the run of instructions between its leader and
+/// the next one, so an instruction's block follows from its address. With
+/// overlap that stops being true: in `jz L; xor rax,imm; ...` where `L` lands
+/// inside the `xor`, the instructions the `xor` decodes into (at addresses
+/// above `L`) still belong to the block that starts at the `xor`, and the
+/// instruction at `L` belongs to a different block that merely sits between
+/// them in address order. Blocks are then the fall-through chains from their
+/// leaders, and an instruction two chains reach is a merge point and so a
+/// leader itself.
+pub(super) fn build_instruction_cfg_snapshot_with_owners(
+    entry_address: u64,
+    reachable_instruction_addresses: &[u64],
+    instruction_lengths: &BTreeMap<u64, u64>,
+    ops: &[PcodeOp],
+    indirect_targets: &BTreeSet<u64>,
+    inferred_indirect_edges: &BTreeMap<u64, Vec<u64>>,
+    cfg_hints: &InstructionCfgHints,
+    stop_at_indirect_branch: bool,
+) -> (AddressCfgSnapshot, Option<BTreeMap<u64, u64>>) {
     let reachable: BTreeSet<u64> = reachable_instruction_addresses.iter().copied().collect();
     if reachable.is_empty() {
-        return AddressCfgSnapshot {
-            model: "pcode_instruction_cfg".to_string(),
-            function_address: entry_address,
-            block_starts: Vec::new(),
-            edges: Vec::new(),
-            exit_blocks: Vec::new(),
-        };
+        return (
+            AddressCfgSnapshot {
+                model: "pcode_instruction_cfg".to_string(),
+                function_address: entry_address,
+                block_starts: Vec::new(),
+                edges: Vec::new(),
+                exit_blocks: Vec::new(),
+            },
+            None,
+        );
     }
 
     let mut ops_by_addr: FastMap<u64, Vec<&PcodeOp>> = FastMap::default();
@@ -822,21 +947,95 @@ pub fn build_instruction_cfg_snapshot(
         }
     }
 
+    // An instruction that two different instructions fall through into is a
+    // merge point. It only happens when instruction streams overlap.
+    let overlapping =
+        has_overlapping_instructions(reachable_instruction_addresses, instruction_lengths);
+    // Same terminators the leader scan used: an instruction-internal relative
+    // `Branch` does not end the instruction's flow.
+    let ends_flow = |addr: u64| {
+        ops_by_addr.get(&addr).is_some_and(|ops_at| {
+            instruction_cfg_split_ops(ops_at, ops, &op_seq_to_idx, instruction_lengths)
+                .iter()
+                .any(|op| {
+                    matches!(
+                        op.opcode,
+                        PcodeOpcode::Branch | PcodeOpcode::BranchInd | PcodeOpcode::Return
+                    )
+                })
+        })
+    };
+    if overlapping {
+        let mut fallthrough_predecessors: BTreeMap<u64, usize> = BTreeMap::new();
+        for &addr in reachable_instruction_addresses {
+            if ends_flow(addr) {
+                continue;
+            }
+            if let Some(next) = instruction_fallthrough(addr, instruction_lengths) {
+                if reachable.contains(&next) {
+                    *fallthrough_predecessors.entry(next).or_default() += 1;
+                }
+            }
+        }
+        leaders.extend(
+            fallthrough_predecessors
+                .into_iter()
+                .filter(|(_, count)| *count > 1)
+                .map(|(addr, _)| addr),
+        );
+    }
+
     let block_starts: Vec<u64> = leaders
         .into_iter()
         .filter(|leader| reachable.contains(leader))
         .collect();
+
+    // With overlap, a block is the fall-through chain from its leader.
+    let owners: Option<BTreeMap<u64, u64>> = overlapping.then(|| {
+        let leader_set: BTreeSet<u64> = block_starts.iter().copied().collect();
+        let mut owners = BTreeMap::new();
+        for &leader in &block_starts {
+            let mut cur = leader;
+            loop {
+                if owners.insert(cur, leader).is_some() {
+                    break;
+                }
+                if ends_flow(cur) {
+                    break;
+                }
+                match instruction_fallthrough(cur, instruction_lengths) {
+                    Some(next) if reachable.contains(&next) && !leader_set.contains(&next) => {
+                        cur = next;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        owners
+    });
 
     let mut edges = Vec::new();
     let mut exit_blocks = Vec::new();
 
     for (idx, &leader) in block_starts.iter().enumerate() {
         let next_leader = block_starts.get(idx + 1).copied();
-        let block_addrs: Vec<u64> = reachable_instruction_addresses
-            .iter()
-            .copied()
-            .filter(|addr| *addr >= leader && next_leader.is_none_or(|next| *addr < next))
-            .collect();
+        let block_addrs: Vec<u64> = match &owners {
+            Some(owners) => {
+                let mut members: Vec<(u64, u64)> = owners
+                    .iter()
+                    .filter(|(_, owner)| **owner == leader)
+                    .map(|(addr, _)| (*addr, *addr))
+                    .collect();
+                // Chain order is address order within one stream.
+                members.sort_unstable();
+                members.into_iter().map(|(addr, _)| addr).collect()
+            }
+            None => reachable_instruction_addresses
+                .iter()
+                .copied()
+                .filter(|addr| *addr >= leader && next_leader.is_none_or(|next| *addr < next))
+                .collect(),
+        };
         let Some(&last_addr) = block_addrs.last() else {
             continue;
         };
@@ -990,10 +1189,19 @@ pub fn build_instruction_cfg_snapshot(
         if !reachable.contains(from_instr) || !reachable.contains(to) {
             continue;
         }
-        let Some(from_leader) = leader_for_target(*from_instr, &block_starts, &reachable) else {
+        let owned = |addr: u64| {
+            owners
+                .as_ref()
+                .and_then(|owners| owners.get(&addr).copied())
+        };
+        let Some(from_leader) = owned(*from_instr)
+            .or_else(|| leader_for_target(*from_instr, &block_starts, &reachable))
+        else {
             continue;
         };
-        let Some(to_leader) = leader_for_target(*to, &block_starts, &reachable) else {
+        let Some(to_leader) =
+            owned(*to).or_else(|| leader_for_target(*to, &block_starts, &reachable))
+        else {
             continue;
         };
         push_address_edge(&mut edges, from_leader, to_leader);
@@ -1007,7 +1215,7 @@ pub fn build_instruction_cfg_snapshot(
         exit_blocks,
     };
     snapshot.canonicalize();
-    snapshot
+    (snapshot, owners)
 }
 
 #[cfg(test)]
@@ -1022,6 +1230,119 @@ mod instruction_cfg_tests {
             is_constant: true,
             constant_val: val as i64,
         }
+    }
+
+    fn op_at(seq_num: u32, opcode: PcodeOpcode, address: u64, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output: None,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    /// `jz 0x1006` at 0x1000 over a 5-byte instruction at 0x1002 whose bytes
+    /// decode, from 0x1007, into a second stream; 0x1006 lands inside it.
+    ///
+    ///   0x1000 cbranch -> 0x1006     (2 bytes)
+    ///   0x1002 copy, 0x1007 copy     (5 + 1 bytes: the stream that never runs)
+    ///   0x1006 copy                  (2 bytes: the stream that does)
+    ///   0x1008 return                (both streams reach it)
+    fn overlapping_streams() -> (Vec<u64>, BTreeMap<u64, u64>, Vec<PcodeOp>) {
+        let reachable = vec![0x1000, 0x1002, 0x1006, 0x1007, 0x1008];
+        let lengths = BTreeMap::from([
+            (0x1000, 2),
+            (0x1002, 5),
+            (0x1006, 2),
+            (0x1007, 1),
+            (0x1008, 1),
+        ]);
+        let ops = vec![
+            op_at(0, PcodeOpcode::CBranch, 0x1000, vec![const_vn(0x1006)]),
+            op_at(1, PcodeOpcode::Copy, 0x1002, vec![]),
+            op_at(2, PcodeOpcode::Copy, 0x1006, vec![]),
+            op_at(3, PcodeOpcode::Copy, 0x1007, vec![]),
+            op_at(4, PcodeOpcode::Return, 0x1008, vec![]),
+        ];
+        (reachable, lengths, ops)
+    }
+
+    #[test]
+    fn overlapping_streams_become_separate_blocks_that_merge() {
+        let (reachable, lengths, ops) = overlapping_streams();
+        let blocks = build_cfg_blocks(
+            0x1000,
+            &reachable,
+            &lengths,
+            ops,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        let addresses = |block: &PcodeBasicBlock| -> Vec<u64> {
+            block.ops.iter().map(|op| op.address).collect()
+        };
+        let by_start = |start: u64| {
+            blocks
+                .iter()
+                .find(|block| block.start_address == start)
+                .unwrap_or_else(|| panic!("no block starts at 0x{start:x}"))
+        };
+        // The stream that never runs keeps its own instructions, including the
+        // one at 0x1007 that sits above the other stream's leader.
+        assert_eq!(addresses(by_start(0x1002)), vec![0x1002, 0x1007]);
+        // The stream the jump reaches is only its own instruction.
+        assert_eq!(addresses(by_start(0x1006)), vec![0x1006]);
+        // Both streams flow into the merge point.
+        let merge = by_start(0x1008).index;
+        assert_eq!(by_start(0x1002).successors, vec![merge]);
+        assert_eq!(by_start(0x1006).successors, vec![merge]);
+    }
+
+    /// An instruction-internal `Branch` (x86 `bsf`/`cmov`/`rep`, ARM IT) does
+    /// not end the block, so the chain keeps going to the next instruction.
+    #[test]
+    fn internal_branch_does_not_end_the_chain_in_overlapping_code() {
+        let (reachable, lengths, _) = overlapping_streams();
+        let ops = vec![
+            op_at(0, PcodeOpcode::CBranch, 0x1000, vec![const_vn(0x1006)]),
+            // Relative branch over one op of its own instruction.
+            op_at(1, PcodeOpcode::Branch, 0x1002, vec![const_vn(2)]),
+            op_at(2, PcodeOpcode::Copy, 0x1002, vec![]),
+            op_at(3, PcodeOpcode::Copy, 0x1002, vec![]),
+            op_at(4, PcodeOpcode::Copy, 0x1006, vec![]),
+            op_at(5, PcodeOpcode::Copy, 0x1007, vec![]),
+            op_at(6, PcodeOpcode::Return, 0x1008, vec![]),
+        ];
+        let blocks = build_cfg_blocks(
+            0x1000,
+            &reachable,
+            &lengths,
+            ops,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        let block = blocks
+            .iter()
+            .find(|block| block.start_address == 0x1002)
+            .expect("block at 0x1002");
+        let mut addresses: Vec<u64> = block.ops.iter().map(|op| op.address).collect();
+        addresses.dedup();
+        assert_eq!(addresses, vec![0x1002, 0x1007]);
+    }
+
+    #[test]
+    fn contiguous_code_is_not_treated_as_overlapping() {
+        let lengths = BTreeMap::from([(0x1000, 2), (0x1002, 5), (0x1007, 1)]);
+        assert!(!has_overlapping_instructions(
+            &[0x1000, 0x1002, 0x1007],
+            &lengths
+        ));
+        let (reachable, lengths, _) = overlapping_streams();
+        assert!(has_overlapping_instructions(&reachable, &lengths));
     }
 
     #[test]

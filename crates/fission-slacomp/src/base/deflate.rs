@@ -457,10 +457,15 @@ struct Deflate<'a> {
     bl_tree: [Ct; 2 * BL_CODES + 1],
     huff: Huffman,
     bits: BitWriter,
-    tables: StaticTables,
+    tables: &'static StaticTables,
 }
 
 impl<'a> Deflate<'a> {
+    fn static_tables() -> &'static StaticTables {
+        static TABLES: std::sync::OnceLock<StaticTables> = std::sync::OnceLock::new();
+        TABLES.get_or_init(StaticTables::new)
+    }
+
     fn new(input: &'a [u8]) -> Self {
         let mut s = Deflate {
             input,
@@ -496,7 +501,7 @@ impl<'a> Deflate<'a> {
                 bi_buf: 0,
                 bi_valid: 0,
             },
-            tables: StaticTables::new(),
+            tables: Self::static_tables(),
         };
         s.init_block();
         s

@@ -48,11 +48,10 @@ use std::process::Command;
 
 const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
 const GROUND_TRUTH: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
-const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
+const CONCOLIC: &str = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf";
 const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
 const PDB_EXE: &str = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe";
-const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
-const QUOTIENT: &str = "crates/fission-quotient/fixtures/quotient_fixture.elf";
+const WIN_EXE: &str = "crates/fission-emulator/fixtures/win_x64_write.exe";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -671,10 +670,6 @@ contract!(
         "5",
         "--json"
     ]
-);
-contract!(
-    quotient,
-    ["quotient", QUOTIENT, "--name", "auth_step", "--json"]
 );
 contract!(
     call_stubbed,

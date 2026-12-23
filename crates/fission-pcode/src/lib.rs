@@ -37,8 +37,9 @@ pub use pcode::{
     IntrinsicOrderingEffect, IntrinsicRegisterEffect, IntrinsicRegistry, IntrinsicScope,
     IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint, OperandDecl, PcodeBasicBlock,
     PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory, PcodeOpcode, PcodeOutputContract,
-    PcodeShapeContract, PcodeValidationError, SemanticProvenance, ValidatedPcodeFunction, Varnode,
-    graph, intrinsic, ir, language_family, optimizer, pcode_has_indirect_control_flow,
+    PcodeShapeContract, PcodeValidationError, SemanticBackend, SemanticProvenance,
+    ValidatedPcodeFunction, Varnode, graph, intrinsic, ir, language_family, optimizer,
+    pcode_has_indirect_control_flow,
 };
 
 // Re-export midend surface (public names historically exported via `nir`).
@@ -64,11 +65,13 @@ pub use midend::{
     render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
     structuring_cfg_edges, structuring_outcome_for_signature, summarize_callee_stack_frame,
     summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
+    with_plain_pure_userops,
 };
 pub use pcode::optimizer::{PcodeOptimizer, PcodeOptimizerConfig};
 pub use render::{
-    INFERRED_PROTOTYPE_MARKER, OutputLanguage, PrintedGlobal, RecoveredLineMapping,
-    RecoveredVariable, UnsupportedOutputLanguage, aggregate_type_name, is_aggregate_type_name,
-    output_language_available, print_inferred_extern, print_unknown_arity_extern,
-    recovered_variables,
+    INFERRED_PROTOTYPE_MARKER, OUTPUT_TYPE_DECLARATIONS, OutputLanguage, OutputTypeDeclaration,
+    PYTHON_RUNTIME_API, PrintedGlobal, RecoveredLineMapping, RecoveredVariable, RenderSurfaceError,
+    UnsupportedOutputLanguage, aggregate_type_name, is_aggregate_type_name,
+    output_language_available, output_type_declaration_line, print_inferred_extern,
+    print_unknown_arity_extern, python_runtime_module, recovered_variables, visit_c_identifiers,
 };

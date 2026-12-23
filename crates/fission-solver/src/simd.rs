@@ -471,7 +471,8 @@ impl PackedVector {
         policy: WriteMask<'_>,
     ) -> Result<PackedFpResult, SimdError> {
         self.float_layout()?;
-        if matches!(op, FpOperation::Convert(_)) || op.binary() != rhs.is_some() {
+        if matches!(op, FpOperation::Convert(_)) || op.operands() != 1 + usize::from(rhs.is_some())
+        {
             return Err(SimdError::InvalidOperation);
         }
         if let Some(rhs) = rhs {

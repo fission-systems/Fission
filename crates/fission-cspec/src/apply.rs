@@ -99,9 +99,11 @@ pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &R
     options.cspec_param_offsets = Some(proto.int_param_offsets.clone());
     if proto.float_param_offsets.is_empty() {
         options.cspec_float_param_offsets = None;
+        options.cspec_float_param_regs = None;
         options.cspec_float_shares_int_slots = false;
     } else {
         options.cspec_float_param_offsets = Some(proto.float_param_offsets.clone());
+        options.cspec_float_param_regs = Some(proto.float_param_regs.clone());
         options.cspec_float_shares_int_slots = proto.float_shares_int_slots;
     }
     options.cspec_stack_arg_base = proto.stack_arg_base;
@@ -131,9 +133,6 @@ pub fn apply_cspec_for_pair(
     reg_map: &SlaRegisterMap,
 ) -> bool {
     let languages_root = sleigh_languages_root();
-    if !fission_core::resource_fs::is_dir(&languages_root) {
-        return false;
-    }
     let Some(resolved) =
         load_cspec_for_pair(&languages_root, language_id, compiler_spec_id, reg_map)
     else {
@@ -219,6 +218,7 @@ mod tests {
             name: "__stdcall".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             return_offset: Some(0x00),
             float_return_offset: None,

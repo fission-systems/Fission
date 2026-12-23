@@ -24,6 +24,10 @@ env:
   CARGO_NET_RETRY: "10"
   CARGO_TERM_COLOR: always
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   setup:
     runs-on: ${{ inputs.os }}

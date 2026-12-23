@@ -4,7 +4,7 @@
 //! exporting DLL's export table) carry no readable symbol on their own.
 //! This loads a corpus of known DLL export tables (ordinal -> name), keyed
 //! by lowercased DLL filename with extension, sourced from RetDec's vendored
-//! ordinal tables via `scripts/retdec_ordinals_extract.py`.
+//! ordinal tables via `repack_signatures ordinals-extract`.
 
 use std::collections::HashMap;
 use std::fmt;

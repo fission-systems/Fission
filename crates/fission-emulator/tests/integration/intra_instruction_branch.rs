@@ -19,18 +19,21 @@
 
 use std::path::PathBuf;
 
-use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
+use fission_emulator::block::GuestInsn;
 use fission_emulator::core::{Emulator, RunOutcome};
+use fission_emulator::interp::InterpExit;
 use fission_emulator::os::LinuxEnv;
+use fission_emulator::{BareMetalEnv, MachineState};
 use fission_loader::loader::LoadedBinary;
+use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 /// Where `ret` lands. Nothing is mapped there; the run stops on arrival.
 const SENTINEL: u64 = 0xDEAD_0000;
 
 fn aarch64() -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -90,5 +93,99 @@ fn matches_native_csel() {
         assert_eq!(call(&H, 1, b), h, "h(1, {b})");
         assert_eq!(call(&K, 1, b), k, "k(1, {b})");
         assert_eq!(call(&M, 1, b), m, "m(1, {b})");
+    }
+}
+
+const X64: &str = "x86:LE:64:default";
+
+fn bare() -> Emulator {
+    let env = Box::new(BareMetalEnv::new());
+    Emulator::from_image(MachineState::new(), X64, "ELF", env).expect("emulator")
+}
+
+/// A jump whose guest address is a small number was read as a distance in
+/// p-code operations and fell through to the next instruction. The lifter
+/// marks a distance by its constant space. Only the low 32 bits were read,
+/// so an address just above 2^32 went wrong too.
+#[test]
+fn a_low_guest_address_is_not_a_distance() {
+    let sleigh = RuntimeSleighFrontend::new_for_language(X64).expect("frontend");
+    for (name, code, pc, target) in [
+        ("jmp 1", [0xEB, 0xEF], 0x10, 0x1),
+        ("jnz 1", [0x75, 0xEF], 0x10, 0x1),
+        ("jmp 2^32 + 1", [0xEB, 0xEF], 0x1_0000_0010, 0x1_0000_0001),
+    ] {
+        let mut bytes = [0u8; 16];
+        bytes[..2].copy_from_slice(&code);
+        let (ops, len) = sleigh.decode_and_lift_with_len(&bytes, pc).expect("lift");
+        let len = len as u32;
+        let exit = bare()
+            .interpret_translation_block(&[GuestInsn { pc, len, ops }])
+            .expect("run");
+        assert!(
+            matches!(exit, InterpExit::Branch(to) if to == target),
+            "{name} did not reach its target"
+        );
+    }
+}
+
+/// One instruction that adds 1 to a register, then one that branches `delta`
+/// operations away from its only operation.
+fn branch_by(delta: i64) -> (Emulator, Vec<GuestInsn>) {
+    let mut emu = bare();
+    emu.max_inst = Some(4);
+    let counter = Varnode {
+        space_id: emu.state.register_space(),
+        offset: 0x40,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let one = Varnode::constant(1, 4);
+    let add = op(
+        PcodeOpcode::IntAdd,
+        Some(counter.clone()),
+        vec![counter, one],
+    );
+    let branch = op(PcodeOpcode::Branch, None, vec![Varnode::constant(delta, 4)]);
+    let insn = |pc, op| GuestInsn {
+        pc,
+        len: 4,
+        ops: vec![op],
+    };
+    (emu, vec![insn(0x1000, add), insn(0x1004, branch)])
+}
+
+/// A distance of zero is the branch itself. It was read as the block's first
+/// operation, so the instruction before the branch ran again. Only the
+/// instruction limit ends the loop.
+#[test]
+fn a_zero_distance_stays_on_the_branch() {
+    let (mut emu, insns) = branch_by(0);
+    emu.interpret_translation_block(&insns).expect("a loop");
+    let register = emu.state.register_space();
+    assert_eq!(
+        emu.state.read_space(register, 0x40, 4).unwrap(),
+        [1, 0, 0, 0]
+    );
+}
+
+/// No label reaches another instruction. Such a distance was read as an index
+/// into the whole block.
+#[test]
+fn a_distance_out_of_the_instruction_is_refused() {
+    for delta in [-1, 2] {
+        let (mut emu, insns) = branch_by(delta);
+        let error = emu.interpret_translation_block(&insns).err();
+        let error = error.expect("a malformed block").to_string();
+        assert!(error.contains("outside its instruction"), "{error}");
     }
 }

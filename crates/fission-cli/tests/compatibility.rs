@@ -22,7 +22,7 @@ fn cli() -> Command {
 fn pe_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     )
     .to_string()
 }
@@ -30,7 +30,7 @@ fn pe_fixture() -> String {
 fn elf_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_concolic_branch_sys.elf"
+        "/../fission-emulator/fixtures/x64_concolic_branch_sys.elf"
     )
     .to_string()
 }
@@ -38,7 +38,7 @@ fn elf_fixture() -> String {
 fn linux_hello_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/linux_x64_hello_sys.elf"
+        "/../fission-emulator/fixtures/linux_x64_hello_sys.elf"
     )
     .to_string()
 }
@@ -780,7 +780,7 @@ fn windows_native_launch_reads_registers_of_the_thread_it_stopped() {
 fn dyn_puts_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
     )
     .to_string()
 }
@@ -1029,7 +1029,7 @@ fn the_one_shot_reverse_continue_is_refused_by_name() {
 fn compress_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/compress_o2_stripped.elf"
+        "/../fission-emulator/fixtures/compress_o2_stripped.elf"
     )
     .to_string()
 }
@@ -1073,7 +1073,7 @@ fn emulated_session(
 fn stdin_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_binary_stdin_sys.elf"
+        "/../fission-emulator/fixtures/x64_binary_stdin_sys.elf"
     )
     .to_string()
 }

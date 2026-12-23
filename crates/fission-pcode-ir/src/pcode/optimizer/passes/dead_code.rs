@@ -278,7 +278,7 @@ mod tests {
     use crate::pcode::{
         ImplementationAvailability, IntrinsicDeclaration, IntrinsicEffects, IntrinsicIdentity,
         IntrinsicScope, IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint,
-        OperandDecl, PcodeBasicBlock, PcodeOp, SemanticProvenance,
+        OperandDecl, PcodeBasicBlock, PcodeOp, SemanticBackend, SemanticProvenance,
     };
     use crate::space::{
         REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID,
@@ -329,8 +329,11 @@ mod tests {
 
     fn verified_pure_registry() -> IntrinsicRegistry {
         let scope = IntrinsicScope::new("x86:LE:64:default", "spec-1");
-        let mut registry =
-            IntrinsicRegistry::new(scope.clone(), BTreeMap::from([(USEROP_ID, "crc32".into())]));
+        let mut registry = IntrinsicRegistry::new(
+            SemanticBackend::Concrete,
+            scope.clone(),
+            BTreeMap::from([(USEROP_ID, "crc32".into())]),
+        );
         registry
             .register(IntrinsicDeclaration {
                 identity: IntrinsicIdentity {
@@ -352,11 +355,11 @@ mod tests {
                 },
                 effects: IntrinsicEffects::pure_total(),
                 provenance: SemanticProvenance::VerifiedImplementation {
-                    backend: "rust-sleigh".into(),
+                    backend: SemanticBackend::Concrete,
                     witness: "unit".into(),
                 },
                 availability: ImplementationAvailability::Verified {
-                    backend: "rust-sleigh".into(),
+                    backend: SemanticBackend::Concrete,
                 },
             })
             .expect("register pure intrinsic");

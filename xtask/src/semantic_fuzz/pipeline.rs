@@ -22,10 +22,10 @@
 
 use super::case::{Arch, CaseSpec, Compiler, Opt, Verdict};
 use super::csource;
-use super::json::{self, Json};
 use super::process::{self, Output, Status};
 use super::sandbox::Sandbox;
 use super::tools::Tools;
+use crate::json::{self, Json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

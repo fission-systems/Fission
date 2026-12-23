@@ -180,7 +180,9 @@ mod tests {
         assert_eq!(prepared.substitutions, 2);
         assert_eq!(prepared.assertions[..2], assertions[..2]);
         let solve = |query: &[SymExpr]| {
-            let mut solver = Solver::new();
+            // Isolate the preprocessing pass from the solver's own word-level
+            // equation solving, which can already fold the pinned original.
+            let mut solver = Solver::with_equation_solving_enabled(false);
             let id = solver.register_node(x.clone());
             for assertion in query {
                 solver.assert(assertion.clone());

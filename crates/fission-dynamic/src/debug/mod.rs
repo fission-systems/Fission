@@ -24,6 +24,7 @@
 // Core modules
 pub mod capabilities;
 pub mod forensics;
+pub mod gdb_remote;
 pub(crate) mod isa;
 pub mod memory;
 pub mod platform;
@@ -356,7 +357,7 @@ mod tests {
     #[test]
     fn emulator_backend_records_each_execution_stop() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/x64_concolic_branch_sys.elf");
+            .join("../fission-emulator/fixtures/x64_concolic_branch_sys.elf");
         let mut session = DebugSession::new().with_emulator().with_timeline().build();
         session
             .launch(path.to_str().expect("fixture path"), &[])
@@ -372,3 +373,4 @@ mod tests {
 }
 pub mod emulator_backend;
 pub use emulator_backend::EmulatorBackend;
+pub use gdb_remote::{GdbRemoteBackend, GdbRemoteTarget};

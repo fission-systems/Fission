@@ -7,7 +7,7 @@
 //! layer finds out at `cargo test` rather than from a program that silently
 //! prints nothing.
 //!
-//! The fixture is a PE from this crate's own testdata, so these run
+//! The fixture is a PE from this crate's own fixtures, so these run
 //! everywhere rather than only where the dev corpus is checked out.
 
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 const SCRATCH: u64 = 0x3000_0000;
 
 fn windows_emulator() -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/win_x64_exit.exe");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/win_x64_exit.exe");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");
@@ -507,6 +507,35 @@ fn mocked_input_reaches_readfile_and_fgets_alike() {
     let line = SCRATCH + 0x1200;
     assert_eq!(call(&mut emu, "fgets", &[line, 16, stdin]), line);
     assert_eq!(&read_back(&mut emu, line, 4), b"cd\n\0");
+}
+
+/// The console is standard input too: a replay's values reach it, and a byte
+/// read on one run is the same variable on the next.
+#[test]
+fn a_replay_gives_its_values_to_the_console() {
+    use fission_emulator::ConcolicPathState;
+    use fission_emulator::observe::ShadowMode;
+
+    let mut emu = windows_emulator();
+    emu.set_shadow_mode(ShadowMode::Symbolic);
+    emu.seed_stdin(b"ab");
+    let start = ConcolicPathState::capture(&emu).expect("checkpoint");
+    let buffer = SCRATCH + 0x1000;
+    let mut run = |values: &[(usize, u8)]| {
+        start.restore(&mut emu).expect("restore");
+        emu.set_symbolic_stdin_overrides(values.iter().copied().collect());
+        let handle = call(&mut emu, "GetStdHandle", &[(-10i64) as u64]);
+        let count = SCRATCH + 0x1100;
+        call(&mut emu, "ReadConsoleA", &[handle, buffer, 2, count, 0]);
+        let ram = emu.state.ram_space();
+        let shadow = [0, 1].map(|at| emu.state.get_shadow_memory(ram, buffer + at));
+        (read_back(&mut emu, buffer, 2), shadow)
+    };
+
+    let (bytes, variables) = run(&[]);
+    assert_eq!(bytes, b"ab");
+    assert!(variables.iter().all(Option::is_some));
+    assert_eq!(run(&[(1, b'z')]), (b"az".to_vec(), variables));
 }
 
 // ── The command line, in both encodings ─────────────────────────────────────

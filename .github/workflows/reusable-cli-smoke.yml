@@ -13,11 +13,20 @@ on:
         required: false
         default: debug
         description: "Cargo profile for fission_cli (debug|release)"
+      shared_debug_cli:
+        type: boolean
+        required: false
+        default: false
+        description: "Use the verified same-run debug artifact instead of compiling locally"
 
 env:
   FISSION_IN_BINARY_RELATIVE_PATH: ${{ inputs.binary_relative_path }}
   FISSION_IN_PROFILE: ${{ inputs.profile }}
   CARGO_TERM_COLOR: always
+
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
 
 jobs:
   # Step 1: Download + cache Sleigh specs
@@ -31,15 +40,22 @@ jobs:
           lfs: false
 
 
+      - name: Require debug profile for shared CLI
+        if: inputs.shared_debug_cli && inputs.profile != 'debug'
+        run: |
+          echo "::error::Shared CLI requires profile=debug"
+          exit 1
       - name: Setup Utils
         uses: ./.github/actions/setup-utils
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: ${{ !inputs.shared_debug_cli }}
         with:
           toolchain: stable
 
       # Saved from main only; pull requests and merge candidates restore main's
       # entry (see ci.yml release-cli for why).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: ${{ !inputs.shared_debug_cli }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -58,7 +74,10 @@ jobs:
             -o "${OUT}"
           test -s "${OUT}"
 
+      - uses: ./.github/actions/download-shared-debug-cli
+        if: inputs.shared_debug_cli
       - name: Build fission_cli
+        if: ${{ !inputs.shared_debug_cli }}
         run: |
           set -euo pipefail
           if [ "${FISSION_IN_PROFILE}" = "release" ]; then

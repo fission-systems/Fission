@@ -7,7 +7,7 @@ change itself is covered by the PR body and `crates/fission-sleigh/specs/README.
 
 ## 1. Baseline Row Anchor
 
-- Binaries: `crates/fission-emulator/testdata/x86_mingw_control_flow.exe` (x86-32
+- Binaries: `crates/fission-emulator/fixtures/x86_mingw_control_flow.exe` (x86-32
   PE, verify-gate manifest) and `crates/fission-causal/fixtures/x64_rfc_auth.elf`
   (x86-64 ELF with libgcc long-double soft-float helpers).
 - Functions: every function that executes an x87 instruction. The anchors are the

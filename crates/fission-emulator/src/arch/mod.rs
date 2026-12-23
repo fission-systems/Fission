@@ -1,6 +1,7 @@
 pub mod aarch64;
 pub mod calling_convention;
 pub mod cortex_m;
+pub(crate) mod kvx;
 pub mod typed_abi;
 pub mod vector;
 pub use calling_convention::*;
@@ -76,7 +77,9 @@ pub enum DefaultNan {
 /// SPE conversions clip a value to `[0, 2^32 - 1]` first and let a four-byte
 /// `trunc` keep the low bits, so clamping at the output width breaks them
 /// (`efdctui` of 3e9, `evfsctsiz` of -3e9). An architecture leaves the default
-/// only for a manual-backed reason: x86 and AArch64 below.
+/// only for a manual-backed reason: x86, AArch64 and MIPS below. MIPS takes
+/// the rule of its release (R6 has only NaN2008, earlier ones the legacy rule);
+/// a pre-R6 guest that sets FCSR.NAN2008 still gets the legacy result.
 ///
 /// Guarded in p-code (the rule never decides them): AArch64 `FCVTZ*`, ARM32
 /// `VCVT` on the ARM8/ARM8m languages (ARM6/ARM7 lift the scalar `vcvt.u32.*`
@@ -87,7 +90,7 @@ pub enum DefaultNan {
 pub enum TruncOverflow {
     /// Saturate to the `i64` range (a NaN is 0), then keep the low bits of the
     /// output width. What the evaluator did before the per-arch rule; ARM32,
-    /// MIPS, PowerPC and every evaluator built without an architecture.
+    /// PowerPC and every evaluator built without an architecture.
     #[default]
     SaturateI64Mask,
     /// The "integer indefinite": the signed minimum of the output width
@@ -106,6 +109,12 @@ pub enum TruncOverflow {
     /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
     /// `FLOAT_TRUNC`.
     Modulo,
+    /// Saturate at the destination signed width; a NaN gives the signed
+    /// maximum. RISC-V `FCVT.{W,L}` (unprivileged ISA, "F", domains of the
+    /// float-to-integer conversions). Its unsigned forms have no p-code
+    /// operator: the spec calls `float_to_unsigned`, answered by
+    /// [`crate::float_ops::float_trunc_unsigned`].
+    SaturateNanMaximum,
 }
 
 /// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).
@@ -366,7 +375,7 @@ impl ArchInfo {
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            trunc_overflow: MipsNanMode::Legacy.trunc_overflow(),
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -386,7 +395,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            trunc_overflow: MipsNanMode::Legacy.trunc_overflow(),
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -406,7 +415,7 @@ impl ArchInfo {
             endian: Endianness::Big,
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Unverified,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            trunc_overflow: MipsNanMode::Legacy.trunc_overflow(),
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -468,6 +477,30 @@ impl ArchInfo {
                 "s6", "s7", "s8",
             ],
             cc: Box::new(LoongArch32Cc),
+        }
+    }
+
+    // ── Hexagon ──────────────────────────────────────────────────────────────
+
+    /// Qualcomm Hexagon 32-bit little-endian (V69-class DSP6).
+    pub fn hexagon() -> Self {
+        Self {
+            name: "Hexagon:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            // As qemu-hexagon converts; the lift makes a NaN all ones itself.
+            trunc_overflow: TruncOverflow::SaturateSigned,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24",
+                "R25", "R26", "R27", "R28", "SP", "FP", "LR", "PC", "GP", "UGP",
+            ],
+            cc: Box::new(HexagonCc),
         }
     }
 
@@ -559,7 +592,7 @@ impl ArchInfo {
                 "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
                 "r26", "r27", "r28", "r29", "r30", "r31", "LR", "CTR",
             ],
-            cc: Box::new(PpcElfCc),
+            cc: Box::new(Ppc64ElfCc::big_endian()),
         }
     }
 
@@ -590,6 +623,7 @@ impl ArchInfo {
         Self {
             name: "PowerPC:LE:64:default",
             endian: Endianness::Little,
+            cc: Box::new(Ppc64ElfCc::little_endian()),
             ..Self::ppc64()
         }
     }
@@ -602,9 +636,10 @@ impl ArchInfo {
             name: "s390x:BE:64:default",
             pointer_size: 8,
             endian: Endianness::Big,
-            nan_policy: NanPolicy::Unverified,
-            // Neither NaN rule checked against this ISA's manual yet: fail closed.
-            default_nan: DefaultNan::Unverified,
+            // Principles of Operation (SA22-7832-12), figures 19-13 and 19-24: an SNaN operand, quieted,
+            // before a QNaN, each kind in operand order; the default NaN "has a plus sign" (p. 9-3).
+            nan_policy: NanPolicy::SignalingFirst,
+            default_nan: DefaultNan::Positive,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
@@ -744,6 +779,73 @@ impl ArchInfo {
             sp_reg: "SP",
             gp_regs: &["RV"],
             cc: Box::new(EvmCc),
+        }
+    }
+
+    /// JVM bytecode (`JVM.slaspec`, big-endian 4-byte words).
+    ///
+    /// The operand stack is `ram` addressed through `SP`, the locals are the
+    /// `localVariableArray` space and the parameters the `parameterSpace`
+    /// (ADR 0031). `cat2_return_value` is the 8-byte result register; an
+    /// `int` result is its low word. `f2i`/`d2i`/`f2l`/`d2l` saturate and map
+    /// NaN to zero (JVMS 6.5). The NaN a float operation produces is not
+    /// checked against JVMS 4.2.3 here, so it fails closed.
+    pub fn jvm() -> Self {
+        Self {
+            name: "JVM:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateSigned,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["cat2_return_value", "return_value", "SP", "return_address"],
+            cc: Box::new(JvmCc),
+        }
+    }
+
+    /// The `Dalvik.ldefs` language ids, each with its own static name (a
+    /// snapshot of one is refused by another).
+    const DALVIK_IDS: &'static [&'static str] = &[
+        "Dalvik:LE:32:default",
+        "Dalvik:LE:32:DEX_Base",
+        "Dalvik:LE:32:DEX_KitKat",
+        "Dalvik:LE:32:ODEX_KitKat",
+        "Dalvik:LE:32:DEX_Lollipop",
+        "Dalvik:LE:32:Marshmallow",
+        "Dalvik:LE:32:DEX_Nougat",
+        "Dalvik:LE:32:DEX_Oreo",
+        "Dalvik:LE:32:DEX_Pie",
+        "Dalvik:LE:32:DEX_Android10",
+        "Dalvik:LE:32:DEX_Android11",
+        "Dalvik:LE:32:DEX_Android12",
+        "Dalvik:LE:32:DEX_Android13",
+    ];
+
+    /// The static name of a `Dalvik.ldefs` language id, `None` for any other.
+    pub fn dalvik_language_id(id: &str) -> Option<&'static str> {
+        Self::DALVIK_IDS.iter().copied().find(|known| *known == id)
+    }
+
+    /// Dalvik bytecode (`Dalvik_Base.sinc`): the frame registers `v0..` are
+    /// register-space words from `0x1000`, the result is `resultregw`
+    /// (`resultreg` is its low word), and a method returns through the address
+    /// at `sp`. `name` is one of [`Self::DALVIK_IDS`].
+    pub fn dalvik(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateSigned,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "sp",
+            gp_regs: &["resultregw", "resultreg", "sp", "fp"],
+            cc: Box::new(DalvikCc),
         }
     }
 
@@ -2903,7 +3005,7 @@ impl ArchInfo {
             // an input NaN payload; fail closed on NaN propagation until
             // canonical-NaN mode is wired into the float evaluator.
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            trunc_overflow: TruncOverflow::SaturateNanMaximum,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -2924,7 +3026,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            trunc_overflow: TruncOverflow::SaturateNanMaximum,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -3772,6 +3874,14 @@ impl ArchInfo {
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
             s if s.contains("ARM:LE:32") => ArchInfo::arm32(),
             s if s.contains("ARM:BE:32") => ArchInfo::arm32be(),
+            // Release 6 fixes FCSR.NAN2008 to 1 (MD00083, FCSR).
+            s if s.starts_with("MIPS:") && s.contains("R6") => {
+                let base: Vec<&str> = s.split(':').take(3).collect();
+                ArchInfo {
+                    trunc_overflow: MipsNanMode::Nan2008.trunc_overflow(),
+                    ..Self::from_language_id(&base.join(":"), binary)?
+                }
+            }
             s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
             s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
             s if s.contains("MIPS:BE:64") => ArchInfo::mips64be(),
@@ -3788,6 +3898,7 @@ impl ArchInfo {
             s if s.contains("PowerPC:LE:64") => ArchInfo::ppc64le(),
             s if s.contains("sparc:BE:64") => ArchInfo::sparc64(),
             s if s.contains("sparc:BE:32") => ArchInfo::sparc32(),
+            s if s.starts_with("Hexagon:LE:32") => ArchInfo::hexagon(),
             s if s.starts_with("s390x:BE:64") => ArchInfo::s390x(),
             s if (s.starts_with("21064:LE:64")
                 || s.starts_with("21164:LE:64")
@@ -3823,6 +3934,10 @@ impl ArchInfo {
             s if s.starts_with("lm32:BE:32") => ArchInfo::lm32(true),
             s if s.starts_with("lm32:LE:32") => ArchInfo::lm32(false),
             s if s.starts_with("EVM:BE:32") => ArchInfo::evm(),
+            "JVM:BE:32:default" => ArchInfo::jvm(),
+            s if ArchInfo::dalvik_language_id(s).is_some() => {
+                ArchInfo::dalvik(ArchInfo::dalvik_language_id(s).expect("checked"))
+            }
             s if s.starts_with("65816:LE:16") => ArchInfo::w65816(),
             s if s.starts_with("HD6301:BE:16") => ArchInfo::m6800("HD6301:BE:16:default"),
             s if s.starts_with("MC6800:BE:16") => ArchInfo::m6800("MC6800:BE:16:default"),
@@ -4110,6 +4225,37 @@ mod tests {
     }
 
     #[test]
+    fn hexagon_abi_registers_follow_its_cspec() {
+        let arch = ArchInfo::from_language_id("Hexagon:LE:32:default", None).expect("Hexagon");
+        assert_eq!(arch.pointer_size, 4);
+        assert_eq!(arch.endian, Endianness::Little);
+        assert_eq!(arch.pc_reg, "PC");
+        assert_eq!(arch.sp_reg, "SP");
+        assert_eq!(arch.cc.arg_regs(), &["R0", "R1", "R2", "R3", "R4", "R5"]);
+        assert_eq!(arch.cc.return_reg(), "R0");
+        assert_eq!(arch.cc.return_addr_reg(), Some("LR"));
+        assert_eq!(
+            arch.cc.wide_return_regs(Endianness::Little),
+            Some(["R0", "R1"])
+        );
+    }
+
+    #[test]
+    fn mips_conversion_overflow_follows_the_release() {
+        for (lang_id, expected) in [
+            ("MIPS:BE:32:default", TruncOverflow::SignedMaximum),
+            ("MIPS:LE:32:micro", TruncOverflow::SignedMaximum),
+            ("MIPS:LE:64:default", TruncOverflow::SignedMaximum),
+            ("MIPS:BE:32:R6", TruncOverflow::SaturateSigned),
+            ("MIPS:LE:64:R6", TruncOverflow::SaturateSigned),
+            ("MIPS:BE:64:64-32R6addr", TruncOverflow::SaturateSigned),
+        ] {
+            let info = ArchInfo::from_language_id(lang_id, None).expect(lang_id);
+            assert_eq!(info.trunc_overflow, expected, "{lang_id}");
+        }
+    }
+
+    #[test]
     fn from_language_id_resolves_be_and_rare_architectures() {
         for (lang_id, expected_endian, expected_ptr) in [
             ("AARCH64:BE:64:v8A", Endianness::Big, 8),
@@ -4124,6 +4270,7 @@ mod tests {
             ("MIPS:LE:64:default", Endianness::Little, 8),
             ("sparc:BE:64:default", Endianness::Big, 8),
             ("sparc:BE:32:default", Endianness::Big, 4),
+            ("Hexagon:LE:32:default", Endianness::Little, 4),
         ] {
             let info = ArchInfo::from_language_id(lang_id, None)
                 .unwrap_or_else(|e| panic!("ArchInfo::from_language_id({lang_id}): {e}"));

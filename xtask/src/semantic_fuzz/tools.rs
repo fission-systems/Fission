@@ -5,8 +5,8 @@
 //! found; a difference is a warning in the report, and an error under
 //! `--strict-tools`.
 
-use super::json::Json;
 use super::process;
+use crate::json::Json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

@@ -23,7 +23,7 @@ const DATA: u64 = 0x5001_0000;
 /// and nothing else of interest, set to run exactly `count` instructions.
 fn machine(code: &[u8], count: u64) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -157,7 +157,7 @@ fn the_default_stack_pointer_is_inside_the_default_stack() {
         DEFAULT_STACK_SIZE, DEFAULT_STACK_TOP_32, DEFAULT_STACK_TOP_64, map_binary_to_state,
     };
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     map_binary_to_state(&mut state, &binary).expect("map");

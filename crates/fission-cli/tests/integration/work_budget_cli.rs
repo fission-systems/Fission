@@ -9,7 +9,7 @@ use std::process::Command;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/win_x64_write.exe"
+    "/../fission-emulator/fixtures/win_x64_write.exe"
 );
 const ENTRY: &str = "0x140001000";
 
@@ -99,6 +99,20 @@ fn each_stage_budget_fails_the_function_closed_with_its_stage_and_limit() {
 }
 
 #[test]
+fn no_stats_and_brief_omit_preview_telemetry() {
+    for flag in ["--no-stats", "--brief"] {
+        let row = decomp_row(&[flag], 0);
+        assert_eq!(row["fell_back"], false, "{flag}: {row}");
+        assert!(row.get("preview_build_stats").is_none(), "{flag}: {row}");
+        assert!(row.get("preview_hint_stats").is_none(), "{flag}: {row}");
+        assert!(
+            row["code"].as_str().is_some_and(|code| !code.is_empty()),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
 fn the_default_budgets_leave_a_small_function_decompiled() {
     let row = decomp_row(&[], 0);
     assert_eq!(row["fell_back"], false, "{row}");
@@ -142,7 +156,7 @@ fn the_watchdog_setting_does_not_change_the_row() {
 fn a_function_is_charged_the_same_work_whatever_ran_before_it() {
     const BINARY: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/aarch64_control_flow.elf"
+        "/../fission-emulator/fixtures/aarch64_control_flow.elf"
     );
     const SHARES_A_CALLEE: &str = "0x101f10c";
     const TARGET: &str = "0x101f56c";

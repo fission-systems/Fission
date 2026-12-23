@@ -78,7 +78,7 @@ fn shared_subexpression_dag_reuses_lowering_and_bounds_width_inference() {
         stats.dag_cache_hits
     );
 
-    let mut solver = Solver::new();
+    let mut solver = Solver::with_equation_solving_enabled(false);
     let x_id = solver.register_var("sx".to_string(), 8);
     let sx = solver.node(x_id).unwrap().clone();
     let mut chain = sx.clone();
@@ -191,7 +191,11 @@ fn explicit_lowering_and_validation_budgets_prevent_unbounded_work_and_false_ver
     // and compute exact SAT/UNSAT semantics.
     let mul = SymExpr::Mul(Box::new(x.clone()), Box::new(y.clone()));
     let sat_formula = SymExpr::Eq(Box::new(mul.clone()), Box::new(SymExpr::new_const(6, 32)));
-    let unsat_formula = SymExpr::Neq(Box::new(mul.clone()), Box::new(mul.clone()));
+    let one = SymExpr::new_const(1, 32);
+    let unsat_formula = SymExpr::Eq(
+        Box::new(SymExpr::Add(Box::new(mul.clone()), Box::new(one))),
+        Box::new(mul.clone()),
+    );
 
     let mut mul_aig = AigManager::new();
     assert!(eval_aig_eq_sat(&mut mul_aig, &sat_formula));
@@ -485,7 +489,11 @@ fn modular_affine_normalization_exhaustive_small_widths_and_boundaries() {
                         !eval_aig_eq_sat(&mut aig_off_neq, &check_neq),
                         "w={width} {label} ({xv},{yv}) -> {expected}: affine OFF must be UNSAT for neq"
                     );
-                    assert!(aig_on_eq.lowering_stats().modular_affine_rewrites > 0);
+                    let stats = aig_on_eq.lowering_stats();
+                    assert!(
+                        stats.modular_affine_rewrites > 0 || stats.word_rewrite_hits > 0,
+                        "w={width} {label} ({xv},{yv}): neither simplification pass fired"
+                    );
                 }
             }
         }

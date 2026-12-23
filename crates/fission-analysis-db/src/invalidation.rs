@@ -95,6 +95,10 @@ pub struct TableGenerations {
     pub functions: u64,
     pub symbols: u64,
     pub relocations: u64,
+    /// Never bumped by a delta: the constant-pool table is built from the
+    /// loader's facts and is not edited afterwards.
+    #[serde(default)]
+    pub constant_pool: u64,
 }
 
 impl TableGenerations {
@@ -104,6 +108,7 @@ impl TableGenerations {
             SnapshotTable::Functions => self.functions,
             SnapshotTable::Symbols => self.symbols,
             SnapshotTable::Relocations => self.relocations,
+            SnapshotTable::ConstantPool => self.constant_pool,
         }
     }
 
@@ -113,6 +118,7 @@ impl TableGenerations {
             SnapshotTable::Functions => self.functions += 1,
             SnapshotTable::Symbols => self.symbols += 1,
             SnapshotTable::Relocations => self.relocations += 1,
+            SnapshotTable::ConstantPool => self.constant_pool += 1,
         }
     }
 }
@@ -316,6 +322,8 @@ impl DeltaFootprint {
             SnapshotTable::Functions => self.functions_changed,
             SnapshotTable::Symbols => self.symbols_changed,
             SnapshotTable::Relocations => self.relocations_changed,
+            // No delta edits the pool.
+            SnapshotTable::ConstantPool => false,
         }
     }
 
@@ -325,6 +333,7 @@ impl DeltaFootprint {
             SnapshotTable::Functions => &self.function_spans,
             SnapshotTable::Symbols => &self.symbol_spans,
             SnapshotTable::Relocations => &self.relocation_spans,
+            SnapshotTable::ConstantPool => &[],
         }
     }
 

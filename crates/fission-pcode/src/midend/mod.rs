@@ -33,6 +33,7 @@ mod abi;
 mod abstract_location;
 mod builder;
 mod cfg;
+mod pure_userops;
 pub use fission_cspec as cspec;
 /// Normalize owner (implementation in `fission-midend-normalize`, ADR 0012).
 pub use fission_midend_normalize as normalize;
@@ -124,6 +125,7 @@ pub use fission_core::CallingConvention;
 
 pub use self::cfg::structuring_cfg_edges;
 pub use self::cspec::RegisterNamer;
+pub use self::pure_userops::with_plain_pure_userops;
 pub use self::tail_wrapper::{
     summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
 };

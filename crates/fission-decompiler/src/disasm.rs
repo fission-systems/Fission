@@ -97,60 +97,6 @@ pub fn raw_pcode_function(
     lift_function(binary, addr).map(|lifted| lifted.function)
 }
 
-/// What `binary`'s compiler spec states for analyses of raw P-code: the user
-/// ops it declares no-ops (an empty `<callotherfixup>` body) and the register
-/// state the calling convention fixes (Fission's `<fission_register_state>`).
-/// Register facts are `(SLEIGH register name, mask, value)`.
-///
-/// The decompiler reads the same declarations into `NirRenderOptions`
-/// (`cspec_callother_noops`, `cspec_entry_register_bits`,
-/// `cspec_call_return_register_bits`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CspecAnalysisFacts {
-    /// User ops with no effect, by name.
-    pub noop_userops: Vec<String>,
-    /// The register state at function entry.
-    pub entry_register_bits: Vec<(String, u64, u64)>,
-    /// The register states a call may return in, one per alternative.
-    pub call_return_register_bits: Vec<Vec<(String, u64, u64)>>,
-}
-
-/// [`CspecAnalysisFacts`] for `binary`; empty when no compiler spec resolves.
-#[must_use]
-pub fn cspec_analysis_facts(binary: &LoadedBinary) -> CspecAnalysisFacts {
-    let Some(load_spec) = binary.load_spec() else {
-        return CspecAnalysisFacts::default();
-    };
-    let language_id = load_spec.pair.language_id.as_str();
-    let Some(model) = fission_pcode::midend::cspec::register_model_for_language(language_id) else {
-        return CspecAnalysisFacts::default();
-    };
-    let Some(resolved) = fission_pcode::midend::cspec::loader::load_cspec_for_pair(
-        &fission_sleigh::compiler::sleigh_languages_root(),
-        language_id,
-        load_spec.pair.compiler_spec_id.as_str(),
-        &model.to_sla_register_map(),
-    ) else {
-        return CspecAnalysisFacts::default();
-    };
-    let bits = |state: &[fission_pcode::midend::cspec::CspecRegisterBits]| {
-        state
-            .iter()
-            .map(|bits| (bits.register.clone(), bits.mask, bits.value))
-            .collect::<Vec<_>>()
-    };
-    CspecAnalysisFacts {
-        noop_userops: resolved.callother_noops(),
-        entry_register_bits: bits(&resolved.register_state.entry),
-        call_return_register_bits: resolved
-            .register_state
-            .call_return
-            .iter()
-            .map(|state| bits(state))
-            .collect(),
-    }
-}
-
 /// Compute the bounded `(max_bytes, instruction_limit)` window for `lift_function`.
 fn compute_lift_window(
     binary: &LoadedBinary,
@@ -307,7 +253,54 @@ pub fn disassemble_function(
         })
         .collect::<Vec<_>>();
     annotate_rows(binary, &mut rows);
+    note_targets_inside_instructions(&mut rows);
     Ok(rows)
+}
+
+/// Mark each branch or call whose direct target falls strictly inside another
+/// listed instruction.
+///
+/// The listing follows control flow, so when a conditional jump hops over a
+/// junk byte, or an always-true opaque predicate jumps into the middle of the
+/// next instruction, both decodings end up in the list: the fall-through one
+/// that never runs and the one at the target that does. Printed as two
+/// ordinary rows they look like consecutive code; the note says they overlap.
+/// The note goes in `refers_to`, after anything the loader already said about
+/// the target.
+fn note_targets_inside_instructions(rows: &mut [InstructionRow]) {
+    let lengths: std::collections::BTreeMap<u64, u64> = rows
+        .iter()
+        .map(|row| (row.address, (row.bytes_hex.split(' ').count()) as u64))
+        .collect();
+    for row in rows.iter_mut() {
+        let Some(target) = row.target_addr else {
+            continue;
+        };
+        let Some(inside) = instruction_covering(&lengths, target) else {
+            continue;
+        };
+        let note = format!(
+            "target 0x{target:x} is inside the instruction at 0x{inside:x} (overlapping code)"
+        );
+        row.refers_to = Some(match row.refers_to.take() {
+            Some(label) => format!("{label}; {note}"),
+            None => note,
+        });
+    }
+}
+
+/// The address of a listed instruction that contains `target` strictly inside
+/// it (not at its first byte), if any. `lengths` maps address -> byte length.
+fn instruction_covering(
+    lengths: &std::collections::BTreeMap<u64, u64>,
+    target: u64,
+) -> Option<u64> {
+    let window_start = target.saturating_sub(fission_core::DISASM_MAX_INSTRUCTION_BYTES as u64);
+    lengths
+        .range(window_start..target)
+        .rev()
+        .find(|(address, length)| target < address.saturating_add(**length))
+        .map(|(address, _)| *address)
 }
 
 /// Annotate a whole function's rows, carrying the state a pair needs.
@@ -628,5 +621,70 @@ mod jump_table_tests {
                 "case 0x{case:x} of the register-based table is listed"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod overlapping_target_tests {
+    use super::{InstructionRow, instruction_covering, note_targets_inside_instructions};
+    use std::collections::BTreeMap;
+
+    fn row(
+        address: u64,
+        length: usize,
+        target: Option<u64>,
+        refers_to: Option<&str>,
+    ) -> InstructionRow {
+        InstructionRow {
+            address,
+            bytes_hex: vec!["90"; length].join(" "),
+            text: "x".into(),
+            target_addr: target,
+            refers_to: refers_to.map(str::to_string),
+        }
+    }
+
+    /// `jz 0x15` at 0x10, then the fall-through `xor` (7 bytes at 0x12) and the
+    /// code at the target (0x15) that really runs: both decodings are listed.
+    #[test]
+    fn a_target_inside_a_listed_instruction_is_noted_even_when_it_is_listed_too() {
+        let mut rows = vec![
+            row(0x10, 2, Some(0x15), None),
+            row(0x12, 7, None, None),
+            row(0x15, 3, None, None),
+        ];
+        note_targets_inside_instructions(&mut rows);
+        let note = rows[0].refers_to.as_deref().expect("note");
+        assert!(
+            note.contains("0x15") && note.contains("0x12") && note.contains("overlapping"),
+            "{note}"
+        );
+        assert!(rows[1].refers_to.is_none() && rows[2].refers_to.is_none());
+    }
+
+    #[test]
+    fn an_existing_label_is_kept_and_the_note_is_added_after_it() {
+        let mut rows = vec![
+            row(0x10, 2, Some(0x13), Some("memcpy")),
+            row(0x12, 4, None, None),
+        ];
+        note_targets_inside_instructions(&mut rows);
+        let text = rows[0].refers_to.as_deref().unwrap();
+        assert!(text.starts_with("memcpy; target 0x13 is inside"), "{text}");
+    }
+
+    #[test]
+    fn boundaries_and_far_targets_are_not_overlaps() {
+        let mut rows = vec![
+            row(0x10, 2, Some(0x12), None),
+            row(0x12, 7, Some(0x100), None),
+            row(0x19, 1, Some(0x19), None),
+        ];
+        note_targets_inside_instructions(&mut rows);
+        assert!(rows.iter().all(|r| r.refers_to.is_none()));
+        let lengths: BTreeMap<u64, u64> = [(0x10u64, 2u64)].into();
+        assert_eq!(instruction_covering(&lengths, 0x11), Some(0x10));
+        assert_eq!(instruction_covering(&lengths, 0x12), None);
+        assert_eq!(instruction_covering(&lengths, 0x10), None);
     }
 }

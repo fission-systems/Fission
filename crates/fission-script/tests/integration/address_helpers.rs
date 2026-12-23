@@ -15,7 +15,7 @@ use fission_script::{
 fn run(source: &str) -> ScriptRunResult {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     );
     let binary = LoadedBinary::from_file(path).expect("load the fixture");
     run_script_with(
@@ -110,7 +110,7 @@ fn a_compile_error_still_names_the_script() {
 fn a_script_that_exceeds_max_findings_is_stopped_not_left_running() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     );
     let binary = LoadedBinary::from_file(path).expect("load the fixture");
     let limits = ScriptLimits {

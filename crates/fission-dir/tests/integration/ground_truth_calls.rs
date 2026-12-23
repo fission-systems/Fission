@@ -170,7 +170,7 @@ fn a_stubbed_call_overwrites_the_registers_a_call_kills() {
 #[test]
 fn internal_return_address_during_tail_call_is_not_a_divergence() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/x64_static_printf_malloc.elf");
+        .join("../fission-emulator/fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load static ELF fixture");
     let address = address_of(&binary, "_start");
     assert_eq!(address, 0x1002050);

@@ -12,7 +12,7 @@ use std::process::Command;
 
 const COMPRESS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/compress_o2_stripped.elf"
+    "/../fission-emulator/fixtures/compress_o2_stripped.elf"
 );
 
 fn session(commands: &[String]) -> Vec<Value> {

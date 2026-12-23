@@ -38,7 +38,7 @@ const SCRATCH: u64 = 0x1000_0000;
 
 fn build(code: &[u8]) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
     // Right after the fixture's `read` syscall; see `taint_flow.rs`.
     bytes.splice(0x96..0x96, code.iter().copied());

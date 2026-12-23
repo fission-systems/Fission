@@ -13,6 +13,7 @@ pub struct PcodeGraph;
 impl PcodeGraph {
     /// Generate DOT graph for a Pcode function
     pub fn to_dot(func: &PcodeFunction, def_use: Option<&DefUseTracker>) -> String {
+        let space_numbering = crate::space::PcodeSpaceNumbering::detect(func);
         let mut dot = String::new();
         let _ = writeln!(dot, "digraph PcodeFunction {{");
         let _ = writeln!(dot, "  node [shape=box, fontname=\"Courier New\"];");
@@ -83,11 +84,9 @@ impl PcodeGraph {
                 match last_op.opcode {
                     PcodeOpcode::Branch | PcodeOpcode::CBranch => {
                         // Direct Branch/CBranch targets may live in const space or RAM/code space.
-                        if let Some(target_addr) = last_op
-                            .inputs
-                            .first()
-                            .and_then(crate::block_cfg::branch_target_address)
-                        {
+                        if let Some(target_addr) = last_op.inputs.first().and_then(|vn| {
+                            crate::block_cfg::branch_target_address(vn, space_numbering)
+                        }) {
                             // Find target block
                             if let Some(target_block) =
                                 func.blocks.iter().find(|b| b.start_address == target_addr)

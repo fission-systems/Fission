@@ -28,7 +28,7 @@ impl Drop for HelperPermit<'_> {
 }
 static HELPERS: HelperBudget = HelperBudget(AtomicUsize::new(0));
 
-pub(super) fn collect_scoped<T: Send>(
+pub(crate) fn collect_scoped<T: Send>(
     len: usize,
     width: usize,
     decode: impl Fn(usize) -> Option<T> + Sync,

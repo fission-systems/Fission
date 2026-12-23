@@ -237,6 +237,13 @@ pub enum NirBindingOrigin {
     OutgoingArgSlot(i64),
     VaRegion,
     ReturnScaffold,
+    /// What a register of an independent float argument bank held on entry.
+    /// `position` counts from the start of the bank. Nothing assigns the
+    /// binding; the entry-parameter pass replaces it with a formal.
+    EntryFloatRegister {
+        position: usize,
+        bits: u32,
+    },
     DerivedFromStackOffset(i64),
     Temp,
     TempPreserved,
@@ -397,6 +404,29 @@ pub struct NirCallEffectSummary {
     #[serde(default)]
     pub modified_argument_register_slots: Option<Vec<usize>>,
     pub source: Option<CallEffectSummarySource>,
+}
+
+impl NirCallEffectSummary {
+    /// Whether this summary proves the callee never returns.
+    ///
+    /// `may_exit = Some(true)` means that only from a no-return analysis
+    /// ([`CallEffectSummarySource::GhidraNoReturnData`],
+    /// [`CallEffectSummarySource::TransitiveNoReturnAnalysis`]). A callee
+    /// preview sets it for any operation it cannot see through (a
+    /// `CallOther`), which means the callee *might* not return -- and ARM's
+    /// interworking `blx` and `pop {pc}` lift to one, so it is set for almost
+    /// every Thumb function that calls or returns. A rewrite that moves code
+    /// behind the call must ask this, not `may_exit`.
+    pub fn proves_no_return(&self) -> bool {
+        self.may_exit == Some(true)
+            && matches!(
+                self.source,
+                Some(
+                    CallEffectSummarySource::GhidraNoReturnData
+                        | CallEffectSummarySource::TransitiveNoReturnAnalysis
+                )
+            )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

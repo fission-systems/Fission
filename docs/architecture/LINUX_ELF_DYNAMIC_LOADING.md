@@ -23,7 +23,7 @@ not open host libraries by soname and does not load a guest `PT_INTERP` or
 explicit unsupported-mode diagnostic. A guest filesystem root and AArch64
 interpreter execution are future work.
 
-The checked-in `crates/fission-emulator/testdata/aarch64_dyn_import.elf` fixture
+The checked-in `crates/fission-emulator/fixtures/aarch64_dyn_import.elf` fixture
 contains one relative data pointer and one imported `puts` call. The test runs
 that fixture only in Fission and checks that the HLE import and exit syscall
 were handled.

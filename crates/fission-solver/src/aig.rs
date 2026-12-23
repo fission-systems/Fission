@@ -1,14 +1,24 @@
-use crate::ast::{
-    bitvector_mask, FloatLayout, FpConversion, FpOperation, Sort, SymExpr, SymNodeId,
-};
-use crate::validate::{
-    sort_bit_width, validate_expr, DagNodeId, DagOp, ValidationError, MAX_EXPR_DEPTH,
-};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::ast::{FloatLayout, FpConversion, Sort, SymExpr};
+use crate::expr_dag::ExprDag;
+use crate::validate::{DagNodeId, DagOp, MAX_EXPR_DEPTH};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::time::Instant;
 
+mod adaptive;
+mod affine;
+mod circuits;
+mod dag;
+mod demand;
+mod eval;
+mod expr_ops;
 mod fp;
+mod lowering;
+#[cfg(test)]
+mod tests;
+
+pub use affine::ModularAffineForm;
+use expr_ops::const_to_bits;
+pub(crate) use expr_ops::{clone_sym_expr_iterative, dag_child_at, sym_child_at};
 
 /// Default maximum AST visits allowed during [`AigManager::lower_expr`].
 pub const DEFAULT_MAX_LOWERING_EXPR_VISITS: usize = 1_000_000;
@@ -25,11 +35,54 @@ pub const DEFAULT_MAX_LOWERING_AIG_NODES: usize = 2_000_000;
 /// never wrap onto an existing node.
 const MAX_ADDRESSABLE_AIG_NODES: usize = (u32::MAX >> 1) as usize - 2;
 
-/// Maximum leaf terms tracked in one [`ModularAffineForm`].
-const MAX_AFFINE_TERMS: usize = 32;
+/// Static circuit cost used by adaptive lowering to choose between candidate
+/// implementations before materializing gates. It estimates AND gates, carry
+/// depth and temporary bit allocations; lower is better.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CircuitCost {
+    pub(crate) and_gates: u64,
+    pub(crate) carry_depth: u32,
+    pub(crate) alloc_bits: u64,
+}
 
-/// Maximum AST/DAG operations inspected while assembling a [`ModularAffineForm`].
-const MAX_AFFINE_OPS: usize = 256;
+impl CircuitCost {
+    pub(crate) const fn new(and_gates: u64, carry_depth: u32, alloc_bits: u64) -> Self {
+        Self {
+            and_gates,
+            carry_depth,
+            alloc_bits,
+        }
+    }
+
+    pub(crate) fn score(self) -> u64 {
+        self.and_gates
+            .saturating_mul(4)
+            .saturating_add(u64::from(self.carry_depth).saturating_mul(2))
+            .saturating_add(self.alloc_bits / 64)
+    }
+
+    pub(crate) fn better_than(self, other: Self) -> bool {
+        (
+            self.score(),
+            self.and_gates,
+            self.carry_depth,
+            self.alloc_bits,
+        ) < (
+            other.score(),
+            other.and_gates,
+            other.carry_depth,
+            other.alloc_bits,
+        )
+    }
+
+    pub(crate) fn add(self, other: Self) -> Self {
+        Self {
+            and_gates: self.and_gates.saturating_add(other.and_gates),
+            carry_depth: self.carry_depth.saturating_add(other.carry_depth),
+            alloc_bits: self.alloc_bits.saturating_add(other.alloc_bits),
+        }
+    }
+}
 
 /// Which pre-SAT lowering resource bound was reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,34 +148,56 @@ pub struct LoweringStats {
     pub dag_cache_hits: u64,
     /// Number of times bit-blasting reused already-lowered DAG node bits.
     pub lowered_cache_hits: u64,
+    /// Number of local word-level rewrites applied while interning.
+    pub word_rewrite_hits: u64,
+    /// Number of raw-op interning hits served by a cached rewrite alias.
+    pub rewrite_cache_hits: u64,
+    /// Number of constant-condition `Ite` dead branches elided before
+    /// interning (not counted in `word_rewrite_hits` because no raw alias can
+    /// be formed without the dead branch node).
+    pub ite_branch_elisions: u64,
+    /// Number of rewrites justified by the modular range analysis.
+    pub range_rewrite_hits: u64,
+    /// Output bits replaced by constants from the cached known-bits value.
+    pub known_bit_substitutions: u64,
+    /// Arithmetic nodes lowered over a provably sufficient effective width.
+    pub effective_width_operations: u64,
+    /// Bit positions omitted from adaptive carry chains.
+    pub carry_chain_prunings: u64,
+    /// Comparators narrowed or decided from constant/equal high bits.
+    pub comparator_narrowings: u64,
+    /// Multiplications specialized with a constant or effective-width operand.
+    pub constant_multiplications: u64,
+    /// Non-constant multiplications that skipped known-zero partial products.
+    pub range_aware_multiplications: u64,
+    /// Partial-product candidate pairs skipped by range-aware multiplication.
+    pub skipped_partial_products: u64,
+    /// Divisions lowered with a constant-divisor specialization.
+    pub constant_divisions: u64,
+    /// Circuit-cost comparisons that selected a lowering strategy.
+    pub cost_model_decisions: u64,
+    /// Nodes lowered with a partial output-bit demand.
+    pub partial_lowerings: u64,
+    /// Output bits left unmaterialized by partial lowering cache entries.
+    pub omitted_output_bits: u64,
+    /// Adaptive lowering decisions that reduced or substituted work.
+    pub adaptive_lowering_hits: u64,
     /// Unique nodes whose sort/width was computed and memoized.
     pub width_inference_visits: u64,
     /// Distinct AIG nodes (`Var` + `And`) pushed into `self.nodes`.
     pub aig_nodes_created: u64,
     /// Structural-hashing hits inside `add_and`.
     pub strash_hits: u64,
+    /// Constant-time Boolean rewrites applied during AIG construction.
+    pub aig_local_rewrites: u64,
+    /// XOR and ITE calls whose input phases were complemented to share a circuit.
+    pub aig_phase_normalizations: u64,
     /// Number of nodes lowered via modular affine normalization.
     pub modular_affine_rewrites: u64,
     /// First lowering budget exhausted, if any.
     pub budget_exceeded: Option<LoweringBudgetKind>,
     /// Cumulative pre-SAT lowering wall time in nanoseconds.
     pub lowering_time_ns: u64,
-}
-
-/// Canonical width-preserving modular affine normal form:
-/// `(constant + sum_i (coeff_i * term_i)) mod 2^width`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModularAffineForm {
-    pub width: u32,
-    pub constant: u64,
-    pub terms: BTreeMap<DagNodeId, u64>,
-}
-
-#[derive(Debug, Clone)]
-struct AigDagNode {
-    op: DagOp,
-    sort: Sort,
-    is_pure_bv: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -132,13 +207,11 @@ struct LoweredDagEntry {
 }
 
 #[derive(Debug, Clone)]
-enum ExtractedAffine {
-    Constant(u64),
-    Term {
-        form: ModularAffineForm,
-        cancelled_vars: Vec<(SymNodeId, Sort)>,
-        simplified: bool,
-    },
+struct PartialLoweredEntry {
+    /// `Some` only for materialized output bit positions; a partial entry is
+    /// never treated as a complete lowered vector.
+    bits: Vec<Option<AigLit>>,
+    unsupported: Vec<String>,
 }
 
 /// An ID representing a node in the AIG.
@@ -193,6 +266,7 @@ enum SignedDivision {
 }
 
 /// An And-Inverter Graph manager for converting ASTs.
+#[derive(Clone)]
 pub struct AigManager {
     nodes: Vec<AigNode>,
     /// Structural hashing to deduplicate AND nodes
@@ -202,12 +276,14 @@ pub struct AigManager {
     /// Sort recorded for each AST variable ID to catch conflicting ID/sort aliasing.
     var_sorts: HashMap<u32, Sort>,
     /// Maps ArraySelect nodes to their vector of AIG literals
-    array_select_map: HashMap<SymExpr, Vec<AigLit>>,
-    /// Query/manager-local hash-consed symbolic DAG nodes (never shared across solvers).
-    dag_nodes: Vec<AigDagNode>,
-    dag_intern: HashMap<DagOp, DagNodeId>,
-    /// Memoized AIG bit-vectors + unsupported notes keyed by [`DagNodeId`].
+    array_select_map: HashMap<DagNodeId, Vec<AigLit>>,
+    /// Query/manager-local persistent hash-consed expression DAG (never shared
+    /// across solvers), canonicalized by the word-level rewrite rules.
+    expr_dag: ExprDag,
+    /// Memoized fully materialized AIG bit-vectors + unsupported notes keyed by [`DagNodeId`].
     dag_lowered: HashMap<DagNodeId, LoweredDagEntry>,
+    /// Partial-demand lowering cache; entries may leave output bits `None`.
+    dag_partial: HashMap<DagNodeId, PartialLoweredEntry>,
     /// Explicit resource budgets for traversal, interning, and AIG construction.
     budget: LoweringBudget,
     /// Cumulative instrumentation metrics for pre-SAT lowering.
@@ -216,6 +292,8 @@ pub struct AigManager {
     call_budget_exceeded: Option<LoweringBudgetKind>,
     /// Whether width-preserving modular affine normalization is active.
     modular_affine_enabled: bool,
+    /// Whether abstract-analysis-guided adaptive lowering is active.
+    adaptive_lowering_enabled: bool,
     pub last_cnf_node: usize,
     /// When true, [`Solver`](crate::solver::Solver) supplies `ArrayTheory` axioms for
     /// `ArraySelect` over `Var` / `ArrayStore` / `Ite` chains.
@@ -230,11 +308,15 @@ pub struct AigManager {
     /// it, and a later cache hit would lower it to free bits silently. Per-node
     /// cache notes are cut from this log instead.
     note_log: Vec<String>,
-    /// `dag_nodes.len()` when the active lowering call began; the unique-node
+    /// `expr_dag.len()` when the active lowering call began; the unique-node
     /// budget bounds growth since then, not the manager's lifetime total.
     dag_base: usize,
     /// `nodes.len()` when the active lowering call began; see `dag_base`.
     aig_base: usize,
+    /// Unspecified `fp.min`/`fp.max` results for `(+0, -0)` and `(-0, +0)`,
+    /// one pair of sign bits per (is_max, width): a function of the operand
+    /// order alone, as in SMT-LIB (z3 keeps one per declaration).
+    fp_minmax_zero_sign: HashMap<(bool, usize), [AigLit; 2]>,
 }
 
 impl Default for AigManager {
@@ -251,19 +333,21 @@ impl AigManager {
             var_map: HashMap::new(),
             var_sorts: HashMap::new(),
             array_select_map: HashMap::new(),
-            dag_nodes: Vec::new(),
-            dag_intern: HashMap::new(),
+            expr_dag: ExprDag::new(),
             dag_lowered: HashMap::new(),
+            dag_partial: HashMap::new(),
             budget: LoweringBudget::default(),
             stats: LoweringStats::default(),
             call_budget_exceeded: None,
             modular_affine_enabled: true,
+            adaptive_lowering_enabled: true,
             last_cnf_node: 0,
             array_axioms_enabled: false,
             unsupported: Vec::new(),
             note_log: Vec::new(),
             dag_base: 0,
             aig_base: 0,
+            fp_minmax_zero_sign: HashMap::new(),
         }
     }
 
@@ -272,6 +356,7 @@ impl AigManager {
             self.array_axioms_enabled = enabled;
             // Cached ArraySelect unsupported notes depend on whether axioms are attached.
             self.dag_lowered.clear();
+            self.dag_partial.clear();
         }
     }
 
@@ -306,7 +391,97 @@ impl AigManager {
 
     #[must_use]
     pub fn dag_node_count(&self) -> usize {
-        self.dag_nodes.len()
+        self.expr_dag.len()
+    }
+
+    /// Number of cached raw-op rewrite aliases in this manager's DAG.
+    #[must_use]
+    pub fn dag_alias_count(&self) -> usize {
+        self.expr_dag.alias_len()
+    }
+
+    /// Bound the raw-op rewrite alias cache. Alias entries are only a cache:
+    /// canonical lookup re-applies rewrite rules on a miss, so changing this
+    /// limit affects speed but never semantics or model completeness.
+    pub fn set_dag_alias_limit(&mut self, limit: usize) {
+        self.expr_dag.set_alias_limit(limit);
+    }
+
+    /// Enable or disable context-independent known-bits analysis and its
+    /// word-level rewrites. The mode is fixed once this manager has interned
+    /// or lowered anything; changing it then returns false and leaves the
+    /// current mode untouched, preserving the canonical-lookup contract.
+    /// Construct a fresh manager (or rebuild a `Solver`) to switch modes.
+    pub fn set_known_bits_enabled(&mut self, enabled: bool) -> bool {
+        if self.known_bits_enabled() == enabled {
+            return true;
+        }
+        if !self.is_pristine() {
+            return false;
+        }
+        self.expr_dag.set_known_bits_enabled(enabled)
+    }
+
+    fn is_pristine(&self) -> bool {
+        self.nodes.is_empty()
+            && self.var_map.is_empty()
+            && self.var_sorts.is_empty()
+            && self.array_select_map.is_empty()
+            && self.expr_dag.len() == 0
+            && self.expr_dag.alias_len() == 0
+            && self.dag_lowered.is_empty()
+            && self.dag_partial.is_empty()
+            && self.unsupported.is_empty()
+            && self.note_log.is_empty()
+            && self.last_cnf_node == 0
+            && self.fp_minmax_zero_sign.is_empty()
+            && self.stats == LoweringStats::default()
+    }
+
+    #[must_use]
+    pub fn known_bits_enabled(&self) -> bool {
+        self.expr_dag.known_bits_enabled()
+    }
+
+    pub(crate) fn dag_known_bits(&self, id: DagNodeId) -> Option<crate::known_bits::KnownBits> {
+        self.expr_dag.known_bits(id)
+    }
+
+    pub(crate) fn dag_range(&self, id: DagNodeId) -> Option<crate::range::RangeValue> {
+        self.expr_dag.range(id)
+    }
+
+    /// Intern `expr` into this manager's canonical DAG and return its
+    /// context-independent known bits. The expression is simplified by the
+    /// same canonical rules as lowering; no AIG bits are allocated.
+    pub fn known_bits_of(&mut self, expr: &SymExpr) -> Option<crate::known_bits::KnownBits> {
+        let root = self.intern_simplified_root(expr).ok()?;
+        self.dag_known_bits(root)
+    }
+
+    /// Enable or disable modular range analysis and its rewrites. Like the
+    /// known-bits switch, the mode is fixed once this manager has any state;
+    /// a populated manager refuses the change and returns false.
+    pub fn set_range_enabled(&mut self, enabled: bool) -> bool {
+        if self.range_enabled() == enabled {
+            return true;
+        }
+        if !self.is_pristine() {
+            return false;
+        }
+        self.expr_dag.set_range_enabled(enabled)
+    }
+
+    #[must_use]
+    pub fn range_enabled(&self) -> bool {
+        self.expr_dag.range_enabled()
+    }
+
+    /// Intern `expr` into this manager's canonical DAG and return its
+    /// context-independent modular range without allocating AIG bits.
+    pub fn range_of(&mut self, expr: &SymExpr) -> Option<crate::range::RangeValue> {
+        let root = self.intern_simplified_root(expr).ok()?;
+        self.dag_range(root)
     }
 
     /// Enable or disable the width-preserving modular affine normalization pilot.
@@ -314,12 +489,35 @@ impl AigManager {
         if self.modular_affine_enabled != enabled {
             self.modular_affine_enabled = enabled;
             self.dag_lowered.clear();
+            self.dag_partial.clear();
         }
     }
 
     #[must_use]
     pub fn modular_affine_enabled(&self) -> bool {
         self.modular_affine_enabled
+    }
+
+    /// Enable or disable abstract-analysis-guided adaptive lowering. Like
+    /// the analysis switches, the mode is fixed once this manager has interned
+    /// or lowered anything: changing it on a populated manager could reintroduce
+    /// different AIG literals alongside an existing SAT model/CNF. Returns true
+    /// when the requested mode is in force (including a no-op); construct a
+    /// fresh manager (or rebuild a `Solver`) to switch modes.
+    pub fn set_adaptive_lowering_enabled(&mut self, enabled: bool) -> bool {
+        if self.adaptive_lowering_enabled == enabled {
+            return true;
+        }
+        if !self.is_pristine() {
+            return false;
+        }
+        self.adaptive_lowering_enabled = enabled;
+        true
+    }
+
+    #[must_use]
+    pub fn adaptive_lowering_enabled(&self) -> bool {
+        self.adaptive_lowering_enabled
     }
 
     fn record_budget_exceeded(&mut self, kind: LoweringBudgetKind) {
@@ -372,7 +570,7 @@ impl AigManager {
             if !visited.insert(id) {
                 continue;
             }
-            let node = &self.dag_nodes[id.0 as usize];
+            let node = &self.expr_dag.node(id);
             match &node.op {
                 // `ArrayTheory` skips an array whose index or element is not a
                 // 1-to-64-bit scalar, and a read it wrote no axioms for is a
@@ -422,8 +620,34 @@ impl AigManager {
         self.var_map.get(&ast_id)
     }
 
-    pub fn get_array_select_bits(&self, expr: &SymExpr) -> Option<&Vec<AigLit>> {
-        self.array_select_map.get(expr)
+    /// Inspect only the immediate children of a gate. The existing graph
+    /// remains immutable, including nodes already emitted to CNF.
+    fn and_children(&self, literal: AigLit) -> Option<(AigLit, AigLit)> {
+        let index = literal.index().checked_sub(1)? as usize;
+        match *self.nodes.get(index)? {
+            AigNode::And(left, right) => Some((left, right)),
+            AigNode::Var(_) => None,
+        }
+    }
+
+    /// Constant-time local absorption and restriction. A replacement pair is
+    /// interned without a recursive rewrite, so circuit construction remains
+    /// bounded even when its operands are deep, shared AIGs.
+    fn restrict_and(&self, a: AigLit, b: AigLit) -> Option<Result<AigLit, (AigLit, AigLit)>> {
+        let (left, right) = self.and_children(b)?;
+        for (matched, other) in [(left, right), (right, left)] {
+            if a == matched {
+                return Some(if b.is_inverted() {
+                    Err((a, other.not()))
+                } else {
+                    Ok(b)
+                });
+            }
+            if a == matched.not() {
+                return Some(Ok(if b.is_inverted() { a } else { AigLit::FALSE }));
+            }
+        }
+        None
     }
 
     /// Add an AND gate, returning the literal. Applies structural hashing.
@@ -447,12 +671,34 @@ impl AigManager {
             return AigLit::FALSE;
         }
 
+        // Reuse an exact structural match before inspecting its children.
+        let key = (a.min(b), a.max(b));
+        if let Some(&idx) = self.strash.get(&key) {
+            self.stats.strash_hits += 1;
+            return AigLit::new(idx, false);
+        }
+        if let Some(rewrite) = self.restrict_and(a, b).or_else(|| self.restrict_and(b, a)) {
+            self.stats.aig_local_rewrites += 1;
+            return match rewrite {
+                Ok(literal) => literal,
+                Err((left, right)) => self.intern_and(left, right),
+            };
+        }
+        self.allocate_and(key)
+    }
+
+    /// Intern a normalized pair without invoking the local rewrite again.
+    fn intern_and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         // One key per unordered pair: `a & b` and `b & a` are one gate.
         let key = (a.min(b), a.max(b));
         if let Some(&idx) = self.strash.get(&key) {
             self.stats.strash_hits += 1;
             return AigLit::new(idx, false);
         }
+        self.allocate_and(key)
+    }
+
+    fn allocate_and(&mut self, key: (AigLit, AigLit)) -> AigLit {
         if self.aig_budget_reached() {
             self.record_budget_exceeded(LoweringBudgetKind::AigNodes {
                 limit: self.budget.max_aig_nodes,
@@ -467,13 +713,25 @@ impl AigManager {
         AigLit::new(idx, false)
     }
 
-    /// Add an XOR gate using AND and NOT.
+    /// Add an XOR gate using AND and NOT. Normalize input phases so all
+    /// complemented and commuted variants share the same structural keys.
     pub fn add_xor(&mut self, a: AigLit, b: AigLit) -> AigLit {
+        let inverted = a.is_inverted() ^ b.is_inverted();
+        if a.is_inverted() || b.is_inverted() {
+            self.stats.aig_phase_normalizations += 1;
+        }
+        let a = AigLit::new(a.index(), false);
+        let b = AigLit::new(b.index(), false);
+        let (a, b) = (a.min(b), a.max(b));
         // a XOR b = (a AND !b) OR (!a AND b)
-        // = !(!(a AND !b) AND !(!a AND b))
         let t1 = self.add_and(a, b.not());
         let t2 = self.add_and(a.not(), b);
-        self.add_and(t1.not(), t2.not()).not()
+        let result = self.add_and(t1.not(), t2.not()).not();
+        if inverted {
+            result.not()
+        } else {
+            result
+        }
     }
 
     pub fn add_or(&mut self, a: AigLit, b: AigLit) -> AigLit {
@@ -537,1959 +795,49 @@ impl AigManager {
         out
     }
 
-    /// `c ? t : e` for one bit.
-    pub fn add_ite(&mut self, c: AigLit, t: AigLit, e: AigLit) -> AigLit {
+    /// `c ? t : e` for one bit. Normalize the output phase before interning
+    /// the circuit, without changing existing nodes.
+    ///
+    /// `!c ? e : t` interns the same gates without swapping the arms, since
+    /// AND keys are sorted. Swapping would create them in the other order and
+    /// so renumber the SAT variables, which the search order depends on.
+    pub fn add_ite(&mut self, c: AigLit, mut t: AigLit, mut e: AigLit) -> AigLit {
+        if c == AigLit::TRUE || t == e {
+            return t;
+        }
+        if c == AigLit::FALSE {
+            return e;
+        }
+        // A constant arm is already a one-gate function. Do not
+        // complement both arms and materialize a redundant intermediate.
+        if t == AigLit::FALSE {
+            return self.add_and(c.not(), e);
+        }
+        if t == AigLit::TRUE {
+            return self.add_or(c, e);
+        }
+        if e == AigLit::FALSE {
+            return self.add_and(c, t);
+        }
+        if e == AigLit::TRUE {
+            return self.add_or(c.not(), t);
+        }
+        // The arm of the positive selector decides, so that both spellings of
+        // one mux agree.
+        let inverted = if c.is_inverted() { e } else { t }.is_inverted();
+        if inverted {
+            t = t.not();
+            e = e.not();
+            self.stats.aig_phase_normalizations += 1;
+        }
         let then_side = self.add_and(c, t);
         let else_side = self.add_and(c.not(), e);
-        self.add_or(then_side, else_side)
-    }
-
-    /// `a - b` and whether it did *not* borrow -- that is, whether `a >= b`.
-    fn add_subtracter(&mut self, a: &[AigLit], b: &[AigLit]) -> (Vec<AigLit>, AigLit) {
-        let len = a.len().max(b.len());
-        let mut diff = Vec::with_capacity(len);
-        let mut carry = AigLit::TRUE;
-        for i in 0..len {
-            if self.call_budget_exceeded.is_some() {
-                diff.resize(len, AigLit::FALSE);
-                return (diff, AigLit::FALSE);
-            }
-            let x = a.get(i).copied().unwrap_or(AigLit::FALSE);
-            let y = b.get(i).copied().unwrap_or(AigLit::FALSE).not();
-            let (sum, next) = self.add_full_adder(x, y, carry);
-            diff.push(sum);
-            carry = next;
-        }
-        (diff, carry)
-    }
-
-    /// `a * b` modulo `2^width`, shift-and-add.
-    fn add_multiplier(&mut self, a: &[AigLit], b: &[AigLit]) -> Vec<AigLit> {
-        let width = a.len().max(b.len());
-        let bit = |bits: &[AigLit], i: usize| bits.get(i).copied().unwrap_or(AigLit::FALSE);
-        let mut product = vec![AigLit::FALSE; width];
-        for i in 0..width {
-            if self.call_budget_exceeded.is_some() {
-                break;
-            }
-            let multiplier_bit = bit(b, i);
-            let mut partial = vec![AigLit::FALSE; width];
-            for j in 0..width - i {
-                if self.call_budget_exceeded.is_some() {
-                    break;
-                }
-                partial[i + j] = self.add_and(bit(a, j), multiplier_bit);
-            }
-            product = self.add_ripple_carry_adder(&product, &partial, AigLit::FALSE);
-        }
-        product
-    }
-
-    /// Unsigned `a / b` and `a % b`, by restoring division -- the circuit
-    /// Z3 builds in `bit_blaster_tpl_def.h`'s `mk_udiv_urem` (MIT License,
-    /// Copyright (c) Microsoft Corporation).
-    ///
-    /// Division by zero needs no special case and gets the SMT-LIB answer:
-    /// every subtraction of zero succeeds, so the quotient is all ones and the
-    /// remainder is the dividend.
-    fn add_udiv_urem(&mut self, a: &[AigLit], b: &[AigLit]) -> (Vec<AigLit>, Vec<AigLit>) {
-        let width = a.len().max(b.len());
-        let pad = |bits: &[AigLit]| -> Vec<AigLit> {
-            (0..width)
-                .map(|i| bits.get(i).copied().unwrap_or(AigLit::FALSE))
-                .collect()
-        };
-        let (a, b) = (pad(a), pad(b));
-        let mut partial = vec![AigLit::FALSE; width];
-        partial[0] = a[width - 1];
-        let mut quotient = vec![AigLit::FALSE; width];
-        for step in 0..width {
-            if self.call_budget_exceeded.is_some() {
-                break;
-            }
-            let (difference, fits) = self.add_subtracter(&partial, &b);
-            quotient[width - 1 - step] = fits;
-            if step < width - 1 {
-                // Keep the difference if it fitted, then bring the next
-                // dividend bit down. The top bit that falls off is always
-                // zero: a partial remainder before the last step holds at
-                // most `step + 1` bits.
-                let mut next = vec![AigLit::FALSE; width];
-                for j in (1..width).rev() {
-                    if self.call_budget_exceeded.is_some() {
-                        break;
-                    }
-                    next[j] = self.add_ite(fits, difference[j - 1], partial[j - 1]);
-                }
-                next[0] = a[width - step - 2];
-                partial = next;
-            } else {
-                for j in 0..width {
-                    if self.call_budget_exceeded.is_some() {
-                        break;
-                    }
-                    partial[j] = self.add_ite(fits, difference[j], partial[j]);
-                }
-            }
-        }
-        (quotient, partial)
-    }
-
-    /// Two's-complement negation: invert and add one.
-    fn add_neg(&mut self, a: &[AigLit]) -> Vec<AigLit> {
-        let inverted: Vec<AigLit> = a.iter().map(|lit| lit.not()).collect();
-        self.add_ripple_carry_adder(&inverted, &[], AigLit::TRUE)
-    }
-
-    /// `c ? t : e` bit by bit, padding the shorter side with zeros.
-    fn mux_bits(&mut self, c: AigLit, t: &[AigLit], e: &[AigLit]) -> Vec<AigLit> {
-        let width = t.len().max(e.len());
-        (0..width)
-            .map(|i| {
-                let then_bit = t.get(i).copied().unwrap_or(AigLit::FALSE);
-                let else_bit = e.get(i).copied().unwrap_or(AigLit::FALSE);
-                self.add_ite(c, then_bit, else_bit)
-            })
-            .collect()
-    }
-
-    /// A shift by a symbolic amount: a barrel shifter, one stage per amount
-    /// bit that can still move something, then saturation for everything
-    /// larger. SMT-LIB: shifting by the width or more gives zero, or all sign
-    /// bits for an arithmetic right shift.
-    ///
-    /// This used to be the identity -- `x << y` lowered as `x` -- so
-    /// `x << 1 == 2` for `x = 1` came back UNSAT.
-    fn add_shift(&mut self, a: &[AigLit], amount: &[AigLit], kind: ShiftKind) -> Vec<AigLit> {
-        let width = a.len();
-        if width == 0 {
-            return Vec::new();
-        }
-        let fill = if kind == ShiftKind::ArithmeticRight {
-            a[width - 1]
+        let result = self.add_or(then_side, else_side);
+        if inverted {
+            result.not()
         } else {
-            AigLit::FALSE
-        };
-        // The caller refuses an amount of another width (noted unsupported).
-        debug_assert_eq!(amount.len(), width, "a shift amount has the value's width");
-        let mut out = a.to_vec();
-        let mut stage = 0usize;
-        while (1usize << stage) < width {
-            if self.call_budget_exceeded.is_some() {
-                break;
-            }
-            let step = 1usize << stage;
-            let shifted: Vec<AigLit> = (0..width)
-                .map(|j| match kind {
-                    ShiftKind::Left if j >= step => out[j - step],
-                    ShiftKind::Left => AigLit::FALSE,
-                    _ if j + step < width => out[j + step],
-                    _ => fill,
-                })
-                .collect();
-            out = self.mux_bits(amount[stage], &shifted, &out);
-            stage += 1;
+            result
         }
-        // Any higher amount bit set means a shift of at least the width.
-        let mut too_far = AigLit::FALSE;
-        for &bit in &amount[stage..] {
-            if self.call_budget_exceeded.is_some() {
-                break;
-            }
-            too_far = self.add_or(too_far, bit);
-        }
-        let saturated = vec![fill; width];
-        self.mux_bits(too_far, &saturated, &out)
-    }
-
-    /// A shift by a constant, without building a shifter -- and without
-    /// allocating the shift amount: this used to start from
-    /// `vec![FALSE; shift]`, so a large constant allocated that many bits.
-    fn shift_by_constant(a: &[AigLit], amount: u64, kind: ShiftKind) -> Vec<AigLit> {
-        let width = a.len();
-        let fill = match (kind, a.last()) {
-            (ShiftKind::ArithmeticRight, Some(&msb)) => msb,
-            _ => AigLit::FALSE,
-        };
-        let shift = usize::try_from(amount).unwrap_or(usize::MAX);
-        (0..width)
-            .map(|j| match kind {
-                ShiftKind::Left => j.checked_sub(shift).map_or(AigLit::FALSE, |from| a[from]),
-                _ => j
-                    .checked_add(shift)
-                    .filter(|&from| from < width)
-                    .map_or(fill, |from| a[from]),
-            })
-            .collect()
-    }
-
-    /// Signed quotient, remainder or modulus, straight from the SMT-LIB
-    /// definitions: divide the magnitudes once, then fix the sign.
-    ///
-    /// Z3's `mk_sdiv_srem_smod` builds four unsigned dividers, one per sign
-    /// combination, and chooses between them; one divider over absolute
-    /// values computes the same functions. Division by zero needs no special
-    /// case: it inherits `bvudiv`/`bvurem`'s answers through the formulas.
-    fn add_signed_division(
-        &mut self,
-        a: &[AigLit],
-        b: &[AigLit],
-        kind: SignedDivision,
-    ) -> Vec<AigLit> {
-        let width = a.len().max(b.len());
-        if width == 0 {
-            return Vec::new();
-        }
-        let pad = |bits: &[AigLit]| -> Vec<AigLit> {
-            (0..width)
-                .map(|i| bits.get(i).copied().unwrap_or(AigLit::FALSE))
-                .collect()
-        };
-        let (a, b) = (pad(a), pad(b));
-        let (a_negative, b_negative) = (a[width - 1], b[width - 1]);
-
-        let neg_a = self.add_neg(&a);
-        let neg_b = self.add_neg(&b);
-        let abs_a = self.mux_bits(a_negative, &neg_a, &a);
-        let abs_b = self.mux_bits(b_negative, &neg_b, &b);
-        let (quotient, remainder) = self.add_udiv_urem(&abs_a, &abs_b);
-
-        match kind {
-            // Negative exactly when the signs differ.
-            SignedDivision::Quotient => {
-                let signs_differ = self.add_xor(a_negative, b_negative);
-                let negated = self.add_neg(&quotient);
-                self.mux_bits(signs_differ, &negated, &quotient)
-            }
-            // The dividend's sign.
-            SignedDivision::Remainder => {
-                let negated = self.add_neg(&remainder);
-                self.mux_bits(a_negative, &negated, &remainder)
-            }
-            // The divisor's sign -- and zero stays zero, which is the case a
-            // sign fix-up applied unconditionally gets wrong: `-u + t` would
-            // turn a zero remainder into `t`.
-            SignedDivision::Modulus => {
-                let negated = self.add_neg(&remainder);
-                let negated_plus_b = self.add_ripple_carry_adder(&negated, &b, AigLit::FALSE);
-                let plus_b = self.add_ripple_carry_adder(&remainder, &b, AigLit::FALSE);
-                // (a<0, b<0) -> -u ; (a<0, b>=0) -> -u + b
-                let when_a_negative = self.mux_bits(b_negative, &negated, &negated_plus_b);
-                // (a>=0, b<0) -> u + b ; (a>=0, b>=0) -> u
-                let when_a_positive = self.mux_bits(b_negative, &plus_b, &remainder);
-                let signed = self.mux_bits(a_negative, &when_a_negative, &when_a_positive);
-                let zero = vec![AigLit::FALSE; width];
-                let remainder_is_zero = self.add_eq(&remainder, &zero);
-                self.mux_bits(remainder_is_zero, &zero, &signed)
-            }
-        }
-    }
-
-    /// `a < b`, unsigned: the borrow out of `a - b`, as a carry chain.
-    ///
-    /// Both operands at the wider width. This used to size the chain by `a`
-    /// alone, so a wider `b` had its high bits ignored.
-    fn add_ult(&mut self, a: &[AigLit], b: &[AigLit]) -> AigLit {
-        let width = a.len().max(b.len());
-        let mut carry = AigLit::TRUE;
-        for i in 0..width {
-            if self.call_budget_exceeded.is_some() {
-                return AigLit::FALSE;
-            }
-            let x = a.get(i).copied().unwrap_or(AigLit::FALSE);
-            let y = b.get(i).copied().unwrap_or(AigLit::FALSE).not();
-            let x_xor_y = self.add_xor(x, y);
-            let both = self.add_and(x, y);
-            let propagated = self.add_and(x_xor_y, carry);
-            carry = self.add_or(both, propagated);
-        }
-        // carry out set: no borrow, a >= b.
-        carry.not()
-    }
-
-    /// `a < b`, signed: flip both sign bits, then compare unsigned.
-    ///
-    /// On the bits themselves, with no constant involved. This used to XOR
-    /// with the constant `1 << (size * 8 - 1)` -- a size read as *bytes*.
-    /// Called with a size in bits, as fission-dir and every test do, a 6-bit
-    /// operand got the mask `1 << 47`, which truncates to zero: the flip did
-    /// nothing, and every signed comparison was silently unsigned. `27 <s 62`
-    /// (62 being -2 in six bits) came back SAT. At 64 bits the mask was
-    /// `1 << 511`, which overflows.
-    fn add_slt(&mut self, a: &[AigLit], b: &[AigLit]) -> AigLit {
-        let width = a.len().max(b.len());
-        if width == 0 {
-            return AigLit::FALSE;
-        }
-        let pad = |bits: &[AigLit]| -> Vec<AigLit> {
-            (0..width)
-                .map(|i| bits.get(i).copied().unwrap_or(AigLit::FALSE))
-                .collect()
-        };
-        let (mut a, mut b) = (pad(a), pad(b));
-        a[width - 1] = a[width - 1].not();
-        b[width - 1] = b[width - 1].not();
-        self.add_ult(&a, &b)
-    }
-
-    pub fn add_full_adder(&mut self, a: AigLit, b: AigLit, cin: AigLit) -> (AigLit, AigLit) {
-        // sum = a ^ b ^ cin
-        let a_xor_b = self.add_xor(a, b);
-        let sum = self.add_xor(a_xor_b, cin);
-        // cout = (a & b) | (cin & (a ^ b))
-        let a_and_b = self.add_and(a, b);
-        let cin_and_axorb = self.add_and(cin, a_xor_b);
-        let cout = self.add_or(a_and_b, cin_and_axorb);
-        (sum, cout)
-    }
-
-    pub fn add_ripple_carry_adder(
-        &mut self,
-        a_bits: &[AigLit],
-        b_bits: &[AigLit],
-        cin: AigLit,
-    ) -> Vec<AigLit> {
-        let len = std::cmp::max(a_bits.len(), b_bits.len());
-        let mut sum_bits = Vec::with_capacity(len);
-        let mut carry = cin;
-        for i in 0..len {
-            if self.call_budget_exceeded.is_some() {
-                sum_bits.resize(len, AigLit::FALSE);
-                return sum_bits;
-            }
-            let a = a_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-            let b = b_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-            let (sum, next_carry) = self.add_full_adder(a, b, carry);
-            sum_bits.push(sum);
-            carry = next_carry;
-        }
-        sum_bits
-    }
-
-    /// Lower a `SymExpr` into a vector of `AigLit`s (one per bit, LSB first)
-    /// using iterative DAG interning, memoized width/sort inference, explicit
-    /// resource budgets, and optional width-preserving modular affine
-    /// normalization.
-    pub fn lower_expr(&mut self, expr: &SymExpr) -> Vec<AigLit> {
-        let started = Instant::now();
-        self.call_budget_exceeded = None;
-        // Budgets bound this call, not the manager's lifetime: a solver that
-        // lowers thousands of independent expressions must not spend them down.
-        self.dag_base = self.dag_nodes.len();
-        self.aig_base = self.nodes.len();
-        self.note_log.clear();
-
-        let mut select_exprs: HashMap<DagNodeId, &SymExpr> = HashMap::new();
-        let root_id = match self.intern_expr_iterative(expr, &mut select_exprs) {
-            Ok(id) => id,
-            Err(kind) => {
-                self.record_budget_exceeded(kind);
-                self.stats.lowering_time_ns = self
-                    .stats
-                    .lowering_time_ns
-                    .saturating_add(started.elapsed().as_nanos() as u64);
-                let safe_width = match expr {
-                    SymExpr::Const { size, .. } => (*size).clamp(1, 64) as usize,
-                    SymExpr::Var { sort, .. } => sort_bit_width(sort).clamp(1, 64) as usize,
-                    _ => 1,
-                };
-                return vec![AigLit::FALSE; safe_width];
-            }
-        };
-
-        let result = self.lower_dag_iterative(root_id, &select_exprs);
-        self.stats.lowering_time_ns = self
-            .stats
-            .lowering_time_ns
-            .saturating_add(started.elapsed().as_nanos() as u64);
-        result
-    }
-
-    fn push_dag_node(
-        &mut self,
-        op: DagOp,
-        sort: Sort,
-        is_pure_bv: bool,
-    ) -> Result<DagNodeId, LoweringBudgetKind> {
-        if let Some(&id) = self.dag_intern.get(&op) {
-            self.stats.dag_cache_hits += 1;
-            return Ok(id);
-        }
-        debug_assert!(
-            !is_pure_bv || matches!(sort, Sort::BitVector(w) if (1..=64).contains(&w)),
-            "a pure DAG node is a 1-to-64-bit bitvector: {op:?} {sort:?}"
-        );
-        if self.dag_nodes.len().saturating_sub(self.dag_base) >= self.budget.max_unique_nodes {
-            return Err(LoweringBudgetKind::UniqueNodes {
-                limit: self.budget.max_unique_nodes,
-            });
-        }
-        // An id past `u32` would alias the last node's: refuse, do not wrap.
-        let id = match u32::try_from(self.dag_nodes.len()) {
-            Ok(index) if index != u32::MAX => DagNodeId(index),
-            _ => {
-                return Err(LoweringBudgetKind::UniqueNodes {
-                    limit: u32::MAX as usize,
-                })
-            }
-        };
-        self.dag_nodes.push(AigDagNode {
-            op: op.clone(),
-            sort,
-            is_pure_bv,
-        });
-        self.dag_intern.insert(op, id);
-        self.stats.unique_subexpressions += 1;
-        self.stats.width_inference_visits += 1;
-        Ok(id)
-    }
-
-    fn intern_expr_iterative<'a>(
-        &mut self,
-        root: &'a SymExpr,
-        select_exprs: &mut HashMap<DagNodeId, &'a SymExpr>,
-    ) -> Result<DagNodeId, LoweringBudgetKind> {
-        struct Frame<'a> {
-            expr: &'a SymExpr,
-            depth: usize,
-            next_child: u8,
-            children: [Option<DagNodeId>; 3],
-        }
-
-        let mut visits = 0usize;
-        // No per-call cache keyed by address: every `SymExpr` child is its
-        // own `Box`, so one traversal never meets the same address twice.
-        // Equal subterms are shared by `push_dag_node`'s interning instead.
-        let mut local_var_sorts: HashMap<u32, Sort> = HashMap::new();
-        let mut stack = vec![Frame {
-            expr: root,
-            depth: 0,
-            next_child: 0,
-            children: [None, None, None],
-        }];
-
-        while let Some(frame) = stack.last_mut() {
-            let cur = frame.expr;
-            let depth = frame.depth;
-
-            if frame.next_child == 0 {
-                if depth > self.budget.max_depth {
-                    return Err(LoweringBudgetKind::Depth {
-                        limit: self.budget.max_depth,
-                    });
-                }
-                visits += 1;
-                self.stats.tree_occurrences += 1;
-                if visits > self.budget.max_expr_visits {
-                    return Err(LoweringBudgetKind::ExprVisits {
-                        limit: self.budget.max_expr_visits,
-                    });
-                }
-
-                match cur {
-                    SymExpr::Const { val, size } => {
-                        let pure = (1..=64).contains(size);
-                        let id = self.push_dag_node(
-                            DagOp::Const {
-                                val: *val,
-                                size: *size,
-                            },
-                            Sort::BitVector(*size),
-                            pure,
-                        )?;
-                        stack.pop();
-                        if let Some(parent) = stack.last_mut() {
-                            let slot = (parent.next_child - 1) as usize;
-                            parent.children[slot] = Some(id);
-                        } else {
-                            return Ok(id);
-                        }
-                        continue;
-                    }
-                    SymExpr::Var {
-                        id: var_id,
-                        name,
-                        sort,
-                    } => {
-                        let conflicts_global = self
-                            .var_sorts
-                            .get(var_id)
-                            .is_some_and(|existing| existing != sort);
-                        let conflicts_local = local_var_sorts
-                            .get(var_id)
-                            .is_some_and(|existing| existing != sort);
-                        if !conflicts_local {
-                            local_var_sorts
-                                .entry(*var_id)
-                                .or_insert_with(|| sort.clone());
-                        }
-                        let pure = !conflicts_global
-                            && !conflicts_local
-                            && matches!(sort, Sort::BitVector(bits) if (1..=64).contains(bits));
-                        let node_id = self.push_dag_node(
-                            DagOp::Var {
-                                id: *var_id,
-                                name: name.clone(),
-                                sort: sort.clone(),
-                            },
-                            sort.clone(),
-                            pure,
-                        )?;
-                        stack.pop();
-                        if let Some(parent) = stack.last_mut() {
-                            let slot = (parent.next_child - 1) as usize;
-                            parent.children[slot] = Some(node_id);
-                        } else {
-                            return Ok(node_id);
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-
-            let next_child_expr = match (cur, frame.next_child) {
-                (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
-                (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
-                (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
-                (
-                    SymExpr::FNeg(a)
-                    | SymExpr::FAbs(a)
-                    | SymExpr::FSqrt(a)
-                    | SymExpr::FIsNan(a)
-                    | SymExpr::FConvert { expr: a, .. }
-                    | SymExpr::FpBitcast { expr: a, .. }
-                    | SymExpr::Extract { expr: a, .. },
-                    0,
-                ) => Some(a.as_ref()),
-                (
-                    SymExpr::Add(a, _)
-                    | SymExpr::Sub(a, _)
-                    | SymExpr::Mul(a, _)
-                    | SymExpr::Udiv(a, _)
-                    | SymExpr::Urem(a, _)
-                    | SymExpr::Sdiv(a, _)
-                    | SymExpr::Srem(a, _)
-                    | SymExpr::Smod(a, _)
-                    | SymExpr::And(a, _)
-                    | SymExpr::Or(a, _)
-                    | SymExpr::Xor(a, _)
-                    | SymExpr::Shl(a, _)
-                    | SymExpr::Lshr(a, _)
-                    | SymExpr::Ashr(a, _)
-                    | SymExpr::Eq(a, _)
-                    | SymExpr::Neq(a, _)
-                    | SymExpr::Ult(a, _)
-                    | SymExpr::Ule(a, _)
-                    | SymExpr::Slt(a, _)
-                    | SymExpr::Sle(a, _)
-                    | SymExpr::Sgt(a, _)
-                    | SymExpr::FAdd(a, _)
-                    | SymExpr::FSub(a, _)
-                    | SymExpr::FMul(a, _)
-                    | SymExpr::FDiv(a, _)
-                    | SymExpr::FEq(a, _)
-                    | SymExpr::FNeq(a, _)
-                    | SymExpr::FLt(a, _)
-                    | SymExpr::FLe(a, _)
-                    | SymExpr::Concat(a, _),
-                    0,
-                )
-                | (SymExpr::Ite { cond: a, .. }, 0)
-                | (SymExpr::ArraySelect { array: a, .. }, 0)
-                | (SymExpr::ArrayStore { array: a, .. }, 0) => Some(a.as_ref()),
-                (
-                    SymExpr::Add(_, b)
-                    | SymExpr::Sub(_, b)
-                    | SymExpr::Mul(_, b)
-                    | SymExpr::Udiv(_, b)
-                    | SymExpr::Urem(_, b)
-                    | SymExpr::Sdiv(_, b)
-                    | SymExpr::Srem(_, b)
-                    | SymExpr::Smod(_, b)
-                    | SymExpr::And(_, b)
-                    | SymExpr::Or(_, b)
-                    | SymExpr::Xor(_, b)
-                    | SymExpr::Shl(_, b)
-                    | SymExpr::Lshr(_, b)
-                    | SymExpr::Ashr(_, b)
-                    | SymExpr::Eq(_, b)
-                    | SymExpr::Neq(_, b)
-                    | SymExpr::Ult(_, b)
-                    | SymExpr::Ule(_, b)
-                    | SymExpr::Slt(_, b)
-                    | SymExpr::Sle(_, b)
-                    | SymExpr::Sgt(_, b)
-                    | SymExpr::FAdd(_, b)
-                    | SymExpr::FSub(_, b)
-                    | SymExpr::FMul(_, b)
-                    | SymExpr::FDiv(_, b)
-                    | SymExpr::FEq(_, b)
-                    | SymExpr::FNeq(_, b)
-                    | SymExpr::FLt(_, b)
-                    | SymExpr::FLe(_, b)
-                    | SymExpr::Concat(_, b),
-                    1,
-                )
-                | (SymExpr::Ite { t: b, .. }, 1)
-                | (SymExpr::ArraySelect { index: b, .. }, 1)
-                | (SymExpr::ArrayStore { index: b, .. }, 1) => Some(b.as_ref()),
-                (SymExpr::Ite { f: c, .. }, 2) | (SymExpr::ArrayStore { value: c, .. }, 2) => {
-                    Some(c.as_ref())
-                }
-                _ => None,
-            };
-
-            if let Some(child_expr) = next_child_expr {
-                frame.next_child += 1;
-                stack.push(Frame {
-                    expr: child_expr,
-                    depth: depth + 1,
-                    next_child: 0,
-                    children: [None, None, None],
-                });
-                continue;
-            }
-
-            let done = stack.pop().expect("active frame");
-            let c0 = done.children[0];
-            let c1 = done.children[1];
-            let c2 = done.children[2];
-            let (op, sort, pure) = self.build_dag_node_fields(done.expr, c0, c1, c2);
-            let node_id = self.push_dag_node(op, sort, pure)?;
-            if matches!(done.expr, SymExpr::ArraySelect { .. }) {
-                select_exprs.entry(node_id).or_insert(done.expr);
-            }
-            if let Some(parent) = stack.last_mut() {
-                let slot = (parent.next_child - 1) as usize;
-                parent.children[slot] = Some(node_id);
-            } else {
-                return Ok(node_id);
-            }
-        }
-
-        unreachable!("intern loop returns on root completion")
-    }
-
-    fn build_dag_node_fields(
-        &self,
-        expr: &SymExpr,
-        c0: Option<DagNodeId>,
-        c1: Option<DagNodeId>,
-        c2: Option<DagNodeId>,
-    ) -> (DagOp, Sort, bool) {
-        // A pure node is a 1-to-64-bit bitvector built only from pure nodes
-        // (`push_dag_node` asserts the sort half), so "both operands pure"
-        // already says both are well-sorted scalars: only the conditions
-        // purity of the operands cannot imply are checked here.
-        let req0 = || c0.expect("operand 0 interned before parent");
-        let req1 = || c1.expect("operand 1 interned before parent");
-        let req2 = || c2.expect("operand 2 interned before parent");
-        match expr {
-            SymExpr::Add(..)
-            | SymExpr::Sub(..)
-            | SymExpr::Mul(..)
-            | SymExpr::Udiv(..)
-            | SymExpr::Urem(..)
-            | SymExpr::And(..)
-            | SymExpr::Or(..)
-            | SymExpr::Xor(..) => {
-                let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
-                let w = sort_bit_width(&na.sort).max(sort_bit_width(&nb.sort));
-                let pure = na.is_pure_bv && nb.is_pure_bv;
-                (dag_bin_op(expr, a, b), Sort::BitVector(w), pure)
-            }
-            SymExpr::Sdiv(..)
-            | SymExpr::Srem(..)
-            | SymExpr::Smod(..)
-            | SymExpr::Shl(..)
-            | SymExpr::Lshr(..)
-            | SymExpr::Ashr(..) => {
-                let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
-                let pure = na.is_pure_bv && nb.is_pure_bv && na.sort == nb.sort;
-                (dag_bin_op(expr, a, b), na.sort.clone(), pure)
-            }
-            SymExpr::Eq(..) | SymExpr::Neq(..) | SymExpr::Ult(..) | SymExpr::Ule(..) => {
-                let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
-                let pure = na.is_pure_bv && nb.is_pure_bv;
-                (dag_bin_op(expr, a, b), Sort::BitVector(1), pure)
-            }
-            SymExpr::Slt(..) | SymExpr::Sle(..) | SymExpr::Sgt(..) => {
-                let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
-                let pure = na.is_pure_bv && nb.is_pure_bv && na.sort == nb.sort;
-                (dag_bin_op(expr, a, b), Sort::BitVector(1), pure)
-            }
-            SymExpr::FAdd(..) | SymExpr::FSub(..) | SymExpr::FMul(..) | SymExpr::FDiv(..) => {
-                let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let sort = match &na.sort {
-                    Sort::Float(w) | Sort::BitVector(w) => Sort::Float(*w),
-                    Sort::Array { .. } => Sort::Float(0),
-                };
-                (dag_bin_op(expr, a, b), sort, false)
-            }
-            SymExpr::FEq(..) | SymExpr::FNeq(..) | SymExpr::FLt(..) | SymExpr::FLe(..) => {
-                let (a, b) = (req0(), req1());
-                (dag_bin_op(expr, a, b), Sort::BitVector(1), false)
-            }
-            SymExpr::FNeg(..) | SymExpr::FAbs(..) | SymExpr::FSqrt(..) => {
-                let a = req0();
-                let na = &self.dag_nodes[a.0 as usize];
-                let sort = match &na.sort {
-                    Sort::Float(w) | Sort::BitVector(w) => Sort::Float(*w),
-                    Sort::Array { .. } => Sort::Float(0),
-                };
-                let op = match expr {
-                    SymExpr::FNeg(..) => DagOp::FNeg(a),
-                    SymExpr::FAbs(..) => DagOp::FAbs(a),
-                    _ => DagOp::FSqrt(a),
-                };
-                (op, sort, false)
-            }
-            SymExpr::FpEval { op, flags, .. } => {
-                let (mode, a, b) = (req0(), req1(), c2);
-                let sort = if *flags {
-                    Sort::BitVector(5)
-                } else {
-                    op.result_sort(&self.dag_nodes[a.0 as usize].sort)
-                };
-                (
-                    DagOp::FpEval {
-                        op: *op,
-                        mode,
-                        a,
-                        b,
-                        flags: *flags,
-                    },
-                    sort,
-                    false,
-                )
-            }
-            SymExpr::FpBitcast { to_float, .. } => {
-                let a = req0();
-                let w = sort_bit_width(&self.dag_nodes[a.0 as usize].sort);
-                (
-                    DagOp::FpBitcast(a, *to_float),
-                    if *to_float {
-                        Sort::Float(w)
-                    } else {
-                        Sort::BitVector(w)
-                    },
-                    false,
-                )
-            }
-            SymExpr::FConvert { conversion, .. } => {
-                let a = req0();
-                (
-                    DagOp::FConvert(a, *conversion),
-                    conversion.result_sort(),
-                    false,
-                )
-            }
-            SymExpr::FIsNan(..) => {
-                let a = req0();
-                (DagOp::FIsNan(a), Sort::BitVector(1), false)
-            }
-            SymExpr::Ite { .. } => {
-                let (cond, t, f) = (req0(), req1(), req2());
-                let nc = &self.dag_nodes[cond.0 as usize];
-                let nt = &self.dag_nodes[t.0 as usize];
-                let nf = &self.dag_nodes[f.0 as usize];
-                // Lowering reads only a scalar's width, so a float branch
-                // next to a bit pattern needs no float label here.
-                let sort = if nt.sort == nf.sort {
-                    nt.sort.clone()
-                } else {
-                    Sort::BitVector(sort_bit_width(&nt.sort).max(sort_bit_width(&nf.sort)))
-                };
-                let pure = nc.is_pure_bv
-                    && nt.is_pure_bv
-                    && nf.is_pure_bv
-                    && nc.sort == Sort::BitVector(1);
-                (DagOp::Ite { cond, t, f }, sort, pure)
-            }
-            SymExpr::Extract { lsb, size, .. } => {
-                let a = req0();
-                let na = &self.dag_nodes[a.0 as usize];
-                let pure = na.is_pure_bv
-                    && (1..=64).contains(size)
-                    && lsb
-                        .checked_add(*size)
-                        .is_some_and(|end| end <= sort_bit_width(&na.sort));
-                (
-                    DagOp::Extract {
-                        expr: a,
-                        lsb: *lsb,
-                        size: *size,
-                    },
-                    Sort::BitVector(*size),
-                    pure,
-                )
-            }
-            SymExpr::Concat(..) => {
-                let (a, b) = (req0(), req1());
-                let na = &self.dag_nodes[a.0 as usize];
-                let nb = &self.dag_nodes[b.0 as usize];
-                let sum = sort_bit_width(&na.sort).saturating_add(sort_bit_width(&nb.sort));
-                let pure = na.is_pure_bv && nb.is_pure_bv && (1..=64).contains(&sum);
-                (DagOp::Concat(a, b), Sort::BitVector(sum), pure)
-            }
-            SymExpr::ArraySelect { .. } => {
-                let (array, index) = (req0(), req1());
-                let na = &self.dag_nodes[array.0 as usize];
-                let sort = match &na.sort {
-                    Sort::Array { range, .. } => range.as_ref().clone(),
-                    _ => Sort::BitVector(0),
-                };
-                (DagOp::ArraySelect { array, index }, sort, false)
-            }
-            SymExpr::ArrayStore { .. } => {
-                let (array, index, value) = (req0(), req1(), req2());
-                let na = &self.dag_nodes[array.0 as usize];
-                (
-                    DagOp::ArrayStore {
-                        array,
-                        index,
-                        value,
-                    },
-                    na.sort.clone(),
-                    false,
-                )
-            }
-            SymExpr::Const { .. } | SymExpr::Var { .. } => {
-                unreachable!("leaves handled directly during interning")
-            }
-        }
-    }
-
-    fn record_dag_entry(&mut self, id: DagNodeId, bits: Vec<AigLit>, prior_unsupported: usize) {
-        if self.call_budget_exceeded.is_none() {
-            // Cut from the undeduplicated log: every note raised while this
-            // node lowered, including ones the global list already held.
-            let mut unsupported: Vec<String> = Vec::new();
-            for note in &self.note_log[prior_unsupported.min(self.note_log.len())..] {
-                if !unsupported.contains(note) {
-                    unsupported.push(note.clone());
-                }
-            }
-            self.dag_lowered
-                .insert(id, LoweredDagEntry { bits, unsupported });
-        }
-    }
-
-    fn lower_dag_iterative<'a>(
-        &mut self,
-        root_id: DagNodeId,
-        select_exprs: &HashMap<DagNodeId, &'a SymExpr>,
-    ) -> Vec<AigLit> {
-        enum Phase<'a> {
-            Enter {
-                id: DagNodeId,
-            },
-            Finish {
-                id: DagNodeId,
-                prior_unsupported: usize,
-            },
-            FinishAffine {
-                id: DagNodeId,
-                prior_unsupported: usize,
-                form: ModularAffineForm,
-                select_exprs_unused: std::marker::PhantomData<&'a SymExpr>,
-            },
-        }
-
-        let mut stack = vec![Phase::Enter { id: root_id }];
-        let max_phase2_steps = self.budget.max_unique_nodes.saturating_mul(8).max(4096);
-        let mut phase2_steps = 0usize;
-
-        while let Some(frame) = stack.pop() {
-            self.charge_walk_step(&mut phase2_steps, max_phase2_steps);
-            if self.call_budget_exceeded.is_some() {
-                let width =
-                    sort_bit_width(&self.dag_nodes[root_id.0 as usize].sort).clamp(1, 64) as usize;
-                return vec![AigLit::FALSE; width];
-            }
-
-            match frame {
-                Phase::Enter { id } => {
-                    if let Some(entry) = self.dag_lowered.get(&id).cloned() {
-                        for msg in entry.unsupported {
-                            self.note_unsupported(msg);
-                        }
-                        self.stats.lowered_cache_hits += 1;
-                        continue;
-                    }
-
-                    let prior_unsupported = self.note_log.len();
-                    let node_sort = self.dag_nodes[id.0 as usize].sort.clone();
-                    let is_pure_bv = self.dag_nodes[id.0 as usize].is_pure_bv;
-
-                    // Top-of-node scalar/width guards matching prior recursive contract.
-                    match &node_sort {
-                        Sort::Array { range, .. } => {
-                            self.note_unsupported("array expression used as a scalar".to_string());
-                            let w = match range.as_ref() {
-                                Sort::BitVector(width) | Sort::Float(width) => {
-                                    (*width).clamp(1, 64)
-                                }
-                                Sort::Array { .. } => 1,
-                            };
-                            let bits = self.fresh_bits(w as usize);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                            continue;
-                        }
-                        sort @ (Sort::BitVector(width) | Sort::Float(width))
-                            if *width == 0
-                                || *width
-                                    > match sort {
-                                        Sort::BitVector(_) => crate::ast::MAX_BITVECTOR_WIDTH,
-                                        Sort::Float(80 | 128) => *width,
-                                        _ => 64,
-                                    } =>
-                        {
-                            self.note_unsupported(format!(
-                                "scalar width {width} is outside the supported range for {node_sort:?}"
-                            ));
-                            let bits = self.fresh_bits((*width).clamp(1, 64) as usize);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                            continue;
-                        }
-                        _ => {}
-                    }
-
-                    // Width-preserving modular affine normalization pilot (only after validation).
-                    let op = self.dag_nodes[id.0 as usize].op.clone();
-                    if self.modular_affine_enabled
-                        && is_pure_bv
-                        && matches!(op, DagOp::Add(..) | DagOp::Sub(..) | DagOp::Mul(..))
-                    {
-                        if let Some(extracted) = self.try_extract_modular_affine(id) {
-                            match extracted {
-                                ExtractedAffine::Constant(val) => {
-                                    let w = sort_bit_width(&node_sort);
-                                    let bits = const_to_bits(val, w);
-                                    self.stats.modular_affine_rewrites += 1;
-                                    self.record_dag_entry(id, bits, prior_unsupported);
-                                    continue;
-                                }
-                                ExtractedAffine::Term {
-                                    form,
-                                    cancelled_vars,
-                                    simplified,
-                                } => {
-                                    if simplified {
-                                        let mut conflict = false;
-                                        for (vid, vsort) in &cancelled_vars {
-                                            if let Some(existing) = self.var_sorts.get(vid) {
-                                                if existing != vsort {
-                                                    conflict = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        if !conflict {
-                                            for (vid, vsort) in cancelled_vars {
-                                                self.var_sorts.entry(vid).or_insert(vsort);
-                                            }
-                                            let terms: Vec<DagNodeId> =
-                                                form.terms.keys().copied().collect();
-                                            stack.push(Phase::FinishAffine {
-                                                id,
-                                                prior_unsupported,
-                                                form,
-                                                select_exprs_unused: std::marker::PhantomData,
-                                            });
-                                            for tid in terms.into_iter().rev() {
-                                                stack.push(Phase::Enter { id: tid });
-                                            }
-                                            continue;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    match op {
-                        DagOp::Const { val, size } => {
-                            let bits = const_to_bits(val, size);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
-                        DagOp::Var {
-                            id: var_id, sort, ..
-                        } => {
-                            let bits = self.lower_var_node(var_id, &sort);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
-                        DagOp::ArraySelect { index, .. } => {
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            stack.push(Phase::Enter { id: index });
-                        }
-                        DagOp::Shl(a, b) | DagOp::Lshr(a, b) | DagOp::Ashr(a, b) => {
-                            // The amount is lowered even when `finish_dag_node`
-                            // will not read its bits (a constant, or a width
-                            // it refuses): lowering it costs little and
-                            // changes nothing.
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            stack.push(Phase::Enter { id: b });
-                            stack.push(Phase::Enter { id: a });
-                        }
-                        DagOp::FNeg(a)
-                        | DagOp::FAbs(a)
-                        | DagOp::FSqrt(a)
-                        | DagOp::FIsNan(a)
-                        | DagOp::FConvert(a, _)
-                        | DagOp::FpBitcast(a, _)
-                        | DagOp::Extract { expr: a, .. } => {
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            stack.push(Phase::Enter { id: a });
-                        }
-                        DagOp::Ule(a, b) | DagOp::Sle(a, b) | DagOp::Sgt(a, b) => {
-                            // Matches lowering in reversed order `b <_ a` without cloning SymExpr.
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            stack.push(Phase::Enter { id: a });
-                            stack.push(Phase::Enter { id: b });
-                        }
-                        DagOp::Concat(a, b) => {
-                            // Concat lowers low bits (b) first, then high bits (a).
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            stack.push(Phase::Enter { id: a });
-                            stack.push(Phase::Enter { id: b });
-                        }
-                        DagOp::And(a, b)
-                        | DagOp::Or(a, b)
-                        | DagOp::Xor(a, b)
-                        | DagOp::Add(a, b)
-                        | DagOp::Sub(a, b)
-                        | DagOp::Mul(a, b)
-                        | DagOp::Udiv(a, b)
-                        | DagOp::Urem(a, b)
-                        | DagOp::Sdiv(a, b)
-                        | DagOp::Srem(a, b)
-                        | DagOp::Smod(a, b)
-                        | DagOp::Eq(a, b)
-                        | DagOp::Neq(a, b)
-                        | DagOp::Ult(a, b)
-                        | DagOp::Slt(a, b)
-                        | DagOp::FAdd(a, b)
-                        | DagOp::FSub(a, b)
-                        | DagOp::FMul(a, b)
-                        | DagOp::FDiv(a, b)
-                        | DagOp::FEq(a, b)
-                        | DagOp::FNeq(a, b)
-                        | DagOp::FLt(a, b)
-                        | DagOp::FLe(a, b) => {
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            stack.push(Phase::Enter { id: b });
-                            stack.push(Phase::Enter { id: a });
-                        }
-                        DagOp::FpEval { mode, a, b, .. } => {
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            if let Some(b) = b {
-                                stack.push(Phase::Enter { id: b });
-                            }
-                            stack.push(Phase::Enter { id: a });
-                            stack.push(Phase::Enter { id: mode });
-                        }
-                        DagOp::Ite { cond, t, f } => {
-                            stack.push(Phase::Finish {
-                                id,
-                                prior_unsupported,
-                            });
-                            stack.push(Phase::Enter { id: f });
-                            stack.push(Phase::Enter { id: t });
-                            stack.push(Phase::Enter { id: cond });
-                        }
-                        DagOp::ArrayStore { .. } => {
-                            unreachable!("ArrayStore handled by Array sort guard above")
-                        }
-                    }
-                }
-                Phase::FinishAffine {
-                    id,
-                    prior_unsupported,
-                    form,
-                    ..
-                } => {
-                    let bits = self.lower_modular_affine_form(&form);
-                    self.stats.modular_affine_rewrites += 1;
-                    self.record_dag_entry(id, bits, prior_unsupported);
-                }
-                Phase::Finish {
-                    id,
-                    prior_unsupported,
-                } => {
-                    if let Some(entry) = self.dag_lowered.get(&id).cloned() {
-                        for msg in entry.unsupported {
-                            self.note_unsupported(msg);
-                        }
-                        continue;
-                    }
-                    let bits = self.finish_dag_node(id, select_exprs);
-                    self.record_dag_entry(id, bits, prior_unsupported);
-                }
-            }
-        }
-
-        // Every finished node is recorded, the root last; only a call that ran
-        // out of budget records nothing, and that answer is `Unknown` anyway.
-        if let Some(entry) = self.dag_lowered.get(&root_id) {
-            return entry.bits.clone();
-        }
-        let width = sort_bit_width(&self.dag_nodes[root_id.0 as usize].sort).clamp(1, 64) as usize;
-        vec![AigLit::FALSE; width]
-    }
-
-    /// Counts one step of the lowering walk against `limit`. The walk finishes
-    /// each node once and enters it once per parent edge or affine term; the
-    /// bound is a backstop against a walk that does not end, and no test DAG
-    /// comes near it.
-    fn charge_walk_step(&mut self, steps: &mut usize, limit: usize) {
-        *steps += 1;
-        if *steps > limit {
-            self.record_budget_exceeded(LoweringBudgetKind::ExprVisits { limit });
-        }
-    }
-
-    fn lower_var_node(&mut self, var_id: u32, sort: &Sort) -> Vec<AigLit> {
-        if let Some(existing) = self.var_sorts.get(&var_id) {
-            if existing != sort {
-                let existing = existing.clone();
-                self.note_unsupported(format!(
-                    "variable id {var_id} aliases conflicting sorts: {existing:?} vs {sort:?}"
-                ));
-                let safe_w = sort_bit_width(sort).clamp(1, 64) as usize;
-                return self.fresh_bits(safe_w);
-            }
-        }
-        if let Some(bits) = self.var_map.get(&var_id) {
-            bits.clone()
-        } else {
-            let bits = match sort {
-                Sort::BitVector(sz) | Sort::Float(sz) => (*sz).max(1),
-                Sort::Array { .. } => {
-                    self.note_unsupported(format!(
-                        "array variable id {var_id} lowered without scalar projection"
-                    ));
-                    return self.fresh_bits(1);
-                }
-            };
-            self.var_sorts.insert(var_id, sort.clone());
-            self.add_var(var_id, bits)
-        }
-    }
-
-    fn finish_dag_node(
-        &mut self,
-        id: DagNodeId,
-        select_exprs: &HashMap<DagNodeId, &SymExpr>,
-    ) -> Vec<AigLit> {
-        let op = self.dag_nodes[id.0 as usize].op.clone();
-        let bits_of =
-            |dag_lowered: &HashMap<DagNodeId, LoweredDagEntry>, child: DagNodeId| -> Vec<AigLit> {
-                dag_lowered
-                    .get(&child)
-                    .map(|entry| entry.bits.clone())
-                    .unwrap_or_default()
-            };
-
-        match op {
-            DagOp::ArraySelect { array, index } => {
-                let select_expr = select_exprs.get(&id).copied();
-                if let Some(sel) = select_expr {
-                    let SymExpr::ArraySelect {
-                        array: arr_expr,
-                        index: idx_expr,
-                    } = sel
-                    else {
-                        unreachable!("select_exprs only holds ArraySelect nodes");
-                    };
-                    let err: Option<ValidationError> = validate_expr(arr_expr)
-                        .err()
-                        .or_else(|| validate_expr(idx_expr).err());
-                    if let Some(err) = err {
-                        self.note_unsupported(err.to_string());
-                        return self.fresh_bits(1);
-                    }
-                }
-                let arr_sort = self.dag_nodes[array.0 as usize].sort.clone();
-                let idx_sort = self.dag_nodes[index.0 as usize].sort.clone();
-                match (&arr_sort, &idx_sort) {
-                    (Sort::Array { domain, range }, idx_sort) => {
-                        if !matches!(domain.as_ref(), Sort::BitVector(w) | Sort::Float(w) if (1..=64).contains(w))
-                            || !matches!(range.as_ref(), Sort::BitVector(w) | Sort::Float(w) if (1..=64).contains(w))
-                        {
-                            self.note_unsupported(
-                                format!("ArraySelect over an array of sort {arr_sort:?}; requires 1..=64-bit index and element"),
-                            );
-                            return self.fresh_bits(1);
-                        }
-
-                        if idx_sort != domain.as_ref() {
-                            self.note_unsupported(format!(
-                                "ArraySelect index sort mismatch: expected {domain:?}, got {idx_sort:?}"
-                            ));
-                            let w = match range.as_ref() {
-                                Sort::BitVector(b) | Sort::Float(b) => (*b).clamp(1, 64),
-                                Sort::Array { .. } => 1,
-                            };
-                            return self.fresh_bits(w as usize);
-                        }
-                    }
-                    (other, _) => {
-                        self.note_unsupported(format!(
-                            "ArraySelect target is not an array: {other:?}"
-                        ));
-                        return self.fresh_bits(1);
-                    }
-                }
-                let oracle_backed = matches!(
-                    &self.dag_nodes[array.0 as usize].op,
-                    DagOp::Var { name, .. } if name.starts_with("space_")
-                );
-                if !oracle_backed {
-                    let gap = if self.array_axioms_enabled {
-                        self.array_axiom_gap_dag(array)
-                    } else {
-                        Some("ArraySelect over a term without array axioms".to_string())
-                    };
-                    if let Some(gap) = gap {
-                        self.note_unsupported(gap);
-                    }
-                }
-                if let Some(sel) = select_expr {
-                    if let Some(bits) = self.array_select_map.get(sel) {
-                        return bits.clone();
-                    }
-                    let size = sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 64);
-                    let bits = self.fresh_bits(size as usize);
-                    if self.call_budget_exceeded.is_none() {
-                        self.array_select_map.insert(sel.clone(), bits.clone());
-                    }
-                    bits
-                } else {
-                    let size = sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 64);
-                    self.fresh_bits(size as usize)
-                }
-            }
-            DagOp::And(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let len = std::cmp::max(a_bits.len(), b_bits.len());
-                let mut out = Vec::with_capacity(len);
-                for i in 0..len {
-                    if self.call_budget_exceeded.is_some() {
-                        out.resize(len, AigLit::FALSE);
-                        return out;
-                    }
-                    let ax = a_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                    let bx = b_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                    out.push(self.add_and(ax, bx));
-                }
-                out
-            }
-            DagOp::Or(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let len = std::cmp::max(a_bits.len(), b_bits.len());
-                let mut out = Vec::with_capacity(len);
-                for i in 0..len {
-                    if self.call_budget_exceeded.is_some() {
-                        out.resize(len, AigLit::FALSE);
-                        return out;
-                    }
-                    let ax = a_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                    let bx = b_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                    out.push(self.add_or(ax, bx));
-                }
-                out
-            }
-            DagOp::Xor(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let len = std::cmp::max(a_bits.len(), b_bits.len());
-                let mut out = Vec::with_capacity(len);
-                for i in 0..len {
-                    if self.call_budget_exceeded.is_some() {
-                        out.resize(len, AigLit::FALSE);
-                        return out;
-                    }
-                    let ax = a_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                    let bx = b_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                    out.push(self.add_xor(ax, bx));
-                }
-                out
-            }
-            DagOp::Add(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                self.add_ripple_carry_adder(&a_bits, &b_bits, AigLit::FALSE)
-            }
-            DagOp::Sub(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                // Extend B before complementing it: zero-extending !B would
-                // turn the implicit high one bits of two's complement into zero.
-                let width = a_bits.len().max(b_bits.len());
-                let b_inv: Vec<AigLit> = (0..width)
-                    .map(|i| b_bits.get(i).copied().unwrap_or(AigLit::FALSE).not())
-                    .collect();
-                // A - B = A + (!B) + 1
-                self.add_ripple_carry_adder(&a_bits, &b_inv, AigLit::TRUE)
-            }
-            DagOp::Eq(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                vec![self.add_eq(&a_bits, &b_bits)]
-            }
-            DagOp::Neq(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                vec![self.add_neq(&a_bits, &b_bits)]
-            }
-            DagOp::Ult(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                vec![self.add_ult(&a_bits, &b_bits)]
-            }
-            DagOp::Ule(a, b) => {
-                // a <= b  ≡  !(b < a)
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let a_bits = bits_of(&self.dag_lowered, a);
-                vec![self.add_ult(&b_bits, &a_bits).not()]
-            }
-            DagOp::Slt(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                if a_bits.len() != b_bits.len() {
-                    self.note_unsupported(format!(
-                        "Slt operands have different widths: {} and {} bits",
-                        a_bits.len(),
-                        b_bits.len()
-                    ));
-                    self.fresh_bits(1)
-                } else {
-                    vec![self.add_slt(&a_bits, &b_bits)]
-                }
-            }
-            DagOp::Sle(a, b) => {
-                // a <=_s b  ≡  !(b <_s a)
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let a_bits = bits_of(&self.dag_lowered, a);
-                if b_bits.len() != a_bits.len() {
-                    self.note_unsupported(format!(
-                        "Slt operands have different widths: {} and {} bits",
-                        b_bits.len(),
-                        a_bits.len()
-                    ));
-                    let fresh = self.fresh_bits(1);
-                    vec![fresh[0].not()]
-                } else {
-                    vec![self.add_slt(&b_bits, &a_bits).not()]
-                }
-            }
-            DagOp::Sgt(a, b) => {
-                // a >_s b  ≡  b <_s a
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let a_bits = bits_of(&self.dag_lowered, a);
-                if b_bits.len() != a_bits.len() {
-                    self.note_unsupported(format!(
-                        "Slt operands have different widths: {} and {} bits",
-                        b_bits.len(),
-                        a_bits.len()
-                    ));
-                    self.fresh_bits(1)
-                } else {
-                    vec![self.add_slt(&b_bits, &a_bits)]
-                }
-            }
-            DagOp::Shl(a, b) | DagOp::Lshr(a, b) | DagOp::Ashr(a, b) => {
-                let kind = match op {
-                    DagOp::Shl(..) => ShiftKind::Left,
-                    DagOp::Lshr(..) => ShiftKind::LogicalRight,
-                    _ => ShiftKind::ArithmeticRight,
-                };
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_width = sort_bit_width(&self.dag_nodes[b.0 as usize].sort);
-                if a_bits.len() != b_width as usize {
-                    self.note_unsupported(format!(
-                        "shift amount width {b_width} differs from value width {}",
-                        a_bits.len()
-                    ));
-                    self.fresh_bits(a_bits.len().max(1))
-                } else if let DagOp::Const { val, size } = self.dag_nodes[b.0 as usize].op {
-                    let amount = if size >= 64 {
-                        val
-                    } else {
-                        val & ((1u64 << size) - 1)
-                    };
-                    Self::shift_by_constant(&a_bits, amount, kind)
-                } else {
-                    let amount = bits_of(&self.dag_lowered, b);
-                    self.add_shift(&a_bits, &amount, kind)
-                }
-            }
-            DagOp::Extract {
-                expr: inner,
-                lsb,
-                size,
-            } => {
-                let bits = bits_of(&self.dag_lowered, inner);
-                let Some(end) = lsb.checked_add(size) else {
-                    self.note_unsupported("Extract width overflow".to_string());
-                    return self.fresh_bits(size.max(1) as usize);
-                };
-                if size == 0 || end as usize > bits.len() {
-                    self.note_unsupported("Extract outside source bit width".to_string());
-                    return self.fresh_bits(size.max(1) as usize);
-                }
-                bits[lsb as usize..end as usize].to_vec()
-            }
-            DagOp::Concat(a, b) => {
-                // Concat(a, b): b is the low bits, a is the high bits
-                let mut out = bits_of(&self.dag_lowered, b);
-                out.extend(bits_of(&self.dag_lowered, a));
-                out
-            }
-            DagOp::FNeg(a) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let mut out = self.float_operand_bits(a_bits);
-                if let Some(sign) = out.last_mut() {
-                    *sign = sign.not();
-                }
-                out
-            }
-            DagOp::FAbs(a) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let mut out = self.float_operand_bits(a_bits);
-                if let Some(sign) = out.last_mut() {
-                    *sign = AigLit::FALSE;
-                }
-                out
-            }
-            DagOp::FIsNan(a) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let bits = self.float_operand_bits(a_bits);
-                vec![self.add_float_is_nan(&bits)]
-            }
-            DagOp::FEq(a, b) | DagOp::FNeq(a, b) | DagOp::FLt(a, b) | DagOp::FLe(a, b) => {
-                let a = self.float_operand_bits(bits_of(&self.dag_lowered, a));
-                let b = self.float_operand_bits(bits_of(&self.dag_lowered, b));
-                if a.len() != b.len() || FloatLayout::from_width(a.len() as u32).is_none() {
-                    self.note_unsupported(
-                        "float predicate operand formats differ or are unsupported".into(),
-                    );
-                    return self.fresh_bits(1);
-                }
-                let a_nan = self.add_float_is_nan(&a);
-                let b_nan = self.add_float_is_nan(&b);
-                let a_invalid = self.add_float_invalid(&a);
-                let b_invalid = self.add_float_invalid(&b);
-                let nan = self.add_or(a_nan, b_nan);
-                let invalid = self.add_or(a_invalid, b_invalid);
-                let ordered = self.add_or(nan, invalid).not();
-                let a = self.float_numeric_payload(&a);
-                let b = self.float_numeric_payload(&b);
-                let a_zero = self.add_eq(&a[..a.len() - 1], &[]);
-                let b_zero = self.add_eq(&b[..b.len() - 1], &[]);
-                let both_zero = self.add_and(a_zero, b_zero);
-                let raw_equal = self.add_eq(&a, &b);
-                let equal_or_zero = self.add_or(raw_equal, both_zero);
-                let equal = self.add_and(ordered, equal_or_zero);
-                let result = match op {
-                    DagOp::FEq(..) => equal,
-                    DagOp::FNeq(..) => equal.not(),
-                    _ => {
-                        let a_key = self.float_order_key(&a);
-                        let b_key = self.float_order_key(&b);
-                        let key_lt = self.add_ult(&a_key, &b_key);
-                        let nonzero_lt = self.add_and(key_lt, both_zero.not());
-                        let less = self.add_and(ordered, nonzero_lt);
-                        if matches!(op, DagOp::FLe(..)) {
-                            self.add_or(less, equal)
-                        } else {
-                            less
-                        }
-                    }
-                };
-                vec![result]
-            }
-            DagOp::FAdd(a, b) | DagOp::FSub(a, b) | DagOp::FMul(a, b) | DagOp::FDiv(a, b) => {
-                let a = self.float_operand_bits(bits_of(&self.dag_lowered, a));
-                let b = self.float_operand_bits(bits_of(&self.dag_lowered, b));
-                let Some(layout) =
-                    FloatLayout::from_width(a.len() as u32).filter(|_| a.len() == b.len())
-                else {
-                    self.note_unsupported("unsupported/mismatched FP arithmetic operands".into());
-                    return self.fresh_bits(a.len().max(b.len()).max(1));
-                };
-                let op = match op {
-                    DagOp::FAdd(..) => fp::BinaryOp::Add,
-                    DagOp::FSub(..) => fp::BinaryOp::Sub,
-                    DagOp::FMul(..) => fp::BinaryOp::Mul,
-                    _ => fp::BinaryOp::Div,
-                };
-                self.fp_binary(layout, &a, &b, op)
-            }
-            DagOp::FpEval {
-                op,
-                mode,
-                a,
-                b,
-                flags,
-            } => {
-                let mode = bits_of(&self.dag_lowered, mode);
-                let aa = bits_of(&self.dag_lowered, a);
-                let out_width = if flags {
-                    5
-                } else {
-                    sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 128) as usize
-                };
-                if mode.len() != 3 || op.binary() != b.is_some() {
-                    self.note_unsupported("invalid FpEval mode or arity".into());
-                    return self.fresh_bits(out_width);
-                }
-                let result = match op {
-                    FpOperation::Convert(c) => self.fp_convert_mode(&aa, c, &mode),
-                    _ => {
-                        let Some(layout) = FloatLayout::from_width(aa.len() as u32) else {
-                            self.note_unsupported("invalid FpEval width".into());
-                            return self.fresh_bits(out_width);
-                        };
-                        if let Some(b) = b {
-                            let bb = bits_of(&self.dag_lowered, b);
-                            if bb.len() != aa.len() {
-                                self.note_unsupported("mismatched FpEval widths".into());
-                                return self.fresh_bits(out_width);
-                            }
-                            let binary = match op {
-                                FpOperation::Add => fp::BinaryOp::Add,
-                                FpOperation::Sub => fp::BinaryOp::Sub,
-                                FpOperation::Mul => fp::BinaryOp::Mul,
-                                _ => fp::BinaryOp::Div,
-                            };
-                            self.fp_binary_mode(layout, &aa, &bb, binary, &mode)
-                        } else {
-                            self.fp_sqrt_mode(layout, &aa, &mode)
-                        }
-                    }
-                };
-                if flags {
-                    result.flags.to_vec()
-                } else {
-                    result.value
-                }
-            }
-            DagOp::FpBitcast(a, to_float) => {
-                let bits = bits_of(&self.dag_lowered, a);
-                let valid = match (&self.dag_nodes[a.0 as usize].sort, to_float) {
-                    (Sort::BitVector(w), true) | (Sort::Float(w), false) => {
-                        FloatLayout::from_width(*w).is_some()
-                    }
-                    _ => false,
-                };
-                if !valid {
-                    self.note_unsupported("invalid FP bitcast sort".into());
-                    return self.fresh_bits(bits.len().max(1));
-                }
-                bits
-            }
-            DagOp::FConvert(a, conversion) => {
-                let bits = bits_of(&self.dag_lowered, a);
-                self.fp_convert(&bits, conversion)
-            }
-            DagOp::FSqrt(a) => {
-                let bits = self.float_operand_bits(bits_of(&self.dag_lowered, a));
-                let Some(layout) = FloatLayout::from_width(bits.len() as u32) else {
-                    return self.fresh_bits(bits.len().max(1));
-                };
-                self.fp_sqrt(layout, &bits)
-            }
-            DagOp::Mul(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                self.add_multiplier(&a_bits, &b_bits)
-            }
-            DagOp::Udiv(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                self.add_udiv_urem(&a_bits, &b_bits).0
-            }
-            DagOp::Urem(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                self.add_udiv_urem(&a_bits, &b_bits).1
-            }
-            DagOp::Sdiv(a, b) | DagOp::Srem(a, b) | DagOp::Smod(a, b) => {
-                let kind = match op {
-                    DagOp::Sdiv(..) => SignedDivision::Quotient,
-                    DagOp::Srem(..) => SignedDivision::Remainder,
-                    _ => SignedDivision::Modulus,
-                };
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let b_bits = bits_of(&self.dag_lowered, b);
-                if a_bits.len() != b_bits.len() {
-                    self.note_unsupported(format!(
-                        "signed division operands have different widths: {} and {} bits",
-                        a_bits.len(),
-                        b_bits.len()
-                    ));
-                    self.fresh_bits(a_bits.len().max(b_bits.len()).max(1))
-                } else {
-                    self.add_signed_division(&a_bits, &b_bits, kind)
-                }
-            }
-            DagOp::Ite { cond, t, f } => {
-                let c_bits = bits_of(&self.dag_lowered, cond);
-                let t_bits = bits_of(&self.dag_lowered, t);
-                let f_bits = bits_of(&self.dag_lowered, f);
-                if c_bits.len() != 1 {
-                    self.note_unsupported(format!("Ite with a {}-bit condition", c_bits.len()));
-                }
-                let c = c_bits.first().copied().unwrap_or(AigLit::FALSE);
-                let width = t_bits.len().max(f_bits.len());
-                (0..width)
-                    .map(|i| {
-                        let then_bit = t_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                        let else_bit = f_bits.get(i).copied().unwrap_or(AigLit::FALSE);
-                        self.add_ite(c, then_bit, else_bit)
-                    })
-                    .collect()
-            }
-            DagOp::Const { .. } | DagOp::Var { .. } | DagOp::ArrayStore { .. } => {
-                unreachable!("leaf/short-circuit nodes finish directly in Phase::Enter")
-            }
-        }
-    }
-
-    /// Bit pattern of a supported symbolic float operand. Unsupported widths
-    /// taint the query; callers must never treat the placeholder as a verdict.
-    fn float_operand_bits(&mut self, bits: Vec<AigLit>) -> Vec<AigLit> {
-        let width = bits.len();
-        if FloatLayout::from_width(width as u32).is_none() {
-            self.note_unsupported(format!("unsupported float bit-pattern width {width}"));
-        }
-        bits
-    }
-
-    /// Attempt to extract a width-preserving [`ModularAffineForm`] from a
-    /// validated `1..=64`-bit `Add`/`Sub`/`Mul` node.
-    ///
-    /// Returns `None` if the subtree exceeds term/op caps, or contains an
-    /// unmodeled shape; never crosses a mixed-width zero-extension boundary.
-    fn try_extract_modular_affine(&self, root_id: DagNodeId) -> Option<ExtractedAffine> {
-        let root_node = &self.dag_nodes[root_id.0 as usize];
-        if !root_node.is_pure_bv {
-            return None;
-        }
-        // Pure means a 1-to-64-bit bitvector (`push_dag_node` asserts it), and
-        // every node below a pure node is pure: the walk never meets a sort it
-        // has to check again.
-        let Sort::BitVector(width) = root_node.sort else {
-            return None;
-        };
-        let mask = bitvector_mask(width);
-
-        let mut work = vec![(root_id, 1u64)];
-        let mut constant = 0u64;
-        let mut terms: BTreeMap<DagNodeId, u64> = BTreeMap::new();
-        let mut dropped_roots: Vec<DagNodeId> = Vec::new();
-        let mut ops = 0usize;
-        let mut const_hits = 0usize;
-        let mut term_hits = 0usize;
-        let mut unfolded_mul_const = false;
-
-        while let Some((id, coeff)) = work.pop() {
-            ops += 1;
-            if ops > MAX_AFFINE_OPS {
-                return None;
-            }
-            let coeff = coeff & mask;
-            if coeff == 0 {
-                // Only a constant factor scales by zero, so
-                // `unfolded_mul_const` already marks the form simplified.
-                dropped_roots.push(id);
-                continue;
-            }
-
-            let node = &self.dag_nodes[id.0 as usize];
-            let node_width = sort_bit_width(&node.sort);
-            match &node.op {
-                DagOp::Const { val, size } => {
-                    let k = (*val & bitvector_mask(*size)) & mask;
-                    constant = constant.wrapping_add(k.wrapping_mul(coeff)) & mask;
-                    const_hits += 1;
-                    continue;
-                }
-                DagOp::Add(a, b) if node_width == width => {
-                    work.push((*b, coeff));
-                    work.push((*a, coeff));
-                    continue;
-                }
-                DagOp::Sub(a, b) if node_width == width => {
-                    let neg_coeff = (0u64.wrapping_sub(coeff)) & mask;
-                    work.push((*b, neg_coeff));
-                    work.push((*a, coeff));
-                    continue;
-                }
-                DagOp::Mul(a, b) if node_width == width => {
-                    let na = &self.dag_nodes[a.0 as usize];
-                    let nb = &self.dag_nodes[b.0 as usize];
-                    match (&na.op, &nb.op) {
-                        (DagOp::Const { val, size }, _) => {
-                            let k = (*val & bitvector_mask(*size)) & mask;
-                            let next_coeff = coeff.wrapping_mul(k) & mask;
-                            unfolded_mul_const = true;
-                            work.push((*b, next_coeff));
-                            continue;
-                        }
-                        (_, DagOp::Const { val, size }) => {
-                            let k = (*val & bitvector_mask(*size)) & mask;
-                            let next_coeff = coeff.wrapping_mul(k) & mask;
-                            unfolded_mul_const = true;
-                            work.push((*a, next_coeff));
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
-
-            if id == root_id {
-                return None;
-            }
-            debug_assert!(id.0 < root_id.0, "affine child must strictly precede root");
-
-            term_hits += 1;
-            let prev = terms.get(&id).copied().unwrap_or(0);
-            let next = prev.wrapping_add(coeff) & mask;
-            if next == 0 {
-                terms.remove(&id);
-                dropped_roots.push(id);
-            } else {
-                terms.insert(id, next);
-                if terms.len() > MAX_AFFINE_TERMS {
-                    return None;
-                }
-            }
-        }
-
-        // Collect every variable in cancelled/zeroed subexpressions so we never
-        // drop a variable declaration's sort binding when simplifying to 0.
-        let mut cancelled_vars = Vec::new();
-        let mut seen = HashSet::new();
-        while let Some(drop_id) = dropped_roots.pop() {
-            if !seen.insert(drop_id) {
-                continue;
-            }
-            if seen.len() > MAX_AFFINE_OPS {
-                return None;
-            }
-            match &self.dag_nodes[drop_id.0 as usize].op {
-                DagOp::Var {
-                    id: var_id, sort, ..
-                } => cancelled_vars.push((*var_id, sort.clone())),
-                DagOp::Add(a, b) | DagOp::Sub(a, b) | DagOp::Mul(a, b) => {
-                    dropped_roots.push(*a);
-                    dropped_roots.push(*b);
-                }
-                _ => {}
-            }
-        }
-
-        // Every way a form can be smaller than its expression leaves one of
-        // these marks: no term (everything cancelled -- a term hit with no
-        // term left -- or was scaled by zero, which only a constant factor
-        // does), a folded constant, a constant factor, or a repeated term. A
-        // lone term with coefficient one is not listed: an `Add`/`Sub` root
-        // reaches at least two leaves, and a `Mul` root that did not unfold is
-        // itself the term and was declined above.
-        let simplified = unfolded_mul_const
-            || const_hits >= 2
-            || (const_hits == 1 && constant == 0)
-            || term_hits > terms.len();
-
-        if terms.is_empty() && cancelled_vars.is_empty() {
-            return Some(ExtractedAffine::Constant(constant));
-        }
-
-        Some(ExtractedAffine::Term {
-            form: ModularAffineForm {
-                width,
-                constant,
-                terms,
-            },
-            cancelled_vars,
-            simplified,
-        })
-    }
-
-    fn scale_bits_by_const(&mut self, bits: &[AigLit], coeff: u64, width: u32) -> Vec<AigLit> {
-        let w = width as usize;
-        let padded: Vec<AigLit> = (0..w)
-            .map(|i| bits.get(i).copied().unwrap_or(AigLit::FALSE))
-            .collect();
-        let mask = bitvector_mask(width);
-        let coeff = coeff & mask;
-        if coeff == 0 {
-            return vec![AigLit::FALSE; w];
-        }
-        if coeff == 1 {
-            return padded;
-        }
-        if coeff == mask {
-            return self.add_neg(&padded);
-        }
-        if coeff.is_power_of_two() {
-            return Self::shift_by_constant(
-                &padded,
-                u64::from(coeff.trailing_zeros()),
-                ShiftKind::Left,
-            );
-        }
-
-        let mut acc: Option<Vec<AigLit>> = None;
-        for shift in 0..width {
-            if self.call_budget_exceeded.is_some() {
-                return vec![AigLit::FALSE; w];
-            }
-            if (coeff & (1u64 << shift)) != 0 {
-                let shifted = Self::shift_by_constant(&padded, u64::from(shift), ShiftKind::Left);
-                acc = Some(match acc {
-                    None => shifted,
-                    Some(prev) => self.add_ripple_carry_adder(&prev, &shifted, AigLit::FALSE),
-                });
-            }
-        }
-        acc.unwrap_or_else(|| vec![AigLit::FALSE; w])
-    }
-
-    fn lower_modular_affine_form(&mut self, form: &ModularAffineForm) -> Vec<AigLit> {
-        let w = form.width as usize;
-        let mask = bitvector_mask(form.width);
-        let constant = form.constant & mask;
-
-        if form.terms.is_empty() {
-            return const_to_bits(constant, form.width);
-        }
-
-        let mut acc: Option<Vec<AigLit>> = if constant != 0 {
-            Some(const_to_bits(constant, form.width))
-        } else {
-            None
-        };
-
-        for (&term_id, &coeff) in &form.terms {
-            if self.call_budget_exceeded.is_some() {
-                return vec![AigLit::FALSE; w];
-            }
-            let raw_bits = self
-                .dag_lowered
-                .get(&term_id)
-                .map(|entry| entry.bits.clone())
-                .unwrap_or_default();
-            let scaled = self.scale_bits_by_const(&raw_bits, coeff, form.width);
-            acc = Some(match acc {
-                None => scaled,
-                Some(prev) => self.add_ripple_carry_adder(&prev, &scaled, AigLit::FALSE),
-            });
-        }
-
-        acc.unwrap_or_else(|| vec![AigLit::FALSE; w])
-    }
-
-    fn add_float_is_nan(&mut self, bits: &[AigLit]) -> AigLit {
-        let Some(layout) = FloatLayout::from_width(bits.len() as u32) else {
-            return AigLit::FALSE; // unsupported was recorded by float_operand_bits
-        };
-        let exponent = &bits[layout.exponent_lsb() as usize..bits.len() - 1];
-        let fraction = &bits[..layout.fraction_bits as usize];
-        let exp_all1 = exponent
-            .iter()
-            .copied()
-            .fold(AigLit::TRUE, |acc, bit| self.add_and(acc, bit));
-        let mant_nz = fraction
-            .iter()
-            .copied()
-            .fold(AigLit::FALSE, |acc, bit| self.add_or(acc, bit));
-        let nan = self.add_and(exp_all1, mant_nz);
-        if layout.explicit_integer_bit {
-            self.add_and(nan, bits[layout.fraction_bits as usize])
-        } else {
-            nan
-        }
-    }
-
-    /// x87 encodings with nonzero exponent and J=0 are unsupported. They
-    /// produce an unordered result in the masked-invalid value abstraction,
-    /// not a genuine NaN classification. Actual traps/flags are not modeled.
-    fn add_float_invalid(&mut self, bits: &[AigLit]) -> AigLit {
-        if bits.len() != 80 {
-            return AigLit::FALSE;
-        }
-        let exponent_nonzero = bits[64..79]
-            .iter()
-            .copied()
-            .fold(AigLit::FALSE, |acc, bit| self.add_or(acc, bit));
-        self.add_and(exponent_nonzero, bits[63].not())
-    }
-
-    /// Canonical numerical payload: x87 pseudo-denormals (E=0,J=1)
-    /// have the same value as E=1,J=1. Drop the explicit integer bit after
-    /// canonicalization; the remaining 79 bits order like an implicit format.
-    fn float_numeric_payload(&mut self, bits: &[AigLit]) -> Vec<AigLit> {
-        if bits.len() != 80 {
-            return bits.to_vec();
-        }
-        let exponent_zero = self.add_eq(&bits[64..79], &[]);
-        let pseudo = self.add_and(exponent_zero, bits[63]);
-        let mut normalized = bits[..63].to_vec();
-        normalized.push(self.add_or(bits[64], pseudo));
-        normalized.extend_from_slice(&bits[65..80]);
-        normalized
-    }
-
-    /// For non-NaNs, complement negative encodings and flip the sign bit
-    /// of nonnegative encodings. Unsigned ordering then matches IEEE
-    /// numerical order, except -0/+0 which the predicate handles separately.
-    fn float_order_key(&mut self, bits: &[AigLit]) -> Vec<AigLit> {
-        let (&sign, magnitude) = bits.split_last().expect("validated float width");
-        let mut key: Vec<_> = magnitude
-            .iter()
-            .map(|&bit| self.add_xor(bit, sign))
-            .collect();
-        key.push(sign.not());
-        key
     }
 
     /// Converts the entire AIG into a CNF formula.
@@ -2502,515 +850,5 @@ impl AigManager {
             }
         }
         self.last_cnf_node = self.nodes.len();
-    }
-}
-
-/// Zero-extend the u64 payload to the supported scalar width.
-fn const_to_bits(val: u64, size: u32) -> Vec<AigLit> {
-    debug_assert!(size <= crate::ast::MAX_BITVECTOR_WIDTH);
-    (0..size)
-        .map(|i| {
-            if i < 64 && (val >> i) & 1 == 1 {
-                AigLit::TRUE
-            } else {
-                AigLit::FALSE
-            }
-        })
-        .collect()
-}
-
-fn dag_bin_op(expr: &SymExpr, a: DagNodeId, b: DagNodeId) -> DagOp {
-    match expr {
-        SymExpr::Add(..) => DagOp::Add(a, b),
-        SymExpr::Sub(..) => DagOp::Sub(a, b),
-        SymExpr::Mul(..) => DagOp::Mul(a, b),
-        SymExpr::Udiv(..) => DagOp::Udiv(a, b),
-        SymExpr::Urem(..) => DagOp::Urem(a, b),
-        SymExpr::Sdiv(..) => DagOp::Sdiv(a, b),
-        SymExpr::Srem(..) => DagOp::Srem(a, b),
-        SymExpr::Smod(..) => DagOp::Smod(a, b),
-        SymExpr::And(..) => DagOp::And(a, b),
-        SymExpr::Or(..) => DagOp::Or(a, b),
-        SymExpr::Xor(..) => DagOp::Xor(a, b),
-        SymExpr::Shl(..) => DagOp::Shl(a, b),
-        SymExpr::Lshr(..) => DagOp::Lshr(a, b),
-        SymExpr::Ashr(..) => DagOp::Ashr(a, b),
-        SymExpr::Eq(..) => DagOp::Eq(a, b),
-        SymExpr::Neq(..) => DagOp::Neq(a, b),
-        SymExpr::Ult(..) => DagOp::Ult(a, b),
-        SymExpr::Ule(..) => DagOp::Ule(a, b),
-        SymExpr::Slt(..) => DagOp::Slt(a, b),
-        SymExpr::Sle(..) => DagOp::Sle(a, b),
-        SymExpr::Sgt(..) => DagOp::Sgt(a, b),
-        SymExpr::FAdd(..) => DagOp::FAdd(a, b),
-        SymExpr::FSub(..) => DagOp::FSub(a, b),
-        SymExpr::FMul(..) => DagOp::FMul(a, b),
-        SymExpr::FDiv(..) => DagOp::FDiv(a, b),
-        SymExpr::FEq(..) => DagOp::FEq(a, b),
-        SymExpr::FNeq(..) => DagOp::FNeq(a, b),
-        SymExpr::FLt(..) => DagOp::FLt(a, b),
-        SymExpr::FLe(..) => DagOp::FLe(a, b),
-        _ => unreachable!("only called for binary SymExpr variants"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ast::SymExpr;
-    use crate::cnf::CnfBuilder;
-    use crate::sat::SatSolver;
-    use crate::solver::{SatResult, Solver};
-
-    /// Lower a boolean SymExpr (must yield 1 bit) into SAT and check satisfiability.
-    fn check_sat(expr: SymExpr) -> bool {
-        let mut aig = AigManager::new();
-        let bits = aig.lower_expr(&expr);
-        assert_eq!(bits.len(), 1, "Expected a 1-bit boolean expression");
-        let out_lit = bits[0];
-
-        let mut cnf = CnfBuilder::new();
-        aig.to_cnf(&mut cnf);
-
-        // Assert the output literal is TRUE
-        cnf.assert_lit(out_lit);
-
-        let mut sat = SatSolver::new();
-        for clause in &cnf.clauses {
-            // add_clause returns false when adding an empty (trivially UNSAT) clause
-            if !sat.add_clause(clause.0.clone()) {
-                return false;
-            }
-        }
-        sat.solve()
-    }
-
-    #[test]
-    fn test_const_eq_sat() {
-        // 5 == 5  => should fold to Const{val:1} => trivially SAT
-        let five_a = SymExpr::new_const(5, 8);
-        let five_b = SymExpr::new_const(5, 8);
-        let eq = SymExpr::new_eq(five_a, five_b);
-        // Constant fold should yield Const { val: 1, size: 1 }
-        assert_eq!(eq, SymExpr::Const { val: 1, size: 1 });
-        assert!(check_sat(eq));
-    }
-
-    #[test]
-    fn test_const_eq_unsat() {
-        // 5 == 6  => should fold to Const{val:0} => trivially UNSAT
-        let five = SymExpr::new_const(5, 8);
-        let six = SymExpr::new_const(6, 8);
-        let eq = SymExpr::new_eq(five, six);
-        assert_eq!(eq, SymExpr::Const { val: 0, size: 1 });
-        assert!(!check_sat(eq));
-    }
-
-    #[test]
-    fn test_var_eq_sat() {
-        // x == y  =>  SAT (assign x = y = 0)
-        let x = SymExpr::new_var("x", 8);
-        let y = SymExpr::new_var("y", 8);
-        assert!(check_sat(SymExpr::new_eq(x, y)));
-    }
-
-    #[test]
-    fn test_add_eq_sat() {
-        // x + 5 == 10  =>  SAT (x = 5)
-        let x = SymExpr::new_var("x", 8);
-        let five = SymExpr::new_const(5, 8);
-        let ten = SymExpr::new_const(10, 8);
-        let eq = SymExpr::new_eq(SymExpr::new_add(x, five), ten);
-        assert!(check_sat(eq));
-    }
-
-    #[test]
-    fn test_sub_eq_sat() {
-        // x - 3 == 7  =>  SAT (x = 10)
-        let x = SymExpr::new_var("x", 8);
-        let three = SymExpr::new_const(3, 8);
-        let seven = SymExpr::new_const(7, 8);
-        let eq = SymExpr::new_eq(SymExpr::new_sub(x, three), seven);
-        assert!(check_sat(eq));
-    }
-
-    #[test]
-    fn test_add_const_unsat() {
-        // 5 + 5 == 6  =>  constant-folds to 10 == 6 => Const{val:0} => UNSAT
-        let five_a = SymExpr::new_const(5, 8);
-        let five_b = SymExpr::new_const(5, 8);
-        let six = SymExpr::new_const(6, 8);
-        let sum = SymExpr::new_add(five_a, five_b);
-        let eq = SymExpr::new_eq(sum, six);
-        assert!(!check_sat(eq));
-    }
-
-    #[test]
-    fn test_neq_sat() {
-        // x != y  =>  SAT (assign x=0, y=1)
-        let x = SymExpr::new_var("x", 8);
-        let y = SymExpr::new_var("y", 8);
-        assert!(check_sat(SymExpr::new_neq(x, y)));
-    }
-
-    #[test]
-    fn test_ult_sat() {
-        // x < 10 (unsigned)  => SAT (x = 0..9)
-        let x = SymExpr::new_var("x", 8);
-        let ten = SymExpr::new_const(10, 8);
-        assert!(check_sat(SymExpr::Ult(Box::new(x), Box::new(ten))));
-    }
-
-    #[test]
-    fn test_ult_unsat() {
-        // 10 < 10 => UNSAT (constant fold: false)
-        let ten_a = SymExpr::new_const(10, 8);
-        let ten_b = SymExpr::new_const(10, 8);
-        let ult = SymExpr::new_ult(ten_a, ten_b);
-        assert_eq!(ult, SymExpr::Const { val: 0, size: 1 });
-        assert!(!check_sat(ult));
-    }
-
-    #[test]
-    fn test_float_fneg_bitblast_width() {
-        // FNeg of f32-sorted var → 32 IEEE bits (sign flip is structural).
-        let x = SymExpr::new_float_var("fx", 32);
-        let neg = SymExpr::FNeg(Box::new(x));
-        let mut aig = AigManager::new();
-        let bits = aig.lower_expr(&neg);
-        assert_eq!(bits.len(), 32, "f32 FNeg must bit-blast to 32 bits");
-    }
-
-    #[test]
-    fn test_float_fisnan_concrete_unsat() {
-        // 1.0 is not NaN → FIsNan folds or bit-blasts to false → UNSAT when asserted.
-        let one = SymExpr::Const {
-            val: 1.0f32.to_bits() as u64,
-            size: 32,
-        };
-        // Avoid constant-folder path by going through Var + free FIsNan on concrete via fold:
-        let folded = SymExpr::new_fisnan(one.clone());
-        // new_fisnan on concrete folds: 1.0 is not nan → Const 0
-        assert_eq!(folded, SymExpr::Const { val: 0, size: 1 });
-        assert!(!check_sat(folded));
-    }
-
-    #[test]
-    fn symbolic_float_equality_is_satisfiable() {
-        let x = SymExpr::new_float_var("a", 32);
-        let y = SymExpr::new_float_var("b", 32);
-        let eq = SymExpr::FEq(Box::new(x), Box::new(y));
-        let mut solver = Solver::new();
-        solver.assert(eq);
-        assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Sat);
-    }
-
-    #[test]
-    fn test_float_flt_bitblast_is_bool() {
-        // Symbolic float comparisons have a one-bit result.
-        let x = SymExpr::new_float_var("p", 32);
-        let y = SymExpr::new_float_var("q", 32);
-        let lt = SymExpr::FLt(Box::new(x), Box::new(y));
-        let mut aig = AigManager::new();
-        let bits = aig.lower_expr(&lt);
-        assert_eq!(bits.len(), 1);
-        // Concrete fold path: 1.0 < 2.0
-        let one = SymExpr::Const {
-            val: 1.0f32.to_bits() as u64,
-            size: 32,
-        };
-        let two = SymExpr::Const {
-            val: 2.0f32.to_bits() as u64,
-            size: 32,
-        };
-        let folded = SymExpr::new_flt(one, two);
-        assert_eq!(folded, SymExpr::Const { val: 1, size: 1 });
-        assert!(check_sat(folded));
-    }
-
-    #[test]
-    fn unsupported_float_arithmetic_width_is_unknown() {
-        let a = SymExpr::new_float_var("fa", 24);
-        let b = SymExpr::new_float_var("fb", 24);
-        let sum = SymExpr::FAdd(Box::new(a), Box::new(b));
-        let differs_from_zero = SymExpr::Neq(Box::new(sum), Box::new(SymExpr::new_const(0, 24)));
-        let mut solver = Solver::new();
-        solver.assert(differs_from_zero);
-        assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Unknown);
-    }
-
-    #[test]
-    fn test_eq_var_const_sat() {
-        let x = SymExpr::new_var("cx", 8);
-        let five = SymExpr::new_const(5, 8);
-        assert!(check_sat(SymExpr::new_eq(x, five)), "x==5 must be SAT");
-    }
-
-    #[test]
-    fn test_eq_and_neq_same_const_unsat() {
-        // Structural: And(eq, eq.not()) collapses to FALSE in AIG.
-        let x = SymExpr::new_var("cx2", 8);
-        let five = SymExpr::new_const(5, 8);
-        let eq = SymExpr::new_eq(x.clone(), five.clone());
-        let ne = SymExpr::new_neq(x, five);
-        let both = SymExpr::And(Box::new(eq), Box::new(ne));
-        assert!(!check_sat(both), "Eq ∧ Neq same const must be UNSAT");
-    }
-
-    #[test]
-    fn test_eq_var_two_consts_contradiction() {
-        // Watch-list BCP (MiniSat polarity) must force bit conflicts across eqs.
-        let x = SymExpr::new_var("cx3", 8);
-        let five = SymExpr::new_const(5, 8);
-        let six = SymExpr::new_const(6, 8);
-        let both = SymExpr::And(
-            Box::new(SymExpr::new_eq(x.clone(), five)),
-            Box::new(SymExpr::new_eq(x, six)),
-        );
-        assert!(!check_sat(both), "x==5 ∧ x==6 must be UNSAT");
-    }
-
-    #[test]
-    fn test_slt_signed_wrap() {
-        // -1 <_s 0: i8(-1) = 0xFF, i8(0) = 0x00 => -1 < 0 signed => SAT
-        let neg_one = SymExpr::new_const(0xFF, 8);
-        let zero = SymExpr::new_const(0, 8);
-        assert!(check_sat(SymExpr::new_slt(neg_one, zero)));
-    }
-
-    #[test]
-    fn test_extract_sat() {
-        // Extract bits [7:4] of x, assert they equal 0xA
-        let x = SymExpr::new_var("x", 8);
-        let hi_nibble = SymExpr::Extract {
-            expr: Box::new(x),
-            lsb: 4,
-            size: 4,
-        };
-        let target = SymExpr::new_const(0xA, 4);
-        assert!(check_sat(SymExpr::new_eq(hi_nibble, target)));
-    }
-
-    #[test]
-    fn test_lshr_sat() {
-        // (x >> 1) == 5  => x must be 10 or 11 => SAT
-        let x = SymExpr::new_var("x", 8);
-        let shift = SymExpr::new_const(1, 8);
-        let five = SymExpr::new_const(5, 8);
-        let shifted = SymExpr::Lshr(Box::new(x), Box::new(shift));
-        assert!(check_sat(SymExpr::new_eq(shifted, five)));
-    }
-
-    fn bx(e: SymExpr) -> Box<SymExpr> {
-        Box::new(e)
-    }
-
-    fn var_id(e: &SymExpr) -> SymNodeId {
-        match e {
-            SymExpr::Var { id, .. } => *id,
-            other => panic!("not a variable: {other:?}"),
-        }
-    }
-
-    /// What the affine pilot extracts at the root of `expr`, read before any
-    /// lowering: the raw constructors, not `SymExpr::new_*`, which would fold.
-    fn extract(expr: &SymExpr) -> Option<ExtractedAffine> {
-        let mut aig = AigManager::new();
-        let root = aig
-            .intern_expr_iterative(expr, &mut HashMap::new())
-            .expect("within the default budget");
-        aig.try_extract_modular_affine(root)
-    }
-
-    /// `(x_1 + x_2 + ... + x_n)` over `n` variables, or over one if `same`.
-    fn chain(width: u32, n: usize, same: bool) -> SymExpr {
-        let x = SymExpr::new_var("x", width);
-        let mut sum = x.clone();
-        for _ in 1..n {
-            let next = if same {
-                x.clone()
-            } else {
-                SymExpr::new_var("x", width)
-            };
-            sum = SymExpr::Add(bx(sum), bx(next));
-        }
-        sum
-    }
-
-    /// The cap is the largest node count whose literals all fit: the last
-    /// node's index (one past the count, index 0 is the constant) shifted
-    /// left with its sign bit set stays below `u32::MAX`, and a cap two nodes
-    /// higher would not. Lowering never gets near it in a test, so the
-    /// arithmetic is checked here.
-    #[test]
-    fn the_aig_node_cap_is_the_largest_addressable_count() {
-        let literal = |count: usize| ((count as u64 + 1) << 1) | 1;
-        assert!(literal(MAX_ADDRESSABLE_AIG_NODES) < u64::from(u32::MAX));
-        assert!(literal(MAX_ADDRESSABLE_AIG_NODES + 2) > u64::from(u32::MAX));
-    }
-
-    #[test]
-    fn the_affine_pilot_keeps_at_most_max_affine_terms_terms() {
-        for (n, fits) in [(MAX_AFFINE_TERMS, true), (MAX_AFFINE_TERMS + 1, false)] {
-            // `+ 0` makes the sum simplified, so only the cap can decline it.
-            let expr = SymExpr::Add(bx(chain(8, n, false)), bx(SymExpr::new_const(0, 8)));
-            match extract(&expr) {
-                Some(ExtractedAffine::Term { form, .. }) if fits => assert_eq!(form.terms.len(), n),
-                None if !fits => {}
-                other => panic!("{n} terms: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn the_affine_pilot_inspects_at_most_max_affine_ops_nodes() {
-        // `chain * 1` pops the product and the chain's `2n - 1` nodes: `2n`.
-        for (n, fits) in [(MAX_AFFINE_OPS / 2, true), (MAX_AFFINE_OPS / 2 + 1, false)] {
-            let expr = SymExpr::Mul(bx(chain(8, n, true)), bx(SymExpr::new_const(1, 8)));
-            match extract(&expr) {
-                Some(ExtractedAffine::Term { form, .. }) if fits => {
-                    assert_eq!(form.terms.values().copied().collect::<Vec<_>>(), [n as u64]);
-                }
-                None if !fits => {}
-                other => panic!("{} operations: {other:?}", 2 * n),
-            }
-        }
-    }
-
-    #[test]
-    fn the_affine_pilot_walks_at_most_max_affine_ops_cancelled_nodes() {
-        // `chain * 0 + y` cancels the whole chain, whose distinct nodes the
-        // pilot walks for variables: `2n - 1` of them, or `2n - 2` when the
-        // last summand repeats the first.
-        let y = SymExpr::new_var("y", 8);
-        let cancelled = |sum: SymExpr| {
-            SymExpr::Add(
-                bx(SymExpr::Mul(bx(sum), bx(SymExpr::new_const(0, 8)))),
-                bx(y.clone()),
-            )
-        };
-        let n = MAX_AFFINE_OPS / 2 + 1;
-        let x = SymExpr::new_var("x", 8);
-        let mut at_cap = x.clone();
-        for _ in 1..n - 1 {
-            at_cap = SymExpr::Add(bx(at_cap), bx(SymExpr::new_var("x", 8)));
-        }
-        at_cap = SymExpr::Add(bx(at_cap), bx(x));
-        match extract(&cancelled(at_cap)) {
-            Some(ExtractedAffine::Term { cancelled_vars, .. }) => {
-                assert_eq!(cancelled_vars.len(), n - 1, "each distinct summand once");
-            }
-            other => panic!("{} cancelled nodes: {other:?}", MAX_AFFINE_OPS),
-        }
-        assert!(
-            extract(&cancelled(chain(8, n, false))).is_none(),
-            "{} cancelled nodes",
-            MAX_AFFINE_OPS + 1
-        );
-    }
-
-    #[test]
-    fn the_affine_pilot_keeps_the_sorts_of_the_variables_it_cancels() {
-        let (x, y, z) = (
-            SymExpr::new_var("x", 8),
-            SymExpr::new_var("y", 8),
-            SymExpr::new_var("z", 8),
-        );
-        let ids = |vars: Vec<(SymNodeId, Sort)>| {
-            let mut ids: Vec<_> = vars
-                .into_iter()
-                .map(|(id, sort)| {
-                    assert_eq!(sort, Sort::BitVector(8));
-                    id
-                })
-                .collect();
-            ids.sort_unstable();
-            ids
-        };
-        let cases = [
-            // `x - x + y`: a term whose coefficients sum to zero.
-            (
-                SymExpr::Add(
-                    bx(SymExpr::Sub(bx(x.clone()), bx(x.clone()))),
-                    bx(y.clone()),
-                ),
-                vec![var_id(&x)],
-            ),
-            // `(x - y) * 0 + z`: a subtree scaled by zero, walked through.
-            (
-                SymExpr::Add(
-                    bx(SymExpr::Mul(
-                        bx(SymExpr::Sub(bx(x.clone()), bx(y.clone()))),
-                        bx(SymExpr::new_const(0, 8)),
-                    )),
-                    bx(z.clone()),
-                ),
-                vec![var_id(&x), var_id(&y)],
-            ),
-            // `(x * 3 + 5) * 0 + z`: products and constants hold no variable.
-            (
-                SymExpr::Add(
-                    bx(SymExpr::Mul(
-                        bx(SymExpr::Add(
-                            bx(SymExpr::Mul(bx(x.clone()), bx(SymExpr::new_const(3, 8)))),
-                            bx(SymExpr::new_const(5, 8)),
-                        )),
-                        bx(SymExpr::new_const(0, 8)),
-                    )),
-                    bx(z.clone()),
-                ),
-                vec![var_id(&x)],
-            ),
-        ];
-        for (expr, mut want) in cases {
-            want.sort_unstable();
-            match extract(&expr) {
-                Some(ExtractedAffine::Term { cancelled_vars, .. }) => {
-                    assert_eq!(ids(cancelled_vars), want, "{expr:?}");
-                }
-                other => panic!("{expr:?}: {other:?}"),
-            }
-        }
-    }
-
-    /// The pilot replaces a circuit only when the form is smaller than the
-    /// expression: something cancelled, folded or was scaled by a constant.
-    #[test]
-    fn the_affine_pilot_marks_exactly_the_forms_it_simplified() {
-        let (x, y) = (SymExpr::new_var("x", 8), SymExpr::new_var("y", 8));
-        let c = |v: u64| SymExpr::new_const(v, 8);
-        let add = |a: SymExpr, b: SymExpr| SymExpr::Add(bx(a), bx(b));
-        let cases = [
-            ("x + y", add(x.clone(), y.clone()), false),
-            ("x + 1", add(x.clone(), c(1)), false),
-            ("x - y", SymExpr::Sub(bx(x.clone()), bx(y.clone())), false),
-            ("(x + 1) + y", add(add(x.clone(), c(1)), y.clone()), false),
-            ("x + 0", add(x.clone(), c(0)), true),
-            ("(x + 1) + 2", add(add(x.clone(), c(1)), c(2)), true),
-            ("x * 3", SymExpr::Mul(bx(x.clone()), bx(c(3))), true),
-            ("3 * x", SymExpr::Mul(bx(c(3)), bx(x.clone())), true),
-            ("x + x", add(x.clone(), x.clone()), true),
-            (
-                "(x + y) - y",
-                SymExpr::Sub(bx(add(x.clone(), y.clone())), bx(y.clone())),
-                true,
-            ),
-            ("x - x", SymExpr::Sub(bx(x.clone()), bx(x.clone())), true),
-        ];
-        for (what, expr, want) in cases {
-            match extract(&expr) {
-                Some(ExtractedAffine::Term { simplified, .. }) => {
-                    assert_eq!(simplified, want, "{what}")
-                }
-                other => panic!("{what}: {other:?}"),
-            }
-        }
-        // No term and no variable: a constant, whatever the flags say.
-        assert!(matches!(
-            extract(&add(c(1), c(2))),
-            Some(ExtractedAffine::Constant(3))
-        ));
-        // A product of two terms is not affine.
-        assert!(extract(&SymExpr::Mul(bx(x.clone()), bx(y))).is_none());
     }
 }

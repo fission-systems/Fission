@@ -1,0 +1,62 @@
+{
+  "alias_index_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "conflicts": [],
+  "counts": {
+    "aliases_total": 0,
+    "conflicts": 0,
+    "entities_total": 7,
+    "shards": 1
+  },
+  "entity_index_sha256": "11e2894c76643362d3211e32498d4da7b4390d7ddc195900c6cecdc1fc43ae05",
+  "files": {
+    "aliases": {
+      "path": "generation-aliases.jsonl",
+      "record_count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "entities": {
+      "path": "generation-entities.jsonl",
+      "record_count": 7,
+      "sha256": "d75916f01fa2b991dead262d4861603c5c4964f5d43dd5aa02a7b493d4386861"
+    }
+  },
+  "generation_id": "phase1/mini/1/linux-x86_64-gcc-13.3.0",
+  "projection_schema": "fission-kb/shared-entity-projection/1",
+  "schema": "fission-kb/generation/1",
+  "shards": [
+    {
+      "dataset_id": "phase1/mini/1/linux-x86_64-gcc-13.3.0/O2",
+      "domains": {
+        "compiler": {
+          "fpk_sha256": "0fbd3da54ac2203497c4d31ec7e5f18d3a65795c96e4ce8797dd290c4a0c1c57",
+          "jsonl_sha256": "37dc805342aa949816ce4f10cadecf0e65658235ebeef0946f53fce47f4eb9c7",
+          "kind": 25,
+          "record_count": 1
+        },
+        "functions": {
+          "fpk_sha256": "a04a27f91bdf8ffe2e3404cdc26e7dd03bd24ddf0a6f8cd47fb64dc392359454",
+          "jsonl_sha256": "4ad78850b3395561a1deea04ef776bbeec3bc832a3928b2d68995fc54a6235ec",
+          "kind": 20,
+          "record_count": 2
+        },
+        "types": {
+          "fpk_sha256": "4b5b836a1820747d48eac159345a4fc31b41f09076ff0148b5b350f56bc2fead",
+          "jsonl_sha256": "44d9b5003426fb1acaa966dd214c00b5d595f01d9330c6ec8439f00c34390024",
+          "kind": 21,
+          "record_count": 4
+        }
+      },
+      "locator": {
+        "kind": "sibling_directory",
+        "path": "O2"
+      },
+      "manifest_sha256": "5ee1931b480ee2745b8c7fbba5d43fc3b915489da044be03e194ed18b6d29b96",
+      "rulesets": {
+        "identity_ruleset_version": "1.1.0",
+        "layout_ruleset_version": "1.0.0",
+        "schema_version": "2.0.0",
+        "trust_policy_version": "1.0.0"
+      }
+    }
+  ]
+}

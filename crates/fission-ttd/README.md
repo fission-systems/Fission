@@ -23,8 +23,9 @@ Everything is re-exported from `src/lib.rs`:
   `TraceCompleteness`, `TimelinePositionKind`: what a backend reports about
   itself; `TimelineDriver` is the object-safe timeline interface.
 
-`index`, `provenance`, `replay` and `trace` are reserved for the RFC #1076
-milestones and stay empty until each slice lands.
+`trace` holds the recorded inputs a replay is fed (RFC #1076, P1). The later
+milestones (replay, temporal indexes, provenance) get a folder when their first
+slice has content.
 
 Do not claim a seek, replay or query is exact unless the restored state was
 compared. An in-memory snapshot series, emulator rollback and native

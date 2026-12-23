@@ -1,6 +1,6 @@
 //! Standard input and arguments given to an emulated launch.
 //!
-//! `x64_binary_stdin_sys.elf` (source: `fission-emulator/testdata/src/
+//! `x64_binary_stdin_sys.elf` (source: `fission-emulator/fixtures/src/
 //! build_binary_stdin_sys.py`) does `read(0, buf, 4)` at 0x400094, then
 //! writes the buffer to stdout. Stopped at 0x400096, `rax` is `read`'s
 //! return value.
@@ -15,7 +15,7 @@ const AFTER_READ: u64 = 0x400096;
 fn fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/x64_binary_stdin_sys.elf"
+        "/../fission-emulator/fixtures/x64_binary_stdin_sys.elf"
     )
     .to_string()
 }

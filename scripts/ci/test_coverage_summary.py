@@ -20,8 +20,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def record(path: str, hit: int, total: int, *, summary: bool = True) -> str:
     """One LCOV record with `total` DA lines of which the first `hit` executed.
 
-    This is the shape `llvm-cov export -format=lcov` writes: one DA per
-    instrumented line, then LF/LH equal to the unique DA line counts.
+    This is the shape `llvm-cov export -format=lcov` writes for a file whose
+    lines each belong to one function: one DA per instrumented line, then
+    LF/LH equal to the unique DA line counts.
     """
     assert 0 <= hit <= total
     lines = [f"SF:{path}"]
@@ -73,6 +74,104 @@ BRF:2
 BRH:1
 LF:9
 LH:8
+end_of_record
+"""
+
+
+# Verbatim records from Fission's own CI LCOV (`cargo llvm-cov report --lcov`,
+# rustc 1.100.1, CI Heavy run 49657099934). Each shows a summary that LLVM
+# computes per function while DA lists unique lines:
+# - diagnostics.rs: three closures share their parents' lines, LF:12 over 9
+#   unique DA lines; FN carries no end line.
+# - sections.rs: fission_loader is instantiated twice (library and test
+#   crate); LLVM merges the instantiations by maximum, so LH:35 is below the
+#   36 unique executed DA lines.
+REAL_RUST_LLVM_COV_LCOV = """\
+SF:/home/runner/work/Fission/Fission/crates/fission-sleigh/src/runtime/diagnostics.rs
+FN:18,_RNCNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics26sleigh_build_debug_enabled0B7_
+FN:13,_RNCNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics29terminal_verify_trace_enabled0B7_
+FN:8,_RNCNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics31terminal_reselect_trace_enabled0B7_
+FN:16,_RNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics26sleigh_build_debug_enabled
+FN:11,_RNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics29terminal_verify_trace_enabled
+FN:6,_RNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics31terminal_reselect_trace_enabled
+FNDA:1,_RNCNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics26sleigh_build_debug_enabled0B7_
+FNDA:1,_RNCNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics29terminal_verify_trace_enabled0B7_
+FNDA:1,_RNCNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics31terminal_reselect_trace_enabled0B7_
+FNDA:3419,_RNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics26sleigh_build_debug_enabled
+FNDA:2284,_RNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics29terminal_verify_trace_enabled
+FNDA:10331,_RNvNtNtCscNgSFE6mS0Q_14fission_sleigh7runtime11diagnostics31terminal_reselect_trace_enabled
+FNF:6
+FNH:6
+DA:6,10331
+DA:8,10331
+DA:9,10331
+DA:11,2284
+DA:13,2284
+DA:14,2284
+DA:16,3419
+DA:18,3419
+DA:19,3419
+BRF:0
+BRH:0
+LF:12
+LH:12
+end_of_record
+SF:/home/runner/work/Fission/Fission/crates/fission-loader/src/loader/dwarf/sections.rs
+FN:53,_RNCNvMNtNtNtCs62X9bw0D0EE_14fission_loader6loader5dwarf8sectionsNtB4_11SectionData3new0Ba_
+FN:63,_RNvMNtNtNtCs62X9bw0D0EE_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3get
+FN:15,_RNvMNtNtNtCs62X9bw0D0EE_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3new
+FN:53,_RNCNvMNtNtNtCsjQTHQYaIP7o_14fission_loader6loader5dwarf8sectionsNtB4_11SectionData3new0Ba_
+FN:63,_RNvMNtNtNtCsjQTHQYaIP7o_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3get
+FN:15,_RNvMNtNtNtCsjQTHQYaIP7o_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3new
+FNDA:57612,_RNCNvMNtNtNtCs62X9bw0D0EE_14fission_loader6loader5dwarf8sectionsNtB4_11SectionData3new0Ba_
+FNDA:138480,_RNvMNtNtNtCs62X9bw0D0EE_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3get
+FNDA:11540,_RNvMNtNtNtCs62X9bw0D0EE_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3new
+FNDA:1500,_RNCNvMNtNtNtCsjQTHQYaIP7o_14fission_loader6loader5dwarf8sectionsNtB4_11SectionData3new0Ba_
+FNDA:3204,_RNvMNtNtNtCsjQTHQYaIP7o_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3get
+FNDA:267,_RNvMNtNtNtCsjQTHQYaIP7o_14fission_loader6loader5dwarf8sectionsNtB2_11SectionData3new
+FNF:3
+FNH:3
+DA:15,11807
+DA:16,11807
+DA:17,11807
+DA:19,11807
+DA:20,435265
+DA:22,435265
+DA:23,11807
+DA:24,11793
+DA:25,11793
+DA:26,11793
+DA:27,2
+DA:28,111
+DA:29,23
+DA:30,23
+DA:31,11741
+DA:32,0
+DA:33,35
+DA:34,31
+DA:35,376113
+DA:38,435265
+DA:39,59152
+DA:47,59152
+DA:48,10
+DA:49,59142
+DA:51,59152
+DA:52,59152
+DA:53,59112
+DA:55,58992
+DA:56,160
+DA:57,376113
+DA:60,11807
+DA:61,11807
+DA:63,141684
+DA:64,141684
+DA:65,58992
+DA:67,82692
+DA:69,141684
+BRF:0
+BRH:0
+LF:37
+LH:35
 end_of_record
 """
 
@@ -272,10 +371,11 @@ class LcovEvaluationTests(unittest.TestCase):
             self.assertIn("`measured_pass`", md)
             self.assertIn("| `fission-pcode` | 1 | 30 | 40 | 75.00% |", md)
             self.assertIn("| `fission-loader` | 1 | 10 | 20 | 50.00% |", md)
+            self.assertIn("| **Total** | 2 | 40 | 60 | 66.67% |", md)
 
 
 class LcovConsistencyTests(unittest.TestCase):
-    """LF/LH must agree with DA; duplicates and summary-only records are defined."""
+    """LF/LH bound the unique DA lines; duplicates and summary-only records are defined."""
 
     def _eval_text(self, lcov_text: str, threshold: str = "60") -> cs.CoverageReport:
         with tempfile.TemporaryDirectory() as tmp:
@@ -346,9 +446,17 @@ class LcovConsistencyTests(unittest.TestCase):
             "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\nDA:1,1\nDA:2,0\nLF:3\nLH:3\nend_of_record\n",
             "LH:3",
         )
+        # LH below the unique executed DA lines is how llvm-cov reports a
+        # generic function whose instantiations ran different lines; LH:0
+        # while a line ran is still a contradiction.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n"
+        )
+        self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
+        self.assertEqual((report.target_hit, report.target_total), (2, 2))
         self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n",
-            "LH:1",
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nDA:1,1\nDA:2,0\nLF:2\nLH:0\nend_of_record\n",
+            "LH:0",
         )
 
     def test_lf_above_da_without_function_overlap_is_rejected(self) -> None:
@@ -375,11 +483,22 @@ class LcovConsistencyTests(unittest.TestCase):
             "end_of_record\n",
             "LF:4",
         )
-        # An FN with no end line vouches only for its own start line.
+        # An FN with no end line vouches for the DA lines from its start to
+        # the end of the record (3 + 2 + 1 here), never for lines before it.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:2,g\nFN:3,h\n"
+            "DA:1,1\nDA:2,1\nDA:3,1\nLF:6\nLH:3\nend_of_record\n"
+        )
+        self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
         self.assertMalformed(
             "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:2,g\nFN:3,h\n"
-            "DA:1,1\nDA:2,1\nDA:3,1\nLF:6\nLH:3\nend_of_record\n",
-            "LF:6",
+            "DA:1,1\nDA:2,1\nDA:3,1\nLF:7\nLH:3\nend_of_record\n",
+            "LF:7",
+        )
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:3,f\nFN:3,g\n"
+            "DA:1,1\nDA:2,1\nDA:3,1\nLF:4\nLH:3\nend_of_record\n",
+            "LF:4",
         )
         # A real overlap with end lines (closure inside its parent) passes.
         report = self._eval_text(
@@ -458,6 +577,16 @@ class LcovConsistencyTests(unittest.TestCase):
         self.assertEqual(report.crates["fission-pcode"].files, 2)
         self.assertEqual(report.duplicate_da_merged, 0)
         self.assertEqual(report.duplicate_source_records, 0)
+
+    def test_real_rust_llvm_cov_summaries_count_per_function(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lcov.info"
+            path.write_text(REAL_RUST_LLVM_COV_LCOV, encoding="utf-8")
+            report = cs.evaluate_coverage(path, "fission-loader", "60")
+        self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
+        self.assertEqual((report.target_hit, report.target_total), (36, 37))
+        sleigh = report.crates["fission-sleigh"]
+        self.assertEqual((sleigh.hit, sleigh.total), (9, 9))
 
 
 class EvidenceSingleSourceTests(unittest.TestCase):

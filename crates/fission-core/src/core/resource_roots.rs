@@ -488,7 +488,6 @@ pub fn resolve_signatures_base_from_roots(
 ) -> Option<PathBuf> {
     roots
         .into_iter()
-        .filter(|root| root.exists())
         .find_map(|root| signatures_base_from_bundle_root(&root))
 }
 
@@ -504,8 +503,20 @@ pub fn resolve_functions_dir_from_roots(
 ) -> Option<PathBuf> {
     roots
         .into_iter()
-        .filter(|root| root.exists())
         .find_map(|root| functions_dir_from_bundle_root(&root))
+}
+
+#[must_use]
+pub fn types_dir_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
+    let dir = bundle_root.join("databases").join("types");
+    dir.is_dir().then_some(dir)
+}
+
+#[must_use]
+pub fn resolve_types_dir_from_roots(roots: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    roots
+        .into_iter()
+        .find_map(|root| types_dir_from_bundle_root(&root))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -526,6 +537,8 @@ pub struct ResourceAvailability {
     pub fid_present: bool,
     pub functions_dir: Option<String>,
     pub functions_present: bool,
+    pub types_dir: Option<String>,
+    pub types_present: bool,
     pub fidb_java_dir: Option<String>,
     pub fidb_java_present: bool,
     pub die_dir: Option<String>,
@@ -570,6 +583,9 @@ pub struct SignaturePathStatus {
     pub exists: bool,
     /// FID databases the loaders would open from it.
     pub fid_databases: usize,
+    /// IDA FLIRT `.sig` files in it. Counted by extension; whether each one
+    /// parses and applies to a program is decided when a program is analysed.
+    pub flirt_signatures: usize,
 }
 
 #[must_use]
@@ -656,6 +672,8 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         fid_present: cfg.fid_dir.as_ref().is_some_and(|p| p.exists()),
         functions_dir: cfg.functions_dir.as_ref().map(path_display),
         functions_present: cfg.functions_dir.as_ref().is_some_and(|p| p.exists()),
+        types_dir: cfg.types_dir.as_ref().map(path_display),
+        types_present: cfg.types_dir.as_ref().is_some_and(|p| p.exists()),
         fidb_java_dir: cfg.fidb_java_dir.as_ref().map(path_display),
         fidb_java_present: cfg.fidb_java_dir.as_ref().is_some_and(|p| p.exists()),
         die_dir: cfg.die_dir.as_ref().map(path_display),
@@ -679,6 +697,7 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
             path: path_display(&dir),
             exists: dir.is_dir(),
             fid_databases: PathConfig::fid_databases_in_dir(&dir).len(),
+            flirt_signatures: PathConfig::flirt_signatures_in_dir(&dir).len(),
         })
         .collect();
     let resource_manifest = manifest_status(resolved_bundle_root().as_deref(), &build);
@@ -851,6 +870,22 @@ mod resource_bundle_tests {
         for name in names {
             fs::write(dir.join(name), b"x").unwrap();
         }
+    }
+
+    #[test]
+    fn a_directory_lists_flirt_signature_files_by_extension_in_order() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        touch(
+            dir.path(),
+            &["z.sig", "a.sig", "M.SIG", "notes.sig.txt", "sig", "b.fidbf"],
+        );
+        fs::create_dir(dir.path().join("dir.sig")).unwrap();
+        let names: Vec<String> = PathConfig::flirt_signatures_in_dir(dir.path())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Case-insensitive extension; a directory or a longer suffix is not a `.sig`.
+        assert_eq!(names, ["M.SIG", "a.sig", "z.sig"]);
     }
 
     #[test]

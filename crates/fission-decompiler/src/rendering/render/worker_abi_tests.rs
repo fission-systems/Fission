@@ -4,7 +4,7 @@ use super::*;
 fn native_worker_request_carries_float_register_liveness() {
     let binary = LoadedBinary::from_file(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe"),
+            .join("../fission-emulator/fixtures/win_x64_exit.exe"),
     )
     .expect("load PE64 metadata");
     let options = nir_options_with_recovery(&binary, false, false);

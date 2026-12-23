@@ -324,7 +324,7 @@ fn half_precision_conversions_and_comparisons() {
 const AARCH64_CODE: u64 = 0x5000_0000;
 
 fn aarch64_machine(insns: &[u32]) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -621,7 +621,7 @@ const TEST_CODE: u64 = 0x5000_0000;
 
 fn setup_machine(fixture: &str, code: &[u8], pad_word: &[u8], count: u64) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
@@ -1115,7 +1115,7 @@ fn an_unverified_default_nan_refuses_invalid_operations() {
         "a NaN operand propagates"
     );
     // The imported families whose manuals were not checked use it.
-    for arch in [ArchInfo::s390x(), ArchInfo::alpha_unix(), ArchInfo::rx32()] {
+    for arch in [ArchInfo::alpha_unix(), ArchInfo::rx32()] {
         assert_eq!(arch.default_nan, DefaultNan::Unverified, "{}", arch.name);
     }
 }
@@ -1227,7 +1227,6 @@ fn an_unverified_nan_policy_refuses_nan_propagation() {
         .is_nan()
     );
     for arch in [
-        ArchInfo::s390x(),
         ArchInfo::alpha_unix(),
         ArchInfo::microblaze32(true),
         ArchInfo::nios2(false),

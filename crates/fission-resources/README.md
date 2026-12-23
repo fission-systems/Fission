@@ -25,8 +25,8 @@ what it does not have.
   - `all()`: the whole table.
 
 `data/` is production data, not test input, so it does not move to
-`fixtures/` under ADR 0029. The FID packs are not here: they are installed
-separately (`scripts/install-resources.sh`).
+`fixtures/` under ADR 0029. The FID packs are not here: they are an optional
+install (`scripts/install-resources.sh fid`).
 
 ## Who uses it
 

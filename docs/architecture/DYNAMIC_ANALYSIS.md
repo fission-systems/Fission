@@ -30,11 +30,15 @@ fission-emulator
   │   ├── linux/       — Linux syscall HLE (read, write, mmap, brk, exit, ...)
   │   ├── windows/     — Windows HLE stubs
   │   └── bare_metal/  — No-OS / embedded HLE
-  ├── sym/
-  │   └── mod.rs       — SymbolicExecutor: TTD-backed concolic path exploration
+  ├── concolic.rs      — Full guest-state checkpoint (ConcolicPathState, GuestRuntimeState)
   ├── trace.rs         — TraceLog: recorded emulator events
   ├── snapshot.rs      — Lightweight snapshot helpers
   └── loader.rs        — Binary loading bridge for the emulator
+
+fission-sym
+  ├── manager.rs       — SimulationManager / SymbolicExecutor, path feasibility, solve_inputs
+  ├── state.rs         — SimState / SimStateHistory (path constraints + checkpoint)
+  └── exploration.rs   — ExplorationTechnique, DFS, DirectedSearch
 ```
 
 ### CLI Integration
@@ -130,9 +134,15 @@ fission-solver            — Pure-Rust SMT/Constraint engine
   └── solver.rs           — Solver: node registry, path conditions, bit-blasted SAT checks
 
 fission-emulator          — Concrete + Symbolic execution
+  ├── concolic.rs         — ConcolicPathState / GuestRuntimeState checkpoints
   └── pcode/
       ├── state.rs        — MachineState: shadow_memory (taint map)
       └── eval.rs         — Evaluator: taint propagation per P-Code opcode
+
+fission-sym               — Concolic path exploration
+  ├── manager.rs          — SimulationManager (alias SymbolicExecutor)
+  ├── state.rs            — SimState: path constraints + emulator checkpoint
+  └── exploration.rs      — DFS / DirectedSearch techniques
 ```
 
 ### `SymExpr` AST Nodes
@@ -206,44 +216,114 @@ Concolic (concrete + symbolic) execution combines real execution with symbolic s
 
 ### How It Works
 
-1. The emulator runs normally in **concrete mode**, recording TTD snapshots along the way.
-2. Every `CBranch` (conditional branch) P-Code instruction emits a `SymBranch` event containing:
-   - The TTD step index at the branch point
-   - The current PC value
-   - Whether the branch was taken or not
-   - The alternate target (address or relative P-Code index)
-3. After the current path terminates, the `SymbolicExecutor` pops unexplored branches from a queue.
-4. It rewinds the emulator to the snapshot closest to the branch step via `ttd_seek()`.
-5. It forces the PC (or P-Code index) to the **alternate** target and resumes execution.
-6. This continues until the exploration queue is empty.
+1. `SimulationManager` (`crates/fission-sym/src/manager.rs`, also exported as
+   `SymbolicExecutor`) starts from a `SimState` holding path constraints and
+   a full `ConcolicPathState` snapshot of the emulator.
+2. Each `step` restores the state's checkpoint, then runs `emu.run()` until
+   the next symbolic `CBranch` or halt. For a `CBranch`, the gate stops at the
+   next run-loop boundary after the branch executes, so the concrete machine
+   state (including `emu.pc`) reflects the taken side; the `SymBranch` event
+   records `step_index`, branch `pc`, taken side, `condition_node` and the
+   alternate target.
+3. The branch condition becomes two path constraints. `fork_from_emulator`
+   captures a fresh `ConcolicPathState` from the emulator **at that
+   post-branch stop** (not a pre-branch snapshot), clears the halt/exit
+   metadata, and returns two sibling states that share that concrete machine
+   state: the concrete fork keeps `emu.pc`, and the alternate fork sets its PC
+   to the event's alternate target. The solver model is not written back into
+   either state's concrete registers or memory here.
+4. Each fork is checked with `solver.check_sat_with_oracle`:
+   - `Sat` → `active`
+   - `Unsat` → `unsat` (pruned)
+   - `Unknown` / solver error / panic → `undecided` (kept, not explored)
+5. Techniques such as `DFS` and `DirectedSearch` route states between
+   stashes (`active`, `deferred`, `found`, `avoid`). `report` lists found and
+   deadended states with the solver model (`solve_inputs`) for their path
+   constraints.
 
 ```
 Path 1:  [A] → [B] → [D] → halt        (branch at B taken = true)
-Rewind to B
+Fork at B from the post-branch stop state (PC differs; concrete state shared)
 Path 2:  [A] → [B] → [C] → [E] → halt  (branch at B taken = false)
 ```
 
 ### `SymbolicExecutor`
 
-The `SymbolicExecutor` (`sym/mod.rs`) is the exploration driver:
+The public-facing `SymbolicExecutor` in `fission-sym` is
+`SimulationManager`:
 
 ```rust
-pub struct SymbolicExecutor {
+pub struct SimulationManager {
     pub emu: Emulator,
-    pub queue: Vec<SymBranch>,  // unexplored branch events
+    pub stashes: HashMap<String, Vec<SimState>>,
+    pub techniques: Vec<Box<dyn ExplorationTechnique>>,
+    pub max_steps: u64,
+    ...
 }
 ```
 
-It calls `emu.run()` in a loop, drains `emu.sym_events` into the queue, and rewinds to the next unexplored branch. Each new execution path may reveal additional branches, which are added to the queue.
+### Current behavior and limits
 
-### Future: Full Symbolic Mode
-
-The current implementation is **concolic scaffolding**: it explores paths by forcing PC values, but does not yet invert branch conditions symbolically via the `Solver`. The planned evolution:
-
-1. When a `CBranch` is encountered and a taint variable is used in the branch condition, add the negated constraint `!condition` to `solver.assertions`.
-2. Call `solver.check_sat()` to verify the alternate path is feasible.
-3. Use `solver.get_value(var_id)` to obtain a concrete input that triggers the alternate path.
-4. Replay with that concrete input instead of forcing PC.
-
-The pure-Rust solver now has a DPLL/CDCL bit-blasting core. Alternate-path
-inversion and replay remain follow-up work in `SymbolicExecutor`.
+- `SimulationManager` solves each feasible fork and replays it from the start
+  of the exploration with the solver model's input bytes (Linux and Windows
+  reads of standard input deliver them by position in the stream; bytes that
+  were symbolic before the start are written in place, shadow preserved). The
+  replay has to take every branch of the path in order. If it does not, the
+  forced-PC state is marked unverified, parked in `unverified`, and never
+  explored or reported as `found`; `replay_fallbacks`/`reasons` count the
+  event. Emulator run errors are parked in `errored`, not `deadended`. The
+  cost of a fork grows with the length of its path.
+- A symbolic branch inside an instruction (`bsf`, `cmpxchg`) is a branch like
+  any other, once per turn of a loop. A run stops at the end of the
+  instruction, after the rest of its p-code. One step tries at most 256 paths
+  for one state; the rest are parked in `undecided` and counted under
+  `fork_limit`.
+- A p-code op with no symbolic model gives a concrete result, and
+  `metrics.shadow_dependencies_dropped` counts it under its name: with an
+  entry there, path conditions may miss a dependency on the input.
+- `SymbolicAddressPolicy` (default `Concretize { max_targets: 16 }`) handles
+  symbolic LOAD/STORE addresses by enumerating bounded solver candidates and
+  building ITE memory expressions; too many candidates fall back to the
+  concrete address. A symbolic-pointer STORE is planned before the concrete
+  write (the old bytes off each target are read then) and models every
+  feasible target or none. The fallback records no `pointer == concrete`
+  constraint: a fork whose replay misses its target stays unverified.
+  Symbolic indirect branch/call/return targets use the same bound and fork
+  into every enumerated target.
+- The symbolic shadow keeps a value's whole expression on each of its bytes
+  (a widening writes the widened value, at the output's width); a LOAD of up
+  to eight bytes, SUBPIECE or PIECE builds the slice or join it reads
+  (`Extract`/`Concat`), and a shift count wider than the value saturates at
+  the value's width. A byte's slice is found from its place in the run of
+  bytes sharing its node, counted modulo the value's size. The interpreter
+  keeps that place right: a copy, store or load that would land a value's
+  bytes out of phase with a run of the same node next to them (`AH` out of
+  RAX, `movdqu xmm0, [m+4]`, two stores of one value four bytes apart)
+  writes them as 8-bit slices, an aligned move (`mov rcx, rax`) keeps the
+  node, and a run right after an op's output or a store's target that the
+  write moved gets the slices it had (`mov al, 5`, then `AH`). A symbolic
+  pointer or branch target, and each operand of a binary or unary op, is the
+  operand's whole value at its own width, built from its bytes as they were
+  before the op, not byte 0's node (`div r64` divides 16 bytes; `pxor xmm1,
+  xmm0` reads the XMM1 it overwrites). A float wider than eight bytes (an
+  x87 operand, or the x87 register a cast such as `fild` writes) has no
+  expression, so the output is left concrete and the truncation counted. A run is counted back at most 64 bytes, so the
+  interpreter never lets one grow longer (a block of one value is sliced
+  past that). Not covered: writes made outside an op's output (HLE calls,
+  syscalls, the x87 status word) do not fix the run after them.
+- String HLE (`strcmp`, `strncmp`, `memcmp`, `strlen`) builds symbolic return
+  expressions when shadow is present; `strcpy`/`strcat`/`memcpy` already copy
+  per-byte shadow.
+- `Unknown` paths are not explored, so unsupported operations or budgets can
+  leave a path `undecided` rather than reached.
+- Symbolic semantics still live in `fission-emulator`: operations not wired
+  into `interp.rs`/`shadow_ops.rs` propagate concretely, and most HLE calls
+  other than the ones above remain concrete. Full static veritesting and
+  disk-backed state spilling are not implemented: `StateMerger` merges only
+  states whose complete guest checkpoints compare equal (opaque OS snapshots
+  are excluded unless shared or explicitly certified by
+  `OsEnvironment::concolic_states_equal`; merged states invalidate linear
+  branch history), `Veritesting` is a bounded eager-merge experiment whose
+  `max_steps` bounds merge rounds, `LengthLimiter` enforces a hard per-path
+  instruction budget classified from `RunOutcome` (`length_limited` /
+  `budget_limited`), and `Spiller` is an in-memory active-state cap.

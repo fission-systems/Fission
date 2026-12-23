@@ -217,7 +217,43 @@ fn synthetic_loaded_binary() -> fission_loader::LoadedBinary {
     builder.build().expect("synthetic binary builds")
 }
 
+fn measure_byte_views() {
+    let binary = synthetic_loaded_binary();
+    let address = binary.entry_point;
+    for size in [8usize, 32, 256, 2048] {
+        let owned = || {
+            black_box(
+                binary
+                    .get_bytes(black_box(address), black_box(size))
+                    .unwrap(),
+            );
+        };
+        let borrowed = || {
+            black_box(
+                binary
+                    .view_bytes(black_box(address), black_box(size))
+                    .unwrap(),
+            );
+        };
+        assert_eq!(
+            binary.get_bytes(address, size).unwrap(),
+            binary.view_bytes(address, size).unwrap()
+        );
+        measure(&format!("read_owned_{size}"), 5000, owned);
+        measure(&format!("read_borrowed_{size}"), 5000, borrowed);
+        measure_alloc(&format!("alloc_read_owned_{size}"), 1000, owned);
+        measure_alloc(&format!("alloc_read_borrowed_{size}"), 1000, borrowed);
+    }
+    measure("read_scalar_u64", 5000, || {
+        black_box(binary.read_u64(black_box(address)).unwrap());
+    });
+    measure_alloc("alloc_read_scalar_u64", 1000, || {
+        black_box(binary.read_u64(black_box(address)).unwrap());
+    });
+}
+
 fn main() {
+    measure_byte_views();
     let elf = synthetic_elf64();
     let pe = synthetic_pe64();
     let te = b"VZbenchmark-te-header\x00\x00\x00\x00".to_vec();

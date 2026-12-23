@@ -15,7 +15,7 @@ use std::process::Command;
 const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
 /// A dynamic x86-64 executable: imports, unresolved relocations, and a
 /// string in the ELF header outside every section.
-const X64: &str = "crates/fission-emulator/testdata/x64_dyn_printf_malloc.elf";
+const X64: &str = "crates/fission-emulator/fixtures/x64_dyn_printf_malloc.elf";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -252,6 +252,44 @@ fn decomp_by_address_returns_one_row_with_code() {
         row.get("code_language").is_none(),
         "C output names no language: {row}"
     );
+}
+
+#[test]
+fn decomp_lang_python_names_its_language_and_the_runtime() {
+    let data = ok_data(&["decomp", A64, "--addr", "0x103dc", "--lang", "python"]);
+    let functions = rows(&data);
+    assert_eq!(functions.len(), 1, "{data}");
+    let row = &functions[0];
+    assert_eq!(row["code_language"], "python", "{row}");
+    let code = row["code"].as_str().expect("code");
+    assert!(
+        code.starts_with(
+            "# Python rendering (fission). Requires fission_rt api 1: fission_cli runtime python --out .\nfrom fission_rt import *\n"
+        ),
+        "{code}"
+    );
+    assert!(code.contains("\ndef "), "{code}");
+}
+
+/// The plain-text banner above each function is a comment in the language
+/// printed, so `decomp --lang python` text is still Python.
+#[test]
+fn decomp_lang_python_text_banners_are_python_comments() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .current_dir(repo_root())
+        .args([
+            "--no-db", "decomp", A64, "--addr", "0x103dc", "--lang", "python",
+        ])
+        .env_remove("FISSION_CONTRACT")
+        .output()
+        .expect("run fission_cli");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.starts_with("# ============================================\n# Function: "),
+        "{text}"
+    );
+    assert!(!text.contains("//"), "{text}");
 }
 
 /// Every xref target carries `address`: `null` for a relocation known only by

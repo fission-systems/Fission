@@ -595,6 +595,7 @@ mod tests {
             signatures_base: Some(sig.clone()),
             fid_dir: Some(sig.join("fid")),
             functions_dir: None,
+            types_dir: None,
             fidb_java_dir: None,
             gdt_dir: Some(sig.join("typeinfo").join("win32")),
             die_dir: Some(sig.join("die")),

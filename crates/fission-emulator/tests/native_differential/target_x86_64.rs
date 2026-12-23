@@ -567,6 +567,13 @@ const CURATED: &[(&str, &[u8])] = &[
     ("movlhps xmm0, xmm1", &[0x0f, 0x16, 0xc1]),
     ("movshdup xmm0, xmm1", &[0xf3, 0x0f, 0x16, 0xc1]),
     ("movddup xmm0, xmm1", &[0xf2, 0x0f, 0x12, 0xc1]),
+    // VEX.128 scalar FP keeps SRC1 bits 127:64 (SD) / 127:32 (SS) (#1807).
+    ("vaddsd xmm0, xmm1, xmm2", &[0xc5, 0xf3, 0x58, 0xc2]),
+    ("vaddss xmm3, xmm4, xmm5", &[0xc5, 0xda, 0x58, 0xdd]),
+    ("vmulsd xmm0, xmm1, xmm2", &[0xc5, 0xf3, 0x59, 0xc2]),
+    ("vmulss xmm3, xmm4, xmm5", &[0xc5, 0xda, 0x59, 0xdd]),
+    ("vsubsd xmm0, xmm1, xmm2", &[0xc5, 0xf3, 0x5c, 0xc2]),
+    ("vsubss xmm3, xmm4, xmm5", &[0xc5, 0xda, 0x5c, 0xdd]),
 ];
 
 fn curated() -> Vec<Curated> {

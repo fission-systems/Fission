@@ -1287,3 +1287,286 @@ fn apply_delta_after_remove_and_add_maintains_id_lookup() {
             .any(|s| s.name == "renamed_added_sym")
     );
 }
+
+mod constant_pool {
+    use super::*;
+    use fission_loader::loader::{PoolConstant, PoolKind, PoolRecord, PoolSpace};
+
+    fn method(space: PoolSpace, token: u32, name: &str) -> PoolRecord {
+        PoolRecord {
+            space,
+            token,
+            kind: PoolKind::Method,
+            owner: Some("LHello;".into()),
+            name: Some(name.into()),
+            descriptor: Some("(II)I".into()),
+            value: None,
+        }
+    }
+
+    fn string(token: u32, text: &str) -> PoolRecord {
+        PoolRecord {
+            space: PoolSpace::DexStrings,
+            token,
+            kind: PoolKind::String,
+            owner: None,
+            name: None,
+            descriptor: None,
+            value: Some(PoolConstant::String(text.into())),
+        }
+    }
+
+    /// The fixture's loader facts, plus `records` as the loader would hand
+    /// them over.
+    fn with_pool(records: Vec<PoolRecord>) -> LoadedBinary {
+        LoadedBinaryBuilder::new("pool.dex".into(), DataBuffer::Heap(vec![0; 16]))
+            .format("DEX")
+            .image_base(0x1000)
+            .add_functions([FunctionInfo {
+                name: "Hello.add".into(),
+                address: 0x1000,
+                size: 8,
+                ..FunctionInfo::default()
+            }])
+            .add_sections([SectionInfo {
+                name: ".code".into(),
+                virtual_address: 0x1000,
+                virtual_size: 0x100,
+                file_offset: 0,
+                file_size: 16,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            }])
+            .add_pool_records(records)
+            .build()
+            .expect("fixture should build")
+    }
+
+    fn snapshot_of(records: Vec<PoolRecord>) -> ProgramSnapshot {
+        ProgramSnapshot::try_from_loaded_binary(&with_pool(records)).expect("valid snapshot")
+    }
+
+    #[test]
+    fn rows_are_keyed_by_space_and_token_with_loader_provenance() {
+        let snapshot = snapshot_of(vec![
+            string(30, "sum="),
+            method(PoolSpace::DexMethods, 1, "add"),
+            method(PoolSpace::DexMethods, 2, "loop"),
+        ]);
+        let pool = snapshot.constant_pool();
+        assert_eq!(pool.len(), 3);
+        assert!(
+            pool.iter()
+                .enumerate()
+                .all(|(index, row)| row.id == ConstantPoolId(index as u32))
+        );
+        // Ordered by (space, token): methods come after strings in `PoolSpace`.
+        assert_eq!(
+            pool.iter().map(|r| (r.space, r.token)).collect::<Vec<_>>(),
+            [
+                (PoolSpace::DexStrings, 30),
+                (PoolSpace::DexMethods, 1),
+                (PoolSpace::DexMethods, 2)
+            ]
+        );
+        let add = snapshot
+            .constant_pool_entry(PoolSpace::DexMethods, 1)
+            .expect("method@1");
+        assert_eq!(add.name.as_deref(), Some("add"));
+        assert_eq!(add.provenance.source, FactSource::ConstantPool);
+        assert_eq!(add.provenance.confidence, FactConfidence::Proven);
+        // The same number in another table is another (absent) entry.
+        assert!(
+            snapshot
+                .constant_pool_entry(PoolSpace::DexFields, 1)
+                .is_none()
+        );
+        assert!(
+            snapshot
+                .constant_pool_entry(PoolSpace::DexMethods, 3)
+                .is_none()
+        );
+        assert_eq!(
+            snapshot
+                .constant_pool_entry(PoolSpace::DexStrings, 30)
+                .and_then(|r| r.value.clone()),
+            Some(PoolConstant::String("sum=".into()))
+        );
+    }
+
+    #[test]
+    fn inventory_counts_the_table_and_the_audit_passes() {
+        let snapshot = snapshot_of(vec![string(1, "a"), string(2, "b")]);
+        let inventory = snapshot.fact_inventory();
+        assert_eq!(inventory.constant_pool, 2);
+        assert_eq!(
+            inventory.total,
+            inventory.memory_blocks
+                + inventory.functions
+                + inventory.symbols
+                + inventory.relocations
+                + 2
+        );
+        assert_eq!(inventory.by_source.get(&FactSource::ConstantPool), Some(&2));
+        assert!(snapshot.integrity_report().is_valid());
+    }
+
+    #[test]
+    fn a_binary_without_a_pool_looks_as_before() {
+        let snapshot = ProgramSnapshot::try_from_loaded_binary(&fixture(false)).expect("valid");
+        assert!(snapshot.constant_pool().is_empty());
+        assert_eq!(snapshot.fact_inventory().constant_pool, 0);
+        let json = serde_json::to_value(&snapshot).expect("serialize");
+        assert!(json.get("constant_pool").is_none(), "{json}");
+    }
+
+    #[test]
+    fn the_pool_is_part_of_the_analysis_revision() {
+        let one = snapshot_of(vec![string(1, "a")]);
+        let same = snapshot_of(vec![string(1, "a")]);
+        let other_text = snapshot_of(vec![string(1, "b")]);
+        let other_token = snapshot_of(vec![string(2, "a")]);
+        let none = snapshot_of(vec![]);
+        let revision = |s: &ProgramSnapshot| s.identity().analysis_revision;
+        assert_eq!(revision(&one), revision(&same));
+        assert_ne!(revision(&one), revision(&other_text));
+        assert_ne!(revision(&one), revision(&other_token));
+        assert_ne!(revision(&one), revision(&none));
+    }
+
+    #[test]
+    fn the_pool_survives_serde_and_deltas() {
+        let snapshot = snapshot_of(vec![
+            string(30, "sum="),
+            method(PoolSpace::DexMethods, 1, "add"),
+        ]);
+        let json = serde_json::to_string(&snapshot).expect("serialize");
+        let back: ProgramSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, snapshot);
+        assert_eq!(back.constant_pool(), snapshot.constant_pool());
+
+        // A snapshot written before the table existed has no such key.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("constant_pool");
+        let old: ProgramSnapshot = serde_json::from_value(value).expect("old snapshot loads");
+        assert!(old.constant_pool().is_empty());
+
+        // A delta on another table republishes the pool unchanged.
+        let renamed = snapshot
+            .apply_delta(ProgramSnapshotDelta::RenameFunction {
+                id: snapshot.functions()[0].id,
+                name: "Hello.plus".into(),
+            })
+            .expect("delta applies");
+        assert_eq!(renamed.constant_pool(), snapshot.constant_pool());
+    }
+
+    #[test]
+    fn canonicalize_orders_and_numbers_staged_rows() {
+        let staged = |id: u32, row: PoolRecord| ConstantPoolRecord {
+            id: ConstantPoolId(id),
+            space: row.space,
+            token: row.token,
+            kind: row.kind,
+            owner: row.owner,
+            name: row.name,
+            descriptor: row.descriptor,
+            value: row.value,
+            provenance: Provenance {
+                source: FactSource::ConstantPool,
+                confidence: FactConfidence::Proven,
+                detail: None,
+            },
+        };
+        let builder = ProgramSnapshot::empty()
+            .to_builder()
+            .with_constant_pool(vec![
+                staged(7, method(PoolSpace::DexMethods, 5, "b")),
+                staged(3, method(PoolSpace::DexMethods, 2, "a")),
+            ])
+            .canonicalize();
+        let rows: Vec<_> = builder
+            .constant_pool
+            .iter()
+            .map(|r| (r.id.0, r.token))
+            .collect();
+        assert_eq!(rows, [(0, 2), (1, 5)]);
+    }
+
+    fn staged_rows(rows: &[(u32, PoolSpace, u32)]) -> Vec<ConstantPoolRecord> {
+        rows.iter()
+            .map(|&(id, space, token)| ConstantPoolRecord {
+                id: ConstantPoolId(id),
+                space,
+                token,
+                kind: PoolKind::Method,
+                owner: None,
+                name: None,
+                descriptor: None,
+                value: None,
+                provenance: Provenance {
+                    source: FactSource::ConstantPool,
+                    confidence: FactConfidence::Proven,
+                    detail: None,
+                },
+            })
+            .collect()
+    }
+
+    fn issues_of(rows: Vec<ConstantPoolRecord>) -> Vec<SnapshotIntegrityIssue> {
+        let mut builder = ProgramSnapshot::try_from_loaded_binary(&fixture(false))
+            .expect("valid")
+            .to_builder()
+            .with_constant_pool(rows);
+        builder.binary.content_hash = "h".into();
+        builder.validate_tables().issues
+    }
+
+    #[test]
+    fn integrity_reports_a_duplicate_key_a_wrong_order_and_a_bad_id() {
+        use PoolSpace::{DexMethods, DexStrings};
+        assert!(issues_of(staged_rows(&[(0, DexStrings, 1), (1, DexMethods, 1)])).is_empty());
+
+        // The lookup key must be unique: an equal neighbour is a fault.
+        assert_eq!(
+            issues_of(staged_rows(&[(0, DexMethods, 4), (1, DexMethods, 4)])),
+            [SnapshotIntegrityIssue::NonCanonicalOrder {
+                table: SnapshotTable::ConstantPool,
+                previous_index: 0,
+                current_index: 1,
+            }]
+        );
+        assert_eq!(
+            issues_of(staged_rows(&[(0, DexMethods, 4), (1, DexStrings, 4)])),
+            [SnapshotIntegrityIssue::NonCanonicalOrder {
+                table: SnapshotTable::ConstantPool,
+                previous_index: 0,
+                current_index: 1,
+            }]
+        );
+        assert_eq!(
+            issues_of(staged_rows(&[(0, DexStrings, 1), (5, DexStrings, 2)])),
+            [SnapshotIntegrityIssue::InvalidTableId {
+                table: SnapshotTable::ConstantPool,
+                index: 1,
+                actual: 5,
+            }]
+        );
+    }
+    #[test]
+    fn a_partial_snapshot_keeps_the_pool_for_diagnosis() {
+        let rows = staged_rows(&[(0, PoolSpace::DexMethods, 4), (1, PoolSpace::DexMethods, 4)]);
+        let mut builder = ProgramSnapshot::try_from_loaded_binary(&fixture(false))
+            .expect("valid")
+            .to_builder()
+            .with_constant_pool(rows.clone());
+        builder.binary.content_hash = "h".into();
+        let SnapshotPublication::Partial(partial) = builder.publish() else {
+            panic!("a duplicate pool key must not publish");
+        };
+        assert_eq!(partial.constant_pool(), rows.as_slice());
+        assert_eq!(partial.fact_inventory().constant_pool, 2);
+        assert_eq!(partial.to_builder().constant_pool, rows);
+    }
+}

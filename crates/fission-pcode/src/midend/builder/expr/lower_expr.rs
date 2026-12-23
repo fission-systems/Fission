@@ -33,6 +33,32 @@ use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition, is_string_literal_
 /// there anyway.
 const VARNODE_LOWERING_EXPR_NODE_CAP: usize = 256;
 
+/// The value of the p-code constant `vn`.
+///
+/// A p-code constant is an unsigned 64-bit number that a wider varnode
+/// zero-extends, but the IR holds a constant in an `i64` and reads a wider type
+/// as its sign extension (`~0` folds to `-1`). One with bit 63 set is therefore
+/// spelled as the zero extension of a 64-bit constant.
+pub(super) fn constant_value(vn: &Varnode) -> PreHirExpr {
+    if vn.size <= 8 || vn.constant_val >= 0 {
+        return PreHirExpr::Const(vn.constant_val, type_from_size(vn.size, false));
+    }
+    let wide = match vn.size {
+        16 => NirType::Int {
+            bits: 128,
+            signed: false,
+        },
+        size => NirType::Aggregate {
+            size,
+            fields: vec![],
+        },
+    };
+    PreHirExpr::Cast {
+        ty: wide,
+        expr: Box::new(PreHirExpr::Const(vn.constant_val, type_from_size(8, false))),
+    }
+}
+
 /// Whether `e` has more than `cap` nodes, counted with an early exit so the
 /// check costs O(cap) rather than O(size of e).
 fn expr_exceeds_node_cap(e: &PreHirExpr, cap: usize) -> bool {
@@ -88,14 +114,43 @@ enum ReturnRegisterInBlock {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// Whether `vn` is the stack pointer: the register namer's fact for a
+    /// register, the x86 lifter's register alias for a UNIQUE-space one.
+    pub(in crate::midend::builder) fn is_stack_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .is_x86_unique_stack_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_stack_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `vn` is the frame pointer, the same way as
+    /// [`Self::is_stack_pointer_operand`].
+    pub(in crate::midend::builder) fn is_frame_pointer_operand(&self, vn: &Varnode) -> bool {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .is_x86_unique_frame_pointer(vn.offset, vn.size),
+            space_id if is_register_space_id(space_id) => {
+                self.register_namer().is_frame_pointer_varnode(vn)
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::midend::builder) fn stack_pointer_register_name(
         &self,
         vn: &Varnode,
     ) -> Option<String> {
         match vn.space_id {
-            UNIQUE_SPACE_ID => {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size).map(str::to_string)
-            }
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
+                .map(str::to_string),
             space_id if is_register_space_id(space_id) => {
                 if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
                     match vn.offset {
@@ -140,7 +195,9 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
     ) -> Option<&'static str> {
         match vn.space_id {
-            UNIQUE_SPACE_ID => crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+            UNIQUE_SPACE_ID => self
+                .register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
                 .and_then(Self::canonical_stack_pointer_name),
             space_id if is_register_space_id(space_id) => {
                 if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
@@ -815,6 +872,334 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
+    /// The name of the value a merged read's unnamed dominating write
+    /// carries on, or the writes that will carry it (`Err`), nearest first.
+    ///
+    /// Two kinds of dominating write only pass a value along: a guarded
+    /// write (`cmov`'s copy behind a same-block forward branch), which is
+    /// skipped on one path and leaves the value it replaces, and a widening
+    /// of the register's own lower lane with no write of that lane in its
+    /// block (`rcx = zext(ecx)` at a loop head), whose lane is the value that
+    /// reached the block. Every write of the value they pass along is emitted
+    /// under one name, so if any of them already has one, it is the read's.
+    /// A widening's own name counts only when nothing behind it has one: it
+    /// can be a fresh temp given to a cmov's default.
+    fn name_of_value_carried_into(
+        &mut self,
+        vn: &Varnode,
+        site: LoweringSite,
+        op: &'a PcodeOp,
+    ) -> Result<PreHirExpr, Vec<(LoweringSite, &'a PcodeOp)>> {
+        const MAX_CARRIED_STEPS: usize = 8;
+        let mut unnamed = vec![(site, op)];
+        let mut fallback = None;
+        let mut visited = vec![site];
+        let (mut site, mut op) = (site, op);
+        for _ in 0..MAX_CARRIED_STEPS {
+            let Some(output) = op.output.as_ref() else {
+                break;
+            };
+            if !is_register_space_id(output.space_id) {
+                break;
+            }
+            let Some(block) = self.pcode.blocks.get(site.block_idx) else {
+                break;
+            };
+            let carried = if self.op_is_inside_same_block_forward_cmov_body(block, site.op_idx) {
+                output
+            } else if let Some(lane) = Self::own_lane_widened_by(op, output)
+                && !block.ops[..site.op_idx].iter().any(|prior| {
+                    prior
+                        .output
+                        .as_ref()
+                        .is_some_and(|written| Self::register_storages_overlap(written, lane))
+                })
+            {
+                lane
+            } else {
+                break;
+            };
+            let saved_site = self.current_lowering_site.replace(site);
+            let dominating = self.lookup_dominating_def_site(carried);
+            self.current_lowering_site = saved_site;
+            let Some((carrier_site, carrier_op)) = dominating else {
+                break;
+            };
+            // A call or user op that leaves its result in the register ends
+            // the value: what reaches `site` is its result, not the write.
+            let segment_start = if carrier_site.block_idx == site.block_idx {
+                carrier_site.op_idx + 1
+            } else {
+                0
+            };
+            if block.ops[segment_start.min(site.op_idx)..site.op_idx]
+                .iter()
+                .any(|between| {
+                    between.output.is_none()
+                        && (between.opcode == PcodeOpcode::CallOther
+                            || self.call_clobbers_register_varnode(carried, between))
+                })
+            {
+                break;
+            }
+            if visited.contains(&carrier_site) {
+                break;
+            }
+            visited.push(carrier_site);
+            // A widening that only passes on the lane that reached its block
+            // may have been named on its own (a fresh temp for the default of
+            // a cmov); the lane's own writes carry the variable's name.
+            let carrier_passes_lane_on = self
+                .pcode
+                .blocks
+                .get(carrier_site.block_idx)
+                .zip(carrier_op.output.as_ref())
+                .and_then(|(carrier_block, carrier_output)| {
+                    Self::own_lane_widened_by(carrier_op, carrier_output).map(|lane| {
+                        !carrier_block.ops[..carrier_site.op_idx]
+                            .iter()
+                            .any(|prior| {
+                                prior.output.as_ref().is_some_and(|written| {
+                                    Self::register_storages_overlap(written, lane)
+                                })
+                            })
+                    })
+                })
+                .unwrap_or(false);
+            if let Some(expr) = self.name_emitted_for_definition(vn, carrier_site, carrier_op) {
+                if !carrier_passes_lane_on {
+                    return Ok(expr);
+                }
+                fallback.get_or_insert(expr);
+            } else {
+                unnamed.push((carrier_site, carrier_op));
+            }
+            (site, op) = (carrier_site, carrier_op);
+        }
+        fallback.ok_or(unnamed)
+    }
+
+    /// The binding a register read with no definition to name it falls back
+    /// to: the register's own name, or its parameter's where the register
+    /// carries an entry parameter.
+    pub(in crate::midend::builder) fn register_fallback_binding_name(
+        &mut self,
+        vn: &Varnode,
+    ) -> String {
+        let namer = self.register_namer();
+        let name = if (!self.options.is_64bit
+            && matches!(
+                self.options.calling_convention,
+                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
+            ))
+            || self.suppress_entry_register_params
+        {
+            self.sla_hw_name(vn.offset, vn.size)
+                .unwrap_or_else(|| "reg".to_string())
+        } else {
+            namer
+                .register_name_with_param_owned(vn.offset, vn.size)
+                .and_then(|(name, idx)| {
+                    if let Some(idx) = idx {
+                        (idx < self.named_entry_param_arity()).then_some(name)
+                    } else {
+                        Some(name)
+                    }
+                })
+                .unwrap_or_else(|| {
+                    self.sla_hw_name(vn.offset, vn.size)
+                        .unwrap_or_else(|| "reg".to_string())
+                })
+        };
+        self.ensure_live_register_binding(&name, vn.size)
+    }
+
+    /// The name a guarded write (`cmov`'s copy behind a same-block forward
+    /// branch) must take: the name of the value it replaces. On the skipped
+    /// path the register still holds that value, so every later read of the
+    /// register names both under one variable; any other name leaves the
+    /// write's own path read as the old value. `Err` carries the writes of
+    /// the replaced value that have no name yet, nearest first, to claim the
+    /// name this write ends up with (`merged_read_name_claim`); it is empty
+    /// when the write is not a guarded register write.
+    pub(in crate::midend::builder) fn guarded_write_carried_name(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+    ) -> Result<(String, Option<u32>), Vec<(LoweringSite, &'a PcodeOp)>> {
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
+            return Err(Vec::new());
+        };
+        let Some(op) = block.ops.get(op_idx) else {
+            return Err(Vec::new());
+        };
+        let Some(output) = op.output.as_ref() else {
+            return Err(Vec::new());
+        };
+        if !is_register_space_id(output.space_id)
+            || !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+        {
+            return Err(Vec::new());
+        }
+        let site = LoweringSite { block_idx, op_idx };
+        // No write of the register reaches the guarded one: the skipped path
+        // leaves the value the register had on entry, which every read with
+        // no definition names by the register's fallback binding.
+        let saved_site = self.current_lowering_site.replace(site);
+        let reaching = self.lookup_dominating_def_site(output);
+        self.current_lowering_site = saved_site;
+        // A parameter register's entry value has its own rules (whether the
+        // parameter is proven, which name it ships under); only the others
+        // name their entry value by the register.
+        if reaching.is_none() {
+            let carries_parameter = self
+                .register_namer()
+                .register_name_with_param_owned(output.offset, output.size)
+                .is_some_and(|(_, param)| param.is_some());
+            if self.options.is_64bit && !carries_parameter {
+                return Ok((self.register_fallback_binding_name(output), None));
+            }
+            return Err(Vec::new());
+        }
+        match self.name_of_value_carried_into(output, site, op) {
+            Ok(PreHirExpr::Var(name)) => Ok((name, None)),
+            // The replaced value is the low lane of a wider variable. The
+            // write then joins that variable only where the register was
+            // zero-extended from this lane just before it, so its bytes above
+            // the write are zero on both paths and the write zero-extends
+            // into the variable (`guarded_join_widen_to`).
+            Ok(PreHirExpr::Cast {
+                ty: NirType::Int { bits, .. },
+                expr,
+            }) if bits == output.size.saturating_mul(8) => {
+                let PreHirExpr::Var(name) = *expr else {
+                    return Err(Vec::new());
+                };
+                let variable_bytes = match self.temps.get(&name).map(|binding| &binding.ty) {
+                    Some(NirType::Int { bits, .. }) => bits / 8,
+                    _ => return Err(Vec::new()),
+                };
+                let zero_extended_to = block.ops[..op_idx]
+                    .iter()
+                    .rev()
+                    .find(|prior| {
+                        prior
+                            .output
+                            .as_ref()
+                            .is_some_and(|written| Self::register_storages_overlap(written, output))
+                    })
+                    .filter(|prior| prior.opcode == PcodeOpcode::IntZExt)
+                    .and_then(|prior| {
+                        let lane = prior.inputs.first()?;
+                        let wide = prior.output.as_ref()?;
+                        (!lane.is_constant
+                            && lane.space_id == output.space_id
+                            && lane.offset == output.offset
+                            && lane.size == output.size
+                            && wide.offset == output.offset)
+                            .then_some(wide.size)
+                    });
+                match zero_extended_to {
+                    Some(wide_bytes)
+                        if variable_bytes > output.size && variable_bytes <= wide_bytes =>
+                    {
+                        Ok((name, Some(variable_bytes)))
+                    }
+                    _ => Err(Vec::new()),
+                }
+            }
+            Ok(_) => Err(Vec::new()),
+            Err(mut unnamed) => {
+                unnamed.retain(|(carrier, _)| *carrier != site);
+                Err(unnamed)
+            }
+        }
+    }
+
+    /// The register lane `op` widens into `output` without changing its
+    /// bytes: `output = zext/sext(lane)` or a copy, with `lane` the low part
+    /// of `output`'s own storage.
+    fn own_lane_widened_by<'o>(op: &'o PcodeOp, output: &Varnode) -> Option<&'o Varnode> {
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::IntZExt | PcodeOpcode::IntSExt | PcodeOpcode::Copy
+        ) {
+            return None;
+        }
+        op.inputs.first().filter(|lane| {
+            !lane.is_constant
+                && lane.space_id == output.space_id
+                && lane.offset == output.offset
+                && lane.size <= output.size
+        })
+    }
+
+    fn register_storages_overlap(a: &Varnode, b: &Varnode) -> bool {
+        a.space_id == b.space_id
+            && a.offset < b.offset.saturating_add(u64::from(b.size))
+            && b.offset < a.offset.saturating_add(u64::from(a.size))
+    }
+
+    /// Reserve `name`, the variable a merged read just printed (or a guarded
+    /// write just took, `guarded_write_carried_name`), for the dominating
+    /// definition that read stands for.
+    ///
+    /// A merged read names the variable every write reaching it is emitted
+    /// under, and asks the dominating write for that name
+    /// (`name_emitted_for_definition`). Structuring lowers a loop's body and
+    /// exit test before its preheader, so the read can come first: the write
+    /// has no name yet, the read falls back to the register's own variable,
+    /// and the write, lowered later, finds that variable held and takes a
+    /// fresh one. The read then sees no write on the path that skips the
+    /// loop's guarded update, and the initial value is dead code. Recording
+    /// the read's name here lets the write ship under it.
+    ///
+    /// A widening of the register's own lower lane (`rdi = zext(edi)`, which
+    /// x86 writes after every 32-bit definition) is not the value's own
+    /// write: the claim also goes to the lane's definition it reads.
+    pub(in crate::midend::builder) fn merged_read_name_claim(
+        &mut self,
+        site: LoweringSite,
+        op: &PcodeOp,
+        name: &str,
+    ) {
+        let Some(output) = op.output.as_ref() else {
+            return;
+        };
+        if !is_register_space_id(output.space_id) {
+            return;
+        }
+        self.merged_read_name_claims
+            .entry(MaterializedVarnodeKey::new(output, op))
+            .or_insert_with(|| name.to_string());
+        let Some(lane) = Self::own_lane_widened_by(op, output) else {
+            return;
+        };
+        let Some(block) = self.pcode.blocks.get(site.block_idx) else {
+            return;
+        };
+        // The nearest earlier write that touches the register: it must be the
+        // lane itself, or the widening reads some other value.
+        let lane_key = VarnodeKey::from(lane);
+        let nearest = (0..site.op_idx).rev().find(|&idx| {
+            block.ops[idx]
+                .output
+                .as_ref()
+                .is_some_and(|prior| Self::register_storages_overlap(prior, output))
+        });
+        if let Some(lane_op) = nearest.map(|idx| &block.ops[idx]).filter(|prior| {
+            prior
+                .output
+                .as_ref()
+                .is_some_and(|prior| VarnodeKey::from(prior) == lane_key)
+        }) {
+            self.merged_read_name_claims
+                .entry(MaterializedVarnodeKey::new(lane, lane_op))
+                .or_insert_with(|| name.to_string());
+        }
+    }
+
     /// A load of the global `vn` names, spelled as a read with no reaching
     /// definition is: its symbol, else its address.
     fn global_memory_read(&mut self, vn: &Varnode) -> PreHirExpr {
@@ -873,10 +1258,7 @@ impl<'a> PreviewBuilder<'a> {
                 self.record_string_literal_address(&literal, address);
                 return Ok(PreHirExpr::AddressOfGlobal(literal));
             }
-            return Ok(PreHirExpr::Const(
-                vn.constant_val,
-                type_from_size(vn.size, false),
-            ));
+            return Ok(constant_value(vn));
         }
 
         // A pointer can be materialized as arithmetic over a literal's base
@@ -931,6 +1313,10 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
 
+        if let Some(argument) = self.entry_float_register_read(vn) {
+            return Ok(argument);
+        }
+
         let key = VarnodeKey::from(vn);
         // A passthrough register definition can be read from a successor before
         // the defining block has been materialized.  Seed the same binding that
@@ -939,6 +1325,9 @@ impl<'a> PreviewBuilder<'a> {
         // overwritten on the path to this use.
         if let Some(expr) = self.ssa_emitted_read(vn) {
             return Ok(expr);
+        }
+        if let Some(snapshot) = self.snapshot_name_for_loaded_register(vn) {
+            return Ok(snapshot);
         }
         if let Some(use_site) = self.current_lowering_site
             && let Some((def_site, def_op)) = self.lookup_def_site(vn)
@@ -1120,6 +1509,7 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(expr);
         }
+        let mut unnamed_merged_defs = Vec::new();
         if merged_read && let Some((site, op)) = naming_def_site {
             if let Some(name) = self.stack_pointer_static_name(vn) {
                 return Ok(self.stack_pointer_read(name.to_string(), vn));
@@ -1127,13 +1517,99 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
                 return Ok(expr);
             }
+            // A cmov's guarded write is read past its skip branch before its
+            // block's statements have been named (a return reads it first).
+            // When the write and the default it selects against are one
+            // variable, name the default now, as its statement will; the
+            // register's hardware name holds the default alone.
+            if let Some(output) = op.output.as_ref()
+                && is_register_varnode(output)
+                && op.opcode == PcodeOpcode::Copy
+                && let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(site.block_idx))
+                && self.op_is_inside_same_block_forward_cmov_body(block, site.op_idx)
+                && !self.block_is_in_loop(site.block_idx)
+                && let Some(proof) =
+                    self.prove_same_block_register_join_unnamed(block, site.op_idx, output)
+                && let Some(default_op) = block.ops.get(proof.prior_op_idx)
+                && let Some(default_out) = default_op.output.as_ref()
+            {
+                let (default_op, default_out) = (default_op.clone(), default_out.clone());
+                let binding = self.ensure_temp_binding_for_output(&default_op, &default_out, true);
+                // Both statements take this name when they are lowered.
+                self.early_named_definitions
+                    .insert(MaterializedVarnodeKey::new(&default_out, &default_op));
+                self.early_named_definitions
+                    .insert(MaterializedVarnodeKey::new(output, op));
+                let (write_op, write_out) = (op.clone(), output.clone());
+                self.bind_materialized_output_to_existing_name(
+                    &write_op,
+                    &write_out,
+                    &binding.name,
+                    true,
+                );
+                return Ok(PreHirExpr::Var(binding.name));
+            }
+            match self.name_of_value_carried_into(vn, site, op) {
+                Ok(expr) => return Ok(expr),
+                Err(unnamed) => unnamed_merged_defs = unnamed,
+            }
         }
         if def_site.is_none() {
-            if !merged_read
-                && !self.register_alias_written_before_site(vn)
-                && let Some(param) = self.register_param(vn)
+            // Processor-spec tracked registers are constants over the whole
+            // function when no p-code writes them (SPARC DECOMPILE_MODE=1,
+            // x86 DF=0). Without this the register-window save/restore
+            // templates are emitted as dead `if (!DECOMPILE_MODE)` bodies.
+            if is_register_space_id(vn.space_id)
+                && let Some(name) = self.sla_hw_name(vn.offset, vn.size)
+                && let Some(&(_, value)) = self
+                    .options
+                    .pspec_tracked_context
+                    .iter()
+                    .find(|(tracked, _)| tracked.eq_ignore_ascii_case(&name))
             {
-                return Ok(PreHirExpr::Var(param));
+                return Ok(PreHirExpr::Const(
+                    value as i64,
+                    type_from_size(vn.size, false),
+                ));
+            }
+            // ELFv2 PowerPC64 global entry points receive their own address in
+            // r12 and derive the TOC pointer from it (`addis r2,r12,ha`), so an
+            // otherwise unread r12 is the function entry constant, not an
+            // uninitialized local.
+            if self.options.calling_convention == CallingConvention::PowerPc64
+                && is_register_space_id(vn.space_id)
+                && vn.size == 8
+                && let Some(reg) = self.sla_hw_name(vn.offset, vn.size)
+            {
+                if !self.options.is_big_endian
+                    && reg.eq_ignore_ascii_case("r12")
+                    && let Some(entry) = self.pcode.blocks.first().map(|block| block.start_address)
+                {
+                    return Ok(PreHirExpr::Const(
+                        entry as i64,
+                        type_from_size(vn.size, false),
+                    ));
+                }
+                if self.options.is_big_endian
+                    && reg.eq_ignore_ascii_case("r2")
+                    && let Some(&toc) = self.options.global_names.iter().find_map(|(addr, name)| {
+                        (name == &fission_midend_core::ir::sanitize_c_identifier(".TOC."))
+                            .then_some(addr)
+                    })
+                {
+                    return Ok(PreHirExpr::Const(
+                        toc as i64,
+                        type_from_size(vn.size, false),
+                    ));
+                }
+            }
+            if !merged_read && !self.register_alias_written_before_site(vn) {
+                if let Some(param) = self.register_param(vn) {
+                    return Ok(PreHirExpr::Var(param));
+                }
+                if let Some(lane) = self.partial_register_param_expr(vn) {
+                    return Ok(lane);
+                }
             }
             if is_register_space_id(vn.space_id)
                 && self.current_lowering_site.is_some_and(|site| {
@@ -1168,11 +1644,16 @@ impl<'a> PreviewBuilder<'a> {
             // An entry alias (`mov ebx, edi`) names the register by the
             // parameter it was copied from, which is true until the first
             // other write. A merged read is past one.
-            if !merged_read && let Some(param) = self.register_param(vn) {
+            if !merged_read
+                && !self.register_alias_written_before_site(vn)
+                && let Some(param) = self.register_param(vn)
+            {
                 return Ok(PreHirExpr::Var(param));
             }
             if is_unique_space_id(vn.space_id)
-                && let Some(name) = crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+                && let Some(name) = self
+                    .register_namer()
+                    .x86_unique_register_name(vn.offset, vn.size)
             {
                 return Ok(PreHirExpr::Var(name.to_string()));
             }
@@ -1186,36 +1667,17 @@ impl<'a> PreviewBuilder<'a> {
             {
                 let name = self.ensure_live_register_binding(&name, vn.size);
                 self.note_join_register_fallback_read(vn, &name);
+                for &(site, op) in &unnamed_merged_defs {
+                    self.merged_read_name_claim(site, op, &name);
+                }
                 return Ok(PreHirExpr::Var(name));
             }
             if is_register_space_id(vn.space_id) {
-                let namer = self.register_namer();
-                let name = if (!self.options.is_64bit
-                    && matches!(
-                        self.options.calling_convention,
-                        CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
-                    ))
-                    || self.suppress_entry_register_params
-                {
-                    self.sla_hw_name(vn.offset, vn.size)
-                        .unwrap_or_else(|| "reg".to_string())
-                } else {
-                    namer
-                        .register_name_with_param_owned(vn.offset, vn.size)
-                        .and_then(|(name, idx)| {
-                            if let Some(idx) = idx {
-                                (idx < self.named_entry_param_arity()).then_some(name)
-                            } else {
-                                Some(name)
-                            }
-                        })
-                        .unwrap_or_else(|| {
-                            self.sla_hw_name(vn.offset, vn.size)
-                                .unwrap_or_else(|| "reg".to_string())
-                        })
-                };
-                let name = self.ensure_live_register_binding(&name, vn.size);
+                let name = self.register_fallback_binding_name(vn);
                 self.note_join_register_fallback_read(vn, &name);
+                for &(site, op) in &unnamed_merged_defs {
+                    self.merged_read_name_claim(site, op, &name);
+                }
                 return Ok(PreHirExpr::Var(name));
             }
         }
@@ -1266,7 +1728,10 @@ impl<'a> PreviewBuilder<'a> {
                 return result;
             }
             let cycle_name = if is_unique_space_id(vn.space_id) {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size).map_or_else(
+                let unique_name = self
+                    .register_namer()
+                    .x86_unique_register_name(vn.offset, vn.size);
+                unique_name.map_or_else(
                     || {
                         let name = format!("tmp_{:x}", vn.offset);
                         self.ensure_live_register_binding(&name, vn.size)
@@ -1280,14 +1745,13 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(PreHirExpr::Var(cycle_name));
         }
 
-        let fallback_name = || -> Option<String> {
-            if is_unique_space_id(vn.space_id) {
-                crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
-                    .map(ToString::to_string)
-            } else {
-                None
-            }
+        let unique_register_name = if is_unique_space_id(vn.space_id) {
+            self.register_namer()
+                .x86_unique_register_name(vn.offset, vn.size)
+        } else {
+            None
         };
+        let fallback_name = || -> Option<String> { unique_register_name.map(ToString::to_string) };
 
         // Part of a named object, or a different width than it: read
         // through its address, so the name keeps meaning the whole object.

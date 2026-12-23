@@ -1,4 +1,4 @@
-//! Drive a Windows process snapshot (`tools/winsnap/snapimg.c`) in the emulator.
+//! Drive a Windows process snapshot (`crates/fission-fuzz/fixtures/src/snapimg.c`) in the emulator.
 //!
 //! ```text
 //! winsnap replay --snapshot S --input FILE

@@ -26,7 +26,16 @@ impl Pipeline {
     }
 
     pub fn run(&self, ctx: &mut PassCtx<'_, '_>) {
-        if ValidationMode::from_env() == ValidationMode::VerifyEach {
+        self.run_with_mode(ctx, ValidationMode::from_env());
+    }
+
+    /// Infallible entry with an explicit validation mode. Only
+    /// `ValidationMode::VerifyEach` enables per-pass contract checks here; any
+    /// other mode runs the passes without validation, matching [`Self::run`].
+    /// A violation under `VerifyEach` is recorded (first one wins) and every
+    /// pass still runs, so verification never changes the output.
+    pub fn run_with_mode(&self, ctx: &mut PassCtx<'_, '_>, mode: ValidationMode) {
+        if mode == ValidationMode::VerifyEach {
             // Observe, never halt: a violation is recorded for the caller, but
             // every pass still runs, so the output matches an unverified run.
             let previous = set_observe_only(true);
@@ -66,6 +75,14 @@ impl Pipeline {
         }
 
         for group in &self.groups {
+            // Stop between groups on cancellation or an exhausted work budget.
+            // The pass loop inside a group already stops on budget; this keeps
+            // the same boundary behavior for the real pipeline drivers.
+            if fission_core::cancellation::is_current_cancelled()
+                || fission_core::work_budget::is_exhausted()
+            {
+                break;
+            }
             group.run_validated(ctx, mode, &mut revision)?;
         }
 

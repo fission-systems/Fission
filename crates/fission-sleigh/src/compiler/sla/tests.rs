@@ -167,9 +167,9 @@ fn sla_unimpl_constructors_decode_as_empty_runtime_ready_templates() {
         .expect("native instruction subtable");
 
     let unimplemented = [
-        ("AARCH64instructions.sinc", 3991),
-        ("AARCH64instructions.sinc", 3995),
-        ("AARCH64instructions.sinc", 3999),
+        ("AARCH64instructions.sinc", 3996),
+        ("AARCH64instructions.sinc", 4000),
+        ("AARCH64instructions.sinc", 4004),
         ("AARCH64sve.sinc", 5525),
     ];
     for (source_file, line) in unimplemented {
@@ -972,6 +972,19 @@ fn x86_64_sla_userops_include_syscall() {
     if let Some(name) = lib.userops.get(&5) {
         assert_eq!(name, "syscall", "unexpected userop 5: {name}");
     }
+}
+
+#[test]
+fn runtime_maps_decode_matches_full_template_decode() {
+    use crate::compiler::sla::{
+        load_construct_templates_from_sla, load_runtime_maps_from_sla_bytes,
+    };
+    let path = packaged_sla_path("x86", "x86-64.sla");
+    let bytes = std::fs::read(&path).expect("read x86-64.sla");
+    let full = load_construct_templates_from_sla(&path).expect("full decode x86-64.sla");
+    let light = load_runtime_maps_from_sla_bytes(&path, &bytes).expect("light decode x86-64.sla");
+    assert_eq!(light.register_map, full.register_map);
+    assert_eq!(light.userops, full.userops);
 }
 
 /// The `.sla` must carry every context field the runtime looks up by name.

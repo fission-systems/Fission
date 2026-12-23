@@ -38,6 +38,7 @@ jobs:
       lane: ${{ steps.filter.outputs.lane }}
       run_doc_checks: ${{ steps.filter.outputs.run_doc_checks }}
       run_replay_checks: ${{ steps.filter.outputs.run_replay_checks }}
+      run_sleigh_series: ${{ steps.filter.outputs.run_sleigh_series }}
       run_security: ${{ steps.filter.outputs.run_security }}
       run_lint: ${{ steps.filter.outputs.run_lint }}
       run_advisories: ${{ steps.filter.outputs.run_advisories }}
@@ -53,6 +54,7 @@ jobs:
       run_solver_diff: ${{ steps.filter.outputs.run_solver_diff }}
       run_native_diff: ${{ steps.filter.outputs.run_native_diff }}
       run_decode_diff: ${{ steps.filter.outputs.run_decode_diff }}
+      run_qemu_diff: ${{ steps.filter.outputs.run_qemu_diff }}
       run_loader_fixtures: ${{ steps.filter.outputs.run_loader_fixtures }}
       run_decomp_corpus: ${{ steps.filter.outputs.run_decomp_corpus }}
       run_verify_gate: ${{ steps.filter.outputs.run_verify_gate }}
@@ -74,6 +76,21 @@ jobs:
           lfs: false
           submodules: false
 
+      - name: Repository layout (ADR 0032)
+        run: |
+          python3 scripts/check/repo_layout.py --self-test
+          python3 scripts/check/repo_layout.py
+
+      # Always runs, docs-only changes included: the drift it catches is a
+      # crate, ADR or README section that code or docs added without the other.
+      - name: Documentation drift (crate map, ADR index, README editions)
+        run: python3 scripts/check/doc_drift.py
+
+      # Also always on: a workflow without `concurrency`, or a manifest dependabot
+      # does not watch, is added by a change that touches neither the code nor the docs.
+      - name: CI hygiene (workflow concurrency, dependabot coverage)
+        run: python3 scripts/check/ci_hygiene.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -91,20 +108,66 @@ jobs:
         shell: bash
         run: python3 scripts/ci/select_affected_crates.py < "$RUNNER_TEMP/fission-changed-paths.txt" >> "$GITHUB_OUTPUT"
 
+  # Only fan out a shared debug CLI when both consumers are selected.
+  # A docs-only or smoke-only run keeps its original local build path.
+  # Do not substitute quick-release: debug and optimized runtime checks
+  # deliberately exercise different codegen profiles.
+  debug-cli:
+    name: Debug CLI (Linux, shared)
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.run_doc_checks == 'true'
+      && needs.changes.outputs.run_cli_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: ./.github/actions/setup-utils
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: fission-shared-debug-cli-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build and seal the debug CLI
+        run: |
+          set -euo pipefail
+          cargo build --locked -p fission-cli
+          mkdir -p "$RUNNER_TEMP/shared-debug-cli"
+          cp target/debug/fission_cli "$RUNNER_TEMP/shared-debug-cli/fission_cli"
+          python3 scripts/ci/shared_debug_cli.py seal "$RUNNER_TEMP/shared-debug-cli"
+      - name: Publish this run's debug CLI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fission-debug-cli-${{ github.sha }}
+          path: ${{ runner.temp }}/shared-debug-cli/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   doc-checks:
     name: Documentation examples and schemas
-    needs: [changes]
-    if: needs.changes.outputs.run_doc_checks == 'true'
+    needs: [changes, debug-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.run_doc_checks == 'true'
+      && (needs.changes.outputs.run_cli_smoke != 'true' || needs.debug-cli.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
+      SHARED_DEBUG_CLI: ${{ needs.changes.outputs.run_cli_smoke == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Reject new documentation warnings
@@ -116,18 +179,28 @@ jobs:
             base="$(git rev-parse HEAD)"
           fi
           python scripts/ci/check_docs.py --base "$base"
+      # A docs-only change skips the pass-gate job, which runs this for code
+      # changes; run it here too so editing the spec alone is checked.
+      - name: Phase spec anchors (docs-only changes)
+        run: python3 scripts/check/phase_spec_anchors.py
       - uses: ./.github/actions/setup-utils
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: env.SHARED_DEBUG_CLI != 'true'
         with:
           toolchain: stable
       # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.SHARED_DEBUG_CLI != 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build local debug CLI
+        if: env.SHARED_DEBUG_CLI != 'true'
+        run: cargo build --locked -p fission-cli
+      - uses: ./.github/actions/download-shared-debug-cli
+        if: env.SHARED_DEBUG_CLI == 'true'
       - name: Run documentation examples and validate JSON schemas
         run: |
           set -euo pipefail
-          cargo build --locked -p fission-cli
           python scripts/ci/check_docs.py --cli target/debug/fission_cli
           python scripts/ci/check_contract_schemas.py target/debug/fission_cli
 
@@ -157,11 +230,40 @@ jobs:
       # The defect-evidence- prefix is what the Sentry defect reporter downloads.
       - name: Preserve a replayable mismatch
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: defect-evidence-replay-witness
           path: replay-witness.json
           if-no-files-found: ignore
+
+  # The spec edits live as an ordered patch series (scripts/sleigh/patches.toml); applied to
+  # the pristine upstream snapshot in git history it must give back the checked-in specs.
+  sleigh-series:
+    name: SLEIGH patch series replay
+    needs: [changes]
+    if: needs.changes.outputs.run_sleigh_series == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # Main only; pull requests and merge candidates restore main's entry.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Replay the series on the pristine specs
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile quick-release -p fission-slacomp
+          python3 scripts/sleigh/patch_series.py replay
 
   # Step 1: Security & Lint
   security-check:
@@ -217,7 +319,17 @@ jobs:
           set -euo pipefail
           cargo clippy --locked --all-targets \
             -p fission-dynamic -p fission-cli -p fission-util -p fission-core -p fission-decompiler \
+            -p fission-mcp \
             -- -D warnings -A clippy::style -A clippy::complexity
+      - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
+        with:
+          tool: nextest
+      - name: fission-mcp Windows process-tree tests
+        # Job Object timeout coverage is cfg(windows)-only; Linux jobs never run it.
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p fission-mcp
 
   # scripts/ci-only / scripts-only: syntax + owner boundary scripts (no cargo test matrix)
   script-checks:
@@ -247,9 +359,6 @@ jobs:
 
       - name: Verification oracle calibration tests
         run: python3 -m unittest discover -s scripts/test -p 'test_*.py'
-
-      - name: RE-friction loop gate and cluster tests
-        run: python3 -m unittest discover -s scripts/repipe -p 'test_*.py'
 
       - name: Install actionlint
         if: needs.changes.outputs.run_actionlint == 'true'
@@ -289,8 +398,14 @@ jobs:
           chmod +x scripts/check/owner_boundaries.sh
           ./scripts/check/owner_boundaries.sh
 
+      - name: x86 register literal ratchet (zero x86 fallback)
+        run: python3 scripts/test/x86_fallback_literals.py
+
       - name: Resource path literal guard (ADR 0022)
         run: bash scripts/test/check_resource_path_literals.sh
+
+      - name: Phase spec anchors (docs/architecture/PHASES.md)
+        run: python3 scripts/check/phase_spec_anchors.py
 
       # CI-only PRs also exercise this shallow-checkout comparison.
       - name: Collect PR changes for scoped gates
@@ -341,8 +456,9 @@ jobs:
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
-      # 2 for large sets including fission-cli (select_affected_crates.py).
-      partitions: ${{ needs.changes.outputs.test_partitions == '2' && 2 || 1 }}
+      # 2 with fission-cli, 3 by package when the set is also large
+      # (select_affected_crates.py).
+      partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}
       evidence_name: linux
 
   # Native debugger tests are feature-gated and exercise OS process control.
@@ -360,15 +476,20 @@ jobs:
       profile: debug
       evidence_name: linux-debugger
 
-  # Smoke builds its own CLI and PE fixture; no artifacts from test-linux.
-  # Keep both lanes required in CI Summary, but do not serialize them.
+  # PE smoke always builds its fixture; reuse only the exact debug CLI
+  # when the documentation lane also needs it, never a nextest binary.
   cli-smoke-linux:
     name: CLI Smoke (Linux · PE sample)
-    needs: [changes]
-    if: needs.changes.outputs.run_cli_smoke == 'true'
+    needs: [changes, debug-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.run_cli_smoke == 'true'
+      && (needs.changes.outputs.run_doc_checks != 'true' || needs.debug-cli.result == 'success')
     uses: ./.github/workflows/reusable-cli-smoke.yml
     with:
       profile: debug
+      shared_debug_cli: ${{ needs.changes.outputs.run_doc_checks == 'true' }}
 
   # The fission-wasm module: build it for wasm32-wasip1 and drive it under
   # node's WASI with no files to read (crates/fission-wasm/README.md). Fails
@@ -422,7 +543,7 @@ jobs:
             target/wasm32-wasip1/quick-release/fission_wasm.wasm \
             crates/fission-dir/fixtures/ground_truth_fixture.elf \
             crates/fission-loader/fixtures/go_hello_linux_amd64.elf \
-            crates/fission-emulator/testdata/compress_o2_stripped.elf
+            crates/fission-emulator/fixtures/compress_o2_stripped.elf
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         run: sccache --show-stats || true
@@ -437,7 +558,7 @@ jobs:
     uses: ./.github/workflows/reusable-run-tests.yml
     with:
       os: macos-latest
-      crates: "fission-midend-structuring,fission-pcode,fission-loader"
+      crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader"
       profile: debug
       evidence_name: macos
 
@@ -468,6 +589,13 @@ jobs:
     uses: ./.github/workflows/reusable-premerge.yml
     with:
       suite: decode-diff
+
+  qemu-diff:
+    needs: [changes]
+    if: needs.changes.outputs.run_qemu_diff == 'true'
+    uses: ./.github/workflows/reusable-premerge.yml
+    with:
+      suite: qemu-diff
 
   # One Linux `fission_cli` per run for every job that only runs it: the
   # fixture smokes and the verify gate used to compile the same release CLI
@@ -510,7 +638,7 @@ jobs:
         run: cargo build --locked --profile quick-release -p fission-cli
       - name: Keep the CLI for this run's jobs
         if: github.event_name != 'push'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fission-cli-linux-x64
           path: target/quick-release/fission_cli
@@ -692,9 +820,11 @@ jobs:
 
   # Report-only, not part of CI Summary: what a Rust change does to decompile
   # cost (instructions executed) and, for decompiler changes, to output.
-  # It holds a runner for ~40 min, so it runs only for decompiler changes or a
-  # PR labelled `type:performance` (label before pushing: a re-run replays the
-  # old payload, so a later label needs a new push), and only after the
+  # It holds a runner for ~40 min, so it runs only for decompiler changes on a
+  # PR that is not a draft (marking it ready starts a run; 17 of 60 runs of
+  # 2026-12-20/22 were on drafts), or on any PR labelled `type:performance`,
+  # drafts included (label before pushing: a re-run replays the old payload,
+  # so a later label needs a new push), and only after the
   # required Linux tests pass, so required jobs claim runners first. On
   # 2026-11-24 it was 10-11 of 24 running jobs while required jobs queued.
   # The base is the merge ref's first parent, chosen in the reusable workflow,
@@ -708,7 +838,7 @@ jobs:
       github.event_name == 'pull_request'
       && needs.changes.outputs.run_tests == 'true'
       && needs.test-linux.result == 'success'
-      && (needs.changes.outputs.run_decomp_corpus == 'true'
+      && ((needs.changes.outputs.run_decomp_corpus == 'true' && !github.event.pull_request.draft)
           || contains(github.event.pull_request.labels.*.name, 'type:performance'))
     uses: ./.github/workflows/reusable-base-head.yml
     permissions:
@@ -739,8 +869,10 @@ jobs:
     needs:
       [
         changes,
+        debug-cli,
         doc-checks,
         replay-checks,
+        sleigh-series,
         security-check,
         lint-format,
         lint-windows,
@@ -755,6 +887,7 @@ jobs:
         solver-diff,
         native-diff,
         decode-diff,
+        qemu-diff,
         release-cli,
         loader-fixtures,
         loader-fixtures-macos,
@@ -807,8 +940,10 @@ jobs:
           }
 
           FAILED=0
+          require_if "${{ needs.changes.outputs.run_doc_checks == 'true' && needs.changes.outputs.run_cli_smoke == 'true' }}" "Debug CLI (shared)" "${{ needs.debug-cli.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_doc_checks }}" "Documentation examples and schemas" "${{ needs.doc-checks.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_replay_checks }}" "Native fixture replay and Python port" "${{ needs.replay-checks.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_sleigh_series }}" "SLEIGH patch series replay" "${{ needs.sleigh-series.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_security }}" "Security" "${{ needs.security-check.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_lint }}" "Lint/format" "${{ needs.lint-format.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_lint }}" "Lint (Windows)" "${{ needs.lint-windows.result }}" || FAILED=1
@@ -824,6 +959,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_solver_diff }}" "solver-diff" "${{ needs.solver-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_native_diff }}" "native-diff" "${{ needs.native-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decode_diff }}" "decode-diff" "${{ needs.decode-diff.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_qemu_diff }}" "qemu-diff" "${{ needs.qemu-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures" "${{ needs.loader-fixtures.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures-macos" "${{ needs.loader-fixtures-macos.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1

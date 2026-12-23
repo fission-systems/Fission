@@ -35,6 +35,7 @@ impl AddressCfgSnapshot {
             return Err(CfgError::NoEntryPoint);
         }
 
+        let space_numbering = crate::space::PcodeSpaceNumbering::detect(func);
         let block_starts = func
             .blocks
             .iter()
@@ -77,7 +78,7 @@ impl AddressCfgSnapshot {
             for op in &block.ops {
                 match op.opcode {
                     PcodeOpcode::Branch => {
-                        if let Some(target) = branch_target(op)
+                        if let Some(target) = branch_target(op, space_numbering)
                             && known_starts.contains(&target)
                         {
                             snapshot.edges.push(AddressEdge {
@@ -87,7 +88,7 @@ impl AddressCfgSnapshot {
                         }
                     }
                     PcodeOpcode::CBranch => {
-                        if let Some(target) = branch_target(op)
+                        if let Some(target) = branch_target(op, space_numbering)
                             && known_starts.contains(&target)
                         {
                             snapshot.edges.push(AddressEdge {
@@ -176,10 +177,10 @@ impl AddressCfgSnapshot {
     }
 }
 
-fn branch_target(op: &crate::PcodeOp) -> Option<u64> {
+fn branch_target(op: &crate::PcodeOp, numbering: crate::space::PcodeSpaceNumbering) -> Option<u64> {
     op.inputs
         .first()
-        .and_then(crate::block_cfg::branch_target_address)
+        .and_then(|vn| crate::block_cfg::branch_target_address(vn, numbering))
 }
 
 #[cfg(test)]

@@ -32,10 +32,24 @@ pub struct MachineFlow {
     /// Direct jumps to an address outside the function: tail calls. The
     /// callee's return is this function's return.
     pub tail_jumps: BTreeSet<u64>,
+    /// The subset of [`Self::tail_jumps`] that is a *conditional* jump, with the
+    /// address it jumps to. Such a site is a tail call only on the runs where
+    /// the jump is taken; on the others execution goes on in this function.
+    pub conditional_exits: BTreeMap<u64, u64>,
+    /// Call sites whose p-code has non-flow work before its `CALL` op
+    /// (parallel packet siblings, named flow sections): a stub must let the
+    /// instruction run up to the call op instead of stopping before it.
+    pub prefix_calls: BTreeSet<u64>,
     /// The start of every instruction the decode reached. Execution anywhere
     /// else -- a switch case the single decode did not resolve, an indirect
     /// tail jump -- is code the stubs know nothing about.
     pub instructions: BTreeSet<u64>,
+    /// Delay-slot byte range `(start, end)` for each stubbed call or tail jump
+    /// whose instruction carries one (MIPS/SPARC/SH/...). A stub intercepts
+    /// the call before its p-code runs, so the driver executes the delay-slot
+    /// instruction first: arguments and side effects placed in the slot are
+    /// part of the call, not skipped with the link/return setup.
+    pub delay_slots: BTreeMap<u64, (u64, u64)>,
     /// The first machine operation that moves FP/vector state across the
     /// function boundary under the binary's ABI: a read of an FP/vector
     /// argument register before the function writes it, or a write of an
@@ -55,6 +69,20 @@ pub struct MachineFlow {
 /// stack adjustment a stub cannot know. A call missing from the list runs its
 /// real callee on one side only, and a call wrongly taken for no-return ends
 /// the run early and hides everything after it -- either can pass a wrong tree.
+/// The decoded instruction that resumes after a call at `next`: `next`
+/// itself normally, or the instruction after a delay slot (MIPS/SPARC) when
+/// the call's delay-slot instruction is folded into the call's p-code and not
+/// listed as its own decoded instruction.
+fn call_continuation(next: u64, instructions: &BTreeSet<u64>) -> Option<u64> {
+    if instructions.contains(&next) {
+        return Some(next);
+    }
+    instructions
+        .range(next.saturating_add(1)..next.saturating_add(9))
+        .next()
+        .copied()
+}
+
 pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     if !binary.is_64bit && binary.format.to_ascii_uppercase().contains("PE") {
         bail!("32-bit PE: a stubbed __stdcall callee would leave its arguments on the stack");
@@ -114,8 +142,22 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         .map(|insn| insn.address)
         .collect();
     let mut calls = BTreeMap::new();
+    let mut prefix_calls = BTreeSet::new();
     let mut tail_jumps = BTreeSet::new();
+    let mut conditional_exits = BTreeMap::new();
+    let mut delay_slots = BTreeMap::new();
     for insn in &decoded.instructions {
+        let flow_len = decoded
+            .instruction_lengths
+            .get(&insn.address)
+            .copied()
+            .unwrap_or(insn.length as u64);
+        let delay_slot = (flow_len > insn.length as u64).then(|| {
+            (
+                insn.address.wrapping_add(insn.length as u64),
+                insn.address.wrapping_add(flow_len),
+            )
+        });
         match insn.flow_kind {
             DecodedFlowKind::Call => {
                 let proven_no_return = noreturn_sites.contains(&insn.address)
@@ -125,8 +167,8 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                 let next = insn.address.wrapping_add(insn.length as u64);
                 let continuation = if proven_no_return {
                     None
-                } else if instructions.contains(&next) {
-                    Some(next)
+                } else if let Some(continuation) = call_continuation(next, &instructions) {
+                    Some(continuation)
                 } else {
                     bail!(
                         "call at {:#x}: its continuation was not decoded, and nothing proves \
@@ -135,6 +177,12 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     );
                 };
                 calls.insert(insn.address, continuation);
+                if insn.deferred_call_prefix {
+                    prefix_calls.insert(insn.address);
+                }
+                if let Some(slot) = delay_slot {
+                    delay_slots.insert(insn.address, slot);
+                }
             }
             DecodedFlowKind::Jump => {
                 if insn
@@ -142,6 +190,18 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     .is_some_and(|target| !instructions.contains(&target))
                 {
                     tail_jumps.insert(insn.address);
+                    if let Some(slot) = delay_slot {
+                        delay_slots.insert(insn.address, slot);
+                    }
+                }
+            }
+            DecodedFlowKind::ConditionalJump => {
+                if let Some(target) = insn
+                    .direct_target
+                    .filter(|target| !instructions.contains(target))
+                {
+                    tail_jumps.insert(insn.address);
+                    conditional_exits.insert(insn.address, target);
                 }
             }
             _ => {}
@@ -151,8 +211,11 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(&decoded.function, &abi));
     Ok(MachineFlow {
         calls,
+        prefix_calls,
         tail_jumps,
+        conditional_exits,
         instructions,
+        delay_slots,
         fp_boundary_site,
     })
 }
@@ -657,5 +720,19 @@ mod fp_boundary_tests {
             fp_return_written_unread(&written_then_returned, &[XMM0]),
             Some(0x4020)
         );
+    }
+}
+
+#[cfg(test)]
+mod call_continuation_tests {
+    use super::*;
+
+    #[test]
+    fn delay_slot_call_continuation_resumes_after_the_slot() {
+        let instructions: BTreeSet<u64> = [0x2026c, 0x20274, 0x20278].into_iter().collect();
+        assert_eq!(call_continuation(0x20270, &instructions), Some(0x20274));
+        assert_eq!(call_continuation(0x20274, &instructions), Some(0x20274));
+        let no_continuation: BTreeSet<u64> = [0x2026c].into_iter().collect();
+        assert_eq!(call_continuation(0x20270, &no_continuation), None);
     }
 }

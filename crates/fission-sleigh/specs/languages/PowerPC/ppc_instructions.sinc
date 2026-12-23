@@ -1265,11 +1265,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 #	fp_xx = fp_xx | fp_fi;
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc3e0000000000000:8;
-	local fi_g:1 = fB f>= 0x43e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc3e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
+	fD = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 #fctid. fr0,fr0	0xfc 00 06 5d
 :fctid. fD,fB	is $(NOTVLE) & OP=63 & fD & BITS_16_20=0 & fB & XOP_1_10=814 & Rc=1
@@ -1282,11 +1283,12 @@
 	setSummaryFPSCR();
 	cr1flags();
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc3e0000000000000:8;
-	local fi_g:1 = fB f>= 0x43e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc3e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
+	fD = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 #fctidz fr0,fr0	0xfc 00 06 5e
 :fctidz fD,fB	is $(NOTVLE) & OP=63 & fD & BITS_16_20=0 & fB & XOP_1_10=815 & Rc=0
@@ -1330,11 +1332,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	fp_xx = fp_xx | fp_fi;
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc1e0000000000000:8;
-	local fi_g:1 = fB f>= 0x41e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc1e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
+	local intres:4 = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 #fctiw. fr0,fr0	0xfc 00 00 1d
@@ -1348,11 +1351,12 @@
 	setSummaryFPSCR();
 	cr1flags();
 	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
-	local fi_l:1 = fB f< 0xc1e0000000000000:8;
-	local fi_g:1 = fB f>= 0x41e0000000000000:8;
-	local fi_n:1 = nan(fB);
+	local fi_r:8 = round_to_integral(fB, (fp_rn0 << 1) | fp_rn1);
+	local fi_l:1 = fi_r f< 0xc1e0000000000000:8;
+	local fi_g:1 = fi_r f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fi_r);
 	local fi_i:1 = !(fi_n || fi_l || fi_g);
-	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
+	local intres:4 = (trunc(fi_r) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 #fctiwz fr0,fr0	0xfc 00 00 1e
@@ -1434,8 +1438,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = tmp f+ fB;
+	fD = fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1454,8 +1457,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = tmp f+ fB;
+	fD = fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1475,8 +1477,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1496,8 +1497,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1529,8 +1529,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = tmp f- fB;
+	fD = fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1549,9 +1548,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
-	fD = float2float(tmp2);
+	fD = fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1571,8 +1568,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1592,8 +1588,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1679,8 +1674,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = f- (tmp f+ fB);
+	fD = f- fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1699,8 +1693,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = f- (tmp f+ fB);
+	fD = f- fused_multiply_add(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1720,8 +1713,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1741,8 +1733,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f+ fB);
+	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1763,8 +1754,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	fD = f- (tmp f- fB);
+	fD = f- fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1783,9 +1773,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
-	fD = f- float2float(tmp2);
+	fD = f- fused_multiply_sub(fA, fC, fB);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1805,8 +1793,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -1826,8 +1813,7 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	tmp:8 = fA f* fC;
-	tmp2:4 = float2float(tmp f- fB);
+	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	fD = f- float2float(tmp2);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
@@ -2126,16 +2112,15 @@
 {
 	D = *:8(dPlusRaOrZeroAddress);
 }
-
-##ldarx r0,r0,r0	 0x7c 00 00 a8
-#:ldarx T,RA_OR_ZERO,B	is $(NOTVLE) & OP=31 & T & RA_OR_ZERO & B & XOP_1_10=84 & TX
-#{
-#	ea = RA_OR_ZERO+B;
-#	RESERVE = 1;
-#	RESERVE_ADDRSS = ea;
-#	T = *:8(ea);
-#}
-
+@ifndef IS_ISA
+#ldarx r0,r0,r0	 0x7c 00 00 a8
+:ldarx D,RA_OR_ZERO,B	is OP=31 & D & RA_OR_ZERO & B & XOP_1_10=84 & BIT_0=0
+{
+	ea:$(REGISTER_SIZE) = RA_OR_ZERO+B;
+	RESERVE = 1;
+	D = *:8(ea);
+}
+@endif
 #ldu	r0,8(r2)	0xe8 02 00 09
 :ldu	D,dsPlusRaAddress	is $(NOTVLE) & OP=58 & D & dsPlusRaAddress & A & BITS_0_1=1
 {
@@ -2244,8 +2229,13 @@
 :lhbrx D,RA_OR_ZERO,B 	is OP=31 & D & RA_OR_ZERO & B & XOP_1_10=790 & BIT_0=0
 {
 	ea:$(REGISTER_SIZE) = RA_OR_ZERO+B;
+@if ENDIAN == "big"
 	tmp:$(REGISTER_SIZE) = zext(*:1(ea+1)) << 8;
 	D = tmp | zext(*:1(ea));
+@else
+	tmp:$(REGISTER_SIZE) = zext(*:1(ea)) << 8;
+	D = tmp | zext(*:1(ea+1));
+@endif
 }
 
 #lhz	r0,4(0)		0xa0 00 00 04
@@ -2301,8 +2291,7 @@ define pcodeop lswxOp;
 :lwarx D,RA_OR_ZERO,B	is OP=31 & D & RA_OR_ZERO & B & XOP_1_10=20 & BIT_0=0
 {
 	ea:$(REGISTER_SIZE) = RA_OR_ZERO+B;
-	#RESERVE = 1;
-	#RESERVE_ADDRSS:$(REGISTER_SIZE) = ea;
+	RESERVE = 1;
 @ifdef BIT_64
 	D = zext(*:4(ea));
 @else
@@ -2330,10 +2319,17 @@ define pcodeop lswxOp;
 :lwbrx D,RA_OR_ZERO,B 	is OP=31 & D & RA_OR_ZERO & B & XOP_1_10=534 & BIT_0=0
 {
 	ea:$(REGISTER_SIZE) = RA_OR_ZERO+B;
+@if ENDIAN == "big"
 	tmp1:$(REGISTER_SIZE) = zext(*:1(ea+3)) << 24;
 	tmp2:$(REGISTER_SIZE) = zext(*:1(ea+2)) << 16;
 	tmp3:$(REGISTER_SIZE) = zext(*:1(ea+1)) << 8;
 	D = tmp1 | tmp2 | tmp3 | zext(*:1(ea));
+@else
+	tmp1:$(REGISTER_SIZE) = zext(*:1(ea)) << 24;
+	tmp2:$(REGISTER_SIZE) = zext(*:1(ea+1)) << 16;
+	tmp3:$(REGISTER_SIZE) = zext(*:1(ea+2)) << 8;
+	D = tmp1 | tmp2 | tmp3 | zext(*:1(ea+3));
+@endif
 }
 #lwz	r0,4(0)		0x80 00 00 04
 #lwz	r0,4(r2)	0x80 02 00 04
@@ -3305,6 +3301,7 @@ CRM_val: crmval is CRM [crmval = CRM+0;] {export *[const]:1 crmval;}
 {
 	shiftCarry(S,SH);
 	A = S s>> SH;
+	cr0flags(A);
 }
 
 @endif
@@ -3462,10 +3459,12 @@ CRM_val: crmval is CRM [crmval = CRM+0;] {export *[const]:1 crmval;}
 :stdcx. S,RA_OR_ZERO,B 	is OP=31 & S & RA_OR_ZERO & B & XOP_1_10=214 & BIT_0=1
 {
 	EA:$(REGISTER_SIZE) = RA_OR_ZERO + B;
-	if (RESERVE == 0) goto inst_next;
-	*[ram]:8 EA = storeDoubleWordConditionalIndexed(S,RA_OR_ZERO,B);
-	# set when a stwcx. or stdcx. successfully completes
-	cr0flags(0:$(REGISTER_SIZE));
+	local performed:1 = RESERVE;
+	RESERVE = 0;
+	# CR0 = 0b00 || store_performed || XER[SO]
+	cr0 = (performed << 1) | (xer_so & 1);
+	if (performed == 0) goto inst_next;
+	*[ram]:8 EA = S;
 }
 
 #stdu r0,8(0)	0xf8 00 00 01	
@@ -3652,10 +3651,12 @@ define pcodeop stswxOp;
 :stwcx. S,RA_OR_ZERO,B 	is OP=31 & S & RA_OR_ZERO & B & XOP_1_10=150 & BIT_0=1
 {
 	EA:$(REGISTER_SIZE) = RA_OR_ZERO + B;
-	if (RESERVE == 0) goto inst_next;
-	*[ram]:4 EA = storeWordConditionalIndexed(S,RA_OR_ZERO,B);
-	# set when a stwcx. or stdcx. successfully completes
-	cr0flags(0:$(REGISTER_SIZE));
+	local performed:1 = RESERVE;
+	RESERVE = 0;
+	# CR0 = 0b00 || store_performed || XER[SO]
+	cr0 = (performed << 1) | (xer_so & 1);
+	if (performed == 0) goto inst_next;
+	*[ram]:4 EA = S:4;
 }
 
 #stwu r0,r0			0x94 00 00 00

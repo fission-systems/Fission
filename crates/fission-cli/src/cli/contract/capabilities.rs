@@ -201,6 +201,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "runtime",
+        category: "knowledge",
+        effects: &["read", "write"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "mcp",
         category: "contract",
         effects: &["read", "execute"],
@@ -223,12 +229,6 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         category: "verification",
         effects: &["read", "execute", "write"],
         feature_gate: Some("fuzz"),
-    },
-    CommandSemantics {
-        name: "quotient",
-        category: "verification",
-        effects: &["read", "execute"],
-        feature_gate: None,
     },
     CommandSemantics {
         name: "evidence",
@@ -389,6 +389,7 @@ fn resource_status_json() -> Value {
                 "path": sig.path,
                 "exists": sig.exists,
                 "fid_databases": sig.fid_databases,
+                "flirt_signatures": sig.flirt_signatures,
             })
         })
         .collect();
@@ -813,12 +814,9 @@ mod tests {
         };
         // `call` runs the function in the emulator; it does not inspect signatures.
         assert!(effects("call").contains(&"execute".to_string()));
-        assert!(effects("quotient").contains(&"execute".to_string()));
         assert!(effects("patch").contains(&"write".to_string()));
         assert!(effects("db").contains(&"write".to_string()));
         assert!(!effects("decomp").contains(&"execute".to_string()));
-        // clap marks `quotient` experimental; the catalog must not say supported.
-        assert_eq!(by_name("quotient")["support_status"], "experimental");
         assert_eq!(by_name("decomp")["support_status"], "supported");
         // Every effect is one of the three the contract names.
         for name in CANONICAL_SUBCOMMANDS {

@@ -72,6 +72,27 @@ fn op(
 }
 
 #[test]
+fn trailing_short_instruction_decision_probe_zero_fills_past_the_slice() {
+    let frontend = RuntimeSleighFrontend::new_for_language("StarCore:LE:32:SC140").unwrap();
+    // `RTS` is a 16-bit instruction at the end of the image. The StarCore
+    // decision tree still probes bit 24 before the leaf pattern is checked.
+    let decoded = frontend
+        .decode_single_no_pcode(&[0x71, 0x9f], 0x24, None)
+        .expect("RTS decodes at the end of the byte slice");
+    assert_eq!(decoded.instruction_text(), "rts");
+    assert_eq!(decoded.length, 2);
+
+    // A longer instruction whose remaining bytes are absent must not decode
+    // from the zero-filled probe bytes.
+    assert!(
+        frontend
+            .decode_single_no_pcode(&[0xff, 0x2b], 0x1e, None)
+            .is_err(),
+        "truncated BSR must not decode on zero padding"
+    );
+}
+
+#[test]
 fn runtime_instruction_address_advance_fails_on_overflow() {
     assert_eq!(checked_instruction_fallthrough(0x1000, 4).unwrap(), 0x1004);
     assert!(checked_instruction_fallthrough(u64::MAX, 1).is_err());
@@ -607,6 +628,31 @@ fn powerpc_64_powerisa_lifts_iselgt_from_spec_template() {
             .expect("PPC64 iselgt should lift from .sla ConstructTpl");
         assert_eq!(length, 4, "{language}");
         assert!(!ops.is_empty(), "{language}");
+    }
+}
+
+/// The ISA variants take `ldarx` from `ppc_isa.sinc`, which records the
+/// reservation's length and address; the classic `ldarx` in
+/// `ppc_instructions.sinc` must not replace it there.
+#[test]
+fn powerpc_64_powerisa_ldarx_records_the_reservation_length() {
+    for (language, bytes) in [
+        ("PowerPC:BE:64:A2ALT", [0x7c, 0x64, 0x28, 0xa8]),
+        ("PowerPC:LE:64:A2ALT", [0xa8, 0x28, 0x64, 0x7c]),
+    ] {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language(language).expect("PPC64 PowerISA runtime");
+        let (ops, length) = frontend
+            .decode_and_lift_with_len(&bytes, 0x1000)
+            .expect("PPC64 ldarx should lift from .sla ConstructTpl");
+        assert_eq!(length, 4, "{language}");
+        assert!(
+            ops.iter().any(|op| op
+                .inputs
+                .first()
+                .is_some_and(|input| input.is_constant && input.constant_val == 8)),
+            "{language}: RESERVE_LENGTH = 8 is missing: {ops:?}"
+        );
     }
 }
 
@@ -1432,6 +1478,77 @@ fn cfg_blocks_preserve_terminal_return_delay_slot_and_internal_cbranch() {
 }
 
 #[test]
+fn cfg_blocks_with_hosts_preserve_delay_slot_emitted_before_branch_and_at_block_start() {
+    // Models MIPS `j` / SPARC `ba` where the delay-slot op (at host + 4) is
+    // emitted BEFORE any op carrying the host PC:
+    //   block 0 (0x200): CBranch -> 0x218
+    //   block 1 (0x208): [0x20c delay slot] Copy r2 <- 7; [0x208 host] Branch -> 0x218
+    //   block 2 (0x210): [0x214 delay slot] Copy r2 <- 9; [0x210 host] Branch -> 0x218
+    //   block 3 (0x218): Return
+    // Without host addresses, both delay-slot ops are dropped (and at block
+    // start, 0x214 would even follow block 1's 0x208 terminator).
+    let ram = |offset: u64| Varnode {
+        space_id: 3,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ops = vec![
+        op(
+            0,
+            0x200,
+            PcodeOpcode::CBranch,
+            None,
+            vec![ram(0x210), var(0x20, 1)],
+        ),
+        op(
+            1,
+            0x20c,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![Varnode::constant(7, 4)],
+        ),
+        op(2, 0x208, PcodeOpcode::Branch, None, vec![ram(0x218)]),
+        op(
+            3,
+            0x214,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![Varnode::constant(9, 4)],
+        ),
+        op(4, 0x210, PcodeOpcode::Branch, None, vec![ram(0x218)]),
+        op(5, 0x218, PcodeOpcode::Return, None, vec![var(0x08, 4)]),
+    ];
+    let host_addresses = vec![0x200, 0x208, 0x208, 0x210, 0x210, 0x218];
+    let reachable = vec![0x200, 0x208, 0x210, 0x218];
+    let lengths = BTreeMap::from([(0x200, 8u64), (0x208, 8u64), (0x210, 8u64), (0x218, 4u64)]);
+    let blocks = build_cfg_blocks_with_hosts(
+        0x200,
+        &reachable,
+        &lengths,
+        ops,
+        &host_addresses,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &InstructionCfgHints::default(),
+    );
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert_eq!(blocks[1].start_address, 0x208);
+    assert_eq!(
+        blocks[1].ops.iter().map(|o| o.address).collect::<Vec<_>>(),
+        vec![0x20c, 0x208],
+        "delay slot before unconditional branch must stay in block 1"
+    );
+    assert_eq!(blocks[2].start_address, 0x210);
+    assert_eq!(
+        blocks[2].ops.iter().map(|o| o.address).collect::<Vec<_>>(),
+        vec![0x214, 0x210],
+        "delay slot at block entry must stay in block 2, not leak into block 1"
+    );
+}
+
+#[test]
 fn cfg_blocks_split_instruction_local_relative_unconditional_target() {
     let ops = vec![
         op(
@@ -1557,6 +1674,61 @@ fn mips32_be_branch_reports_its_delay_slot_bytes() {
         .expect("MIPS32 BE addu lifts");
     assert_eq!(length, 4);
     assert_eq!(details.delay_slot_bytes, 0);
+}
+
+/// A delayed instruction's `inst_next` is the address after its delay slot
+/// (Ghidra `ParserContext::naddr`), not the delay-slot instruction itself.
+#[test]
+fn mips_jal_links_past_its_delay_slot() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("MIPS:LE:32:default").expect("MIPS32 LE runtime");
+    // jal 0x100020 ; addiu a2, a2, 1 (delay slot)
+    let words: [u32; 2] = [0x0c04_0008, 0x24c6_0001];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (ops, _, _) = frontend
+        .decode_and_lift_with_context_override(&bytes, 0x100000, None)
+        .expect("MIPS jal lifts");
+    assert!(
+        ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && op.inputs[0] == Varnode::constant(0x100008, 4)
+        }),
+        "jal must link to the instruction after its delay slot (0x100008): {ops:?}"
+    );
+}
+
+/// SPARC spells a call as `call target; if (didrestore == 0) goto inst_next;
+/// return [o7]`. Even though a guarded RETURN is the strongest flow op, the
+/// instruction is a call with fall-through after its delay slot: decoding a
+/// function does not stop at it.
+#[test]
+fn sparc_call_is_a_call_whose_fallthrough_is_past_the_delay_slot() {
+    let frontend = RuntimeSleighFrontend::new_for_language("sparc:BE:64:default")
+        .expect("SPARC V9 64 runtime");
+    // call 0x100020 ; nop (delay slot) ; add %o1, %o0, %o0
+    let words: [u32; 3] = [0x4000_0008, 0x0100_0000, 0x9002_4008];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let decoded = frontend
+        .decode_window(&bytes, 0x100000, 1)
+        .expect("SPARC call decodes");
+    assert_eq!(
+        decoded[0].flow_kind,
+        crate::runtime::DecodedFlowKind::Call,
+        "{:?}",
+        decoded[0]
+    );
+    let func = frontend
+        .lift_raw_pcode_function(&bytes, 0x100000)
+        .expect("SPARC call lifts");
+    assert!(
+        func.blocks
+            .iter()
+            .flat_map(|block| block.ops.iter())
+            .any(|op| op.address == 0x100008),
+        "fallthrough after the call's delay slot must be decoded: {:?}",
+        func.blocks
+    );
 }
 
 #[test]
@@ -2049,6 +2221,35 @@ fn dalvik_base_lifts_nop_from_spec_template() {
             .decode_and_lift_with_len(&bytes, 0x0000)
             .unwrap_or_else(|e| panic!("{language} NOP lift: {e}"));
         assert!(len > 0, "{language} lift length must be positive");
+    }
+}
+
+/// A Dalvik register operand computes its offset (`reg = (n * 4) + 0x1000;
+/// export *[register]:4 reg`) and displays that number. The listing names the
+/// register, as the exported varnode does in Ghidra and as `dexdump` writes it.
+///
+/// Oracle: `dexdump -d` of `hello_038.dex` for the methods `add` (`add-int/2addr
+/// v0, v1`, `return v0`) and `loop`, whose bytes are used here.
+#[test]
+fn dalvik_register_operands_display_their_register_names() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("Dalvik:LE:32:DEX_Oreo").expect("Dalvik frontend");
+    for (bytes, text) in [
+        (&[0xb0u8, 0x10][..], "add_int_2addr v0,v1"),
+        (&[0x0f, 0x00][..], "return v0"),
+        (&[0x01, 0x01][..], "move v1,v0"),
+        (&[0x12, 0x22][..], "const_4 v2,0x2"),
+        (&[0xb0, 0x21][..], "add_int_2addr v1,v2"),
+        (&[0xd8, 0x00, 0x00, 0x01][..], "add_int_lit8 v0,v0,0x1"),
+    ] {
+        let (decoded, _, _, _) = frontend
+            .decode_instruction_and_lift_with_context_override(bytes, 0x1000, None)
+            .unwrap_or_else(|e| panic!("{bytes:02x?}: {e:#}"));
+        assert_eq!(
+            format!("{} {}", decoded.mnemonic, decoded.operands_text),
+            text,
+            "{bytes:02x?}"
+        );
     }
 }
 

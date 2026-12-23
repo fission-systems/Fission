@@ -9,7 +9,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_guest_futex.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_guest_futex.elf")
 }
 
 fn run_guest(path: &Path) -> Result<Emulator> {

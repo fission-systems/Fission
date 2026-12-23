@@ -33,7 +33,7 @@ const GUESTS: [&str; 6] = [
 
 fn build(fixture: &str, budget: u64, threaded: bool) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();

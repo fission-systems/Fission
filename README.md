@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
-  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
 **A binary analysis toolkit built for agents and scripts.**
@@ -11,7 +11,10 @@ ELF, PE and Mach-O · disassemble, decompile, emulate, fuzz and verify · a vers
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/fission-systems/Fission/total?color=7059F6)](https://github.com/fission-systems/Fission/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux_%7C_macOS_%7C_Windows_%7C_Android-informational)](https://github.com/fission-systems/Fission/releases/latest)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fission-systems/Fission/badge)](https://scorecard.dev/viewer/?uri=github.com/fission-systems/Fission)
 [![Try it in your browser](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
@@ -75,31 +78,39 @@ browser. Drop a small ELF or PE file, or open a bundled sample, to see its
 functions, the decompiled C and `verify`'s verdict. The file stays in the tab:
 nothing is uploaded, and only Fission's own emulator runs it.
 
+> **Untrusted binaries.** Fission treats input files as data: `call`, `sandbox`,
+> `fuzz` and `verify` run guest code only in its own emulator under an
+> instruction budget, not natively on the host, and `patch` writes a new file
+> instead of overwriting the original. Sample-handling rules are in
+> [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md); report
+> vulnerabilities privately per [`SECURITY.md`](SECURITY.md).
+
 ## Install
 
 All install options, with a picker for your platform:
 <https://fission-systems.dev/install/>
 
-**Homebrew** (macOS, Linux):
+- **Homebrew** (macOS, Linux): `brew install fission-systems/tap/fission-cli`
+- **Install script** (macOS, Linux, Android/Termux): `curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh`. Installs into `~/.local` and checks the download's SHA-256; `FISSION_PREFIX` changes the prefix and `FISSION_VERSION` pins a release tag.
+- **Release archives** (six targets below): unpack anywhere and run `bin/fission_cli`.
+- **Linux packages** (x86-64, arm64): `.deb` and `.rpm` from the [latest release](https://github.com/fission-systems/Fission/releases/latest); see below.
+- **Cargo** (source): `cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli`.
+- **Nix** (flakes, source): `nix run github:fission-systems/Fission -- --version` or `nix profile install github:fission-systems/Fission`.
 
-```bash
-brew install fission-systems/tap/fission-cli
-```
+**Release targets** on the [releases page](https://github.com/fission-systems/Fission/releases/latest):
 
-**Install script** (macOS, Linux, Android/Termux). Installs into `~/.local`
-and checks the download's SHA-256. `FISSION_PREFIX` changes the prefix;
-`FISSION_VERSION` pins a release tag.
+| Target | Archive / package |
+|---|---|
+| Linux x86-64 | `.tar.gz`; `fission-cli_amd64.deb`, `fission-cli.x86_64.rpm` |
+| Linux arm64 | `.tar.gz`; `fission-cli_arm64.deb`, `fission-cli.aarch64.rpm` |
+| Android arm64 (Termux) | `.tar.gz` or install script |
+| macOS Apple silicon | `.tar.gz`; Homebrew or install script |
+| macOS Intel | `.tar.gz`; Homebrew or install script |
+| Windows x64 | `.zip` |
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
-```
-
-**Release archives** for six targets are on the
-[releases page](https://github.com/fission-systems/Fission/releases/latest):
-Linux x86-64 and arm64, Android arm64 (Termux), macOS Apple silicon and Intel,
-Windows x64. Unpack one anywhere and run `bin/fission_cli`. From v0.8.0 the
-binary carries its resources. An older release finds `share/fission/` next to
-itself; on Android it cannot, so pass `--resource-root <prefix>/share/fission`.
+From v0.8.0 the binary carries its resources; pre-v0.8.0 notes are in
+[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#releases-before-v080).
+`fission_cli resources status` shows where the binary found its resources.
 
 **Linux packages**: releases after v0.5.0 attach a `.deb` and an `.rpm` for
 x86-64 and arm64 that install under `/usr` (glibc 2.35 or newer: Debian 12,
@@ -125,8 +136,7 @@ gh attestation verify fission-x86_64-unknown-linux-gnu.tar.gz --repo fission-sys
 
 Other channels and their status: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
-**Cargo** builds from source. From v0.8.0 the resources are compiled in; the
-tag still selects the release:
+**Cargo** builds from source; `TAG` selects the release:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
@@ -134,29 +144,11 @@ TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/l
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
 ```
 
-A tag before v0.8.0 also needs that release's resources:
-
-```bash
-mkdir -p ~/.cargo/share/fission
-curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
-  | tar -xz -C ~/.cargo/share/fission
-```
-
-**cargo binstall** downloads the release archive instead of compiling. Before
-v0.8.0 the resources come from the same `fission-resources.tar.gz` step as above:
+**cargo binstall** downloads the release archive instead of compiling:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
-
-**Nix** (flakes) builds from source:
-
-```bash
-nix run github:fission-systems/Fission -- --version
-nix profile install github:fission-systems/Fission
-```
-
-`fission_cli resources status` shows where the binary found its resources.
 
 ## Quick start
 
@@ -185,10 +177,18 @@ zig 0.15.2; any compiler works, and the addresses will differ):
 
 ```text
 $ fission_cli info hello
-║ Format:     ELF64                                          ║
-║ Arch:       x86 64-bit (default)                           ║
-║ Language:   x86:LE:64:default  /  gcc                      ║
-║ Entry:      0x10014b0                                      ║
+Binary information
+  Path:        hello
+  Format:      ELF64
+  Arch:        x86 64-bit (default)
+  Language:    x86:LE:64:default  /  gcc
+  Entry:       0x10014b0
+  Image Base:  0x1000000
+  Sections:    32
+  Functions:   5
+  IAT:         3
+  Imports:     5
+  Exports:     5
 
 $ fission_cli list hello
 Functions (5):
@@ -204,7 +204,7 @@ $ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
-        return (uint)((n - 1) * n >> 1) + n;
+        return (uint)((int)(n - 1) * (unsigned long long)(uint)n >> 1) + n;
     } else {
         return 0;
     }
@@ -214,6 +214,14 @@ int sum_to(int n)
 The compiler replaced the loop with a closed form, and the output says what the
 binary does, not what the source said. `decomp hello --all` decompiles every
 function, `disasm` shows the instructions.
+
+`verify` runs the decompiled C and the original machine code in Fission's
+emulator on the same inputs and compares the results:
+
+```text
+$ fission_cli verify hello --addr 0x10014e0 --tier ground-truth
+ground_truth: Equivalent { checked: 256 } (256/256 checked)
+```
 
 [`docs/CLI.md`](docs/CLI.md) covers every command, including cross-references,
 call graphs, patching, scripting, the emulator sandbox, debugging and
@@ -227,6 +235,30 @@ exit code (0 ok, 1 failed, 2 usage, 3 input, 4 partial, 5 timeout,
 
 ```bash
 fission_cli --contract v1 decomp hello --name sum_to --json
+```
+
+The full response of a command is one envelope; projecting its stable fields
+with `jq` leaves this:
+
+```bash
+$ fission_cli --contract v1 info hello --json | jq '{contract, command, ok, data}'
+{
+  "contract": "fission-cli/1",
+  "command": "info",
+  "ok": true,
+  "data": {
+    "arch": "x86_64",
+    "bits": 64,
+    "entry": "0x10014b0",
+    "exports": 5,
+    "format": "ELF64",
+    "functions": 5,
+    "image_base": "0x1000000",
+    "imports": 5,
+    "path": "hello",
+    "sections": 32
+  }
+}
 ```
 
 `fission_cli schema` prints the envelope's JSON Schema, `fission_cli schema
@@ -272,8 +304,11 @@ The MCP server is `fission_cli mcp`. Its tools are the CLI's production commands
 returns that envelope, so an agent gets the same answer the command line gives.
 `call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, under
 an instruction budget; `patch` writes a new file and never overwrites one. `debug`,
-`script`, `quotient` and the commands that edit the analysis database stay on the
-command line. To add only the server:
+`script` and the commands that edit the analysis database stay on the command
+line. `fission_cli mcp --tools static` serves only static inspection and
+decompilation, leaving out `verify`, `call`, `sandbox`, `fuzz` and `patch`, so no
+tool runs code from the binary, not even in the emulator, and none writes a file.
+To add only the server:
 
 ```bash
 claude mcp add fission -- fission_cli mcp
@@ -320,10 +355,28 @@ for installation options, the full API and examples.
 
 ## Supported formats
 
-ELF, PE and Mach-O, plus raw images (firmware, shellcode) with `--language`
-and `--base`. ELF x86-64, x86-32 and ARM32 and PE x64 and x86 are tested;
-AArch64 is also in the FreshBench corpus. Other architectures that Sleigh
-describes load and decompile on a best-effort basis. The measured matrix is in [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13).
+Fission loads ELF, PE and Mach-O binaries, plus raw images (firmware,
+shellcode) with `--language` and `--base`; `fission_cli languages` lists the
+SLEIGH language IDs accepted by `--language`. The measured matrix and its
+method are in [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13).
+
+| Container | Support |
+|---|---|
+| ELF | Loaded and analyzed |
+| PE | Loaded and analyzed |
+| Mach-O | Loaded and analyzed |
+| Raw image | Firmware and shellcode (`--language`, `--base`) |
+
+| Architecture support | Targets |
+|---|---|
+| Tested (1.0 promise) | ELF x86-64, x86-32, ARM32/Thumb; PE x64, x86 |
+| FreshBench corpus | ELF x86-64, x86-32, ARM32/Thumb, AArch64 |
+| Measured best-effort | ELF MIPS32 (BE/LE), PPC32, PPC64 LE, RISC-V 64; PE ARM64; Mach-O x86-64, arm64 |
+| Other SLEIGH architectures | Best-effort load and decompile |
+
+Best-effort means the architecture loads and decompiles in the measured probe;
+it is not a correctness promise. Correctness and emulator evidence is tracked
+separately in [`docs/EVALUATION.md`](docs/EVALUATION.md).
 
 ## How it works and how it is measured
 
@@ -360,12 +413,6 @@ Found decompiled C that does not do what the machine code does? [Break Fission](
 a confirmed case puts your name in the Hall of Fame.
 If Fission is useful to you, you can support it on [Patreon](https://www.patreon.com/c/Fissionsystem);
 everything stays free and open source either way.
-
-Thanks to [@cingxcong](https://github.com/cingxcong) for the Android arm64 (Termux) build ([#1458](https://github.com/fission-systems/Fission/pull/1458)).
-
-Fission reads untrusted binaries; sample handling rules are in
-[`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md), and
-vulnerabilities are reported privately per [`SECURITY.md`](SECURITY.md).
 
 ## License
 

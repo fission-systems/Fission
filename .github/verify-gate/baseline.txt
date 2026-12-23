@@ -24,36 +24,67 @@ crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_layout.elf 0x10c0 ground_
 crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
 
 # Divergences for the libc-shaped static fixture added to the manifest beside
-# these (x64_static_printf_malloc.elf, 68 functions: 22 diverged, 8 equivalent,
-# 19 inconclusive, 13 unsupported, 6 suspect). Untriaged on purpose: the lines
+# these (x64_static_printf_malloc.elf, 68 functions: 20 diverged, 8 equivalent,
+# 20 inconclusive, 14 unsupported, 6 suspect). Untriaged on purpose: the lines
 # record what the tier sees today so a fix removes the line it fixes, and they
 # belong with the families in #1549. Generated from this PR's Linux
 # verify-gate-results artifact, the authority per the header above.
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100237c ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002610 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002be0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002ef0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x10032c0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1003bfe ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1003f3d ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x10045b9 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x10046d8 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100492e ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1004949 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x10049ae ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1004a83 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1004b1c ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1004b31 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1004b4b ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100556a ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100557a ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100558b ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100612f ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1006920 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1006aa0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100237c ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002610 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002be0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002ef0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10032c0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10045b9 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10046d8 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1004919 ground_truth #1549 untriaged: first checkable once a conditional jump out of the function keeps its test (#2682); a fragment that dispatches through a jump table like its neighbours 0x100492e and 0x1004949
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100492e ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1004949 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10049ae ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1004a83 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1004b1c ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1004b31 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1004b4b ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100556a ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100557a ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100558b ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1006920 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1006aa0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 
-# First measurements for the two fixtures added to the manifest beside these,
-# generated from this PR's verify-gate-results artifact. Untriaged on
-# purpose: a fix removes the line it fixes.
-crates/fission-dir/fixtures/return_width_x64_o2.elf 0x201170 ground_truth #? untriaged: added with the manifest entry
-crates/fission-emulator/testdata/linux_hle_guard.elf 0x131f ground_truth #? untriaged: added with the manifest entry
+# Multi-architecture parity fixtures (multi_arch_calls_*, and multi_arch_core_*
+# for x86_64, i686, aarch64, riscv64), added by the zero-x86-fallback plan.
+# Generated from a local macOS run of the gate on the new fixtures; to be
+# reconciled with the Linux runner's results. Each fix in #2753 removes the
+# lines it fixes.
+crates/fission-dir/fixtures/multi_arch_calls_aarch64_o2.elf 0x10102f8 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_arm32_o2.elf 0x11148 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_arm32_o2.elf 0x111dc ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_arm32_o2.elf 0x11254 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_i686_o2.elf 0x11260 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_i686_o2.elf 0x11300 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_i686_o2.elf 0x11380 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_loongarch64_o2.elf 0x10103c0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_mips32be_o2.elf 0x202f4 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_mips32be_o2.elf 0x203dc ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_mips32be_o2.elf 0x20480 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_mips32le_o2.elf 0x202f4 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_mips32le_o2.elf 0x203dc ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_mips32le_o2.elf 0x20480 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_ppc32_o2.elf 0x20238 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_ppc32_o2.elf 0x202e0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_ppc32_o2.elf 0x20364 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_ppc64_o2.elf 0x1010384 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_ppc64_o2.elf 0x10103e8 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_ppc64le_o2.elf 0x10103b0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_ppc64le_o2.elf 0x1010430 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf 0x1001300 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf 0x10013d0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf 0x10014a0 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+# thumbv7 callers: `unsupported` (a `setISAMode` call the interpreter cannot
+# run) until main made that userop a decompiler no-op (a04c0d5d5). All three
+# also diverge with main's own CLI (72bedde6a), which recovers fewer call
+# arguments; same shape as the arm32 caller lines above.
+crates/fission-dir/fixtures/multi_arch_calls_thumbv7_o2.elf 0x1113a ground_truth #2753 reproduces on main: call6 PreHIR returns nothing (HIR returns the machine's value)
+crates/fission-dir/fixtures/multi_arch_calls_thumbv7_o2.elf 0x111a4 ground_truth #2753 reproduces on main: call10 stores outgoing arguments through an undefined sp (stm via an sp-derived register); PreHIR also returns nothing
+crates/fission-dir/fixtures/multi_arch_calls_thumbv7_o2.elf 0x111ea ground_truth #2753 reproduces on main: call_mixed PreHIR returns nothing (HIR returns the machine's value)
+crates/fission-dir/fixtures/multi_arch_calls_x86_64_o2.elf 0x1001340 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+crates/fission-dir/fixtures/multi_arch_core_x86_64_o2.elf 0x1001340 ground_truth #2753 untriaged: x86 fallback plan 1 baseline

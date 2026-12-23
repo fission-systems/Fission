@@ -448,7 +448,8 @@ fn fact_source(origin: Option<&str>) -> FactSource {
 
 fn confidence_for_source(source: FactSource) -> FactConfidence {
     match source {
-        FactSource::SectionTable
+        FactSource::ConstantPool
+        | FactSource::SectionTable
         | FactSource::ImportTable
         | FactSource::ExportTable
         | FactSource::DebugInfo
@@ -457,4 +458,30 @@ fn confidence_for_source(source: FactSource) -> FactConfidence {
         FactSource::StaticDiscovery => FactConfidence::Medium,
         FactSource::Unknown => FactConfidence::Low,
     }
+}
+
+/// The loader's constant-pool entries as canonical rows. The loader already
+/// sorts and de-duplicates them by `(space, token)`; the row ID is the
+/// position, so the table is canonical as built.
+pub(super) fn build_constant_pool(binary: &LoadedBinary) -> Vec<ConstantPoolRecord> {
+    binary
+        .pool_records
+        .iter()
+        .enumerate()
+        .map(|(index, row)| ConstantPoolRecord {
+            id: ConstantPoolId(index as u32),
+            space: row.space,
+            token: row.token,
+            kind: row.kind,
+            owner: row.owner.clone(),
+            name: row.name.clone(),
+            descriptor: row.descriptor.clone(),
+            value: row.value.clone(),
+            provenance: Provenance {
+                source: FactSource::ConstantPool,
+                confidence: confidence_for_source(FactSource::ConstantPool),
+                detail: None,
+            },
+        })
+        .collect()
 }

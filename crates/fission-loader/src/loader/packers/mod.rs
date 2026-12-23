@@ -7,11 +7,16 @@
 //! image from the packed bytes and never modifies the input.
 
 pub mod detect;
+pub mod emulated;
 pub mod upx;
 
 pub use detect::{
     PACKING_SCHEMA_VERSION, PackerIdentity, PackingReport, PackingSignal, PackingSignalKind,
     PackingVerdict, SectionEntropyFact, UnpackSupport, detect_packing,
+};
+pub use emulated::{
+    EMULATED_UNPACK_SCHEMA_VERSION, EmulatedRebuildError, EmulatedRegion, EmulatedUnpackResult,
+    MAX_IMPORT_NAME_LEN, ObservedImport, OepEvidence, derived_from_emulated,
 };
 
 use serde::Serialize;
@@ -32,6 +37,13 @@ pub struct UnpackProvenance {
     pub packed_size: u64,
     /// Size of the derived image Fission analyses instead.
     pub derived_size: u64,
+    /// Entry point the emulated stub transferred control to, when unwrapped
+    /// by emulation rather than statically.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oep: Option<u64>,
+    /// Guest instructions executed before the emulated OEP was reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions_executed: Option<u64>,
     /// What the rebuild could not restore exactly (e.g. resources, overlay).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
@@ -61,6 +73,8 @@ pub fn unpack_static(packed: &[u8]) -> Result<Option<DerivedImage>, upx::UpxErro
         packed_hash: fission_util::blake3::hash(packed).to_hex().to_string(),
         packed_size: packed.len() as u64,
         derived_size: bytes.len() as u64,
+        oep: None,
+        instructions_executed: None,
         limitations,
     };
     Ok(Some(DerivedImage { bytes, provenance }))
@@ -72,7 +86,7 @@ impl crate::loader::LoadedBinary {
     /// in `unpacked_from`, so no surface mistakes them for the file.
     pub fn from_derived_image(derived: DerivedImage, path: String) -> crate::prelude::Result<Self> {
         let mut binary = Self::from_bytes(derived.bytes, path)?;
-        binary.unpacked_from = Some(derived.provenance);
+        binary.unpacked_from = Some(std::sync::Arc::new(derived.provenance));
         Ok(binary)
     }
 }

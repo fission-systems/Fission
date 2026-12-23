@@ -60,6 +60,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
 
         frame.operand_extents.clear();
         frame.operand_extents.resize(target_len, None);
+        frame.context_commit_values.clear();
 
         // Fixed per constructor, so computed on its first walk and kept. A
         // failure is not kept: it is computed again here to report it.
@@ -164,8 +165,36 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         // on every constructor walk (the runtime decode hot path) just to
         // sidestep the borrow.
         let constructor = self.selection.constructor;
+        let capture_commit =
+            |this: &mut Self, commit: &crate::compiler::CompiledContextCommit| -> Result<()> {
+                let value =
+                    packed_context_word(this.context_register, commit.word_index)? & commit.mask;
+                this.context_commit_values.push(value);
+                Ok(())
+            };
+        let mut commit_cursor = 0usize;
+        while commit_cursor < constructor.context_commits.len()
+            && constructor.context_commits[commit_cursor].change_index == 0
+        {
+            capture_commit(self, &constructor.context_commits[commit_cursor])?;
+            commit_cursor += 1;
+        }
+        let mut applied_changes: u32 = 0;
         for change in &constructor.context_changes {
             self.apply_context_change(change)?;
+            applied_changes = applied_changes.saturating_add(1);
+            while commit_cursor < constructor.context_commits.len()
+                && constructor.context_commits[commit_cursor].change_index <= applied_changes
+            {
+                capture_commit(self, &constructor.context_commits[commit_cursor])?;
+                commit_cursor += 1;
+            }
+        }
+        // Commits whose recorded position exceeds the op list (only possible
+        // in a malformed artifact) still snapshot the final context.
+        while commit_cursor < constructor.context_commits.len() {
+            capture_commit(self, &constructor.context_commits[commit_cursor])?;
+            commit_cursor += 1;
         }
 
         for step in &constructor.constructor_template.decode_steps {
@@ -307,6 +336,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             operands,
             context_register: self.context_register,
             context_known_mask: self.context_known_mask,
+            context_commit_values: std::mem::take(&mut self.context_commit_values),
             absolute_offset,
             relative_length,
             length,

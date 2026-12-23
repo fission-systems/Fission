@@ -169,8 +169,10 @@
 # c.jalr d 00009002 0000f07f JSR (0, 0) 
 :c.jalr crd is crd & cop0001=0x2 & cop1315=0x4 & cop0206=0x0 & cop1212=0x1
 {
+	# Fission: read the target before ra is written (c.jalr ra)
+	local target:$(XLEN) = crd;
 	ra = inst_next;
-	call [crd];
+	call [target];
 }
 
 # c.jr d 00008002 0000f07f BRANCH (0, 0) 

@@ -46,6 +46,18 @@ pub trait OsEnvironment: Send + Sync {
     /// not a known stub (the emulator should treat this as a fatal error).
     fn resolve_stub(&self, binary: &LoadedBinary, magic_addr: u64) -> Option<String>;
 
+    /// Resolve `magic_addr` to `(module, symbol)` when the OS layer recorded
+    /// the module a stub was resolved from (Windows `LoadLibrary` +
+    /// `GetProcAddress`); defaults to the symbol alone.
+    fn describe_import_stub(
+        &self,
+        binary: &LoadedBinary,
+        magic_addr: u64,
+    ) -> Option<(Option<String>, String)> {
+        self.resolve_stub(binary, magic_addr)
+            .map(|symbol| (None, symbol))
+    }
+
     /// The half-open address range this environment's trampolines occupy.
     ///
     /// The run loop tests every PC against it, so it has to be somewhere the
@@ -56,6 +68,18 @@ pub trait OsEnvironment: Send + Sync {
     /// implementation learns which of the two it is looking at.
     fn magic_range(&self) -> (u64, u64) {
         (0xFFFF_FFF0_0000_0000, u64::MAX)
+    }
+
+    /// Called when an emulated unpack starts: put the image in the shape a
+    /// stub expects to read, and return the other addresses that stand for a
+    /// trampoline (address to trampoline), which a stub may copy into the
+    /// import slots it builds.
+    fn prepare_emulated_unpack(
+        &self,
+        _state: &mut MachineState,
+        _binary: &LoadedBinary,
+    ) -> Result<std::collections::BTreeMap<u64, u64>> {
+        Ok(Default::default())
     }
 
     /// Dispatch an HLE call for `func_name`.
@@ -75,6 +99,17 @@ pub trait OsEnvironment: Send + Sync {
     /// whose fault delivery is modelled says yes.
     fn delivers_fault_signals(&self) -> bool {
         false
+    }
+
+    /// Dispatch a guest illegal-instruction (`#UD`) trap if the OS delivers
+    /// exceptions (e.g. 32-bit Windows SEH `STATUS_ILLEGAL_INSTRUCTION`).
+    /// Returns `Some(handler_pc)` when control transferred into a handler.
+    fn dispatch_illegal_instruction(
+        &self,
+        _emu: &mut Emulator,
+        _fault_pc: u64,
+    ) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     /// Dispatch a Sleigh USEROP (`CallOther`) operation.
@@ -102,7 +137,7 @@ pub trait OsEnvironment: Send + Sync {
         // A no-op behind a warning is a wrong value the run never mentions.
         // Recording it is what lets a report say which of the userops a corpus
         // reaches are actually answered.
-        emu.metrics.note_unhandled_userop(userop_name);
+        emu.note_unanswered_userop(userop_name);
         Ok(HleResult::Continue)
     }
 
@@ -127,11 +162,26 @@ pub trait OsEnvironment: Send + Sync {
     }
 
     /// The content of a snapshot [`Self::capture_concolic_state`] produced,
-    /// as deterministic text, for tests that compare two machines. An
-    /// environment with private state overrides it; the default says only
-    /// that the snapshot is opaque.
+    /// as deterministic text, for tests that compare two machines. This is a
+    /// diagnostic description, not an equality contract. An environment with
+    /// private state overrides it; the default says only that the snapshot is
+    /// opaque.
     fn describe_concolic_state(&self, _snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
         "opaque".to_string()
+    }
+
+    /// Whether two captured OS snapshots are semantically equal.
+    ///
+    /// The default is fail-closed: an opaque snapshot has no proven equality
+    /// contract, so state-merging callers must not treat two independently
+    /// captured snapshots as interchangeable. Implementations that can prove
+    /// complete equality may override this.
+    fn concolic_states_equal(
+        &self,
+        _a: &(dyn std::any::Any + Send + Sync),
+        _b: &(dyn std::any::Any + Send + Sync),
+    ) -> bool {
+        false
     }
 
     /// Restore private OS-layer mutable state from a snapshot produced by
@@ -188,6 +238,10 @@ pub enum ProcessorUserop {
     Rdtsc,
     /// Zero one AArch64 data-cache block.
     DataCacheZero,
+    /// ARM CP15 c13,c0 thread-pointer read (TPIDRURO/TPIDRURW).
+    ReadThreadPointer,
+    /// ARM CP15 c13,c0 thread-pointer write.
+    WriteThreadPointer,
 
     // ── ARMv7-M system registers ────────────────────────────────────────────
     GetMainStackPointer,
@@ -234,6 +288,12 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         // divides by zero.
         "rdtsc" => Rdtsc,
         "DC_ZVA" => DataCacheZero,
+        "coproc_movefrom_User_RW_Thread_and_Process_ID"
+        | "coproc_movefrom_User_R_Thread_and_Process_ID"
+        | "coproc_movefrom_Privileged_only_Thread_and_Process_ID" => ReadThreadPointer,
+        "coproc_moveto_User_RW_Thread_and_Process_ID"
+        | "coproc_moveto_User_R_Thread_and_Process_ID"
+        | "coproc_moveto_Privileged_only_Thread_and_Process_ID" => WriteThreadPointer,
 
         "ExclusiveAccess" => ExclusiveAccessMark,
         "ExclusiveMonitorPass" | "hasExclusiveAccess" => ExclusiveMonitorPass,
@@ -286,6 +346,26 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
     })
 }
 
+/// Userops whose meaning belongs to one architecture, answered only there.
+///
+/// A name is not a meaning: `stop` is declared as a pcodeop by about twenty
+/// SLEIGH processors (RL78, HCS08/HCS12, 65816, S12Z, 78K0, Z8, 68000, Hexagon,
+/// CSKY, ...) and on most of them it is a low-power halt, not what it is on the
+/// EVM. So this is keyed on the language, and every other processor's `stop`
+/// stays unanswered (an error under `UnansweredUseropPolicy::Fail`) until its
+/// own semantics are modeled.
+///
+/// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
+///   marker with no operands and no output; the termination is the `return`
+///   that follows it, so there is nothing for the userop itself to do.
+fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str) -> bool {
+    if name == "stop" && emu.arch.name.starts_with("EVM:") {
+        emu.callother_result = 0;
+        return true;
+    }
+    false
+}
+
 /// Answer a processor userop. Returns whether it was one.
 ///
 /// The result, if the op has an output, is left in `emu.callother_result`.
@@ -300,6 +380,9 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// work queue if the deliberate silences are taken out of it.
 pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     use ProcessorUserop::*;
+    if answer_architecture_scoped_userop(emu, name) {
+        return true;
+    }
     let Some(op) = classify_processor_userop(name) else {
         return false;
     };
@@ -365,6 +448,12 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
         }
 
         DataCacheZero => crate::arch::aarch64::data_cache_zero(emu, arg(0)),
+
+        // ARM user-mode TLS pointer (`mrc/mcr p15, 0, Rd, c13, c0, {2,3}`).
+        // The guest's thread pointer is `%fs_base` in the shared CPU state; the
+        // ARM kernel exposes the same value as TPIDRURO to user mode.
+        ReadThreadPointer => emu.callother_result = emu.fs_base,
+        WriteThreadPointer => emu.fs_base = arg(0),
 
         ExclusiveAccessMark => {}
         ExclusiveMonitorPass => emu.callother_result = 1,

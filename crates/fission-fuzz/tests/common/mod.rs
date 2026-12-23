@@ -187,7 +187,7 @@ pub fn world() -> World {
     }
 }
 
-/// `tools/winsnap/snapimg.c`'s FSNP v1 file for `w`: a 64 KiB header, then
+/// `crates/fission-fuzz/fixtures/src/snapimg.c`'s FSNP v1 file for `w`: a 64 KiB header, then
 /// every region's bytes in table order.
 pub fn fsnp(w: &World) -> Vec<u8> {
     let mut d = vec![0u8; 1 << 16];

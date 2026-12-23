@@ -49,7 +49,7 @@ const LOOP: &[u8] = &[0x83, 0xC0, 0x01, 0x83, 0xE9, 0x01, 0xEB, 0xF8];
 fn emulator(code: &[u8], max_inst: u64) -> Emulator {
     // Only here to give the frontend a load spec to resolve x86-64 from.
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("committed fixture loads");
     let load_spec = binary.load_spec().expect("load spec").clone();
     let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)

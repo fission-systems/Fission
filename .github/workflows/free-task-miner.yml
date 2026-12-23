@@ -1,5 +1,7 @@
 name: Free-task miner
 
+# Legacy issue automation: manual-only after free PR review migration.
+
 # Finds documentation tasks with no model involved
 # (scripts/ci/free_task_miner.py).
 #
@@ -29,8 +31,6 @@ name: Free-task miner
 # issues up, one task per tick, within .github/free-agent-policy.json.
 
 on:
-  schedule:
-    - cron: "17 5 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

@@ -1,6 +1,7 @@
 //! Call graph emission (`fission-static::callgraph`).
 
 use anyhow::{Context, Result, bail};
+use fission_analysis_protocol::{CallGraphEdge, CallGraphEdgeKind};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::{CallGraph, build_xref_index};
 use serde_json::json;
@@ -17,7 +18,7 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
         }
     }
     let index = build_xref_index(binary, true);
-    let graph = CallGraph::build_from_xref_index(&binary.functions, &index, 0x40);
+    let graph = CallGraph::build_from_binary_index(binary, &index, 0x40);
     let mut functions: Vec<_> = binary
         .functions
         .iter()
@@ -33,6 +34,9 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
     if cli.json {
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
+        // The function list can hold one entry address more than once (aliases);
+        // an edge is a property of the address pair, not of the alias.
+        let mut seen_edges = std::collections::HashSet::new();
         for func in &functions {
             let callers: Vec<_> = graph
                 .callers_of(func.address)
@@ -49,12 +53,15 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
                 .callees_of(func.address)
                 .iter()
                 .map(|e| {
-                    edges.push(fission_analysis_protocol::CallGraphEdge {
-                        caller_addr: func.address,
-                        callee_addr: e.addr,
-                        call_site: 0,
-                        is_indirect: false,
-                    });
+                    if seen_edges.insert((func.address, e.addr, false)) {
+                        edges.push(CallGraphEdge {
+                            caller_addr: func.address,
+                            callee_addr: e.addr,
+                            call_site: 0,
+                            is_indirect: false,
+                            kind: CallGraphEdgeKind::Call,
+                        });
+                    }
                     json!({
                         "addr": format!("0x{:x}", e.addr),
                         "name": edge_label(binary, e.addr),
@@ -62,11 +69,35 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
                     })
                 })
                 .collect();
+            let tail = |list: &[fission_static::analysis::callgraph::CallEdge]| {
+                list.iter()
+                    .map(|e| {
+                        json!({
+                            "addr": format!("0x{:x}", e.addr),
+                            "name": edge_label(binary, e.addr),
+                            "count": e.count,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for e in graph.tail_callees_of(func.address) {
+                if seen_edges.insert((func.address, e.addr, true)) {
+                    edges.push(CallGraphEdge {
+                        caller_addr: func.address,
+                        callee_addr: e.addr,
+                        call_site: 0,
+                        is_indirect: false,
+                        kind: CallGraphEdgeKind::TailCall,
+                    });
+                }
+            }
             nodes.push(json!({
                 "address": format!("0x{:x}", func.address),
                 "name": func.display_name(),
                 "callers": callers,
                 "callees": callees,
+                "tail_callers": tail(graph.tail_callers_of(func.address)),
+                "tail_callees": tail(graph.tail_callees_of(func.address)),
             }));
         }
         let payload = json!({
@@ -100,7 +131,11 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
     for func in &functions {
         let callers = graph.callers_of(func.address);
         let callees = graph.callees_of(func.address);
-        if callers.is_empty() && callees.is_empty() && cli.callgraph_function.is_none() {
+        if callers.is_empty()
+            && callees.is_empty()
+            && graph.tail_callees_of(func.address).is_empty()
+            && cli.callgraph_function.is_none()
+        {
             continue;
         }
         writeln!(
@@ -127,6 +162,19 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
         if !callees.is_empty() {
             writeln!(stdout, "    callees:")?;
             for edge in callees {
+                writeln!(
+                    stdout,
+                    "      0x{:012x}  {:<32}  x{}",
+                    edge.addr,
+                    edge_label(binary, edge.addr),
+                    edge.count
+                )?;
+            }
+        }
+        let tail_callees = graph.tail_callees_of(func.address);
+        if !tail_callees.is_empty() {
+            writeln!(stdout, "    tail_callees:")?;
+            for edge in tail_callees {
                 writeln!(
                     stdout,
                     "      0x{:012x}  {:<32}  x{}",
@@ -164,6 +212,7 @@ pub fn build_protocol_callgraph(
                 callee_addr: callee.addr,
                 call_site: 0,
                 is_indirect: false,
+                kind: CallGraphEdgeKind::Call,
             });
         }
     }

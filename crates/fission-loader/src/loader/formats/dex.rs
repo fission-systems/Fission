@@ -10,8 +10,11 @@
 //!
 //! Every instruction that carries a string, type, field or method index gets
 //! the referenced item, rendered like `dexdump` renders it, in
-//! `relocation_symbols` at the instruction's address. The SLEIGH Dalvik
-//! language does not need a constant pool, so a method lifts as it is.
+//! `relocation_symbols` at the instruction's address. The same items are kept
+//! as typed `PoolRecord`s (`LoadedBinary::pool_records`), one per index space
+//! (`string_ids`, `type_ids`, `field_ids`, `method_ids`), for whoever resolves
+//! the SLEIGH `cpool` operation the Dalvik specification uses. This loader does
+//! not resolve it: a method lifts as it is.
 //!
 //! Not read: DEX container version 041 (several DEX files in one container),
 //! compact DEX (`cdex`), ODEX/VDEX (quickened or OAT-embedded code), and
@@ -19,10 +22,10 @@
 
 use crate::loader::types::{
     ArchitectureDescriptor, BinaryLoadSpec, DataBuffer, FunctionInfo, LoadedBinary,
-    LoadedBinaryBuilder, SectionInfo,
+    LoadedBinaryBuilder, PoolConstant, PoolKind, PoolRecord, PoolSpace, SectionInfo,
 };
 use crate::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const CODE_BASE: u64 = 0x1000;
 const METHOD_ALIGN: u64 = 16;
@@ -139,7 +142,8 @@ impl Dex<'_> {
         Some(format!("{class}.{name}:{proto}"))
     }
 
-    fn field_text(&self, index: u32) -> Option<String> {
+    /// `(class descriptor, name, type descriptor)` of a `field_id_item`.
+    fn field(&self, index: u32) -> Option<(String, String, String)> {
         if index >= self.fields {
             return None;
         }
@@ -147,12 +151,59 @@ impl Dex<'_> {
         let class = u32::from(u16_at(self.bytes, at).ok()?);
         let ty = u32::from(u16_at(self.bytes, at + 2).ok()?);
         let name = u32_at(self.bytes, at + 4).ok()?;
-        Some(format!(
-            "{}.{}:{}",
+        Some((
             self.type_descriptor(class)?,
             self.string(name)?,
-            self.type_descriptor(ty)?
+            self.type_descriptor(ty)?,
         ))
+    }
+
+    fn field_text(&self, index: u32) -> Option<String> {
+        let (class, name, ty) = self.field(index)?;
+        Some(format!("{class}.{name}:{ty}"))
+    }
+
+    /// The typed entry an instruction's `index` names in the table `kind`
+    /// selects, with the descriptors as the file spells them (`Ljava/lang/String;`,
+    /// `(I)V`). `None` when the index is outside its table.
+    fn record(&self, kind: Ref, index: u32) -> Option<PoolRecord> {
+        let mut record = PoolRecord {
+            space: PoolSpace::DexStrings,
+            token: index,
+            kind: PoolKind::String,
+            owner: None,
+            name: None,
+            descriptor: None,
+            value: None,
+        };
+        match kind {
+            Ref::None => return None,
+            Ref::String | Ref::StringJumbo => {
+                record.value = Some(PoolConstant::String(self.string(index)?));
+            }
+            Ref::Type => {
+                record.space = PoolSpace::DexTypes;
+                record.kind = PoolKind::Class;
+                record.name = Some(self.type_descriptor(index)?);
+            }
+            Ref::Field => {
+                let (class, name, ty) = self.field(index)?;
+                record.space = PoolSpace::DexFields;
+                record.kind = PoolKind::Field;
+                record.owner = Some(class);
+                record.name = Some(name);
+                record.descriptor = Some(ty);
+            }
+            Ref::Method => {
+                let (class, name, proto) = self.method(index)?;
+                record.space = PoolSpace::DexMethods;
+                record.kind = PoolKind::Method;
+                record.owner = Some(class);
+                record.name = Some(name);
+                record.descriptor = Some(proto);
+            }
+        }
+        Some(record)
     }
 }
 
@@ -348,6 +399,7 @@ impl DexLoader {
         let mut image: Vec<u8> = Vec::new();
         let mut functions = Vec::new();
         let mut relocation_symbols: HashMap<u64, String> = HashMap::new();
+        let mut pool_records: BTreeMap<(PoolSpace, u32), PoolRecord> = BTreeMap::new();
         for (method, code_off) in coded {
             let (class, name, proto) = dex
                 .method(method)
@@ -395,6 +447,9 @@ impl DexLoader {
                     };
                     if let Some(text) = text {
                         relocation_symbols.insert(address + at as u64 * 2, text);
+                    }
+                    if let Some(record) = dex.record(kind, index) {
+                        pool_records.insert((record.space, record.token), record);
                     }
                 }
                 at += len;
@@ -463,6 +518,7 @@ impl DexLoader {
             .add_functions(functions)
             .add_global_symbols(global_symbols)
             .add_relocation_symbols(relocation_symbols)
+            .add_pool_records(pool_records.into_values())
             .build()
     }
 }

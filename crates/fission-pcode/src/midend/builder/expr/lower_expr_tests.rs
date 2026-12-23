@@ -69,9 +69,91 @@ fn test_options() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
-        calling_convention: Default::default(),
+        calling_convention: crate::midend::support::CallingConvention::WindowsX64,
         ..Default::default()
     }
+}
+
+/// A wider varnode zero-extends a p-code constant, while the IR reads a
+/// negative constant of a wide type as sign-extended: `vinsgr2vr.d` cleared the
+/// whole register with a mask meant for one lane.
+#[test]
+fn a_wide_constant_with_bit_63_set_is_zero_extended() {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, Vec::new())]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let mut lower = |value, size| {
+        builder
+            .lower_varnode(&constant_sized(value, size), &mut HashSet::default())
+            .expect("a constant")
+    };
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let u128_ty = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let extended = |ty: NirType| PreHirExpr::Cast {
+        ty,
+        expr: Box::new(PreHirExpr::Const(-1, u64_ty.clone())),
+    };
+    assert_eq!(lower(-1, 16), extended(u128_ty));
+    assert_eq!(
+        lower(-1, 32),
+        extended(NirType::Aggregate {
+            size: 32,
+            fields: Vec::new(),
+        })
+    );
+    assert!(matches!(lower(5, 16), PreHirExpr::Const(5, _)));
+    assert_eq!(lower(-1, 8), PreHirExpr::Const(-1, u64_ty.clone()));
+}
+
+/// The same rule for the low half of a register that a wider constant was
+/// copied into.
+#[test]
+fn a_wide_constant_register_lane_is_zero_extended() {
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::Copy,
+            Some(register(0x1000, 32)),
+            vec![constant_sized(-1, 32)],
+        )],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let lane = builder
+        .lower_covering_passthrough_register_lane(
+            &register(0x1000, 16),
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 0,
+            },
+            &pcode.blocks[0].ops[0],
+            &mut HashSet::default(),
+        )
+        .expect("lower the lane");
+    assert_eq!(
+        lane,
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 128,
+                signed: false,
+            },
+            expr: Box::new(PreHirExpr::Const(
+                -1,
+                NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            )),
+        })
+    );
 }
 
 #[test]
@@ -1631,7 +1713,7 @@ fn movzx_after_byte_add_zero_extends_unsigned() {
     // int in [0, 255] and already equals the zero-extended byte; a mask/cast is
     // not required. Keep explicit truncation forms valid as well.
     assert!(
-        code.starts_with("uint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
+        code.contains("\nuint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
         "expected a 32-bit unsigned result with unsigned-byte promotion or explicit low-byte conversion:\n{code}"
     );
     assert!(
@@ -2894,10 +2976,34 @@ fn a_callee_saved_push_is_not_a_stack_argument() {
     let code = render_mlil_preview(&pcode, "push_save", 0x1000, &options).expect("render");
     assert!(code.contains("sub_2000(5)"), "{code}");
     // Control: a push of a register the convention does not preserve is
-    // still read as an argument.
+    // still read as an argument -- the seventh, once all six register
+    // slots are filled (a stack slot never stands in for an empty one).
     options.cspec_unaffected_offsets.clear();
+    let mut blocks = pcode.blocks.clone();
+    let call = blocks[0]
+        .ops
+        .iter()
+        .position(|op| op.opcode == PcodeOpcode::Call)
+        .expect("call");
+    let more_registers = [0x30, 0x10, 0x08, 0x80, 0x88]
+        .into_iter()
+        .zip(6_i64..)
+        .map(|(offset, value)| {
+            let mut copy = op(
+                3,
+                PcodeOpcode::Copy,
+                Some(register(offset, 8)),
+                vec![constant(value)],
+            );
+            copy.address = blocks[0].ops[call - 1].address;
+            copy
+        })
+        .collect::<Vec<_>>();
+    blocks[0].ops.splice(call..call, more_registers);
+    let pcode = pcode_function(blocks);
     let code = render_mlil_preview(&pcode, "push_save", 0x1000, &options).expect("render");
-    assert!(!code.contains("sub_2000(5)"), "{code}");
+    assert!(!code.contains("sub_2000(5, 6, 7, 8, 9, 10)"), "{code}");
+    assert!(code.contains("sub_2000(5, 6, 7, 8, 9, 10, "), "{code}");
 }
 
 /// `if (n == 0) n = 1; return f(p, n);` -- one arm writes the result register
@@ -4426,6 +4532,41 @@ fn float_unary_opcodes_all_lower_without_falling_back_to_unsupported() {
         !code.contains("trunc("),
         "FLOAT_TRUNC is a float-to-int conversion, not a call to trunc():\n{code}"
     );
+}
+
+#[test]
+fn single_precision_operations_take_the_single_precision_names() {
+    for (opcode, name) in [
+        (PcodeOpcode::FloatAbs, "fabs"),
+        (PcodeOpcode::FloatSqrt, "sqrt"),
+        (PcodeOpcode::FloatCeil, "ceil"),
+        (PcodeOpcode::FloatFloor, "floor"),
+        (PcodeOpcode::FloatRound, "round"),
+    ] {
+        for (size, suffix) in [(4, "f("), (8, "(")] {
+            let sized = |offset| Varnode {
+                size,
+                ..varnode(offset)
+            };
+            let pcode = pcode_function(vec![block_at(
+                0x1000,
+                0,
+                vec![
+                    op(0, opcode, Some(sized(0x9100)), vec![sized(0x9000)]),
+                    op(
+                        1,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![constant(0), sized(0x9100)],
+                    ),
+                ],
+            )]);
+            let code = render_mlil_preview(&pcode, "float_unary", 0x1000, &test_options())
+                .expect("render");
+            let expected = format!("{name}{suffix}");
+            assert!(code.contains(&expected), "{size} bytes: {expected}\n{code}");
+        }
+    }
 }
 
 #[test]
@@ -8743,4 +8884,214 @@ fn render_one_path_register_add(low_half: Varnode, options: &MlilPreviewOptions)
 
     render_mlil_preview(&pcode, "one_path_add", 0x1000, options)
         .expect("render a register redefined on one path")
+}
+
+/// `mov rax, rdi; cmp rdx, 3; ja L; mov [rax], cl; ret; L: ...; ret`: `rax`
+/// is the store's *address* on the path with the store, and still the value
+/// the function returns on that path, as on the path without a store. The
+/// store used to make that `ret` bare while the other kept `return ptr`.
+#[test]
+fn a_store_through_the_return_register_does_not_drop_the_return_value() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(0x00, 8);
+    let rdi = register(0x38, 8);
+    let rdx = register(0x10, 8);
+    let rsp = register(0x20, 8);
+    let ret_addr = register(0x288, 8);
+    let cond = unique_sized(0x9100, 1);
+    let mut options = sysv_x64_test_options();
+    apply_preview_cspec(&mut options);
+
+    let epilogue = |first_seq: u32| {
+        vec![
+            op(
+                first_seq,
+                PcodeOpcode::Load,
+                Some(ret_addr.clone()),
+                vec![constant_sized(3, 8), rsp.clone()],
+            ),
+            op(
+                first_seq + 1,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            ),
+            op(
+                first_seq + 2,
+                PcodeOpcode::Return,
+                None,
+                vec![ret_addr.clone()],
+            ),
+        ]
+    };
+    let mut store_path = vec![op(
+        3,
+        PcodeOpcode::Store,
+        None,
+        vec![constant_sized(3, 4), rax.clone(), register(0x08, 1)],
+    )];
+    store_path.extend(epilogue(4));
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(0, PcodeOpcode::Copy, Some(rax), vec![rdi]),
+                op(
+                    1,
+                    PcodeOpcode::IntLess,
+                    Some(cond.clone()),
+                    vec![constant(3), rdx],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant_sized(0x1020, 8), cond],
+                ),
+            ],
+        ),
+        block_at(0x1010, 1, store_path),
+        block_at(0x1020, 2, epilogue(8)),
+    ];
+    blocks[0].successors = vec![1, 2];
+    let pcode = pcode_function(blocks);
+
+    let code = render_mlil_preview(&pcode, "store_then_return", 0x1000, &options)
+        .expect("render a store through the return register");
+
+    assert!(
+        !code.lines().any(|line| line.trim() == "return;"),
+        "every path returns the destination; none is bare:\n{code}"
+    );
+}
+
+#[test]
+fn ppc64_entry_registers_resolve_toc_setup_operands() {
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::PowerPc64;
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.pe_x64_only = false;
+    options.format = "ELF64".to_string();
+    options.sections = vec![(0x1400_1000, 0x1400_2000)];
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let r12 = register(0x60, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1400_1000,
+        0,
+        vec![op(0, PcodeOpcode::Return, None, vec![constant(0)])],
+    )]);
+    options.is_big_endian = false;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    let expr = builder
+        .lower_varnode(&r12, &mut HashSet::default())
+        .expect("lower r12");
+    assert_eq!(
+        expr,
+        PreHirExpr::Const(0x1400_1000, type_from_size(8, false)),
+        "ELFv2 global entry r12 is the function address"
+    );
+
+    // ELFv1 reads its TOC base directly from r2; the sanitized `.TOC.`
+    // global symbol carries that address.
+    let toc_name = fission_midend_core::ir::sanitize_c_identifier(".TOC.");
+    options.is_big_endian = true;
+    options.global_names.insert(0x1400_3456, toc_name);
+    let r2 = register(0x10, 8);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    let expr = builder
+        .lower_varnode(&r2, &mut HashSet::default())
+        .expect("lower r2");
+    assert_eq!(
+        expr,
+        PreHirExpr::Const(0x1400_3456, type_from_size(8, false)),
+        "ELFv1 r2 is the .TOC. address"
+    );
+}
+
+#[test]
+fn pspec_tracked_register_resolves_as_constant() {
+    let mut options = test_options();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let reg_map = options.sla_register_map.as_ref().expect("sla_register_map");
+    let (&(off, size), _) = reg_map
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case("DF"))
+        .expect("DF register");
+    options.pspec_tracked_context = vec![("DF".to_string(), 0)];
+    let rdi = register(off, size);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![op(0, PcodeOpcode::Return, None, vec![constant(0)])],
+    )]);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    let expr = builder
+        .lower_varnode(&rdi, &mut HashSet::default())
+        .expect("lower tracked register");
+    assert_eq!(expr, PreHirExpr::Const(0, type_from_size(size, false)));
+}
+
+/// A partial read of a big-endian 64-bit parameter register (SPARC64 `%o0`'s
+/// low 32-bit half at offset +4) names the parameter with the lane cast
+/// instead of creating an uninitialized hardware-named local.
+#[test]
+fn partial_big_endian_register_param_read_names_the_parameter_lane() {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
+    let mut options = test_options();
+    options.pe_x64_only = false;
+    options.format = "ELF64".to_string();
+    options.is_big_endian = true;
+    options.calling_convention = CallingConvention::Generic;
+    options.cspec_param_offsets = Some(vec![0x40]);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+
+    let low = builder
+        .partial_register_param_expr(&register(0x44, 4))
+        .expect("low half of %o0 maps to the parameter");
+    assert_eq!(
+        low,
+        PreHirExpr::Cast {
+            ty: type_from_size(4, false),
+            expr: Box::new(PreHirExpr::Var("param_1".to_string())),
+        }
+    );
+
+    let high = builder
+        .partial_register_param_expr(&register(0x40, 4))
+        .expect("high half of %o0 maps to the parameter");
+    assert_eq!(
+        high,
+        PreHirExpr::Cast {
+            ty: type_from_size(4, false),
+            expr: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
+                rhs: Box::new(PreHirExpr::Const(
+                    32,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                ty: type_from_size(8, false),
+            }),
+        }
+    );
 }

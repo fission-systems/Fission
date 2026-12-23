@@ -442,6 +442,34 @@ class VerifyTests(unittest.TestCase):
                              ("verify_diverged", "fission-dir", "verify", "confirmed_semantic_defect"))
             self.assertRegex(d.repro_id, r"^fixture:crates/fission-dir/fixtures/ground_truth_fixture\.elf@0x[0-9a-f]+$")
 
+    def test_manifest_arch_labels_map_to_contract_arches(self):
+        # Every label the verify gate manifest uses must reach a contract arch, or the
+        # whole defect is rejected ("not a contract arch") and never reaches Sentry.
+        manifest = Path(__file__).resolve().parents[2] / ".github/verify-gate/manifest.txt"
+        labels = {line.split()[1] for line in manifest.read_text().splitlines()
+                  if line.strip() and not line.startswith("#")}
+        self.assertTrue({"arm32", "thumbv7", "riscv32", "loongarch64", "s390x", "ppc32", "ppc64le"} <= labels)
+        for label in labels:
+            self.assertIn(sd.contract_arch(label), sd.ARCHES, label)
+        self.assertEqual([sd.contract_arch(a) for a in ("arm32", "thumbv7", "ppc32", "ppc64le", "x86_64", "riscv64")],
+                         ["arm", "thumb", "ppc", "ppc", "x86_64", "riscv64"])
+        # No contract family: never borrow a neighbour's name.
+        self.assertEqual([sd.contract_arch(a) for a in ("riscv32", "loongarch64", "s390x", "nonsense")],
+                         ["unknown"] * 4)
+
+    def test_scan_reports_a_non_contract_manifest_label_as_a_defect(self):
+        line = json.dumps({"address": "0x10", "ground_truth": {"category": "diverged", "counterexamples": [
+            {"hir_result": None, "emulator_result": 4, "detail": "x"}]}})
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / "verify-gate-results"
+            artifact.mkdir()
+            (artifact / "f.verify.jsonl").write_text(line)
+            (artifact / "f.verify.meta.json").write_text(json.dumps(
+                {"binary": self.FIXTURE, "arch": "s390x", "tier": "ground-truth"}))
+            ledger = sd.scan(Path(tmp), CTX)
+        self.assertEqual(ledger.rejected, [])
+        self.assertEqual([d.arch for d in ledger.defects], ["unknown"])
+
     def test_diverged_tiers(self):
         line = {"address": "0x401136", "name": "anything at all", "seed": 1,
                 "concrete": {"category": "diverged", "detail": "x", "reason": "diverged", "counterexamples": []},

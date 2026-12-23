@@ -14,7 +14,7 @@ fn main() {
     let root = PATHS
         .fid_dir
         .as_deref()
-        .expect("FID resource directory missing; run scripts/install-resources.sh or set FISSION_RESOURCE_ROOT");
+        .expect("FID resource directory missing; run scripts/install-resources.sh fid or set FISSION_RESOURCE_ROOT");
 
     let mut files: Vec<PathBuf> = std::fs::read_dir(root)
         .expect("read fid dir")

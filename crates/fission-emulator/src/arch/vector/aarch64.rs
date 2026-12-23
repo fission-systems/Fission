@@ -5,6 +5,7 @@ use fission_pcode_ir::ir::{PcodeOp, Varnode};
 use super::contract::{UpperBitsPolicy, VectorIsa, apply_vector_write};
 use super::{read_bytes, read_const_u64, read_elem_u64, sign_extend_esize, write_elem_u64};
 use crate::core::Emulator;
+use crate::softfloat::{self, Format};
 
 pub(super) fn is_known(name: &str) -> bool {
     matches!(
@@ -49,6 +50,11 @@ pub(super) fn is_known(name: &str) -> bool {
             | "NEON_rev64"
             | "NEON_rev32"
             | "NEON_rev16"
+            | "NEON_fmov"
+            | "NEON_fcvtxn"
+            | "NEON_bfcvt"
+            | "NEON_bfcvtn"
+            | "NEON_fjcvtzs"
     )
 }
 
@@ -122,6 +128,11 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
         }
         "NEON_scvtf" => answer_scvtf(emu, op, out, nargs),
         "NEON_ucvtf" => answer_ucvtf(emu, op, out, nargs),
+        "NEON_fmov" => answer_fmov(emu, op, out),
+        "NEON_fcvtxn" => answer_fcvtxn(emu, op, out),
+        "NEON_bfcvt" => answer_bfcvt(emu, op, out),
+        "NEON_bfcvtn" => answer_bfcvtn(emu, op, out),
+        "NEON_fjcvtzs" => answer_fjcvtzs(emu, op, out),
         "NEON_sqadd" | "NEON_uqadd" | "NEON_sqsub" | "NEON_uqsub" => {
             let (Ok(a), Ok(b)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
                 return false;
@@ -647,6 +658,163 @@ fn neon_fp_minmax(a: &[u8], b: &[u8], esize: usize, is_max: bool, is_nm: bool) -
         write_elem_u64(&mut out, i, esize, picked);
     }
     Some(out)
+}
+
+/// Vector FMOV immediate: replicate the low `esize` bytes of the decoded
+/// immediate across the destination vector register.
+fn answer_fmov(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let (Ok(imm), Some(esize)) = (read_bytes(emu, op, 1), read_const_u64(op, 2)) else {
+        return false;
+    };
+    let esize = esize as usize;
+    if !matches!(esize, 4 | 8) || imm.len() < esize || out.size as usize % esize != 0 {
+        return false;
+    }
+    let lane = &imm[..esize];
+    let mut result = vec![0u8; out.size as usize];
+    for chunk in result.chunks_exact_mut(esize) {
+        chunk.copy_from_slice(lane);
+    }
+    write_neon_result(emu, out, &result)
+}
+
+/// FCVTXN / FCVTXN2: double -> single with Arm round-to-odd rounding.
+fn answer_fcvtxn(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() % 8 != 0 || out.size as usize != rn.len() / 2 {
+        return false;
+    }
+    let mut result = Vec::with_capacity(rn.len() / 2);
+    for lane in 0..rn.len() / 8 {
+        let bits = read_elem_u64(&rn, lane, 8);
+        let single =
+            softfloat::convert_round_to_odd(Format::Double, Format::Single, u128::from(bits));
+        result.extend_from_slice(&(single as u32).to_le_bytes());
+    }
+    write_neon_result(emu, out, &result)
+}
+
+/// Single-precision to BFloat16, round to nearest even; a NaN keeps its
+/// sign and top payload bits and is quieted.
+fn f32_to_bf16(bits: u32) -> u16 {
+    if bits & 0x7fff_ffff > 0x7f80_0000 {
+        return ((bits >> 16) | 0x0040) as u16;
+    }
+    let rounding_bias = 0x7fff + ((bits >> 16) & 1);
+    ((bits.wrapping_add(rounding_bias)) >> 16) as u16
+}
+
+fn answer_bfcvt(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() != 4 || out.size != 2 {
+        return false;
+    }
+    let bits = u32::from_le_bytes(rn.try_into().unwrap());
+    write_neon_result(emu, out, &f32_to_bf16(bits).to_le_bytes())
+}
+
+fn answer_bfcvtn(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() % 4 != 0 || out.size as usize != rn.len() / 2 {
+        return false;
+    }
+    let mut result = vec![0u8; rn.len() / 2];
+    for lane in 0..rn.len() / 4 {
+        let bits = u32::from_le_bytes(rn[lane * 4..(lane + 1) * 4].try_into().unwrap());
+        let bf = f32_to_bf16(bits);
+        result[lane * 2..(lane + 1) * 2].copy_from_slice(&bf.to_le_bytes());
+    }
+    write_neon_result(emu, out, &result)
+}
+
+/// FJCVTZS: JavaScript ToInt32 of a double, with Z set exactly when the
+/// conversion is exact (not -0.0, not fractional, not out of range, not NaN).
+fn fjcvtzs(bits: u64) -> (u32, bool) {
+    let sign = bits >> 63 != 0;
+    let exp = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp == 0x7ff {
+        return (0, false);
+    }
+    if exp == 0 && frac == 0 {
+        // +0.0 is exact; JavaScript treats -0.0 as inexact.
+        return (0, !sign);
+    }
+    if exp == 0 {
+        // A nonzero subnormal truncates to zero and is inexact.
+        return (0, false);
+    }
+    let mant = frac | (1u64 << 52);
+    let shift = exp - 1023 - 52;
+    let (magnitude, discarded) = if shift >= 0 {
+        if shift >= 32 {
+            (0u64, 0u64)
+        } else {
+            (((mant << shift) as u32) as u64, 0)
+        }
+    } else {
+        let rshift = (-shift) as u32;
+        if rshift >= 64 {
+            (0, mant)
+        } else {
+            (
+                (mant >> rshift) & 0xffff_ffff,
+                mant & ((1u64 << rshift) - 1),
+            )
+        }
+    };
+    let result = if sign {
+        (magnitude as u32).wrapping_neg()
+    } else {
+        magnitude as u32
+    };
+    // Exact means an integer in the signed 32-bit range with no discarded
+    // fractional bits; out-of-range finite values wrap modulo 2^32 and clear Z.
+    let exact_magnitude = if shift >= 0 {
+        if shift >= 31 {
+            // Only -2^31 (one bit shifted to bit 31) is representable.
+            sign && shift == 31 && mant == 1
+        } else {
+            let value = (mant as u128) << shift;
+            if sign {
+                value <= (1u128 << 31)
+            } else {
+                value <= (1u128 << 31) - 1
+            }
+        }
+    } else {
+        let rshift = (-shift) as u32;
+        let integer = if rshift >= 64 { 0 } else { mant >> rshift };
+        let in_range = if sign {
+            integer <= (1u64 << 31)
+        } else {
+            integer <= (1u64 << 31) - 1
+        };
+        discarded == 0 && in_range
+    };
+    let exact = discarded == 0 && exact_magnitude;
+    (result, exact)
+}
+
+fn answer_fjcvtzs(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    if rn.len() != 8 || out.size != 8 {
+        return false;
+    }
+    let bits = u64::from_le_bytes(rn.try_into().unwrap());
+    let (value, z) = fjcvtzs(bits);
+    let mut pair = [0u8; 8];
+    pair[..4].copy_from_slice(&value.to_le_bytes());
+    pair[4] = u8::from(z);
+    write_neon_result(emu, out, &pair)
 }
 
 fn answer_scvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, nargs: usize) -> bool {
@@ -1313,5 +1481,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(u16::from_le_bytes(fmls_binade.try_into().unwrap()), 0xb000);
+    }
+    #[test]
+    fn bfcvt_fcvtxn_fmov_and_fjcvtzs_match_probed_hardware() {
+        for (input, expected) in [
+            (0x0000_0000u32, 0x0000u16),
+            (0x8000_0000, 0x8000),
+            (0x3f80_8000, 0x3f80),
+            (0x3f81_8000, 0x3f82),
+            (0x7f7f_ffff, 0x7f80),
+            (0x7f80_0001, 0x7fc0),
+            (0x7fa0_0000, 0x7fe0),
+            (0x0000_0001, 0x0000),
+        ] {
+            assert_eq!(f32_to_bf16(input), expected, "{input:08x}");
+        }
+
+        let rto = |bits: u64| {
+            softfloat::convert_round_to_odd(Format::Double, Format::Single, u128::from(bits)) as u32
+        };
+        for (input, expected) in [
+            (0x3ff0_0000_0000_0000u64, 0x3f80_0000u32),
+            (0x3ff0_0000_1000_0000, 0x3f80_0001),
+            (0x3ff0_0000_0000_0001, 0x3f80_0001),
+            (0x3ff0_0000_6000_0000, 0x3f80_0003),
+            (0x7fef_ffff_ffff_ffff, 0x7f7f_ffff),
+            (0x7ff0_0000_0000_0000, 0x7f80_0000),
+            (0x7ff0_0000_0000_0001, 0x7fc0_0000),
+            (0xfff0_0000_0000_0000, 0xff80_0000),
+            (0x380f_ffff_efff_ffff, 0x007f_ffff),
+            (0x3810_0000_0000_0000, 0x0080_0000),
+            (0x0000_0000_0000_0001, 0x0000_0001),
+            (0x47f0_0000_0000_0000, 0x7f7f_ffff),
+        ] {
+            assert_eq!(rto(input), expected, "{input:016x}");
+        }
+
+        for (input, expected, z) in [
+            (0.0f64.to_bits(), 0u32, true),
+            ((-0.0f64).to_bits(), 0, false),
+            (1.5f64.to_bits(), 1, false),
+            ((-1.5f64).to_bits(), 0xffff_ffff, false),
+            (2147483647.0f64.to_bits(), 0x7fff_ffff, true),
+            (2147483648.0f64.to_bits(), 0x8000_0000, false),
+            ((-2147483648.0f64).to_bits(), 0x8000_0000, true),
+            ((-2147483649.0f64).to_bits(), 0x7fff_ffff, false),
+            (1e300f64.to_bits(), 0, false),
+            (f64::NAN.to_bits(), 0, false),
+            (f64::INFINITY.to_bits(), 0, false),
+        ] {
+            assert_eq!(fjcvtzs(input), (expected, z), "{input:016x}");
+        }
     }
 }

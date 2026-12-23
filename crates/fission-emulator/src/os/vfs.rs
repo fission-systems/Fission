@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The largest a simulated file grows. Its bytes are host memory, and where a
 /// write lands is the guest's choice (`lseek` reaches any offset), so without
@@ -188,9 +188,43 @@ pub struct SimVFS {
     pub host_aliases: HashMap<String, PathBuf>,
     /// Explicit guest symlinks available to `readlinkat`.
     symlinks: BTreeMap<String, String>,
+    /// What the host filesystem first told the guest, while TTD records, so a
+    /// replay is told the same. Shared by every clone of this VFS on purpose:
+    /// a snapshot's copy must not rewind it, or the replay would ask the host
+    /// again, which is what it is for.
+    host_log: Option<Arc<Mutex<fission_ttd::trace::HostFileLog>>>,
 }
 
 impl SimVFS {
+    /// Full content equality of two VFS snapshots (files, cursors, seeds,
+    /// aliases and symlinks included).
+    pub fn exact_eq(&self, other: &Self) -> bool {
+        self.host_files == other.host_files
+            && self.next_fd == other.next_fd
+            && self.symlinks == other.symlinks
+            && self.host_aliases == other.host_aliases
+            && self.path_seeds.len() == other.path_seeds.len()
+            && self.path_seeds.iter().all(|(name, content)| {
+                other
+                    .path_seeds
+                    .get(name)
+                    .is_some_and(|other_content| other_content.as_ref() == content.as_ref())
+            })
+            && self.files.len() == other.files.len()
+            && self.files.iter().all(|(fd, file)| {
+                other.files.get(fd).is_some_and(|other_file| {
+                    file.name == other_file.name
+                        && file.cursor == other_file.cursor
+                        && file.eof == other_file.eof
+                        && file.access == other_file.access
+                        && file.mappable == other_file.mappable
+                        && file.host_path == other_file.host_path
+                        && (std::sync::Arc::ptr_eq(&file.content, &other_file.content)
+                            || file.content.as_ref() == other_file.content.as_ref())
+                })
+            })
+    }
+
     pub fn new() -> Self {
         let mut files = HashMap::new();
         let mut stdin = SimFile::new("stdin", Vec::new());
@@ -212,6 +246,7 @@ impl SimVFS {
             path_seeds: HashMap::new(),
             host_aliases: HashMap::new(),
             symlinks: BTreeMap::new(),
+            host_log: None,
         }
     }
 
@@ -228,6 +263,8 @@ impl SimVFS {
             path_seeds,
             host_aliases,
             symlinks,
+            // Like the policy above: the live VFS's, not the saved state's.
+            host_log: _,
         } = src;
         self.files.clone_from(files);
         self.next_fd = *next_fd;
@@ -244,8 +281,12 @@ impl SimVFS {
 
     /// Preload a guest-visible path with bytes (in-memory).
     pub fn seed_path(&mut self, guest_path: impl Into<String>, content: Vec<u8>) {
+        self.seed_path_shared(guest_path, Arc::new(content));
+    }
+
+    /// Preload a guest-visible path sharing an immutable backing buffer across aliases.
+    pub fn seed_path_shared(&mut self, guest_path: impl Into<String>, content: Arc<Vec<u8>>) {
         let g = guest_path.into();
-        let content = Arc::new(content);
         self.path_seeds.insert(g.clone(), Arc::clone(&content));
         // Also alias basename for open("./prog") style.
         if let Some(base) = Path::new(&g).file_name().and_then(|s| s.to_str()) {
@@ -290,6 +331,52 @@ impl SimVFS {
         fd
     }
 
+    /// Remember the host's first answers about files (contents, existence,
+    /// length) up to `budget` bytes of contents, so a TTD replay is told the
+    /// same. Until this is called the host is asked every time.
+    pub fn record_host_files(&mut self, budget: usize) {
+        if self.host_log.is_none() {
+            self.host_log = Some(Arc::new(Mutex::new(fission_ttd::trace::HostFileLog::new(
+                budget,
+            ))));
+        }
+    }
+
+    /// Whether a host file was too big for the log to keep, so a replay of the
+    /// stretch that read it may be told something else.
+    pub fn host_files_overflowed(&self) -> bool {
+        self.host_log
+            .as_ref()
+            .and_then(|log| log.lock().ok())
+            .is_some_and(|log| log.overflowed())
+    }
+
+    /// The host file at `path`, as the host first said it was.
+    fn host_read(&self, path: &Path) -> Option<Vec<u8>> {
+        let read = || std::fs::read(path).ok();
+        match self.host_log.as_ref().and_then(|log| log.lock().ok()) {
+            Some(mut log) => log.content(path, read).map(|bytes| bytes.as_ref().clone()),
+            None => read(),
+        }
+    }
+
+    fn host_is_file(&self, path: &Path) -> bool {
+        let probe = || path.is_file();
+        match self.host_log.as_ref().and_then(|log| log.lock().ok()) {
+            Some(mut log) => log.is_file(path, probe),
+            None => probe(),
+        }
+    }
+
+    /// The length of the host file at `path`, as the host first said it was.
+    pub fn host_file_len(&self, path: &Path) -> Option<u64> {
+        let probe = || std::fs::metadata(path).ok().map(|meta| meta.len());
+        match self.host_log.as_ref().and_then(|log| log.lock().ok()) {
+            Some(mut log) => log.len(path, probe),
+            None => probe(),
+        }
+    }
+
     fn resolve_content(&self, name: &str, fallback: Vec<u8>) -> (Vec<u8>, Option<PathBuf>) {
         if let Some(c) = self.path_seeds.get(name) {
             return (c.as_ref().clone(), self.host_aliases.get(name).cloned());
@@ -309,14 +396,14 @@ impl SimVFS {
             .get(name)
             .or_else(|| self.host_aliases.get(base))
         {
-            if let Ok(bytes) = std::fs::read(host) {
+            if let Some(bytes) = self.host_read(host) {
                 return (bytes, Some(host.clone()));
             }
         }
         // Direct host open when path exists (dynlink / library search).
         let p = Path::new(name);
-        if self.host_files == HostFiles::Allow && p.is_file() {
-            if let Ok(bytes) = std::fs::read(p) {
+        if self.host_files == HostFiles::Allow && self.host_is_file(p) {
+            if let Some(bytes) = self.host_read(p) {
                 return (bytes, Some(p.to_path_buf()));
             }
         }
@@ -336,7 +423,7 @@ impl SimVFS {
     /// Whether `path` is a host file the guest may see: only under
     /// [`HostFiles::Allow`].
     pub fn host_path_exists(&self, path: &str) -> bool {
-        self.host_files == HostFiles::Allow && Path::new(path).is_file()
+        self.host_files == HostFiles::Allow && self.host_is_file(Path::new(path))
     }
 
     /// Remove `path` from the guest namespace. A path that exists on the host

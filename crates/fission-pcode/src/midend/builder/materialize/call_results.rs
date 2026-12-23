@@ -563,22 +563,51 @@ impl<'a> PreviewBuilder<'a> {
         // Hardware names intentionally unify subregister views. A proven
         // narrow call value is a separate value, not that entire carrier;
         // keep its type independent of a later pointer carried by the register.
+        let surface_name = self.sla_hw_name(ret_reg.offset, ret_reg.size);
+        let surface_used = surface_name
+            .as_ref()
+            .is_some_and(|name| self.call_result_bindings.values().any(|used| used == name));
+        let hardware_name = surface_name.clone().filter(|_| !surface_used);
+        let reused_hardware_surface = surface_used;
         if observed_size == carrier_size
-            && let Some(name) = self.sla_hw_name(ret_reg.offset, ret_reg.size)
+            && let Some(name) = hardware_name
         {
             self.ensure_live_register_binding(&name, ret_reg.size);
             self.set_call_result_binding_type(&name, &result_ty);
             self.call_result_bindings.insert(site, name.clone());
             return name;
         }
-        let name = self.next_unused_temp_binding_name(&result_ty);
+        // A repeated call through the same ABI return register cannot reuse
+        // the first call's variable name: it is a distinct value. Give it a
+        // distinct hardware-derived binding so later passes keep each call
+        // result materialized instead of folding it into a consumer argument.
+        let name = if reused_hardware_surface {
+            let base = surface_name.unwrap_or_else(|| "call_result".to_string());
+            (1u32..)
+                .map(|suffix| format!("{base}_{suffix}"))
+                .find(|candidate| {
+                    !self.binding_name_exists(candidate)
+                        && !self
+                            .call_result_bindings
+                            .values()
+                            .any(|used| used == candidate)
+                })
+                .expect("unbounded suffix search finds a free binding name")
+        } else {
+            self.next_unused_temp_binding_name(&result_ty)
+        };
+        let origin = if reused_hardware_surface {
+            NirBindingOrigin::TempPreserved
+        } else {
+            NirBindingOrigin::Temp
+        };
         self.temps.insert(
             name.clone(),
             PreHirBinding {
                 name: name.clone(),
                 ty: result_ty,
                 surface_type_name: None,
-                origin: Some(NirBindingOrigin::Temp),
+                origin: Some(origin),
                 initializer: None,
             },
         );

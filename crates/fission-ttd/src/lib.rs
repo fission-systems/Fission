@@ -2,17 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-// Existing primitives.
 mod capability;
 mod recorder;
 mod snapshot;
 mod types;
 
-// Reserved homes for the RFC #1076 milestones; documented, empty until each
-// slice lands. Public so a slice can grow without moving files again.
-pub mod index;
-pub mod provenance;
-pub mod replay;
+// Recorded inputs a replay is fed (RFC #1076 P1).
 pub mod trace;
 
 pub use capability::{

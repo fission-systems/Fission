@@ -32,7 +32,7 @@ const O_RDWR: u64 = 2;
 
 fn build_x64_linux_emu() -> (LinuxEnv, Emulator) {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load x64 ELF fixture");
     let mut state = MachineState::new();
     let image =

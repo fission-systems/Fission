@@ -8,7 +8,7 @@ use std::process::Command;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-emulator/testdata/win_x64_write.exe"
+    "/../fission-emulator/fixtures/win_x64_write.exe"
 );
 const ENTRY: &str = "0x140001000";
 

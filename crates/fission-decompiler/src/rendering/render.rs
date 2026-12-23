@@ -8,7 +8,7 @@ use crate::{
     render_nir_with_context_output,
 };
 use fission_loader::loader::LoadedBinary;
-use fission_pcode::{BackendIntrinsicCapabilities, PcodeOpcode};
+use fission_pcode::{BackendIntrinsicCapabilities, PcodeOpcode, SemanticBackend};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
@@ -127,7 +127,7 @@ pub(crate) fn optimizer_for_request(
     let Some(language_id) = language_id else {
         return optimizer;
     };
-    if !capabilities.any_verified()
+    if !capabilities.any_verified_on(SemanticBackend::PcodeOptimizer)
         || !pcode
             .blocks
             .iter()
@@ -136,7 +136,11 @@ pub(crate) fn optimizer_for_request(
     {
         return optimizer;
     }
-    match fission_sleigh::runtime::intrinsic_registry_for_language(language_id, capabilities) {
+    match fission_sleigh::runtime::intrinsic_registry_for_language(
+        language_id,
+        SemanticBackend::PcodeOptimizer,
+        capabilities,
+    ) {
         Some(registry) => optimizer.with_intrinsics(registry),
         None => optimizer,
     }
@@ -358,6 +362,7 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
                     declared_callees: Default::default(),
                     printed_hir: None,
                     recovered_variables: None,
+                    recovered_return_type: None,
                     build_stats,
                     hint_stats,
                 };
@@ -832,7 +837,7 @@ mod tests {
     #[test]
     fn nir_options_with_recovery_applies_spec_overrides() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
         let options = nir_options_with_recovery(&binary, true, false);
         assert!(options.region_linearize_structuring);
@@ -847,6 +852,60 @@ mod tests {
             "expected nir_options_with_recovery to apply cspec overrides: {:?}",
             options.cspec_alloca_probe_targets
         );
+    }
+
+    /// A function called `main` receives `argc`/`argv` in the argument
+    /// registers like any other function; only the binary's own entry stub is
+    /// entered without arguments. Printed, the body read `rdi`/`rsi` as
+    /// uninitialized locals while the signature declared `argc`/`argv`.
+    #[test]
+    fn a_function_named_main_reads_its_register_arguments_as_parameters() {
+        let frontend =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language("x86:LE:64:default")
+                .expect("load x86-64 SLEIGH");
+        // A free address: the lifted bytes stand in for a function there.
+        let entry = 0x2000_0000;
+        // lea eax, [rdi + rsi]; ret
+        let pcode = frontend
+            .lift_raw_pcode_function(&[0x8d, 0x04, 0x37, 0xc3], entry)
+            .expect("lift sum");
+        let binary = LoadedBinary::from_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fission-emulator/fixtures/x64_binary_stdin_sys.elf"),
+        )
+        .expect("load x86-64 ELF fixture");
+        let mut options = nir_options_with_recovery(&binary, false, false);
+        options.pe_x64_only = false;
+        let render = |name: &str| {
+            let decomp_ctx =
+                crate::context::DecompContext::from_facts(&binary, FactStore::default(), entry);
+            let (output, _) = render_nir_from_pcode_with_decomp_context(
+                &pcode,
+                &binary,
+                entry,
+                name,
+                false,
+                None,
+                decomp_ctx,
+                options.clone(),
+                false,
+                false,
+            )
+            .expect("render")
+            .expect("output");
+            output.code
+        };
+        for name in ["f", "main"] {
+            let code = render(name);
+            assert!(
+                code.contains("param_1") && code.contains("param_2"),
+                "{name} must read its register arguments as parameters:\n{code}"
+            );
+            assert!(
+                !code.contains("rdi") && !code.contains("rsi"),
+                "{name} must not read an argument register as a local:\n{code}"
+            );
+        }
     }
 
     #[test]
@@ -1063,15 +1122,19 @@ mod tests {
             .expect("x86 crc32 userop")
     }
 
-    fn verified_x86_crc32() -> BackendIntrinsicCapabilities {
-        let mut caps = BackendIntrinsicCapabilities::new();
+    fn verify_x86_crc32_on(caps: &mut BackendIntrinsicCapabilities, backend: SemanticBackend) {
         caps.register(
+            backend,
             "x86",
             "crc32",
-            fission_pcode::ImplementationAvailability::Verified {
-                backend: "unit-test".to_string(),
-            },
-        );
+            fission_pcode::ImplementationAvailability::Verified { backend },
+        )
+        .expect("register capability");
+    }
+
+    fn verified_x86_crc32() -> BackendIntrinsicCapabilities {
+        let mut caps = BackendIntrinsicCapabilities::new();
+        verify_x86_crc32_on(&mut caps, SemanticBackend::PcodeOptimizer);
         caps
     }
 
@@ -1110,7 +1173,33 @@ mod tests {
 
     #[test]
     fn production_backend_verifies_no_userop() {
-        assert!(!production_intrinsic_capabilities().any_verified());
+        for backend in SemanticBackend::ALL {
+            assert!(!production_intrinsic_capabilities().any_verified_on(backend));
+        }
+    }
+
+    /// Evidence for one backend is not evidence for the optimizer: `Verified` on the concrete
+    /// interpreter or the symbolic shadow must leave dead-code elimination keeping the `CallOther`.
+    #[test]
+    fn optimizer_ignores_verification_recorded_for_other_backends() {
+        let id = x86_crc32_userop_id();
+        for backend in SemanticBackend::ALL {
+            if backend == SemanticBackend::PcodeOptimizer {
+                continue;
+            }
+            let mut caps = BackendIntrinsicCapabilities::new();
+            verify_x86_crc32_on(&mut caps, backend);
+            let mut pcode = crc32_dead_function(id);
+            let options = NirRenderOptions::default();
+            let mut optimizer =
+                optimizer_for_request(&pcode, Some("x86:LE:64:default"), &options, &caps);
+            optimizer.optimize(&mut pcode);
+            assert_eq!(
+                pcode.blocks[0].ops.len(),
+                2,
+                "Verified on {backend} must not let the optimizer drop the CallOther"
+            );
+        }
     }
 
     fn test_binary_with_code(name: &str, lang: &str, code: Vec<u8>) -> LoadedBinary {

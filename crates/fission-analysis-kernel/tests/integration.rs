@@ -29,7 +29,7 @@ const FIXTURES: [(&str, u32, u32); 2] = [
 
 fn path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata")
+        .join("../fission-emulator/fixtures")
         .join(name)
 }
 

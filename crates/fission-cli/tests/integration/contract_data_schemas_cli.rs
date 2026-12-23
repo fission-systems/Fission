@@ -24,8 +24,8 @@ use std::process::{Command, Output};
 
 const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
 const GROUND_TRUTH: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
-const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
-const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
+const CONCOLIC: &str = "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf";
+const WIN_EXE: &str = "crates/fission-emulator/fixtures/win_x64_write.exe";
 const PDB_EXE: &str = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe";
 const SEH_EXE: &str = "crates/fission-loader/fixtures/x64_seh_guarded_test.exe";
 const DYN_ELF: &str = "crates/fission-loader/fixtures/x64_dyn_puts.elf";
@@ -35,7 +35,7 @@ const FID_DIR: &str = "crates/fission-decompiler/fixtures";
 const FID_STRIPPED: &str = "crates/fission-decompiler/fixtures/fid_program_stripped.elf";
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
 const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
-const INDIRECT: &str = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf";
+const INDIRECT: &str = "crates/fission-emulator/fixtures/indirect_dispatch_x64.elf";
 const SWITCH: &str = "crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf";
 
 /// The commands this file covers: every contract command whose schema has
@@ -57,6 +57,7 @@ const COVERED: &[&str] = &[
     "pcode-topology",
     "raw-pcode",
     "resources",
+    "runtime",
     "sandbox",
     "script",
     "search",
@@ -456,6 +457,82 @@ fn skill() {
     );
     assert_eq!(skipped["targets"][0]["status"], "skipped");
     assert_eq!(skipped["warnings"][0]["code"], "skill_differs");
+}
+
+#[test]
+fn runtime() {
+    let scratch = Scratch::new("runtime");
+    let dir = scratch.path("rt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let written = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(written["written"], true);
+    assert_eq!(written["api"], 1);
+    let same = check("runtime", &["runtime", "python", "--out", &dir, "--json"]);
+    assert_eq!(same["written"], false);
+    assert!(same["path"].as_str().unwrap().ends_with("fission_rt.py"));
+}
+
+/// A row printed as experimental LLVM IR names its language with a value
+/// the schema allows.
+#[test]
+fn decomp_in_llvm_ir() {
+    let schema = committed_schema("decomp");
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "decomp",
+        A64,
+        "--addr",
+        "0x103dc",
+        "--lang",
+        "llvm-ir",
+        "--json",
+    ]);
+    let body = stdout_json(&output);
+    assert_eq!(output.status.code(), Some(0), "{body}");
+    let data = &body["data"];
+    assert_eq!(data[0]["code_language"], "llvm-ir", "{data}");
+    assert!(
+        data[0]["code"]
+            .as_str()
+            .is_some_and(|code| code.contains("define i32 @fn.sel_zero")),
+        "{data}"
+    );
+    let mut errors = Vec::new();
+    validate(&schema, data, "data", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// A row printed in Python names its language with a value the schema
+/// allows. (`decomp` is not in `COVERED`: its rows carry keys the schema
+/// leaves undeclared, so only conformance is checked here.)
+#[test]
+fn decomp_in_python() {
+    let schema = committed_schema("decomp");
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "decomp",
+        A64,
+        "--addr",
+        "0x103dc",
+        "--lang",
+        "python",
+        "--json",
+    ]);
+    let body = stdout_json(&output);
+    assert_eq!(output.status.code(), Some(0), "{body}");
+    let data = &body["data"];
+    assert_eq!(data[0]["code_language"], "python", "{data}");
+    let mut errors = Vec::new();
+    validate(&schema, data, "data", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut other = data.clone();
+    other[0]["code_language"] = Value::String("cobol".into());
+    assert!(
+        !is_valid(&schema, &other),
+        "an unknown language was accepted"
+    );
 }
 
 #[test]

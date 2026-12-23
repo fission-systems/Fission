@@ -56,7 +56,7 @@ impl Observer for MemLog {
 fn run() -> Vec<(u64, u32, bool, u64)> {
     // Only here to resolve an x86-64 frontend; none of its code runs.
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("committed fixture loads");
     let load_spec = binary.load_spec().expect("load spec").clone();
     let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)

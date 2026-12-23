@@ -318,7 +318,7 @@ mod tests {
 
     fn emu_for(fixture: &str, with_image: bool) -> Emulator {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(fixture);
         let binary = LoadedBinary::from_file(&path).expect("fixture");
         let mut state = MachineState::new();

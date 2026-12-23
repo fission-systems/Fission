@@ -164,6 +164,8 @@
             "fid_present",
             "functions_dir",
             "functions_present",
+            "types_dir",
+            "types_present",
             "fidb_java_dir",
             "fidb_java_present",
             "generic_clib_64_pipe_text",
@@ -216,6 +218,15 @@
               ]
             },
             "functions_present": {
+              "type": "boolean"
+            },
+            "types_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "types_present": {
               "type": "boolean"
             },
             "fidb_java_dir": {
@@ -303,6 +314,7 @@
             "required": [
               "exists",
               "fid_databases",
+              "flirt_signatures",
               "path"
             ],
             "properties": {
@@ -311,6 +323,10 @@
               },
               "fid_databases": {
                 "type": "integer"
+              },
+              "flirt_signatures": {
+                "type": "integer",
+                "description": "IDA FLIRT `.sig` files in the directory, by extension. Whether each parses and applies to a program is decided when a program is analysed."
               },
               "path": {
                 "type": "string"

@@ -41,9 +41,6 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "info" => include_str!("../../../../../docs/schemas/cli-info-data.v1.schema.json"),
         "list" => include_str!("../../../../../docs/schemas/cli-list-data.v1.schema.json"),
         "decomp" => include_str!("../../../../../docs/schemas/cli-decomp-data.v1.schema.json"),
-        "quotient" => {
-            include_str!("../../../../../docs/schemas/cli-quotient-data.v1.schema.json")
-        }
         "xrefs" => include_str!("../../../../../docs/schemas/cli-xrefs-data.v1.schema.json"),
         "strings" => include_str!("../../../../../docs/schemas/cli-strings-data.v1.schema.json"),
         "disasm" => include_str!("../../../../../docs/schemas/cli-disasm-data.v1.schema.json"),
@@ -90,6 +87,7 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "types" => include_str!("../../../../../docs/schemas/cli-types-data.v1.schema.json"),
         "whatis" => include_str!("../../../../../docs/schemas/cli-whatis-data.v1.schema.json"),
         "skill" => include_str!("../../../../../docs/schemas/cli-skill-data.v1.schema.json"),
+        "runtime" => include_str!("../../../../../docs/schemas/cli-runtime-data.v1.schema.json"),
         _ => return None,
     };
     Some(text)
@@ -292,7 +290,6 @@ mod tests {
                 "{command}: payload schema uses $defs"
             );
         }
-        assert!(payload_schema("quotient").is_some());
     }
 
     #[test]

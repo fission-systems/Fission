@@ -59,6 +59,83 @@ fn required_signed_i32(element: &PackedElement, attr: u32, label: &str) -> Resul
     signed_to_i32(value, label)
 }
 
+fn decode_symbol_names(root: &PackedElement) -> Result<BTreeMap<u32, String>> {
+    let mut symbol_names = BTreeMap::new();
+    if let Some(sym_tab) = root
+        .descendants_with_id(sla_format::ELEM_SYMBOL_TABLE)
+        .into_iter()
+        .next()
+    {
+        for head in &sym_tab.children {
+            if let Some(id) = head.attr_unsigned(sla_format::ATTR_ID) {
+                if let Some(name) = head.attr_string(sla_format::ATTR_NAME) {
+                    symbol_names.insert(unsigned_to_u32(id, "symbol table id")?, name.to_string());
+                }
+            }
+        }
+    }
+    Ok(symbol_names)
+}
+
+/// USEROP_HEAD: CallOther encodes a *dense sequential* userop index
+/// (0,1,2… in definition order). ATTR_ID on the packed symbol is the global
+/// symbol-table id (often large), not the CallOther index. Prefer ATTR_INDEX
+/// when present; otherwise assign indices in document order.
+fn decode_userops(root: &PackedElement) -> BTreeMap<u32, String> {
+    let mut userops = BTreeMap::new();
+    let heads = root.descendants_with_id(sla_format::ELEM_USEROP_HEAD);
+    let mut sequential = 0u32;
+    for head in heads {
+        let Some(name_val) = head.attr_string(sla_format::ATTR_NAME) else {
+            continue;
+        };
+        let index = head
+            .attr_unsigned(sla_format::ATTR_INDEX)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_else(|| {
+                let i = sequential;
+                sequential = sequential.saturating_add(1);
+                i
+            });
+        // Keep sequential counter in sync when ATTR_INDEX is present.
+        if head.attr_unsigned(sla_format::ATTR_INDEX).is_some() {
+            sequential = sequential.max(index.saturating_add(1));
+        }
+        userops.insert(index, name_val.to_string());
+    }
+    userops
+}
+
+pub(super) fn decode_runtime_maps(
+    path: &std::path::Path,
+    version: u8,
+    payload: &[u8],
+) -> Result<CompiledSlaRuntimeMaps> {
+    if version != GHIDRA_SLA_FORMAT_VERSION {
+        bail!(
+            "unsupported SLEIGH format version {} in {}",
+            version,
+            path.display()
+        );
+    }
+    let mut parser = PackedParser::new(payload);
+    let root = parser.parse_root()?;
+    if root.id != sla_format::ELEM_SLEIGH {
+        bail!(
+            "compiled SLEIGH root element was {}, expected sleigh",
+            root.id
+        );
+    }
+    let space_result = decode_spaces(&root)?;
+    let symbol_names = decode_symbol_names(&root)?;
+    let register_map = decode_register_map(&root, &space_result.spaces, &symbol_names);
+    let userops = decode_userops(&root);
+    Ok(CompiledSlaRuntimeMaps {
+        register_map,
+        userops,
+    })
+}
+
 pub(super) fn decode_construct_templates(
     artifact: &CompiledSlaArtifact,
 ) -> Result<CompiledSlaTemplateLibrary> {
@@ -98,20 +175,7 @@ pub(super) fn decode_construct_templates(
         .ok_or_else(|| anyhow!("compiled SLEIGH root missing align"))?;
 
     // 1. Pass One: Build a complete symbol ID -> name mapping from the symbol table
-    let mut symbol_names = BTreeMap::new();
-    if let Some(sym_tab) = root
-        .descendants_with_id(sla_format::ELEM_SYMBOL_TABLE)
-        .into_iter()
-        .next()
-    {
-        for head in &sym_tab.children {
-            if let Some(id) = head.attr_unsigned(sla_format::ATTR_ID) {
-                if let Some(name) = head.attr_string(sla_format::ATTR_NAME) {
-                    symbol_names.insert(unsigned_to_u32(id, "symbol table id")?, name.to_string());
-                }
-            }
-        }
-    }
+    let symbol_names = decode_symbol_names(&root)?;
 
     let mut constructors_by_source: BTreeMap<String, Vec<CompiledSlaConstructorTemplate>> =
         BTreeMap::new();
@@ -362,78 +426,86 @@ pub(super) fn decode_construct_templates(
                 })
                 .collect::<String>();
 
+            // Ghidra Constructor::context keeps ContextOp and ContextCommit
+            // entries interleaved in source order. The committed value is
+            // snapshotted when the commit is applied, so a commit's position
+            // among the context ops must be preserved.
             let mut context_changes = Vec::new();
-            for child in constructor
-                .children
-                .iter()
-                .filter(|child| child.id == sla_format::ELEM_CONTEXT_OP)
-            {
-                match decode_context_op(child) {
-                    Ok(change) => context_changes.push(change),
-                    Err(err) => {
-                        if trace_sla_parse {
-                            eprintln!(
+            let mut context_commits = Vec::new();
+            for child in &constructor.children {
+                match child.id {
+                    sla_format::ELEM_CONTEXT_OP => match decode_context_op(child) {
+                        Ok(change) => context_changes.push(change),
+                        Err(err) => {
+                            if trace_sla_parse {
+                                eprintln!(
                             "[sla-parse] decode_context_op failed subtable={subtable_name} slot={local_index} source_key={source_key} err={err:#}"
                         );
+                            }
+                            return Err(format!("decode_context_op:{err:#}"));
                         }
-                        return Err(format!("decode_context_op:{err:#}"));
-                    }
-                }
-            }
-
-            // Ghidra: ContextCommit elements encode deferred global context changes.
-            // Each ELEM_COMMIT child carries: symbol_id (ATTR_ID), word_index (ATTR_NUMBER),
-            // and mask (ATTR_MASK). See ContextCommit.encode() in Ghidra.
-            let mut context_commits = Vec::new();
-            for child in constructor
-                .children
-                .iter()
-                .filter(|child| child.id == sla_format::ELEM_COMMIT)
-            {
-                let symbol_id = child
-                    .attr_unsigned(sla_format::ATTR_ID)
-                    .ok_or_else(|| "context_commit_missing_symbol_id".to_string())
-                    .and_then(|value| {
-                        unsigned_to_u32(value, "context commit symbol id")
-                            .map_err(|err| err.to_string())
-                    })?;
-                let word_index = child
-                    .attr_unsigned(sla_format::ATTR_NUMBER)
-                    .ok_or_else(|| "context_commit_missing_word_index".to_string())
-                    .and_then(|value| {
-                        unsigned_to_u32(value, "context commit word index")
-                            .map_err(|err| err.to_string())
-                    })?;
-                let mask = child
-                    .attr_unsigned(sla_format::ATTR_MASK)
-                    .ok_or_else(|| "context_commit_missing_mask".to_string())
-                    .and_then(|value| {
-                        unsigned_to_u32(value, "context commit mask").map_err(|err| err.to_string())
-                    })?;
-                let target = if let Some(sym) = operand_symbols.get(&symbol_id) {
-                    CompiledContextCommitTarget::OperandHandle {
-                        hand_index: usize_to_u32(sym.hand_index, "context commit operand handle")
+                    },
+                    sla_format::ELEM_COMMIT => {
+                        let symbol_id = child
+                            .attr_unsigned(sla_format::ATTR_ID)
+                            .ok_or_else(|| "context_commit_missing_symbol_id".to_string())
+                            .and_then(|value| {
+                                unsigned_to_u32(value, "context commit symbol id")
+                                    .map_err(|err| err.to_string())
+                            })?;
+                        let word_index = child
+                            .attr_unsigned(sla_format::ATTR_NUMBER)
+                            .ok_or_else(|| "context_commit_missing_word_index".to_string())
+                            .and_then(|value| {
+                                unsigned_to_u32(value, "context commit word index")
+                                    .map_err(|err| err.to_string())
+                            })?;
+                        let mask = child
+                            .attr_unsigned(sla_format::ATTR_MASK)
+                            .ok_or_else(|| "context_commit_missing_mask".to_string())
+                            .and_then(|value| {
+                                unsigned_to_u32(value, "context commit mask")
+                                    .map_err(|err| err.to_string())
+                            })?;
+                        let target = if let Some(sym) = operand_symbols.get(&symbol_id) {
+                            CompiledContextCommitTarget::OperandHandle {
+                                hand_index: usize_to_u32(
+                                    sym.hand_index,
+                                    "context commit operand handle",
+                                )
+                                .map_err(|err| err.to_string())?,
+                            }
+                        } else {
+                            match symbol_names.get(&symbol_id).map(String::as_str) {
+                                Some("inst_start") => CompiledContextCommitTarget::InstStart,
+                                Some("inst_next") => CompiledContextCommitTarget::InstNext,
+                                Some("inst_next2") => {
+                                    return Err("context_commit_unsupported_inst_next2".to_string());
+                                }
+                                Some(name) => {
+                                    return Err(format!(
+                                        "context_commit_unsupported_target:{name}"
+                                    ));
+                                }
+                                None => {
+                                    return Err("context_commit_unknown_target_symbol".to_string());
+                                }
+                            }
+                        };
+                        context_commits.push(CompiledContextCommit {
+                            symbol_id,
+                            target,
+                            word_index,
+                            mask,
+                            change_index: usize_to_u32(
+                                context_changes.len(),
+                                "context commit change index",
+                            )
                             .map_err(|err| err.to_string())?,
+                        });
                     }
-                } else {
-                    match symbol_names.get(&symbol_id).map(String::as_str) {
-                        Some("inst_start") => CompiledContextCommitTarget::InstStart,
-                        Some("inst_next") => CompiledContextCommitTarget::InstNext,
-                        Some("inst_next2") => {
-                            return Err("context_commit_unsupported_inst_next2".to_string());
-                        }
-                        Some(name) => {
-                            return Err(format!("context_commit_unsupported_target:{name}"));
-                        }
-                        None => return Err("context_commit_unknown_target_symbol".to_string()),
-                    }
-                };
-                context_commits.push(CompiledContextCommit {
-                    symbol_id,
-                    target,
-                    word_index,
-                    mask,
-                });
+                    _ => {}
+                }
             }
 
             Ok(CompiledSlaConstructorTemplate {
@@ -541,31 +613,7 @@ pub(super) fn decode_construct_templates(
         );
     }
 
-    // USEROP_HEAD: CallOther encodes a *dense sequential* userop index
-    // (0,1,2… in definition order). ATTR_ID on the packed symbol is the global
-    // symbol-table id (often large), not the CallOther index. Prefer ATTR_INDEX
-    // when present; otherwise assign indices in document order.
-    let mut userops = BTreeMap::new();
-    let heads = root.descendants_with_id(sla_format::ELEM_USEROP_HEAD);
-    let mut sequential = 0u32;
-    for head in heads {
-        let Some(name_val) = head.attr_string(sla_format::ATTR_NAME) else {
-            continue;
-        };
-        let index = head
-            .attr_unsigned(sla_format::ATTR_INDEX)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or_else(|| {
-                let i = sequential;
-                sequential = sequential.saturating_add(1);
-                i
-            });
-        // Keep sequential counter in sync when ATTR_INDEX is present.
-        if head.attr_unsigned(sla_format::ATTR_INDEX).is_some() {
-            sequential = sequential.max(index.saturating_add(1));
-        }
-        userops.insert(index, name_val.to_string());
-    }
+    let userops = decode_userops(&root);
 
     let mut library = CompiledSlaTemplateLibrary {
         path: artifact.path.clone(),
@@ -1095,7 +1143,9 @@ fn map_pcode_opcode(code: u32) -> Result<CompiledOpTplOpcode> {
         PcodeOpcode::FloatCeil => Ok(CompiledOpTplOpcode::FloatCeil),
         PcodeOpcode::FloatFloor => Ok(CompiledOpTplOpcode::FloatFloor),
         PcodeOpcode::FloatRound => Ok(CompiledOpTplOpcode::FloatRound),
-        PcodeOpcode::Unknown => bail!("unknown raw SLA p-code opcode {code}"),
+        PcodeOpcode::Unknown | PcodeOpcode::ValueUserOp => {
+            bail!("unknown raw SLA p-code opcode {code}")
+        }
     }
 }
 

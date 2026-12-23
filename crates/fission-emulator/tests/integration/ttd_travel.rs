@@ -14,11 +14,11 @@
 
 use std::path::PathBuf;
 
+use fission_emulator::ConcolicPathState;
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 use fission_emulator::os::{LinuxEnv, WindowsEnv};
-use fission_emulator::sym::ConcolicPathState;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
@@ -29,16 +29,16 @@ const GP: [&str; 16] = [
 
 fn build(max_inst: u64, ttd_interval: u64) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     build_at(&path, max_inst, ttd_interval)
 }
 
-/// The static AArch64 fixture built from `testdata/src/control_flow.c`: this
+/// The static AArch64 fixture built from `fixtures/src/control_flow.c`: this
 /// architecture is the whole point of the test below. It read a dev-corpus
 /// binary and skipped when that was absent -- which was everywhere, CI
 /// included, so the test had never run.
 fn build_aarch64(max_inst: u64, ttd_interval: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     build_at(&path, max_inst, ttd_interval)
 }
 
@@ -188,7 +188,7 @@ fn seeking_after_an_execution_error_reports_the_error_and_position() {
 
 #[test]
 fn seeking_past_a_finite_guest_exit_reports_process_exit() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
     let target = 10_000;
     let mut emu = build_at(&path, target, 4);
 
@@ -1047,7 +1047,7 @@ fn runtime_facts(emu: &mut Emulator) -> RuntimeFacts {
 }
 
 fn printf_fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf")
 }
 
 /// A machine that ran `steps` instructions and never travelled: the answer a
@@ -1528,7 +1528,7 @@ fn every_path_to_the_halted_step_gives_the_one_halted_machine() {
 }
 
 fn build_pe(max_inst: u64, ttd_interval: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/win_x64_exit.exe");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/win_x64_exit.exe");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");
@@ -1973,7 +1973,7 @@ fn build_with_chain_deadline(
     expire_deadline: bool,
 ) -> (Emulator, u64) {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -2200,7 +2200,7 @@ fn build_stub_jump_guest(ttd_interval: u64) -> (Emulator, u64, u64) {
     program.extend_from_slice(&[0x31, 0xFF]); // xor edi, edi
     program.extend_from_slice(&[0x0F, 0x05]); // syscall (exit)
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
     bytes.splice(0x96..0x96, program.iter().copied());
     for field in [0x60, 0x68] {

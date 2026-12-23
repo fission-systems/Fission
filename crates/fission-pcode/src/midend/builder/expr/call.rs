@@ -94,7 +94,7 @@ impl<'a> PreviewBuilder<'a> {
         recovered_args: Option<Vec<PreHirExpr>>,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        if matches!(op.opcode, PcodeOpcode::CallOther) {
+        if matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp) {
             return self.lower_callother(op, recovered_args, visiting);
         }
         let target = if let Some(target) = op.inputs.first() {
@@ -343,6 +343,39 @@ impl<'a> PreviewBuilder<'a> {
                 .map(|input| self.lower_varnode(input, visiting))
                 .collect::<Result<Vec<_>, _>>()?
         };
+        // Hexagon's `min`/`minu` are pure two-operand selection instructions
+        // declared as p-code userops by the upstream SLEIGH spec. Lower them
+        // to a select expression rather than an external call, so they have no
+        // machine call site and can be evaluated/verified as arithmetic.
+        if self
+            .options
+            .language_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("Hexagon:"))
+            && matches!(target.as_str(), "min" | "minu")
+            && args.len() == 2
+            && let Some(out) = op.output.as_ref()
+            && matches!(out.size, 4 | 8)
+        {
+            let ty = type_from_size(out.size, false);
+            let compare = if target == "minu" {
+                PreHirBinaryOp::Lt
+            } else {
+                PreHirBinaryOp::SLt
+            };
+            let cond = PreHirExpr::Binary {
+                op: compare,
+                lhs: Box::new(args[0].clone()),
+                rhs: Box::new(args[1].clone()),
+                ty: NirType::Bool,
+            };
+            return Ok(PreHirExpr::Select {
+                cond: Box::new(cond),
+                then_expr: Box::new(args[0].clone()),
+                else_expr: Box::new(args[1].clone()),
+                ty,
+            });
+        }
         if matches!(target.as_str(), "NEON_fpmuladd" | "NEON_fpmulsub")
             && args.len() == 3
             && let Some(out) = op.output.as_ref()
@@ -381,13 +414,18 @@ impl<'a> PreviewBuilder<'a> {
                 ty,
             });
         }
+        let rounds = crate::midend::pure_userops::rounds_to_integral(&target);
+        if rounds && let Some(value) = args.first() {
+            self.note_operand_metatypes(PcodeOpcode::FloatFloor, &[value]);
+        }
         let ty = self
             .packed_callother_result_type(op)
             .filter(|_| args.len() == 2)
             .or_else(|| {
-                op.output
-                    .as_ref()
-                    .map(|out| type_from_size(out.size, false))
+                op.output.as_ref().map(|out| match rounds {
+                    true => crate::midend::support::float_type_from_size(out.size),
+                    false => type_from_size(out.size, false),
+                })
             })
             .unwrap_or(NirType::Unknown);
         Ok(PreHirExpr::Call {
@@ -486,6 +524,49 @@ mod packed_fp_tests {
         assert!(packed_fp_result_type(language, "vdivps_avx", &malformed).is_none());
         malformed.inputs.pop();
         assert!(packed_fp_result_type(language, "vdivps_avx", &malformed).is_none());
+    }
+
+    #[test]
+    fn hexagon_min_and_minu_lower_to_select_arithmetic() {
+        for (name, expected_signed) in [("min", true), ("minu", false)] {
+            let mut op = callother(4);
+            op.inputs.truncate(3); // id + two operands
+            let pcode = fission_pcode_ir::pcode::PcodeFunction {
+                blocks: vec![fission_pcode_ir::pcode::PcodeBasicBlock {
+                    index: 0,
+                    start_address: op.address,
+                    successors: vec![],
+                    ops: vec![op.clone()],
+                }],
+            };
+            let mut options = MlilPreviewOptions {
+                language_id: Some("Hexagon:LE:32:default".into()),
+                ..Default::default()
+            };
+            options.userops.insert(5, name.into());
+            let mut builder = PreviewBuilder::new(&pcode, &options, None);
+            let expr = builder
+                .lower_callother(
+                    &op,
+                    Some(vec![
+                        PreHirExpr::Var("a".into()),
+                        PreHirExpr::Var("b".into()),
+                    ]),
+                    &mut HashSet::default(),
+                )
+                .unwrap();
+            let PreHirExpr::Select { cond, .. } = expr else {
+                panic!("{name} must lower to select, got {expr:?}");
+            };
+            let PreHirExpr::Binary { op, .. } = cond.as_ref() else {
+                panic!("{name} select condition must be a comparison: {cond:?}");
+            };
+            assert_eq!(
+                *op == PreHirBinaryOp::SLt,
+                expected_signed,
+                "{name} comparison signedness"
+            );
+        }
     }
 
     #[test]

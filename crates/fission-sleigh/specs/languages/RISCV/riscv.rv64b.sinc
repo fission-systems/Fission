@@ -1,9 +1,14 @@
+# Fission: Zba and Zbb word forms carry semantics, see riscv.rv32b.sinc
 # RV64 Bitmanip Extension
 
 #TODO  fix op2031
 :addiwu rd, rs1, op2031 is op0006=0x1b & op1214=0x4 & rd & op2031 & rs1 unimpl
 
-:addu.w rd, rs1, rs2 is op0006=0x3b & op1214=0x0 & op2531=0x4 & rd & rs1 & rs2 unimpl
+:add.uw rd, rs1, rs2 is op0006=0x3b & op1214=0x0 & op2531=0x4 & rd & rs1 & rs2
+{
+	local w:4 = rs1:4;
+	rd = zext(w) + rs2;
+}
 
 :addwu rd, rs1, rs2 is op0006=0x3b & op1214=0x0 & op2531=0x5 & rd & rs1 & rs2 unimpl
 
@@ -25,13 +30,23 @@
 
 :clmulw  rd, rs1, rs2 is op0006=0x3b & op1214=0x1 & op2531=0x5 & rd & rs1 & rs2 unimpl
 
-:clzw rd, rs1 is op0006=0x1b & op1214=0x1 & op2024=0x0 & op2531=0x30 & rd & rs1 unimpl
+:clzw rd, rs1 is op0006=0x1b & op1214=0x1 & op2024=0x0 & op2531=0x30 & rd & rs1
+{
+	local w:4 = rs1:4;
+	local n:4 = lzcount(w);
+	rd = zext(n);
+}
 
 :crc32.d rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x13 & op2531=0x30 & rd & rs1 unimpl
 
 :crc32c.d rd, rs1 is op0006=0x13 & op1214=0x1 & op2024=0x1b & op2531=0x30 & rd & rs1 unimpl
 
-:ctzw rd, rs1 is op0006=0x1b & op1214=0x1 & op2024=0x1 & op2531=0x30 & rd & rs1 unimpl
+:ctzw rd, rs1 is op0006=0x1b & op1214=0x1 & op2024=0x1 & op2531=0x30 & rd & rs1
+{
+	local w:4 = rs1:4;
+	local n:4 = popcount(~w & (w - 1));
+	rd = zext(n);
+}
 
 :fslw  rd, rs1, rs3, rs2 is op0006=0x3b & op1214=0x1 & op2526=0x2 & rd & rs1 & rs2 & rs3 unimpl
 
@@ -54,14 +69,35 @@
 
 :packw  rd, rs1, rs2 is op0006=0x3b & op1214=0x4 & op2531=0x4 & rd & rs1 & rs2 unimpl
 
-:pcntw rd, rs1 is op0006=0x1b & op1214=0x1 & op2024=0x2 & op2531=0x30 & rd & rs1 unimpl
+:cpopw rd, rs1 is op0006=0x1b & op1214=0x1 & op2024=0x2 & op2531=0x30 & rd & rs1
+{
+	local w:4 = rs1:4;
+	local n:4 = popcount(w);
+	rd = zext(n);
+}
 
-:rolw  rd, rs1, rs2 is op0006=0x3b & op1214=0x1 & op2531=0x30 & rd & rs1 & rs2 unimpl
+:rolw rd, rs1, rs2 is op0006=0x3b & op1214=0x1 & op2531=0x30 & rd & rs1 & rs2
+{
+	local w:4 = rs1:4;
+	local sh:4 = rs2:4 & 0x1f;
+	w = (w << sh) | (w >> (32 - sh));
+	rd = sext(w);
+}
 
-#TODO  fix op2024
-:roriw rd, rs1, op2024 is op0006=0x1b & op1214=0x5 & op2531=0x30 & op2024 & rd & rs1 unimpl
+:roriw rd, rs1, shamt5 is op0006=0x1b & op1214=0x5 & op2531=0x30 & shamt5 & rd & rs1
+{
+	local w:4 = rs1:4;
+	w = (w >> shamt5) | (w << (32 - shamt5));
+	rd = sext(w);
+}
 
-:rorw  rd, rs1, rs2 is op0006=0x3b & op1214=0x5 & op2531=0x30 & rd & rs1 & rs2 unimpl
+:rorw rd, rs1, rs2 is op0006=0x3b & op1214=0x5 & op2531=0x30 & rd & rs1 & rs2
+{
+	local w:4 = rs1:4;
+	local sh:4 = rs2:4 & 0x1f;
+	w = (w >> sh) | (w << (32 - sh));
+	rd = sext(w);
+}
 
 #TODO  fix op2024
 :sbclriw rd, rs1, op2024 is op0006=0x1b & op1214=0x1 & op2531=0x24 & op2024 & rd & rs1 unimpl
@@ -80,16 +116,31 @@
 
 :sbsetw  rd, rs1, rs2 is op0006=0x3b & op1214=0x1 & op2531=0x14 & rd & rs1 & rs2 unimpl
 
-:sh1addu.w rd, rs1, rs2 is op0006=0x3b & op1214=0x2 & op2531=0x10 & rd & rs1 & rs2 unimpl
+:sh1add.uw rd, rs1, rs2 is op0006=0x3b & op1214=0x2 & op2531=0x10 & rd & rs1 & rs2
+{
+	local w:4 = rs1:4;
+	rd = (zext(w) << 1) + rs2;
+}
 
-:sh2addu.w rd, rs1, rs2 is op0006=0x3b & op1214=0x4 & op2531=0x10 & rd & rs1 & rs2 unimpl
+:sh2add.uw rd, rs1, rs2 is op0006=0x3b & op1214=0x4 & op2531=0x10 & rd & rs1 & rs2
+{
+	local w:4 = rs1:4;
+	rd = (zext(w) << 2) + rs2;
+}
 
-:sh3addu.w rd, rs1, rs2 is op0006=0x3b & op1214=0x6 & op2531=0x10 & rd & rs1 & rs2 unimpl
+:sh3add.uw rd, rs1, rs2 is op0006=0x3b & op1214=0x6 & op2531=0x10 & rd & rs1 & rs2
+{
+	local w:4 = rs1:4;
+	rd = (zext(w) << 3) + rs2;
+}
 
 :shflw    rd, rs1, rs2 is op0006=0x3b & op1214=0x1 & op2531=0x4 & rd & rs1 & rs2 unimpl
 
-#TODO  fix op2026
-:slliu.w rd, rs1, op2026 is op0006=0x1b & op1214=0x1 & op2731=0x1 & op2026 & rd & rs1 unimpl
+:slli.uw rd, rs1, shamt6 is op0006=0x1b & op1214=0x1 & op2631=0x2 & shamt6 & rd & rs1
+{
+	local w:4 = rs1:4;
+	rd = zext(w) << shamt6;
+}
 
 #TODO  fix op2024
 :sloiw rd, rs1, op2024 is op0006=0x1b & op1214=0x1 & op2531=0x10 & op2024 & rd & rs1 unimpl

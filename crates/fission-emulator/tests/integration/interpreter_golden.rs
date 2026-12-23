@@ -65,7 +65,7 @@ fn build_simple(max_inst: u64) -> Emulator {
 
 fn build_from(fixture: &str, max_inst: u64) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
@@ -87,7 +87,7 @@ fn build_from(fixture: &str, max_inst: u64) -> Emulator {
 
 /// A 32-bit PE with a real MinGW CRT, which this shape needs to exercise.
 fn build_pe32(max_inst: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x86_control_flow.exe");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x86_control_flow.exe");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");
@@ -106,12 +106,12 @@ fn build_pe32(max_inst: u64) -> Emulator {
     emu
 }
 
-/// A static musl AArch64 ELF built from `testdata/src/control_flow.c`, whose
+/// A static musl AArch64 ELF built from `fixtures/src/control_flow.c`, whose
 /// `main` returns 27. Both this and the PE32 fixture used to come from a local dev
 /// corpus and skipped when it was absent -- which was everywhere, CI included,
-/// so neither test had run. They are now built from `testdata/src/control_flow.c`.
+/// so neither test had run. They are now built from `fixtures/src/control_flow.c`.
 fn build_aarch64(max_inst: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -206,7 +206,7 @@ fn rendered_calls(observers: &[Box<dyn fission_emulator::observe::Observer>]) ->
 }
 
 /// The guest's observable behaviour on the static musl `printf_malloc`
-/// fixture (`testdata/src/printf_malloc.c`): it prints, maps and unmaps a
+/// fixture (`fixtures/src/printf_malloc.c`): it prints, maps and unmaps a
 /// page, and exits 0. Same calls, same leading arguments, same order.
 #[test]
 fn printf_malloc_reaches_its_expected_end_state() {
@@ -317,7 +317,7 @@ fn a_binary_without_simd_takes_its_expected_path() {
     );
 }
 
-/// A 32-bit PE with a real CRT, from `testdata/src/control_flow.c`, whose
+/// A 32-bit PE with a real CRT, from `fixtures/src/control_flow.c`, whose
 /// `main` returns 27.
 ///
 /// This is the fixture that found the narrow-overflow bug: `lea esp,

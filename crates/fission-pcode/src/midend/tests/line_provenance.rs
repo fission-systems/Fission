@@ -27,7 +27,7 @@ fn branchy_function_without_calls() -> PcodeFunction {
     let is_zero = uniq(0x100, 1);
     let sum = reg(0x00, 8);
     let taken = Varnode {
-        space_id: 1,
+        space_id: 0,
         offset: 0x5030,
         size: 8,
         is_constant: false,
