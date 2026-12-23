@@ -1979,28 +1979,27 @@ principle ADR 0019 carries over).</p>
 <p>Every table is split by source size band. Report total or mean distance next
 to the perfect count: a count alone has ranked a regression as a win.</p>
 <h2 id="corpus">Corpus<a class="headerlink" href="#corpus" title="Permanent link">&para;</a></h2>
-<p>M1 has 285,875 rows:
-- C, 20 projects.
-- x86-64, i686, AArch64 and ARMv7 Thumb-2 (hard float).
-- GCC 16.2.0 and Clang 23.1.6.
-- O0, O1, O2, O3, Os and O2-noinline.</p>
-<p>Fission sees stripped binaries only. Build names carry the architecture
-except on x86-64: <code>gcc-O0</code>, <code>i686-gcc-O0</code>, <code>aarch64-clang-Os</code>,
-<code>armv7-gcc-O2-noinline</code>. The revision and hashes are pinned in FreshBench's
-<a href="https://github.com/fission-systems/freshbench/tree/main/corpus/m1"><code>corpus/m1</code></a>.</p>
+<p><strong>M2, one frozen corpus per language</strong> (C, C++, Go, Rust, Zig and Swift;
+FreshBench's <a href="https://github.com/fission-systems/freshbench/blob/main/docs/rfc-m2-corpus.md"><code>docs/rfc-m2-corpus.md</code></a>).
+A corpus is frozen when FreshBench commits its <code>corpus/&lt;id&gt;/corpus.json</code>; its
+README there pins the Hugging Face revision, the manifest hash, the builds and
+the sample set, and says how to fetch it. No M2 corpus is frozen as of
+2026-12-21, so there is nothing to sweep yet (<code>AGENTS.md</code>, Decompiler Quality
+Loop).</p>
+<p><strong>M1 is retired</strong> (FreshBench, 2026-12-21). Its data stays at its pinned
+revision for provenance, but it is no longer a measurement target: do not
+sweep it or cite it.</p>
+<p>Fission sees stripped binaries only. Each corpus README names its builds.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/fission-systems/freshbench<span class="w"> </span>~/freshbench
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="o">(</span><span class="nb">cd</span><span class="w"> </span>~/freshbench<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="w"> </span>--locked<span class="w"> </span>-p<span class="w"> </span>freshbench<span class="o">)</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="nv">FB</span><span class="o">=</span>~/freshbench/target/release/freshbench
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="c1"># about 13 GB for all four architectures; see corpus/m1/README.md to fetch one</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>hf<span class="w"> </span>download<span class="w"> </span>sjkim1127/freshbench-v2<span class="w"> </span>--repo-type<span class="w"> </span>dataset<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span>--revision<span class="w"> </span>15b6f2c52c379cf9361f22edaa75886602e5e1ff<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span>--include<span class="w"> </span><span class="s2">"m1/**"</span><span class="w"> </span>--local-dir<span class="w"> </span>~/freshbench-data
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="nv">$FB</span><span class="w"> </span>manifest<span class="w"> </span>verify<span class="w"> </span>~/freshbench-data/m1<span class="w"> </span>~/freshbench/corpus/m1/manifest.jsonl.gz
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="c1"># fetch one frozen M2 corpus as its corpus/&lt;id&gt;/README.md says, then verify it</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="nv">$FB</span><span class="w"> </span>manifest<span class="w"> </span>verify<span class="w"> </span>&lt;corpus-root&gt;<span class="w"> </span>~/freshbench/corpus/&lt;id&gt;/manifest.jsonl.gz
 </span></code></pre></div>
 <h2 id="before-after">Before / after<a class="headerlink" href="#before-after" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cargo<span class="w"> </span>build<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--release
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nv">$FB</span><span class="w"> </span>sweep<span class="w"> </span>run<span class="w"> </span>~/freshbench-data/m1<span class="w"> </span>--cli<span class="w"> </span>target/release/fission_cli<span class="w"> </span>--repo<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">"</span><span class="w"> </span>--label<span class="w"> </span>after
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nv">$FB</span><span class="w"> </span>sweep<span class="w"> </span>run<span class="w"> </span>&lt;corpus-root&gt;<span class="w"> </span>--cli<span class="w"> </span>target/release/fission_cli<span class="w"> </span>--repo<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">"</span><span class="w"> </span>--label<span class="w"> </span>after
 </span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="nv">$FB</span><span class="w"> </span>sweep<span class="w"> </span>diff<span class="w"> </span>runs/before<span class="w"> </span>runs/after
 </span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="nv">$FB</span><span class="w"> </span>sweep<span class="w"> </span>report<span class="w"> </span>runs/after
 </span></code></pre></div>
@@ -2020,7 +2019,7 @@ except on x86-64: <code>gcc-O0</code>, <code>i686-gcc-O0</code>, <code>aarch64-c
 </ul>
 <p>Runs go to <code>runs/&lt;label&gt;/</code> under the current directory (<code>--runs</code> to change it).</p>
 <p>For a quick pre-check before a full run, slice the corpus:
-- <code>--builds gcc-O2,armv7-clang-O0</code> for some builds;
+- <code>--builds &lt;build&gt;,&lt;build&gt;</code> for some builds;
 - <code>--only &lt;project&gt;</code> for binaries whose <code>&lt;build&gt;/&lt;project&gt;/&lt;binary&gt;</code> contains
   a substring.</p>
 <p>A slice is a pre-check, not the evidence for a quality claim.</p>
@@ -2031,7 +2030,7 @@ except on x86-64: <code>gcc-O0</code>, <code>i686-gcc-O0</code>, <code>aarch64-c
 <code>&lt;build&gt;/&lt;project&gt;/&lt;binary&gt;</code> and the function's address. The address comes
 from the unstripped binary under <code>binaries/</code>, and the target list from
 <code>truth/&lt;build&gt;/&lt;project&gt;/targets.json</code>. Decompile it from the stripped copy:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>~/freshbench-data/m1/stripped/gcc-O2/&lt;project&gt;/&lt;binary&gt;<span class="w"> </span>--addr<span class="w"> </span>0x...
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>&lt;corpus-root&gt;/stripped/&lt;build&gt;/&lt;project&gt;/&lt;binary&gt;<span class="w"> </span>--addr<span class="w"> </span>0x...
 </span></code></pre></div>
 <p>Then generalise to an invariant, implement it at its owner, and remeasure the
 same rows and the whole corpus with the same scorer. <code>AGENTS.md</code> has the
