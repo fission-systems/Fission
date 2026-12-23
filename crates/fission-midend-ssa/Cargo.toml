@@ -1,0 +1,26 @@
+[package]
+name = "fission-midend-ssa"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Scalar and memory SSA analyses over a lifted p-code function (SSA construction, value numbering, value facts, recurrences, live ranges, dynamic guards); builder-independent"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+keywords = ["decompiler", "midend", "ssa"]
+categories = ["development-tools"]
+
+[dependencies]
+fission-cspec = { path = "../fission-cspec" }
+fission-midend-core = { path = "../fission-midend-core" }
+fission-midend-prehir = { path = "../fission-midend-prehir" }
+fission-midend-structuring = { path = "../fission-midend-structuring" }
+fission-pcode-ir = { path = "../fission-pcode-ir" }
+rustc-hash = "2.1"
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false

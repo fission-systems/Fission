@@ -79,30 +79,37 @@ impl FissionError {
         FissionError::Disassembler(msg.into())
     }
 
+    /// Create an analysis error from the given message.
     pub fn analysis(msg: impl Into<String>) -> Self {
         FissionError::Analysis(msg.into())
     }
 
+    /// Create a debug error from the given message.
     pub fn debug(msg: impl Into<String>) -> Self {
         FissionError::Debug(msg.into())
     }
 
+    /// Create a plugin error from the given message.
     pub fn plugin(msg: impl Into<String>) -> Self {
         FissionError::Plugin(msg.into())
     }
 
+    /// Create a script error from the given message.
     pub fn script(msg: impl Into<String>) -> Self {
         FissionError::Script(msg.into())
     }
 
+    /// Create a configuration error from the given message.
     pub fn config(msg: impl Into<String>) -> Self {
         FissionError::Config(msg.into())
     }
 
+    /// Create a UI error from the given message.
     pub fn ui(msg: impl Into<String>) -> Self {
         FissionError::Ui(msg.into())
     }
 
+    /// Create a generic error from the given message.
     pub fn other(msg: impl Into<String>) -> Self {
         FissionError::Other(msg.into())
     }
@@ -149,6 +156,7 @@ impl From<serde_json::Error> for FissionError {
 
 // Helper to convert to anyhow::Error (avoids orphan rule conflict)
 impl FissionError {
+    /// Convert this error into an `anyhow::Error`.
     pub fn to_anyhow(self) -> anyhow::Error {
         anyhow::anyhow!("{}", self)
     }

@@ -16,6 +16,48 @@ use std::sync::Arc;
 pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// The solver variable of each standard-input byte.
+///
+/// A path is explored by running it again from its start, and what an earlier
+/// run learned about a byte has to be about the same variable the next one
+/// reads: the same position in the stream, read to the same address, is the
+/// same variable in every run. Two reads into one buffer are different
+/// positions, so they stay two variables though they share a name.
+///
+/// Like the solver's nodes these belong to the emulator, not to a checkpoint.
+#[derive(Default)]
+struct SymbolicStdin {
+    /// The variable of every byte read so far on any path.
+    variables: BTreeMap<(usize, String), fission_solver::ast::SymNodeId>,
+    positions: BTreeMap<fission_solver::ast::SymNodeId, usize>,
+    /// Values installed for a concolic replay, by position: what the read that
+    /// delivers that byte gives the guest.
+    overrides: BTreeMap<usize, u8>,
+}
+
+impl SymbolicStdin {
+    /// The variable of the byte at `position` when it is read under `name`,
+    /// which carries the address.
+    fn variable(
+        &mut self,
+        solver: &mut fission_solver::Solver,
+        position: usize,
+        name: String,
+    ) -> fission_solver::ast::SymNodeId {
+        let bits = crate::bit_width_from_byte_size(1);
+        let read = (position, name);
+        if let Some(&known) = self.variables.get(&read)
+            && solver.nodes().contains_key(&known)
+        {
+            return known;
+        }
+        let variable = solver.register_var(read.1.clone(), bits);
+        self.variables.insert(read, variable);
+        self.positions.insert(variable, position);
+        variable
+    }
+}
+
 /// Aggregate cap on symbolic stdin byte variables registered across an emulator run.
 pub const MAX_SYMBOLIC_STDIN_BYTES: usize = 64 * 1024;
 
@@ -191,7 +233,8 @@ pub struct Emulator {
     /// Taint sources, interned label sets, and what reached a sink. Only
     /// meaningful under [`crate::observe::ShadowMode::Taint`].
     pub taint: crate::taint::TaintState,
-    /// Aggregate count of symbolic stdin bytes registered across this run.
+    /// Aggregate count of symbolic stdin bytes registered across this run:
+    /// the position of the next one.
     pub(crate) symbolic_stdin_bytes: usize,
     /// Aggregate count of bytes marked through [`Self::taint_range`] across this run.
     pub(crate) taint_marked_bytes: u64,
@@ -277,8 +320,9 @@ pub struct Emulator {
     ttd_replaying: bool,
     /// The furthest step this machine's timeline has executed to: raised by
     /// every run that is not a seek's replay, lowered to the current step
-    /// when the recorded future is discarded (a hand change). A seek replays
-    /// up to it as history and runs past it anew.
+    /// when the recorded future is discarded (a hand change, a run past one
+    /// that was undone). A seek replays up to it as history and runs past it
+    /// anew.
     ttd_furthest_step: u64,
     /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
     /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
@@ -308,7 +352,8 @@ pub struct Emulator {
 
     /// Set while [`Self::reverse_continue`] replays the recording: the guest's
     /// output then goes to the VFS only (a seek puts that back), never echoed
-    /// to the host a second time.
+    /// to the host a second time, and what the replay runs past stays
+    /// recorded.
     pub(crate) replay_quiet: bool,
 
     /// The Virtual File System.
@@ -326,10 +371,8 @@ pub struct Emulator {
     /// [`Self::note_unanswered_userop`] and consumed by the dispatcher.
     pub(crate) pending_unanswered_userop: Option<(String, UnansweredUseropCause)>,
 
-    /// Model values installed for a concolic replay, keyed by the guest
-    /// destination address of a symbolic input byte. Applied when an OS read
-    /// writes into that address so repeated reads observe the same model.
-    pub(crate) symbolic_input_overrides: BTreeMap<u64, u8>,
+    /// The variables of the standard input, and a replay's values for it.
+    symbolic_stdin: SymbolicStdin,
 
     /// Decoded blocks, by entry PC.
     pub block_cache: crate::block_cache::BlockCache,
@@ -539,15 +582,25 @@ const X86_FALLBACK_USEROPS: &[(u32, &str)] = &[
     (20, "XRELEASE"),
 ];
 
+/// A branch whose outcome depends on symbolic input.
+///
+/// One instruction can record several (`bsf` tests a bit per turn of a loop in
+/// its own p-code), in the order they ran.
 #[derive(Clone, Debug)]
 pub struct SymBranch {
+    /// Instructions started when the branch ran, its own included.
     pub step_index: u64,
+    /// The branching instruction.
     pub pc: u64,
     pub condition_val_taken: bool,
-    /// The SymNodeId of the boolean condition AST node, if the condition was tainted/symbolic.
+    /// The condition's node. Under [`crate::observe::ShadowMode::Symbolic`] a
+    /// one-bit expression, true when the branch is taken.
     pub condition_node: Option<fission_solver::ast::SymNodeId>,
-    /// Target if we inverted the condition (if false it would be rel_idx, if true it would be fallback rel_idx)
+    /// Where the way not taken goes when it stays inside the instruction: an
+    /// op index in the translation block. `alt_addr` is then `None`.
     pub alt_rel_idx: Option<usize>,
+    /// Where the way not taken goes when it leaves the instruction. For an
+    /// indirect branch, the concrete target.
     pub alt_addr: Option<u64>,
     /// Concrete candidate targets for a symbolic indirect branch/call/return.
     /// Empty for a conditional branch.
@@ -586,7 +639,7 @@ pub const SEEK_SETTLE_DISPATCH_LIMIT: u64 = 1024;
 /// binding) the entry records why, and a seek to it is refused.
 ///
 /// Not captured, because it is analysis state and not guest state: the taint
-/// hit log and control scopes, the solver's node history, metrics, observers.
+/// sources and hit log, the solver's node history, metrics, observers.
 /// Host standard input cannot be rewound: a seek replays it from the TTD
 /// stdin log, and is refused when the log does not hold the reads
 /// (`host_stdin_consumed`, `host_stdin_outcomes`).
@@ -609,6 +662,45 @@ type TtdRuntimeEntry = Result<Arc<TtdRuntimeSnapshot>, String>;
 pub(crate) struct TaintOpSnapshot {
     inputs: Vec<Vec<u32>>,
     loaded_bytes: Vec<Option<u32>>,
+}
+
+/// Take `memory` and `shadow`, writes in the order they were made, out again.
+fn undo_writes(
+    state: &mut MachineState,
+    memory: &[fission_ttd::MemoryDelta],
+    shadow: &[fission_ttd::ShadowDelta],
+) -> Result<()> {
+    let ram = state.ram_space();
+    for delta in memory.iter().rev() {
+        state.restore_space(ram, delta.address, &delta.old_value)?;
+    }
+    for delta in shadow.iter().rev() {
+        restore_shadow(state, delta, delta.old_node);
+    }
+    Ok(())
+}
+
+/// Make the writes `memory` and `shadow` again.
+fn redo_writes(
+    state: &mut MachineState,
+    memory: &[fission_ttd::MemoryDelta],
+    shadow: &[fission_ttd::ShadowDelta],
+) -> Result<()> {
+    let ram = state.ram_space();
+    for delta in memory {
+        state.restore_space(ram, delta.address, &delta.new_value)?;
+    }
+    for delta in shadow {
+        restore_shadow(state, delta, delta.new_node);
+    }
+    Ok(())
+}
+
+fn restore_shadow(state: &mut MachineState, at: &fission_ttd::ShadowDelta, node: Option<u32>) {
+    match node {
+        Some(node) => state.set_shadow_memory(at.space_id, at.address, node),
+        None => state.clear_shadow_memory(at.space_id, at.address),
+    }
 }
 
 fn merge_decode_context(
@@ -704,14 +796,20 @@ impl Emulator {
         os.patch_imports(&mut state, &binary)?;
         let magic_range = os.magic_range();
 
-        let register_map = if let Some(spec) = binary.load_spec() {
+        // One lookup for both register and userop tables (avoids cloning twice
+        // and scanning the entry catalog twice per `Emulator::new`).
+        let sla_maps = if let Some(spec) = binary.load_spec() {
             // A language with no compiled form has no table; a `.sla` that
             // should exist but failed is an error, not an empty map that would
             // leave every register unnamed.
-            fission_sleigh::runtime::try_register_map_for_load_spec(spec)?.unwrap_or_default()
+            fission_sleigh::runtime::try_sla_runtime_maps_for_load_spec(spec)?
         } else {
-            std::collections::HashMap::new()
+            None
         };
+        let register_map = sla_maps
+            .as_ref()
+            .map(|maps| maps.registers().clone())
+            .unwrap_or_default();
 
         // Before the frontend is shared: the mode is a fact about this image
         // and this language, and it does not change during a run.
@@ -768,18 +866,19 @@ impl Emulator {
 
         // Prefer SLA `<userop_head>` (via packaged .sla) so CallOther names resolve
         // ("syscall", "cpuid", …). CompiledFrontend may ship without the table.
-        let mut userop_map = if let Some(spec) = binary.load_spec() {
-            fission_sleigh::runtime::try_userop_map_for_load_spec(spec)?.unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
+        let mut userop_map = sla_maps
+            .as_ref()
+            .map(|maps| maps.userops().clone())
+            .unwrap_or_default();
         if let Some(cf) = sleigh_arc.compiled_frontend() {
             for (id, name) in cf.userops.iter() {
                 userop_map.entry(*id).or_insert_with(|| name.clone());
             }
         }
-        {
-            let probe_bytes = vec![0u8; 16];
+        // Only run the zero-byte probe when neither `.sla` nor compiled frontend
+        // supplied userops; normal decoding also merges `details.userops` lazily.
+        if userop_map.is_empty() {
+            let probe_bytes = [0u8; 16];
             if let Ok((_, _, details)) = sleigh_arc.decode_and_lift_with_details(&probe_bytes, pc) {
                 for (id, name) in details.userops.iter() {
                     userop_map.entry(*id).or_insert_with(|| name.clone());
@@ -868,7 +967,7 @@ impl Emulator {
             symbolic_address_policy: SymbolicAddressPolicy::default(),
             unanswered_userop_policy: UnansweredUseropPolicy::default(),
             pending_unanswered_userop: None,
-            symbolic_input_overrides: BTreeMap::new(),
+            symbolic_stdin: SymbolicStdin::default(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             thread_blocks: true,
@@ -1053,11 +1152,12 @@ impl Emulator {
         self.heap_cursor = info.brk;
 
         // Seed VFS so openat/read/mmap (ld.so path) can see the main binary.
+        // Share one backing `Arc<Vec<u8>>` across all aliases instead of copying four times.
         let guest_name = info.execfn.clone();
         let host_path = self.binary.inner().path.clone();
-        let bytes = self.binary.inner().data.as_slice().to_vec();
-        self.vfs.seed_path(&guest_name, bytes.clone());
-        self.vfs.seed_path(&host_path, bytes.clone());
+        let bytes = Arc::new(self.binary.inner().data.as_slice().to_vec());
+        self.vfs.seed_path_shared(&guest_name, Arc::clone(&bytes));
+        self.vfs.seed_path_shared(&host_path, Arc::clone(&bytes));
         let execfn_path = std::path::Path::new(&info.execfn);
         let is_host_binary_path = execfn_path == std::path::Path::new(&host_path);
         let exe_link_target = if execfn_path.is_absolute() && !is_host_binary_path {
@@ -1070,7 +1170,8 @@ impl Emulator {
                 .unwrap_or("guest");
             format!("/fission-guest/{basename}")
         };
-        self.vfs.seed_path(&exe_link_target, bytes);
+        self.vfs
+            .seed_path_shared(&exe_link_target, Arc::clone(&bytes));
         self.vfs.seed_symlink("/proc/self/exe", exe_link_target);
         if !host_path.is_empty() {
             self.vfs
@@ -1083,8 +1184,7 @@ impl Emulator {
             .file_name()
             .and_then(|s| s.to_str())
         {
-            self.vfs
-                .seed_path(base, self.binary.inner().data.as_slice().to_vec());
+            self.vfs.seed_path_shared(base, bytes);
         }
 
         self.image_info = Some(info);
@@ -1177,10 +1277,33 @@ impl Emulator {
         let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
             return 0;
         };
+        if n >= abi.register_arg_count() {
+            return self.read_syscall_stack_arg(&abi, n).unwrap_or(0);
+        }
         abi.args
             .get(n)
             .and_then(|reg| self.read_register_u64(reg).ok())
             .unwrap_or(0)
+    }
+
+    /// Argument `n` of a syscall whose ABI passes it on the user stack.
+    fn read_syscall_stack_arg(
+        &mut self,
+        abi: &crate::os::linux::syscall_conv::SyscallAbi,
+        n: usize,
+    ) -> Option<u64> {
+        let offset = abi.stack_arg_offset(n)?;
+        let width = usize::from(self.arch.pointer_size).min(8);
+        let sp = self.read_stack_pointer();
+        let ram = self.state.ram_space();
+        let bytes = self
+            .state
+            .read_space(ram, sp.checked_add(offset)?, width)
+            .ok()?;
+        Some(crate::pcode::state::decode_u64(
+            &bytes,
+            self.state.spaces_layout.big_endian,
+        ))
     }
 
     /// All six argument registers, for a report.
@@ -1192,17 +1315,62 @@ impl Emulator {
         out
     }
 
-    /// Where a syscall's result goes.
+    /// Where a syscall's result goes, encoding errors according to the guest
+    /// ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
     pub fn set_syscall_return(&mut self, value: u64) -> Result<()> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch).ok_or_else(
-            || {
-                anyhow::anyhow!(
-                    "no Linux syscall ABI registered for architecture `{}`",
-                    self.arch.name
-                )
-            },
-        )?;
-        self.write_register_u64(abi.result, value)
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no Linux syscall ABI registered for architecture `{}`",
+                self.arch.name
+            )
+        })?;
+        let errno = crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size);
+        // The number the guest sees: MIPS and SPARC number errnos above 34
+        // differently, so an unlisted one is an error here, not a wrong number.
+        let guest_errno = match errno {
+            Some(errno) if abi.error_convention != SyscallErrorConvention::NegativeErrno => {
+                Some(abi.errno_to_guest(errno).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "errno {errno} has no number for the `{}` syscall ABI",
+                        abi.abi_name
+                    )
+                })?)
+            }
+            _ => None,
+        };
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => self.write_register_u64(abi.result, value),
+            SyscallErrorConvention::MipsA3Flag => {
+                if let Some(errno) = guest_errno {
+                    self.write_register_u64("a3", 1)?;
+                    self.write_register_u64(abi.result, errno)
+                } else {
+                    self.write_register_u64("a3", 0)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                let cr0 = self.read_register_u64("cr0").unwrap_or(0);
+                if let Some(errno) = guest_errno {
+                    // `ppc_common.sinc`: setCrBit(cr0, 3, 1) sets bit 0 (0x01).
+                    self.write_register_u64("cr0", cr0 | 0x01)?;
+                    self.write_register_u64(abi.result, errno)
+                } else {
+                    self.write_register_u64("cr0", cr0 & !0x01)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::SparcCarryFlag => {
+                let failed = u64::from(guest_errno.is_some());
+                self.write_register_u64("i_cf", failed)?;
+                // A 64-bit wrapper tests `%xcc`, whose condition reads `x_cf`.
+                if self.arch.pointer_size == 8 {
+                    self.write_register_u64("x_cf", failed)?;
+                }
+                self.write_register_u64(abi.result, guest_errno.unwrap_or(value))
+            }
+        }
     }
 
     /// Set the FS segment base, in both places that can be asked for it.
@@ -1516,20 +1684,37 @@ impl Emulator {
         }
     }
 
-    /// Install per-address concrete input values used during a concolic
-    /// replay. Returns the number of override bytes installed.
-    pub fn set_symbolic_input_overrides(&mut self, overrides: BTreeMap<u64, u8>) -> usize {
-        let count = overrides.len();
-        self.symbolic_input_overrides = overrides;
-        count
+    /// Give the guest these values for its standard input during a concolic
+    /// replay, by position in the stream ([`Self::symbolic_stdin_position`]).
+    pub fn set_symbolic_stdin_overrides(&mut self, overrides: BTreeMap<usize, u8>) {
+        self.symbolic_stdin.overrides = overrides;
     }
 
-    pub fn clear_symbolic_input_overrides(&mut self) {
-        self.symbolic_input_overrides.clear();
+    pub fn clear_symbolic_stdin_overrides(&mut self) {
+        self.symbolic_stdin.overrides.clear();
     }
 
-    pub(crate) fn symbolic_input_override(&self, addr: u64) -> Option<u8> {
-        self.symbolic_input_overrides.get(&addr).copied()
+    /// The position in the standard input of the byte `variable` stands for,
+    /// or `None` when it is not one.
+    pub fn symbolic_stdin_position(
+        &self,
+        variable: fission_solver::ast::SymNodeId,
+    ) -> Option<usize> {
+        self.symbolic_stdin.positions.get(&variable).copied()
+    }
+
+    /// Put a replay's values into the standard-input bytes `chunk`, which the
+    /// current read is about to deliver after the `delivered` before them.
+    pub(crate) fn override_symbolic_stdin(&self, delivered: usize, chunk: &mut [u8]) {
+        if self.symbolic_stdin.overrides.is_empty() {
+            return;
+        }
+        let first = self.symbolic_stdin_bytes.saturating_add(delivered);
+        for (position, byte) in (first..).zip(chunk) {
+            if let Some(&value) = self.symbolic_stdin.overrides.get(&position) {
+                *byte = value;
+            }
+        }
     }
 
     /// Restore a machine-state checkpoint that carries no full guest-runtime
@@ -1610,8 +1795,9 @@ impl Emulator {
 
     /// Mark transferred stdin bytes in symbolic shadow memory (when not in
     /// pure taint mode, which owns shadow slots via [`Self::taint_range`]),
-    /// honoring [`MAX_SYMBOLIC_STDIN_BYTES`] and guest address bounds.
-    pub(crate) fn mark_symbolic_stdin_range(&mut self, addr: u64, len: usize) {
+    /// honoring [`MAX_SYMBOLIC_STDIN_BYTES`] and guest address bounds. Each
+    /// byte's variable is named `{prefix}_{address}`.
+    pub(crate) fn mark_symbolic_stdin_range(&mut self, addr: u64, len: usize, prefix: &str) {
         if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint) || len == 0 {
             return;
         }
@@ -1631,9 +1817,10 @@ impl Emulator {
             let Some(at) = addr.checked_add(i as u64) else {
                 break;
             };
-            let node = self
-                .solver
-                .register_var(format!("stdin_{at}"), crate::bit_width_from_byte_size(1));
+            let position = self.symbolic_stdin_bytes.saturating_add(i);
+            let node =
+                self.symbolic_stdin
+                    .variable(&mut self.solver, position, format!("{prefix}_{at}"));
             self.state.set_shadow_memory(ram, at, node);
             marked += 1;
         }
@@ -2464,6 +2651,29 @@ impl Emulator {
         }
     }
 
+    /// Decode whether the guest's current syscall return state represents an
+    /// error under its ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
+    pub(crate) fn read_syscall_errno(&mut self) -> Option<i64> {
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch)?;
+        let ret = self.read_register_u64(abi.result).ok()?;
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => {
+                crate::os::linux::decode_linux_syscall_errno(ret, self.arch.pointer_size)
+            }
+            SyscallErrorConvention::MipsA3Flag => {
+                (self.read_register_u64("a3").unwrap_or(0) != 0).then(|| abi.errno_from_guest(ret))
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                (self.read_register_u64("cr0").unwrap_or(0) & 0x01 != 0)
+                    .then(|| abi.errno_from_guest(ret))
+            }
+            SyscallErrorConvention::SparcCarryFlag => (self.read_register_u64("i_cf").unwrap_or(0)
+                != 0)
+                .then(|| abi.errno_from_guest(ret)),
+        }
+    }
+
     pub(crate) fn flush_resumed_blocked_syscall(&mut self) {
         let task_id = self.current_tid;
         let Some(event_id) = self.blocked_syscall_events.remove(&task_id) else {
@@ -2476,9 +2686,7 @@ impl Emulator {
             return;
         };
         let ret = self.read_register_u64(abi.result).ok();
-        let errno = ret.and_then(|value| {
-            crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
-        });
+        let errno = self.read_syscall_errno();
         let outcome = match errno {
             Some(err) => crate::observe::CallOutcome::error(
                 ret,
@@ -2944,7 +3152,7 @@ impl Emulator {
     /// where the block boundaries fell.
     pub fn step_instruction(&mut self) -> Result<RunOutcome> {
         let saved = std::mem::replace(&mut self.single_step, true);
-        let outcome = self.run_inner(None);
+        let outcome = self.run_on_timeline(None);
         self.single_step = saved;
         outcome
     }
@@ -3550,120 +3758,38 @@ impl Emulator {
         Ok(())
     }
 
-    /// Bring memory and its shadow from where the machine is (`came_from`) to
-    /// the snapshot `snap`.
+    /// Bring memory and its shadow to the snapshot at `target` from the one at
+    /// `base`, which the machine last recorded or was restored to.
     ///
-    /// - Back: undo the writes made after it -- those still pending in the
-    ///   trace, then those in later snapshots, newest first -- shadow included.
-    ///   The shadow was only cleared, so taint written after the target
-    ///   survived the rewind.
-    /// - Forward: replay the snapshots between the one the machine last passed
-    ///   and `snap`, in order. Only `snap`'s own deltas were applied, which
-    ///   are the writes since the snapshot before it -- a jump across several
-    ///   left every write in between out.
-    ///
-    /// Then `snap`'s own deltas, either way.
-    fn ttd_restore_memory(
-        &mut self,
-        snap: &fission_ttd::ExecutionSnapshot,
-        came_from: u64,
-    ) -> Result<()> {
-        let ram = self.state.ram_space();
-        let set_shadow =
-            |state: &mut MachineState, space: u64, address: u64, node: Option<u32>| match node {
-                Some(node) => state.set_shadow_memory(space, address, node),
-                None => state.clear_shadow_memory(space, address),
-            };
-
-        if came_from > snap.step_index {
-            let pending: Vec<(u64, Vec<u8>)> = self
-                .state
-                .trace_mem_writes
-                .iter()
-                .map(|(addr, old, _new)| (*addr, old.clone()))
-                .collect();
-            let pending_shadow: Vec<(u64, u64, Option<u32>)> = self
-                .state
-                .trace_shadow_writes
-                .iter()
-                .map(|(space, addr, old, _new)| (*space, *addr, *old))
-                .collect();
-            let later: Vec<&fission_ttd::ExecutionSnapshot> = self
-                .ttd
-                .snapshots()
-                .into_iter()
-                .filter(|s| s.step_index > snap.step_index)
-                .collect();
-            let later_memory: Vec<(u64, Vec<u8>)> = later
-                .iter()
-                .flat_map(|s| {
-                    s.memory_deltas
-                        .iter()
-                        .map(|d| (d.address, d.old_value.clone()))
-                })
-                .collect();
-            let later_shadow: Vec<(u64, u64, Option<u32>)> = later
-                .iter()
-                .flat_map(|s| {
-                    s.shadow_deltas
-                        .iter()
-                        .map(|d| (d.space_id, d.address, d.old_node))
-                })
-                .collect();
-            for (address, old) in pending.iter().rev().chain(later_memory.iter().rev()) {
-                self.state.restore_space(ram, *address, old)?;
-            }
-            for (space, address, old) in
-                pending_shadow.iter().rev().chain(later_shadow.iter().rev())
-            {
-                set_shadow(&mut self.state, *space, *address, *old);
-            }
-        } else if came_from < snap.step_index {
-            let passed = self
-                .ttd
-                .snapshots()
-                .iter()
-                .map(|s| s.step_index)
-                .filter(|step| *step <= came_from)
-                .max();
-            let between: Vec<fission_ttd::ExecutionSnapshot> = self
-                .ttd
-                .snapshots()
-                .into_iter()
-                .filter(|s| {
-                    s.step_index < snap.step_index && passed.is_none_or(|p| s.step_index > p)
-                })
-                .cloned()
-                .collect();
-            for s in &between {
-                for delta in &s.memory_deltas {
-                    self.state
-                        .restore_space(ram, delta.address, &delta.new_value)?;
-                }
-                for delta in &s.shadow_deltas {
-                    set_shadow(
-                        &mut self.state,
-                        delta.space_id,
-                        delta.address,
-                        delta.new_node,
-                    );
-                }
+    /// The trace holds the writes since `base`, and each snapshot the writes
+    /// since the one before it. So take the traced writes out, which leaves
+    /// the machine at `base`, and then walk: back by undoing every snapshot
+    /// after `target`, newest first, or forward by redoing every one up to
+    /// it. What the machine ran past on the way here does not matter: its
+    /// writes are in the trace.
+    fn ttd_restore_memory(&mut self, target: u64, base: u64) -> Result<()> {
+        let (memory, shadow) = self.take_traced_writes();
+        undo_writes(&mut self.state, &memory, &shadow)?;
+        for snapshot in self.ttd.snapshots().into_iter().rev() {
+            if snapshot.step_index > target && snapshot.step_index <= base {
+                undo_writes(
+                    &mut self.state,
+                    &snapshot.memory_deltas,
+                    &snapshot.shadow_deltas,
+                )?;
             }
         }
-        for delta in &snap.memory_deltas {
-            self.state
-                .restore_space(ram, delta.address, &delta.new_value)?;
+        for snapshot in self.ttd.snapshots_iter() {
+            if snapshot.step_index > base && snapshot.step_index <= target {
+                redo_writes(
+                    &mut self.state,
+                    &snapshot.memory_deltas,
+                    &snapshot.shadow_deltas,
+                )?;
+            }
         }
-        for delta in &snap.shadow_deltas {
-            set_shadow(
-                &mut self.state,
-                delta.space_id,
-                delta.address,
-                delta.new_node,
-            );
-        }
-        // Shadow setters also trace writes. Drop the complete restore's
-        // trace, including the target snapshot's own deltas.
+        // The shadow setters trace what they do. A restore is not a write of
+        // the guest's.
         self.state.trace_mem_writes.clear();
         self.state.trace_shadow_writes.clear();
         Ok(())
@@ -3686,6 +3812,38 @@ impl Emulator {
         self.ttd_furthest_step = self.inst_count;
         let inst_count = self.inst_count;
         self.prune_ttd_runtime(0, inst_count);
+    }
+
+    /// The first recorded change that this machine does not have: it ran over
+    /// the step from an earlier snapshot, and the change was made there after
+    /// the step was first reached.
+    fn ttd_missed_change(&self) -> Option<u64> {
+        self.ttd
+            .first_change_between(self.ttd_last_snapshot_inst, self.inst_count)
+    }
+
+    /// Forget the recording from `step` on: the machine has run past it on
+    /// another timeline, or records that part again.
+    fn ttd_drop_from(&mut self, step: u64) {
+        let kept = step.saturating_sub(1);
+        self.ttd.truncate_after(kept);
+        self.prune_ttd_runtime(0, kept);
+        self.ttd_furthest_step = self.inst_count;
+    }
+
+    /// Make room for a snapshot of the writes since the last one recorded or
+    /// restored. One that the machine ran past since then (a single step
+    /// records none) holds a part of the same writes, and a step's writes
+    /// belong to one snapshot.
+    fn ttd_drop_passed_snapshots(&mut self) {
+        let passed = self
+            .ttd
+            .snapshot_at_or_after(self.ttd_last_snapshot_inst.saturating_add(1))
+            .map(|snapshot| snapshot.step_index)
+            .filter(|step| *step <= self.inst_count);
+        if let Some(step) = passed {
+            self.ttd_drop_from(step);
+        }
     }
 
     /// Bring the machine from the current step to `target_step` on its
@@ -3861,6 +4019,7 @@ impl Emulator {
             return;
         }
         self.note_host_file_loss();
+        self.ttd_drop_passed_snapshots();
         // A second snapshot at a step that has one would replace it, and the
         // replacement holds only the writes since the first: the ones the
         // first recorded would be lost, and a rewind across them would leave
@@ -4097,6 +4256,7 @@ impl Emulator {
         if !self.ttd.is_recording() {
             return;
         }
+        self.ttd_drop_passed_snapshots();
         let regs = self.register_state();
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
@@ -4190,11 +4350,16 @@ impl Emulator {
         // or it was discarded because the machine was changed by hand
         // (`ttd_discard_future`): run from where the machine is. Restoring
         // the last snapshot and recomputing would undo the change.
-        let has_recorded_future = self
-            .ttd
-            .snapshots()
-            .iter()
-            .any(|s| s.step_index > self.inst_count && s.step_index <= target_step);
+        //
+        // A machine that ran past a recorded change without it (the search of
+        // `reverse_continue` does) is not on the timeline: it has to be
+        // restored, also to come back to its own step.
+        let has_recorded_future = self.ttd_missed_change().is_some()
+            || self
+                .ttd
+                .snapshots()
+                .iter()
+                .any(|s| s.step_index > self.inst_count && s.step_index <= target_step);
         if target_step >= self.inst_count && !has_recorded_future {
             // A machine that already halted has no later step: running it on
             // would execute what the program never reached.
@@ -4302,8 +4467,6 @@ impl Emulator {
             registers.push((slot, value));
         }
 
-        // Where the machine is now, before the restore moves the counter.
-        let came_from = self.inst_count;
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
         self.restore_ttd_runtime(&runtime)?;
@@ -4324,13 +4487,13 @@ impl Emulator {
         }
         self.pc = snap.registers.pc;
         self.inst_count = snap.step_index;
-        self.ttd_last_snapshot_inst = snap.step_index;
+        let base = std::mem::replace(&mut self.ttd_last_snapshot_inst, snap.step_index);
 
         // Restoring memory is the recorder putting back what it saw, not a
         // guest access: a page unmapped or made read-only after the target
         // still takes its old bytes. Any other failure is an error.
         let enforce = std::mem::replace(&mut self.state.enforce_page_faults, false);
-        let restored = self.ttd_restore_memory(&snap, came_from);
+        let restored = self.ttd_restore_memory(snap.step_index, base);
         self.state.enforce_page_faults = enforce;
         // The rewind restored old bytes through `restore_space`, which does not
         // tell the block cache: a block decoded from self-modified code, a
@@ -5086,7 +5249,7 @@ impl Emulator {
     /// that only wants the final state and not fine for a debugger front
     /// end, which has to tell a breakpoint from a finished program.
     pub fn resume(&mut self) -> Result<RunOutcome> {
-        self.run_inner(None)
+        self.run_on_timeline(None)
     }
 
     pub fn run(&mut self) -> Result<()> {
@@ -5102,7 +5265,21 @@ impl Emulator {
     /// trigger the HLE-trap path itself, e.g. an internal `memcpy`/`malloc`
     /// call).
     pub fn run_until_pc(&mut self, stop_pc: u64) -> Result<RunOutcome> {
-        self.run_inner(Some(stop_pc))
+        self.run_on_timeline(Some(stop_pc))
+    }
+
+    /// [`Self::run_inner`], and what it means for the recording: a run that
+    /// went over a recorded change without it is the timeline from there on,
+    /// also when it ended in an error. A replay of the recording is not.
+    fn run_on_timeline(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
+        let result = self.run_inner(stop_pc);
+        if self.ttd_replaying || self.replay_quiet {
+            return result;
+        }
+        if let Some(step) = self.ttd_missed_change() {
+            self.ttd_drop_from(step);
+        }
+        result
     }
 
     fn run_inner(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
@@ -6371,6 +6548,22 @@ mod tests {
         emu.record_ttd_snapshot();
         emu.ttd_seek(step).expect("seek back");
         assert_eq!(emu.symbolic_stdin_bytes, 7);
+    }
+
+    /// So does the taint budget: a replay of a read labels its bytes again.
+    #[test]
+    fn a_seek_restores_the_taint_budget() {
+        let mut emu = hand_recorded_emulator();
+        emu.step_instruction().expect("step");
+        emu.taint_range(0x10_0000, 7, "read");
+        emu.ttd_commit_hand_change();
+        let step = emu.inst_count;
+        emu.step_instruction().expect("step");
+        emu.taint_range(0x10_0000, 92, "read");
+        emu.record_ttd_snapshot();
+        assert_eq!(emu.taint_marked_bytes, 99);
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(emu.taint_marked_bytes, 7);
     }
 
     /// A path checkpoint taken in another ISA mode flushes the block cache

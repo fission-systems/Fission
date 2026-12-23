@@ -26,7 +26,16 @@ impl<'a> PreviewBuilder<'a> {
                     continue;
                 }
                 if matches!(prev.opcode, PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd) {
-                    return resolve_add_op_stack_address(this, prev);
+                    // Read the add's inputs where the add reads them: ARM
+                    // `strd r2, r3, [sp]` stores the second word through
+                    // `tmp = tmp + 4`, and at the store `tmp` already holds
+                    // the sum, so resolving it there adds the 4 twice.
+                    let add_site = LoweringSite {
+                        block_idx: block.index as usize,
+                        op_idx: prev_idx,
+                    };
+                    return this
+                        .with_lowering_site(add_site, |at| resolve_add_op_stack_address(at, prev));
                 }
             }
             this.resolve_stack_address(ptr)
@@ -74,6 +83,123 @@ impl<'a> PreviewBuilder<'a> {
         .unwrap_or(0)
     }
 
+    /// The lowest stack address, from the call's stack pointer, that one of
+    /// the call's argument registers holds: the start of a caller object
+    /// passed by address. `None` when no argument register points into the
+    /// stack at or above the call's stack pointer.
+    fn lowest_stack_object_passed_in_registers(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+        abi: &AbiState,
+        call_coordinate: i64,
+    ) -> Option<i64> {
+        let size = self.register_namer().param_slot_size();
+        let scan_end = call_idx.min(block.ops.len());
+        let mut floor: Option<i64> = None;
+        for &offset in abi.effective_param_offsets() {
+            let writes_register = |op: &PcodeOp| {
+                op.output.as_ref().is_some_and(|out| {
+                    is_register_space_id(out.space_id) && out.offset == offset && out.size == size
+                })
+            };
+            // The register's last write before the call, in this block; an
+            // earlier call or control transfer ends the search.
+            let mut def_idx = None;
+            for idx in (0..scan_end).rev() {
+                let op = &block.ops[idx];
+                if writes_register(op) {
+                    def_idx = Some(idx);
+                    break;
+                }
+                if op.opcode.is_control_flow() {
+                    break;
+                }
+            }
+            let Some(def_idx) = def_idx else {
+                continue;
+            };
+            let def = &block.ops[def_idx];
+            let def_site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx: def_idx,
+            };
+            let Some((StackBase::Rsp, address)) = self.with_lowering_site(def_site, |this| {
+                this.resolve_stack_address_of_operation(def)
+            }) else {
+                continue;
+            };
+            if let Some(relative) = address.checked_sub(call_coordinate).filter(|at| *at >= 0) {
+                floor = Some(floor.map_or(relative, |lowest| lowest.min(relative)));
+            }
+        }
+        floor
+    }
+
+    /// Whether the caller, after the call at `call_idx` and in the same
+    /// block, first touches the stack slot at `offset` by loading it back
+    /// into `saved`.
+    fn stack_slot_restored_after_call(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+        offset: i64,
+        saved: &Varnode,
+    ) -> bool {
+        for idx in call_idx + 1..block.ops.len() {
+            let op = &block.ops[idx];
+            if !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store) || op.inputs.len() < 2 {
+                continue;
+            }
+            if self.resolve_call_store_stack_address(block, idx) == Some((StackBase::Rsp, offset)) {
+                return op.opcode == PcodeOpcode::Load
+                    && Self::loaded_register(block, idx)
+                        .is_some_and(|loaded| loaded.offset == saved.offset);
+            }
+        }
+        false
+    }
+
+    /// The register the store at `store_idx` writes: its value input, or the
+    /// register a copy at the same instruction took it from.
+    fn stored_register(block: &crate::pcode::PcodeBasicBlock, store_idx: usize) -> Option<Varnode> {
+        let store = &block.ops[store_idx];
+        let value = store.inputs.get(2)?;
+        if is_register_space_id(value.space_id) && !value.is_constant {
+            return Some(value.clone());
+        }
+        block.ops[..store_idx]
+            .iter()
+            .rev()
+            .take_while(|op| op.address == store.address)
+            .find(|op| op.output.as_ref() == Some(value))
+            .filter(|op| op.opcode == PcodeOpcode::Copy)
+            .and_then(|op| op.inputs.first())
+            .filter(|source| is_register_space_id(source.space_id) && !source.is_constant)
+            .cloned()
+    }
+
+    /// The register the load at `load_idx` fills: its output, or the register
+    /// a copy or extension at the same instruction moves it into.
+    fn loaded_register(block: &crate::pcode::PcodeBasicBlock, load_idx: usize) -> Option<Varnode> {
+        let load = &block.ops[load_idx];
+        let output = load.output.as_ref()?;
+        if is_register_space_id(output.space_id) {
+            return Some(output.clone());
+        }
+        block.ops[load_idx + 1..]
+            .iter()
+            .take_while(|op| op.address == load.address)
+            .find(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Copy | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+                ) && op.inputs.first() == Some(output)
+            })
+            .and_then(|op| op.output.clone())
+            .filter(|target| is_register_space_id(target.space_id))
+    }
+
     pub(super) fn recover_call_stack_args_from_block(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -83,13 +209,16 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit && self.x86_32_stack_call_args_enabled() {
             return self.recover_x86_32_stack_args_from_block(block, call_idx);
         }
-        if !self.options.is_64bit {
-            return Ok(Vec::new());
-        }
+        // Every other convention, 32- or 64-bit, numbers its stack arguments
+        // from the cspec's stack parameter base; without one, none are read.
+        let call_pushes_return_address =
+            self.options.calling_convention.call_pushes_return_address();
 
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
         let call_coordinate = self.call_stack_pointer_coordinate(block, call_idx);
+        let caller_object_floor =
+            self.lowest_stack_object_passed_in_registers(block, call_idx, &abi, call_coordinate);
         let mut recovered = std::collections::BTreeMap::<usize, PreHirExpr>::new();
         for prev_idx in (0..scan_end).rev() {
             let prev = &block.ops[prev_idx];
@@ -112,7 +241,10 @@ impl<'a> PreviewBuilder<'a> {
             // appends the return address to every call site's arguments, which the
             // arguments' own stores (always at earlier instructions) never displace.
             // The x86-32 path below already skips these; the 64-bit one did not.
-            if Some(prev.address) == call_address {
+            // A call that pushes nothing (ARM `bl`, MIPS `jal`) has no such
+            // store, and one at its address is an argument: SLEIGH lowers a
+            // MIPS delay-slot instruction inside the `jal` it follows.
+            if call_pushes_return_address && Some(prev.address) == call_address {
                 continue;
             }
             if prev.opcode != PcodeOpcode::Store || prev.inputs.len() < 3 {
@@ -137,15 +269,54 @@ impl<'a> PreviewBuilder<'a> {
             }) {
                 continue;
             }
+            // A save need not be a push: AArch64 `stp x29, x30, [sp]` and
+            // `stp x19, x20, [sp, #0x10]` write the slots an outgoing stack
+            // argument would use, and no instruction moves the stack pointer
+            // by the saved width. The value still gives it away: a
+            // callee-saved register's entry value is the caller's. Only the
+            // cspec's preserved set says which registers those are; without
+            // it the store stays a candidate argument.
+            if !self.options.cspec_unaffected_offsets.is_empty()
+                && self.with_lowering_site(site, |this| {
+                    this.stores_callee_saved_entry_value(block, prev_idx)
+                })
+            {
+                continue;
+            }
             let stack_address = self.with_lowering_site(site, |this| {
                 this.resolve_call_store_stack_address(block, prev_idx)
             });
             let Some((StackBase::Rsp, offset)) = stack_address else {
                 continue;
             };
+            // A register argument that points at the caller's stack hands
+            // over an object that starts there (`f(&s, 1, 2, 3)` with `s` at
+            // `[sp]`): its fields are not arguments.
+            if caller_object_floor.is_some_and(|floor| {
+                offset
+                    .checked_sub(call_coordinate)
+                    .is_some_and(|at| at >= floor)
+            }) {
+                continue;
+            }
+            // The callee owns its argument slots, so a caller never restores a
+            // register from one after the call; a slot it restores the stored
+            // register from is a save around the call (MIPS PIC's `gp` at
+            // `16(sp)`, reloaded after every call). A reload into another
+            // register is not one: x86's `push eax; call f; pop ecx` discards
+            // an argument into a dead register.
+            if Self::stored_register(block, prev_idx).is_some_and(|saved| {
+                self.stack_slot_restored_after_call(block, call_idx, offset, &saved)
+            }) {
+                continue;
+            }
+            let stored_size = prev
+                .inputs
+                .last()
+                .map_or(abi.pointer_size, |value| value.size);
             let Some(stack_index) = offset
                 .checked_sub(call_coordinate)
-                .and_then(|offset| abi.stack_argument_index(offset))
+                .and_then(|offset| abi.stack_argument_index_of_access(offset, stored_size))
             else {
                 continue;
             };
@@ -428,18 +599,20 @@ impl<'a> PreviewBuilder<'a> {
         {
             return false;
         }
-        let Some(value) = block.ops.get(push_idx).and_then(|op| op.inputs.last()) else {
+        if block
+            .ops
+            .get(push_idx)
+            .and_then(|op| op.inputs.last())
+            .is_none()
+        {
             return false;
-        };
+        }
         let site = LoweringSite {
             block_idx: block.index as usize,
             op_idx: push_idx,
         };
         let saved = self.with_lowering_site(site, |this| {
-            this.entry_register_origin(value).is_some_and(|origin| {
-                this.is_callee_saved_register_varnode(&origin)
-                    && !this.register_written_on_a_path_to(block, push_idx, &origin)
-            })
+            this.stores_callee_saved_entry_value(block, push_idx)
         });
         !saved
     }
@@ -733,7 +906,6 @@ impl<'a> PreviewBuilder<'a> {
             // name. (A summary's `max_arity` is no ceiling here: a summary
             // that is not locked is a lower bound or a hint.)
             while let Some(&last) = stores.last() {
-                let store = &block.ops[last];
                 let site = LoweringSite {
                     block_idx: block.index as usize,
                     op_idx: last,
@@ -742,14 +914,7 @@ impl<'a> PreviewBuilder<'a> {
                 // question: a callee-saved register still holding the
                 // caller's value is not one C source can pass.
                 let padding = self.with_lowering_site(site, |this| {
-                    store
-                        .inputs
-                        .last()
-                        .and_then(|saved| this.entry_register_origin(saved))
-                        .is_some_and(|origin| {
-                            this.is_callee_saved_register_varnode(&origin)
-                                && !this.register_written_on_a_path_to(block, last, &origin)
-                        })
+                    this.stores_callee_saved_entry_value(block, last)
                 });
                 if !padding {
                     break;

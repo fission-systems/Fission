@@ -1,0 +1,218 @@
+# 64-bit Power ISA, little-endian, as `ppc_64_le` decodes it.
+# `<name> [single] [word] [divisor] [in-range]: <instruction>; ...`, one case per line
+# (options: ../state.rs).
+# Inputs r3-r6 and f1-f3, memory at r15, scratch r7-r9, CTR and LR. CR and XER start as the
+# top bits of r6. Results the ISA leaves undefined (the high word of `mulhw`, `divw`, `fctiw`) are
+# overwritten in the case.
+
+# Integer
+add: add 3, 3, 4
+subf: subf 3, 3, 4
+mulld: mulld 3, 3, 4
+mulhd: mulhd 3, 3, 4
+mulhdu: mulhdu 3, 3, 4
+and: and 3, 3, 4
+or: or 3, 3, 4
+xor: xor 3, 3, 4
+nand: nand 3, 3, 4
+nor: nor 3, 3, 4
+eqv: eqv 3, 3, 4
+andc: andc 3, 3, 4
+orc: orc 3, 3, 4
+addc: addc 3, 3, 4
+subfc: subfc 3, 3, 4
+adde: adde 3, 3, 4
+subfe: subfe 3, 3, 4
+addco.: addco. 3, 3, 4
+subfco.: subfco. 3, 3, 4
+addeo.: addeo. 3, 3, 4
+subfeo.: subfeo. 3, 3, 4
+mulldo.: mulldo. 3, 3, 4
+nego.: nego. 3, 3
+sld.: sld. 3, 3, 4
+srd.: srd. 3, 3, 4
+srad.: srad. 3, 3, 4
+slw.: slw. 3, 3, 4
+srw.: srw. 3, 3, 4
+sraw.: sraw. 3, 3, 4
+cntlzd.: cntlzd. 3, 3
+cntlzw.: cntlzw. 3, 3
+extsb.: extsb. 3, 3
+extsh.: extsh. 3, 3
+extsw.: extsw. 3, 3
+neg: neg 3, 3
+addme: addme 3, 3
+addze: addze 3, 3
+subfme: subfme 3, 3
+subfze: subfze 3, 3
+addmeo.: addmeo. 3, 3
+addzeo.: addzeo. 3, 3
+and.: and. 3, 3, 4
+or.: or. 3, 3, 4
+mullw: mullw 3, 3, 4
+mulhw: mulhw 3, 3, 4; extsw 3, 3
+mulhwu: mulhwu 3, 3, 4; extsw 3, 3
+divw word divisor: divw 3, 3, 4; extsw 3, 3
+divwu word divisor: divwu 3, 3, 4; extsw 3, 3
+divd word divisor: divd. 3, 3, 4
+divdu word divisor: divdu. 3, 3, 4
+divdo word divisor: divdo. 3, 3, 4
+addi: addi 3, 4, -5
+addis: addis 3, 4, -5
+addic: addic 3, 4, -5
+addic.: addic. 3, 4, -5
+subfic: subfic 3, 4, 7
+mulli: mulli 3, 4, -5
+andi.: andi. 3, 4, 255
+andis.: andis. 3, 4, 32768
+ori: ori 3, 4, 255
+oris: oris 3, 4, 32768
+xori: xori 3, 4, 255
+xoris: xoris 3, 4, 32768
+srawi.: srawi. 3, 4, 5
+sradi.: sradi. 3, 4, 37
+rlwinm: rlwinm. 3, 4, 5, 3, 28
+rlwinm.wrap: rlwinm. 3, 4, 5, 28, 3
+rlwimi: rlwimi. 3, 4, 5, 3, 20
+rlwnm: rlwnm. 3, 4, 5, 3, 28
+rldicl: rldicl. 3, 4, 37, 9
+rldicr: rldicr. 3, 4, 37, 40
+rldic: rldic. 3, 4, 7, 9
+rldimi: rldimi. 3, 4, 7, 9
+rldcl: rldcl. 3, 4, 5, 9
+rldcr: rldcr. 3, 4, 5, 40
+popcntb: popcntb 3, 3
+popcntw: popcntw 3, 3
+popcntd: popcntd 3, 3
+prtyw: .long 0x7c630134
+prtyd: .long 0x7c630174
+cmpb: cmpb 3, 3, 4
+bpermd: bpermd 3, 3, 4
+
+# Compares, condition register, XER
+cmpw: cmpw 1, 3, 4
+cmplw: cmplw 1, 3, 4
+cmpd: cmpd 1, 3, 4
+cmpld: cmpld 1, 3, 4
+cmpwi: cmpwi 1, 3, -5
+cmplwi: cmplwi 1, 3, 7
+cmpdi: cmpdi 1, 3, -5
+cmpldi: cmpldi 1, 3, 7
+crand: crand 5, 2, 31
+cror: cror 5, 2, 31
+crxor: crxor 5, 2, 31
+crnand: crnand 5, 2, 31
+crnor: crnor 5, 2, 31
+creqv: creqv 5, 2, 31
+crandc: crandc 5, 2, 31
+crorc: crorc 5, 2, 31
+mcrf: mcrf 2, 7
+mtcrf: mtcrf 0x24, 3
+mfcr: mfcr 3
+mfxer: mfxer 3; rlwinm 3, 3, 0, 0, 2
+mtxer: rlwinm 3, 3, 0, 0, 2; mtxer 3
+isel: cmpd 1, 3, 4; isel 3, 5, 6, 5
+blt: blt 7, 1f; addi 5, 5, 1; 1: nop
+bgt: bgt 7, 1f; addi 5, 5, 1; 1: nop
+beq: beq 7, 1f; addi 5, 5, 1; 1: nop
+bge: bge 7, 1f; addi 5, 5, 1; 1: nop
+ble: ble 7, 1f; addi 5, 5, 1; 1: nop
+bne: bne 7, 1f; addi 5, 5, 1; 1: nop
+bso: bso 7, 1f; addi 5, 5, 1; 1: nop
+bns: bns 7, 1f; addi 5, 5, 1; 1: nop
+bdnz: li 8, 3; mtctr 8; 1: addi 3, 3, 1; bdnz 1b; mfctr 4
+bl: bl 1f; 1: mflr 8; bl 2f; 2: mflr 9; subf 3, 8, 9
+
+# Memory
+lbz: lbz 3, 8(15)
+lhz: lhz 3, 8(15)
+lha: lha 3, 8(15)
+lwz: lwz 3, 8(15)
+lwa: lwa 3, 8(15)
+ld: ld 3, 8(15)
+stb: stb 3, 8(15)
+sth: sth 3, 8(15)
+stw: stw 3, 8(15)
+std: std 3, 8(15)
+lbzu: mr 8, 15; lbzu 3, 8(8); subf 4, 15, 8
+lhzu: mr 8, 15; lhzu 3, 8(8); subf 4, 15, 8
+lwzu: mr 8, 15; lwzu 3, 8(8); subf 4, 15, 8
+ldu: mr 8, 15; ldu 3, 8(8); subf 4, 15, 8
+stbu: mr 8, 15; stbu 3, 8(8); subf 4, 15, 8
+sthu: mr 8, 15; sthu 3, 8(8); subf 4, 15, 8
+stwu: mr 8, 15; stwu 3, 8(8); subf 4, 15, 8
+stdu: mr 8, 15; stdu 3, 8(8); subf 4, 15, 8
+lbzx: li 8, 8; lbzx 3, 15, 8
+lhzx: li 8, 8; lhzx 3, 15, 8
+lhax: li 8, 8; lhax 3, 15, 8
+lwzx: li 8, 8; lwzx 3, 15, 8
+lwax: li 8, 8; lwax 3, 15, 8
+ldx: li 8, 8; ldx 3, 15, 8
+stbx: li 8, 8; stbx 3, 15, 8
+sthx: li 8, 8; sthx 3, 15, 8
+stwx: li 8, 8; stwx 3, 15, 8
+stdx: li 8, 8; stdx 3, 15, 8
+lhbrx: li 8, 8; lhbrx 3, 15, 8
+lwbrx: li 8, 8; lwbrx 3, 15, 8
+ldbrx: li 8, 8; ldbrx 3, 15, 8
+sthbrx: li 8, 8; sthbrx 3, 15, 8
+stwbrx: li 8, 8; stwbrx 3, 15, 8
+stdbrx: li 8, 8; stdbrx 3, 15, 8
+lwarx_stwcx: lwarx 3, 0, 15; stwcx. 4, 0, 15
+ldarx_stdcx: ldarx 3, 0, 15; stdcx. 4, 0, 15
+stwcx.lost: lwarx 3, 0, 15; stwcx. 4, 0, 15; stwcx. 5, 0, 15
+stdcx.lost: ldarx 3, 0, 15; stdcx. 4, 0, 15; stdcx. 5, 0, 15
+lbarx_stbcx: lbarx 3, 0, 15; stbcx. 4, 0, 15
+lharx_sthcx: lharx 3, 0, 15; sthcx. 4, 0, 15
+lfs: lfs 1, 8(15)
+lfd: lfd 1, 8(15)
+stfs single: stfs 1, 8(15)
+stfd: stfd 1, 8(15)
+lfiwax: li 8, 8; lfiwax 1, 15, 8
+lfiwzx: li 8, 8; lfiwzx 1, 15, 8
+stfiwx: li 8, 8; stfiwx 1, 15, 8
+
+# Floating point
+fadd: fadd 1, 1, 2
+fsub: fsub 1, 1, 2
+fmul: fmul 1, 1, 2
+fdiv: fdiv 1, 1, 2
+fcpsgn: fcpsgn 1, 1, 2
+fadds single: fadds 1, 1, 2
+fsubs single: fsubs 1, 1, 2
+fmuls single: fmuls 1, 1, 2
+fdivs single: fdivs 1, 1, 2
+fmadd: fmadd 1, 1, 2, 3
+fmsub: fmsub 1, 1, 2, 3
+fnmadd: fnmadd 1, 1, 2, 3
+fnmsub: fnmsub 1, 1, 2, 3
+fsel: fsel 1, 1, 2, 3
+fmadds single: fmadds 1, 1, 2, 3
+fmsubs single: fmsubs 1, 1, 2, 3
+fnmadds single: fnmadds 1, 1, 2, 3
+fnmsubs single: fnmsubs 1, 1, 2, 3
+fsqrt: fsqrt 1, 1
+fabs: fabs 1, 1
+fneg: fneg 1, 1
+fnabs: fnabs 1, 1
+fmr: fmr 1, 1
+frsp: frsp 1, 1
+frin: frin 1, 1
+friz: friz 1, 1
+frip: frip 1, 1
+frim: frim 1, 1
+fctidz: fctidz 1, 1
+fctid: fctid 1, 1
+fctidu: fctidu 1, 1
+fctiduz: fctiduz 1, 1
+fcfid: fcfid 1, 1
+fcfids: fcfids 1, 1
+fcfidu: fcfidu 1, 1
+fcfidus: fcfidus 1, 1
+fctiw: fctiw 1, 1; stfiwx 1, 0, 15; fmr 1, 2
+fctiwz: fctiwz 1, 1; stfiwx 1, 0, 15; fmr 1, 2
+fcmpu: fcmpu 2, 1, 2
+fcmpo: fcmpo 2, 1, 2
+fsqrts single: fsqrts 1, 1
+mffprd: mffprd 3, 1
+mtfprd: mtfprd 1, 3

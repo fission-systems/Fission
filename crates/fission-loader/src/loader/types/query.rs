@@ -170,7 +170,7 @@ impl LoadedBinary {
     }
 
     fn read_exact<const N: usize>(&self, address: u64, kind: &str) -> Result<[u8; N]> {
-        let bytes = self.get_bytes(address, N).ok_or_else(|| {
+        let bytes = self.view_bytes(address, N).ok_or_else(|| {
             FissionError::loader(format!("Could not read {kind} at 0x{address:x}"))
         })?;
         bytes

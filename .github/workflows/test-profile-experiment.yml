@@ -1,0 +1,113 @@
+name: Test profile experiment
+
+# Opt-in experiment only. Fast Gate, Heavy CI and releases keep their
+# existing test profile until a measured, reviewed rollout is approved.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-profile-experiment
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Test opt-level ${{ matrix.opt_level }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        opt_level: [1, 2]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "4"
+      CARGO_PROFILE_TEST_OPT_LEVEL: ${{ matrix.opt_level }}
+      CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
+      NEXTEST_TEST_THREADS: "4"
+      NEXTEST_PROFILE: ci
+      FISSION_REQUIRE_TEST_INPUTS: "1"
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: ./.github/actions/setup-utils
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
+        with:
+          tool: nextest
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libssl-dev build-essential file pkg-config time
+      - name: Record experiment identity and fetch dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p profile-results
+          {
+            git rev-parse HEAD
+            rustc -Vv
+            cargo -V
+            cargo nextest --version
+            uname -m
+            nproc
+            printf 'runner-image=%s\n' "${ImageVersion:-unknown}"
+            lscpu | grep '^Model name:'
+            printf 'build-jobs=%s test-threads=%s\n' "$CARGO_BUILD_JOBS" "$NEXTEST_TEST_THREADS"
+          } > profile-results/identity.txt
+          # No shared Cargo target cache or sccache: separate cold builds.
+          cargo fetch --locked
+          test ! -e target
+      - name: Measure cold build and two warm runs
+        run: |
+          set -euo pipefail
+          packages=(-p fission-midend-normalize -p fission-dir -p fission-sleigh)
+          /usr/bin/time -f '%e' -o profile-results/build.seconds \
+            cargo nextest run "${packages[@]}" --locked --cargo-profile test --no-run
+          for rep in 1 2; do
+            rc=0
+            /usr/bin/time -f '%e' -o "profile-results/run-$rep.seconds" \
+              cargo nextest run "${packages[@]}" --locked --cargo-profile test \
+                --no-tests=fail --no-fail-fast --retries 0 || rc=$?
+            # Preserve a failed run's JUnit evidence without treating it as success.
+            if [ -f target/nextest/ci/junit.xml ]; then
+              mv target/nextest/ci/junit.xml "profile-results/run-$rep.xml"
+            fi
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+            test -s "profile-results/run-$rep.xml"
+          done
+      - name: Keep timing evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-profile-${{ matrix.opt_level }}
+          path: profile-results/
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    name: Compare identical test populations
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-profile-*
+          path: profile-results
+      - name: Report comparable results
+        run: |
+          python3 scripts/ci/profile_experiment.py profile-results >> "$GITHUB_STEP_SUMMARY"

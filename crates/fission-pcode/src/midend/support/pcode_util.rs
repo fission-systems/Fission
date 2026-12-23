@@ -303,6 +303,7 @@ pub(crate) fn is_materializable_output_opcode(opcode: PcodeOpcode) -> bool {
             | PcodeOpcode::Call
             | PcodeOpcode::CallInd
             | PcodeOpcode::CallOther
+            | PcodeOpcode::ValueUserOp
             | PcodeOpcode::Piece
             | PcodeOpcode::SubPiece
             | PcodeOpcode::MultiEqual

@@ -1487,7 +1487,11 @@ fn resolve_syscall_selection(language_id: &str, processor: &str) -> SyscallSelec
         || arch.name.starts_with("RISCV")
         || arch.name.starts_with("Loongarch")
         || arch.name.starts_with("LoongArch")
-        || arch.name.starts_with("ARM");
+        || arch.name.starts_with("ARM")
+        || arch.name.starts_with("s390x")
+        || arch.name.starts_with("PowerPC")
+        || arch.name.starts_with("MIPS")
+        || arch.name.starts_with("sparc");
     let explicit_x86 = is_x86_language
         && !is_compat32
         && matches!(bits, Some(32 | 64))
@@ -2363,15 +2367,15 @@ mod tests {
         assert_eq!(x86.supported_domain["selected_abi"]["number_reg"], "RAX");
 
         let powerpc = classify_row(&row("PowerPC:BE:32:default", "PowerPC", "syscall"));
-        assert_eq!(powerpc.status, "unsupported");
-        assert_eq!(powerpc.environments["linux"].status, "unsupported");
+        assert_eq!(powerpc.status, "partial");
+        assert_eq!(powerpc.environments["linux"].status, "partial");
         assert!(powerpc.handler_present);
         assert_eq!(powerpc.fallback_reachability, "proven");
         assert_eq!(
             powerpc.supported_domain["abi_selection"],
-            "unsupported_syscall_abi"
+            "explicit_architecture"
         );
-        assert!(powerpc.supported_domain["selected_abi"].is_null());
+        assert_eq!(powerpc.supported_domain["selected_abi"]["number_reg"], "r0");
 
         let compat32 = classify_row(&row("x86:LE:64:compat32", "x86", "syscall"));
         assert_eq!(compat32.status, "unsupported");

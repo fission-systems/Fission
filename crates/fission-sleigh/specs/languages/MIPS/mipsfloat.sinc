@@ -115,25 +115,14 @@ define pcodeop mipsFloatPS;
     # Convert from single float source to 64-bit long integer, using the fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
     fs_tmp:4 = fs:4; # Get the lower 32-bits as a floating point single
-    fs_cvt_tmp:4 = 0;
-    if (rm_tmp == 0) goto <do_round>;
-      fs_cvt_tmp = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fs_cvt_tmp = round(fs_tmp); # round returns a float
-    <done>
+    fs_cvt_tmp:4 = round_to_integral(fs_tmp, rm_tmp);
     fdD = trunc(fs_cvt_tmp); # trunc returns an integer
 }
 :cvt.l.D fd, fs             is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x25 & fmt2 & fd & fs & format=0x11 & fsD & fdD {
     # Note this instruction is in release 2 and later
     # Convert from double float to 64-bit long integer, using fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fd_tmp:8 = floor(fsD); # RM is 1, no rounding
-      goto <done>;
-    <do_round>
-      fd_tmp = round(fsD);
-    <done>
+    fd_tmp:8 = round_to_integral(fsD, rm_tmp);
     fdD = trunc(fd_tmp);
 }
 # 0100 0110 000t tttt ssss sddd dd10 0110
@@ -166,24 +155,13 @@ define pcodeop mipsFloatPS;
     # Convert from single float source to 32-bit integer word, using the fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
     fs_tmp:4 = fs:4;
-    fs_cvt_tmp:4 = 0;
-    if (rm_tmp == 0) goto <do_round>;
-      fs_cvt_tmp = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fs_cvt_tmp = round(fs_tmp); # round returns a float
-    <done>
+    fs_cvt_tmp:4 = round_to_integral(fs_tmp, rm_tmp);
     fd[0,32] = trunc(fs_cvt_tmp);	# trunc returns an integer
 }
 :cvt.w.D fd, fs             is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x24 & fmt2 & fd & fs & format=0x11 & fsD {
     # Convert from double float source to 32-bit integer word, using the fcsr RM rounding mode bits
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fs_tmp:8 = floor(fsD); # RM is 1, no rounding
-      goto <done>;
-    <do_round>
-      fs_tmp = round(fsD);
-    <done>
+    fs_tmp:8 = round_to_integral(fsD, rm_tmp);
     fd[0,32] = trunc(fs_tmp);
 }
 
@@ -211,7 +189,7 @@ define pcodeop mipsFloatPS;
 :floor.w.S fd, fs           is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x0F & fmt2 & fd & fs & format=0x10 {
     # Floor of single float copied to a 32-bit integer word
     fd_tmp:4 = floor(fs:4); # returns a float
-    fd = trunc(fd_tmp);  # converts float to int
+    fd[0,32] = trunc(fd_tmp);  # converts float to int
 }
 :floor.w.D fd, fs           is $(AMODE) & prime=0x11 & ft=0x0 & fct=0x0F & fmt2 & fd & fs & format=0x11 & fsD {
     # Floor of double float to a 32-bit integer word
@@ -300,21 +278,21 @@ define pcodeop mipsFloatPS;
 # 0100 01ff fff0 0000 ssss sddd dd00 1000
 :round.l.S fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=8 & fmt2 & fd & fs & format=0x10 & fdD {
     # Note this instruction is in release 2 and later
-    fd_tmp:4 = round(fs:4);  # round returns a float of the same size are the arg
+    fd_tmp:4 = roundeven(fs:4);  # round returns a float of the same size are the arg
     fdD = trunc(fd_tmp);     # trunc converts to any size integer
 }
 :round.l.D fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=8 & fmt2 & fd & fs &format=0x11 & fsD & fdD {
     # Note this instruction is in release 2 and later
-    fsD_tmp:8 = round(fsD);
+    fsD_tmp:8 = roundeven(fsD);
     fdD = trunc(fsD_tmp);
 }
 # 0100 01ff fff0 0000 ssss sddd dd00 1100
 :round.w.S fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=12 & fmt2 & fd & fs & format=0x10 {
-    fd_tmp:4 = round(fs:4);
-    fd = trunc(fd_tmp);
+    fd_tmp:4 = roundeven(fs:4);
+    fd[0,32] = trunc(fd_tmp);
 }
 :round.w.D fd, fs           is $(AMODE) & prime=17 & ft=0 & fct=12 & fmt2 & fd & fs & format=0x11 & fsD {
-    fdD_tmp:8 = round(fsD); # round returns a float, not an int
+    fdD_tmp:8 = roundeven(fsD); # round returns a float, not an int
     fd[0,32] = trunc(fdD_tmp); # We need only a 32-bit integer
 }
 
@@ -353,7 +331,7 @@ define pcodeop mipsFloatPS;
 # 0100 01ff fff0 0000 ssss sddd dd00 1001
 :trunc.l.S fd, fs           is $(AMODE) & prime=17 & cop1code=0 & fmt2 & fs & fd & fct=9 & format=0x10 & fdD {
     # Note this instruction is in release 2 and later
-    fd = trunc(fs:4);
+    fdD = trunc(fs:4);
 }
 :trunc.l.D fd, fs           is $(AMODE) & prime=17 & cop1code=0 & fmt2 & fs & fd & fct=9 & format=0x11 & fdD & fsD {
     # Note this instruction is in release 2 and later
@@ -464,59 +442,66 @@ define pcodeop mipsFloatPS;
 # Pre-6 semantics
 #
 ####
+# Fission: the eight FP condition codes
+fccTest:           is fccTestBit         { tmp:1 = ((fcsr >> fccTestBit) & 1) != 0; export tmp; }
+
+# The cc of a compare is printed only when it is not 0.
+fccSet:            is spec3=0            { }
+fccSet: spec3^","  is spec3              { }
+
+macro setFpCondition(keep, bit, value) {
+    fcsr = (fcsr & keep) | (zext(value) << bit);
+}
+
 # 0100 0101 000c cc00 iiii iiii iiii iiii
-:bc1f Rel16                     is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=0 & tf=0 & Rel16 {
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1f Rel16                     is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=0 & tf=0 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     delayslot(1);
     if (tmp != 0) goto inst_next;
     goto Rel16;
 }
-:bc1f cc,Rel16                  is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=0 & tf=0 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);  # Note that other cc conditions are not implemented
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1f cc,Rel16                  is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=0 & tf=0 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     delayslot(1);
     if (tmp != 0) goto inst_next;
     goto Rel16;
 }
 # 0100 0101 000c cc10 iiii iiii iiii iiii
-:bc1fl Rel16                    is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=1 & tf=0 & Rel16 {
-    tmp:1 = fcsr[23,1];
+:bc1fl Rel16                    is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=1 & tf=0 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     if (tmp != 0) goto inst_next;
     delayslot(1);
     goto Rel16;
 }
-:bc1fl cc,Rel16                 is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=1 & tf=0 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1fl cc,Rel16                 is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=1 & tf=0 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     if (tmp != 0) goto inst_next;
     delayslot(1);
     goto Rel16;
 }
 
 # 0100 0101 000c cc01 iiii iiii iiii iiii
-:bc1t Rel16                     is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=0 & tf=1 & Rel16 {
-    tmp:1 = fcsr[23,1];
+:bc1t Rel16                     is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=0 & tf=1 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     delayslot(1);
     if (tmp == 0) goto inst_next;
     goto Rel16;
 }
-:bc1t cc,Rel16                  is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=0 & tf=1 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1t cc,Rel16                  is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=0 & tf=1 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     delayslot(1);
     if (tmp == 0) goto inst_next;
     goto Rel16;
 }
 # 0100 0101 000c cc11 iiii iiii iiii iiii
-:bc1tl Rel16                    is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=1 & tf=1 & Rel16 {
-    tmp:1 = fcsr[23,1];
+:bc1tl Rel16                    is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc=0 & nd=1 & tf=1 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     if (tmp == 0) goto inst_next;
     delayslot(1);
     goto Rel16;
 }
-:bc1tl cc,Rel16                 is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=1 & tf=1 & Rel16 {
-    # tmp:1 = getFpCondition(cc:1);
-    tmp:1 = fcsr[23,1]; # The floating point condition bit
+:bc1tl cc,Rel16                 is $(AMODE) & REL6=0 & prime=17 & copop=8 & cc & nd=1 & tf=1 & Rel16 & fccTest {
+    tmp:1 = fccTest;
     if (tmp == 0) goto inst_next;
     delayslot(1);
     goto Rel16;
@@ -527,97 +512,97 @@ define pcodeop mipsFloatPS;
 macro trapIfNaN(x1, x2) { }
 macro trapIfSNaN(x1, x2) { }
 
-:c.f.S fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x10 & fs & ft {
+:c.f.S fccSet^fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4); # Trap if either operand is a Signaling NaN
-    fcsr[23,1] = 0; # Always false
+    setFpCondition(fccSetKeep, fccSetBit, 0:1); # Always false
 }
-:c.f.D fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x11 & fs & ft & fsD & ftD {
+:c.f.D fccSet^fs, ft               is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & format=0x11 & fs & ft & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = 0;
+    setFpCondition(fccSetKeep, fccSetBit, 0:1);
 }
 :c.f.PS fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=48 & fmt1 & fs & ft & format=0x16 & ftD & fsD & fdD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.un.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & format=0x10 & fs & ft {
+:c.un.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = nan(fs:4) || nan(ft:4); # True if operands are NaN
+    setFpCondition(fccSetKeep, fccSetBit, nan(fs:4) || nan(ft:4)); # True if operands are NaN
 }
-:c.un.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.un.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = nan(fsD) || nan(ftD);
+    setFpCondition(fccSetKeep, fccSetBit, nan(fsD) || nan(ftD));
 }
 :c.un.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=49 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.eq.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & format=0x10 & fs & ft {
+:c.eq.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f== ft:4));
 }
-:c.eq.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.eq.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f== ftD));
 }
 :c.eq.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=50 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.ueq.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & format=0x10 & fs & ft {
+:c.ueq.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, ((fs:4 f== ft:4) || nan(fs:4) || nan(ft:4)));
 }
-:c.ueq.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ueq.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD);
+    setFpCondition(fccSetKeep, fccSetBit, ((fsD f== ftD) || nan(fsD) || nan(ftD)));
 }
 :c.ueq.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=51 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.olt.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & format=0x10 & fs & ft {
+:c.olt.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f< ft:4));
 }
-:c.olt.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.olt.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f< ftD));
 }
 :c.olt.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=52 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.ult.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & format=0x10 & fs & ft {
+:c.ult.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4) || nan(fs:4) || nan(ft:4); # Less than or NaN
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f< ft:4) || nan(fs:4) || nan(ft:4)); # Less than or NaN
 }
-:c.ult.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ult.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD) || nan(fsD) || nan(ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f< ftD) || nan(fsD) || nan(ftD));
 }
 :c.ult.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=53 & fmt1 & fs & ft & format=0x16  & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.ole.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & format=0x10 & fs & ft {
+:c.ole.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f<= ft:4));
 }
-:c.ole.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ole.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f<= ftD));
 }
 :c.ole.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=54 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.ule.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & format=0x10 & fs & ft {
+:c.ule.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4) || nan(fs:4) || nan(ft:4); # Less than or equal or NaN
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f<= ft:4) || nan(fs:4) || nan(ft:4)); # Less than or equal or NaN
 }
-:c.ule.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ule.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfSNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD) || nan(fsD) || nan(ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f<= ftD) || nan(fsD) || nan(ftD));
 }
 :c.ule.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=55 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
@@ -625,122 +610,122 @@ macro trapIfSNaN(x1, x2) { }
 
 # The pre-release 6 floating point compare instructions that trap if either operand is NaN (either QNaN or SNaN)
 
-:c.sf.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x10 {
+:c.sf.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x10 & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = 0; # Always false
+    setFpCondition(fccSetKeep, fccSetBit, 0:1); # Always false
 }
-:c.sf.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.sf.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = 0;
+    setFpCondition(fccSetKeep, fccSetBit, 0:1);
 }
 :c.sf.PS fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=56 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.ngle.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & format=0x10 & fs & ft {
+:c.ngle.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = nan(fs:4) || nan(ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, nan(fs:4) || nan(ft:4));
 }
-:c.ngle.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ngle.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = nan(fsD) || nan(ftD);
+    setFpCondition(fccSetKeep, fccSetBit, nan(fsD) || nan(ftD));
 }
 :c.ngle.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=57 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.seq.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & format=0x10 & fs & ft {
+:c.seq.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f== ft:4));
 }
-:c.seq.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.seq.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f== ftD));
 }
 :c.seq.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=58 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.ngl.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & format=0x10 & fs & ft {
+:c.ngl.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f== ft:4) || nan(fs:4) || nan(ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f== ft:4) || nan(fs:4) || nan(ft:4));
 }
-:c.ngl.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ngl.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f== ftD) || nan(fsD) || nan(ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f== ftD) || nan(fsD) || nan(ftD));
 }
 :c.ngl.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=59 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.lt.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & format=0x10 & fs & ft {
+:c.lt.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f< ft:4));
 }
-:c.lt.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.lt.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f< ftD));
 }
 :c.lt.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=60 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.nge.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & format=0x10 & fs & ft {
+:c.nge.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f< ft:4) || nan(fs:4) || nan(ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f< ft:4) || nan(fs:4) || nan(ft:4));
 }
-:c.nge.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.nge.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f< ftD) || nan(fsD) || nan(ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f< ftD) || nan(fsD) || nan(ftD));
 }
 :c.nge.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=61 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.le.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & format=0x10 & fs & ft {
+:c.le.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4);
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f<= ft:4));
 }
-:c.le.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.le.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f<= ftD));
 }
 :c.le.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=62 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
-:c.ngt.S fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & format=0x10 & fs & ft {
+:c.ngt.S fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & format=0x10 & fs & ft & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fs:4, ft:4);
-    fcsr[23,1] = (fs:4 f<= ft:4) || nan(fs:4) || nan(ft:4); # Less than or equal or NaN
+    setFpCondition(fccSetKeep, fccSetBit, (fs:4 f<= ft:4) || nan(fs:4) || nan(ft:4)); # Less than or equal or NaN
 }
-:c.ngt.D fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & fs & ft & format=0x11 & fsD & ftD {
+:c.ngt.D fccSet^fs, ft              is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & fs & ft & format=0x11 & fsD & ftD & fccSet & fccSetBit & fccSetKeep {
     trapIfNaN(fsD, ftD);
-    fcsr[23,1] = (fsD f<= ftD) || nan(fsD) || nan(ftD);
+    setFpCondition(fccSetKeep, fccSetBit, (fsD f<= ftD) || nan(fsD) || nan(ftD));
 }
 :c.ngt.PS fs, ft             is $(AMODE) & REL6=0 & prime=17 & fct=63 & fmt1 & fs & ft & format=0x16 & ftD & fsD {
     fcsr[23,1] = mipsFloatPS(fsD, ftD);
 }
 
 # 0000 00ss sssc cc00 dddd d000 0000 0001
-:movf RD, RSsrc, cc             is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=0 & zero5=0 & fct=1 & RD & RSsrc & cc  {
+:movf RD, RSsrc, cc             is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=0 & zero5=0 & fct=1 & RD & RSsrc & cc  & fccTest {
     # Move if FP condition flag is false
-    tmp:1 = fcsr[23,1];
+    tmp:1 = fccTest;
     if (tmp != 0) goto <done>;
     RD = RSsrc;
     <done>
 }
 
 # 0100 01ff fffc cc00 ssss sddd dd01 0001
-:movf.S fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & cc & format=0x10 {
+:movf.S fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & cc & format=0x10 & fccTest {
     # Move if FP condition flag is false
-    tmp:1 = fcsr[23,1];
+    tmp:1 = fccTest;
     if (tmp != 0) goto <done>;
     fd[0,32] = fs:4;
     <done>
 }
-:movf.D fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & cc & format=0x11 & fdD & fsD {
+:movf.D fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=0 & fct=17 & fmt1 & fd & fs & cc & format=0x11 & fdD & fsD & fccTest {
     # Move if FP condition flag is false
-    tmp:1 = fcsr[23,1];
+    tmp:1 = fccTest;
     if (tmp != 0) goto <done>;
     fdD = fsD;
     <done>
@@ -765,25 +750,25 @@ macro trapIfSNaN(x1, x2) { }
 }
 
 # 0000 00ss sssc cc01 dddd d000 0000 0001
-:movt RD, RSsrc, cc             is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=1 & zero5=0 & fct=1 & RD & RSsrc & cc  {
+:movt RD, RSsrc, cc             is $(AMODE) & REL6=0 & prime=0 & nd=0 & tf=1 & zero5=0 & fct=1 & RD & RSsrc & cc  & fccTest {
     # Move if FP condition flag is true
-    tmp:1 = fcsr[23,1];
+    tmp:1 = fccTest;
     if (tmp != 1) goto <done>;
     RD = RSsrc;
     <done>
 }
 
 # 0100 01ff fffc cc01 ssss sddd dd01 0001
-:movt.S fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & cc & format=0x10 {
+:movt.S fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & cc & format=0x10 & fccTest {
     # Move if FP condition flag is true
-    tmp:1 = fcsr[23,1];
+    tmp:1 = fccTest;
     if (tmp != 1) goto <done>;
     fd[0,32] = fs:4;
     <done>
 }
-:movt.D fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & cc & format=0x11 & fdD & fsD {
+:movt.D fd, fs, cc          is $(AMODE) & REL6=0 & prime=17 & nd=0 & tf=1 & fct=17 & fmt1 & fd & fs & cc & format=0x11 & fdD & fsD & fccTest {
     # Move if FP condition flag is true
-    tmp:1 = fcsr[23,1];
+    tmp:1 = fccTest;
     if (tmp != 1) goto <done>;
     fdD = fsD;
     <done>
@@ -1139,26 +1124,15 @@ macro trapIfSNaN(x1, x2) { }
 }
 
 :rint.S fd, fs		is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & fct=0x1a {
-    # floating point round to integral floating point
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    fs_tmp:4 = fs:4;
-    if (rm_tmp == 0) goto <do_round>;
-      fd[0,32] = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fd[0,32] = round(fs_tmp); # round returns a float
-    <done>
+    fd_tmp:4 = round_to_integral(fs:4, rm_tmp);
+    fd[0,32] = fd_tmp;
 }
 
 :rint.D fd, fs          is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & cop1code=0x0 & fs & fd & fsD & fdD & fct=0x1a {
-    # floating point round to integral floating point
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fdD = floor(fsD); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fdD = round(fsD); # round returns a float
-    <done>
+    fd_tmp:8 = round_to_integral(fsD, rm_tmp);
+    fdD = fd_tmp;
 }
 
 :min.S fd, fs, ft	is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & ft & fct=0x1c {

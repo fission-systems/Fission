@@ -179,6 +179,16 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Some(name);
         }
+        // When a downstream merged read chooses the name of the dominating
+        // write reaching a 2-predecessor phi (`lower_expr.rs` merged-read
+        // naming contract), the non-dominating sibling write must reuse that
+        // same name; otherwise the sibling write gets a fresh temp that the
+        // merged read never references and DCE deletes the entire branch.
+        if let Some(name) =
+            self.merge_binding_name_from_dominating_phi_operand(block_idx, op_idx, output)
+        {
+            return Some(name);
+        }
 
         let (merge_idx, merge_addr, _, _) =
             self.first_output_use_site_outside_block_by_index(block_idx, op_idx, output)?;
@@ -222,6 +232,125 @@ impl<'a> PreviewBuilder<'a> {
             ExplicitMergeBindingTrialReason::PhiLikeBindingMaterialized,
         );
         Some(binding.name)
+    }
+
+    pub(super) fn merge_binding_name_from_dominating_phi_operand(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        if self.ssa_emission_owns(output)
+            || output.is_constant
+            || !is_register_space_id(output.space_id)
+        {
+            return None;
+        }
+        let op_site = SsaOpSite {
+            block: u32::try_from(block_idx).ok()?,
+            op: u32::try_from(op_idx).ok()?,
+        };
+        let storage = SsaStorageKey {
+            space_id: output.space_id,
+            offset: output.offset,
+            size: output.size,
+        };
+        let this_pieces = self.scalar_ssa.operation_outputs.get(&op_site)?;
+        let this_value = this_pieces
+            .iter()
+            .find(|piece| {
+                self.scalar_ssa
+                    .values
+                    .get(piece.value.0 as usize)
+                    .is_some_and(|v| v.storage == storage)
+            })?
+            .value;
+        let pred_id = u32::try_from(block_idx).ok()?;
+        for &succ_idx in self.successors.get(block_idx)? {
+            if self.predecessors.get(succ_idx).map_or(0, Vec::len) != 2 {
+                continue;
+            }
+            let Some(phis) = u32::try_from(succ_idx)
+                .ok()
+                .and_then(|s| self.scalar_ssa.phis.get(&s))
+            else {
+                continue;
+            };
+            let Some(phi) = phis
+                .iter()
+                .find(|phi| phi.storage == storage && phi.operands.len() == 2)
+            else {
+                continue;
+            };
+            // Only needed when an explicit operation reads the merged phi
+            // output; implicit ABI call-arg reads recover their own select
+            // expression directly.
+            let phi_has_explicit_use = self
+                .scalar_ssa
+                .operation_inputs
+                .values()
+                .any(|pieces| pieces.iter().any(|piece| piece.value == phi.output));
+            if !phi_has_explicit_use {
+                continue;
+            }
+            if !phi
+                .operands
+                .iter()
+                .any(|operand| operand.predecessor == pred_id && operand.value == this_value)
+            {
+                continue;
+            }
+            let Some(other_operand) = phi
+                .operands
+                .iter()
+                .find(|operand| operand.predecessor != pred_id)
+            else {
+                continue;
+            };
+            let Some(other_val) = self.scalar_ssa.values.get(other_operand.value.0 as usize) else {
+                continue;
+            };
+            let SsaValueDefinition::Operation(dom_site) = other_val.definition else {
+                continue;
+            };
+            let dom_block_idx = dom_site.block as usize;
+            let dom_op_idx = dom_site.op as usize;
+            if dom_block_idx == block_idx || !self.dom_tree.dominates(dom_block_idx, block_idx) {
+                continue;
+            }
+            let Some(dom_block) = self.pcode.blocks.get(dom_block_idx) else {
+                continue;
+            };
+            let Some(dom_op) = dom_block.ops.get(dom_op_idx) else {
+                continue;
+            };
+            if self.op_is_inside_same_block_forward_cmov_body(dom_block, dom_op_idx) {
+                continue;
+            }
+            let Some(dom_out) = dom_op.output.as_ref() else {
+                continue;
+            };
+            if dom_out.space_id != output.space_id
+                || dom_out.offset != output.offset
+                || dom_out.size != output.size
+            {
+                continue;
+            }
+            let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(dom_out, dom_op))
+            else {
+                continue;
+            };
+            if self
+                .prove_definition_reaches_block_entry(block_idx, op_idx, output, succ_idx)
+                .is_none()
+            {
+                continue;
+            }
+            return Some(name.clone());
+        }
+        None
     }
 
     pub(super) fn merge_binding_proof_allows_predecessor_assignment(

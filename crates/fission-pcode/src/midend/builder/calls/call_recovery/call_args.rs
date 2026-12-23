@@ -72,7 +72,7 @@ impl<'a> PreviewBuilder<'a> {
         call_idx: usize,
         param_count: usize,
     ) -> Option<ExactRegisterSlots> {
-        let summary = self.exact_call_prototype_summary(block.ops.get(call_idx)?)?;
+        let summary = self.exact_call_prototype_summary_at(block, call_idx)?;
         // The named parameters of a variadic declaration are as certain as an
         // exact arity: `open(const char *, int, ...)` reads `rdi` and `esi` at
         // every call, whatever follows in the variadic tail.
@@ -136,15 +136,14 @@ impl<'a> PreviewBuilder<'a> {
             // callee's proven arity never reached its callers, and a caller
             // that hands its own argument register straight on (`f(x) {
             // return g(x); }`) printed `g()` and lost the parameter.
-            PcodeOpcode::Call => super::super::super::resolve_lifted_direct_call_target(
-                op,
-                self.options,
-                self.type_context,
-            )
-            .or_else(|| {
-                let address = self.branch_target_address(op.inputs.first()?)?;
-                (!self.address_to_index.contains_key(&address)).then(|| format!("sub_{address:x}"))
-            })?,
+            PcodeOpcode::Call => {
+                super::super::resolve_lifted_direct_call_target(op, self.options, self.type_context)
+                    .or_else(|| {
+                        let address = self.branch_target_address(op.inputs.first()?)?;
+                        (!self.address_to_index.contains_key(&address))
+                            .then(|| format!("sub_{address:x}"))
+                    })?
+            }
             // Rust-Sleigh represents an IAT-backed Windows call as
             // `Copy unique <- ram:IAT_slot; CallInd unique`. The existing
             // target resolver already proves that shape and returns the
@@ -157,17 +156,42 @@ impl<'a> PreviewBuilder<'a> {
             // lookup `recover_known_external_tail_call_expr` uses.
             PcodeOpcode::Branch => {
                 let address = self.branch_target_address(op.inputs.first()?)?;
-                if self.address_to_index.contains_key(&address) {
-                    return None;
-                }
-                sanitize_c_identifier(&crate::midend::support::resolve_call_target_address(
-                    address,
-                    self.type_context,
-                )?)
+                self.external_jump_target_name(address)?
             }
             _ => return None,
         };
         self.type_context?.call_prototype_summaries.get(&target)
+    }
+
+    /// [`Self::exact_call_prototype_summary`] for the op at `call_idx`, which
+    /// also reads a jump whose target its own instruction computes from
+    /// constants (RISC-V `auipc` + `jr`) as the tail call `jmp f` is.
+    fn exact_call_prototype_summary_at(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<&'a fission_midend_core::ir::NirCallPrototypeSummary> {
+        let op = block.ops.get(call_idx)?;
+        if op.opcode != PcodeOpcode::BranchInd {
+            return self.exact_call_prototype_summary(op);
+        }
+        let jump = LoweringSite {
+            block_idx: block.index as usize,
+            op_idx: call_idx,
+        };
+        let address = self.constant_value_at(op.inputs.first()?, jump)?;
+        let target = self.external_jump_target_name(address)?;
+        self.type_context?.call_prototype_summaries.get(&target)
+    }
+
+    /// The name of the function a jump out of this function to `address`
+    /// enters, when that address has a known identity.
+    fn external_jump_target_name(&self, address: u64) -> Option<String> {
+        if self.address_to_index.contains_key(&address) {
+            return None;
+        }
+        crate::midend::support::resolve_call_target_address(address, self.type_context)
+            .map(|name| sanitize_c_identifier(&name))
     }
 
     /// An exact callee declaration can prove that an ABI register is read by
@@ -690,9 +714,16 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         let contiguous_reg_count = recovered.iter().take_while(|expr| expr.is_some()).count();
+        // The cspec numbers stack slot `k` as argument `param_count + k`: a
+        // stack argument follows every register slot. While one is empty,
+        // a store at the call's stack pointer is a local the caller keeps
+        // there (`str r3, [sp]` before `bl g_strfreev` with only `r0` set
+        // printed `g_strfreev(r0, local)`), never an argument. x86-32 reads
+        // its pushed arguments on its own path.
         let stack_args = if exact_slots
             .as_ref()
             .is_some_and(|exact| exact.register_only)
+            || (contiguous_reg_count < param_count && !self.x86_32_stack_call_args_enabled())
         {
             Vec::new()
         } else {

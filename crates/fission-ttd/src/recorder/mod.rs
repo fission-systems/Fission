@@ -29,7 +29,7 @@ pub struct TTDRecorder {
     snapshot_steps: HashMap<u64, ()>,
     current_step: u64,
     start_time: Option<Instant>,
-    max_snapshots: usize,
+    max_snapshots: Option<usize>,
     prev_registers: Option<RegisterState>,
     evicted_snapshots: u64,
 }
@@ -43,7 +43,8 @@ impl TTDRecorder {
             snapshot_steps: HashMap::new(),
             current_step: 0,
             start_time: None,
-            max_snapshots: CONFIG.debug.max_snapshots,
+            // Resolved lazily on first snapshot so idle recorders do not touch `CONFIG`.
+            max_snapshots: None,
             prev_registers: None,
             evicted_snapshots: 0,
         }
@@ -52,9 +53,14 @@ impl TTDRecorder {
     /// Create a new recorder with custom max snapshots
     pub fn with_max_snapshots(max_snapshots: usize) -> Self {
         Self {
-            max_snapshots,
+            max_snapshots: Some(max_snapshots),
             ..Self::new()
         }
+    }
+
+    fn effective_max_snapshots(&self) -> usize {
+        self.max_snapshots
+            .unwrap_or_else(|| CONFIG.debug.max_snapshots)
     }
 
     /// Start recording
@@ -88,7 +94,8 @@ impl TTDRecorder {
     }
 
     fn enforce_max_snapshots(&mut self) {
-        if self.snapshots.len() >= self.max_snapshots
+        let limit = self.effective_max_snapshots();
+        if self.snapshots.len() >= limit
             && let Some(oldest) = self.snapshots.pop_front()
         {
             self.snapshot_steps.remove(&oldest.step_index);
@@ -120,7 +127,7 @@ impl TTDRecorder {
     /// `snapshot_steps` from losing a step that a newer snapshot still holds
     /// when an older duplicate is evicted.
     fn prepare_slot(&mut self, step_index: u64) -> bool {
-        if self.max_snapshots == 0 {
+        if self.effective_max_snapshots() == 0 {
             return false;
         }
         let mut popped = 0u64;
@@ -226,6 +233,17 @@ impl TTDRecorder {
     pub fn snapshot_at_or_after(&self, step: u64) -> Option<&ExecutionSnapshot> {
         let idx = self.snapshots.partition_point(|s| s.step_index < step);
         self.snapshots.get(idx)
+    }
+
+    /// The first step after `after` and up to `upto` whose snapshot holds a
+    /// change ([`ExecutionSnapshot::changed`]).
+    pub fn first_change_between(&self, after: u64, upto: u64) -> Option<u64> {
+        let from = self.snapshots.partition_point(|s| s.step_index <= after);
+        self.snapshots
+            .range(from..)
+            .take_while(|s| s.step_index <= upto)
+            .find(|s| s.changed)
+            .map(|s| s.step_index)
     }
 
     /// Get the latest snapshot
@@ -347,23 +365,21 @@ impl TTDRecorder {
             return None;
         }
         self.truncate_after(step);
-        if let Some(snapshot) = self
-            .snapshots
-            .back_mut()
-            .filter(|snapshot| snapshot.step_index == step)
-        {
-            snapshot.registers = registers.clone();
-            snapshot.thread_id = thread_id;
-            for delta in memory_deltas {
-                snapshot.add_memory_delta(delta);
-            }
-            for delta in shadow_deltas {
-                snapshot.add_shadow_delta(delta);
-            }
-            self.prev_registers = Some(registers);
-            return Some(step);
+        if self.get_snapshot(step).is_none() {
+            self.record_step(step, registers.clone(), thread_id)?;
         }
-        self.record_step_with_memory(step, registers, thread_id, memory_deltas, shadow_deltas)
+        let snapshot = self.snapshots.back_mut()?;
+        snapshot.registers = registers.clone();
+        snapshot.thread_id = thread_id;
+        snapshot.changed = true;
+        for delta in memory_deltas {
+            snapshot.add_memory_delta(delta);
+        }
+        for delta in shadow_deltas {
+            snapshot.add_shadow_delta(delta);
+        }
+        self.prev_registers = Some(registers);
+        Some(step)
     }
 
     /// Clear all recorded snapshots and reset the recorder to its idle state.

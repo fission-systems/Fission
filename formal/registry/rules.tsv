@@ -42,11 +42,11 @@ known.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,extract,con
 range.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,eq,neq,ult,ule,slt,sle,sgt,extract,concat,ite}.singleton	rewrite_with_ranges	singleton at expected width	op(children)	masked singleton	Word.Range.singleton_sound Word.analyze_eval	-
 circuit.polarity	aig.not	signed wire or constant	literal	complemented truth value	AIG.flip_read	-
 circuit.sharing	aig.add_and	earlier well-formed gate in either order	unordered pair	bounded hit with the same value	AIG.older AIG.lookup_sound	circuit.polarity
-circuit.and	aig.add_and	successful allocation or reuse	two bounded literals	fold constants and complements, reuse or append one gate	AIG.gate_read AIG.addAnd_sound	circuit.sharing
+circuit.and	aig.add_and	successful allocation or reuse	two bounded literals	fold constants and complements, absorb or restrict one level, reuse or append one gate	AIG.gate_read AIG.kids_sound AIG.restrict_sound AIG.intern_sound AIG.addAnd_sound	circuit.sharing
 circuit.blast	aig.lower_expr	bounded bit formulas over existing wires	ordered outputs	shared graph with the same output vector and unchanged prefix	AIG.Bit.stable AIG.blast_sound AIG.blastAll_sound	circuit.and
 circuit.or	aig.add_or	two bits	disjunction	inverted AND of inverted inputs	AIG.disj_eval	circuit.and
-circuit.xor	aig.add_xor	two bits	exclusive or	disjunction of opposite input pairs	AIG.xor_eval	circuit.or
-circuit.mux	aig.add_ite	one-bit guard and arms	selection	disjunction of guarded arms	AIG.mux_eval	circuit.or
+circuit.xor	aig.add_xor	two bits	exclusive or	disjunction of opposite input pairs after phase and order normalization	AIG.xor_eval AIG.xorForm_eval AIG.addXor_sound	circuit.or
+circuit.mux	aig.add_ite	one-bit guard and arms	selection	disjunction of guarded arms after constant folds and phase normalization	AIG.mux_eval AIG.muxForm_eval AIG.addIte_sound	circuit.or
 circuit.equal	aig.add_eq	little-endian slices	equality	agreement at every zero-extended index	AIG.eqLoop_sound AIG.equalBits_sound	circuit.xor
 circuit.adder	aig.add_full_adder	three input bits	two bits and carry	exact sum and carry with shared products	AIG.fullAdder_sound	circuit.and
 circuit.ripple	aig.add_ripple_carry_adder	zero-padded slices and carry	addition	low bits modulo the wider width with an exact carry invariant	AIG.ripple_length AIG.ripple_exact AIG.value_lt AIG.ripple_mod	circuit.adder

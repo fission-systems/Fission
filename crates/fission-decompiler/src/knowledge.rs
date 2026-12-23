@@ -36,6 +36,33 @@ fn token_in_text(text: &str, token: &str) -> bool {
     false
 }
 
+/// The identifiers of a text, to look up many names without reading it again.
+struct Tokens<'a> {
+    text: &'a str,
+    words: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> Tokens<'a> {
+    fn new(text: &'a str) -> Self {
+        let words = text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .collect();
+        Self { text, words }
+    }
+
+    /// The same answer as [`token_in_text`].
+    fn contains(&self, token: &str) -> bool {
+        if token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            !token.is_empty() && self.words.contains(token)
+        } else {
+            token_in_text(self.text, token)
+        }
+    }
+}
+
 fn application_sites(
     events: &[crate::midend_core::ir::NirKnowledgeApplication],
     knowledge_id: &str,
@@ -291,21 +318,10 @@ fn append_struct_records(
     code: Option<&str>,
 ) {
     let set = typedb::fkb_aggregate_hint_set(binary);
-    let legacy_enabled = legacy_knowledge_provenance_enabled();
-    let blocked_legacy: std::collections::BTreeSet<String> = set
-        .ambiguous
-        .iter()
-        .chain(set.rejected.iter())
-        .filter_map(|issue| issue.name.clone())
-        .collect();
-    let fkb_resolved_names: std::collections::BTreeSet<String> = set
-        .resolved
-        .iter()
-        .map(|selected| selected.hints.name.clone())
-        .collect();
-    for issue in set.ambiguous {
+    let code = code.map(Tokens::new);
+    for issue in &set.ambiguous {
         let issue_name = issue.name.as_deref().unwrap_or("<unknown>");
-        if !code.is_some_and(|text| token_in_text(text, issue_name)) {
+        if !code.as_ref().is_some_and(|text| text.contains(issue_name)) {
             continue;
         }
         let location = format!("struct_fields:{issue_name}");
@@ -319,10 +335,10 @@ fn append_struct_records(
                 .with_target_address(address)
                 .with_location(location)
                 .with_name(issue.name.clone().unwrap_or_default())
-                .with_reason(issue.reason),
+                .with_reason(issue.reason.clone()),
             );
         } else {
-            for provenance in issue.candidates {
+            for provenance in &issue.candidates {
                 records.push(
                     KnowledgeRecord::new(
                         KnowledgeKind::StructFields,
@@ -333,14 +349,14 @@ fn append_struct_records(
                     .with_location(location.clone())
                     .with_name(issue.name.clone().unwrap_or_default())
                     .with_reason(issue.reason.clone())
-                    .with_provenance(provenance),
+                    .with_provenance(provenance.clone()),
                 );
             }
         }
     }
-    for issue in set.rejected {
+    for issue in &set.rejected {
         let issue_name = issue.name.as_deref().unwrap_or("<unknown>");
-        if !code.is_some_and(|text| token_in_text(text, issue_name)) {
+        if !code.as_ref().is_some_and(|text| text.contains(issue_name)) {
             continue;
         }
         let location = format!("struct_fields:{issue_name}");
@@ -354,10 +370,10 @@ fn append_struct_records(
                 .with_target_address(address)
                 .with_location(location)
                 .with_name(issue.name.clone().unwrap_or_default())
-                .with_reason(issue.reason),
+                .with_reason(issue.reason.clone()),
             );
         } else {
-            for provenance in issue.candidates {
+            for provenance in &issue.candidates {
                 records.push(
                     KnowledgeRecord::new(
                         KnowledgeKind::StructFields,
@@ -368,19 +384,19 @@ fn append_struct_records(
                     .with_location(location.clone())
                     .with_name(issue.name.clone().unwrap_or_default())
                     .with_reason(issue.reason.clone())
-                    .with_provenance(provenance),
+                    .with_provenance(provenance.clone()),
                 );
             }
         }
     }
-    for selected in set.resolved {
-        let hint = selected.hints;
+    for selected in &set.resolved {
+        let hint = &selected.hints;
         let events = hint_stats
             .map(|stats| stats.knowledge_applications.as_slice())
             .unwrap_or(&[]);
         let sites = application_sites(events, &selected.provenance.entity_id);
         let applied = !sites.is_empty();
-        let relevant = applied || code.is_none_or(|text| token_in_text(text, &hint.name));
+        let relevant = applied || code.as_ref().is_none_or(|text| text.contains(&hint.name));
         if !relevant {
             continue;
         }
@@ -419,8 +435,8 @@ fn append_struct_records(
                 .with_target_address(address)
                 .with_location(location)
                 .with_name(hint.name.clone())
-                .with_provenance(selected.provenance)
-                .with_structural_provenance(selected.structural_provenance)
+                .with_provenance(selected.provenance.clone())
+                .with_structural_provenance(selected.structural_provenance.clone())
                 .with_applications(sites),
             );
         } else {
@@ -437,17 +453,30 @@ fn append_struct_records(
                     "resolved but no source-attributed NIR/HIR struct application recorded"
                         .to_owned(),
                 )
-                .with_provenance(selected.provenance)
-                .with_structural_provenance(selected.structural_provenance),
+                .with_provenance(selected.provenance.clone())
+                .with_structural_provenance(selected.structural_provenance.clone()),
             );
         }
     }
-    if legacy_enabled {
+    if legacy_knowledge_provenance_enabled() {
+        let blocked_legacy: std::collections::BTreeSet<&str> = set
+            .ambiguous
+            .iter()
+            .chain(set.rejected.iter())
+            .filter_map(|issue| issue.name.as_deref())
+            .collect();
+        let fkb_resolved_names: std::collections::BTreeSet<&str> = set
+            .resolved
+            .iter()
+            .map(|selected| selected.hints.name.as_str())
+            .collect();
         for record in typedb::aggregate_records() {
             let Some(hint) = typedb::aggregate_hint(record) else {
                 continue;
             };
-            if blocked_legacy.contains(&hint.name) || fkb_resolved_names.contains(&hint.name) {
+            if blocked_legacy.contains(hint.name.as_str())
+                || fkb_resolved_names.contains(hint.name.as_str())
+            {
                 continue;
             }
             let Some(knowledge_id) = hint.knowledge_id.as_deref() else {
@@ -458,7 +487,7 @@ fn append_struct_records(
                 .unwrap_or(&[]);
             let sites = application_sites(events, knowledge_id);
             let applied = !sites.is_empty();
-            let relevant = applied || code.is_none_or(|text| token_in_text(text, &hint.name));
+            let relevant = applied || code.as_ref().is_none_or(|text| text.contains(&hint.name));
             if !relevant {
                 continue;
             }
@@ -560,6 +589,28 @@ pub fn function_knowledge_records(
 mod tests {
     use super::*;
     use crate::midend_core::ir::NirKnowledgeApplication;
+
+    #[test]
+    fn tokens_answer_like_a_search_of_the_text() {
+        let text = "struct node* head; node_count = a->node2 + é_x; union u<int>{};";
+        let tokens = Tokens::new(text);
+        for (token, found) in [
+            ("node", true),
+            ("head", true),
+            ("node_count", true),
+            ("nod", false),
+            ("count", false),
+            ("node2", true),
+            ("_x", true),
+            ("u<int>", true),
+            ("u<in", false),
+            ("struct node", true),
+            ("", false),
+        ] {
+            assert_eq!(tokens.contains(token), found, "{token}");
+            assert_eq!(token_in_text(text, token), found, "{token}");
+        }
+    }
 
     #[test]
     fn application_sites_filter_by_exact_knowledge_id() {

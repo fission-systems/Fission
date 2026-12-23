@@ -73,13 +73,7 @@ impl<'a> PreviewBuilder<'a> {
                 op_idx,
             };
             let pad = self.with_lowering_site(site, |this| {
-                op.inputs
-                    .last()
-                    .and_then(|saved| this.entry_register_origin(saved))
-                    .is_some_and(|origin| {
-                        this.is_callee_saved_register_varnode(&origin)
-                            && !this.register_written_on_a_path_to(block, op_idx, &origin)
-                    })
+                this.stores_callee_saved_entry_value(block, op_idx)
             });
             if pad {
                 return true;
@@ -698,6 +692,28 @@ impl<'a> PreviewBuilder<'a> {
     /// function has written yet: the value it held on entry.
     pub(super) fn stores_an_entry_register_value(&self, value: &Varnode) -> bool {
         self.entry_register_origin(value).is_some()
+    }
+
+    /// Whether the store at op `store_idx` of `block` writes a callee-saved
+    /// register's entry value: through copies, the value the register
+    /// entered with, and nothing on a path to the store writes it first.
+    /// That value is the caller's, which no C source can pass, so the store
+    /// is a register save wherever it lands. Read at the store's lowering
+    /// site.
+    pub(super) fn stores_callee_saved_entry_value(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> bool {
+        block
+            .ops
+            .get(store_idx)
+            .and_then(|op| op.inputs.last())
+            .and_then(|saved| self.entry_register_origin(saved))
+            .is_some_and(|origin| {
+                self.is_callee_saved_register_varnode(&origin)
+                    && !self.register_written_on_a_path_to(block, store_idx, &origin)
+            })
     }
 
     /// Whether an op on some path from the function's entry to op `op_idx` of
