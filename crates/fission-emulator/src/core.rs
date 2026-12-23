@@ -195,7 +195,7 @@ pub struct Emulator {
     pub register_map: std::collections::HashMap<String, (u64, u64, u32)>,
     /// The registers a TTD snapshot records, derived once from
     /// [`Self::register_map`]. See [`Self::snapshot_register_names`].
-    snapshot_registers: Vec<String>,
+    snapshot_registers: Option<Vec<String>>,
     /// Architecture metadata: PC/SP register names, pointer size, CC, …
     pub arch: ArchInfo,
     /// OS execution environment: import patching, HLE dispatch, …
@@ -552,6 +552,12 @@ pub struct Emulator {
     /// Blocked syscall attempt IDs keyed by guest task ID so resumption can
     /// correlate completion status back to the original attempt.
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
+    /// Active emulated-unpack tracker while [`crate::unpack::emulate_unpack`]
+    /// drives this machine.
+    pub(crate) unpack_tracker: Option<crate::unpack::UnpackRunState>,
+    /// Whether the last block exited through a `CALL` p-code op rather than a
+    /// jump/return (used by emulated-unpack OEP confirmation).
+    pub(crate) last_branch_was_call: bool,
 }
 
 /// Max guest instructions per translation block.
@@ -910,7 +916,9 @@ impl Emulator {
             );
         }
 
-        let snapshot_registers = Self::snapshot_register_names(&register_map);
+        // Computed lazily on first `register_state()` call so non-TTD
+        // emulators skip the quadratic register containment filter.
+        let snapshot_registers = None;
 
         let mut emu = Self {
             state,
@@ -1019,6 +1027,8 @@ impl Emulator {
             deadline: None,
             next_behavior_event_id: 1,
             blocked_syscall_events: BTreeMap::new(),
+            unpack_tracker: None,
+            last_branch_was_call: false,
         };
 
         // Default SP if no OS image applies one (bare metal): the top of the
@@ -1096,11 +1106,8 @@ impl Emulator {
         let load_spec = binary
             .load_spec()
             .ok_or_else(|| anyhow::anyhow!("no load spec for `{language_id}`"))?;
-        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec)
-            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("no Sleigh frontend for `{language_id}`"))?;
+        let sleigh = RuntimeSleighFrontend::new_for_load_spec(load_spec)
+            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?;
         let arch = ArchInfo::from_language_id(language_id, Some(&binary))?;
         Self::new(state, binary, sleigh, arch, os)
     }
@@ -1533,7 +1540,7 @@ impl Emulator {
     /// One place, because there are now two sources. Setting the mask from
     /// `add_observer` alone meant `take_observers` reset it to `NONE` and
     /// silently disarmed any watchpoint.
-    fn recompute_observe_mask(&mut self) {
+    pub(crate) fn recompute_observe_mask(&mut self) {
         let mut mask = crate::observe::ObserveMask::NONE;
         for observer in &self.observers {
             mask = mask.union(observer.interest());
@@ -1543,6 +1550,9 @@ impl Emulator {
             // For the instruction address in the hit: without it a watchpoint
             // can say what was written and not by what.
             mask.insn = true;
+        }
+        if self.unpack_tracker.is_some() {
+            mask.mem = true;
         }
         if mask != self.observe {
             // The compare hook is read by the interpreter as it runs, not
@@ -2583,6 +2593,9 @@ impl Emulator {
     /// [`Self::notify_mem`], for an access the guest's code made
     /// (`from_hle == false`) or an HLE stub made on its behalf.
     fn notify_mem_from(&mut self, addr: u64, size: u32, write: bool, value: u64, from_hle: bool) {
+        if write {
+            self.unpack_note_mem_write(addr, size, value);
+        }
         if !self.watchpoints.is_empty() && self.watch_hit.is_none() {
             let end = addr.saturating_add(u64::from(size));
             if let Some(watch) = self.watchpoints.iter().find(|w| {
@@ -3618,7 +3631,10 @@ impl Emulator {
     /// recorder and a debugger front end cannot disagree about which
     /// registers a machine has.
     pub fn register_state(&mut self) -> RegisterState {
-        let names = std::mem::take(&mut self.snapshot_registers);
+        let names = self
+            .snapshot_registers
+            .take()
+            .unwrap_or_else(|| Self::snapshot_register_names(&self.register_map));
         let mut state = RegisterState::from_register_storage(self.pc);
         for name in &names {
             let Ok((space, offset, size)) = self.register_location(name) else {
@@ -3637,7 +3653,7 @@ impl Emulator {
                 state.set_bytes(name, &bytes);
             }
         }
-        self.snapshot_registers = names;
+        self.snapshot_registers = Some(names);
         // Deliberately *not* overwriting the architecture's program-counter
         // register with `self.pc`. The program counter lives in `self.pc` and
         // not in the register space, so the space's own `RIP`/`PC` is stale --
@@ -4877,7 +4893,18 @@ impl Emulator {
                     })();
                     match retry {
                         Ok(decoded) => decoded,
-                        Err(_) => return Err(decode_error(first_error)),
+                        Err(_) => {
+                            // Stop the block before an architectural `#UD` opcode so
+                            // earlier instructions (e.g. installing an SEH frame) run
+                            // before the illegal-instruction trap is delivered.
+                            if !out.is_empty()
+                                && self.arch.name.starts_with("x86:")
+                                && is_x86_ud_opcode(&bytes_vec)
+                            {
+                                break;
+                            }
+                            return Err(decode_error(first_error));
+                        }
                     }
                 }
             };
@@ -4983,8 +5010,56 @@ impl Emulator {
         })
     }
 
+    /// Offer the `#UD` raised at `pc` to the OS (a 32-bit Windows guest
+    /// dispatches it to its SEH chain). `true` when a handler has control.
+    fn deliver_illegal_instruction(&mut self, pc: u64) -> bool {
+        let os = std::sync::Arc::clone(&self.os);
+        match os.dispatch_illegal_instruction(self, pc) {
+            Ok(Some(handler_pc)) => {
+                self.pc = handler_pc;
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!("cannot deliver #UD at 0x{pc:X}: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// [`Self::collect_translation_block`] for the run loop: an undecodable
+    /// `#UD` opcode goes to the OS, and `None` means a handler has control.
+    fn collect_block_or_raise(&mut self) -> Result<Option<CollectedTranslationBlock>> {
+        let error = match self.collect_translation_block() {
+            Ok(collected) => return Ok(Some(collected)),
+            Err(error) => error,
+        };
+        if self.arch.name.starts_with("x86:") {
+            let ram = self.state.ram_space();
+            let undefined = self
+                .state
+                .read_space_readonly(ram, self.pc, 2)
+                .is_ok_and(|bytes| is_x86_ud_opcode(&bytes));
+            if undefined && self.deliver_illegal_instruction(self.pc) {
+                // The raising instruction counts, as a decoded `ud2` does:
+                // a handler that raises again must still reach the budget.
+                self.inst_count = self.inst_count.saturating_add(1);
+                return Ok(None);
+            }
+        }
+        self.metrics.decode_errors += 1;
+        self.trace.push(TraceEntry::DecodeError {
+            pc: self.pc,
+            reason: error.to_string(),
+        });
+        Err(error)
+    }
+
     pub fn run_instruction(&mut self) -> Result<bool> {
         if self.halt_requested {
+            return Ok(false);
+        }
+        if self.unpack_block_entry_stop() {
             return Ok(false);
         }
 
@@ -5004,7 +5079,9 @@ impl Emulator {
             if let Some(fault) = self.fetch_fault() {
                 return self.deliver_fetch_fault(fault);
             }
-            let block = self.collect_translation_block()?;
+            let Some(block) = self.collect_block_or_raise()? else {
+                return Ok(!self.halt_requested);
+            };
             return self.run_block_interpreted(
                 &block.insns[..1],
                 &block.flowing_after[..1],
@@ -5025,14 +5102,9 @@ impl Emulator {
                 if let Some(fault) = self.fetch_fault() {
                     return self.deliver_fetch_fault(fault);
                 }
-                let block = self.collect_translation_block().map_err(|e| {
-                    self.metrics.decode_errors += 1;
-                    self.trace.push(TraceEntry::DecodeError {
-                        pc: self.pc,
-                        reason: e.to_string(),
-                    });
-                    e
-                })?;
+                let Some(block) = self.collect_block_or_raise()? else {
+                    return Ok(!self.halt_requested);
+                };
                 let take = (remaining as usize).clamp(1, block.insns.len());
                 return self.run_block_interpreted(
                     &block.insns[..take],
@@ -5072,14 +5144,9 @@ impl Emulator {
         if let Some(fault) = self.fetch_fault() {
             return self.deliver_fetch_fault(fault);
         }
-        let collected = self.collect_translation_block().map_err(|e| {
-            self.metrics.decode_errors += 1;
-            self.trace.push(TraceEntry::DecodeError {
-                pc: self.pc,
-                reason: e.to_string(),
-            });
-            e
-        })?;
+        let Some(collected) = self.collect_block_or_raise()? else {
+            return Ok(!self.halt_requested);
+        };
         let CollectedTranslationBlock {
             insns,
             flowing_after,
@@ -5201,6 +5268,14 @@ impl Emulator {
                 self.finish_block_observation(true);
                 // The evaluator's own access failed. Name the instruction.
                 let pc = self.current_instruction_pc();
+                if matches!(
+                    error.downcast_ref::<GuestTrap>(),
+                    Some(GuestTrap::InvalidInstruction { .. })
+                ) && self.deliver_illegal_instruction(pc)
+                {
+                    self.unpack_note_block_exit(block.entry_pc(), false, false);
+                    return Ok(!self.halt_requested);
+                }
                 if self.memory_fault.is_none() {
                     if let Some(fault) = GuestFault::from_error(pc, &error) {
                         self.metrics.memory_faults = self.metrics.memory_faults.saturating_add(1);
@@ -5218,14 +5293,23 @@ impl Emulator {
             return self.memory_fault_after_block(error);
         }
         let pc_override = self.pc_override.take();
+        let had_pc_override = pc_override.is_some();
+        let was_fallthrough = matches!(&exit, InterpExit::FallThrough(_));
+        let exited_via_call = std::mem::take(&mut self.last_branch_was_call);
         match exit {
             InterpExit::Branch(pc) | InterpExit::FallThrough(pc) => {
                 self.pc = pc_override.unwrap_or(pc);
+                self.unpack_note_block_exit(
+                    block.entry_pc(),
+                    was_fallthrough && !had_pc_override,
+                    exited_via_call && !was_fallthrough,
+                );
                 Ok(!self.halt_requested)
             }
             InterpExit::PrefixCall(site) => {
                 self.pc = site;
                 self.pending_prefix_call_stop = Some(site);
+                self.unpack_note_block_exit(block.entry_pc(), false, false);
                 Ok(false)
             }
             InterpExit::Halt => {
@@ -5238,6 +5322,7 @@ impl Emulator {
                 // with whichever run reached it. The halting instruction is
                 // the same instruction however the run was cut.
                 self.pc = self.current_instruction_fallthrough();
+                self.unpack_note_block_exit(block.entry_pc(), false, false);
                 Ok(false)
             }
         }
@@ -5633,6 +5718,12 @@ impl Emulator {
         tracing::info!("Emulator metrics: {}", self.metrics.summary_line());
         Ok(outcome)
     }
+}
+
+/// Whether `bytes` start with an opcode packers use to raise `#UD`: `ud2`, or
+/// the reserved `0F 3F`.
+fn is_x86_ud_opcode(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x0F, 0x3F]) || bytes.starts_with(&[0x0F, 0x0B])
 }
 
 /// Synchronous instruction exception observed at a guest instruction.

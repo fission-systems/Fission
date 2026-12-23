@@ -46,6 +46,18 @@ pub trait OsEnvironment: Send + Sync {
     /// not a known stub (the emulator should treat this as a fatal error).
     fn resolve_stub(&self, binary: &LoadedBinary, magic_addr: u64) -> Option<String>;
 
+    /// Resolve `magic_addr` to `(module, symbol)` when the OS layer recorded
+    /// the module a stub was resolved from (Windows `LoadLibrary` +
+    /// `GetProcAddress`); defaults to the symbol alone.
+    fn describe_import_stub(
+        &self,
+        binary: &LoadedBinary,
+        magic_addr: u64,
+    ) -> Option<(Option<String>, String)> {
+        self.resolve_stub(binary, magic_addr)
+            .map(|symbol| (None, symbol))
+    }
+
     /// The half-open address range this environment's trampolines occupy.
     ///
     /// The run loop tests every PC against it, so it has to be somewhere the
@@ -56,6 +68,18 @@ pub trait OsEnvironment: Send + Sync {
     /// implementation learns which of the two it is looking at.
     fn magic_range(&self) -> (u64, u64) {
         (0xFFFF_FFF0_0000_0000, u64::MAX)
+    }
+
+    /// Called when an emulated unpack starts: put the image in the shape a
+    /// stub expects to read, and return the other addresses that stand for a
+    /// trampoline (address to trampoline), which a stub may copy into the
+    /// import slots it builds.
+    fn prepare_emulated_unpack(
+        &self,
+        _state: &mut MachineState,
+        _binary: &LoadedBinary,
+    ) -> Result<std::collections::BTreeMap<u64, u64>> {
+        Ok(Default::default())
     }
 
     /// Dispatch an HLE call for `func_name`.
@@ -75,6 +99,17 @@ pub trait OsEnvironment: Send + Sync {
     /// whose fault delivery is modelled says yes.
     fn delivers_fault_signals(&self) -> bool {
         false
+    }
+
+    /// Dispatch a guest illegal-instruction (`#UD`) trap if the OS delivers
+    /// exceptions (e.g. 32-bit Windows SEH `STATUS_ILLEGAL_INSTRUCTION`).
+    /// Returns `Some(handler_pc)` when control transferred into a handler.
+    fn dispatch_illegal_instruction(
+        &self,
+        _emu: &mut Emulator,
+        _fault_pc: u64,
+    ) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     /// Dispatch a Sleigh USEROP (`CallOther`) operation.

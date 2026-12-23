@@ -490,7 +490,8 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Unverified,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            // As qemu-hexagon converts; the lift makes a NaN all ones itself.
+            trunc_overflow: TruncOverflow::SaturateSigned,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "PC",
             sp_reg: "SP",

@@ -991,26 +991,7 @@ impl RegisterNamer {
                 (idx, is_high_slice)
             }
             _ => {
-                let idx = if let Some(model) = self.model.as_ref() {
-                    model.family_index(&hw_name).and_then(|name_family| {
-                        self.int_param_offsets.iter().position(|&param_offset| {
-                            model
-                                .name_for(param_offset, self.param_slot_size())
-                                .and_then(|n| model.family_index(n))
-                                == Some(name_family)
-                        })
-                    })
-                } else {
-                    let slot_size = u64::from(self.param_slot_size());
-                    let access_end = (size > 0)
-                        .then(|| offset.checked_add(u64::from(size)))
-                        .flatten()?;
-                    self.int_param_offsets.iter().position(|&param_offset| {
-                        param_offset.checked_add(slot_size).is_some_and(|slot_end| {
-                            offset >= param_offset && access_end <= slot_end
-                        })
-                    })
-                };
+                let idx = self.param_slot_for_offset_and_name(offset, size, &hw_name);
                 (idx, false)
             }
         };
@@ -1056,31 +1037,35 @@ impl RegisterNamer {
         size: u32,
         hw_name: &str,
     ) -> Option<usize> {
-        match self.abi {
-            CallingConvention::WindowsX64
-            | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => {
-                let slot_size = u64::from(self.param_slot_size());
-                let access_end = (size > 0)
-                    .then(|| offset.checked_add(u64::from(size)))
-                    .flatten()?;
-                self.int_param_offsets.iter().position(|&param_offset| {
-                    param_offset
-                        .checked_add(slot_size)
-                        .is_some_and(|slot_end| offset >= param_offset && access_end <= slot_end)
-                })
-            }
-            _ => {
-                let model = self.model.as_ref()?;
-                let name_family = model.family_index(hw_name)?;
-                self.int_param_offsets.iter().position(|&param_offset| {
-                    model
-                        .name_for(param_offset, self.param_slot_size())
-                        .and_then(|n| model.family_index(n))
-                        == Some(name_family)
-                })
-            }
+        let slot_size = u64::from(self.param_slot_size());
+        let access_end = (size > 0)
+            .then(|| offset.checked_add(u64::from(size)))
+            .flatten()?;
+        // The bytes decide first. A family is every register of one pair, so
+        // both halves of Hexagon's `R1R0` share it and are two parameters.
+        let containing = self.int_param_offsets.iter().position(|&param_offset| {
+            param_offset
+                .checked_add(slot_size)
+                .is_some_and(|slot_end| offset >= param_offset && access_end <= slot_end)
+        });
+        if containing.is_some()
+            || matches!(
+                self.abi,
+                CallingConvention::WindowsX64
+                    | CallingConvention::SystemVAmd64
+                    | CallingConvention::X86_32
+            )
+        {
+            return containing;
         }
+        let model = self.model.as_ref()?;
+        let name_family = model.family_index(hw_name)?;
+        self.int_param_offsets.iter().position(|&param_offset| {
+            model
+                .name_for(param_offset, self.param_slot_size())
+                .and_then(|n| model.family_index(n))
+                == Some(name_family)
+        })
     }
 
     /// Returns the integer argument slot size in bytes for this ABI.

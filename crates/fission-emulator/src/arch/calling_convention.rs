@@ -236,6 +236,9 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         | "GetTickCount64"
         | "GetConsoleCP"
         | "GetConsoleOutputCP"
+        | "GetForegroundWindow"
+        | "GetVersion"
+        | "timeGetTime"
         // `wsprintf` is the one `cdecl` export of USER32: the caller pops.
         | "wsprintfA" => Some(0),
 
@@ -245,6 +248,8 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         | "FreeLibrary"
         | "GetStdHandle"
         | "AttachConsole"
+        | "CharLowerA"
+        | "CharUpperA"
         | "FlushFileBuffers"
         | "SetEndOfFile"
         | "GetStartupInfoA"
@@ -280,6 +285,8 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         | "lstrlenW"
         | "GetModuleHandleA"
         | "GetModuleHandleW"
+        | "SetCurrentDirectoryA"
+        | "SetCurrentDirectoryW"
         | "FreeEnvironmentStringsA"
         | "FreeEnvironmentStringsW"
         | "ExitProcess"
@@ -289,6 +296,9 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         | "GetSystemTimePreciseAsFileTime"
         | "GetSystemTime"
         | "GetLocalTime"
+        | "GetVersionExA"
+        | "GetVersionExW"
+        | "RtlGetVersion"
         | "QueryPerformanceCounter"
         | "QueryPerformanceFrequency"
         | "EncodePointer"
@@ -333,6 +343,7 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         | "InitializeCriticalSectionAndSpinCount"
         | "InterlockedPushEntrySList"
         | "CheckRemoteDebuggerPresent"
+        | "lstrcpy"
         | "lstrcpyA"
         | "lstrcpyW"
         | "lstrcmpA"
@@ -347,14 +358,33 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         | "GetSystemDirectoryW"
         | "GetWindowsDirectoryA"
         | "GetWindowsDirectoryW"
+        | "GetCurrentDirectoryA"
+        | "GetCurrentDirectoryW"
         | "GetCPInfo"
         | "LocalAlloc"
         | "GlobalAlloc"
+        | "IsBadReadPtr"
+        | "IsBadWritePtr"
+        | "CharLowerBuffA"
+        | "CharUpperBuffA"
+        | "FindWindowA"
+        | "FindWindowW"
+        | "CreateToolhelp32Snapshot"
+        | "Process32First"
+        | "Process32Next"
+        | "Module32First"
+        | "Module32Next"
         | "lopen" => Some(8),
 
         // 3 args (12 bytes)
         "LoadLibraryExA"
         | "LoadLibraryExW"
+        | "RegOpenKeyA"
+        | "RegOpenKeyW"
+        | "GetWindowTextA"
+        | "GetWindowTextW"
+        | "GetClassNameA"
+        | "GetClassNameW"
         | "VirtualFree"
         | "VirtualQuery"
         | "HeapCreate"
@@ -385,7 +415,11 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         // 4 args (16 bytes)
         "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
         | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" | "GetPrivateProfileIntA"
-        | "LoadStringA" | "SetFilePointer" => Some(16),
+        | "LoadStringA"
+        | "FindWindowExA"
+        | "FindWindowExW"
+        | "NtQuerySystemInformation"
+        | "SetFilePointer" => Some(16),
 
         // 5 args / 20 bytes
         "VirtualAllocEx" | "WriteConsoleA" | "WriteConsoleW" | "WriteFile" | "ReadConsoleA"
@@ -3967,6 +4001,79 @@ mod tests {
         // Conventions whose callee never pops always know.
         assert!(Cdecl32Cc.callee_pop_known("GetLogicalDriveStringsA"));
         assert!(Win64Cc.callee_pop_known("GetLogicalDriveStringsA"));
+    }
+
+    /// An stdcall API the table does not list is refused at run time, so every
+    /// one the HLE implements for the unpacker states its size.
+    #[test]
+    fn stdcall32_table_lists_every_anti_analysis_api() {
+        for (bytes, names) in [
+            (
+                0,
+                &[
+                    "GetForegroundWindow",
+                    "GetVersion",
+                    "GetTickCount",
+                    "timeGetTime",
+                ][..],
+            ),
+            (
+                4,
+                &[
+                    "CharLowerA",
+                    "CharUpperA",
+                    "GetVersionExA",
+                    "GetVersionExW",
+                    "RegCloseKey",
+                    "RtlGetVersion",
+                    "SetCurrentDirectoryA",
+                    "SetCurrentDirectoryW",
+                ][..],
+            ),
+            (
+                8,
+                &[
+                    "CharLowerBuffA",
+                    "CharUpperBuffA",
+                    "CreateToolhelp32Snapshot",
+                    "FindWindowA",
+                    "FindWindowW",
+                    "GetCurrentDirectoryA",
+                    "GetCurrentDirectoryW",
+                    "IsBadReadPtr",
+                    "IsBadWritePtr",
+                    "Module32First",
+                    "Module32Next",
+                    "Process32First",
+                    "Process32Next",
+                    "lstrcmpiA",
+                    "lstrcpy",
+                ][..],
+            ),
+            (
+                12,
+                &[
+                    "GetClassNameA",
+                    "GetClassNameW",
+                    "GetWindowTextA",
+                    "GetWindowTextW",
+                    "LoadLibraryExA",
+                    "LoadLibraryExW",
+                    "RegOpenKeyA",
+                    "RegOpenKeyW",
+                ][..],
+            ),
+            (
+                16,
+                &["FindWindowExA", "FindWindowExW", "NtQuerySystemInformation"][..],
+            ),
+            (20, &["RegOpenKeyExA", "RegOpenKeyExW"][..]),
+            (24, &["RegQueryValueExA", "RegQueryValueExW"][..]),
+        ] {
+            for name in names {
+                assert_eq!(win32_stdcall_pop_known(name), Some(bytes), "{name}");
+            }
+        }
     }
 
     #[test]

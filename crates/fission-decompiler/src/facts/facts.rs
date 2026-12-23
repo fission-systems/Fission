@@ -319,18 +319,18 @@ fn cached_base_nir_type_context(
         fact_store_revision: fact_store.cache_revision(),
         binary_shape_fingerprint: binary_shape_fingerprint(binary),
     };
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock()
-        && let Some(hit) = cache.get(&key)
-    {
+    // Hold the lock across the build (matching `BINARY_SCOPED_RULES` above) so
+    // concurrent `--all` workers do not all miss and rebuild the same context.
+    // Lock order is strictly `BASE_TYPE_CONTEXTS` -> `BINARY_SCOPED_RULES`.
+    let mut cache = match BASE_TYPE_CONTEXTS.lock() {
+        Ok(cache) => cache,
+        Err(_) => return Arc::new(build_base_nir_type_context_uncached(binary, fact_store)),
+    };
+    if let Some(hit) = cache.get(&key) {
         return Arc::clone(hit);
     }
     let built = Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
-    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock() {
-        if let Some(hit) = cache.get(&key) {
-            return Arc::clone(hit);
-        }
-        cache.put(key, Arc::clone(&built));
-    }
+    cache.put(key, Arc::clone(&built));
     built
 }
 
@@ -1415,6 +1415,7 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
                 true,
             )
             .ok()?;
+            let pcode = with_value_userops(binary, pcode);
             let raw_hir = fission_pcode::build_raw_hir(
                 &pcode,
                 &f.name,
@@ -1969,6 +1970,14 @@ fn callee_context_key(callee_pcode: &PcodeFunction, type_context: &NirTypeContex
     hasher.finish()
 }
 
+/// A callee's lifted body as the call and ABI analyses must read it: a user
+/// operation that only computes a value is not a call. Callee decodes leave
+/// the language's userop names out, so they are looked up here.
+fn with_value_userops(binary: &LoadedBinary, pcode: PcodeFunction) -> PcodeFunction {
+    let userops = crate::pipeline::rust_sleigh::language_userops(binary);
+    fission_pcode::with_plain_pure_userops(&pcode, &userops).unwrap_or(pcode)
+}
+
 /// Decode a direct callee's whole body, through the process-wide p-code cache.
 fn decode_direct_callee_cached(
     binary: &LoadedBinary,
@@ -1999,9 +2008,10 @@ fn decode_direct_callee_cached(
         true,
     )
     .ok()?;
-    let stack_frame = callee_stack_frame(binary, &decoded.pcode, decoded.complete);
+    let pcode = with_value_userops(binary, decoded.pcode);
+    let stack_frame = callee_stack_frame(binary, &pcode, decoded.complete);
     let decoded = CachedCalleePcode {
-        pcode: Arc::new(decoded.pcode),
+        pcode: Arc::new(pcode),
         complete_decode: decoded.complete,
         lifted_every_path: decoded.lifted_every_path,
         single_pass_instructions: decoded.single_pass_instructions,
@@ -2738,6 +2748,7 @@ fn build_preview_callee_summaries_uncached(
             true,
             true,
         )
+        .map(|prefix| with_value_userops(binary, prefix))
         // A callee shorter than the prefix limit decodes to the same body
         // either way, and the preview is a function of the p-code alone (the
         // evidence kind only labels diagnostics): it would reproduce the
@@ -5442,6 +5453,63 @@ mod tests {
         assert_eq!(
             summaries["widths"].param_exceeds_stack_slot,
             [true, false, true, false, false]
+        );
+    }
+
+    /// A callee that computes a value by a user operation has called
+    /// nothing: its effect summary stays exact.
+    #[test]
+    fn a_value_user_operation_is_not_a_call_in_a_callee_summary() {
+        use fission_core::architecture::{
+            BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,
+        };
+        // Bytes of its own: the userop table is cached by the binary's hash.
+        let binary = LoadedBinaryBuilder::new(
+            "value_userop.elf".to_string(),
+            DataBuffer::Heap(b"a callee with a value user operation".to_vec()),
+        )
+        .load_spec(BinaryLoadSpec {
+            format: "ELF".to_string(),
+            image_base: 0,
+            pair: LanguageCompilerSpecPair {
+                language_id: GhidraLanguageId("Hexagon:LE:32:default".to_string()),
+                compiler_spec_id: CompilerSpecId("default".to_string()),
+            },
+            preferred: true,
+            source: "test".to_string(),
+        })
+        .build()
+        .expect("build test binary");
+        let index = crate::pipeline::rust_sleigh::language_userops(&binary)
+            .iter()
+            .find_map(|(&index, name)| (name == "lane_add").then_some(index))
+            .expect("Hexagon declares lane_add");
+        let register = |offset| Varnode {
+            space_id: 1,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mut lanes = op(0, PcodeOpcode::CallOther);
+        lanes.output = Some(register(0x08));
+        lanes.inputs = vec![
+            Varnode::constant(index.into(), 4),
+            register(0x10),
+            register(0x14),
+            Varnode::constant(2, 4),
+        ];
+        let leaf =
+            super::with_value_userops(&binary, test_pcode(vec![lanes, op(1, PcodeOpcode::Return)]));
+
+        let (summary, _) = summarize_preview_callee_effects(&leaf);
+        assert_eq!(summary.may_call_unknown, Some(false));
+        assert_eq!(summary.may_exit, Some(false));
+        let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
+        register_namer.int_param_offsets = vec![0x00, 0x08];
+        assert_eq!(
+            summarize_modified_argument_register_slots(&leaf, &register_namer, true),
+            Some(vec![1])
         );
     }
 

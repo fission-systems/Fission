@@ -86,12 +86,11 @@ pub(crate) fn entry_context_override(
     entry_address: u64,
 ) -> Option<fission_sleigh::runtime::PackedContextOverride> {
     let load_spec = binary.load_spec()?;
-    let lifters = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).ok()?;
-    let lifter = lifters.first()?;
+    let lifter = RuntimeSleighFrontend::new_for_load_spec(load_spec).ok()?;
     let address_state = lifter.normalize_low_bit_code_address(entry_address);
     decode_context_for_address(
         binary,
-        lifter,
+        &lifter,
         entry_address,
         address_state.context_override,
     )
@@ -117,17 +116,13 @@ pub(crate) fn language_userops(
     let table: Table = std::sync::Arc::new(
         binary
             .load_spec()
-            .and_then(|spec| {
-                RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(spec).ok()
-            })
-            .and_then(|lifters| {
-                lifters.first().and_then(|lifter| {
-                    lifter.compiled_frontend().map(|c| {
-                        c.userops
-                            .iter()
-                            .map(|(&k, v)| (k, v.clone()))
-                            .collect::<std::collections::HashMap<u32, String>>()
-                    })
+            .and_then(|spec| RuntimeSleighFrontend::new_for_load_spec(spec).ok())
+            .and_then(|lifter| {
+                lifter.compiled_frontend().map(|c| {
+                    c.userops
+                        .iter()
+                        .map(|(&k, v)| (k, v.clone()))
+                        .collect::<std::collections::HashMap<u32, String>>()
                 })
             })
             .unwrap_or_default(),
@@ -239,32 +234,20 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
         },
     })?;
 
-    let lifters =
-        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).map_err(|e| {
-            DecodeFailure {
-                message: format!("rust_sleigh: {e:#}"),
-                diag: DecodeDiag {
-                    attempts: 0,
-                    stop_reason: "lifter_init_failed".into(),
-                    template_source_counts: Default::default(),
-                    single_pass_instructions: None,
-                    lift_stop: None,
-                },
-            }
+    // Load only the primary frontend up front; sibling candidate frontends
+    // (each ~39 MB on AArch64) are loaded lazily only if the primary lift fails.
+    let primary_lifter =
+        RuntimeSleighFrontend::new_for_load_spec(load_spec).map_err(|e| DecodeFailure {
+            message: format!("rust_sleigh: {e:#}"),
+            diag: DecodeDiag {
+                attempts: 0,
+                stop_reason: "lifter_init_failed".into(),
+                template_source_counts: Default::default(),
+                single_pass_instructions: None,
+                lift_stop: None,
+            },
         })?;
-    let lifter = lifters.first().ok_or_else(|| DecodeFailure {
-        message: format!(
-            "rust_sleigh: no executable SLEIGH frontend candidates for '{}'",
-            binary.path
-        ),
-        diag: DecodeDiag {
-            attempts: 0,
-            stop_reason: "lifter_init_failed".into(),
-            template_source_counts: Default::default(),
-            single_pass_instructions: None,
-            lift_stop: None,
-        },
-    })?;
+    let lifter = &primary_lifter;
     let build_userops = || {
         if !collect_userops {
             return std::collections::HashMap::new();
@@ -460,8 +443,11 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
         Err(first_err) => {
             let mut truncated_retry_failed = false;
             if retry_on_decode_error {
-                if last_good.is_none() {
-                    for variant_lifter in lifters.iter().skip(1) {
+                if last_good.is_none()
+                    && let Ok(sibling_lifters) =
+                        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec)
+                {
+                    for variant_lifter in sibling_lifters.iter().skip(1) {
                         check_decode_cancellation(1)?;
                         let variant_address_state =
                             variant_lifter.normalize_low_bit_code_address(entry_address);
