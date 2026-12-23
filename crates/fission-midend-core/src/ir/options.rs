@@ -18,11 +18,15 @@ pub enum OutputLanguage {
     Go,
     Rust,
     Python,
+    /// Experimental textual LLVM IR (ADR 0037). Not a semantic-equivalence
+    /// claim; the module is only checked for IR well-formedness.
+    #[serde(rename = "llvm-ir")]
+    LlvmIr,
 }
 
 impl OutputLanguage {
     /// Every language, in the order the CLI lists them.
-    pub const ALL: [Self; 4] = [Self::C, Self::Go, Self::Rust, Self::Python];
+    pub const ALL: [Self; 5] = [Self::C, Self::Go, Self::Rust, Self::Python, Self::LlvmIr];
 
     /// The spelling the CLI flag and the JSON contract use.
     pub fn as_str(self) -> &'static str {
@@ -31,6 +35,7 @@ impl OutputLanguage {
             Self::Go => "go",
             Self::Rust => "rust",
             Self::Python => "python",
+            Self::LlvmIr => "llvm-ir",
         }
     }
 

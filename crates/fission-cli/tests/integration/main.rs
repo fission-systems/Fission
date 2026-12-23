@@ -49,6 +49,7 @@ mod identify_no_fid_databases_cli;
 mod ignored_flags_cli;
 mod json_contract_cli;
 mod landing_pad_registers_cli;
+mod llvm_ir_cli;
 mod lookup_cli;
 mod mcp_cli;
 mod pcode_topology_cli;

@@ -102,7 +102,7 @@
 # fmadd.s D,S,T,R,m 00000043 0600007f SIMPLE (0, 0) 
 :fmadd.s frd,frs1S,frs2S,frs3S,FRM is frs1S & frd & frs2S & FRM & frs3S & op0001=0x3 & op0204=0x0 & op0506=0x2 & op2526=0x0
 {
-	local tmp:4 = (frs1S f* frs2S) f+ frs3S;
+	local tmp:4 = fused_multiply_add(frs1S, frs2S, frs3S);
 	fassignS(frd, tmp);
 }
 
@@ -142,7 +142,7 @@
 # fmsub.s D,S,T,R,m 00000047 0600007f SIMPLE (0, 0) 
 :fmsub.s frd,frs1S,frs2S,frs3S,FRM is frs1S & frd & frs2S & FRM & frs3S & op0001=0x3 & op0204=0x1 & op0506=0x2 & op2526=0x0
 {
-	local tmp:4 = (frs1S f* frs2S) f- frs3S;
+	local tmp:4 = fused_multiply_sub(frs1S, frs2S, frs3S);
 	fassignS(frd, tmp);
 }
 
@@ -172,7 +172,7 @@
 # fnmadd.s D,S,T,R,m 0000004f 0600007f SIMPLE (0, 0) 
 :fnmadd.s frd,frs1S,frs2S,frs3S,FRM is frs1S & frd & frs2S & FRM & frs3S & op0001=0x3 & op0204=0x3 & op0506=0x2 & op2526=0x0
 {
-	local tmp:4 = (f- (frs1S f* frs2S)) f- frs3S;
+	local tmp:4 = fused_multiply_sub(f- frs1S, frs2S, frs3S);
 	fassignS(frd, tmp);
 }
 
@@ -180,7 +180,7 @@
 # fnmsub.s D,S,T,R,m 0000004b 0600007f SIMPLE (0, 0) 
 :fnmsub.s frd,frs1S,frs2S,frs3S,FRM is frs1S & frd & frs2S & FRM & frs3S & op0001=0x3 & op0204=0x2 & op0506=0x2 & op2526=0x0
 {
-	local tmp:4 = (f- (frs1S f* frs2S)) f+ frs3S;
+	local tmp:4 = fused_multiply_add(f- frs1S, frs2S, frs3S);
 	fassignS(frd, tmp);
 }
 
