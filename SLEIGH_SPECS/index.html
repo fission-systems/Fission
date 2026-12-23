@@ -2002,7 +2002,7 @@
 <tr>
 <td>Execution (<code>QEMU</code>, <code>Unicorn</code>, or <code>binutils-gdb</code> <code>sim/</code>)</td>
 <td>Registers, flags, and memory after execution against random/representative inputs</td>
-<td>Forms tested, input coverage, and any known unmodeled differences (<code>fission_cli verify --tier ground-truth</code> where applicable)</td>
+<td>Forms tested, input coverage, and any known unmodeled differences (<code>fission_cli verify --tier ground-truth</code> where applicable). For RV64, LA64, PPC64LE, MIPS64 and SPARC V9, add the instruction to <code>crates/fission-emulator/tests/integration/qemu_differential/cases/</code> and drop the baseline lines the fix removes</td>
 </tr>
 <tr>
 <td>Reference CPU core (e.g., MAME debugger)</td>

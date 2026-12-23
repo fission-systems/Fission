@@ -1236,6 +1236,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#qemu-differential-lift-and-interpreter-on-isas-no-runner-executes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        QEMU differential (lift and interpreter on ISAs no runner executes)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#toolchain" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2260,6 +2271,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#qemu-differential-lift-and-interpreter-on-isas-no-runner-executes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        QEMU differential (lift and interpreter on ISAs no runner executes)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#toolchain" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2493,7 +2515,8 @@ runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
 lane uses a short differential suite with Z3 4.13.4. SLEIGH and interpreter
 changes run the native differential on x86-64 and AArch64 runners, and the
-decode differential against llvm-mc and GNU objdump (both below). Loader changes cover ELF,
+decode differential against llvm-mc and GNU objdump, and the QEMU differential
+on the ISAs no runner executes (all below). Loader changes cover ELF,
 PE and Mach-O fixtures, and decompiler changes add a small checked-in corpus.
 The verify gate runs <code>fission_cli verify --all</code> (concrete, emulator ground
 truth, solver) over the checked-in fixtures in <code>.github/verify-gate/manifest.txt</code>
@@ -2834,6 +2857,28 @@ GNU binutils (<code>objdump -b binary -D</code>).</p>
   Locally:
   <code>FISSION_LLVM_MC=... FISSION_OBJDUMP=... cargo nextest run -p fission-sleigh --test integration --run-ignored only -E 'test(=decode_differential::decoders_agree)' --no-capture</code>
   (objdump must be a multi-target build).</li>
+</ul>
+<h2 id="qemu-differential-lift-and-interpreter-on-isas-no-runner-executes">QEMU differential (lift and interpreter on ISAs no runner executes)<a class="headerlink" href="#qemu-differential-lift-and-interpreter-on-isas-no-runner-executes" title="Permanent link">&para;</a></h2>
+<p>The native differential needs a CPU of the ISA, and the runners have two. The
+QEMU differential (<code>crates/fission-emulator/tests/integration/qemu_differential/</code>)
+runs about 1,200 instruction cases of RV64GC, LA64, PPC64LE, MIPS64r2 and
+SPARC V9 on QEMU user mode and in Fission's lift and interpreter, 1,500 input
+states each, and compares registers, flags and memory.</p>
+<ul>
+<li><strong>Who is right.</strong> The architecture manual. QEMU is a second opinion that
+  finds differences, not an oracle: it is wrong about SPARC <code>sll</code> and some
+  <code>sdiv</code>. Every <code>baseline.txt</code> line carries a verdict (<code>fission</code>, <code>qemu</code>,
+  <code>both</code>, <code>undefined</code>, <code>unsupported</code>, <code>open</code>) and the manual section behind it.</li>
+<li><strong>Gate.</strong> A difference no line covers fails, and so does a line that no
+  longer reproduces, so a fix removes its line. Inputs come from a fixed seed.</li>
+<li><strong>Limits.</strong> An instruction without a case is not checked. A state in which
+  Fission refuses to answer (a NaN rule nobody has read in the manual) is
+  counted as refused, not as agreement. Privileged code, vectors and
+  floating-point exception flags are not covered.</li>
+<li><strong>Tools.</strong> <code>setup-decode-oracles</code> (llvm-mc 18.1.3) and <code>setup-qemu-user</code>
+  (Ubuntu 24.04's release-pocket qemu-user-static 8.2.2), SHA-256 pinned.</li>
+<li><strong>Where.</strong> The <code>qemu-diff</code> pre-merge lane, on pull requests and merge
+  candidates that touch <code>crates/fission-sleigh/</code>, the interpreter or the test.</li>
 </ul>
 <h2 id="toolchain">Toolchain<a class="headerlink" href="#toolchain" title="Permanent link">&para;</a></h2>
 <p>Fission promises no minimum supported Rust version (MSRV); the owner decided
