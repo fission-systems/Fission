@@ -207,6 +207,18 @@ class ChangePlanTests(unittest.TestCase):
         for path in ("crates/fission-emulator/src/interp.rs", "crates/fission-pcode/src/lib.rs"):
             self.assertFalse(plan([path], "pull_request")[1]["run_decode_diff"], path)
 
+    def test_lift_and_interpreter_changes_run_the_qemu_differential(self):
+        for path in ("crates/fission-sleigh/specs/languages/RISCV/riscv.rv64gc.sinc",
+                     "crates/fission-emulator/src/interp.rs",
+                     "crates/fission-emulator/tests/integration/qemu_differential/baseline.txt",
+                     ".github/actions/setup-qemu-user/action.yml",
+                     ".github/workflows/reusable-premerge.yml"):
+            self.assertTrue(plan([path], "pull_request")[1]["run_qemu_diff"], path)
+            self.assertTrue(plan([path], "merge_group")[1]["run_qemu_diff"], path)
+            self.assertFalse(plan([path], "push")[1]["run_qemu_diff"], path)
+        for path in ("crates/fission-emulator/src/os/linux/mod.rs", "crates/fission-pcode/src/lib.rs"):
+            self.assertFalse(plan([path], "pull_request")[1]["run_qemu_diff"], path)
+
     def test_verify_gate_runs_before_merge_for_what_verify_exercises(self):
         for path in ("crates/fission-pcode/src/lib.rs", "crates/fission-dir/src/lib.rs",
                      "crates/fission-emulator/src/os/linux/mod.rs", "crates/fission-solver/src/lib.rs",

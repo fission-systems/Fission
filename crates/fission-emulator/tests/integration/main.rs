@@ -67,6 +67,7 @@ mod metrics_unit;
 mod mini_dynlink_closure;
 mod observe_coverage;
 mod observe_indirect;
+mod qemu_differential;
 mod rdtsc_userop;
 mod reference_conformance;
 mod reverse_continue;

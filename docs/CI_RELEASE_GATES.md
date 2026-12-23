@@ -76,7 +76,8 @@ runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
 lane uses a short differential suite with Z3 4.13.4. SLEIGH and interpreter
 changes run the native differential on x86-64 and AArch64 runners, and the
-decode differential against llvm-mc and GNU objdump (both below). Loader changes cover ELF,
+decode differential against llvm-mc and GNU objdump, and the QEMU differential
+on the ISAs no runner executes (all below). Loader changes cover ELF,
 PE and Mach-O fixtures, and decompiler changes add a small checked-in corpus.
 The verify gate runs `fission_cli verify --all` (concrete, emulator ground
 truth, solver) over the checked-in fixtures in `.github/verify-gate/manifest.txt`
@@ -407,6 +408,29 @@ GNU binutils (`objdump -b binary -D`).
   Locally:
   `FISSION_LLVM_MC=... FISSION_OBJDUMP=... cargo nextest run -p fission-sleigh --test integration --run-ignored only -E 'test(=decode_differential::decoders_agree)' --no-capture`
   (objdump must be a multi-target build).
+
+## QEMU differential (lift and interpreter on ISAs no runner executes)
+
+The native differential needs a CPU of the ISA, and the runners have two. The
+QEMU differential (`crates/fission-emulator/tests/integration/qemu_differential/`)
+runs about 1,200 instruction cases of RV64GC, LA64, PPC64LE, MIPS64r2 and
+SPARC V9 on QEMU user mode and in Fission's lift and interpreter, 1,500 input
+states each, and compares registers, flags and memory.
+
+- **Who is right.** The architecture manual. QEMU is a second opinion that
+  finds differences, not an oracle: it is wrong about SPARC `sll` and some
+  `sdiv`. Every `baseline.txt` line carries a verdict (`fission`, `qemu`,
+  `both`, `undefined`, `unsupported`, `open`) and the manual section behind it.
+- **Gate.** A difference no line covers fails, and so does a line that no
+  longer reproduces, so a fix removes its line. Inputs come from a fixed seed.
+- **Limits.** An instruction without a case is not checked. A state in which
+  Fission refuses to answer (a NaN rule nobody has read in the manual) is
+  counted as refused, not as agreement. Privileged code, vectors and
+  floating-point exception flags are not covered.
+- **Tools.** `setup-decode-oracles` (llvm-mc 18.1.3) and `setup-qemu-user`
+  (Ubuntu 24.04's release-pocket qemu-user-static 8.2.2), SHA-256 pinned.
+- **Where.** The `qemu-diff` pre-merge lane, on pull requests and merge
+  candidates that touch `crates/fission-sleigh/`, the interpreter or the test.
 
 ## Toolchain
 
