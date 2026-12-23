@@ -631,6 +631,31 @@ fn powerpc_64_powerisa_lifts_iselgt_from_spec_template() {
     }
 }
 
+/// The ISA variants take `ldarx` from `ppc_isa.sinc`, which records the
+/// reservation's length and address; the classic `ldarx` in
+/// `ppc_instructions.sinc` must not replace it there.
+#[test]
+fn powerpc_64_powerisa_ldarx_records_the_reservation_length() {
+    for (language, bytes) in [
+        ("PowerPC:BE:64:A2ALT", [0x7c, 0x64, 0x28, 0xa8]),
+        ("PowerPC:LE:64:A2ALT", [0xa8, 0x28, 0x64, 0x7c]),
+    ] {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language(language).expect("PPC64 PowerISA runtime");
+        let (ops, length) = frontend
+            .decode_and_lift_with_len(&bytes, 0x1000)
+            .expect("PPC64 ldarx should lift from .sla ConstructTpl");
+        assert_eq!(length, 4, "{language}");
+        assert!(
+            ops.iter().any(|op| op
+                .inputs
+                .first()
+                .is_some_and(|input| input.is_constant && input.constant_val == 8)),
+            "{language}: RESERVE_LENGTH = 8 is missing: {ops:?}"
+        );
+    }
+}
+
 #[test]
 fn riscv_now_resolves_as_executable_candidate() {
     let frontend = RuntimeSleighFrontend::new_for_language("RISCV:LE:64:default")

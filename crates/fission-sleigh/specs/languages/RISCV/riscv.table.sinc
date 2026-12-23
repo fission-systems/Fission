@@ -738,6 +738,9 @@ FRM: "rmm" is op1214=4 { local tmp:1 = 4; export tmp; }
 # 6  Invalid.  Reserved for future use
 FRM: "dyn" is op1214=7 { local tmp:1 = 7; export tmp; }
 
+# Fission: FLOAT_TRUNC toward an unsigned integer, which p-code has no operator for
+define pcodeop float_to_unsigned;
+
 # Fission: frs1S rounded to an integral value in the mode of the rm field
 frs1Srm: frs1S is op1214=0 & frs1S
 {

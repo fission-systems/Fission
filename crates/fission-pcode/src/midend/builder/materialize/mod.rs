@@ -1732,6 +1732,18 @@ impl<'a> PreviewBuilder<'a> {
             );
         }
         self.record_load_value_roles(&lhs_name, &rhs);
+        // A temporary holding a load recovered as floating point is floating
+        // point. Typed by its size alone (an unsigned integer), it made a
+        // later `(uint)x` of it, a truncation, pass for no conversion.
+        if let PreHirExpr::Load {
+            ty: float @ NirType::Float { .. },
+            ..
+        } = &rhs
+            && let Some(binding) = self.temps.get_mut(&lhs_name)
+            && matches!(binding.ty, NirType::Int { .. })
+        {
+            binding.ty = float.clone();
+        }
         if self.emit_ready_trace_enabled_for_current_fn() {
             self.emit_ready_trace(format!(
                 "materialized-output-binding block=0x{:x} op_seq={} output=space:{} off:0x{:x} size:{} lhs={} rhs={:?}",

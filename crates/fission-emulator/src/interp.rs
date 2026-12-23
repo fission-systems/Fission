@@ -20,6 +20,8 @@
 //! a *signed* op distance, so reading it as an unsigned index would send a
 //! backward branch off the end.
 
+use crate::arch::TruncOverflow;
+use crate::float_ops::float_trunc_unsigned;
 use crate::fp_environment::{FpEnvironment, FpRegisters};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
@@ -27,6 +29,7 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use crate::block::{GuestInsn, remap_relative_branches};
 use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{CpoolContext, Evaluator, StepResult};
+use crate::softfloat::Format;
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -1566,6 +1569,21 @@ impl Emulator {
                 };
                 (a.min(b) as u64) & mask
             };
+            return Ok(());
+        }
+        // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
+        // operator for. Out of range is the architecture's rule.
+        if userop_name == "float_to_unsigned" {
+            let source = op.inputs.get(1).and_then(|x| Format::from_size(x.size));
+            let (Some(source), [bits]) = (source, input_vals) else {
+                bail!("float_to_unsigned takes one float");
+            };
+            anyhow::ensure!(
+                self.arch.trunc_overflow == TruncOverflow::SaturateNanMaximum,
+                "float_to_unsigned: no out-of-range rule for {}",
+                self.arch.name
+            );
+            self.callother_result = float_trunc_unsigned(source, u128::from(*bits), output_size);
             return Ok(());
         }
         let os = std::sync::Arc::clone(&self.os);
