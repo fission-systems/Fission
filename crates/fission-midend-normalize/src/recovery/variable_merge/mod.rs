@@ -429,8 +429,14 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
         }
     }
 
-    if !extension_plan.is_empty() && apply_widening_plan(&mut func.body, &extension_plan) {
-        changed = true;
+    if !extension_plan.is_empty() {
+        let binding_types = func
+            .locals
+            .iter()
+            .chain(func.params.iter())
+            .map(|binding| (binding.name.clone(), binding.ty.clone()))
+            .collect();
+        changed |= apply_widening_plan(&mut func.body, &extension_plan, &binding_types);
     }
 
     if !disjoint_renames.is_empty() {

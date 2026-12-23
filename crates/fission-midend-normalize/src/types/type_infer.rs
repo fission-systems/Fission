@@ -3741,6 +3741,88 @@ mod tests {
         assert_eq!(func.return_type, int_ty(32, true));
     }
 
+    fn load_of(ty: NirType) -> PreHirExpr {
+        PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Var("p".into())),
+            ty,
+        }
+    }
+
+    /// The return type of `return first` / `return second`, which must not
+    /// depend on which of the two is written first.
+    fn return_type_in_both_orders(first: PreHirExpr, second: PreHirExpr) -> NirType {
+        let mut forward = two_return_func(first.clone(), second.clone());
+        let mut backward = two_return_func(second, first);
+        super::apply_type_inference_pass(&mut forward);
+        super::apply_type_inference_pass(&mut backward);
+        assert_eq!(forward.return_type, backward.return_type);
+        forward.return_type
+    }
+
+    /// `long long find(..)` returning an element or -1: `mov rax, -1` sets all
+    /// 64 bits, so no narrower type holds it, whereas `mov eax, -1` (the
+    /// register image 4294967295) fits 32 bits.
+    #[test]
+    fn rederive_return_type_does_not_narrow_a_negative_64_bit_literal() {
+        let minus_one = PreHirExpr::Const(-1, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(load_of(int_ty(8, false)), minus_one),
+            int_ty(64, false)
+        );
+        let eax_minus_one = PreHirExpr::Const(4_294_967_295, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(load_of(int_ty(8, false)), eax_minus_one),
+            int_ty(32, false)
+        );
+    }
+
+    #[test]
+    fn rederive_return_type_does_not_hand_back_200_as_a_signed_char() {
+        let two_hundred = PreHirExpr::Const(200, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(load_of(int_ty(8, true)), two_hundred),
+            int_ty(32, true)
+        );
+    }
+
+    #[test]
+    fn rederive_return_type_does_not_call_a_flag_or_minus_one_a_bool() {
+        let flag = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Var("a".into())),
+            rhs: Box::new(PreHirExpr::Var("b".into())),
+            ty: NirType::Bool,
+        };
+        let minus_one = PreHirExpr::Const(-1, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(flag, minus_one),
+            int_ty(64, false)
+        );
+    }
+
+    /// Among returns that disagree (`uint`, `ulong`) the literal keeps its say:
+    /// dropping it would let the `uint` cut the 64-bit call result.
+    #[test]
+    fn rederive_return_type_keeps_the_literal_vote_among_returns_that_disagree() {
+        let mut func = make_func(
+            vec![],
+            vec![
+                if_c_return(PreHirExpr::Const(0, int_ty(64, false))),
+                if_c_return(PreHirExpr::Cast {
+                    ty: int_ty(32, false),
+                    expr: Box::new(PreHirExpr::Var("y".into())),
+                }),
+                return_expr(u64_call()),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
     /// `return x` where `x` is assigned a 64-bit call result on one path that
     /// returns early and a byte load on the path that reaches this `return`,
     /// with the early arm written first or last.

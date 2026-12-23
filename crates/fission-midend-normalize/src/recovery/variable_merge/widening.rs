@@ -555,18 +555,71 @@ fn already_extended(rhs: &PreHirExpr, bits: u32, requirement: Requirement) -> bo
     }
 }
 
+/// The integer width and signedness `expr` is converted from when it is cast.
+/// A constant carries its value and needs no source view.
+fn source_kind(expr: &PreHirExpr, types: &HashMap<String, NirType>) -> Option<(u32, bool)> {
+    let ty = match expr {
+        PreHirExpr::Const(..) => return None,
+        PreHirExpr::Var(name) => types.get(name)?.clone(),
+        other => expr_type(other),
+    };
+    match ty {
+        NirType::Int { bits, signed } => Some((bits, signed)),
+        _ => None,
+    }
+}
+
+/// `rhs`, converted to the `bits`-wide name's old type and extended from there
+/// as `signed` says.
+///
+/// A widening integer cast names its extension by its destination
+/// (`canonicalize_extension_binding_casts` reads it so), while C extends by the
+/// source. Both readings agree only when a cast that widens has the source's
+/// signedness: a plain `(int)x` over a `uchar` would be read as a sign
+/// extension, and a zero-extending load would print as `(int)(char)x`.
+fn extension_cast(
+    rhs: PreHirExpr,
+    bits: u32,
+    signed: bool,
+    source: Option<(u32, bool)>,
+) -> PreHirExpr {
+    let cast = |signed, expr| PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed },
+        expr: Box::new(expr),
+    };
+    match source {
+        Some((source_bits, source_signed)) if source_bits < bits && source_signed != signed => {
+            let widened = cast(source_signed, rhs);
+            // A zero-extended value is not negative at `bits`, so both
+            // extensions of it agree. A sign-extended one is reinterpreted.
+            if source_signed {
+                cast(signed, widened)
+            } else {
+                widened
+            }
+        }
+        _ => cast(signed, rhs),
+    }
+}
+
 /// Make every assignment into a widened name produce the extension its
 /// readers need: `x = rhs` becomes `x = (intN)rhs` or `x = (uintN)rhs`.
+/// `types` are the binding types before the merge renames anything.
 pub(super) fn apply_widening_plan(
     body: &mut [PreHirStmt],
     plan: &HashMap<String, WidenedName>,
+    types: &HashMap<String, NirType>,
 ) -> bool {
-    let mut changed = plan_extension_casts(body, plan);
+    let mut changed = plan_extension_casts(body, plan, types);
     changed |= plan_read_casts(body, plan);
     changed
 }
 
-fn plan_extension_casts(body: &mut [PreHirStmt], plan: &HashMap<String, WidenedName>) -> bool {
+fn plan_extension_casts(
+    body: &mut [PreHirStmt],
+    plan: &HashMap<String, WidenedName>,
+    types: &HashMap<String, NirType>,
+) -> bool {
     let mut changed = false;
     for stmt in body {
         match stmt {
@@ -588,50 +641,66 @@ fn plan_extension_casts(body: &mut [PreHirStmt], plan: &HashMap<String, WidenedN
                     Requirement::Extension(ext) => ext.signed(),
                     Requirement::Normalized | Requirement::None => false,
                 };
+                let source = source_kind(rhs, types);
                 let inner = std::mem::replace(rhs, PreHirExpr::Const(0, NirType::Unknown));
-                *rhs = PreHirExpr::Cast {
-                    ty: NirType::Int { bits, signed },
-                    expr: Box::new(inner),
-                };
+                *rhs = extension_cast(inner, bits, signed, source);
                 changed = true;
             }
             PreHirStmt::Block(inner)
             | PreHirStmt::While { body: inner, .. }
             | PreHirStmt::DoWhile { body: inner, .. } => {
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(inner), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(inner),
+                    plan,
+                    types,
+                );
             }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body), plan);
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                    plan,
+                    types,
+                );
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                    plan,
+                    types,
+                );
             }
             PreHirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init) = init {
-                    changed |= plan_extension_casts(std::slice::from_mut(init.as_mut()), plan);
+                    changed |=
+                        plan_extension_casts(std::slice::from_mut(init.as_mut()), plan, types);
                 }
                 if let Some(update) = update {
-                    changed |= plan_extension_casts(std::slice::from_mut(update.as_mut()), plan);
+                    changed |=
+                        plan_extension_casts(std::slice::from_mut(update.as_mut()), plan, types);
                 }
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    plan,
+                    types,
+                );
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
                     changed |= plan_extension_casts(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         plan,
+                        types,
                     );
                 }
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                    plan,
+                    types,
+                );
             }
             _ => {}
         }
