@@ -13,6 +13,38 @@ pub struct FloatParamReg {
     pub bits: u32,
 }
 
+/// Register names (lower case, as the register namer prints them) that
+/// normalize may treat as ABI roles. Empty means "unknown": passes keep the
+/// statement rather than guess.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct AbiRegisterNames {
+    /// Callee-saved set: the convention table and the cspec `<unaffected>`
+    /// registers, plus the frame pointer and the return-address register a
+    /// prologue saves.
+    pub preserved: Vec<String>,
+    pub stack_pointer: Vec<String>,
+    pub frame_pointer: Vec<String>,
+    pub return_values: Vec<String>,
+}
+
+impl AbiRegisterNames {
+    /// Whether `name` is in the preserved set, compared without case.
+    pub fn is_preserved(&self, name: &str) -> bool {
+        contains_name(&self.preserved, name)
+    }
+
+    /// Whether `name` is the stack pointer or the frame pointer, compared
+    /// without case.
+    pub fn is_stack_or_frame_pointer(&self, name: &str) -> bool {
+        contains_name(&self.stack_pointer, name) || contains_name(&self.frame_pointer, name)
+    }
+}
+
+/// Whether `list` holds `name`, compared without case.
+pub fn contains_name(list: &[String], name: &str) -> bool {
+    list.iter().any(|listed| listed.eq_ignore_ascii_case(name))
+}
+
 /// A scalar float parameter carrier in an independent-bank ABI.
 ///
 /// `offset` is the REGISTER-space low-address byte of the carrier's byte range
@@ -277,6 +309,56 @@ impl AbiState {
         let offsets = self.cspec_float_param_offsets.as_deref()?;
         independent_float_carrier_for_name(self.abi, offsets, self.pointer_size, name)
     }
+
+    /// Positions of the independent float bank that a register named `name`
+    /// covers, at any width.
+    pub fn independent_float_bank_positions(&self, name: &str) -> Option<std::ops::Range<usize>> {
+        if self.float_shares_int_slots {
+            return None;
+        }
+        let len = self.cspec_float_param_offsets.as_deref()?.len();
+        self.float_register_positions(name)
+            .filter(|positions| positions.start < len)
+    }
+
+    /// Whether `name` is a floating-point register, or a view of one, on an
+    /// ABI with an independent float bank -- an argument register or not.
+    pub fn is_float_register(&self, name: &str) -> bool {
+        self.float_register_positions(name).is_some()
+    }
+
+    /// Where `name` lies in the float register file, counted in the units of
+    /// the argument bank.
+    fn float_register_positions(&self, name: &str) -> Option<std::ops::Range<usize>> {
+        let lower = name.to_ascii_lowercase();
+        let (index, span) = match self.abi {
+            CallingConvention::AArch64 => ['s', 'd', 'h', 'b', 'q', 'v']
+                .into_iter()
+                .find_map(|prefix| Some((parse_register_index(&lower, prefix)?, 1)))?,
+            CallingConvention::Arm32 => [('s', 1), ('d', 2), ('q', 4)]
+                .into_iter()
+                .find_map(|(prefix, span)| Some((parse_register_index(&lower, prefix)?, span)))?,
+            CallingConvention::WindowsX64
+            | CallingConvention::SystemVAmd64
+            | CallingConvention::X86_32 => {
+                let register = lower.strip_prefix("xmm")?;
+                let digits = register.split('_').next().unwrap_or(register);
+                (digits.parse().ok()?, 1)
+            }
+            _ => return None,
+        };
+        let start = index.checked_mul(span)?;
+        Some(start..start.checked_add(span)?)
+    }
+
+    /// Bank positions one scalar float parameter of `bits` bits takes.
+    pub fn independent_float_bank_span(&self, bits: u32) -> usize {
+        match self.abi {
+            // The bank is counted in single-precision registers.
+            CallingConvention::Arm32 => bits.div_ceil(32).max(1) as usize,
+            _ => 1,
+        }
+    }
 }
 
 fn parse_register_index(name: &str, prefix: char) -> Option<usize> {
@@ -320,12 +402,14 @@ fn independent_float_carrier_for_name(
         }
         CallingConvention::AArch64 => {
             // AArch64's cspec lists q0..qN, one vector register per entry.
-            // sN/dN are scalar views of qN's low-address bytes.
+            // hN/sN/dN are scalar views of qN's low-address bytes.
             let lower = name.to_ascii_lowercase();
             let (bits, index) = if let Some(index) = parse_register_index(&lower, 's') {
                 (32, index)
             } else if let Some(index) = parse_register_index(&lower, 'd') {
                 (64, index)
+            } else if let Some(index) = parse_register_index(&lower, 'h') {
+                (16, index)
             } else {
                 return None;
             };
@@ -838,6 +922,59 @@ mod tests {
             win64
                 .independent_float_param_carrier_for_name("xmm0_qa")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn float_bank_positions_cover_every_view_of_a_register() {
+        let aarch64 = AbiState::new(CallingConvention::AArch64, true, 8, 0)
+            .with_float_params(Some(vec![0x5000, 0x5020]), false);
+        for name in ["b1", "h1", "s1", "D1", "q1", "v1"] {
+            assert_eq!(
+                aarch64.independent_float_bank_positions(name),
+                Some(1..2),
+                "{name}"
+            );
+        }
+        // Past the argument registers, but still a float register.
+        assert_eq!(aarch64.independent_float_bank_positions("d2"), None);
+        assert!(aarch64.is_float_register("d2"));
+        for name in ["x0", "w1", "sp", "xzr"] {
+            assert!(!aarch64.is_float_register(name), "{name}");
+        }
+        assert_eq!(aarch64.independent_float_bank_span(64), 1);
+
+        // Arm32 counts its bank in single-precision registers.
+        let arm = AbiState::new(CallingConvention::Arm32, false, 4, 0)
+            .with_float_params(Some((0..16).map(|i| 0x300 + 4 * i).collect()), false);
+        assert_eq!(arm.independent_float_bank_positions("s3"), Some(3..4));
+        assert_eq!(arm.independent_float_bank_positions("d1"), Some(2..4));
+        assert_eq!(arm.independent_float_bank_positions("q1"), Some(4..8));
+        assert_eq!(arm.independent_float_bank_span(32), 1);
+        assert_eq!(arm.independent_float_bank_span(64), 2);
+
+        let sysv = AbiState::new(CallingConvention::SystemVAmd64, true, 8, 0)
+            .with_float_params(Some(vec![0x1200, 0x1240]), false);
+        assert_eq!(sysv.independent_float_bank_positions("XMM1_Qa"), Some(1..2));
+        assert_eq!(sysv.independent_float_bank_positions("rdi"), None);
+
+        // Win64 shares its slots with the integer registers: no bank.
+        let win64 = AbiState::new(CallingConvention::WindowsX64, true, 8, 0)
+            .with_float_params(Some(vec![0x1200]), true);
+        assert_eq!(win64.independent_float_bank_positions("xmm0_qa"), None);
+    }
+
+    #[test]
+    fn half_precision_views_carry_a_sixteen_bit_parameter() {
+        let aarch64 = AbiState::new(CallingConvention::AArch64, true, 8, 0)
+            .with_float_params(Some(vec![0x5000, 0x5020]), false);
+        assert_eq!(
+            aarch64.independent_float_param_carrier_for_name("h1"),
+            Some(IndependentFloatParamCarrier {
+                offset: 0x5020,
+                bits: 16,
+                bank_index: 1
+            })
         );
     }
 

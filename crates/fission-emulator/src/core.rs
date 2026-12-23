@@ -10,6 +10,7 @@ mod types;
 
 pub(crate) use taint_tracking::TaintOpSnapshot;
 use ttd::TtdRuntimeEntry;
+use types::SymbolicStdin;
 // Referenced by intra-doc link in `os/linux/syscall.rs`.
 #[allow(unused_imports)]
 pub(crate) use types::HostStdinError;
@@ -46,7 +47,7 @@ pub struct Emulator {
     pub register_map: std::collections::HashMap<String, (u64, u64, u32)>,
     /// The registers a TTD snapshot records, derived once from
     /// [`Self::register_map`]. See [`Self::snapshot_register_names`].
-    snapshot_registers: Vec<String>,
+    snapshot_registers: Option<Vec<String>>,
     /// Architecture metadata: PC/SP register names, pointer size, CC, …
     pub arch: ArchInfo,
     /// OS execution environment: import patching, HLE dispatch, …
@@ -84,7 +85,8 @@ pub struct Emulator {
     /// Taint sources, interned label sets, and what reached a sink. Only
     /// meaningful under [`crate::observe::ShadowMode::Taint`].
     pub taint: crate::taint::TaintState,
-    /// Aggregate count of symbolic stdin bytes registered across this run.
+    /// Aggregate count of symbolic stdin bytes registered across this run:
+    /// the position of the next one.
     pub(crate) symbolic_stdin_bytes: usize,
     /// Aggregate count of bytes marked through [`Self::taint_range`] across this run.
     pub(crate) taint_marked_bytes: u64,
@@ -170,8 +172,9 @@ pub struct Emulator {
     ttd_replaying: bool,
     /// The furthest step this machine's timeline has executed to: raised by
     /// every run that is not a seek's replay, lowered to the current step
-    /// when the recorded future is discarded (a hand change). A seek replays
-    /// up to it as history and runs past it anew.
+    /// when the recorded future is discarded (a hand change, a run past one
+    /// that was undone). A seek replays up to it as history and runs past it
+    /// anew.
     ttd_furthest_step: u64,
     /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
     /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
@@ -201,7 +204,8 @@ pub struct Emulator {
 
     /// Set while [`Self::reverse_continue`] replays the recording: the guest's
     /// output then goes to the VFS only (a seek puts that back), never echoed
-    /// to the host a second time.
+    /// to the host a second time, and what the replay runs past stays
+    /// recorded.
     pub(crate) replay_quiet: bool,
 
     /// The Virtual File System.
@@ -219,10 +223,8 @@ pub struct Emulator {
     /// [`Self::note_unanswered_userop`] and consumed by the dispatcher.
     pub(crate) pending_unanswered_userop: Option<(String, UnansweredUseropCause)>,
 
-    /// Model values installed for a concolic replay, keyed by the guest
-    /// destination address of a symbolic input byte. Applied when an OS read
-    /// writes into that address so repeated reads observe the same model.
-    pub(crate) symbolic_input_overrides: BTreeMap<u64, u8>,
+    /// The variables of the standard input, and a replay's values for it.
+    symbolic_stdin: SymbolicStdin,
 
     /// Decoded blocks, by entry PC.
     pub block_cache: crate::block_cache::BlockCache,
@@ -402,6 +404,12 @@ pub struct Emulator {
     /// Blocked syscall attempt IDs keyed by guest task ID so resumption can
     /// correlate completion status back to the original attempt.
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
+    /// Active emulated-unpack tracker while [`crate::unpack::emulate_unpack`]
+    /// drives this machine.
+    pub(crate) unpack_tracker: Option<crate::unpack::UnpackRunState>,
+    /// Whether the last block exited through a `CALL` p-code op rather than a
+    /// jump/return (used by emulated-unpack OEP confirmation).
+    pub(crate) last_branch_was_call: bool,
 }
 
 #[cfg(test)]

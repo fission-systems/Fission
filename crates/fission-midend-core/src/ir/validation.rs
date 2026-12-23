@@ -277,10 +277,11 @@ pub enum ValidationMode {
 impl ValidationMode {
     #[must_use]
     pub fn from_env() -> Self {
-        match std::env::var("FISSION_VERIFY_IR") {
+        static MODE: std::sync::OnceLock<ValidationMode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| match std::env::var("FISSION_VERIFY_IR") {
             Ok(raw) => Self::parse(&raw),
             Err(_) => Self::StageBoundary,
-        }
+        })
     }
 
     #[must_use]
@@ -2242,5 +2243,10 @@ mod tests {
                 .iter()
                 .all(|v| v.invariant == IrInvariant::CfgEdgeSymmetry)
         );
+    }
+
+    #[test]
+    fn validation_mode_from_env_is_stable_across_calls() {
+        assert_eq!(ValidationMode::from_env(), ValidationMode::from_env());
     }
 }

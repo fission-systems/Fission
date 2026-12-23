@@ -194,6 +194,8 @@ echo "{\\"source_revision\\":\\"$SHA\\",\\"status\\":\\"passed\\",\\"profile\\":
         self.assertIn("check --base missing:ref", calls)
         self.assertIn("formal conformance", calls)
         self.assertIn("formal report --evidence", calls)
+        for suite in ("pcode", "replay"):
+            self.assertRegex(calls, rf"--suite {suite} .*--base missing:ref")
         self.assertIn("Base proof report unavailable", (root / "summary").read_text())
 
     def test_nightly_and_clean_release_comparison(self):
@@ -203,7 +205,11 @@ echo "{\\"source_revision\\":\\"$SHA\\",\\"status\\":\\"passed\\",\\"profile\\":
                 code, _, calls = self.drive(suite, MUTATE=mutate)
                 self.assertEqual(code, expected)
                 self.assertIn("prove --replay", calls)
-                self.assertEqual(calls.count("formal conformance"), 2 if suite == "release" else 1)
+                runs = 2 if suite == "release" else 1
+                self.assertEqual(calls.count("--suite pcode"), runs)
+                self.assertEqual(calls.count("--suite replay"), runs)
+                self.assertEqual(calls.count("formal conformance"), 3 * runs)
+                self.assertNotIn("--base", calls)
 
     def test_kernel_failure_survives_tee_and_still_collects_other_runs(self):
         code, root, calls = self.drive("nightly", "kernels", FAIL="-p",

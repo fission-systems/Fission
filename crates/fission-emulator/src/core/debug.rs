@@ -26,7 +26,7 @@ impl Emulator {
     /// where the block boundaries fell.
     pub fn step_instruction(&mut self) -> Result<RunOutcome> {
         let saved = std::mem::replace(&mut self.single_step, true);
-        let outcome = self.run_inner(None);
+        let outcome = self.run_on_timeline(None);
         self.single_step = saved;
         outcome
     }
@@ -249,7 +249,10 @@ impl Emulator {
     /// recorder and a debugger front end cannot disagree about which
     /// registers a machine has.
     pub fn register_state(&mut self) -> RegisterState {
-        let names = std::mem::take(&mut self.snapshot_registers);
+        let names = self
+            .snapshot_registers
+            .take()
+            .unwrap_or_else(|| Self::snapshot_register_names(&self.register_map));
         let mut state = RegisterState::from_register_storage(self.pc);
         for name in &names {
             let Ok((space, offset, size)) = self.register_location(name) else {
@@ -268,7 +271,7 @@ impl Emulator {
                 state.set_bytes(name, &bytes);
             }
         }
-        self.snapshot_registers = names;
+        self.snapshot_registers = Some(names);
         // Deliberately *not* overwriting the architecture's program-counter
         // register with `self.pc`. The program counter lives in `self.pc` and
         // not in the register space, so the space's own `RIP`/`PC` is stale --

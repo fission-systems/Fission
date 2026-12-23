@@ -21,6 +21,38 @@ private def x : Values := fun i => i == 1
 #guard z.read (run x shared)
 #guard !(z.flip.read (run x shared))
 
+-- Local rewrites, in both operand orders and all phases of an existing gate.
+private def signs (l : Lit) : List Lit := [l, l.flip]
+private def grown (g : Graph) (p : Graph × Lit) : Nat := p.1.length - g.length
+#guard (signs a).all fun p => (signs b).all fun q =>
+  let (g, inner) := addAnd inputs p q
+  let (h, other) := addAnd g p q.flip
+  addAnd h p inner == (h, inner) && addAnd h inner p == (h, inner) &&
+  addAnd h p.flip inner == (h, zero) && addAnd h p inner.flip == (h, other) &&
+  addAnd h p.flip inner.flip == (h, p.flip)
+-- Restriction to a new pair appends one gate. Its operands are not rewritten again.
+#guard addAnd shared a z.flip == (.gate a b :: shared, ⟨4, false⟩)
+
+private def three : Graph := .input :: inputs
+private def s : Lit := ⟨3, false⟩
+private def parity := addXor three a b
+private def choice := addIte three s a b
+#guard grown three parity == 3 && grown three choice == 3
+#guard (signs a).all fun p => (signs b).all fun q =>
+  let out := if p.inv ^^ q.inv then parity.2.flip else parity.2
+  addXor parity.1 p q == (parity.1, out) && addXor parity.1 q p == (parity.1, out)
+#guard (signs a).all fun t => (signs b).all fun e =>
+  let (g, out) := addIte three s t e
+  addIte g s.flip e t == (g, out) && addIte g s t.flip e.flip == (g, out.flip) &&
+  addIte g s.flip e.flip t.flip == (g, out.flip)
+-- The arms are gated in the caller's order, whatever the selector's phase.
+#guard (signs s).all fun c => (signs a).all fun t => (signs b).all fun e =>
+  match (addIte three c t e).1 with
+  | _ :: .gate g y :: .gate f x :: _ => (f, x.idx, g, y.idx) == (c, a.idx, c.flip, b.idx)
+  | _ => false
+#guard [zero, zero.flip].all fun k => (signs s).all fun c => (signs a).all fun d =>
+  grown three (addIte three c k d) == 1 && grown three (addIte three c d k) == 1
+
 private def u := Bit.wire a
 private def v := Bit.wire b
 private def select := Bit.mux u (u.xor v) v

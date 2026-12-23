@@ -178,7 +178,9 @@ impl ArchitectureDescriptor {
 pub type ArchitectureSelectionResult =
     Result<(ArchitectureDescriptor, BinaryLoadSpec), ArchitectureSelectionError>;
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Default, serde::Serialize, serde::Deserialize, Archive, Deserialize, Serialize,
+)]
 struct OpinionQuery {
     loader: Option<String>,
     primary: Option<String>,
@@ -190,7 +192,7 @@ struct OpinionQuery {
     compiler_spec_id: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Archive, Deserialize, Serialize)]
 struct OpinionEntry {
     loader: String,
     primary: String,
@@ -198,7 +200,7 @@ struct OpinionEntry {
     query: OpinionQuery,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Archive, Deserialize, Serialize)]
 struct LanguageDescription {
     processor: String,
     endian: String,
@@ -218,7 +220,7 @@ pub struct QueryResult {
     pub preferred: bool,
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Archive, Deserialize, Serialize)]
 struct OpinionDatabase {
     opinions: Vec<OpinionEntry>,
     languages: Vec<LanguageDescription>,
@@ -259,22 +261,23 @@ fn opinion_cache_path() -> Option<PathBuf> {
         crate::core::utils::find_workspace_root("FISSION_ROOT")
             .map(|r| r.join("target").join("fission-core"))
     })?;
-    let _ = fs::create_dir_all(&cache_dir);
-    Some(cache_dir.join("opinion_cache.v2.json"))
+    Some(cache_dir.join("opinion_cache.v3.rkyv"))
 }
 
 /// The files an [`OpinionDatabase`] was parsed from, with each one's size and
 /// modification time. A cache is reused only for exactly the same files: a
 /// cache written from another tree, or from an incomplete one, would
 /// otherwise outlive it and decide every later load.
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Archive, Deserialize, Serialize,
+)]
 struct OpinionSources(Vec<(String, u64, u128)>);
 
 impl OpinionSources {
     /// A file on disk is identified by its size and modification time; an
     /// embedded or verified one by its size and a digest of its bytes, since
     /// another binary can embed a different file under the same name.
-    fn of(files: &[ResourceFile]) -> Self {
+    fn of_parts(opinion_files: &[ResourceFile], ldefs_paths: &[PathBuf]) -> Self {
         fn by_content(file: &ResourceFile, bytes: &[u8]) -> (String, u64, u128) {
             let digest = fission_util::sha256::sha256(bytes);
             let mut head = [0u8; 16];
@@ -285,27 +288,35 @@ impl OpinionSources {
                 u128::from_be_bytes(head),
             )
         }
-        let mut entries: Vec<(String, u64, u128)> = files
-            .iter()
-            .map(|file| match file {
-                ResourceFile::File(path) => {
-                    let len = fs::file_len(path).unwrap_or(0);
-                    let modified = fs::modified(path)
-                        .ok()
+        fn from_disk(path: &Path) -> (String, u64, u128) {
+            let (len, modified) = fs::len_and_modified(path)
+                .map(|(len, modified)| {
+                    let m = modified
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_nanos());
-                    (path.display().to_string(), len, modified)
-                }
+                    (len, m)
+                })
+                .unwrap_or((0, 0));
+            (path.display().to_string(), len, modified)
+        }
+        let mut entries: Vec<(String, u64, u128)> =
+            Vec::with_capacity(opinion_files.len() + ldefs_paths.len());
+        for file in opinion_files {
+            entries.push(match file {
+                ResourceFile::File(path) => from_disk(path),
                 ResourceFile::Embedded { bytes, .. } => by_content(file, bytes),
                 ResourceFile::Verified { bytes, .. } => by_content(file, bytes),
-            })
-            .collect();
+            });
+        }
+        for path in ldefs_paths {
+            entries.push(from_disk(path));
+        }
         entries.sort();
         Self(entries)
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Archive, Deserialize, Serialize)]
 struct OpinionCache {
     sources: OpinionSources,
     db: OpinionDatabase,
@@ -317,9 +328,14 @@ impl OpinionDatabase {
         let mut opinion_files = ghidra.files_with_extension("opinion");
         let specs_root = sleigh_specs_root();
         let languages_root = specs_root.join("languages");
-        let ldefs_paths = collect_files_with_extension(&languages_root, "ldefs");
-        let extra_opinions =
-            collect_extra_executable_opinion_files(&specs_root, &languages_root, &opinion_files);
+        // Single recursive walk collecting both `.ldefs` and `.opinion` files.
+        let (ldefs_paths, disk_opinions) = collect_ldefs_and_opinions(&languages_root);
+        let extra_opinions = filter_extra_executable_opinion_files(
+            &specs_root,
+            &languages_root,
+            &opinion_files,
+            disk_opinions,
+        );
         opinion_files.extend(extra_opinions.into_iter().map(ResourceFile::File));
         Self::load_from(
             &ghidra.describe(),
@@ -335,22 +351,23 @@ impl OpinionDatabase {
         ldefs_paths: Vec<PathBuf>,
         cache_path: Option<PathBuf>,
     ) -> Result<Self, String> {
-        let sources = OpinionSources::of(
-            &opinion_files
-                .iter()
-                .cloned()
-                .chain(ldefs_paths.iter().cloned().map(ResourceFile::File))
-                .collect::<Vec<_>>(),
-        );
+        let sources = OpinionSources::of_parts(&opinion_files, &ldefs_paths);
 
-        if let Some(cache) = cache_path
-            .as_ref()
-            .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|content| serde_json::from_str::<OpinionCache>(&content).ok())
-            && cache.sources == sources
+        if let Some(bytes) = cache_path.as_ref().and_then(|p| fs::read(p).ok())
+            && let Ok(archived) = rkyv::access::<ArchivedOpinionCache, rkyv::rancor::Error>(&bytes)
+            && archived.sources.0.len() == sources.0.len()
+            && archived
+                .sources
+                .0
+                .iter()
+                .zip(&sources.0)
+                .all(|(a, (p, len, m))| {
+                    a.0.as_str() == p.as_str() && a.1.to_native() == *len && a.2.to_native() == *m
+                })
+            && let Ok(db) = rkyv::deserialize::<OpinionDatabase, rkyv::rancor::Error>(&archived.db)
         {
             tracing::info!("Loaded OpinionDatabase from cache");
-            return Ok(cache.db);
+            return Ok(db);
         }
 
         let mut db = Self {
@@ -378,10 +395,10 @@ impl OpinionDatabase {
 
         if let Some(ref cache_p) = cache_path {
             let cache = OpinionCache { sources, db };
-            if let Ok(serialized) = serde_json::to_string(&cache) {
+            if let Ok(serialized) = rkyv::to_bytes::<rkyv::rancor::Error>(&cache) {
                 let _ = crate::core::config_store::write_file_atomically(
                     cache_p,
-                    serialized.as_bytes(),
+                    serialized.as_slice(),
                 );
             }
             return Ok(cache.db);
@@ -1251,10 +1268,11 @@ pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
     lang.compiler_ids.first().cloned()
 }
 
-fn collect_extra_executable_opinion_files(
+fn filter_extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
     base_opinions: &[ResourceFile],
+    candidate_opinions: Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let covered: HashSet<String> = base_opinions
         .iter()
@@ -1263,7 +1281,7 @@ fn collect_extra_executable_opinion_files(
     let Some(allowed) = executable_candidate_processors(specs_root) else {
         return Vec::new();
     };
-    collect_files_with_extension(languages_root, "opinion")
+    candidate_opinions
         .into_iter()
         .filter(|path| {
             let Some(proc_name) = path
@@ -1326,8 +1344,9 @@ fn executable_candidate_processors(specs_root: &Path) -> Option<HashSet<String>>
     )
 }
 
-fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+fn collect_ldefs_and_opinions(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ldefs = Vec::new();
+    let mut opinions = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(path) = stack.pop() {
         let Ok(entries) = fs::read_dir(&path) else {
@@ -1339,18 +1358,18 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
             }
             if fs::is_dir(&path) {
                 stack.push(path);
-            } else if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext == extension)
-                .unwrap_or(false)
-            {
-                out.push(path);
+            } else if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+                match ext {
+                    "ldefs" => ldefs.push(path),
+                    "opinion" => opinions.push(path),
+                    _ => {}
+                }
             }
         }
     }
-    out.sort();
-    out
+    ldefs.sort();
+    opinions.sort();
+    (ldefs, opinions)
 }
 
 fn is_hidden_or_appledouble_file(path: &Path) -> bool {
@@ -1478,10 +1497,8 @@ mod tests {
         // would unpack the embedded tree into the user's cache.
         let checkout = crate::core::utils::find_workspace_root("FISSION_ROOT").expect("checkout");
         let opinions = GhidraData::Embedded.files_with_extension("opinion");
-        let ldefs = collect_files_with_extension(
-            &checkout.join("crates/fission-sleigh/specs/languages"),
-            "ldefs",
-        );
+        let (ldefs, _) =
+            collect_ldefs_and_opinions(&checkout.join("crates/fission-sleigh/specs/languages"));
         assert!(!opinions.is_empty() && !ldefs.is_empty());
         let scratch = fission_util::tempdir::tempdir().expect("tempdir");
         let embedded = GhidraData::Embedded.describe();
@@ -1534,10 +1551,13 @@ mod tests {
             bytes: b"<opinions/>",
         };
         assert_ne!(
-            OpinionSources::of(std::slice::from_ref(&a)),
-            OpinionSources::of(&[b])
+            OpinionSources::of_parts(std::slice::from_ref(&a), &[]),
+            OpinionSources::of_parts(&[b], &[])
         );
-        assert_eq!(OpinionSources::of(&[a]), OpinionSources::of(&[same]));
+        assert_eq!(
+            OpinionSources::of_parts(&[a], &[]),
+            OpinionSources::of_parts(&[same], &[])
+        );
     }
 
     #[test]
@@ -1550,10 +1570,9 @@ mod tests {
         fs::write(&hidden, "").expect("write hidden");
         fs::write(&appledouble, "\u{fffd}").expect("write appledouble");
 
-        assert_eq!(
-            collect_files_with_extension(dir.path(), "opinion"),
-            vec![visible]
-        );
+        let (ldefs, opinions) = collect_ldefs_and_opinions(dir.path());
+        assert!(ldefs.is_empty());
+        assert_eq!(opinions, vec![visible]);
     }
 
     #[test]

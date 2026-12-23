@@ -825,6 +825,167 @@ pub(super) fn apply_u64_relocation_patches(
     }
 }
 
+/// `B`/`BL` encode a signed 26-bit word displacement: a 4-byte aligned delta in
+/// `[-128 MiB, 128 MiB)`. Anything else wraps to an unrelated address.
+fn aarch64_branch_delta_reachable(delta: i128) -> bool {
+    delta % 4 == 0 && (-(1i128 << 27)..(1i128 << 27)).contains(&delta)
+}
+
+pub(super) fn apply_aarch64_relocation_to_word(
+    word: u32,
+    reloc_type: u32,
+    symbol_value: u64,
+    place: u64,
+    addend: i64,
+) -> Option<u32> {
+    let target = (symbol_value as i128).wrapping_add(addend as i128);
+    match reloc_type {
+        R_AARCH64_ABS32 => Some(target as u32),
+        R_AARCH64_PREL32 => Some(target.wrapping_sub(place as i128) as u32),
+        R_AARCH64_ADR_PREL_PG_HI21 => {
+            let target_page = target & !0xfffi128;
+            let place_page = (place & !0xfff) as i128;
+            let imm21 = ((target_page.wrapping_sub(place_page) >> 12) as u32) & 0x1f_ffff;
+            let immlo = imm21 & 0x3;
+            let immhi = (imm21 >> 2) & 0x7_ffff;
+            Some((word & !((0x3 << 29) | (0x7_ffff << 5))) | (immlo << 29) | (immhi << 5))
+        }
+        R_AARCH64_ADD_ABS_LO12_NC | R_AARCH64_LDST8_ABS_LO12_NC => {
+            let imm12 = (target as u32) & 0xfff;
+            Some((word & !(0xfff << 10)) | (imm12 << 10))
+        }
+        R_AARCH64_LDST16_ABS_LO12_NC => {
+            let imm12 = ((target as u32) & 0xfff) >> 1;
+            Some((word & !(0xfff << 10)) | (imm12 << 10))
+        }
+        R_AARCH64_LDST32_ABS_LO12_NC => {
+            let imm12 = ((target as u32) & 0xfff) >> 2;
+            Some((word & !(0xfff << 10)) | (imm12 << 10))
+        }
+        R_AARCH64_LDST64_ABS_LO12_NC => {
+            let imm12 = ((target as u32) & 0xfff) >> 3;
+            Some((word & !(0xfff << 10)) | (imm12 << 10))
+        }
+        R_AARCH64_LDST128_ABS_LO12_NC => {
+            let imm12 = ((target as u32) & 0xfff) >> 4;
+            Some((word & !(0xfff << 10)) | (imm12 << 10))
+        }
+        R_AARCH64_JUMP26 | R_AARCH64_CALL26 => {
+            let delta = target.wrapping_sub(place as i128);
+            if !aarch64_branch_delta_reachable(delta) {
+                return None;
+            }
+            let imm26 = ((delta >> 2) as u32) & 0x03ff_ffff;
+            Some((word & !0x03ff_ffff) | imm26)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn aarch64_relocation_patches_64(
+    full_data: &[u8],
+    shdrs: &[Elf64Shdr],
+    section_addresses: &[u64],
+    endian: Endian,
+    externals: &ExternalSlots,
+) -> Result<(Vec<(usize, u64)>, Vec<(usize, u32)>)> {
+    let reader = ByteReader::new(full_data, endian);
+    let mut patches_64 = Vec::new();
+    let mut patches_32 = Vec::new();
+    for (table_index, shdr) in shdrs
+        .iter()
+        .enumerate()
+        .filter(|(_, shdr)| shdr.sh_type == SHT_RELA)
+    {
+        let Some(target_section) = shdrs.get(shdr.sh_info as usize) else {
+            continue;
+        };
+        if (target_section.sh_flags & SHF_ALLOC) == 0 || target_section.sh_size == 0 {
+            continue;
+        }
+        let Some(target_base) = section_addresses.get(shdr.sh_info as usize).copied() else {
+            continue;
+        };
+        let Some(symtab) = shdrs.get(shdr.sh_link as usize) else {
+            continue;
+        };
+        let entry_size = if shdr.sh_entsize > 0 {
+            shdr.sh_entsize as usize
+        } else {
+            24
+        };
+        let count = (shdr.sh_size as usize).checked_div(entry_size).unwrap_or(0);
+        let start = shdr.sh_offset as usize;
+        for index in 0..count {
+            // A table that claims entries the file does not hold is malformed:
+            // applying only the leading patches would leave a half-relocated image.
+            let truncated = || {
+                err!(
+                    loader,
+                    "AArch64 relocation table (section {table_index}) is truncated at entry {index}"
+                )
+            };
+            let offset = relocation_entry_offset(start, index, entry_size, full_data.len())
+                .ok_or_else(truncated)?;
+            let r_offset = reader.u64(offset).map_err(|_| truncated())?;
+            let r_info = reader.u64(offset + 8).map_err(|_| truncated())?;
+            let addend_raw = reader.u64(offset + 16).map_err(|_| truncated())?;
+            let addend = addend_raw as i64;
+            let reloc_type = (r_info & 0xffff_ffff) as u32;
+            let symbol_index = (r_info >> 32) as usize;
+            let Some(symbol_value) =
+                symbol_value_64(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
+            else {
+                continue;
+            };
+            let write_size: u64 = if reloc_type == R_AARCH64_ABS64 { 8 } else { 4 };
+            if !r_offset
+                .checked_add(write_size)
+                .is_some_and(|end| end <= target_section.sh_size)
+            {
+                return Err(err!(
+                    loader,
+                    "AArch64 relocation type {reloc_type} at offset {r_offset:#x} writes {write_size} bytes past the end of its {:#x}-byte target section",
+                    target_section.sh_size
+                ));
+            }
+            let Some(patch_offset) = target_section
+                .sh_offset
+                .checked_add(r_offset)
+                .and_then(|val| usize::try_from(val).ok())
+            else {
+                continue;
+            };
+            if reloc_type == R_AARCH64_ABS64 {
+                let value = (symbol_value as i128).wrapping_add(addend as i128) as u64;
+                patches_64.push((patch_offset, value));
+                continue;
+            }
+            let Ok(word) = reader.u32(patch_offset) else {
+                continue;
+            };
+            let place = target_base.saturating_add(r_offset);
+            if matches!(reloc_type, R_AARCH64_JUMP26 | R_AARCH64_CALL26) {
+                let target = (symbol_value as i128).wrapping_add(addend as i128);
+                let delta = target.wrapping_sub(place as i128);
+                if !aarch64_branch_delta_reachable(delta) {
+                    return Err(err!(
+                        loader,
+                        "AArch64 branch relocation at {place:#x} cannot reach its target {target:#x} (displacement {delta} is outside the +/-128 MiB range)"
+                    ));
+                }
+            }
+            if let Some(patched) =
+                apply_aarch64_relocation_to_word(word, reloc_type, symbol_value, place, addend)
+            {
+                patches_32.push((patch_offset, patched));
+            }
+        }
+    }
+    Ok((patches_64, patches_32))
+}
+
 pub(super) fn x86_64_relocation_patches_64(
     full_data: &[u8],
     shdrs: &[Elf64Shdr],
@@ -989,5 +1150,226 @@ mod tests {
     fn a_relocation_type_it_does_not_apply_patches_nothing() {
         assert!(patches_for(9999).0.is_empty());
         assert!(patches_for(9999).1.is_empty());
+    }
+
+    #[test]
+    fn aarch64_relocation_encodings_patch_adrp_lo12_and_branches() {
+        // adrp x0, 0 -> target page +0x2000 from place 0x1004 (page delta = +0x1000, imm21 = 1)
+        let adrp = apply_aarch64_relocation_to_word(
+            0x9000_0000,
+            R_AARCH64_ADR_PREL_PG_HI21,
+            0x2034,
+            0x1004,
+            0,
+        )
+        .expect("adrp patched");
+        assert_eq!(adrp, 0xb000_0000);
+
+        // add x0, x0, #0 -> lo12 = 0x034
+        let add = apply_aarch64_relocation_to_word(
+            0x9100_0000,
+            R_AARCH64_ADD_ABS_LO12_NC,
+            0x2034,
+            0x1008,
+            0,
+        )
+        .expect("add patched");
+        assert_eq!(add, 0x9100_d000);
+
+        // ldr x0, [x0, #0] -> lo12 = 0x040 scaled by 8 -> imm12 = 8
+        let ldr64 = apply_aarch64_relocation_to_word(
+            0xf940_0000,
+            R_AARCH64_LDST64_ABS_LO12_NC,
+            0x2040,
+            0x100c,
+            0,
+        )
+        .expect("ldr64 patched");
+        assert_eq!(ldr64, 0xf940_2000);
+
+        // ldr w0, [x0, #0] -> lo12 = 0x044 scaled by 4 -> imm12 = 0x11
+        let ldr32 = apply_aarch64_relocation_to_word(
+            0xb940_0000,
+            R_AARCH64_LDST32_ABS_LO12_NC,
+            0x2044,
+            0x100c,
+            0,
+        )
+        .expect("ldr32 patched");
+        assert_eq!(ldr32, 0xb940_4400);
+
+        // bl .+0x20 from 0x1000 -> imm26 = 8
+        let bl = apply_aarch64_relocation_to_word(0x9400_0000, R_AARCH64_CALL26, 0x1020, 0x1000, 0)
+            .expect("bl patched");
+        assert_eq!(bl, 0x9400_0008);
+
+        // b .-0x10 from 0x1010 -> imm26 = -4 (0x03ff_fffc)
+        let b = apply_aarch64_relocation_to_word(0x1400_0000, R_AARCH64_JUMP26, 0x1000, 0x1010, 0)
+            .expect("b patched");
+        assert_eq!(b, 0x17ff_fffc);
+
+        assert_eq!(
+            apply_aarch64_relocation_to_word(0, 9999, 0x1000, 0x1000, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn aarch64_relocation_patches_64_applies_abs64_and_call26() {
+        let mut data = vec![0u8; 0x400];
+        // .symtab entry 1: GLOBAL FUNC, shndx 1 (.text), value 0x20
+        let sym = 0x100 + 24;
+        data[sym + 4] = 0x12;
+        data[sym + 6..sym + 8].copy_from_slice(&1u16.to_le_bytes());
+        data[sym + 8..sym + 16].copy_from_slice(&0x20u64.to_le_bytes());
+        // .rela.text entry 0: R_AARCH64_CALL26 at .text+0 -> sym 1
+        data[0x200..0x208].copy_from_slice(&0u64.to_le_bytes());
+        data[0x208..0x210]
+            .copy_from_slice(&((1u64 << 32) | u64::from(R_AARCH64_CALL26)).to_le_bytes());
+        data[0x210..0x218].copy_from_slice(&0i64.to_le_bytes());
+        // .rela.text entry 1: R_AARCH64_ABS64 at .text+8 -> sym 1 + 4
+        data[0x218..0x220].copy_from_slice(&8u64.to_le_bytes());
+        data[0x220..0x228]
+            .copy_from_slice(&((1u64 << 32) | u64::from(R_AARCH64_ABS64)).to_le_bytes());
+        data[0x228..0x230].copy_from_slice(&4i64.to_le_bytes());
+        // Placeholder `bl #0` at .text+0
+        data[0x300..0x304].copy_from_slice(&0x9400_0000u32.to_le_bytes());
+
+        let shdr = |sh_type, sh_flags, sh_offset, sh_size, sh_link, sh_info| Elf64Shdr {
+            sh_name: 0,
+            sh_type,
+            sh_flags,
+            sh_addr: 0,
+            sh_offset,
+            sh_size,
+            sh_link,
+            sh_info,
+            sh_addralign: 1,
+            sh_entsize: 24,
+        };
+        let shdrs = vec![
+            shdr(0, 0, 0, 0, 0, 0),
+            shdr(1, SHF_ALLOC, 0x300, 0x20, 0, 0),
+            shdr(2, 0, 0x100, 48, 0, 0),
+            shdr(SHT_RELA, 0, 0x200, 48, 2, 1),
+        ];
+        let (p64, p32) = aarch64_relocation_patches_64(
+            &data,
+            &shdrs,
+            &[0, 0x100000, 0, 0],
+            Endian::Little,
+            &ExternalSlots::default(),
+        )
+        .expect("well-formed relocations apply");
+        assert_eq!(p64, vec![(0x308usize, 0x100024u64)]);
+        assert_eq!(p32, vec![(0x300usize, 0x9400_0008u32)]);
+    }
+
+    /// One `.rela.text` entry in a 0x20-byte `.text` mapped at `base`, against
+    /// a defined symbol at `symbol_value`; `rela_size` may claim more entries
+    /// than the file holds.
+    fn single_aarch64_relocation(
+        reloc_type: u32,
+        r_offset: u64,
+        symbol_value: u64,
+        rela_size: u64,
+    ) -> Result<(Vec<(usize, u64)>, Vec<(usize, u32)>)> {
+        single_aarch64_relocation_at(0x100000, reloc_type, r_offset, symbol_value, 0, rela_size)
+    }
+
+    fn single_aarch64_relocation_at(
+        base: u64,
+        reloc_type: u32,
+        r_offset: u64,
+        symbol_value: u64,
+        addend: i64,
+        rela_size: u64,
+    ) -> Result<(Vec<(usize, u64)>, Vec<(usize, u32)>)> {
+        let mut data = vec![0u8; 0x400];
+        let sym = 0x100 + 24;
+        data[sym + 4] = 0x12;
+        data[sym + 6..sym + 8].copy_from_slice(&1u16.to_le_bytes());
+        data[sym + 8..sym + 16].copy_from_slice(&symbol_value.to_le_bytes());
+        data[0x200..0x208].copy_from_slice(&r_offset.to_le_bytes());
+        data[0x208..0x210].copy_from_slice(&((1u64 << 32) | u64::from(reloc_type)).to_le_bytes());
+        data[0x210..0x218].copy_from_slice(&addend.to_le_bytes());
+        data[0x300..0x304].copy_from_slice(&0x9400_0000u32.to_le_bytes());
+        let shdr = |sh_type, sh_flags, sh_offset, sh_size, sh_link, sh_info| Elf64Shdr {
+            sh_name: 0,
+            sh_type,
+            sh_flags,
+            sh_addr: 0,
+            sh_offset,
+            sh_size,
+            sh_link,
+            sh_info,
+            sh_addralign: 1,
+            sh_entsize: 24,
+        };
+        let shdrs = vec![
+            shdr(0, 0, 0, 0, 0, 0),
+            shdr(1, SHF_ALLOC, 0x300, 0x20, 0, 0),
+            shdr(2, 0, 0x100, 48, 0, 0),
+            shdr(SHT_RELA, 0, 0x200, rela_size, 2, 1),
+        ];
+        aarch64_relocation_patches_64(
+            &data,
+            &shdrs,
+            &[0, base, 0, 0],
+            Endian::Little,
+            &ExternalSlots::default(),
+        )
+    }
+
+    #[test]
+    fn aarch64_patch_past_the_end_of_its_section_is_a_loader_error() {
+        // 0x20-byte section: an 8-byte ABS64 may start at 0x18, not 0x1c.
+        assert!(single_aarch64_relocation(R_AARCH64_ABS64, 0x18, 0x100020, 24).is_ok());
+        let error = single_aarch64_relocation(R_AARCH64_ABS64, 0x1c, 0x100020, 24)
+            .expect_err("ABS64 at 0x1c crosses the section end");
+        assert!(error.to_string().contains("past the end"), "{error}");
+        // A 4-byte word may start at 0x1c, not 0x20.
+        assert!(single_aarch64_relocation(R_AARCH64_CALL26, 0x1c, 0x100040, 24).is_ok());
+        assert!(single_aarch64_relocation(R_AARCH64_CALL26, 0x20, 0x100040, 24).is_err());
+        // An offset near u64::MAX must not wrap into range.
+        assert!(single_aarch64_relocation(R_AARCH64_ABS64, u64::MAX - 3, 0x100020, 24).is_err());
+    }
+
+    #[test]
+    fn aarch64_branch_beyond_128_mib_is_a_loader_error_not_a_wrapped_branch() {
+        // Target = section base + symbol value + addend; place = section base.
+        let branch = |reloc_type, addend: i64| {
+            single_aarch64_relocation_at(0x2000_0000, reloc_type, 0, 0, addend, 24)
+        };
+        let reach = 1i64 << 27;
+        // The last word below +128 MiB and the first at -128 MiB encode.
+        assert!(branch(R_AARCH64_CALL26, reach - 4).is_ok());
+        assert!(branch(R_AARCH64_JUMP26, -reach).is_ok());
+        // One word further either way would wrap to an unrelated address.
+        let far = branch(R_AARCH64_CALL26, reach).expect_err("+128 MiB is out of range");
+        assert!(far.to_string().contains("cannot reach"), "{far}");
+        assert!(branch(R_AARCH64_JUMP26, reach + 0x1000).is_err());
+        assert!(branch(R_AARCH64_CALL26, -reach - 4).is_err());
+        // A misaligned target cannot be encoded either.
+        assert!(branch(R_AARCH64_CALL26, 2).is_err());
+        // The word encoder refuses what the patcher reports.
+        assert_eq!(
+            apply_aarch64_relocation_to_word(
+                0x9400_0000,
+                R_AARCH64_CALL26,
+                0x2000_0000 + (1 << 27),
+                0x2000_0000,
+                0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn aarch64_truncated_relocation_table_is_a_loader_error() {
+        // The header claims 100 entries; the file holds the one that was written.
+        let error = single_aarch64_relocation(R_AARCH64_ABS64, 0, 0x100020, 24 * 100)
+            .expect_err("entry 1 lies past the end of the file");
+        assert!(error.to_string().contains("truncated"), "{error}");
     }
 }

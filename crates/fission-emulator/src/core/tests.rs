@@ -639,6 +639,22 @@ fn a_seek_restores_the_symbolic_stdin_count() {
     assert_eq!(emu.symbolic_stdin_bytes, 7);
 }
 
+/// So does the taint budget: a replay of a read labels its bytes again.
+#[test]
+fn a_seek_restores_the_taint_budget() {
+    let mut emu = hand_recorded_emulator();
+    emu.step_instruction().expect("step");
+    emu.taint_range(0x10_0000, 7, "read");
+    emu.ttd_commit_hand_change();
+    let step = emu.inst_count;
+    emu.step_instruction().expect("step");
+    emu.taint_range(0x10_0000, 92, "read");
+    emu.record_ttd_snapshot();
+    assert_eq!(emu.taint_marked_bytes, 99);
+    emu.ttd_seek(step).expect("seek back");
+    assert_eq!(emu.taint_marked_bytes, 7);
+}
+
 /// A path checkpoint taken in another ISA mode flushes the block cache
 /// even when the caller keeps translations: the cache is keyed by
 /// address, and an address decodes differently in the other mode.

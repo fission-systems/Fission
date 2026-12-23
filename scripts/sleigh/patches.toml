@@ -205,3 +205,54 @@ args = ["Loongarch"]
 id = "sparcv9_window_local_registers"
 form = "in-place"
 args = ["Sparc/SparcV9.sinc"]
+
+[[patch]]
+id = "loongarch_dwarf_register_mapping"
+form = "in-place"
+args = ["Loongarch"]
+
+[[patch]]
+id = "sparcv9_delay_slot_and_pairs"
+form = "in-place"
+args = ["Sparc/SparcV9.sinc"]
+
+[[patch]]
+id = "riscv_float_moves_rounding_bitmanip"
+form = "in-place"
+args = ["RISCV"]
+
+[[patch]]
+id = "loongarch_fma_sc_bytepick"
+form = "in-place"
+args = ["Loongarch"]
+
+[[patch]]
+id = "ppc_reservation_xer_byte_reverse"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "mips_word_count_and_fcc"
+form = "in-place"
+args = ["MIPS"]
+
+[[patch]]
+id = "fused_multiply_add_and_rounding"
+script = "apply_fused_multiply_add_and_rounding.py"
+form = "in-place"
+args = ["RISCV", "Loongarch", "PowerPC", "MIPS"]
+
+[[patch]]
+id = "hexagon_lane_operations"
+form = "in-place"
+args = ["Hexagon"]
+
+[[patch]]
+id = "powerpc_altivec_operations"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "powerpc_vsx_operations"
+form = "in-place"
+args = ["PowerPC"]

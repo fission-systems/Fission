@@ -82,6 +82,7 @@ pub use decode_types::{
     DecodedReferenceKind, InstructionCfgHints, RuntimeExecutionDetails, RuntimeFrontendStatus,
     RuntimeSleighError, UNIQUE_SPACE_ID,
 };
+use function::build_cfg_blocks_with_hosts;
 pub use function::{
     build_cfg_blocks, build_cfg_blocks_from_ops, build_cfg_blocks_with_hints,
     build_instruction_cfg_snapshot,
@@ -100,8 +101,9 @@ use sla_maps::SLA_RUNTIME_MAP_PARSES;
 use sla_maps::{compute_sla_spec_version, sla_runtime_maps_for_language};
 pub use sla_maps::{
     intrinsic_registry_for_language, intrinsic_registry_for_load_spec, register_map_for_load_spec,
-    sla_spec_version_for_load_spec, try_register_map_for_load_spec, try_userop_map_for_load_spec,
-    userop_map_for_load_spec,
+    sla_spec_version_for_load_spec, try_register_map_for_load_spec,
+    try_sla_runtime_maps_for_load_spec, try_userop_map_for_load_spec, userop_map_for_load_spec,
+    SlaRuntimeMaps,
 };
 pub use spine::{LanguageRuntime, ProcessorRuntimeProfile, RuntimeAttemptReport, RuntimeEndian};
 

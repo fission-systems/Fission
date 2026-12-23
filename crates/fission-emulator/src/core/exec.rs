@@ -1,6 +1,8 @@
 use super::Emulator;
 use super::init::effective_decode_context;
-use super::types::{GuestFault, IS_INTERRUPTED, MAX_TB_INSNS, RunOutcome, TtdSeekRefused};
+use super::types::{
+    GuestFault, GuestTrap, IS_INTERRUPTED, MAX_TB_INSNS, RunOutcome, TtdSeekRefused,
+};
 use crate::os::env::HleResult;
 use crate::snapshot::EmulatorSnapshot;
 use crate::trace::TraceEntry;
@@ -15,6 +17,12 @@ pub(crate) struct CollectedTranslationBlock {
     pub(crate) insns: Vec<crate::block::GuestInsn>,
     pub(crate) flowing_after: Vec<Option<fission_sleigh::runtime::PackedContextOverride>>,
     pub(crate) entry_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+}
+
+/// Whether `bytes` start with an opcode packers use to raise `#UD`: `ud2`, or
+/// the reserved `0F 3F`.
+fn is_x86_ud_opcode(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x0F, 0x3F]) || bytes.starts_with(&[0x0F, 0x0B])
 }
 
 impl Emulator {
@@ -110,7 +118,18 @@ impl Emulator {
                     })();
                     match retry {
                         Ok(decoded) => decoded,
-                        Err(_) => return Err(decode_error(first_error)),
+                        Err(_) => {
+                            // Stop the block before an architectural `#UD` opcode so
+                            // earlier instructions (e.g. installing an SEH frame) run
+                            // before the illegal-instruction trap is delivered.
+                            if !out.is_empty()
+                                && self.arch.name.starts_with("x86:")
+                                && is_x86_ud_opcode(&bytes_vec)
+                            {
+                                break;
+                            }
+                            return Err(decode_error(first_error));
+                        }
                     }
                 }
             };
@@ -216,8 +235,56 @@ impl Emulator {
         })
     }
 
+    /// Offer the `#UD` raised at `pc` to the OS (a 32-bit Windows guest
+    /// dispatches it to its SEH chain). `true` when a handler has control.
+    fn deliver_illegal_instruction(&mut self, pc: u64) -> bool {
+        let os = std::sync::Arc::clone(&self.os);
+        match os.dispatch_illegal_instruction(self, pc) {
+            Ok(Some(handler_pc)) => {
+                self.pc = handler_pc;
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!("cannot deliver #UD at 0x{pc:X}: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// [`Self::collect_translation_block`] for the run loop: an undecodable
+    /// `#UD` opcode goes to the OS, and `None` means a handler has control.
+    fn collect_block_or_raise(&mut self) -> Result<Option<CollectedTranslationBlock>> {
+        let error = match self.collect_translation_block() {
+            Ok(collected) => return Ok(Some(collected)),
+            Err(error) => error,
+        };
+        if self.arch.name.starts_with("x86:") {
+            let ram = self.state.ram_space();
+            let undefined = self
+                .state
+                .read_space_readonly(ram, self.pc, 2)
+                .is_ok_and(|bytes| is_x86_ud_opcode(&bytes));
+            if undefined && self.deliver_illegal_instruction(self.pc) {
+                // The raising instruction counts, as a decoded `ud2` does:
+                // a handler that raises again must still reach the budget.
+                self.inst_count = self.inst_count.saturating_add(1);
+                return Ok(None);
+            }
+        }
+        self.metrics.decode_errors += 1;
+        self.trace.push(TraceEntry::DecodeError {
+            pc: self.pc,
+            reason: error.to_string(),
+        });
+        Err(error)
+    }
+
     pub fn run_instruction(&mut self) -> Result<bool> {
         if self.halt_requested {
+            return Ok(false);
+        }
+        if self.unpack_block_entry_stop() {
             return Ok(false);
         }
 
@@ -237,7 +304,9 @@ impl Emulator {
             if let Some(fault) = self.fetch_fault() {
                 return self.deliver_fetch_fault(fault);
             }
-            let block = self.collect_translation_block()?;
+            let Some(block) = self.collect_block_or_raise()? else {
+                return Ok(!self.halt_requested);
+            };
             return self.run_block_interpreted(
                 &block.insns[..1],
                 &block.flowing_after[..1],
@@ -258,14 +327,9 @@ impl Emulator {
                 if let Some(fault) = self.fetch_fault() {
                     return self.deliver_fetch_fault(fault);
                 }
-                let block = self.collect_translation_block().map_err(|e| {
-                    self.metrics.decode_errors += 1;
-                    self.trace.push(TraceEntry::DecodeError {
-                        pc: self.pc,
-                        reason: e.to_string(),
-                    });
-                    e
-                })?;
+                let Some(block) = self.collect_block_or_raise()? else {
+                    return Ok(!self.halt_requested);
+                };
                 let take = (remaining as usize).clamp(1, block.insns.len());
                 return self.run_block_interpreted(
                     &block.insns[..take],
@@ -305,14 +369,9 @@ impl Emulator {
         if let Some(fault) = self.fetch_fault() {
             return self.deliver_fetch_fault(fault);
         }
-        let collected = self.collect_translation_block().map_err(|e| {
-            self.metrics.decode_errors += 1;
-            self.trace.push(TraceEntry::DecodeError {
-                pc: self.pc,
-                reason: e.to_string(),
-            });
-            e
-        })?;
+        let Some(collected) = self.collect_block_or_raise()? else {
+            return Ok(!self.halt_requested);
+        };
         let CollectedTranslationBlock {
             insns,
             flowing_after,
@@ -434,6 +493,14 @@ impl Emulator {
                 self.finish_block_observation(true);
                 // The evaluator's own access failed. Name the instruction.
                 let pc = self.current_instruction_pc();
+                if matches!(
+                    error.downcast_ref::<GuestTrap>(),
+                    Some(GuestTrap::InvalidInstruction { .. })
+                ) && self.deliver_illegal_instruction(pc)
+                {
+                    self.unpack_note_block_exit(block.entry_pc(), false, false);
+                    return Ok(!self.halt_requested);
+                }
                 if self.memory_fault.is_none() {
                     if let Some(fault) = GuestFault::from_error(pc, &error) {
                         self.metrics.memory_faults = self.metrics.memory_faults.saturating_add(1);
@@ -451,14 +518,23 @@ impl Emulator {
             return self.memory_fault_after_block(error);
         }
         let pc_override = self.pc_override.take();
+        let had_pc_override = pc_override.is_some();
+        let was_fallthrough = matches!(&exit, InterpExit::FallThrough(_));
+        let exited_via_call = std::mem::take(&mut self.last_branch_was_call);
         match exit {
             InterpExit::Branch(pc) | InterpExit::FallThrough(pc) => {
                 self.pc = pc_override.unwrap_or(pc);
+                self.unpack_note_block_exit(
+                    block.entry_pc(),
+                    was_fallthrough && !had_pc_override,
+                    exited_via_call && !was_fallthrough,
+                );
                 Ok(!self.halt_requested)
             }
             InterpExit::PrefixCall(site) => {
                 self.pc = site;
                 self.pending_prefix_call_stop = Some(site);
+                self.unpack_note_block_exit(block.entry_pc(), false, false);
                 Ok(false)
             }
             InterpExit::Halt => {
@@ -471,6 +547,7 @@ impl Emulator {
                 // with whichever run reached it. The halting instruction is
                 // the same instruction however the run was cut.
                 self.pc = self.current_instruction_fallthrough();
+                self.unpack_note_block_exit(block.entry_pc(), false, false);
                 Ok(false)
             }
         }
@@ -482,7 +559,7 @@ impl Emulator {
     /// that only wants the final state and not fine for a debugger front
     /// end, which has to tell a breakpoint from a finished program.
     pub fn resume(&mut self) -> Result<RunOutcome> {
-        self.run_inner(None)
+        self.run_on_timeline(None)
     }
 
     pub fn run(&mut self) -> Result<()> {
@@ -498,7 +575,21 @@ impl Emulator {
     /// trigger the HLE-trap path itself, e.g. an internal `memcpy`/`malloc`
     /// call).
     pub fn run_until_pc(&mut self, stop_pc: u64) -> Result<RunOutcome> {
-        self.run_inner(Some(stop_pc))
+        self.run_on_timeline(Some(stop_pc))
+    }
+
+    /// [`Self::run_inner`], and what it means for the recording: a run that
+    /// went over a recorded change without it is the timeline from there on,
+    /// also when it ended in an error. A replay of the recording is not.
+    pub(super) fn run_on_timeline(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
+        let result = self.run_inner(stop_pc);
+        if self.ttd_replaying || self.replay_quiet {
+            return result;
+        }
+        if let Some(step) = self.ttd_missed_change() {
+            self.ttd_drop_from(step);
+        }
+        result
     }
 
     pub(super) fn run_inner(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {

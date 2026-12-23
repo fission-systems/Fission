@@ -30,10 +30,33 @@ impl Emulator {
         let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch) else {
             return 0;
         };
+        if n >= abi.register_arg_count() {
+            return self.read_syscall_stack_arg(&abi, n).unwrap_or(0);
+        }
         abi.args
             .get(n)
             .and_then(|reg| self.read_register_u64(reg).ok())
             .unwrap_or(0)
+    }
+
+    /// Argument `n` of a syscall whose ABI passes it on the user stack.
+    fn read_syscall_stack_arg(
+        &mut self,
+        abi: &crate::os::linux::syscall_conv::SyscallAbi,
+        n: usize,
+    ) -> Option<u64> {
+        let offset = abi.stack_arg_offset(n)?;
+        let width = usize::from(self.arch.pointer_size).min(8);
+        let sp = self.read_stack_pointer();
+        let ram = self.state.ram_space();
+        let bytes = self
+            .state
+            .read_space(ram, sp.checked_add(offset)?, width)
+            .ok()?;
+        Some(crate::pcode::state::decode_u64(
+            &bytes,
+            self.state.spaces_layout.big_endian,
+        ))
     }
 
     /// All six argument registers, for a report.
@@ -45,17 +68,62 @@ impl Emulator {
         out
     }
 
-    /// Where a syscall's result goes.
+    /// Where a syscall's result goes, encoding errors according to the guest
+    /// ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
     pub fn set_syscall_return(&mut self, value: u64) -> Result<()> {
-        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch).ok_or_else(
-            || {
-                anyhow::anyhow!(
-                    "no Linux syscall ABI registered for architecture `{}`",
-                    self.arch.name
-                )
-            },
-        )?;
-        self.write_register_u64(abi.result, value)
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no Linux syscall ABI registered for architecture `{}`",
+                self.arch.name
+            )
+        })?;
+        let errno = crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size);
+        // The number the guest sees: MIPS and SPARC number errnos above 34
+        // differently, so an unlisted one is an error here, not a wrong number.
+        let guest_errno = match errno {
+            Some(errno) if abi.error_convention != SyscallErrorConvention::NegativeErrno => {
+                Some(abi.errno_to_guest(errno).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "errno {errno} has no number for the `{}` syscall ABI",
+                        abi.abi_name
+                    )
+                })?)
+            }
+            _ => None,
+        };
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => self.write_register_u64(abi.result, value),
+            SyscallErrorConvention::MipsA3Flag => {
+                if let Some(errno) = guest_errno {
+                    self.write_register_u64("a3", 1)?;
+                    self.write_register_u64(abi.result, errno)
+                } else {
+                    self.write_register_u64("a3", 0)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                let cr0 = self.read_register_u64("cr0").unwrap_or(0);
+                if let Some(errno) = guest_errno {
+                    // `ppc_common.sinc`: setCrBit(cr0, 3, 1) sets bit 0 (0x01).
+                    self.write_register_u64("cr0", cr0 | 0x01)?;
+                    self.write_register_u64(abi.result, errno)
+                } else {
+                    self.write_register_u64("cr0", cr0 & !0x01)?;
+                    self.write_register_u64(abi.result, value)
+                }
+            }
+            SyscallErrorConvention::SparcCarryFlag => {
+                let failed = u64::from(guest_errno.is_some());
+                self.write_register_u64("i_cf", failed)?;
+                // A 64-bit wrapper tests `%xcc`, whose condition reads `x_cf`.
+                if self.arch.pointer_size == 8 {
+                    self.write_register_u64("x_cf", failed)?;
+                }
+                self.write_register_u64(abi.result, guest_errno.unwrap_or(value))
+            }
+        }
     }
 
     /// Set the FS segment base, in both places that can be asked for it.

@@ -52,8 +52,9 @@ impl Emulator {
 
     /// Mark transferred stdin bytes in symbolic shadow memory (when not in
     /// pure taint mode, which owns shadow slots via [`Self::taint_range`]),
-    /// honoring [`MAX_SYMBOLIC_STDIN_BYTES`] and guest address bounds.
-    pub(crate) fn mark_symbolic_stdin_range(&mut self, addr: u64, len: usize) {
+    /// honoring [`MAX_SYMBOLIC_STDIN_BYTES`] and guest address bounds. Each
+    /// byte's variable is named `{prefix}_{address}`.
+    pub(crate) fn mark_symbolic_stdin_range(&mut self, addr: u64, len: usize, prefix: &str) {
         if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint) || len == 0 {
             return;
         }
@@ -73,9 +74,10 @@ impl Emulator {
             let Some(at) = addr.checked_add(i as u64) else {
                 break;
             };
-            let node = self
-                .solver
-                .register_var(format!("stdin_{at}"), crate::bit_width_from_byte_size(1));
+            let position = self.symbolic_stdin_bytes.saturating_add(i);
+            let node =
+                self.symbolic_stdin
+                    .variable(&mut self.solver, position, format!("{prefix}_{at}"));
             self.state.set_shadow_memory(ram, at, node);
             marked += 1;
         }

@@ -25,6 +25,19 @@
 
 use crate::arch::ArchInfo;
 
+/// How the Linux kernel reports a syscall error back to userspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyscallErrorConvention {
+    /// Standard `-errno` in the result register (`[-4095, -1]`).
+    NegativeErrno,
+    /// MIPS: `a3 = 1` and positive `errno` in `v0` on error; `a3 = 0` on success.
+    MipsA3Flag,
+    /// PowerPC: `CR0.SO` (bit 0 of `cr0`) set and positive `errno` in `r3` on error.
+    PowerPcCr0So,
+    /// SPARC: `i_cf = 1` and positive `errno` in `o0` on error; `i_cf = 0` on success.
+    SparcCarryFlag,
+}
+
 /// Which Linux syscall numbering table an architecture uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyscallTable {
@@ -38,6 +51,20 @@ pub enum SyscallTable {
     AsmGeneric,
     /// Generic table plus AArch64-mapped entries (`readlinkat`, `clone`).
     AsmGenericAarch64,
+    /// IBM s390x 64-bit (`arch/s390/kernel/syscalls/syscall.tbl` / `asm/unistd_64.h`).
+    S390x,
+    /// PowerPC 32-bit (`asm/unistd_32.h`).
+    PowerPc32,
+    /// PowerPC 64-bit (`asm/unistd_64.h`).
+    PowerPc64,
+    /// MIPS O32 (`asm/unistd_o32.h`, base 4000).
+    MipsO32,
+    /// MIPS N64 (`asm/unistd_n64.h`, base 5000).
+    MipsN64,
+    /// SPARC 32-bit (`asm/unistd_32.h`).
+    Sparc32,
+    /// SPARC 64-bit (`asm/unistd_64.h`).
+    Sparc64,
 }
 
 /// The registers a syscall is made with.
@@ -47,6 +74,8 @@ pub struct SyscallAbi {
     pub abi_name: &'static str,
     /// Which numbering table translates raw guest numbers to canonical handler keys.
     pub table: SyscallTable,
+    /// How success vs errno is encoded in guest registers.
+    pub error_convention: SyscallErrorConvention,
     /// Where the syscall number is.
     pub number: &'static str,
     /// Where its arguments are, in order.
@@ -62,6 +91,7 @@ pub struct SyscallAbi {
 const X86_64: SyscallAbi = SyscallAbi {
     abi_name: "linux_x86_64",
     table: SyscallTable::X86_64,
+    error_convention: SyscallErrorConvention::NegativeErrno,
     number: "RAX",
     args: ["RDI", "RSI", "RDX", "R10", "R8", "R9"],
     result: "RAX",
@@ -72,6 +102,7 @@ const X86_64: SyscallAbi = SyscallAbi {
 const X86_32: SyscallAbi = SyscallAbi {
     abi_name: "linux_i386",
     table: SyscallTable::X86_32,
+    error_convention: SyscallErrorConvention::NegativeErrno,
     number: "EAX",
     args: ["EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
     result: "EAX",
@@ -81,6 +112,7 @@ const X86_32: SyscallAbi = SyscallAbi {
 const AARCH64: SyscallAbi = SyscallAbi {
     abi_name: "linux_aarch64",
     table: SyscallTable::AsmGenericAarch64,
+    error_convention: SyscallErrorConvention::NegativeErrno,
     number: "x8",
     args: ["x0", "x1", "x2", "x3", "x4", "x5"],
     result: "x0",
@@ -92,6 +124,7 @@ const AARCH64: SyscallAbi = SyscallAbi {
 const ARM32: SyscallAbi = SyscallAbi {
     abi_name: "linux_arm32",
     table: SyscallTable::Arm32,
+    error_convention: SyscallErrorConvention::NegativeErrno,
     number: "r7",
     args: ["r0", "r1", "r2", "r3", "r4", "r5"],
     result: "r0",
@@ -103,6 +136,7 @@ const ARM32: SyscallAbi = SyscallAbi {
 const RISCV: SyscallAbi = SyscallAbi {
     abi_name: "linux_riscv",
     table: SyscallTable::AsmGeneric,
+    error_convention: SyscallErrorConvention::NegativeErrno,
     number: "a7",
     args: ["a0", "a1", "a2", "a3", "a4", "a5"],
     result: "a0",
@@ -114,11 +148,107 @@ const RISCV: SyscallAbi = SyscallAbi {
 const LOONGARCH: SyscallAbi = SyscallAbi {
     abi_name: "linux_loongarch",
     table: SyscallTable::AsmGeneric,
+    error_convention: SyscallErrorConvention::NegativeErrno,
     number: "a7",
     args: ["a0", "a1", "a2", "a3", "a4", "a5"],
     result: "a0",
     generic_numbers: true,
 };
+
+/// IBM s390x 64-bit Linux ABI (`svc`): `r1` holds the number, `r2..r7` hold
+/// arguments, `r2` receives the result with standard negative errno.
+const S390X: SyscallAbi = SyscallAbi {
+    abi_name: "linux_s390x",
+    table: SyscallTable::S390x,
+    error_convention: SyscallErrorConvention::NegativeErrno,
+    number: "r1",
+    args: ["r2", "r3", "r4", "r5", "r6", "r7"],
+    result: "r2",
+    generic_numbers: false,
+};
+
+/// PowerPC 32-bit Linux ABI (`sc`): `r0` holds the number, `r3..r8` hold
+/// arguments, `r3` receives the result, `CR0.SO` indicates error.
+const PPC32: SyscallAbi = SyscallAbi {
+    abi_name: "linux_powerpc32",
+    table: SyscallTable::PowerPc32,
+    error_convention: SyscallErrorConvention::PowerPcCr0So,
+    number: "r0",
+    args: ["r3", "r4", "r5", "r6", "r7", "r8"],
+    result: "r3",
+    generic_numbers: false,
+};
+
+/// PowerPC 64-bit Linux ABI (`sc`): `r0` holds the number, `r3..r8` hold
+/// arguments, `r3` receives the result, `CR0.SO` indicates error.
+const PPC64: SyscallAbi = SyscallAbi {
+    abi_name: "linux_powerpc64",
+    table: SyscallTable::PowerPc64,
+    error_convention: SyscallErrorConvention::PowerPcCr0So,
+    number: "r0",
+    args: ["r3", "r4", "r5", "r6", "r7", "r8"],
+    result: "r3",
+    generic_numbers: false,
+};
+
+/// MIPS O32 Linux ABI (`syscall`): `v0` holds the number (base 4000),
+/// `a0..a3` hold the first four arguments, `v0` receives the result, `a3=1`
+/// indicates error. Arguments five and six are on the user stack at `sp+16`
+/// and `sp+20` ([`SyscallAbi::stack_arg_offset`]); `args[4..]` only fill the
+/// array and are never read as registers.
+const MIPS_O32: SyscallAbi = SyscallAbi {
+    abi_name: "linux_mips_o32",
+    table: SyscallTable::MipsO32,
+    error_convention: SyscallErrorConvention::MipsA3Flag,
+    number: "v0",
+    args: ["a0", "a1", "a2", "a3", "sp", "sp"],
+    result: "v0",
+    generic_numbers: false,
+};
+
+/// MIPS N64 Linux ABI (`syscall`): `v0` holds the number (base 5000),
+/// `a0..a5` (where `a4`/`a5` are `$8`/`$9` = `t0`/`t1` in Ghidra's O32 names)
+/// hold arguments, `v0` receives result, `a3=1` indicates error.
+const MIPS_N64: SyscallAbi = SyscallAbi {
+    abi_name: "linux_mips_n64",
+    table: SyscallTable::MipsN64,
+    error_convention: SyscallErrorConvention::MipsA3Flag,
+    number: "v0",
+    args: ["a0", "a1", "a2", "a3", "t0", "t1"],
+    result: "v0",
+    generic_numbers: false,
+};
+
+/// SPARC 32-bit Linux ABI (`t 0x10`): `g1` holds the number, `o0..o5` hold
+/// arguments, `o0` receives result, `i_cf=1` indicates error.
+const SPARC32: SyscallAbi = SyscallAbi {
+    abi_name: "linux_sparc32",
+    table: SyscallTable::Sparc32,
+    error_convention: SyscallErrorConvention::SparcCarryFlag,
+    number: "g1",
+    args: ["o0", "o1", "o2", "o3", "o4", "o5"],
+    result: "o0",
+    generic_numbers: false,
+};
+
+/// SPARC 64-bit Linux ABI (`t 0x6d`): `g1` holds the number, `o0..o5` hold
+/// arguments, `o0` receives result, `i_cf=1` indicates error.
+const SPARC64: SyscallAbi = SyscallAbi {
+    abi_name: "linux_sparc64",
+    table: SyscallTable::Sparc64,
+    error_convention: SyscallErrorConvention::SparcCarryFlag,
+    number: "g1",
+    args: ["o0", "o1", "o2", "o3", "o4", "o5"],
+    result: "o0",
+    generic_numbers: false,
+};
+
+/// Generic errno -> MIPS errno for the values above 34 the emulator can raise
+/// (`ENAMETOOLONG`, `ENOSYS`, `EOPNOTSUPP`, `ETIMEDOUT`).
+const MIPS_ERRNO: [(u64, u64); 4] = [(36, 78), (38, 89), (95, 122), (110, 145)];
+
+/// Generic errno -> SPARC errno for the same four.
+const SPARC_ERRNO: [(u64, u64); 4] = [(36, 63), (38, 90), (95, 45), (110, 60)];
 
 impl SyscallAbi {
     /// Return the registered Linux syscall ABI for `arch`, or `None` when the
@@ -135,6 +265,22 @@ impl SyscallAbi {
             Some(LOONGARCH)
         } else if arch.name.starts_with("ARM") {
             Some(ARM32)
+        } else if arch.name.starts_with("s390x") {
+            Some(S390X)
+        } else if arch.name.starts_with("PowerPC") {
+            Some(if arch.pointer_size == 8 { PPC64 } else { PPC32 })
+        } else if arch.name.starts_with("MIPS") {
+            Some(if arch.pointer_size == 8 {
+                MIPS_N64
+            } else {
+                MIPS_O32
+            })
+        } else if arch.name.starts_with("sparc") {
+            Some(if arch.pointer_size == 8 {
+                SPARC64
+            } else {
+                SPARC32
+            })
         } else if arch.name.starts_with("x86:LE:64") {
             Some(X86_64)
         } else if arch.name.starts_with("x86:LE:32") {
@@ -142,6 +288,101 @@ impl SyscallAbi {
         } else {
             None
         }
+    }
+
+    /// How many of the syscall's six arguments travel in registers. MIPS O32
+    /// passes only four there; the fifth and sixth are on the user stack.
+    pub fn register_arg_count(&self) -> usize {
+        match self.table {
+            SyscallTable::MipsO32 => 4,
+            _ => self.args.len(),
+        }
+    }
+
+    /// Offset from the user stack pointer of argument `n` when it is not in a
+    /// register: O32 keeps the fifth and sixth at `sp + 16` and `sp + 20`
+    /// (`arch/mips/kernel/scall32-o32.S` reads them from there), above the
+    /// four-word register-argument home area.
+    pub fn stack_arg_offset(&self, n: usize) -> Option<u64> {
+        match self.table {
+            SyscallTable::MipsO32 if (4..6).contains(&n) => Some(16 + 4 * (n as u64 - 4)),
+            _ => None,
+        }
+    }
+
+    /// Whether raw syscall number `raw` is `mmap2`, whose offset argument counts
+    /// 4 KiB pages rather than bytes.
+    pub fn is_mmap2(&self, raw: u64) -> bool {
+        match self.table {
+            SyscallTable::X86_32 | SyscallTable::Arm32 | SyscallTable::PowerPc32 => raw == 192,
+            SyscallTable::MipsO32 => raw == 4210,
+            SyscallTable::Sparc32 => raw == 56,
+            _ => false,
+        }
+    }
+
+    /// The guest's `mmap` `flags` in the generic Linux numbering the handler
+    /// speaks, or `None` for a flag this architecture has and the handler
+    /// cannot model. MIPS numbers `MAP_ANONYMOUS` 0x800 and `MAP_NORESERVE`
+    /// 0x400 (`arch/mips/include/uapi/asm/mman.h`); the other MIPS-specific
+    /// bits are refused rather than reinterpreted as generic ones. The type
+    /// bits and `MAP_FIXED` agree everywhere.
+    pub fn mmap_flags_to_generic(&self, flags: u64) -> Option<u64> {
+        const TYPE_AND_FIXED: u64 = 0x1f;
+        const MIPS_NORESERVE: u64 = 0x400;
+        const MIPS_ANONYMOUS: u64 = 0x800;
+        const GENERIC_ANONYMOUS: u64 = 0x20;
+        const GENERIC_NORESERVE: u64 = 0x4000;
+        match self.table {
+            SyscallTable::MipsO32 | SyscallTable::MipsN64 => {
+                if flags & !(TYPE_AND_FIXED | MIPS_NORESERVE | MIPS_ANONYMOUS) != 0 {
+                    return None;
+                }
+                let mut generic = flags & TYPE_AND_FIXED;
+                if flags & MIPS_ANONYMOUS != 0 {
+                    generic |= GENERIC_ANONYMOUS;
+                }
+                if flags & MIPS_NORESERVE != 0 {
+                    generic |= GENERIC_NORESERVE;
+                }
+                Some(generic)
+            }
+            _ => Some(flags),
+        }
+    }
+
+    /// The errno number this guest sees for the generic Linux errno `errno`.
+    ///
+    /// Errnos 1-34 agree on every architecture. Above that MIPS and SPARC have
+    /// their own numbers (`arch/{mips,sparc}/include/uapi/asm/errno.h`), so an
+    /// errno the table does not list is `None`: handing the guest the generic
+    /// number would be a different error, and the caller must say so.
+    pub fn errno_to_guest(&self, errno: i64) -> Option<u64> {
+        let errno = u64::try_from(errno).ok()?;
+        match self.table {
+            SyscallTable::MipsO32 | SyscallTable::MipsN64 if errno > 34 => MIPS_ERRNO
+                .iter()
+                .find(|(generic, _)| *generic == errno)
+                .map(|&(_, guest)| guest),
+            SyscallTable::Sparc32 | SyscallTable::Sparc64 if errno > 34 => SPARC_ERRNO
+                .iter()
+                .find(|(generic, _)| *generic == errno)
+                .map(|&(_, guest)| guest),
+            _ => Some(errno),
+        }
+    }
+
+    /// The generic Linux errno for the number a guest of this ABI holds.
+    pub fn errno_from_guest(&self, guest: u64) -> i64 {
+        let table: &[(u64, u64)] = match self.table {
+            SyscallTable::MipsO32 | SyscallTable::MipsN64 => &MIPS_ERRNO,
+            SyscallTable::Sparc32 | SyscallTable::Sparc64 => &SPARC_ERRNO,
+            _ => return guest as i64,
+        };
+        table
+            .iter()
+            .find(|(_, g)| *g == guest)
+            .map_or(guest as i64, |&(generic, _)| generic as i64)
     }
 
     /// Canonical ABI name matching the selected table (e.g. `"linux_loongarch"`).
@@ -164,6 +405,13 @@ impl SyscallAbi {
                 220 => Some(56), // clone
                 _ => generic_to_x86_64(number),
             },
+            SyscallTable::S390x => s390x_to_x86_64(number),
+            SyscallTable::PowerPc32 => ppc32_to_x86_64(number),
+            SyscallTable::PowerPc64 => ppc64_to_x86_64(number),
+            SyscallTable::MipsO32 => mips_o32_to_x86_64(number),
+            SyscallTable::MipsN64 => mips_n64_to_x86_64(number),
+            SyscallTable::Sparc32 => sparc32_to_x86_64(number),
+            SyscallTable::Sparc64 => sparc64_to_x86_64(number),
         }
     }
 }
@@ -273,6 +521,283 @@ fn arm32_to_x86_64(number: u64) -> Option<u64> {
     })
 }
 
+/// IBM s390x 64-bit (`asm/unistd_64.h`) → x86-64 canonical number.
+fn s390x_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        1 => 60,    // exit
+        3 => 0,     // read
+        4 => 1,     // write
+        5 => 2,     // open
+        6 => 3,     // close
+        19 => 8,    // lseek
+        20 => 39,   // getpid
+        33 => 21,   // access
+        37 => 62,   // kill
+        45 => 12,   // brk
+        54 => 16,   // ioctl
+        64 => 110,  // getppid
+        65 => 111,  // getpgrp
+        78 => 96,   // gettimeofday
+        90 => 9,    // mmap
+        91 => 11,   // munmap
+        108 => 5,   // fstat
+        116 => 99,  // sysinfo
+        120 => 56,  // clone
+        122 => 63,  // uname
+        125 => 10,  // mprotect
+        132 => 121, // getpgid
+        146 => 20,  // writev
+        147 => 124, // getsid
+        158 => 24,  // sched_yield
+        173 => 15,  // rt_sigreturn
+        174 => 13,  // rt_sigaction
+        175 => 14,  // rt_sigprocmask
+        199 => 102, // getuid
+        200 => 104, // getgid
+        201 => 107, // geteuid
+        202 => 108, // getegid
+        236 => 186, // gettid
+        237 => 200, // tkill
+        238 => 202, // futex
+        241 => 234, // tgkill
+        248 => 231, // exit_group
+        252 => 218, // set_tid_address
+        260 => 228, // clock_gettime
+        288 => 257, // openat
+        293 => 262, // newfstatat
+        298 => 267, // readlinkat
+        334 => 302, // prlimit64
+        349 => 318, // getrandom
+        _ => return None,
+    })
+}
+
+/// PowerPC 32-bit (`asm/unistd_32.h`) → x86-64 canonical number.
+fn ppc32_to_x86_64(number: u64) -> Option<u64> {
+    if number == 192 {
+        return Some(9); // mmap2
+    }
+    ppc64_to_x86_64(number)
+}
+
+/// PowerPC 64-bit (`asm/unistd_64.h`) → x86-64 canonical number.
+fn ppc64_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        1 => 60,    // exit
+        3 => 0,     // read
+        4 => 1,     // write
+        5 => 2,     // open
+        6 => 3,     // close
+        13 => 201,  // time
+        19 => 8,    // lseek
+        20 => 39,   // getpid
+        24 => 102,  // getuid
+        33 => 21,   // access
+        37 => 62,   // kill
+        45 => 12,   // brk
+        47 => 104,  // getgid
+        49 => 107,  // geteuid
+        50 => 108,  // getegid
+        54 => 16,   // ioctl
+        64 => 110,  // getppid
+        65 => 111,  // getpgrp
+        78 => 96,   // gettimeofday
+        90 => 9,    // mmap
+        91 => 11,   // munmap
+        108 => 5,   // fstat
+        116 => 99,  // sysinfo
+        120 => 56,  // clone
+        122 => 63,  // uname
+        125 => 10,  // mprotect
+        132 => 121, // getpgid
+        146 => 20,  // writev
+        147 => 124, // getsid
+        158 => 24,  // sched_yield
+        172 => 15,  // rt_sigreturn
+        173 => 13,  // rt_sigaction
+        174 => 14,  // rt_sigprocmask
+        207 => 186, // gettid
+        208 => 200, // tkill
+        221 => 202, // futex
+        232 => 218, // set_tid_address
+        234 => 231, // exit_group
+        246 => 228, // clock_gettime
+        250 => 234, // tgkill
+        286 => 257, // openat
+        291 => 262, // newfstatat / fstatat64
+        296 => 267, // readlinkat
+        325 => 302, // prlimit64
+        359 => 318, // getrandom
+        _ => return None,
+    })
+}
+
+/// MIPS O32 (`asm/unistd_o32.h`, base 4000) → x86-64 canonical number.
+fn mips_o32_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        4001 => 60,  // exit
+        4003 => 0,   // read
+        4004 => 1,   // write
+        4005 => 2,   // open
+        4006 => 3,   // close
+        4013 => 201, // time
+        4019 => 8,   // lseek
+        4020 => 39,  // getpid
+        4024 => 102, // getuid
+        4033 => 21,  // access
+        4037 => 62,  // kill
+        4045 => 12,  // brk
+        4047 => 104, // getgid
+        4049 => 107, // geteuid
+        4050 => 108, // getegid
+        4054 => 16,  // ioctl
+        4064 => 110, // getppid
+        4065 => 111, // getpgrp
+        4078 => 96,  // gettimeofday
+        4090 => 9,   // mmap
+        4091 => 11,  // munmap
+        4108 => 5,   // fstat
+        4116 => 99,  // sysinfo
+        4120 => 56,  // clone
+        4122 => 63,  // uname
+        4125 => 10,  // mprotect
+        4132 => 121, // getpgid
+        4146 => 20,  // writev
+        4151 => 124, // getsid
+        4162 => 24,  // sched_yield
+        4193 => 15,  // rt_sigreturn
+        4194 => 13,  // rt_sigaction
+        4195 => 14,  // rt_sigprocmask
+        4210 => 9,   // mmap2
+        4222 => 186, // gettid
+        4236 => 200, // tkill
+        4238 => 202, // futex
+        4246 => 231, // exit_group
+        4252 => 218, // set_tid_address
+        4263 => 228, // clock_gettime
+        4266 => 234, // tgkill
+        4288 => 257, // openat
+        4293 => 262, // fstatat64
+        4298 => 267, // readlinkat
+        4338 => 302, // prlimit64
+        4353 => 318, // getrandom
+        _ => return None,
+    })
+}
+
+/// MIPS N64 (`asm/unistd_n64.h`, base 5000) → x86-64 canonical number.
+fn mips_n64_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        5000 => 0,   // read
+        5001 => 1,   // write
+        5002 => 2,   // open
+        5003 => 3,   // close
+        5005 => 5,   // fstat
+        5008 => 8,   // lseek
+        5009 => 9,   // mmap
+        5010 => 10,  // mprotect
+        5011 => 11,  // munmap
+        5012 => 12,  // brk
+        5013 => 13,  // rt_sigaction
+        5014 => 14,  // rt_sigprocmask
+        5015 => 16,  // ioctl
+        5019 => 20,  // writev
+        5020 => 21,  // access
+        5023 => 24,  // sched_yield
+        5038 => 39,  // getpid
+        5055 => 56,  // clone
+        5058 => 60,  // exit
+        5060 => 62,  // kill
+        5061 => 63,  // uname
+        5094 => 96,  // gettimeofday
+        5097 => 99,  // sysinfo
+        5100 => 102, // getuid
+        5102 => 104, // getgid
+        5105 => 107, // geteuid
+        5106 => 108, // getegid
+        5108 => 110, // getppid
+        5109 => 111, // getpgrp
+        5119 => 121, // getpgid
+        5122 => 124, // getsid
+        5178 => 186, // gettid
+        5192 => 200, // tkill
+        5194 => 202, // futex
+        5205 => 231, // exit_group
+        5211 => 15,  // rt_sigreturn
+        5212 => 218, // set_tid_address
+        5222 => 228, // clock_gettime
+        5225 => 234, // tgkill
+        5247 => 257, // openat
+        5252 => 262, // newfstatat
+        5257 => 267, // readlinkat
+        5297 => 302, // prlimit64
+        5313 => 318, // getrandom
+        _ => return None,
+    })
+}
+
+/// SPARC 32-bit (`asm/unistd_32.h`) → x86-64 canonical number.
+fn sparc32_to_x86_64(number: u64) -> Option<u64> {
+    if number == 56 {
+        return Some(9); // mmap2
+    }
+    if number == 231 {
+        return Some(201); // time
+    }
+    sparc64_to_x86_64(number)
+}
+
+/// SPARC 64-bit (`asm/unistd_64.h`) → x86-64 canonical number.
+fn sparc64_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        1 => 60,    // exit
+        3 => 0,     // read
+        4 => 1,     // write
+        5 => 2,     // open
+        6 => 3,     // close
+        17 => 12,   // brk
+        19 => 8,    // lseek
+        20 => 39,   // getpid
+        24 => 102,  // getuid
+        33 => 21,   // access
+        37 => 62,   // kill
+        47 => 104,  // getgid
+        49 => 107,  // geteuid
+        50 => 108,  // getegid
+        54 => 16,   // ioctl
+        62 => 5,    // fstat
+        71 => 9,    // mmap
+        73 => 11,   // munmap
+        74 => 10,   // mprotect
+        81 => 111,  // getpgrp
+        101 => 15,  // rt_sigreturn
+        102 => 13,  // rt_sigaction
+        103 => 14,  // rt_sigprocmask
+        116 => 96,  // gettimeofday
+        121 => 20,  // writev
+        142 => 202, // futex
+        143 => 186, // gettid
+        166 => 218, // set_tid_address
+        187 => 200, // tkill
+        188 => 231, // exit_group
+        189 => 63,  // uname
+        197 => 110, // getppid
+        211 => 234, // tgkill
+        214 => 99,  // sysinfo
+        217 => 56,  // clone
+        224 => 121, // getpgid
+        245 => 24,  // sched_yield
+        252 => 124, // getsid
+        257 => 228, // clock_gettime
+        284 => 257, // openat
+        289 => 262, // fstatat64
+        294 => 267, // readlinkat
+        331 => 302, // prlimit64
+        347 => 318, // getrandom
+        _ => return None,
+    })
+}
+
 /// asm-generic number → the x86-64 number for the same syscall.
 ///
 /// Only the calls this emulator implements are listed: a translation for a
@@ -361,13 +886,69 @@ mod tests {
 
     #[test]
     fn unregistered_architectures_do_not_fall_back_to_x86() {
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::mips32le()).is_none());
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::mips64be()).is_none());
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::ppc32()).is_none());
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::ppc64()).is_none());
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::sparc32()).is_none());
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::sparc64()).is_none());
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::s390x()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::hexagon()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::alpha_unix()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::evm()).is_none());
+    }
+
+    #[test]
+    fn tier2_unix_abis_use_verified_tables_and_error_conventions() {
+        let s390x = SyscallAbi::try_for_arch(&ArchInfo::s390x()).unwrap();
+        assert_eq!(s390x.abi_name(), "linux_s390x");
+        assert_eq!(s390x.number, "r1");
+        assert_eq!(s390x.result, "r2");
+        assert_eq!(
+            s390x.error_convention,
+            SyscallErrorConvention::NegativeErrno
+        );
+        assert_eq!(s390x.canonical_number(4), Some(1)); // write
+        assert_eq!(s390x.canonical_number(248), Some(231)); // exit_group
+        assert_eq!(s390x.canonical_number(349), Some(318)); // getrandom
+
+        let ppc32 = SyscallAbi::try_for_arch(&ArchInfo::ppc32()).unwrap();
+        let ppc64 = SyscallAbi::try_for_arch(&ArchInfo::ppc64()).unwrap();
+        assert_eq!(ppc32.error_convention, SyscallErrorConvention::PowerPcCr0So);
+        assert_eq!(ppc64.error_convention, SyscallErrorConvention::PowerPcCr0So);
+        assert_eq!(ppc32.number, "r0");
+        assert_eq!(ppc32.result, "r3");
+        assert_eq!(ppc32.canonical_number(172), Some(15)); // rt_sigreturn
+        assert_eq!(ppc32.canonical_number(192), Some(9)); // mmap2 (32-bit only)
+        assert_eq!(ppc64.canonical_number(192), None);
+        assert_eq!(ppc64.canonical_number(234), Some(231)); // exit_group
+
+        let mips_o32 = SyscallAbi::try_for_arch(&ArchInfo::mips32le()).unwrap();
+        let mips_n64 = SyscallAbi::try_for_arch(&ArchInfo::mips64be()).unwrap();
+        assert_eq!(
+            mips_o32.error_convention,
+            SyscallErrorConvention::MipsA3Flag
+        );
+        assert_eq!(
+            mips_n64.error_convention,
+            SyscallErrorConvention::MipsA3Flag
+        );
+        assert_eq!(mips_o32.canonical_number(4004), Some(1)); // write
+        assert_eq!(mips_o32.canonical_number(4246), Some(231)); // exit_group
+        assert_eq!(mips_n64.canonical_number(5001), Some(1)); // write
+        assert_eq!(mips_n64.canonical_number(5205), Some(231)); // exit_group
+        assert_eq!(mips_o32.canonical_number(4), None);
+
+        let sparc32 = SyscallAbi::try_for_arch(&ArchInfo::sparc32()).unwrap();
+        let sparc64 = SyscallAbi::try_for_arch(&ArchInfo::sparc64()).unwrap();
+        assert_eq!(
+            sparc32.error_convention,
+            SyscallErrorConvention::SparcCarryFlag
+        );
+        assert_eq!(
+            sparc64.error_convention,
+            SyscallErrorConvention::SparcCarryFlag
+        );
+        assert_eq!(sparc32.number, "g1");
+        assert_eq!(sparc32.result, "o0");
+        assert_eq!(sparc32.canonical_number(17), Some(12)); // brk
+        assert_eq!(sparc32.canonical_number(71), Some(9)); // mmap
+        assert_eq!(sparc32.canonical_number(56), Some(9)); // mmap2 (32-bit only)
+        assert_eq!(sparc64.canonical_number(56), None);
+        assert_eq!(sparc64.canonical_number(188), Some(231)); // exit_group
     }
 
     #[test]

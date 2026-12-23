@@ -261,8 +261,20 @@ def rust_binding(key, row):
     module, _, symbol = row["rust"].replace("{op}", key.split(".")[0]).rpartition(".")
     require(module in ("", "aig", "expr_dag", "known_bits", "range", "equations", "cnf", "sat") and symbol.isidentifier(), f"bad source {key}")
     source = Path("crates/fission-solver/src") / ((module or "simplify") + ".rs")
-    require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
+    if module == "aig":
+        require_one_definition(source, symbol)
+    else:
+        require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
     return source, symbol
+
+
+def require_one_definition(source, symbol):
+    """A module split into `<module>.rs` and `<module>/*.rs` keeps the former as its source."""
+    files = [ROOT / source, *sorted((ROOT / source.with_suffix("")).glob("*.rs"))]
+    definition = rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn {symbol}\b"
+    found = sum(len(re.findall(definition, f.read_text(), re.M)) for f in files)
+    require(found, f"missing {symbol}")
+    require(found == 1, f"duplicate definition of {symbol}")
 
 
 def proof_names(key, row):

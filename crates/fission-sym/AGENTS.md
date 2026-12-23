@@ -37,16 +37,19 @@ Dependency direction is one-way: `fission-sym` → `fission-emulator` →
    restores `ConcolicPathState` via the emulator; manual `SimState::new` states
    use `Emulator::restore_machine_checkpoint` and must still clear transient
    fault/termination metadata.
-5. **Prefer replay over forcing a PC.** A feasible fork is replayed from the
-   pre-step checkpoint with the solver model's input bytes installed
-   (preserving shadows and applying input read overrides). If replay does not
-   stop at the expected branch side/target, the forced-PC state is marked
-   `replay_verified = false`, parked in `unverified`, and is never explored or
-   reported as `found` (fail-closed); the event is still counted in
-   `replay_fallbacks`/`reasons`.
-6. **Solver path constraints are live only during a run.** `step` asserts the
-   state's path constraints into the emulator solver before `emu.run()` and
-   clears them afterwards; symbolic addresses/indirect targets use them.
+5. **A path is real only when its input takes it.** A feasible fork is
+   replayed from the path's `origin` (where its exploration started) with the
+   solver model's input bytes: never from a later checkpoint, whose registers
+   and memory were computed from another input. The run has to take every one
+   of `history.decisions` in order. If it does not, the forced-PC state is
+   marked `replay_verified = false`, parked in `unverified`, and is never
+   explored or reported as `found` (fail-closed); the event is still counted
+   in `replay_fallbacks`/`reasons`. A state put together by hand
+   (`with_constraint`, `fork_from_*`) is its own origin.
+6. **Solver path constraints are live only during a run.** `run_stretch`
+   asserts what the path has decided so far into the emulator solver and
+   clears it afterwards; symbolic addresses/indirect targets use them. A
+   replay asserts, at each branch, what the first run asserted there.
 7. **State merging requires full exact guest-state equality.** `merge_identical`
    compares every machine address space/page/shadow/register byte plus all
    runtime fields and VFS contents; OS snapshots must be the same shared Arc
@@ -67,7 +70,12 @@ Dependency direction is one-way: `fission-sym` → `fission-emulator` →
 10. **Run errors are not normal termination.** A state whose emulator run
     fails is parked in `errored`, not `deadended`, and counted under
     `run_error`.
-11. **No production `.unwrap()`** on guest-dependent paths.
+11. **Every symbolic branch of a run is a decision.** One instruction can
+    record several (`Emulator::sym_events`), and a replay can meet more in the
+    instruction it was sent to. Each one adds a constraint and a fork; none is
+    skipped. `MAX_FORKS_PER_STEP` bounds the forks, and what it cuts off goes
+    to `undecided`.
+12. **No production `.unwrap()`** on guest-dependent paths.
 
 ## Testing
 

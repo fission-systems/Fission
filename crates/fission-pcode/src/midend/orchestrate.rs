@@ -125,8 +125,12 @@ pub fn build_raw_hir(
     binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> Result<super::PreHirFunction, MlilPreviewError> {
+    let plain = super::pure_userops::with_plain_pure_userops(pcode, &options.userops);
+    let pcode = plain.as_ref().unwrap_or(pcode);
     let without_noops = super::cfg::without_callother_noops(pcode, options);
     let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let casts = super::cfg::with_unsigned_float_truncs(pcode, options);
+    let pcode = casts.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
     let pcode = folded.as_ref().unwrap_or(pcode);
     let prepared = super::cfg::with_landing_pad_entry_definitions(pcode, binary, options);
@@ -266,8 +270,12 @@ fn render_mlil_preview_with_binary_and_context_output(
     if let Some(type_context) = type_context {
         effective_options.function_type_aliases = type_context.function_type_aliases.clone();
     }
+    let plain = super::pure_userops::with_plain_pure_userops(pcode, &effective_options.userops);
+    let pcode = plain.as_ref().unwrap_or(pcode);
     let without_noops = super::cfg::without_callother_noops(pcode, &effective_options);
     let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let casts = super::cfg::with_unsigned_float_truncs(pcode, &effective_options);
+    let pcode = casts.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);
     let pcode = folded.as_ref().unwrap_or(pcode);
     let landing_pads =
@@ -574,12 +582,14 @@ fn render_mlil_preview_with_binary_and_context_output(
     // builder-free and uses the same terminality, loop-control, label, and
     // growth admission as the first invocation.
     // What the binary's own no-return fixpoint proved, so the `else` unwrap
-    // can recognize a `sub_XXXX` wrapper around `exit` for what it is.
+    // can recognize a `sub_XXXX` wrapper around `exit` for what it is. Only a
+    // proof: a callee preview's `may_exit` is "might not return", and the
+    // unwrap runs the lifted arm after the call whenever the call returns.
     let proven_no_return = |target: &str| {
         type_context.is_some_and(|ctx| {
             ctx.call_effect_summaries
                 .get(target)
-                .is_some_and(|summary| summary.may_exit == Some(true))
+                .is_some_and(fission_midend_core::ir::NirCallEffectSummary::proves_no_return)
         })
     };
     let body = fission_midend_structuring::cleanup::finalize_post_layout_body_with(

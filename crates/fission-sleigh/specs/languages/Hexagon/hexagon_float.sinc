@@ -15,8 +15,6 @@
 # results.
 #
 
-define pcodeop convertFloat2UInt;
-define pcodeop chopFloat2UInt;
 
 #
 # V5x Floating Point Instructions  
@@ -28,8 +26,11 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  0  1  0  0  1  -  -  s  s  s  s  s  P  P  -  -  -  -  -  -  1  0  0  d  d  d  d  d
 
 :convert_sf2d Rdd5,rs5 EndPacket	is iclass=8 & op2327=0x9 & op0507=4 & rs5 & Rdd5 & $(END_PACKET) {
-	# TODO: Rounding mode and other exceptional conditions are not implemented
-	Rdd5 = trunc(rs5);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:4 = round_to_integral(rs5, mode);
+	local invalid:8 = -zext(nan(rs5));
+	Rdd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -39,8 +40,9 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  0  1  0  0  1  -  -  s  s  s  s  s  P  P  -  -  -  -  -  -  1  1  0  d  d  d  d  d
 
 :convert_sf2d^":chop" Rdd5,rs5 EndPacket	is iclass=8 & op2327=0x9 & op0507=6 & rs5 & Rdd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	Rdd5 = trunc(rs5);
+	local value:4 = rs5;
+	local invalid:8 = -zext(nan(rs5));
+	Rdd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -60,9 +62,17 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  0  1  0  0  1  -  -  s  s  s  s  s  P  P  -  -  -  -  -  -  0  1  1  d  d  d  d  d
 
 :convert_sf2ud Rdd5,rs5 EndPacket	is iclass=8 & op2327=0x9 & op0507=3 & rs5 & Rdd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	float:4 = float2float(rs5);
-	Rdd5 = convertFloat2UInt(float);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:4 = round_to_integral(rs5, mode);
+	local invalid:8 = -zext(nan(rs5));
+	local top:4 = 0x5f000000:4;
+	local low:8 = trunc(value);
+	local high:8 = trunc(value f- top);
+	local large:1 = top f<= value;
+	local negative:1 = value f< 0:4;
+	low = (zext(!large && !negative) * low) | (zext(large) * (high ^ 0x8000000000000000));
+	Rdd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -72,9 +82,15 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  0  1  0  0  1  -  -  s  s  s  s  s  P  P  -  -  -  -  -  -  1  0  1  d  d  d  d  d
 
 :convert_sf2ud^":chop" Rdd5,rs5 EndPacket	is iclass=8 & op2327=0x9 & op0507=5 & rs5 & Rdd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	float:4 = float2float(rs5);
-	Rdd5 = chopFloat2UInt(float);
+	local value:4 = rs5;
+	local invalid:8 = -zext(nan(rs5));
+	local top:4 = 0x5f000000:4;
+	local low:8 = trunc(value);
+	local high:8 = trunc(value f- top);
+	local large:1 = top f<= value;
+	local negative:1 = value f< 0:4;
+	low = (zext(!large && !negative) * low) | (zext(large) * (high ^ 0x8000000000000000));
+	Rdd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -84,9 +100,13 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  1  0  1  1  0  1  1  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  0  d  d  d  d  d
 
 :convert_sf2uw Rd5,rs5 EndPacket	is iclass=8 & op2127=0x5b & op0507=0 & rs5 & Rd5 & $(END_PACKET) {
-	# TODO: Rounding mode and other exceptional conditions are not implemented
-	float:4 = float2float(rs5);
-	Rd5 = convertFloat2UInt(float);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:4 = round_to_integral(rs5, mode);
+	local invalid:4 = -zext(nan(rs5));
+	local wide:8 = trunc(value);
+	local low:4 = lane_sat_su(wide, 8:1);
+	Rd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -96,9 +116,11 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  1  0  1  1  0  1  1  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  1  d  d  d  d  d
 
 :convert_sf2uw^":chop" Rd5,rs5 EndPacket	is iclass=8 & op2127=0x5b & op0507=1 & rs5 & Rd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	float:4 = float2float(rs5);
-	Rd5 = chopFloat2UInt(float);
+	local value:4 = rs5;
+	local invalid:4 = -zext(nan(rs5));
+	local wide:8 = trunc(value);
+	local low:4 = lane_sat_su(wide, 8:1);
+	Rd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -108,8 +130,11 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  0  d  d  d  d  d
 
 :convert_sf2w Rd5,rs5 EndPacket	is iclass=8 & op2127=0x5c & op0507=0 & rs5 & Rd5 & $(END_PACKET) {
-	# TODO: Rounding mode and other exceptional conditions are not implemented
-	Rd5 = trunc(rs5);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:4 = round_to_integral(rs5, mode);
+	local invalid:4 = -zext(nan(rs5));
+	Rd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -119,8 +144,9 @@ define pcodeop chopFloat2UInt;
 #    1  0  0  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  1  d  d  d  d  d
 
 :convert_sf2w^":chop" Rd5,rs5 EndPacket	is iclass=8 & op2127=0x5c & op0507=1 & rs5 & Rd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	Rd5 = trunc(rs5);
+	local value:4 = rs5;
+	local invalid:4 = -zext(nan(rs5));
+	Rd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -175,8 +201,11 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  0  0  0  0  1  1  1  s  s  s  s  s  P  P  0  -  -  -  -  -  0  0  0  d  d  d  d  d
 
 :convert_df2d Rdd5,rss5 EndPacket	is iclass=8 & op2127=0x07 & op13=0 & op0507=0 & rss5 & Rdd5 & $(END_PACKET) {
-	# TODO: Rounding mode and other exceptional conditions are not implemented
-	Rdd5 = trunc(rss5);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:8 = round_to_integral(rss5, mode);
+	local invalid:8 = -zext(nan(rss5));
+	Rdd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -186,8 +215,9 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  0  0  0  0  1  1  1  s  s  s  s  s  P  P  0  -  -  -  -  -  1  1  0  d  d  d  d  d
 
 :convert_df2d^":chop" Rdd5,rss5 EndPacket	is iclass=8 & op2127=0x07 & op13=0 & op0507=6 & rss5 & Rdd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	Rdd5 = trunc(rss5);
+	local value:8 = rss5;
+	local invalid:8 = -zext(nan(rss5));
+	Rdd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -207,9 +237,17 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  0  0  0  0  1  1  1  s  s  s  s  s  P  P  0  -  -  -  -  -  0  0  1  d  d  d  d  d
 
 :convert_df2ud Rdd5,rss5 EndPacket	is iclass=8 & op2127=0x07 & op13=0 & op0507=1 & rss5 & Rdd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	float:8 = float2float(rss5);
-	Rdd5 = convertFloat2UInt(float);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:8 = round_to_integral(rss5, mode);
+	local invalid:8 = -zext(nan(rss5));
+	local top:8 = 0x43e0000000000000:8;
+	local low:8 = trunc(value);
+	local high:8 = trunc(value f- top);
+	local large:1 = top f<= value;
+	local negative:1 = value f< 0:8;
+	low = (zext(!large && !negative) * low) | (zext(large) * (high ^ 0x8000000000000000));
+	Rdd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -219,9 +257,15 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  0  0  0  0  1  1  1  s  s  s  s  s  P  P  0  -  -  -  -  -  1  1  1  d  d  d  d  d
 
 :convert_df2ud^":chop" Rdd5,rss5 EndPacket	is iclass=8 & op2127=0x07 & op13=0 & op0507=7 & rss5 & Rdd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	float:8 = float2float(rss5);
-	Rdd5 = chopFloat2UInt(float);
+	local value:8 = rss5;
+	local invalid:8 = -zext(nan(rss5));
+	local top:8 = 0x43e0000000000000:8;
+	local low:8 = trunc(value);
+	local high:8 = trunc(value f- top);
+	local large:1 = top f<= value;
+	local negative:1 = value f< 0:8;
+	low = (zext(!large && !negative) * low) | (zext(large) * (high ^ 0x8000000000000000));
+	Rdd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -231,9 +275,13 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  1  0  0  0  0  1  1  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  1  d  d  d  d  d
 
 :convert_df2uw Rd5,rss5 EndPacket	is iclass=8 & op2127=0x43 & op0507=1 & rss5 & Rd5 & $(END_PACKET) {
-	# TODO: Rounding mode and other exceptional conditions are not implemented
-	float:8 = float2float(rss5);
-	Rd5 = convertFloat2UInt(float);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:8 = round_to_integral(rss5, mode);
+	local invalid:4 = -zext(nan(rss5));
+	local wide:8 = trunc(value);
+	local low:4 = lane_sat_su(wide, 8:1);
+	Rd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -243,9 +291,11 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  1  0  0  0  1  0  1  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  1  d  d  d  d  d
 
 :convert_df2uw^":chop" Rd5,rss5 EndPacket	is iclass=8 & op2127=0x45 & op0507=1 & rss5 & Rd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	float:8 = float2float(rss5);
-	Rd5 = chopFloat2UInt(float);
+	local value:8 = rss5;
+	local invalid:4 = -zext(nan(rss5));
+	local wide:8 = trunc(value);
+	local low:4 = lane_sat_su(wide, 8:1);
+	Rd5 = low | invalid;
 	build EndPacket;
 }
 
@@ -255,8 +305,11 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  1  0  0  0  1  0  0  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  1  d  d  d  d  d
 
 :convert_df2w Rd5,rss5 EndPacket	is iclass=8 & op2127=0x44 & op0507=1 & rss5 & Rd5 & $(END_PACKET) {
-	# TODO: Rounding mode and other exceptional conditions are not implemented
-	Rd5 = trunc(rss5);
+	local mode:1 = USR[22,2];
+	mode = mode ^ (mode >> 1);
+	local value:8 = round_to_integral(rss5, mode);
+	local invalid:4 = -zext(nan(rss5));
+	Rd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -266,8 +319,9 @@ define pcodeop convertUInt2float;
 #    1  0  0  0  1  0  0  0  1  1  1  s  s  s  s  s  P  P  -  -  -  -  -  -  0  0  1  d  d  d  d  d
 
 :convert_df2w^":chop" Rd5,rss5 EndPacket	is iclass=8 & op2127=0x47 & op0507=1 & rss5 & Rd5 & $(END_PACKET) {
-	# TODO: Exceptional conditions are not implemented
-	Rd5 = trunc(rss5);
+	local value:8 = rss5;
+	local invalid:4 = -zext(nan(rss5));
+	Rd5 = trunc(value) | invalid;
 	build EndPacket;
 }
 
@@ -328,12 +382,15 @@ define pcodeop convertUInt2float;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00| 
 #    1  0  0  0  0  1  0  1  1  1  1  s  s  s  s  s  P  P  0  i  i  i  i  i  -  -  -  -  -  -  d  d
 
-define pcodeop isClassifiedFloat;
 
 :sfclass Pd2,rs5,Uimm8_0812 EndPacket	is iclass=8 & op2127=0x2f & op13=0 & Uimm8_0812 & rs5 & Pd2 & $(END_PACKET) {
-	float:4 = float2float(rs5);
-	bool:1 = isClassifiedFloat(float,Uimm8_0812);
-	Pd2 = Pd2 & ((bool != 0) * 0xff);
+	local magnitude:4 = rs5 & 0x7fffffff;
+	local class:1 = magnitude == 0;
+	class = class | ((magnitude >= 0x00800000 && magnitude < 0x7f800000) << 1);
+	class = class | ((magnitude != 0 && magnitude < 0x00800000) << 2);
+	class = class | ((magnitude == 0x7f800000) << 3);
+	class = class | ((magnitude > 0x7f800000) << 4);
+	Pd2 = Pd2 & (((class & Uimm8_0812) != 0) * 0xff);
 	build EndPacket;
 }
 
@@ -353,10 +410,8 @@ define pcodeop isClassifiedFloat;
 #    1  1  0  0  0  1  1  1  1  1  1  s  s  s  s  s  P  P  -  t  t  t  t  t  0  0  1  -  -  -  d  d
 
 :sfcmp.uo Pd2,rs5,rt5 EndPacket	is iclass=12 & op2127=0x3f & op0507=1 & rs5 & rt5 & Pd2 & $(END_PACKET) {
-	float1:4 = float2float(rs5);
-	float2:4 = float2float(rt5);
-	bool:1 = nan(float1) || nan(float2);
-	Pd2 = Pd2 & ((bool != 0) * 0xff);
+	local unordered:1 = nan(rs5) || nan(rt5);
+	Pd2 = Pd2 & (unordered * 0xff);
 	build EndPacket;
 }
 
@@ -458,13 +513,20 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  0  0  0  d  d  d  d  d
 
 :sfmax Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x5c & op13=0 & op0507=0 & rs5 & rt5 & Rd5 & $(END_PACKET) {
-	if (nan(rs5) || (rs5 f< rt5)) goto <useRt>;
-	Rd5 = rs5;
+	if (nan(rt5)) goto <first>;
+	if (nan(rs5) || (rs5 f< rt5)) goto <second>;
+	if (rt5 f< rs5) goto <first>;
+	Rd5 = rs5 & rt5;
 	goto <done>;
- <useRt>
- 	Rd5 = rt5;
- <done>
- 	build EndPacket;
+	<second>
+	Rd5 = rt5;
+	goto <done>;
+	<first>
+	Rd5 = rs5;
+	if (!nan(rs5)) goto <done>;
+	Rd5 = -1;
+	<done>
+	build EndPacket;
 }
 
 # (v5,14) sfmin  --  "Rd = sfmin ( Rs, Rt )"
@@ -473,13 +535,20 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  0  1  1  1  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  0  0  1  d  d  d  d  d
 
 :sfmin Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x5c & op13=0 & op0507=1 & rs5 & rt5 & Rd5 & $(END_PACKET) {
-	if (nan(rs5) || (rt5 f< rs5)) goto <useRt>;
-	Rd5 = rs5;
+	if (nan(rt5)) goto <first>;
+	if (nan(rs5) || (rt5 f< rs5)) goto <second>;
+	if (rs5 f< rt5) goto <first>;
+	Rd5 = rs5 | rt5;
 	goto <done>;
- <useRt>
- 	Rd5 = rt5;
- <done>
- 	build EndPacket;
+	<second>
+	Rd5 = rt5;
+	goto <done>;
+	<first>
+	Rd5 = rs5;
+	if (!nan(rs5)) goto <done>;
+	Rd5 = -1;
+	<done>
+	build EndPacket;
 }
 
 # (v5,14) sfmpy  --  "Rd = sfmpy ( Rs, Rt )"
@@ -498,7 +567,7 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  1  1  1  0  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  1  0  0  x  x  x  x  x
 
 :sfmpy+= Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x78 & op13=0 & op0507=4 & rs5 & rt5 & Rd5 & rd5 & $(END_PACKET) {
-	Rd5 = rd5 f+ (rs5 f* rt5);
+	Rd5 = fused_multiply_add(rs5, rt5, rd5);
 	build EndPacket;
 }
 
@@ -518,7 +587,7 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  1  1  1  0  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  1  0  1  x  x  x  x  x
 
 :sfmpy-= Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x78 & op13=0 & op0507=5 & rs5 & rt5 & Rd5 & rd5 & $(END_PACKET) {
-	Rd5 = rd5 f- (rs5 f* rt5);
+	Rd5 = fused_multiply_add(f- rs5, rt5, rd5);
 	build EndPacket;
 }
 
@@ -530,7 +599,22 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  1  1  1  0  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  1  1  0  x  x  x  x  x
 
 :sfmpy+=^":lib" Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x78 & op13=0 & op0507=6 & rs5 & rt5 & Rd5 & rd5 & $(END_PACKET) {
-	Rd5 = rd5 f+ (rs5 f* rt5);
+	local infs:1 = ((rs5 & 0x7fffffff) == 0x7f800000);
+	local inft:1 = ((rt5 & 0x7fffffff) == 0x7f800000);
+	local infx:1 = ((rd5 & 0x7fffffff) == 0x7f800000);
+	local product:1 = (infs && (rt5 f!= 0:4)) || (inft && (rs5 f!= 0:4));
+	local opposite:1 = (rs5 ^ rt5 ^ rd5) s< 0;
+	product = product && !nan(rs5) && !nan(rt5);
+	Rd5 = 0;
+	if (infx && product && opposite) goto <done>;
+	local nothing:1 = (rd5 f== 0:4) && ((rs5 f== 0:4) || (rt5 f== 0:4));
+	nothing = nothing && !(infs || inft || nan(rs5) || nan(rt5));
+	Rd5 = rd5;
+	if (nothing) goto <done>;
+	Rd5 = fused_multiply_add(rs5, rt5, rd5);
+	local over:1 = ((Rd5 & 0x7fffffff) == 0x7f800000) && !(infs || inft || infx);
+	Rd5 = Rd5 - zext(over);
+	<done>
 	build EndPacket;
 }
 
@@ -540,7 +624,17 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  1  1  1  0  0  0  s  s  s  s  s  P  P  0  t  t  t  t  t  1  1  1  x  x  x  x  x
 
 :sfmpy-=^":lib" Rd5,rs5,rt5 EndPacket	is iclass=14 & op2127=0x78 & op13=0 & op0507=7 & rs5 & rt5 & Rd5 & rd5 & $(END_PACKET) {
-	Rd5 = rd5 f- (rs5 f* rt5);
+	local infs:1 = ((rs5 & 0x7fffffff) == 0x7f800000);
+	local inft:1 = ((rt5 & 0x7fffffff) == 0x7f800000);
+	local infx:1 = ((rd5 & 0x7fffffff) == 0x7f800000);
+	local nothing:1 = (rd5 f== 0:4) && ((rs5 f== 0:4) || (rt5 f== 0:4));
+	nothing = nothing && !(infs || inft || nan(rs5) || nan(rt5));
+	Rd5 = rd5;
+	if (nothing) goto <done>;
+	Rd5 = fused_multiply_add(f- rs5, rt5, rd5);
+	local over:1 = ((Rd5 & 0x7fffffff) == 0x7f800000) && !(infs || inft || infx);
+	Rd5 = Rd5 - zext(over);
+	<done>
 	build EndPacket;
 }
 
@@ -573,9 +667,13 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  0  1  1  1  0  0  1  0  0  s  s  s  s  s  P  P  -  0  0  0  i  i  i  i  i  1  0  -  d  d
 
 :dfclass Pd2,rss5,Uimm8_0509 EndPacket	is iclass=13 & op2127=0x64 & op1012=0 & op0304=2 & Uimm8_0509 & rss5 & Pd2 & $(END_PACKET) {
-	float:8 = float2float(rss5);
-	result:1 = isClassifiedFloat(float,Uimm8_0509);
-	Pd2 = Pd2 & result;
+	local magnitude:8 = rss5 & 0x7fffffffffffffff;
+	local class:1 = magnitude == 0;
+	class = class | ((magnitude >= 0x0010000000000000 && magnitude < 0x7ff0000000000000) << 1);
+	class = class | ((magnitude != 0 && magnitude < 0x0010000000000000) << 2);
+	class = class | ((magnitude == 0x7ff0000000000000) << 3);
+	class = class | ((magnitude > 0x7ff0000000000000) << 4);
+	Pd2 = Pd2 & (((class & Uimm8_0509) != 0) * 0xff);
 	build EndPacket;
 }
 
@@ -615,10 +713,8 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  0  1  0  0  1  0  1  1  1  s  s  s  s  s  P  P  -  t  t  t  t  t  0  1  1  -  -  -  d  d
 
 :dfcmp.uo Pd2,rss5,rtt5 EndPacket	is iclass=13 & op2127=0x17 & op0507=3 & rss5 & rtt5 & Pd2 & $(END_PACKET) {
-	float1:8 = float2float(rss5);
-	float2:8 = float2float(rtt5);
-	bool:1 = nan(float1) || nan(float2);
-	Pd2 = Pd2 & ((bool != 0) * 0xff);
+	local unordered:1 = nan(rss5) || nan(rtt5);
+	Pd2 = Pd2 & (unordered * 0xff);
 	build EndPacket;
 }
 
@@ -676,13 +772,20 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  0  0  0  0  0  1  s  s  s  s  s  P  P  0  t  t  t  t  t  0  1  1  d  d  d  d  d
 
 :dfmax Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x41 & op13=0 & op0507=3 & rss5 & rtt5 & Rdd5 & $(END_PACKET) {
-	if (nan(rss5) || (rss5 f< rtt5)) goto <useRt>;
-	Rdd5 = rss5;
+	if (nan(rtt5)) goto <first>;
+	if (nan(rss5) || (rss5 f< rtt5)) goto <second>;
+	if (rtt5 f< rss5) goto <first>;
+	Rdd5 = rss5 & rtt5;
 	goto <done>;
- <useRt>
- 	Rdd5 = rtt5;
- <done>
- 	build EndPacket;
+	<second>
+	Rdd5 = rtt5;
+	goto <done>;
+	<first>
+	Rdd5 = rss5;
+	if (!nan(rss5)) goto <done>;
+	Rdd5 = -1;
+	<done>
+	build EndPacket;
 }
 
 # (v67,14) dfmin  --  "Rdd = dfmin ( Rss, Rtt )"
@@ -691,13 +794,20 @@ define pcodeop sfinvsqrtaPred;  # Pe = exponent class bits of the approximation
 #    1  1  1  0  1  0  0  0  1  1  0  s  s  s  s  s  P  P  0  t  t  t  t  t  0  1  1  d  d  d  d  d
 
 :dfmin Rdd5,rss5,rtt5 EndPacket	is iclass=14 & op2127=0x46 & op13=0 & op0507=3 & rss5 & rtt5 & Rdd5 & $(END_PACKET) {
-	if (nan(rss5) || (rtt5 f< rss5)) goto <useRt>;
-	Rdd5 = rss5;
+	if (nan(rtt5)) goto <first>;
+	if (nan(rss5) || (rtt5 f< rss5)) goto <second>;
+	if (rss5 f< rtt5) goto <first>;
+	Rdd5 = rss5 | rtt5;
 	goto <done>;
- <useRt>
- 	Rdd5 = rtt5;
- <done>
- 	build EndPacket;
+	<second>
+	Rdd5 = rtt5;
+	goto <done>;
+	<first>
+	Rdd5 = rss5;
+	if (!nan(rss5)) goto <done>;
+	Rdd5 = -1;
+	<done>
+	build EndPacket;
 }
 
 # (v67,14) dfmpyfix  --  "Rdd = dfmpyfix ( Rss, Rtt )"

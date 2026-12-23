@@ -28,15 +28,27 @@ pub fn configure_engine(engine: &mut Engine, limits: &ScriptLimits) -> Result<()
 /// Fission's registered host bindings: an `import` could otherwise reach the
 /// filesystem.  Keep the useful, deterministic language packages explicit and
 /// leave I/O-oriented capabilities out of the engine entirely.
+fn shared_sandbox_packages() -> &'static [rhai::Shared<rhai::Module>] {
+    static PACKAGES: std::sync::OnceLock<Vec<rhai::Shared<rhai::Module>>> =
+        std::sync::OnceLock::new();
+    PACKAGES.get_or_init(|| {
+        vec![
+            CorePackage::new().as_shared_module(),
+            BitFieldPackage::new().as_shared_module(),
+            LogicPackage::new().as_shared_module(),
+            BasicMathPackage::new().as_shared_module(),
+            BasicArrayPackage::new().as_shared_module(),
+            BasicMapPackage::new().as_shared_module(),
+            MoreStringPackage::new().as_shared_module(),
+        ]
+    })
+}
+
 pub fn new_sandbox_engine() -> Engine {
     let mut engine = Engine::new_raw();
-    CorePackage::new().register_into_engine(&mut engine);
-    BitFieldPackage::new().register_into_engine(&mut engine);
-    LogicPackage::new().register_into_engine(&mut engine);
-    BasicMathPackage::new().register_into_engine(&mut engine);
-    BasicArrayPackage::new().register_into_engine(&mut engine);
-    BasicMapPackage::new().register_into_engine(&mut engine);
-    MoreStringPackage::new().register_into_engine(&mut engine);
+    for module in shared_sandbox_packages() {
+        engine.register_global_module(module.clone());
+    }
     engine
 }
 

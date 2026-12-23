@@ -174,6 +174,28 @@ pub trait ToolRunner: Sync {
         &[]
     }
 
+    /// Customize a spawned child command before execution, returning an
+    /// optional opaque state string passed to [`Self::wrap_child_output`].
+    fn prepare_child(&self, _tool: &str, _command: &mut std::process::Command) -> Option<String> {
+        None
+    }
+
+    /// Optionally turn a completed child process's raw stdout/stderr and exit
+    /// status into a JSON envelope object (for servers that supervise the
+    /// child's contract envelope directly without an extra wrapper process).
+    /// Returning `None` parses the child's stdout as the envelope.
+    fn wrap_child_output(
+        &self,
+        _argv: &[String],
+        _state: Option<&str>,
+        _status: Option<std::process::ExitStatus>,
+        _stdout: &str,
+        _stderr: &str,
+        _elapsed: Duration,
+    ) -> Option<Value> {
+        None
+    }
+
     /// Read-only MCP resources offered via `resources/list` and `resources/read`.
     fn resources(&self) -> Vec<Resource> {
         Vec::new()

@@ -22,7 +22,7 @@ impl Emulator {
     /// One place, because there are now two sources. Setting the mask from
     /// `add_observer` alone meant `take_observers` reset it to `NONE` and
     /// silently disarmed any watchpoint.
-    pub(super) fn recompute_observe_mask(&mut self) {
+    pub(crate) fn recompute_observe_mask(&mut self) {
         let mut mask = crate::observe::ObserveMask::NONE;
         for observer in &self.observers {
             mask = mask.union(observer.interest());
@@ -32,6 +32,9 @@ impl Emulator {
             // For the instruction address in the hit: without it a watchpoint
             // can say what was written and not by what.
             mask.insn = true;
+        }
+        if self.unpack_tracker.is_some() {
+            mask.mem = true;
         }
         if mask != self.observe {
             // The compare hook is read by the interpreter as it runs, not
@@ -297,6 +300,9 @@ impl Emulator {
     /// [`Self::notify_mem`], for an access the guest's code made
     /// (`from_hle == false`) or an HLE stub made on its behalf.
     fn notify_mem_from(&mut self, addr: u64, size: u32, write: bool, value: u64, from_hle: bool) {
+        if write {
+            self.unpack_note_mem_write(addr, size, value);
+        }
         if !self.watchpoints.is_empty() && self.watch_hit.is_none() {
             let end = addr.saturating_add(u64::from(size));
             if let Some(watch) = self.watchpoints.iter().find(|w| {
@@ -365,6 +371,29 @@ impl Emulator {
         }
     }
 
+    /// Decode whether the guest's current syscall return state represents an
+    /// error under its ABI's [`crate::os::linux::syscall_conv::SyscallErrorConvention`].
+    pub(crate) fn read_syscall_errno(&mut self) -> Option<i64> {
+        use crate::os::linux::syscall_conv::{SyscallAbi, SyscallErrorConvention};
+        let abi = SyscallAbi::try_for_arch(&self.arch)?;
+        let ret = self.read_register_u64(abi.result).ok()?;
+        match abi.error_convention {
+            SyscallErrorConvention::NegativeErrno => {
+                crate::os::linux::decode_linux_syscall_errno(ret, self.arch.pointer_size)
+            }
+            SyscallErrorConvention::MipsA3Flag => {
+                (self.read_register_u64("a3").unwrap_or(0) != 0).then(|| abi.errno_from_guest(ret))
+            }
+            SyscallErrorConvention::PowerPcCr0So => {
+                (self.read_register_u64("cr0").unwrap_or(0) & 0x01 != 0)
+                    .then(|| abi.errno_from_guest(ret))
+            }
+            SyscallErrorConvention::SparcCarryFlag => (self.read_register_u64("i_cf").unwrap_or(0)
+                != 0)
+                .then(|| abi.errno_from_guest(ret)),
+        }
+    }
+
     pub(crate) fn flush_resumed_blocked_syscall(&mut self) {
         let task_id = self.current_tid;
         let Some(event_id) = self.blocked_syscall_events.remove(&task_id) else {
@@ -377,9 +406,7 @@ impl Emulator {
             return;
         };
         let ret = self.read_register_u64(abi.result).ok();
-        let errno = ret.and_then(|value| {
-            crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
-        });
+        let errno = self.read_syscall_errno();
         let outcome = match errno {
             Some(err) => crate::observe::CallOutcome::error(
                 ret,

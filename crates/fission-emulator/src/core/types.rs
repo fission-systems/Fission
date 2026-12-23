@@ -1,5 +1,49 @@
+use std::collections::BTreeMap;
+
 pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// The solver variable of each standard-input byte.
+///
+/// A path is explored by running it again from its start, and what an earlier
+/// run learned about a byte has to be about the same variable the next one
+/// reads: the same position in the stream, read to the same address, is the
+/// same variable in every run. Two reads into one buffer are different
+/// positions, so they stay two variables though they share a name.
+///
+/// Like the solver's nodes these belong to the emulator, not to a checkpoint.
+#[derive(Default)]
+pub(super) struct SymbolicStdin {
+    /// The variable of every byte read so far on any path.
+    variables: BTreeMap<(usize, String), fission_solver::ast::SymNodeId>,
+    pub(super) positions: BTreeMap<fission_solver::ast::SymNodeId, usize>,
+    /// Values installed for a concolic replay, by position: what the read that
+    /// delivers that byte gives the guest.
+    pub(super) overrides: BTreeMap<usize, u8>,
+}
+
+impl SymbolicStdin {
+    /// The variable of the byte at `position` when it is read under `name`,
+    /// which carries the address.
+    pub(super) fn variable(
+        &mut self,
+        solver: &mut fission_solver::Solver,
+        position: usize,
+        name: String,
+    ) -> fission_solver::ast::SymNodeId {
+        let bits = crate::bit_width_from_byte_size(1);
+        let read = (position, name);
+        if let Some(&known) = self.variables.get(&read)
+            && solver.nodes().contains_key(&known)
+        {
+            return known;
+        }
+        let variable = solver.register_var(read.1.clone(), bits);
+        self.variables.insert(read, variable);
+        self.positions.insert(variable, position);
+        variable
+    }
+}
 
 /// Aggregate cap on symbolic stdin byte variables registered across an emulator run.
 pub const MAX_SYMBOLIC_STDIN_BYTES: usize = 64 * 1024;
@@ -127,15 +171,25 @@ impl HostStdinError {
 /// Max guest instructions per translation block.
 pub const MAX_TB_INSNS: usize = 8;
 
+/// A branch whose outcome depends on symbolic input.
+///
+/// One instruction can record several (`bsf` tests a bit per turn of a loop in
+/// its own p-code), in the order they ran.
 #[derive(Clone, Debug)]
 pub struct SymBranch {
+    /// Instructions started when the branch ran, its own included.
     pub step_index: u64,
+    /// The branching instruction.
     pub pc: u64,
     pub condition_val_taken: bool,
-    /// The SymNodeId of the boolean condition AST node, if the condition was tainted/symbolic.
+    /// The condition's node. Under [`crate::observe::ShadowMode::Symbolic`] a
+    /// one-bit expression, true when the branch is taken.
     pub condition_node: Option<fission_solver::ast::SymNodeId>,
-    /// Target if we inverted the condition (if false it would be rel_idx, if true it would be fallback rel_idx)
+    /// Where the way not taken goes when it stays inside the instruction: an
+    /// op index in the translation block. `alt_addr` is then `None`.
     pub alt_rel_idx: Option<usize>,
+    /// Where the way not taken goes when it leaves the instruction. For an
+    /// indirect branch, the concrete target.
     pub alt_addr: Option<u64>,
     /// Concrete candidate targets for a symbolic indirect branch/call/return.
     /// Empty for a conditional branch.

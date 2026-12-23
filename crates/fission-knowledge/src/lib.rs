@@ -1,14 +1,15 @@
 //! Fission Knowledge Base consumer boundary.
 //!
 //! Wraps the independent `fission-kb` resolver so Fission analysis code does not
-//! parse FPK2/generation artifacts directly. `FISSION_FKB_GENERATION` points at
-//! a generation directory containing `generation.json`.
+//! parse knowledge-base files directly. `FISSION_FKB_GENERATION` names an FPK3
+//! image file, or a generation directory containing `generation.json`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fission_kb::error::Error as KbError;
+use fission_kb::fpk3::reader::OpenOptions;
 use fission_kb::resolver::{FunctionFingerprint, FunctionMatch, KnowledgeResolver};
 pub use fission_kb::resolver::{ResolvedLayout, TypeResolution};
 pub use fission_kb::target::{ConsumerContext, TargetContext};
@@ -23,52 +24,99 @@ pub use provenance::{
     legacy_knowledge_provenance_enabled,
 };
 
-/// Environment variable selecting the installed/workspace FKB generation.
+/// Environment variable selecting the installed/workspace FKB: an FPK3 image
+/// file or a generation directory.
 pub const FKB_GENERATION_ENV: &str = "FISSION_FKB_GENERATION";
+
+/// Environment variable with the root digest the FPK3 image must have, as 64
+/// lowercase hex digits.
+pub const FKB_IMAGE_ROOT_ENV: &str = "FISSION_FKB_IMAGE_ROOT";
+
+/// Where the knowledge base is, and which one it has to be.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KnowledgeSource {
+    /// An FPK3 image file or a generation directory.
+    pub path: PathBuf,
+    /// The root digest the image must have, in hex. Without one the whole image
+    /// is validated when it is opened: that proves that it is well formed, not
+    /// where it came from.
+    pub image_root: Option<String>,
+}
+
+impl KnowledgeSource {
+    /// The source that the environment names. An absent or empty
+    /// `FISSION_FKB_GENERATION` means the optional FKB resource is not
+    /// installed.
+    pub fn from_env() -> Option<Self> {
+        let path = std::env::var_os(FKB_GENERATION_ENV).filter(|value| !value.is_empty())?;
+        Some(Self {
+            path: PathBuf::from(path),
+            // An empty root stays, and fails to open: a script that lost the
+            // digest must not get an unchecked image.
+            image_root: std::env::var_os(FKB_IMAGE_ROOT_ENV)
+                .map(|root| root.to_string_lossy().into_owned()),
+        })
+    }
+
+    pub fn open(&self) -> Result<FissionKnowledge, KbError> {
+        let resolver = match (&self.image_root, self.path.is_dir()) {
+            (None, true) => KnowledgeResolver::open(&self.path)?,
+            (Some(_), true) => {
+                return Err(KbError::Generation(format!(
+                    "{FKB_IMAGE_ROOT_ENV} is set, but {} is a directory, not an FPK3 image",
+                    self.path.display()
+                )));
+            }
+            (None, false) => KnowledgeResolver::open_fpk3(&self.path, &OpenOptions::default())?,
+            (Some(root), false) => KnowledgeResolver::open_fpk3(
+                &self.path,
+                &OpenOptions::with_expected_root_hex(root)?,
+            )?,
+        };
+        Ok(FissionKnowledge { resolver })
+    }
+}
 
 pub struct FissionKnowledge {
     resolver: KnowledgeResolver,
 }
 
 impl FissionKnowledge {
-    pub fn open(directory: &Path) -> Result<Self, KbError> {
-        Ok(Self {
-            resolver: KnowledgeResolver::open(directory)?,
-        })
-    }
-
-    /// Load from `FISSION_FKB_GENERATION`; absent/empty means the optional FKB
-    /// resource is not installed.
-    pub fn from_env() -> Option<Result<Self, KbError>> {
-        let value = std::env::var_os(FKB_GENERATION_ENV)?;
-        if value.is_empty() {
-            return None;
+    /// Open an FPK3 image or a generation directory, without a known root
+    /// digest.
+    pub fn open(path: &Path) -> Result<Self, KbError> {
+        KnowledgeSource {
+            path: path.to_owned(),
+            image_root: None,
         }
-        Some(Self::open(&PathBuf::from(value)))
+        .open()
     }
 
-    /// Load from `FISSION_FKB_GENERATION` once per generation directory.
+    /// Load the source that the environment names, once per source.
     ///
-    /// Decompilation queries prototypes and aggregates repeatedly; reopening
-    /// and re-verifying the whole generation for every function would dominate
-    /// the run. Absent, empty, or invalid configuration means no FKB resource.
+    /// Decompilation queries prototypes and aggregates repeatedly; opening the
+    /// knowledge base for every function would dominate the run. A source that
+    /// does not open is reported once and then counts as not installed.
     pub fn from_env_cached() -> Option<Arc<Self>> {
-        let value = std::env::var_os(FKB_GENERATION_ENV)?;
-        if value.is_empty() {
-            return None;
+        type Cache = Mutex<HashMap<KnowledgeSource, Option<Arc<FissionKnowledge>>>>;
+        static CACHE: OnceLock<Cache> = OnceLock::new();
+        let source = KnowledgeSource::from_env()?;
+        let mut cache = CACHE.get_or_init(Cache::default).lock().ok()?;
+        if let Some(known) = cache.get(&source) {
+            return known.clone();
         }
-        let path = PathBuf::from(value);
-        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<FissionKnowledge>>>> = OnceLock::new();
-        let mut cache = CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .ok()?;
-        if let Some(existing) = cache.get(&path) {
-            return Some(Arc::clone(existing));
-        }
-        let opened = Arc::new(Self::open(&path).ok()?);
-        cache.insert(path, Arc::clone(&opened));
-        Some(opened)
+        let opened = match source.open() {
+            Ok(knowledge) => Some(Arc::new(knowledge)),
+            Err(error) => {
+                tracing::warn!(
+                    "Ignoring the knowledge base at {}: {error}",
+                    source.path.display()
+                );
+                None
+            }
+        };
+        cache.insert(source, opened.clone());
+        opened
     }
 
     pub fn resolver(&self) -> &KnowledgeResolver {

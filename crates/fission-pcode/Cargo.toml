@@ -19,6 +19,7 @@ fission-midend-core = { path = "../fission-midend-core" }
 fission-midend-prehir = { path = "../fission-midend-prehir" }
 fission-midend-normalize = { path = "../fission-midend-normalize" }
 fission-midend-structuring = { path = "../fission-midend-structuring" }
+fission-midend-ssa = { path = "../fission-midend-ssa" }
 fission-presentation = { path = "../fission-presentation" }
 fission-signatures = { path = "../fission-signatures" }
 serde = { version = "1.0", features = ["derive"] }

@@ -1,0 +1,156 @@
+# Differences between QEMU and Fission, each judged against the manual.
+#
+# <isa> <case, or prefix*> <field,...> <verdict> <manual section: reason>
+#
+# fission      the manual contradicts Fission: a known defect to fix
+# qemu         the manual contradicts QEMU
+# both         the manual contradicts both, in the same or in different states
+# undefined    the manual leaves the result open
+# unsupported  Fission refuses the instruction in every state
+# open         not checked against the manual yet
+#
+# A new difference fails the test, and so does a line that nothing needs any
+# more: a fix removes its line. Fields are r0-r3, f0-f2, flags, flags2 and mem
+# (state.rs); `~nan` marks two NaNs with different bits.
+#
+# Manuals, and what the reasons quote:
+#   riscv64      riscv-isa-manual, unprivileged, chapters "F" and "D" (section titles)
+#   loongarch64  LoongArch Reference Manual Volume 1 (LoongArch-Documentation;
+#                instruction descriptions and their pseudocode)
+#   ppc64[le]    Power ISA 2.07 B, Book I (section numbers); not at hand: 3.0, whose
+#                instructions have QEMU as their only reference
+#   mips64       MD00087, The MIPS64 Instruction Set: revision 6.06, and
+#                revision 0.95 for the instructions Release 6 removed
+#   sparc64      The SPARC Architecture Manual, Version 9 (appendix A)
+#   hexagon      none: the V68 manual was not available, so QEMU is the only reference
+
+# riscv64
+riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
+riscv64 fmin.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
+riscv64 fmax.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
+riscv64 fmin.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
+riscv64 fclass.s r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
+riscv64 fclass.d r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
+
+# loongarch64
+loongarch64 fmax.s f0,f0~nan fission FMAX/FMIN: maxNum/minNum return the number when one operand is a NaN (the sign for +0 against -0 is open); of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fmax.d f0,f0~nan fission FMAX/FMIN: maxNum/minNum return the number when one operand is a NaN (the sign for +0 against -0 is open); of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fmin.s f0,f0~nan fission FMAX/FMIN: maxNum/minNum return the number when one operand is a NaN (the sign for +0 against -0 is open); of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fmin.d f0,f0~nan fission FMAX/FMIN: maxNum/minNum return the number when one operand is a NaN (the sign for +0 against -0 is open); of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fmaxa.s f0,f0~nan fission FMAXA/FMINA: maxNumMag/minNumMag return the number for one NaN, and maxNum/minNum for equal magnitudes; of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fmaxa.d f0,f0~nan fission FMAXA/FMINA: maxNumMag/minNumMag return the number for one NaN, and maxNum/minNum for equal magnitudes; of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fmina.s f0,f0~nan fission FMAXA/FMINA: maxNumMag/minNumMag return the number for one NaN, and maxNum/minNum for equal magnitudes; of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fmina.d f0,f0~nan fission FMAXA/FMINA: maxNumMag/minNumMag return the number for one NaN, and maxNum/minNum for equal magnitudes; of two NaNs, the one in fj ("Non-numerical Result of Instructions")
+loongarch64 fcmp.cne.s r0 fission FCMP condition table: CNE and SNE are "GT LT", false for unordered operands
+loongarch64 fcmp.cne.d r0 fission FCMP condition table: CNE and SNE are "GT LT", false for unordered operands
+loongarch64 fcmp.sne.s r0 fission FCMP condition table: CNE and SNE are "GT LT", false for unordered operands
+loongarch64 fcmp.sne.d r0 fission FCMP condition table: CNE and SNE are "GT LT", false for unordered operands
+loongarch64 ftint.w.s r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftint.w.d r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrm.w.s r0 undefined FTINTRM: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrm.w.d r0 undefined FTINTRM: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrp.w.s r0 undefined FTINTRP: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrp.w.d r0 undefined FTINTRP: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrz.w.s r0 undefined FTINTRZ: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrz.w.d r0 undefined FTINTRZ: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrne.w.s r0 undefined FTINTRNE: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 ftintrne.w.d r0 undefined FTINTRNE: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
+loongarch64 movcf2gr r0 fission MOVCF2GR: writes the lowest bit of rd "and clears the other bits"
+loongarch64 movcf2fr f0 undefined MOVCF2FR: writes the lowest bit of fd; the text does not say what the other bits become
+loongarch64 ldle.d r0 fission LDLE.D: loads a doubleword; Fission loads a byte
+loongarch64 amswap_db* refused unsupported no handler for the user operation `dbar`
+loongarch64 amadd_db* refused unsupported no handler for the user operation `dbar`
+loongarch64 amand_db* refused unsupported no handler for the user operation `dbar`
+loongarch64 amor_db* refused unsupported no handler for the user operation `dbar`
+loongarch64 amxor_db* refused unsupported no handler for the user operation `dbar`
+loongarch64 ammax_db* refused unsupported no handler for the user operation `dbar`
+loongarch64 ammin_db* refused unsupported no handler for the user operation `dbar`
+loongarch64 crc* refused unsupported no handler for the user operation the spec calls
+loongarch64 fclass* refused unsupported no handler for the user operation the spec calls
+loongarch64 flogb* refused unsupported no handler for the user operation the spec calls
+loongarch64 fscaleb* refused unsupported no handler for the user operation the spec calls
+
+# ppc64le
+ppc64le lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
+ppc64le lxsspx mem fission 7.6.3: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
+ppc64le fnmadd f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64le fnmadds f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64le fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64le fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64le xsnmadd* mem fission 7.6.3: a QNaN result is not negated
+ppc64le xsnmsub* mem fission 7.6.3: a QNaN result is not negated
+ppc64le vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le vrsqrtefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le xsredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xsresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xsrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xsrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le vcipher* refused unsupported 6.11.1: AES
+ppc64le vncipher* refused unsupported 6.11.1: AES
+ppc64le vsbox refused unsupported 6.11.1: AES
+ppc64le xscvuxdsp mem qemu 7.6.3: one rounding, to single precision; QEMU rounds to double precision first
+ppc64le divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
+
+# ppc64
+ppc64 lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
+ppc64 lxsspx mem fission 7.6.3: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
+ppc64 fnmadd f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 fnmadds f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 xsnmadd* mem fission 7.6.3: a QNaN result is not negated
+ppc64 xsnmsub* mem fission 7.6.3: a QNaN result is not negated
+ppc64 vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 vrsqrtefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 xsredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xsresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xsrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xsrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 vcipher* refused unsupported 6.11.1: AES
+ppc64 vncipher* refused unsupported 6.11.1: AES
+ppc64 vsbox refused unsupported 6.11.1: AES
+ppc64 divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
+
+# mips64
+mips64 dsllv r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
+mips64 dsrlv r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
+mips64 dsrav r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
+mips64 ins.top r2 fission INS: the 32-bit result is sign-extended
+mips64 wsbh r0 fission WSBH: the 32-bit result is sign-extended
+mips64 nmadd.s f0 fission NMADD.fmt/NMSUB.fmt: fd = -((fs * ft) +- fr)
+mips64 nmsub.s f0 fission NMADD.fmt/NMSUB.fmt: fd = -((fs * ft) +- fr)
+mips64 recip.s f0 fission RECIP.fmt: 1.0 / fs within one ulp
+mips64 recip.d f0 fission RECIP.fmt: 1.0 / fs within one ulp
+mips64 rsqrt.s f0 fission RSQRT.fmt: 1.0 / sqrt(fs)
+mips64 rsqrt.d f0 fission RSQRT.fmt: 1.0 / sqrt(fs)
+
+# sparc64
+sparc64 sll r0 qemu A.49: SLL shifts all 64 bits of r[rs1]; QEMU clears the upper 32
+sparc64 sdiv r0 both A.10: the dividend is Y:r[rs1]<31:0>, which QEMU 8.2 does not use here, and overflow gives +-2^31 (table 24), which Fission does not
+sparc64 sdivcc flags,r0 both A.10: as sdiv; icc.V is set on overflow
+sparc64 udiv r0 fission A.10, table 23: overflow gives 2^32-1
+sparc64 udivcc flags,r0 fission A.10, table 23: overflow gives 2^32-1 and sets icc.V; xcc.N is bit 63 of the zero-extended result
+sparc64 umulcc flags fission A.38: xcc.N and xcc.Z come from the 64-bit product; Fission takes xcc.N from bit 31
+sparc64 smulcc flags fission A.38: xcc.N and xcc.Z come from the 64-bit product; Fission takes xcc.N from bit 31
+
+# hexagon: no manual at hand, QEMU alone
+hexagon d_decbin_d_d refused unsupported CABAC decoding, a user operation of its own
+hexagon r_sffixup* refused unsupported the reciprocal and square root helpers are user operations
+hexagon r_p_sfrecipa_r_r refused unsupported as above
+hexagon r_p_sfinvsqrta_r refused unsupported as above
+hexagon r_acc_sfmpy_r_r_p_scale refused unsupported as above
+hexagon d_dfmpyfix_d_d refused unsupported the partial products of a double multiply are user operations
+hexagon d_acc_dfmpy* refused unsupported as above
+hexagon d_dfmpyll_d_d refused unsupported as above

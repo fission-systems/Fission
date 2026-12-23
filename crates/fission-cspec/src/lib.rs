@@ -919,7 +919,13 @@ impl<'a> CspecParser<'a> {
             "addr" if self.state == ParseState::Pentry => {
                 if let Some(proto) = self.cur_proto.as_mut() {
                     match (self.cur_io, attrs.get("space").map(String::as_str)) {
-                        (Some(IoKind::Input), Some("stack")) => {
+                        // A `storage="hiddenret"` stack pentry says where a
+                        // hidden struct-return pointer lives (SPARC's
+                        // `[sp + 64]`); it holds no parameter, as the
+                        // register form of one does not.
+                        (Some(IoKind::Input), Some("stack"))
+                            if self.cur_pentry_storage.as_deref() != Some("hiddenret") =>
+                        {
                             if let Some(offset) =
                                 attrs.get("offset").and_then(|v| parse_signed_i64(v))
                             {
@@ -1738,6 +1744,37 @@ mod arm_stack_pentry_tests {
         assert_eq!(rp.stack_arg_base, Some(0x10));
         assert_eq!(rp.return_offset, Some(0x00));
         assert_eq!(rp.float_return_offset, Some(0x1100));
+    }
+
+    /// SPARC's `.cspec` lists where a hidden struct-return pointer lives (a
+    /// stack `<pentry storage="hiddenret">`) before the parameters' stack
+    /// pentry. That slot holds no parameter: counting stack arguments from it
+    /// put SPARC64's seventh argument at `param_31`.
+    #[test]
+    fn hidden_return_stack_slot_is_not_the_stack_argument_base() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<compiler_spec>
+  <stackpointer register="sp" space="ram"/>
+  <default_proto>
+    <prototype name="__stdcall" extrapop="0" stackshift="0">
+      <input>
+        <pentry minsize="8" maxsize="8" storage="hiddenret"><addr offset="0x7ef" space="stack"/></pentry>
+        <pentry minsize="1" maxsize="8" extension="inttype"><register name="o0"/></pentry>
+        <pentry minsize="1" maxsize="500" align="8"><addr offset="0x8af" space="stack"/></pentry>
+      </input>
+      <output>
+        <pentry minsize="1" maxsize="8"><register name="o0"/></pentry>
+      </output>
+    </prototype>
+  </default_proto>
+</compiler_spec>"#;
+        let doc = CspecDocument::parse_str(xml).expect("parse cspec");
+        let mut reg_map = SlaRegisterMap::default();
+        reg_map.insert("sp".into(), (0x70, 8));
+        reg_map.insert("o0".into(), (0x40, 8));
+        let rp = doc.resolve(&reg_map).default_proto.expect("resolved");
+        assert_eq!(rp.stack_arg_base, Some(0x8af));
+        assert_eq!(rp.int_param_offsets, vec![0x40]);
     }
 }
 

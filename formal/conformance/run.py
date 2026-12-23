@@ -193,8 +193,8 @@ def run(output, seed, timeout, report):
     return int(bool(report["mismatches"]))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(run=run, description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--output", type=Path, required=True, help="new evidence directory")
     parser.add_argument("--seed", type=int, default=504)
     parser.add_argument("--timeout", type=int, default=300, help="seconds per subprocess")

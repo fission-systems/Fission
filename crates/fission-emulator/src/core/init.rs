@@ -1,8 +1,8 @@
 use super::Emulator;
 use super::types::{
     DEFAULT_TTD_RUNTIME_BUDGET_BYTES, HOST_FILE_LOG_LIMIT, HOST_STDIN_LOG_LIMIT,
-    SEEK_SETTLE_DISPATCH_LIMIT, SymbolicAddressPolicy, UnansweredUserop, UnansweredUseropCause,
-    UnansweredUseropPolicy,
+    SEEK_SETTLE_DISPATCH_LIMIT, SymbolicAddressPolicy, SymbolicStdin, UnansweredUserop,
+    UnansweredUseropCause, UnansweredUseropPolicy,
 };
 use crate::arch::ArchInfo;
 use crate::os::env::OsEnvironment;
@@ -115,14 +115,20 @@ impl Emulator {
         os.patch_imports(&mut state, &binary)?;
         let magic_range = os.magic_range();
 
-        let register_map = if let Some(spec) = binary.load_spec() {
+        // One lookup for both register and userop tables (avoids cloning twice
+        // and scanning the entry catalog twice per `Emulator::new`).
+        let sla_maps = if let Some(spec) = binary.load_spec() {
             // A language with no compiled form has no table; a `.sla` that
             // should exist but failed is an error, not an empty map that would
             // leave every register unnamed.
-            fission_sleigh::runtime::try_register_map_for_load_spec(spec)?.unwrap_or_default()
+            fission_sleigh::runtime::try_sla_runtime_maps_for_load_spec(spec)?
         } else {
-            std::collections::HashMap::new()
+            None
         };
+        let register_map = sla_maps
+            .as_ref()
+            .map(|maps| maps.registers().clone())
+            .unwrap_or_default();
 
         // Before the frontend is shared: the mode is a fact about this image
         // and this language, and it does not change during a run.
@@ -179,18 +185,19 @@ impl Emulator {
 
         // Prefer SLA `<userop_head>` (via packaged .sla) so CallOther names resolve
         // ("syscall", "cpuid", …). CompiledFrontend may ship without the table.
-        let mut userop_map = if let Some(spec) = binary.load_spec() {
-            fission_sleigh::runtime::try_userop_map_for_load_spec(spec)?.unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
+        let mut userop_map = sla_maps
+            .as_ref()
+            .map(|maps| maps.userops().clone())
+            .unwrap_or_default();
         if let Some(cf) = sleigh_arc.compiled_frontend() {
             for (id, name) in cf.userops.iter() {
                 userop_map.entry(*id).or_insert_with(|| name.clone());
             }
         }
-        {
-            let probe_bytes = vec![0u8; 16];
+        // Only run the zero-byte probe when neither `.sla` nor compiled frontend
+        // supplied userops; normal decoding also merges `details.userops` lazily.
+        if userop_map.is_empty() {
+            let probe_bytes = [0u8; 16];
             if let Ok((_, _, details)) = sleigh_arc.decode_and_lift_with_details(&probe_bytes, pc) {
                 for (id, name) in details.userops.iter() {
                     userop_map.entry(*id).or_insert_with(|| name.clone());
@@ -222,7 +229,9 @@ impl Emulator {
             );
         }
 
-        let snapshot_registers = Self::snapshot_register_names(&register_map);
+        // Computed lazily on first `register_state()` call so non-TTD
+        // emulators skip the quadratic register containment filter.
+        let snapshot_registers = None;
 
         let mut emu = Self {
             state,
@@ -279,7 +288,7 @@ impl Emulator {
             symbolic_address_policy: SymbolicAddressPolicy::default(),
             unanswered_userop_policy: UnansweredUseropPolicy::default(),
             pending_unanswered_userop: None,
-            symbolic_input_overrides: BTreeMap::new(),
+            symbolic_stdin: SymbolicStdin::default(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             thread_blocks: true,
@@ -331,6 +340,8 @@ impl Emulator {
             deadline: None,
             next_behavior_event_id: 1,
             blocked_syscall_events: BTreeMap::new(),
+            unpack_tracker: None,
+            last_branch_was_call: false,
         };
 
         // Default SP if no OS image applies one (bare metal): the top of the
@@ -408,11 +419,8 @@ impl Emulator {
         let load_spec = binary
             .load_spec()
             .ok_or_else(|| anyhow::anyhow!("no load spec for `{language_id}`"))?;
-        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec)
-            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("no Sleigh frontend for `{language_id}`"))?;
+        let sleigh = RuntimeSleighFrontend::new_for_load_spec(load_spec)
+            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?;
         let arch = ArchInfo::from_language_id(language_id, Some(&binary))?;
         Self::new(state, binary, sleigh, arch, os)
     }
@@ -464,11 +472,12 @@ impl Emulator {
         self.heap_cursor = info.brk;
 
         // Seed VFS so openat/read/mmap (ld.so path) can see the main binary.
+        // Share one backing `Arc<Vec<u8>>` across all aliases instead of copying four times.
         let guest_name = info.execfn.clone();
         let host_path = self.binary.inner().path.clone();
-        let bytes = self.binary.inner().data.as_slice().to_vec();
-        self.vfs.seed_path(&guest_name, bytes.clone());
-        self.vfs.seed_path(&host_path, bytes.clone());
+        let bytes = Arc::new(self.binary.inner().data.as_slice().to_vec());
+        self.vfs.seed_path_shared(&guest_name, Arc::clone(&bytes));
+        self.vfs.seed_path_shared(&host_path, Arc::clone(&bytes));
         let execfn_path = std::path::Path::new(&info.execfn);
         let is_host_binary_path = execfn_path == std::path::Path::new(&host_path);
         let exe_link_target = if execfn_path.is_absolute() && !is_host_binary_path {
@@ -481,7 +490,8 @@ impl Emulator {
                 .unwrap_or("guest");
             format!("/fission-guest/{basename}")
         };
-        self.vfs.seed_path(&exe_link_target, bytes);
+        self.vfs
+            .seed_path_shared(&exe_link_target, Arc::clone(&bytes));
         self.vfs.seed_symlink("/proc/self/exe", exe_link_target);
         if !host_path.is_empty() {
             self.vfs
@@ -494,8 +504,7 @@ impl Emulator {
             .file_name()
             .and_then(|s| s.to_str())
         {
-            self.vfs
-                .seed_path(base, self.binary.inner().data.as_slice().to_vec());
+            self.vfs.seed_path_shared(base, bytes);
         }
 
         self.image_info = Some(info);
@@ -638,20 +647,37 @@ impl Emulator {
         }
     }
 
-    /// Install per-address concrete input values used during a concolic
-    /// replay. Returns the number of override bytes installed.
-    pub fn set_symbolic_input_overrides(&mut self, overrides: BTreeMap<u64, u8>) -> usize {
-        let count = overrides.len();
-        self.symbolic_input_overrides = overrides;
-        count
+    /// Give the guest these values for its standard input during a concolic
+    /// replay, by position in the stream ([`Self::symbolic_stdin_position`]).
+    pub fn set_symbolic_stdin_overrides(&mut self, overrides: BTreeMap<usize, u8>) {
+        self.symbolic_stdin.overrides = overrides;
     }
 
-    pub fn clear_symbolic_input_overrides(&mut self) {
-        self.symbolic_input_overrides.clear();
+    pub fn clear_symbolic_stdin_overrides(&mut self) {
+        self.symbolic_stdin.overrides.clear();
     }
 
-    pub(crate) fn symbolic_input_override(&self, addr: u64) -> Option<u8> {
-        self.symbolic_input_overrides.get(&addr).copied()
+    /// The position in the standard input of the byte `variable` stands for,
+    /// or `None` when it is not one.
+    pub fn symbolic_stdin_position(
+        &self,
+        variable: fission_solver::ast::SymNodeId,
+    ) -> Option<usize> {
+        self.symbolic_stdin.positions.get(&variable).copied()
+    }
+
+    /// Put a replay's values into the standard-input bytes `chunk`, which the
+    /// current read is about to deliver after the `delivered` before them.
+    pub(crate) fn override_symbolic_stdin(&self, delivered: usize, chunk: &mut [u8]) {
+        if self.symbolic_stdin.overrides.is_empty() {
+            return;
+        }
+        let first = self.symbolic_stdin_bytes.saturating_add(delivered);
+        for (position, byte) in (first..).zip(chunk) {
+            if let Some(&value) = self.symbolic_stdin.overrides.get(&position) {
+                *byte = value;
+            }
+        }
     }
 
     /// Restore a machine-state checkpoint that carries no full guest-runtime
@@ -836,7 +862,7 @@ impl Emulator {
     /// Computed once per emulator: the containment filter is quadratic in
     /// the map size (x86-64 names around five hundred registers) and a
     /// snapshot is taken every `ttd_snapshot_interval` instructions.
-    fn snapshot_register_names(
+    pub(super) fn snapshot_register_names(
         register_map: &std::collections::HashMap<String, (u64, u64, u32)>,
     ) -> Vec<String> {
         let entries: Vec<(&str, u64, u64, u32)> = register_map

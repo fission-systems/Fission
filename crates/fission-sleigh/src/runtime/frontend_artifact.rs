@@ -36,15 +36,20 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::{
-    self, CompiledFrontend, ExecutableConstructors, FrontendSources, LazyConstructorEntry,
+    self, CompiledFrontend, ExecutableConstructors, FrontendSources, LazyArtifactBytes,
+    LazyConstructorEntry,
 };
 
 const MAGIC: &[u8; 4] = b"FRTA";
 /// Bump on any change to the layout below or to what the artifact holds.
 /// Changes to `CompiledFrontend`'s own bincode layout bump
 /// `compiler::FRONTEND_CACHE_LAYOUT` instead, which keys the artifact too.
-pub(crate) const RUNTIME_ARTIFACT_FORMAT: u32 = 2;
-/// magic, format, compiler layout, source key, body length, body digest.
+///
+/// Format 3 validates `head_digest` on open and each constructor's own
+/// `digest` lazily on first decode, so warm startups over a read-only `mmap`
+/// never page in or hash untouched constructors.
+pub(crate) const RUNTIME_ARTIFACT_FORMAT: u32 = 3;
+/// magic, format, compiler layout, source key, body length, head digest.
 const HEADER_LEN: usize = 4 + 4 + 4 + 8 + 8 + 8;
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +73,7 @@ struct ConstructorIndex {
     offset: u64,
     len: u64,
     constructor_id: u32,
+    digest: u64,
     consumes_sequential_operand_bytes: Option<bool>,
 }
 
@@ -169,10 +175,13 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
             let offset = blobs.len() as u64;
             bincode::serialize_into(&mut blobs, &**constructor)
                 .with_context(|| format!("serialize a constructor of {name}"))?;
+            let offset_usize = usize::try_from(offset)?;
+            let digest = compiler::content_fingerprint(&[&blobs[offset_usize..]]);
             constructors.push(ConstructorIndex {
                 offset,
                 len: blobs.len() as u64 - offset,
                 constructor_id: constructor.constructor_id,
+                digest,
                 consumes_sequential_operand_bytes: constructor
                     .consumes_sequential_operand_bytes
                     .get(),
@@ -194,19 +203,23 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
     let head = bincode::serialize(&Head { frontend, tables })
         .context("serialize runtime artifact head")?;
 
-    let mut body = Vec::with_capacity(8 + head.len() + blobs.len());
-    body.extend_from_slice(&(head.len() as u64).to_le_bytes());
-    body.extend_from_slice(&head);
-    body.extend_from_slice(&blobs);
+    let head_len = head.len();
+    let head_digest = compiler::content_fingerprint(&[&head]);
+    let body_len = 8 + head_len + blobs.len();
+    let mut out = Vec::with_capacity(HEADER_LEN + body_len);
+    out.resize(HEADER_LEN, 0);
+    out.extend_from_slice(&(head_len as u64).to_le_bytes());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(&blobs);
+    drop(head);
+    drop(blobs);
 
-    let mut out = Vec::with_capacity(HEADER_LEN + body.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&RUNTIME_ARTIFACT_FORMAT.to_le_bytes());
-    out.extend_from_slice(&compiler::FRONTEND_CACHE_LAYOUT.to_le_bytes());
-    out.extend_from_slice(&key.to_le_bytes());
-    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
-    out.extend_from_slice(&compiler::content_fingerprint(&[&body]).to_le_bytes());
-    out.extend_from_slice(&body);
+    out[0..4].copy_from_slice(MAGIC);
+    out[4..8].copy_from_slice(&RUNTIME_ARTIFACT_FORMAT.to_le_bytes());
+    out[8..12].copy_from_slice(&compiler::FRONTEND_CACHE_LAYOUT.to_le_bytes());
+    out[12..20].copy_from_slice(&key.to_le_bytes());
+    out[20..28].copy_from_slice(&(body_len as u64).to_le_bytes());
+    out[28..36].copy_from_slice(&head_digest.to_le_bytes());
 
     if let Some(dir) = path.parent() {
         rfs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -223,59 +236,81 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
     Ok(())
 }
 
-/// Read and validate an artifact: the source key it records and the frontend
-/// with lazily decoded tables. Any layout, digest or range problem refuses
-/// the file.
-fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
-    // Shared, not copied: in memory the artifact stays where it was written.
+fn open_artifact_bytes(path: &Path) -> Result<LazyArtifactBytes> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !rfs::is_in_memory(path) {
+        let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let len = usize::try_from(
+            file.metadata()
+                .with_context(|| format!("stat {}", path.display()))?
+                .len(),
+        )?;
+        return Ok(LazyArtifactBytes::from_file(file, len));
+    }
     let bytes = rfs::read_shared(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(LazyArtifactBytes::from(bytes))
+}
+
+/// Read and validate an artifact: the source key it records and the frontend
+/// with lazily decoded tables. Any layout, head-digest or range problem refuses
+/// the file; individual constructor digests are verified lazily on first decode.
+fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
+    // Only the header + head (~1.8 MB on AArch64) are read on open; the
+    // constructor blobs (~37 MB) stay on disk and are demand-read via `pread`.
+    let bytes = open_artifact_bytes(path)?;
     ensure!(
         bytes.len() >= HEADER_LEN,
         "shorter than the artifact header"
     );
+    let header = bytes
+        .read_range(0, HEADER_LEN)
+        .with_context(|| format!("read header of {}", path.display()))?;
     ensure!(
-        &bytes[..4] == MAGIC,
+        &header[..4] == MAGIC,
         "not a runtime frontend artifact (magic {:?})",
-        &bytes[..4]
+        &header[..4]
     );
-    let format = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
+    let format = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
     ensure!(
         format == RUNTIME_ARTIFACT_FORMAT,
         "artifact format {format}, expected {RUNTIME_ARTIFACT_FORMAT}"
     );
-    let layout = u32::from_le_bytes(bytes[8..12].try_into().expect("4 bytes"));
+    let layout = u32::from_le_bytes(header[8..12].try_into().expect("4 bytes"));
     ensure!(
         layout == compiler::FRONTEND_CACHE_LAYOUT,
         "compiler layout {layout}, expected {}",
         compiler::FRONTEND_CACHE_LAYOUT
     );
-    let key = u64::from_le_bytes(bytes[12..20].try_into().expect("8 bytes"));
-    let body_len = u64::from_le_bytes(bytes[20..28].try_into().expect("8 bytes"));
-    let digest = u64::from_le_bytes(bytes[28..36].try_into().expect("8 bytes"));
-    let body = &bytes[HEADER_LEN..];
+    let key = u64::from_le_bytes(header[12..20].try_into().expect("8 bytes"));
+    let body_len = u64::from_le_bytes(header[20..28].try_into().expect("8 bytes"));
+    let head_digest = u64::from_le_bytes(header[28..36].try_into().expect("8 bytes"));
+    let actual_body_len = bytes.len() - HEADER_LEN;
     ensure!(
-        body.len() as u64 == body_len,
-        "body is {} bytes, header says {body_len}",
-        body.len()
-    );
-    ensure!(
-        compiler::content_fingerprint(&[body]) == digest,
-        "body digest mismatch"
+        actual_body_len as u64 == body_len,
+        "body is {actual_body_len} bytes, header says {body_len}"
     );
 
-    let (head_len, rest) = body
-        .split_first_chunk::<8>()
-        .ok_or_else(|| anyhow!("no head length"))?;
-    let head_len = usize::try_from(u64::from_le_bytes(*head_len))?;
-    let head = rest
-        .get(..head_len)
-        .ok_or_else(|| anyhow!("head runs past the body"))?;
+    ensure!(actual_body_len >= 8, "no head length");
+    let head_len_bytes = bytes
+        .read_range(HEADER_LEN, 8)
+        .with_context(|| format!("read head length of {}", path.display()))?;
+    let head_len = usize::try_from(u64::from_le_bytes(
+        head_len_bytes[..8].try_into().expect("8 bytes"),
+    ))?;
+    ensure!(head_len <= actual_body_len - 8, "head runs past the body");
+    let head = bytes
+        .read_range(HEADER_LEN + 8, head_len)
+        .with_context(|| format!("read head of {}", path.display()))?;
+    ensure!(
+        compiler::content_fingerprint(&[&head]) == head_digest,
+        "head digest mismatch"
+    );
     let blobs_start = HEADER_LEN + 8 + head_len;
     let blobs_len = bytes.len() - blobs_start;
     let Head {
         mut frontend,
         tables,
-    } = bincode::deserialize(head).context("decode runtime artifact head")?;
+    } = bincode::deserialize(&head).context("decode runtime artifact head")?;
 
     ensure!(
         tables.len() == frontend.subtables.len(),
@@ -312,6 +347,7 @@ fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
                 start: blobs_start + usize::try_from(constructor.offset)?,
                 len: usize::try_from(end - constructor.offset)?,
                 constructor_id: constructor.constructor_id,
+                digest: Some(constructor.digest),
                 consumes_sequential_operand_bytes: constructor.consumes_sequential_operand_bytes,
             });
         }
@@ -421,8 +457,20 @@ mod tests {
         bytes[start + len / 2] ^= 0x5a;
         fs::write(&path, &bytes).unwrap();
 
+        let (_, corrupted) = read(&path).unwrap();
+        let error = corrupted.subtables["instruction"]
+            .constructors
+            .get(7)
+            .unwrap_err();
+        assert!(error.reason.contains("digest"), "{error}");
+
+        // A corrupted head byte is still caught immediately at `read()`.
+        let mut head_bad = fs::read(&path).unwrap();
+        head_bad[HEADER_LEN + 8 + 4] ^= 0x5a;
+        fs::write(&path, &head_bad).unwrap();
         let error = read(&path).unwrap_err();
         assert!(format!("{error:#}").contains("digest"), "{error:#}");
+
         let rebuilt = load_or_build_in(&spec, &dir).unwrap();
         assert_eq!(rebuilt, built);
         assert!(read(&path).is_ok(), "the rebuilt artifact is valid again");
@@ -466,13 +514,11 @@ mod tests {
         let sources = compiler::frontend_sources(&spec).unwrap();
         let path = artifact_path(&dir, &sources);
         let bytes = fs::read(&path).unwrap();
-        // Drop the last constructor's bytes and re-seal the digest, so only
-        // the range check can catch it.
+        // Drop the last constructor's bytes and update body_len (head_digest is
+        // unchanged), so only the range check can catch it.
         let mut cut = bytes[..bytes.len() - 1].to_vec();
         let body_len = (cut.len() - HEADER_LEN) as u64;
         cut[20..28].copy_from_slice(&body_len.to_le_bytes());
-        let digest = compiler::content_fingerprint(&[&cut[HEADER_LEN..]]);
-        cut[28..36].copy_from_slice(&digest.to_le_bytes());
         fs::write(&path, &cut).unwrap();
         let error = format!("{:#}", read(&path).unwrap_err());
         assert!(error.contains("outside"), "{error}");

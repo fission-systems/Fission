@@ -32,7 +32,6 @@ mod patch;
 mod pcode_diagnostics;
 mod pcode_stages;
 mod pcode_topology;
-mod quotient;
 mod raw_pcode;
 mod rust_decomp;
 #[cfg(feature = "script")]
@@ -93,7 +92,23 @@ use std::io;
 /// with no indication why. Low-confidence hits are suppressed here (kept
 /// for `info --detections`'s more exhaustive listing) since a single weak
 /// indicator isn't worth interrupting every run for.
-fn warn_if_packed_or_protected(binary: &LoadedBinary) {
+fn command_needs_packer_warning(cli: &OneShotArgs) -> bool {
+    if cli.info || cli.info_detections {
+        return true;
+    }
+    if cli.sections
+        || cli.patch.is_some()
+        || cli.hex_addr.is_some()
+        || cli.strings.is_some()
+        || cli.search.is_some()
+        || matches!(&cli.lookup, Some(LookupQuery::Types { .. }))
+    {
+        return false;
+    }
+    true
+}
+
+fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::DetectionResult {
     let detection = fission_loader::detect(binary);
     let hits: Vec<&fission_loader::Detection> = detection
         .detections
@@ -108,7 +123,7 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
         })
         .collect();
     if hits.is_empty() {
-        return;
+        return detection;
     }
     let names: Vec<String> = hits
         .iter()
@@ -133,6 +148,7 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
             "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program."
         );
     }
+    detection
 }
 
 /// Entry point for one-shot CLI mode
@@ -161,8 +177,10 @@ pub fn main() -> Result<()> {
 
 fn run() -> Result<()> {
     let parsed = parse_oneshot_args();
-    fission_core::resource_roots::validate_user_signature_dirs()
-        .map_err(|message| anyhow::anyhow!(message))?;
+    if !matches!(parsed, ParsedInvocation::ResourcesNotices { .. }) {
+        fission_core::resource_roots::validate_user_signature_dirs()
+            .map_err(|message| anyhow::anyhow!(message))?;
+    }
     match parsed {
         ParsedInvocation::ResourcesNotices { json } => {
             match crate::cli::resources::print_resources_notices(json) {
@@ -177,11 +195,14 @@ fn run() -> Result<()> {
             }
         }
         ParsedInvocation::ResourcesStatus { json, verbose } => {
-            let mut logging_options =
-                fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
-            logging_options.level = if verbose { "info" } else { "warn" }.to_string();
-            logging_options.include_span_events = verbose;
-            fission_core::logging::init_with_options(logging_options);
+            if verbose || std::env::var_os("RUST_LOG").is_some() {
+                let mut logging_options = fission_core::logging::LoggingOptions::from_config(
+                    &fission_core::CONFIG.logging,
+                );
+                logging_options.level = if verbose { "info" } else { "warn" }.to_string();
+                logging_options.include_span_events = verbose;
+                fission_core::logging::init_with_options(logging_options);
+            }
 
             if let Err(error) = crate::cli::resources::print_resources_status(json) {
                 if error
@@ -247,10 +268,9 @@ fn run() -> Result<()> {
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
-        ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
+        ParsedInvocation::Mcp(args) => crate::cli::mcp::run_mcp(args),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
-        ParsedInvocation::Quotient(args) => quotient::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fid(args) => fid::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
@@ -306,6 +326,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         flags: &args.load,
         unpack: true,
         archive_listing: false,
+        require_resources: true,
         verbose: false,
     })?
     .program()?
@@ -355,6 +376,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         reasons,
         kill: kill_total,
         oracle: oracle_totals,
+        undefined_reads,
     } = totals;
 
     if batch {
@@ -362,6 +384,10 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         for ((tier, category), n) in &counts {
             eprintln!("  {tier:<13} {category:<12} {n}");
         }
+        eprintln!(
+            "  undefined reads: {} functions on every path, {} on some paths, {} unresolved",
+            undefined_reads.every_path, undefined_reads.some_paths, undefined_reads.unresolved
+        );
         let mut top: Vec<_> = reasons.into_iter().collect();
         top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         eprintln!("most common reasons:");
@@ -407,6 +433,68 @@ pub(super) struct VerifyTotals {
     reasons: std::collections::BTreeMap<(String, String), usize>,
     kill: fission_dir::mutate::KillMatrix,
     oracle: OracleCrossTotals,
+    undefined_reads: UndefinedReadTotals,
+}
+
+/// Functions by their worst undefined read (`fission_dir::undefined_reads`).
+#[derive(Default)]
+struct UndefinedReadTotals {
+    every_path: usize,
+    some_paths: usize,
+    unresolved: usize,
+}
+
+impl UndefinedReadTotals {
+    fn add(&mut self, reads: Option<&[fission_dir::UndefinedRead]>) {
+        use fission_dir::UndefinedReach;
+        match reads.map(|reads| reads.iter().map(|read| read.reach).max()) {
+            None => self.unresolved += 1,
+            Some(Some(UndefinedReach::EveryPath)) => self.every_path += 1,
+            Some(Some(UndefinedReach::SomePaths)) => self.some_paths += 1,
+            Some(None) => {}
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.every_path += other.every_path;
+        self.some_paths += other.some_paths;
+        self.unresolved += other.unresolved;
+    }
+}
+
+/// `undefined_reads` of a `verify` row: the locals the printed text reads
+/// before anything defines them, or `null` when the check gave no answer.
+fn undefined_reads_fields(reads: Option<&[fission_dir::UndefinedRead]>) -> serde_json::Value {
+    let Some(reads) = reads else {
+        return serde_json::Value::Null;
+    };
+    reads
+        .iter()
+        .map(|read| {
+            serde_json::json!({
+                "name": read.name,
+                "reach": read.reach.as_str(),
+                "address": read.address.map(|address| format!("0x{address:x}")),
+            })
+        })
+        .collect()
+}
+
+fn undefined_reads_detail(reads: Option<&[fission_dir::UndefinedRead]>) -> String {
+    match reads {
+        None => "unresolved (the control flow did not settle)".into(),
+        Some([]) => "none".into(),
+        Some(reads) => reads
+            .iter()
+            .map(|read| match read.address {
+                Some(address) => {
+                    format!("{} ({} at 0x{address:x})", read.name, read.reach.as_str())
+                }
+                None => format!("{} ({})", read.name, read.reach.as_str()),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
 }
 
 impl VerifyTotals {
@@ -419,6 +507,7 @@ impl VerifyTotals {
         for (key, n) in other.reasons {
             *self.reasons.entry(key).or_default() += n;
         }
+        self.undefined_reads.merge(&other.undefined_reads);
     }
 }
 
@@ -464,6 +553,18 @@ pub(super) fn verify_function_value(
             ));
         }
         Ok(pair) => {
+            let reads = fission_dir::undefined_reads(&pair.hir);
+            totals.undefined_reads.add(reads.as_deref());
+            if !batch && !args.json {
+                println!(
+                    "undefined_reads: {}",
+                    undefined_reads_detail(reads.as_deref())
+                );
+            }
+            out.insert(
+                "undefined_reads".into(),
+                undefined_reads_fields(reads.as_deref()),
+            );
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
                 let report = fission_dir::diff_prehir_hir_with_return_policy(
@@ -1429,15 +1530,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let load_spec = binary
         .load_spec()
         .with_context(|| "Binary lacks load_spec")?;
-    let frontends =
-        fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-            load_spec,
-        )
-        .with_context(|| "Failed to create Sleigh frontend candidates")?;
-    let sleigh = frontends
-        .into_iter()
-        .next()
-        .with_context(|| "No suitable Sleigh frontend found")?;
+    let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec)
+        .with_context(|| "Failed to create Sleigh frontend")?;
 
     // Derive ArchInfo from Sleigh Language ID + binary format
     let lang_id = load_spec.pair.language_id.as_str();
@@ -1791,18 +1885,14 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         eprintln!("[*] Loading binary: {}", cli.binary.display());
     }
 
-    anyhow::ensure!(
-        cli.binary.exists(),
-        "binary path does not exist: {}",
-        cli.binary.display()
-    );
-
+    let needs_discovery = command_needs_function_discovery(cli);
     let program = match load::load_program(&load::LoadRequest {
         path: &cli.binary,
         flags: &cli.load_flags(),
         // `patch` edits the file's own bytes, so it always sees them as they are.
         unpack: !cli.no_unpack && cli.patch.is_none(),
         archive_listing: cli.info,
+        require_resources: needs_discovery,
         verbose: cli.verbose,
     })? {
         load::Loaded::Program(program) => *program,
@@ -1837,7 +1927,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // hex, bytes/text search (without xrefs), patches, or preloaded types skip
     // discovery, and plain `disasm --addr` skips it on languages without a
     // low-bit code mode (#1724).
-    if !command_needs_function_discovery(cli) {
+    if !needs_discovery {
         if cli.verbose {
             eprintln!(
                 "[*] SLEIGH function discovery: skipped (command operates without discovered function table)"
@@ -1879,7 +1969,8 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // name reaches all of them from here and nowhere else.
     load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
 
-    warn_if_packed_or_protected(&binary);
+    let cached_detection =
+        command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary));
 
     if cli.info {
         return Ok(print_binary_info(
@@ -1890,6 +1981,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             cli.info_detections,
             cli.info_identity,
             cli.info_xrefs,
+            cached_detection.as_ref(),
         )?);
     }
 
