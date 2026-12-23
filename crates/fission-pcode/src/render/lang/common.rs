@@ -265,59 +265,62 @@ pub(crate) fn c_type_name_scalar(name: &str, env: &TypeEnv) -> Option<Scalar> {
 /// Non-C emitters are scalar-only. Include typed lvalues, not just reads,
 /// since a vector store may have no typed expression on its address path.
 pub(super) fn function_has_vector_types(function: &HirFunction) -> bool {
-    fn lvalue_has_vector(lhs: &HirLValue) -> bool {
+    function_has_type(function, &NirType::contains_vector)
+}
+
+/// Whether any declaration, lvalue or expression of `function` has a type
+/// `has` accepts.
+pub(super) fn function_has_type(function: &HirFunction, has: &dyn Fn(&NirType) -> bool) -> bool {
+    fn lvalue_has(lhs: &HirLValue, has: &dyn Fn(&NirType) -> bool) -> bool {
         match lhs {
             HirLValue::Var(_) => false,
             HirLValue::Deref { ty, .. }
             | HirLValue::FieldAccess { ty, .. }
-            | HirLValue::Index { elem_ty: ty, .. } => ty.contains_vector(),
+            | HirLValue::Index { elem_ty: ty, .. } => has(ty),
         }
     }
-    fn stmts_have_vector_lvalue(stmts: &[HirStmt]) -> bool {
+    fn stmts_have(stmts: &[HirStmt], has: &dyn Fn(&NirType) -> bool) -> bool {
         stmts.iter().any(|stmt| match stmt {
-            HirStmt::Assign { lhs, .. } => lvalue_has_vector(lhs),
+            HirStmt::Assign { lhs, .. } => lvalue_has(lhs, has),
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                stmts_have_vector_lvalue(body)
+                stmts_have(body, has)
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
-            } => stmts_have_vector_lvalue(then_body) || stmts_have_vector_lvalue(else_body),
+            } => stmts_have(then_body, has) || stmts_have(else_body, has),
             HirStmt::Switch { cases, default, .. } => {
-                cases
-                    .iter()
-                    .any(|case| stmts_have_vector_lvalue(&case.body))
-                    || stmts_have_vector_lvalue(default)
+                cases.iter().any(|case| stmts_have(&case.body, has)) || stmts_have(default, has)
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 init.as_ref()
-                    .is_some_and(|s| stmts_have_vector_lvalue(std::slice::from_ref(&**s)))
+                    .is_some_and(|s| stmts_have(std::slice::from_ref(&**s), has))
                     || update
                         .as_ref()
-                        .is_some_and(|s| stmts_have_vector_lvalue(std::slice::from_ref(&**s)))
-                    || stmts_have_vector_lvalue(body)
+                        .is_some_and(|s| stmts_have(std::slice::from_ref(&**s), has))
+                    || stmts_have(body, has)
             }
             _ => false,
         })
     }
-    if function.return_type.contains_vector()
+    if has(&function.return_type)
         || function
             .params
             .iter()
             .chain(&function.locals)
-            .any(|b| b.ty.contains_vector())
-        || stmts_have_vector_lvalue(&function.body)
+            .any(|b| has(&b.ty))
+        || stmts_have(&function.body, has)
     {
         return true;
     }
-    let mut vector = false;
+    let mut found = false;
     for_each_expr_in_function(function, &mut |expr| {
-        vector |= fission_midend_core::expr_type(expr).contains_vector();
+        found |= has(&fission_midend_core::expr_type(expr));
     });
-    vector
+    found
 }
 
 /// Visit every expression in the body and the local initializers, outer

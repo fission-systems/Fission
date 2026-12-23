@@ -525,7 +525,9 @@ vpermr vector: vpermr 5, 2, 3, 4
 vprtybd vector: vprtybd 5, 3
 vprtybq vector: vprtybq 5, 3
 vprtybw vector: vprtybw 5, 3
-vrldmi vector: vrldmi 5, 2, 3
+# vrldmi is not compared: QEMU 8.2.2 gives it the vector expansion of vrldnm, which drops the
+# insert, when the host has AVX-512VL, and the correct helper otherwise (do_vrlmi,
+# target/ppc/translate/vmx-impl.c.inc). risc_isa_semantics holds it against the ISA.
 vrldnm vector: vrldnm 5, 2, 3
 vrlwmi vector: vrlwmi 5, 2, 3
 vrlwnm vector: vrlwnm 5, 2, 3
