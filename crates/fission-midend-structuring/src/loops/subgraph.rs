@@ -16,7 +16,7 @@ use crate::conditionals::try_lower_if_else;
 use crate::conditionals::try_lower_short_circuit_if;
 use crate::graph::capture_structuring_failure;
 use crate::helpers::block_label;
-use crate::helpers::recovered_switch_case_values;
+use crate::helpers::{goto_cases, recovered_switch_case_values};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 use crate::switch::try_lower_switch;
@@ -662,13 +662,7 @@ pub(super) fn lower_loop_body_subgraph_unguarded(
                 // Switch inside loop body: emit as switch with gotos, rewrite pass will clean
                 let (case_values, _used_proof_payload) =
                     recovered_switch_case_values(&targets, default_target, min_val, proof.as_ref());
-                let cases = case_values
-                    .into_iter()
-                    .map(|(value, target)| PreHirSwitchCase {
-                        values: vec![value],
-                        body: std::rc::Rc::new(vec![PreHirStmt::Goto(block_label(target))]),
-                    })
-                    .collect();
+                let cases = goto_cases(case_values);
                 result_stmts.push(PreHirStmt::Switch {
                     origin,
                     expr,

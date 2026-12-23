@@ -66,6 +66,30 @@ pub(super) struct NarrowRelativeEntry {
     pub scale: u64,
 }
 
+impl NarrowRelativeEntry {
+    /// The address one entry names: `base + ext(entry) * scale`.
+    pub fn target(&self, raw: &[u8], little_endian: bool, base: u64) -> Option<u64> {
+        let value = match *raw {
+            [byte] if self.signed => i64::from(byte as i8),
+            [byte] => i64::from(byte),
+            [first, second] => {
+                let half = if little_endian {
+                    u16::from_le_bytes([first, second])
+                } else {
+                    u16::from_be_bytes([first, second])
+                };
+                if self.signed {
+                    i64::from(half as i16)
+                } else {
+                    i64::from(half)
+                }
+            }
+            _ => return None,
+        };
+        base.checked_add_signed(value.checked_mul(i64::try_from(self.scale).ok()?)?)
+    }
+}
+
 /// Try to recover `(discriminant_expr, min_val)` from a jump-table load.
 ///
 /// - `switch_expr` — the HIR expression lowered from the `BranchInd` input.
@@ -805,6 +829,20 @@ mod tests {
                 scale: 4,
             })
         );
+    }
+
+    #[test]
+    fn a_narrow_entry_is_a_scaled_offset_from_the_base() {
+        let entry = |width, signed| NarrowRelativeEntry {
+            width,
+            signed,
+            scale: 4,
+        };
+        assert_eq!(entry(1, false).target(&[0xfe], true, 0x1000), Some(0x13f8));
+        assert_eq!(entry(1, true).target(&[0xfe], true, 0x1000), Some(0x0ff8));
+        assert_eq!(entry(2, false).target(&[1, 2], true, 0x1000), Some(0x1804));
+        assert_eq!(entry(2, false).target(&[1, 2], false, 0x1000), Some(0x1408));
+        assert_eq!(entry(4, false).target(&[0; 4], true, 0x1000), None);
     }
 
     // The table reader decodes 4- and 8-byte entries; it must not take a

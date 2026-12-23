@@ -971,7 +971,9 @@ fn reconstruct_sese_final_body_impl(
     use crate::graph::{
         BlockOwnership, StructureEdgeFlags, StructureGraph, StructureNode, surface_structure_graph,
     };
-    use crate::helpers::{block_label, ordinal_goto_cases, recovered_switch_case_values};
+    use crate::helpers::{
+        block_label, goto_cases, ordinal_goto_cases, recovered_switch_case_values,
+    };
     use crate::linear_types::LoweredTerminator;
     use crate::regions::EmitReadyDecision;
     use fission_midend_prehir::PreHirSwitchCase;
@@ -1235,44 +1237,34 @@ fn reconstruct_sese_final_body_impl(
             } => {
                 let cases: Vec<PreHirSwitchCase> = if let Some(proof) = proof.as_ref() {
                     if EmitReadyDecision::from_dispatcher_proof(Some(proof)).emit_ready {
-                        proof
-                            .recovered_cases
-                            .iter()
-                            .filter(|(_, target)| Some(*target) != default_target)
-                            .map(|(value, target)| PreHirSwitchCase {
-                                values: vec![*value],
-                                body: std::rc::Rc::new(vec![PreHirStmt::Goto(block_label(
-                                    *target,
-                                ))]),
-                            })
-                            .collect()
+                        goto_cases(
+                            proof
+                                .recovered_cases
+                                .iter()
+                                .copied()
+                                .filter(|(_, target)| Some(*target) != default_target),
+                        )
                     } else {
-                        recovered_switch_case_values(&targets, default_target, min_val, Some(proof))
-                            .0
-                            .into_iter()
-                            .map(|(value, target)| PreHirSwitchCase {
-                                values: vec![value],
-                                body: std::rc::Rc::new(vec![PreHirStmt::Goto(block_label(target))]),
-                            })
-                            .collect()
+                        goto_cases(
+                            recovered_switch_case_values(
+                                &targets,
+                                default_target,
+                                min_val,
+                                Some(proof),
+                            )
+                            .0,
+                        )
                     }
                 } else if let Some(parsed) =
                     crate::switch::parse_switch_chain(host, idx).ok().flatten()
                 {
-                    parsed
-                        .cases
-                        .into_iter()
-                        .filter(|(_, block_idx)| {
-                            let target = host.block_target_key(*block_idx);
-                            Some(target) != default_target
-                        })
-                        .map(|(value, block_idx)| PreHirSwitchCase {
-                            values: vec![value],
-                            body: std::rc::Rc::new(vec![PreHirStmt::Goto(block_label(
-                                host.block_target_key(block_idx),
-                            ))]),
-                        })
-                        .collect()
+                    goto_cases(
+                        parsed
+                            .cases
+                            .into_iter()
+                            .map(|(value, block_idx)| (value, host.block_target_key(block_idx)))
+                            .filter(|(_, target)| Some(*target) != default_target),
+                    )
                 } else {
                     ordinal_goto_cases(&targets, default_target, min_val)
                 };

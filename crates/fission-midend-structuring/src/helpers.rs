@@ -27,9 +27,9 @@ pub fn recovered_switch_case_values(
     min_val: i64,
     proof: Option<&DispatcherProofUnit>,
 ) -> (Vec<(i64, u64)>, bool) {
-    if let Some(proof) = proof
-        && proof_supports_direct_emit(proof)
-    {
+    // What the proof lists is the dispatch's own labels, complete or not.
+    // Numbering the successors instead would name values no table gave.
+    if let Some(proof) = proof {
         let recovered = proof
             .recovered_cases
             .iter()
@@ -37,7 +37,7 @@ pub fn recovered_switch_case_values(
             .filter(|(_, target)| Some(*target) != default_target)
             .collect::<Vec<_>>();
         if !recovered.is_empty() {
-            return (recovered, true);
+            return (recovered, proof_supports_direct_emit(proof));
         }
     }
 
@@ -64,14 +64,21 @@ pub fn ordinal_goto_cases(
     default_target: Option<u64>,
     min_val: i64,
 ) -> Vec<PreHirSwitchCase> {
-    recovered_switch_case_values(targets, default_target, min_val, None)
-        .0
+    goto_cases(recovered_switch_case_values(targets, default_target, min_val, None).0)
+}
+
+/// One `case a: case b: goto target;` arm per target, holding every label that
+/// leads to it. A jump table names a block once for each of its entries.
+pub fn goto_cases(labels: impl IntoIterator<Item = (i64, u64)>) -> Vec<PreHirSwitchCase> {
+    let mut cases = labels
         .into_iter()
         .map(|(value, target)| PreHirSwitchCase {
             values: vec![value],
             body: std::rc::Rc::new(vec![PreHirStmt::Goto(block_label(target))]),
         })
-        .collect()
+        .collect();
+    merge_equivalent_switch_cases(&mut cases);
+    cases
 }
 
 pub fn proof_supports_direct_emit(proof: &DispatcherProofUnit) -> bool {
@@ -282,6 +289,13 @@ mod tests {
     }
 
     /// Labels start at the recovered minimum, not at zero.
+    #[test]
+    fn entries_of_one_block_share_an_arm() {
+        let cases = goto_cases([(0, 0x20), (1, 0x10), (2, 0x20)]);
+        let labels: Vec<_> = cases.iter().map(|case| case.values.clone()).collect();
+        assert_eq!(labels, [vec![0, 2], vec![1]]);
+    }
+
     #[test]
     fn ordinals_are_offset_by_the_minimum_selector_value() {
         let cases = ordinal_goto_cases(&[0x10, 0x99, 0x20], Some(0x99), 5);

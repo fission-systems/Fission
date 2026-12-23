@@ -1,7 +1,7 @@
 //! Orphan-goto repair free functions (Ghidra `ruleBlockGoto` analog).
 
 use crate::cleanup::{finalize_structured_body, has_orphan_goto_labels, orphan_goto_labels};
-use crate::helpers::{block_label, recovered_switch_case_values};
+use crate::helpers::{block_label, goto_cases, recovered_switch_case_values};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 use fission_midend_core::ir::MlilPreviewError;
@@ -115,13 +115,7 @@ pub fn emit_orphan_target_block(
         } => {
             let (case_values, _) =
                 recovered_switch_case_values(&targets, default_target, min_val, proof.as_ref());
-            let cases = case_values
-                .into_iter()
-                .map(|(value, target)| PreHirSwitchCase {
-                    values: vec![value],
-                    body: std::rc::Rc::new(vec![PreHirStmt::Goto(block_label(target))]),
-                })
-                .collect();
+            let cases = goto_cases(case_values);
             let default_body = default_target
                 .map(block_label)
                 .map(PreHirStmt::Goto)
