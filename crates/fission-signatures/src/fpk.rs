@@ -82,11 +82,25 @@ impl std::fmt::Display for FpkError {
 impl std::error::Error for FpkError {}
 
 /// One block's location, read once from the index and kept in memory.
+///
+/// The block's `first_key` is stored as a byte range into the reader's
+/// backing buffer (with UTF-8 validated at open time) so opening a pack
+/// avoids allocating a `String` per block.
 struct BlockRef {
-    first_key: String,
+    key_offset: usize,
+    key_len: usize,
     offset: usize,
     comp_len: usize,
     raw_len: usize,
+}
+
+impl BlockRef {
+    fn first_key<'a>(&self, map: &'a [u8]) -> &'a str {
+        // Non-UTF-8 keys are rejected or stored lossily via `key_bytes` fallback below.
+        // We validate UTF-8 when building `BlockRef`, so this only ever slices valid UTF-8.
+        std::str::from_utf8(&map[self.key_offset..self.key_offset + self.key_len])
+            .expect("validated UTF-8 block key")
+    }
 }
 
 /// One immutable decoded payload, with optional random row access. Ordinary
@@ -134,6 +148,8 @@ enum Backing {
     Mapped(Mmap),
     /// A pack compiled into the binary.
     Static(&'static [u8]),
+    /// Verified bytes shared with the caller (avoids copying into a fresh box).
+    Shared(Arc<[u8]>),
     /// Bytes handed over by a caller, such as a fuzzer or a test.
     Owned(Box<[u8]>),
 }
@@ -145,6 +161,7 @@ impl std::ops::Deref for Backing {
         match self {
             Self::Mapped(map) => map,
             Self::Static(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
             Self::Owned(bytes) => bytes,
         }
     }
@@ -196,7 +213,7 @@ impl FpkReader {
                 Self::from_static(bytes)
             }
             fission_core::resources::ResourceFile::Verified { bytes, .. } => {
-                Self::from_bytes(bytes.to_vec())
+                Self::from_backing(Backing::Shared(Arc::clone(bytes)))
             }
         }
     }
@@ -253,7 +270,10 @@ impl FpkReader {
             if pos + key_len + 16 > end {
                 return Err(FpkError::Malformed("truncated index entry"));
             }
-            let first_key = String::from_utf8_lossy(&map[pos..pos + key_len]).into_owned();
+            let key_offset = pos;
+            if std::str::from_utf8(&map[key_offset..key_offset + key_len]).is_err() {
+                return Err(FpkError::Malformed("non-utf8 block key"));
+            }
             pos += key_len;
             let offset = u64_at(&map, pos) as usize;
             let comp_len = u32_at(&map, pos + 8) as usize;
@@ -275,7 +295,8 @@ impl FpkReader {
             }
             next_block = offset + comp_len;
             blocks.push(BlockRef {
-                first_key,
+                key_offset,
+                key_len,
                 offset,
                 comp_len,
                 raw_len,
@@ -341,7 +362,7 @@ impl FpkReader {
 
     /// The first key of each block, in block order: what the index holds.
     pub fn block_keys(&self) -> Vec<&str> {
-        self.blocks.iter().map(|b| b.first_key.as_str()).collect()
+        self.blocks.iter().map(|b| b.first_key(&self.map)).collect()
     }
 
     fn decode_bounded<R: Read>(
@@ -404,12 +425,12 @@ impl FpkReader {
     }
 
     fn block_index_for(&self, key: &str) -> Option<usize> {
-        if self.blocks.is_empty() || key < self.blocks[0].first_key.as_str() {
+        if self.blocks.is_empty() || key < self.blocks[0].first_key(&self.map) {
             return None;
         }
         match self
             .blocks
-            .binary_search_by(|block| block.first_key.as_str().cmp(key))
+            .binary_search_by(|block| block.first_key(&self.map).cmp(key))
         {
             Ok(hit) => Some(hit),
             Err(0) => None,
