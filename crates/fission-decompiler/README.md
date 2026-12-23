@@ -25,6 +25,7 @@ import IR types through `fission_decompiler::`. Its own modules:
 | `fid` | Function ID: `FidIdentifier` matches decoded function bytes against FID databases; `fid::build::FidDatabaseBuilder` writes a database from object files and archives |
 | `similarity` | fuzzy function similarity: feature extraction, `SimilarityCorpus`, `SimilarityIndex` |
 | `disasm` | whole-function raw disassembly (`disassemble_function`) |
+| `vm` | experimental VM handler semantic extraction and CFG-bytecode devirtualization slice (no CLI surface yet) |
 
 `src/bin/export_call_param_rules.rs` writes the name-keyed call parameter
 rules to JSON offline, one file per pointer width. The worker binaries `fission_preview_worker` and
