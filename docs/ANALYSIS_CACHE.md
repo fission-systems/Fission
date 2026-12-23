@@ -9,7 +9,7 @@ The cache changes how long a command takes. It does not change what a command
 prints to standard output: an answer is served only under a key that covers
 everything it was computed from, and what cannot be covered turns the cache
 off ([below](#when-the-cache-is-off)). The decision and what it costs:
-[ADR 0038](adr/0038-persistent-analysis-cache.md).
+[ADR 0039](adr/0039-persistent-analysis-cache.md).
 
 ```bash
 fission_cli decomp app.exe --all --json       # renders every function

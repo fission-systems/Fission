@@ -1,4 +1,4 @@
-# ADR 0038: Derived analysis results are kept between runs, under a key that covers everything they depend on
+# ADR 0039: Derived analysis results are kept between runs, under a key that covers everything they depend on
 
 **Status:** Proposed
 **Last verified:** 2026-12-21
