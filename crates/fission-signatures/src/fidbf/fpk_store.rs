@@ -594,7 +594,7 @@ pub struct LazyFidDatabase {
     candidates: MatchCandidateCache,
     functions: FpkReader,
     libraries: Vec<FidbfLibrary>,
-    relations: Option<FpkReader>,
+    relations_path: std::path::PathBuf,
     relation_index: OnceLock<LazyRelationIndex>,
     source_path: String,
 }
@@ -644,28 +644,68 @@ struct LazyRelationIndex {
     superior: HashSet<u64>,
 }
 
+/// Result of opening a packed FID database when filtering by language up front.
+pub(crate) enum OpenFidOutcome {
+    Opened(LazyFidDatabase),
+    SkippedLanguage,
+    Unavailable,
+}
+
 impl LazyFidDatabase {
     /// Open the tables beside `path`, or `None` when they are not all present.
     pub fn open(path: &Path) -> Option<Self> {
-        let stem = path.file_stem()?.to_str()?;
+        match Self::open_for_language(path, None) {
+            OpenFidOutcome::Opened(db) => Some(db),
+            OpenFidOutcome::SkippedLanguage | OpenFidOutcome::Unavailable => None,
+        }
+    }
+
+    /// Open `lib.fpk` first and skip opening/mmapping `fn.fpk` when the library
+    /// table has no row for `language_id` (and `fn.fpk` exists, so behavior
+    /// matches `open` + `has_language` identically). `rel.fpk` is opened lazily
+    /// only if [`Self::relation_index`] is ever queried.
+    pub(crate) fn open_for_language(path: &Path, language_id: Option<&str>) -> OpenFidOutcome {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return OpenFidOutcome::Unavailable;
+        };
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let table = |suffix: &str| dir.join(format!("{stem}.{suffix}.fpk"));
-        let functions = FpkReader::open(&table("fn")).ok()?;
-        if !functions.has_hash_index() {
-            return None;
-        }
-        let libraries_reader = FpkReader::open(&table("lib")).ok()?;
-        let mut libraries = Vec::new();
-        for line in libraries_reader.read_all().ok()? {
+        let Ok(libraries_reader) = FpkReader::open(&table("lib")) else {
+            return OpenFidOutcome::Unavailable;
+        };
+        let Ok(lib_lines) = libraries_reader.read_all() else {
+            return OpenFidOutcome::Unavailable;
+        };
+        let mut libraries = Vec::with_capacity(lib_lines.len());
+        for line in lib_lines {
             if let Some(library) = decode_library(&line) {
                 libraries.push(library);
             }
         }
-        Some(Self {
+        let fn_path = table("fn");
+        if let Some(id) = language_id {
+            let matches = libraries
+                .iter()
+                .any(|l| l.language_id.is_empty() || l.language_id == id);
+            if !matches {
+                return if fn_path.is_file() {
+                    OpenFidOutcome::SkippedLanguage
+                } else {
+                    OpenFidOutcome::Unavailable
+                };
+            }
+        }
+        let Ok(functions) = FpkReader::open(&fn_path) else {
+            return OpenFidOutcome::Unavailable;
+        };
+        if !functions.has_hash_index() {
+            return OpenFidOutcome::Unavailable;
+        }
+        OpenFidOutcome::Opened(Self {
             candidates: MatchCandidateCache::default(),
             functions,
             libraries,
-            relations: FpkReader::open(&table("rel")).ok(),
+            relations_path: table("rel"),
             relation_index: OnceLock::new(),
             source_path: path.display().to_string(),
         })
@@ -709,7 +749,7 @@ impl LazyFidDatabase {
     fn relation_index(&self) -> &LazyRelationIndex {
         self.relation_index.get_or_init(|| {
             let mut index = LazyRelationIndex::default();
-            let Some(reader) = self.relations.as_ref() else {
+            let Ok(reader) = FpkReader::open(&self.relations_path) else {
                 return index;
             };
             let Ok(records) = reader.read_all() else {

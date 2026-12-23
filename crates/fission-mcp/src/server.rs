@@ -589,21 +589,23 @@ impl<R: ToolRunner> Server<R> {
         output: impl Write + Send,
     ) -> Result<()> {
         let limits = limits.normalized();
-        let capabilities = self.capabilities();
+        let resource_list = self.runner.resources();
+        let template_list = self.runner.resource_templates();
+        let prompt_list = self.runner.prompts();
+        let has_resources = !resource_list.is_empty() || !template_list.is_empty();
+        let has_prompts = !prompt_list.is_empty();
+        let capabilities = ServerCapabilities {
+            tools: true,
+            resources: has_resources,
+            prompts: has_prompts,
+            completions: has_resources || has_prompts,
+            logging: true,
+            tasks: true,
+        };
         let cached = CachedLists {
-            resources: self
-                .runner
-                .resources()
-                .iter()
-                .map(|r| r.to_json())
-                .collect(),
-            templates: self
-                .runner
-                .resource_templates()
-                .iter()
-                .map(|t| t.to_json())
-                .collect(),
-            prompts: self.runner.prompts().iter().map(|p| p.to_json()).collect(),
+            resources: resource_list.iter().map(|r| r.to_json()).collect(),
+            templates: template_list.iter().map(|t| t.to_json()).collect(),
+            prompts: prompt_list.iter().map(|p| p.to_json()).collect(),
         };
         let protocol = Protocol {
             info: self.info.clone(),

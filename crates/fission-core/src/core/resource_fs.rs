@@ -230,7 +230,16 @@ pub fn is_dir(path: impl AsRef<Path>) -> bool {
 /// [`Path::exists`].
 #[must_use]
 pub fn exists(path: impl AsRef<Path>) -> bool {
-    is_file(&path) || is_dir(&path)
+    let path = path.as_ref();
+    if !is_in_memory(path) {
+        return path.exists();
+    }
+    let path = normalize(path);
+    let mounts = mounts();
+    match mount_for(&mounts, &path) {
+        Some(i) => mounts[i].files.contains_key(&path) || mounts[i].dirs.contains(&path),
+        None => path.exists(),
+    }
 }
 
 /// The entries of a directory as full paths, in path order. (`std::fs`
@@ -287,6 +296,19 @@ pub fn modified(path: impl AsRef<Path>) -> io::Result<SystemTime> {
     } else {
         Err(not_found(path))
     }
+}
+
+/// The length in bytes and modification time of a file from a single `metadata` call.
+pub fn len_and_modified(path: impl AsRef<Path>) -> io::Result<(u64, Option<SystemTime>)> {
+    let path = path.as_ref();
+    if !is_in_memory(path) {
+        let meta = std::fs::metadata(path)?;
+        return Ok((meta.len(), meta.modified().ok()));
+    }
+    Ok((
+        read_shared(path)?.len() as u64,
+        Some(SystemTime::UNIX_EPOCH),
+    ))
 }
 
 /// The length in bytes of a file ([`std::fs::Metadata::len`]).

@@ -54,7 +54,7 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
 /// CI jobs `change_plan.py` can select that preflight does not reproduce,
 /// with the reason. Listed after the table so a green preflight is not read
 /// as a green CI.
-const NOT_LOCAL: [(&str, &str); 22] = [
+const NOT_LOCAL: [(&str, &str); 23] = [
     ("run_doc_checks", "Documentation examples and schemas"),
     ("run_replay_checks", "Native fixture replay and Python port"),
     (
@@ -84,6 +84,7 @@ const NOT_LOCAL: [(&str, &str); 22] = [
     ("run_advisories", "Advisory scans (non-blocking)"),
     ("run_native_diff", "Native differential (pre-merge lane)"),
     ("run_decode_diff", "Decode differential (pre-merge lane)"),
+    ("run_qemu_diff", "QEMU differential (pre-merge lane)"),
     ("run_single_binary", "Single-binary gate"),
     ("run_release_cli", "Release CLI build (Linux, shared)"),
 ];
@@ -588,6 +589,17 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         .in_ci(CI_WORKFLOW, "Owner boundary scan (ADR 0008 / 0011 / 0012)");
         owner.requires = Some("rg");
         checks.push(owner);
+        checks.push(
+            Check::new(
+                "x86-register-literals",
+                "python3",
+                &["scripts/test/x86_fallback_literals.py"],
+            )
+            .in_ci(
+                CI_WORKFLOW,
+                "x86 register literal ratchet (zero x86 fallback)",
+            ),
+        );
         checks.push(
             Check::new(
                 "resource-path-literals",
@@ -1547,6 +1559,7 @@ mod tests {
                 "pass-gate-patterns",
                 "max-structuring-passes",
                 "owner-boundaries",
+                "x86-register-literals",
                 "resource-path-literals",
                 "phase-spec-anchors",
                 "targeted-tests",
@@ -1994,7 +2007,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 24, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 25, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

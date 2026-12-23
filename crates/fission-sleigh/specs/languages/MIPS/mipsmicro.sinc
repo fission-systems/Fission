@@ -736,24 +736,13 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 :cvt.l.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b00000100 {
     rm_tmp:1 = fcsr[0,2]; 
     fs_tmp:4 = mic_fs:4;
-    fs_cvt_tmp:4 = 0;
-    if (rm_tmp == 0) goto <do_round>;
-      fs_cvt_tmp = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fs_cvt_tmp = round(fs_tmp); # round returns a float
-    <done>
+    fs_cvt_tmp:4 = round_to_integral(fs_tmp, rm_tmp);
     mic_ftD_5 = trunc(fs_cvt_tmp);
 }
 
 :cvt.l.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b00000100 {
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fd_tmp:8 = floor(mic_fsD); # RM is 1, no rounding
-      goto <done>;
-    <do_round>
-      fd_tmp = round(mic_fsD);
-    <done>
+    fd_tmp:8 = round_to_integral(mic_fsD, rm_tmp);
     mic_ftD_5 = trunc(fd_tmp);
 }
 
@@ -776,25 +765,14 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 :cvt.w.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b00100100 {
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
     fs_tmp:4 = mic_fs:4;
-    fs_cvt_tmp:4 = 0;
-    if (rm_tmp == 0) goto <do_round>;
-      fs_cvt_tmp = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fs_cvt_tmp = round(fs_tmp); # round returns a float
-    <done>
+    fs_cvt_tmp:4 = round_to_integral(fs_tmp, rm_tmp);
     fd_tmp:4 = trunc(fs_cvt_tmp);
     mic_ft_5 = zext(fd_tmp); # trunc returns an integer
 }
 
 :cvt.w.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_fsD ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b00100100 {
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      fs_tmp:8 = floor(mic_fsD); # RM is 1, no rounding
-      goto <done>;
-    <do_round>
-      fs_tmp = round(mic_fsD);
-    <done>
+    fs_tmp:8 = round_to_integral(mic_fsD, rm_tmp);
     fd_tmp:4 = trunc(fs_tmp);
     mic_ft_5 = zext(fd_tmp); # In 64-bit FPUs, fd might be 64-bits, so need to set top half to something
 }
@@ -850,7 +828,8 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 :floor.w.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b00101100 {
     fs_tmp:4 = mic_fs:4;
     fd_tmp:4 = floor(fs_tmp); # returns a float
-    mic_ft_5 = trunc(fd_tmp);  # converts float to int
+    fd_int:4 = trunc(fd_tmp);
+    mic_ft_5 = zext(fd_int);
 }
 
 :floor.w.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_fsD ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b00101100 {
@@ -1237,22 +1216,23 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 }
 
 :round.l.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b11001100 {
-    fd_tmp:4 = round(mic_fs:4); # round returns a float of the same size are the arg
+    fd_tmp:4 = roundeven(mic_fs:4); # round returns a float of the same size are the arg
     mic_ftD_5 = trunc(fd_tmp);     # trunc converts to any size integer
 }
 
 :round.l.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b11001100 {
-    fsD_tmp:8 = round(mic_fsD);
+    fsD_tmp:8 = roundeven(mic_fsD);
     mic_ftD_5 = trunc(fsD_tmp);
 }
 
 :round.w.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b11101100 {
-    fd_tmp:4 = round(mic_fs:4);
-    mic_ft_5 = trunc(fd_tmp);
+    fd_tmp:4 = roundeven(mic_fs:4);
+    fd_int:4 = trunc(fd_tmp);
+    mic_ft_5 = zext(fd_int);
 }
 
 :round.w.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_fsD ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b11101100 {
-    fdD_tmp:8 = round(mic_fsD); # round returns a float, not an int
+    fdD_tmp:8 = roundeven(mic_fsD); # round returns a float, not an int
     fd_tmp:4 = trunc(fdD_tmp); # We need only a 32-bit integer
     mic_ft_5 = zext(fd_tmp); # But fill the top half with 0s if we have a 64-bit FPU
 }
@@ -1601,8 +1581,8 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 	<done>
 }
 
-:trunk.l.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b10001100 {
-    mic_ft_5 = trunc(mic_fs:4);
+:trunk.l.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b10001100 {
+    mic_ftD_5 = trunc(mic_fs:4);
 }
 
 :trunk.l.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b10001100 {
@@ -3702,28 +3682,15 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 }
 
 :rint.S mic_fd, mic_fs_5				is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs_5 & mic_fd ; micb_fd=0 & micb_fmt9=0 & micb_fxf5=0b000100000 {
-    # floating point round to integral floating point
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    fs_tmp:4 = mic_fs_5:4;
-    fs_cvt_tmp:4 = 0;
-    if (rm_tmp == 0) goto <do_round>;
-      fs_cvt_tmp = floor(fs_tmp); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      fs_cvt_tmp = round(fs_tmp); # round returns a float
-    <done>
-    mic_fd = zext(fs_cvt_tmp);
+    fd_tmp:4 = round_to_integral(mic_fs_5:4, rm_tmp);
+    mic_fd = zext(fd_tmp);
 }
 
 :rint.D mic_fd, mic_fs_5				is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & REL6=1 & mic_fs_5 & mic_fd & mic_fsD_5 & mic_fdD; micb_fd=0 & micb_fmt9=1 & micb_fxf5=0b000100000 {
-    # floating point round to integral floating point
     rm_tmp:1 = fcsr[0,2]; # Get RM rounding mode bits
-    if (rm_tmp == 0) goto <do_round>;
-      mic_fdD = floor(mic_fsD_5); # RM is 1, no rounding, and floor returns a float
-      goto <done>;
-    <do_round>
-      mic_fdD = round(mic_fsD_5); # round returns a float
-    <done>
+    fd_tmp:8 = round_to_integral(mic_fsD_5, rm_tmp);
+    mic_fdD = fd_tmp;
 }
 
 :scx RT5L, EXT_CODE9E(mic_base0)		is ISA_MODE=1 & RELP=0 & mic_op=0b011000 & REL6=1 & RT5L & mic_base0 ; micb_func12=0b1001 & micb_sub9=0b000 & EXT_CODE9E {

@@ -1,7 +1,7 @@
 use crate::HashSet;
 use crate::prelude::*;
 
-fn is_rescue_candidate_name(name: &str) -> bool {
+fn is_rescue_candidate_name(name: &str, names: &AbiRegisterNames) -> bool {
     if name.starts_with("iVar")
         || name.starts_with("uVar")
         || name.starts_with("bVar")
@@ -33,7 +33,9 @@ fn is_rescue_candidate_name(name: &str) -> bool {
         // through a surfaced slot alias used a name nothing declared.
         true
     } else if name.starts_with('r') || name.starts_with('e') {
-        name != "reg" && name != "rsp" && name != "rbp" && name != "esp" && name != "ebp"
+        // An architectural register, but not the stack or frame pointer,
+        // which address the frame rather than hold a value.
+        name != "reg" && !names.is_stack_or_frame_pointer(name)
     } else {
         false
     }
@@ -112,7 +114,7 @@ pub fn rescue_undeclared_bindings(func: &mut PreHirFunction) -> bool {
         .into_iter()
         .filter(|name| !declared.contains(name.as_str()))
         .filter(|name| !global_names.contains(name.as_str()))
-        .filter(|name| is_rescue_candidate_name(name))
+        .filter(|name| is_rescue_candidate_name(name, &func.abi_register_names))
         .collect::<Vec<_>>();
     undeclared_candidates.sort_unstable();
 

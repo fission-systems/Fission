@@ -157,8 +157,12 @@ fn rewrite_presentation_condition_form(expr: &mut HirExpr, globals: &HashSet<Str
                 ..
             } = inner.as_ref()
             {
-                *expr = inner2.as_ref().clone();
-                return true;
+                // `!!e == e` only when `e` is itself Boolean. For an integer
+                // `x`, `!!x` is 0/1, not `x` (e.g. `!!2 == 1`, not 2).
+                if matches!(expr_result_type(inner2), NirType::Bool) {
+                    *expr = inner2.as_ref().clone();
+                    return true;
+                }
             }
             // De Morgan's: `!(A && B)` → `!A || !B`, `!(A || B)` → `!A && !B`.
             // Each operand still appears exactly once either way, so this
@@ -513,13 +517,42 @@ pub(super) fn fold_redundant_select_return_join(
                     i += 1;
                     continue;
                 }
-                // apply_binop: x = !p ? 0 : call; return !(p==0) ? x : 0
-                // c1 nullish, c2 non-nullish, t2=x, e2=t1
-                (cond_are_negations(c1, c2) && x_var(t2) && t1.as_ref() == e2.as_ref())
-                    // x = c ? a : b; return c ? a : x
-                    || (cond_logically_same(c1, c2) && t1.as_ref() == t2.as_ref() && x_var(e2))
-                    // x = c ? a : b; return !c ? b : x
-                    || (cond_are_negations(c1, c2) && e1.as_ref() == t2.as_ref() && x_var(e2))
+                // Both conditions are evaluated before the joined return;
+                // dropping the second evaluation is only sound when it is
+                // side-effect free and reads no memory (a global read is a
+                // load). Nor may either condition observe `x`, whose value
+                // the assignment in between changes.
+                let conditions_sound = expr_is_presentation_pure(c1)
+                    && expr_is_presentation_pure(c2)
+                    && !expr_reads_global(c1, globals)
+                    && !expr_reads_global(c2, globals)
+                    && !expr_mentions_var(c1, x)
+                    && !expr_mentions_var(c2, x);
+                // The expression duplicated across the two selects is
+                // evaluated twice before the fold and once after it; require
+                // it to be a pure, non-memory value.
+                let duplicate_is_pure = |arm: &HirExpr| {
+                    expr_is_presentation_pure(arm) && !expr_reads_global(arm, globals)
+                };
+                conditions_sound
+                    && (
+                        // apply_binop: x = !p ? 0 : call; return !(p==0) ? x : 0
+                        // c1 nullish, c2 non-nullish, t2=x, e2=t1 (t1 is duplicated)
+                        (cond_are_negations(c1, c2)
+                            && x_var(t2)
+                            && t1.as_ref() == e2.as_ref()
+                            && duplicate_is_pure(t1))
+                        // x = c ? a : b; return c ? a : x (t1 is duplicated)
+                        || (cond_logically_same(c1, c2)
+                            && t1.as_ref() == t2.as_ref()
+                            && x_var(e2)
+                            && duplicate_is_pure(t1))
+                        // x = c ? a : b; return !c ? b : x (e1 is duplicated)
+                        || (cond_are_negations(c1, c2)
+                            && e1.as_ref() == t2.as_ref()
+                            && x_var(e2)
+                            && duplicate_is_pure(e1))
+                    )
             }
             _ => false,
         };
@@ -630,8 +663,26 @@ fn normalize_truthiness(expr: &HirExpr) -> Truthiness {
         // Bare `var` used as condition ⇒ non-zero / non-null.
         HirExpr::Var(v) => Truthiness::NonZero(v.clone()),
         // `!var` handled above via Unary Not.
-        HirExpr::Cast { expr, .. } => normalize_truthiness(expr),
+        // A cast only preserves zero/non-zero when its source/destination
+        // widths prove it (widening/same-width integers, bool to int/pointer).
+        // A narrowing cast can turn a non-zero value into zero.
+        HirExpr::Cast { ty, expr } if cast_preserves_truthiness(expr, ty) => {
+            normalize_truthiness(expr)
+        }
         _ => Truthiness::Other,
+    }
+}
+
+fn cast_preserves_truthiness(source: &HirExpr, dest: &NirType) -> bool {
+    let src = expr_result_type(source);
+    match (&src, dest) {
+        (NirType::Unknown, _) | (_, NirType::Unknown) => false,
+        (a, b) if a == b => true,
+        (NirType::Bool, NirType::Int { .. } | NirType::Ptr(_)) => true,
+        (NirType::Int { bits: src_bits, .. }, NirType::Int { bits: dst_bits, .. }) => {
+            dst_bits >= src_bits
+        }
+        _ => false,
     }
 }
 
@@ -669,6 +720,249 @@ mod tests {
             ty: NirType::Bool,
         };
         assert!(!cond_logically_same(&a_lt_5, &b_gt_2));
+    }
+
+    #[test]
+    fn condition_rewrite_keeps_double_negation_of_non_boolean_value() {
+        let int_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let var_x = HirExpr::Var("x".into());
+        let double_not = HirExpr::Unary {
+            op: HirUnaryOp::Not,
+            expr: Box::new(HirExpr::Unary {
+                op: HirUnaryOp::Not,
+                expr: Box::new(var_x),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        let mut expr = double_not.clone();
+        assert!(!canonicalize_conditions_in_expr(&mut expr, &HashSet::new()));
+        assert_eq!(expr, double_not, "!!x must not drop to x for an integer x");
+
+        // Positive control: a Boolean comparison is untouched by double-not,
+        // and canonicalization still removes the redundant negation.
+        let cmp = HirExpr::Binary {
+            op: HirBinaryOp::Eq,
+            lhs: Box::new(HirExpr::Var("x".into())),
+            rhs: Box::new(HirExpr::Const(0, int_ty)),
+            ty: NirType::Bool,
+        };
+        let mut bool_expr = HirExpr::Unary {
+            op: HirUnaryOp::Not,
+            expr: Box::new(HirExpr::Unary {
+                op: HirUnaryOp::Not,
+                expr: Box::new(cmp.clone()),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert!(canonicalize_conditions_in_expr(
+            &mut bool_expr,
+            &HashSet::new()
+        ));
+        assert_eq!(bool_expr, cmp);
+    }
+
+    #[test]
+    fn truthiness_does_not_forget_a_narrowing_cast() {
+        let var_x = HirExpr::Var("x".into());
+        let narrowed = HirExpr::Cast {
+            ty: NirType::Int {
+                bits: 8,
+                signed: false,
+            },
+            expr: Box::new(var_x.clone()),
+        };
+        assert!(
+            !cond_logically_same(&narrowed, &var_x),
+            "(u8)x == 0 differs from x == 0 for x = 256"
+        );
+
+        // A truthiness-preserving Bool-to-int cast may still normalize its
+        // operand.
+        let cmp = HirExpr::Binary {
+            op: HirBinaryOp::Eq,
+            lhs: Box::new(var_x),
+            rhs: Box::new(HirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            ty: NirType::Bool,
+        };
+        let widened = HirExpr::Cast {
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            expr: Box::new(cmp.clone()),
+        };
+        assert_eq!(normalize_truthiness(&widened), normalize_truthiness(&cmp));
+    }
+
+    fn select_pair_join_stmts(
+        x: &str,
+        c1: HirExpr,
+        t1: HirExpr,
+        e1: HirExpr,
+        c2: HirExpr,
+        t2: HirExpr,
+        e2: HirExpr,
+    ) -> Vec<HirStmt> {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var(x.into()),
+                rhs: HirExpr::Select {
+                    cond: Box::new(c1),
+                    then_expr: Box::new(t1),
+                    else_expr: Box::new(e1),
+                    ty: i32_ty.clone(),
+                },
+            },
+            HirStmt::Return(
+                Some(HirExpr::Select {
+                    cond: Box::new(c2),
+                    then_expr: Box::new(t2),
+                    else_expr: Box::new(e2),
+                    ty: i32_ty,
+                }),
+                Default::default(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn select_return_join_rejects_conditions_with_calls() {
+        let call = HirExpr::Call {
+            origin: None,
+            target: "next".into(),
+            args: vec![],
+            ty: NirType::Bool,
+        };
+        let mut stmts = select_pair_join_stmts(
+            "x",
+            call.clone(),
+            HirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ),
+            HirExpr::Const(
+                2,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ),
+            call,
+            HirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ),
+            HirExpr::Var("x".into()),
+        );
+        let before = stmts.clone();
+        assert!(!fold_redundant_select_return_join(
+            &mut stmts,
+            &HashSet::new()
+        ));
+        assert_eq!(stmts, before);
+    }
+
+    #[test]
+    fn select_return_join_rejects_global_reads_and_duplicated_calls() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let cond = HirExpr::Var("c".into());
+        let not_cond = HirExpr::Unary {
+            op: HirUnaryOp::Not,
+            expr: Box::new(cond.clone()),
+            ty: NirType::Bool,
+        };
+        let call = HirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: i32_ty.clone(),
+        };
+        let mut duplicated_call = select_pair_join_stmts(
+            "x",
+            cond.clone(),
+            call.clone(),
+            HirExpr::Const(2, i32_ty.clone()),
+            not_cond.clone(),
+            HirExpr::Var("x".into()),
+            call,
+        );
+        let call_before = duplicated_call.clone();
+        assert!(!fold_redundant_select_return_join(
+            &mut duplicated_call,
+            &HashSet::new()
+        ));
+        assert_eq!(duplicated_call, call_before);
+
+        let globals: HashSet<String> = ["g".to_string()].into_iter().collect();
+        let mut duplicated_read = select_pair_join_stmts(
+            "x",
+            HirExpr::Var("g".into()),
+            HirExpr::Const(1, i32_ty.clone()),
+            HirExpr::Const(2, i32_ty.clone()),
+            HirExpr::Var("g".into()),
+            HirExpr::Const(1, i32_ty),
+            HirExpr::Var("x".into()),
+        );
+        let read_before = duplicated_read.clone();
+        assert!(!fold_redundant_select_return_join(
+            &mut duplicated_read,
+            &globals
+        ));
+        assert_eq!(duplicated_read, read_before);
+    }
+
+    #[test]
+    fn select_return_join_rejects_condition_observing_the_assigned_var() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let cond = HirExpr::Binary {
+            op: HirBinaryOp::Eq,
+            lhs: Box::new(HirExpr::Var("x".into())),
+            rhs: Box::new(HirExpr::Const(0, i32_ty.clone())),
+            ty: NirType::Bool,
+        };
+        let mut stmts = select_pair_join_stmts(
+            "x",
+            cond.clone(),
+            HirExpr::Const(1, i32_ty.clone()),
+            HirExpr::Const(0, i32_ty.clone()),
+            cond,
+            HirExpr::Const(1, i32_ty),
+            HirExpr::Var("x".into()),
+        );
+        let before = stmts.clone();
+        assert!(!fold_redundant_select_return_join(
+            &mut stmts,
+            &HashSet::new()
+        ));
+        assert_eq!(stmts, before);
     }
 
     #[test]

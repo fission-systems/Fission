@@ -84,6 +84,10 @@ A slice is a pre-check, not the evidence for a quality claim.
 Measurements run with telemetry off. `sweep run` refuses to start while
 `FRESHBENCH_SENTRY`, `FISSION_SENTRY` or `SENTRY_DSN` is set.
 
+The knowledge-base ablation, a Fission-internal diagnostic that drives
+`sweep run` once per knowledge configuration, is in
+[`KB_ABLATION.md`](KB_ABLATION.md).
+
 ## Anchoring a change
 
 A quality change starts from a concrete row:
