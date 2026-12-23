@@ -106,6 +106,9 @@ pub struct Target {
     pub extra: fn() -> Vec<(&'static str, u64)>,
     /// Bytes before a root-table pattern in the constructor-directed search.
     pub directed_prefix: fn(&mut dyn FnMut() -> u64) -> Vec<u8>,
+    /// A second prefix source, searched for the constructors `directed_prefix`
+    /// cannot reach; running it afterwards leaves the earlier encodings as they were.
+    pub directed_late_prefix: Option<fn(&mut dyn FnMut() -> u64) -> Vec<u8>>,
     /// Bytes per directed-search candidate.
     pub directed_len: usize,
 }
