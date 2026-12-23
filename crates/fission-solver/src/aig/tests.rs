@@ -394,6 +394,43 @@ fn phase_strash_reuses_complemented_xor_and_mux_after_cnf() {
     assert_eq!(cnf.clauses.len(), old_clauses);
 }
 
+/// Node numbers become SAT variable numbers, and the search breaks ties
+/// by them, so normalization may share gates but must not renumber them.
+#[test]
+fn a_mux_creates_its_arms_in_the_callers_order() {
+    for case in 0u8..8 {
+        let [c_inverted, t_inverted, e_inverted] = [0, 1, 2].map(|bit| case & (1 << bit) != 0);
+        let mut aig = AigManager::new();
+        let [c, t, e] = [1, 2, 3].map(|id| aig.add_var(id, 1)[0]);
+        let c = with_sign(c, c_inverted);
+        aig.add_ite(c, with_sign(t, t_inverted), with_sign(e, e_inverted));
+        let guards: Vec<_> = aig.nodes[3..5]
+            .iter()
+            .map(|node| match *node {
+                AigNode::And(guard, arm) => (guard, arm.index()),
+                AigNode::Var(_) => panic!("{case}: an arm is not a gate"),
+            })
+            .collect();
+        assert_eq!(guards, [(c, t.index()), (c.not(), e.index())], "{case}");
+    }
+}
+
+#[test]
+fn phase_strash_shares_every_spelling_of_a_mux() {
+    for case in 0u8..4 {
+        let [t_inverted, e_inverted] = [0, 1].map(|bit| case & (1 << bit) != 0);
+        let mut aig = AigManager::new();
+        let [c, t, e] = [1, 2, 3].map(|id| aig.add_var(id, 1)[0]);
+        let (t, e) = (with_sign(t, t_inverted), with_sign(e, e_inverted));
+        let mux = aig.add_ite(c, t, e);
+        let nodes = aig.node_count();
+        assert_eq!(aig.add_ite(c.not(), e, t), mux, "{case}");
+        assert_eq!(aig.add_ite(c, t.not(), e.not()), mux.not(), "{case}");
+        assert_eq!(aig.add_ite(c.not(), e.not(), t.not()), mux.not(), "{case}");
+        assert_eq!(aig.node_count(), nodes, "{case}");
+    }
+}
+
 #[test]
 fn phase_strash_cnf_matches_the_xor_and_mux_truth_tables() {
     let (_, mut cnf, inputs, outputs) = encoded_xor_and_mux();

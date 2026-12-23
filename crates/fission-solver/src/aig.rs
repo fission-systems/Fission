@@ -190,7 +190,7 @@ pub struct LoweringStats {
     pub strash_hits: u64,
     /// Constant-time Boolean rewrites applied during AIG construction.
     pub aig_local_rewrites: u64,
-    /// XOR and ITE calls normalized to a shared circuit phase.
+    /// XOR and ITE calls whose input phases were complemented to share a circuit.
     pub aig_phase_normalizations: u64,
     /// Number of nodes lowered via modular affine normalization.
     pub modular_affine_rewrites: u64,
@@ -795,9 +795,13 @@ impl AigManager {
         out
     }
 
-    /// `c ? t : e` for one bit. Normalize the selector and output phases
-    /// before interning the circuit, without changing existing nodes.
-    pub fn add_ite(&mut self, mut c: AigLit, mut t: AigLit, mut e: AigLit) -> AigLit {
+    /// `c ? t : e` for one bit. Normalize the output phase before interning
+    /// the circuit, without changing existing nodes.
+    ///
+    /// `!c ? e : t` interns the same gates without swapping the arms, since
+    /// AND keys are sorted. Swapping would create them in the other order and
+    /// so renumber the SAT variables, which the search order depends on.
+    pub fn add_ite(&mut self, c: AigLit, mut t: AigLit, mut e: AigLit) -> AigLit {
         if c == AigLit::TRUE || t == e {
             return t;
         }
@@ -818,17 +822,12 @@ impl AigManager {
         if e == AigLit::TRUE {
             return self.add_or(c.not(), t);
         }
-        let swapped = c.is_inverted();
-        if swapped {
-            c = c.not();
-            std::mem::swap(&mut t, &mut e);
-        }
-        let inverted = t.is_inverted();
+        // The arm of the positive selector decides, so that both spellings of
+        // one mux agree.
+        let inverted = if c.is_inverted() { e } else { t }.is_inverted();
         if inverted {
             t = t.not();
             e = e.not();
-        }
-        if swapped || inverted {
             self.stats.aig_phase_normalizations += 1;
         }
         let then_side = self.add_and(c, t);

@@ -2567,6 +2567,7 @@ Schema: `fission_cli schema skill`
 
 ```bash
 fission_cli mcp
+fission_cli mcp --tools static
 fission_cli --resource-root /opt/fission/share/fission --no-db mcp
 ```
 
@@ -2624,6 +2625,15 @@ those variables are operator opt-ins that read host files at image load.) A
 `FISSION_MCP_CALL_TIMEOUT_SECS` for a larger run. About 100,000 executions a
 second is typical for a small function.
 
+`--tools static` serves only static inspection and decompilation: the 22 tools
+in the table other than `verify`, `call`, `sandbox`, `fuzz` and `patch`, so no tool
+runs guest code, not even in the emulator, and none writes a file. Use it where a
+client or its users should not run code from the binaries they open. The server
+treats a left-out tool as unknown (`tools/call` answers `-32602` and starts no
+child), and its instructions, prompts and tool descriptions name only the tools
+it offers. The static set is an allow-list, so a tool added later stays out of it
+until it is classified. `--tools all` is the default.
+
 Not tools, by design: `debug` (native process control and stateful sessions),
 `script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`,
 `fid build` and `evidence import` (they write host files),
@@ -2636,8 +2646,9 @@ process and returns its envelope as the tool's text result, with `isError` set
 when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
 `preview_hint_stats`, which are optional untyped telemetry; nothing else is
 changed. Global flags given to `mcp` are passed to every call, except
-`--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
-tool error the agent can correct. The server runs up to four calls in parallel,
+`--contract` and `--fail-on-partial` (`mcp`'s own `--tools` is not passed on
+either). Unknown or missing arguments come back as a tool error the agent can
+correct. The server runs up to four calls in parallel,
 limited by available CPU parallelism, and queues additional calls while
 continuing to answer messages such as `ping`.
 

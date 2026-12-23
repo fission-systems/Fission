@@ -6,6 +6,68 @@ use std::sync::OnceLock;
 
 pub(super) const ADDRESS_DESCRIPTION: &str = "Hex virtual address, e.g. 0x401230";
 
+/// The tools `mcp --tools static` offers, in table order: each one reads the
+/// binary (or bundled data, or an existing database or evidence file) and
+/// reports. Left out are the tools that run guest code, even in Fission's
+/// emulator (`verify`, `call`, `sandbox`, `fuzz`), and `patch`, which writes a
+/// file. An allow-list, so a tool added to the table stays out of the static
+/// set until it is classified here.
+pub(super) const STATIC_TOOLS: &[&str] = &[
+    "info",
+    "list_functions",
+    "decompile",
+    "xrefs",
+    "disassemble",
+    "read_bytes",
+    "strings",
+    "search",
+    "whatis",
+    "types",
+    "callgraph",
+    "leads",
+    "identify",
+    "similar",
+    "program_metadata",
+    "raw_pcode",
+    "pcode_stages",
+    "api",
+    "languages",
+    "resources_status",
+    "db_query",
+    "evidence_explain",
+];
+
+/// The table `mcp --tools static` serves: the [`STATIC_TOOLS`] rows, with
+/// `decompile` described without `verify`, which that server does not have.
+pub(super) fn static_tool_definitions() -> &'static [Value] {
+    static CACHE: OnceLock<Vec<Value>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut tools: Vec<Value> = tool_definitions_cached()
+            .iter()
+            .filter(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(|name| STATIC_TOOLS.contains(&name))
+            })
+            .cloned()
+            .collect();
+        for tool in &mut tools {
+            if tool["name"] == "decompile" {
+                tool["description"] = json!(decompile_description("disassemble or raw_pcode"));
+            }
+        }
+        tools
+    })
+}
+
+/// `decompile`'s description. It ends by saying what to confirm the output
+/// with, which has to be something the server offers.
+fn decompile_description(confirm_with: &str) -> String {
+    format!(
+        "Decompile one function to C (or Go/Rust/Python/experimental llvm-ir with `lang`). Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `variables`, `line_mappings` (printed line to instruction addresses), `globals`, `frame` and `declared_callees`; a failed item has `error` and `fell_back: true`. The output is an estimate: confirm answer-critical details with {confirm_with}."
+    )
+}
+
 /// Cached tool table so `tool_argv`, `read_resource`, and `complete` do not
 /// rebuild all 27 JSON definitions on every call.
 pub(super) fn tool_definitions_cached() -> &'static [Value] {
@@ -13,8 +75,10 @@ pub(super) fn tool_definitions_cached() -> &'static [Value] {
     CACHE.get_or_init(build_tool_definitions)
 }
 
-/// The tools, as `tools/list` returns them. The properties of each
-/// `inputSchema` are also the only argument keys `tool_argv` accepts.
+/// The whole tool table, as a `--tools all` server's `tools/list` returns
+/// it. The properties of each `inputSchema` are also the only argument keys
+/// `tool_argv` accepts.
+#[cfg(test)]
 pub(super) fn tool_definitions() -> Vec<Value> {
     tool_definitions_cached().to_vec()
 }
@@ -64,7 +128,7 @@ fn build_tool_definitions() -> Vec<Value> {
         json!({
             "name": "decompile",
             "title": "Decompile a function",
-            "description": "Decompile one function to C (or Go/Rust/Python/experimental llvm-ir with `lang`). Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `variables`, `line_mappings` (printed line to instruction addresses), `globals`, `frame` and `declared_callees`; a failed item has `error` and `fell_back: true`. The output is an estimate: confirm answer-critical details with verify.",
+            "description": decompile_description("verify"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
