@@ -570,7 +570,7 @@ fn visit_children(expr: &mut PreHirExpr, visit: fn(&mut PreHirExpr) -> bool) -> 
 
 fn visit_expr(expr: &mut PreHirExpr) -> bool {
     // Recurse first
-    let mut changed = visit_children(expr, visit_expr);
+    let changed = visit_children(expr, visit_expr);
 
     // The unordered-compare idiom first: it rewrites the operand the
     // And/Or rules below want to look at.
