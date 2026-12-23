@@ -23,7 +23,7 @@ pub(super) struct DefinitionIndex<'a> {
     pub(super) block_defs: Vec<HashMap<VarnodeKey, Vec<usize>>>,
 }
 
-impl DefinitionIndex<'_> {
+impl<'a> DefinitionIndex<'a> {
     pub(super) fn of(pcode: &PcodeFunction, options: &MlilPreviewOptions) -> Self {
         // SLEIGH models a call as a transfer, not a definition: `Call` carries
         // the target and declares no output. Which register holds the result
@@ -46,9 +46,14 @@ impl DefinitionIndex<'_> {
         };
         for (block_idx, block) in pcode.blocks.iter().enumerate() {
             for (op_idx, op) in block.ops.iter().enumerate() {
+                let site = DefSite {
+                    block_idx,
+                    op_idx,
+                    _marker: std::marker::PhantomData,
+                };
                 match &op.output {
-                    Some(output) => index.record(output, block_idx, op_idx),
-                    None => index.record_call(pcode, &results, block_idx, op_idx),
+                    Some(output) => index.record(output, site),
+                    None => index.record_call(pcode, &results, site),
                 }
             }
         }
@@ -61,9 +66,9 @@ impl DefinitionIndex<'_> {
         &mut self,
         pcode: &PcodeFunction,
         (primary, float): &(Vec<Varnode>, Vec<Varnode>),
-        block_idx: usize,
-        op_idx: usize,
+        site: DefSite<'a>,
     ) {
+        let (block_idx, op_idx) = (site.block_idx, site.op_idx);
         let block = &pcode.blocks[block_idx];
         let is_call = matches!(
             block.ops[op_idx].opcode,
@@ -73,24 +78,19 @@ impl DefinitionIndex<'_> {
             return;
         }
         for vn in primary {
-            self.record(vn, block_idx, op_idx);
+            self.record(vn, site);
         }
         if call_result_read_as_float(pcode, block_idx, op_idx, float, primary) {
             for vn in float {
-                self.record(vn, block_idx, op_idx);
+                self.record(vn, site);
             }
         }
     }
 
-    fn record(&mut self, vn: &Varnode, block_idx: usize, op_idx: usize) {
+    fn record(&mut self, vn: &Varnode, site: DefSite<'a>) {
         let key = VarnodeKey::from(vn);
-        let site = DefSite {
-            block_idx,
-            op_idx,
-            _marker: std::marker::PhantomData,
-        };
-        let in_block = &mut self.block_defs[block_idx];
-        in_block.entry(key.clone()).or_default().push(op_idx);
+        let in_block = &mut self.block_defs[site.block_idx];
+        in_block.entry(key.clone()).or_default().push(site.op_idx);
         self.def_sites.entry(key.clone()).or_default().push(site);
         self.defs.insert(key, site);
     }
