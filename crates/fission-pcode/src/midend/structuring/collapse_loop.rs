@@ -138,6 +138,7 @@ mod tests {
             structuring_engine: StructuringEngineKind::GraphCollapseV1,
             selection_axis: Default::default(),
             output_language: Default::default(),
+            shared_translation_unit: false,
             resource_limits: Default::default(),
             global_names: Default::default(),
             global_sizes: Default::default(),
