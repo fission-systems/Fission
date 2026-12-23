@@ -707,6 +707,58 @@ emitter that drops a back-edge copy (rejected).
 same shared work counter, and a function whose planning exceeds it is declined
 (`Inconclusive`), never partly emitted.
 
+### Stage 3 result (2026-12-23)
+
+**What was built.** `Term::Loop` and the sinks `Continue`, `Break` and `Outside`.
+Partition finds the strongly connected components, innermost last; a component
+with one entry is a loop, and one with several is cut to the entry that costs
+fewest jumps, again and again until it has one. Each loop becomes one node of its
+parent (`assemble.rs`), under one budget and one certificate for the whole
+function. The checker follows every edge of the original graph through the loops.
+
+Three differences from the plan above:
+
+- **The loop's test is written by Emit, not by normalize.** With `while (1)` for
+  every loop, normalize recovered no `do` at all: 115 -> 0 in the functions that
+  changed on ten binaries. The old drivers had written them. `loop_form.rs` now
+  puts a test that stands first in the round in front of it (`while`) and one that
+  stands last behind it (`do`). No test moves and none is copied. `for` stays with
+  normalize.
+- **Irreducible functions are in**, without copying a block. The host leaves the
+  edges that make a graph irreducible out of its successor lists and computes
+  values without them, so a body planned on all edges returned a wrong value
+  (12 instead of 10 in the test). Runs that force FCS therefore build such a
+  function on its whole graph; a host that left an edge out is declined. If FCS
+  declines the whole graph, the function is built the old way.
+- A function above the size limit is planned when each of its regions fits.
+
+**One defect outside FCS, fixed at its owner.** The stop gate was hit once
+(OmaQ `0x40ff3b`): with a real loop in the body, normalize skips
+`memory_slot_surfacing`, and the cleanup behind it had been what removed the
+saves of `r12`, `rbp` and `rbx` after an early `return`. They read registers the
+function has not set yet. `remove_unread_entry_saves` now removes such saves. It
+changes default output as well (below).
+
+**Verdicts**, RESULTSCOPE:
+
+VERDICTS
+
+**Shape**, the functions that differ:
+
+SHAPE
+
+**Open.**
+
+- `for` is lower: the old drivers copy a loop's test to its end, and FCS copies
+  nothing. Which reads better is P5's question.
+- IRRED
+- Razer `0xef8c` and `0xf001` and TinyPKI `0x22150` are the three known from
+  stage 2. aliyun `0x1a510` (sha256) goes from `unsupported` to `diverged`: the
+  statements are those of the default output, which `verify` does not run.
+- Time: TIME
+- Counts, not a readability claim. FreshBench: not measured, no M2 corpus frozen
+  yet.
+
 ## 5. What is deliberately left out
 
 - Irreducible control flow, exception landing pads, unresolved indirect jumps:

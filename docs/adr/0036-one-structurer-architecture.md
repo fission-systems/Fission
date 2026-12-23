@@ -2,7 +2,7 @@
 
 **Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
 removal conditions and decision 5)  
-**Last verified:** 2026-12-23, against `claude/fcs-p0b-impl` at `5f4039150`  
+**Last verified:** 2026-12-23, against `claude/happy-meitner-wrmejf` (the P3 change)  
 **Related:** [ADR 0006](0006-decompiler-quality-change-gate.md),
 [ADR 0009](0009-isa-agnostic-semantic-rules.md),
 [ADR 0011](0011-hir-presentation-contract.md),
@@ -165,7 +165,7 @@ Each step stays behind `FISSION_FCS`, changes no default output, and stops on an
 | P0 | the loop-free FCS that exists is stable | the known failures have tests; no checker refusal on the twelve binaries |
 | P1 | per-edge `return` and PHI semantics | an edge's value reaches the reader on that edge only; View is its own module |
 | P2 (done 2026-12-23) | `switch` and jump tables | the Case row; no `switch` recovered today is lost |
-| P3 | loops, SCCs, irreducible CFGs | Break and Continue; irreducible edges cut in Partition, no node splitting in front |
+| P3 (done 2026-12-23) | loops, SCCs, irreducible CFGs | Break and Continue; irreducible edges cut in Partition, no node splitting in front |
 | P4 | hierarchical search and a sparse chart | no size limit; the dense `2^n` table is gone |
 | P5 | the cost function and output quality | whole-M1 distance, copies and gotos below the existing engine |
 | P6 | the checker's soundness proved in Lean | a theorem over the checker's specification, under [ADR 0034](0034-formal-verification-of-core-algorithms.md) |
@@ -173,7 +173,14 @@ Each step stays behind `FISSION_FCS`, changes no default output, and stops on an
 
 P3 needs one part of P4 early: a loop has to become one node of its parent, so
 the certificate learns to nest regions in P3. Searching over regions stays in P4.
-Recovering `while (c)`, `do` and `for` from `while (1)` stays in normalize.
+Emit writes a loop's test in front of it or behind it where the plan leaves the
+test in that place (`while (c)`, `do`); it moves and copies none. Normalize made no
+`do` from `while (1)`, so leaving that to it lost all of them. `for` stays in
+normalize.
+
+FCS needs values computed on every edge of the graph. The builder still leaves
+irreducible edges out for the existing drivers, so a run that forces FCS builds
+such a function on its whole graph instead (`PreviewBuilder::on_whole_graph`).
 
 ## When the existing drivers go
 
