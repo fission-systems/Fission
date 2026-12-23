@@ -513,7 +513,7 @@ fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
             "underlying_type": null,
             "underlying_type_canonical": null,
             "return_type": "count_t",
-            "return_type_canonical": "u64",
+            "return_type_canonical": "i32",
             "parameters": [
                 {"name": "head", "type": "node_ptr", "canonical_type": "ptr(struct:node)"}
             ],
@@ -527,8 +527,8 @@ fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
         format!("type:test:1:linux-x86_64:struct:node|{struct_type}"),
     ];
     for (id, body) in [
-        typedef_entry("uLong_like", "long unsigned int", "u64", 8),
-        typedef_entry("count_t", "uLong_like", "u64", 8),
+        typedef_entry("int_like", "int", "i32", 4),
+        typedef_entry("count_t", "int_like", "i32", 4),
         typedef_entry("node_t", "struct node", "struct:node", 16),
         typedef_entry("node_ptr", "node_t*", "ptr(struct:node)", 8),
     ] {
@@ -574,7 +574,7 @@ fn decomp_resolves_typedb_typedef_chains_and_struct_field_hints() {
         code.find(needle)
             .unwrap_or_else(|| panic!("missing {needle:?} in:\n{code}"))
     };
-    assert!(pos("typedef unsigned long uLong_like;") < pos("typedef uLong_like count_t;"));
+    assert!(pos("typedef int int_like;") < pos("typedef int_like count_t;"));
     // The output never defines `struct node`, so the chain ends at the layout
     // `head->next` reads through.
     assert!(pos("typedef struct s16 node_t;") < pos("typedef node_t * node_ptr;"));

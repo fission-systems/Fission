@@ -546,7 +546,8 @@ impl<'a> Comparison<'a> {
                 },
             ) => {
                 let address = self.address(ptr);
-                self.field_replaces(address, ty, (base, field_name, *offset), access, false)
+                let was = self.baseline.type_meaning(ty);
+                self.field_replaces(address, was, (base, field_name, *offset), access, false)
             }
             (
                 L::Index {
@@ -562,7 +563,8 @@ impl<'a> Comparison<'a> {
                 },
             ) => {
                 let address = self.element_address(array, index, elem_ty);
-                self.field_replaces(address, elem_ty, (base, field_name, *offset), access, false)
+                let was = self.baseline.type_meaning(elem_ty);
+                self.field_replaces(address, was, (base, field_name, *offset), access, false)
             }
             _ => false,
         }
@@ -686,7 +688,8 @@ impl<'a> Comparison<'a> {
                 },
             ) => {
                 let address = self.address(ptr);
-                self.field_replaces(address, ty, (base, field_name, *offset), access, true)
+                let was = self.read_type(ptr, ty);
+                self.field_replaces(address, was, (base, field_name, *offset), access, true)
             }
             (
                 E::Index {
@@ -702,7 +705,8 @@ impl<'a> Comparison<'a> {
                 },
             ) => {
                 let address = self.element_address(array, index, elem_ty);
-                self.field_replaces(address, elem_ty, (base, field_name, *offset), access, true)
+                let was = self.read_type(array, elem_ty);
+                self.field_replaces(address, was, (base, field_name, *offset), access, true)
             }
             _ => false,
         }
@@ -725,17 +729,38 @@ impl<'a> Comparison<'a> {
         same
     }
 
-    /// A read or write of `old_ty` at `address` re-spelled as a field: it must
+    /// The type a baseline read through `ptr` has. The printer may write `*x`
+    /// or `x[i]`, leaving the sign of the value to the declaration of `x`.
+    fn read_type(&self, ptr: &HirExpr, access_ty: &NirType) -> CType {
+        let access = self.baseline.type_meaning(access_ty);
+        let pointee = peel_simple_deref_target(ptr)
+            .and_then(|name| self.baseline.bindings.get(name))
+            .filter(|declared| declared.meaning.stars == 1)
+            .map(|declared| CType {
+                stars: 0,
+                base: declared.meaning.base.clone(),
+            });
+        match pointee {
+            Some(pointee)
+                if matches!(pointee.base, CBase::Int { .. })
+                    && self.width(&pointee) == self.width(&access) =>
+            {
+                pointee
+            }
+            _ => access,
+        }
+    }
+
+    /// A read or write of a `was` at `address` re-spelled as a field: it must
     /// be that object's field at that offset, declared with that type.
     fn field_replaces(
         &mut self,
         address: Option<(String, i64)>,
-        old_ty: &NirType,
+        was: CType,
         (base, field_name, offset): (&HirExpr, &str, u32),
         new_ty: &NirType,
         is_read: bool,
     ) -> bool {
-        let was = self.baseline.type_meaning(old_ty);
         let same_place = matches!(
             (address, strip_casts(base)),
             (Some((name, at)), HirExpr::Var(base)) if name == *base && at == i64::from(offset)

@@ -356,6 +356,58 @@ fn a_cast_read_through_a_struct_pointer_keeps_its_cast() {
 }
 
 #[test]
+fn a_field_read_keeps_the_sign_the_address_local_gave_it() {
+    let read_through = |signed| {
+        let element = NirType::Int { bits: 32, signed };
+        let mut source = function(
+            vec![param("strm", "z_streamp", pointer(U8))],
+            vec![returns(load(var("slot_8"), U32))],
+        );
+        source.locals.push(NirBinding {
+            name: "slot_8".to_string(),
+            ty: pointer(element),
+            surface_type_name: None,
+            origin: None,
+            initializer: Some(at("strm", 8)),
+        });
+        print_both(&source, &stream_context())
+    };
+    // `*slot_8` is an `int` here, and the member is unsigned.
+    let (plain, hinted) = read_through(true);
+    assert_eq!(plain, hinted);
+    let (_, hinted) = read_through(false);
+    assert!(hinted.contains("return strm->avail_in;"), "{hinted}");
+}
+
+#[test]
+fn a_subscript_through_a_struct_pointer_typedef_keeps_its_element() {
+    // `file[20]` reads the word 80 bytes in. Declared a pointer to the
+    // 24-byte struct, the same spelling would mean 480 bytes in.
+    let context = database(
+        &[("gzFile", "struct gzFile_s *")],
+        &[("gzFile", "gzFile_s")],
+        vec![layout("gzFile_s", 24, &[("have", 0, 4)])],
+    );
+    let source = function(
+        vec![param("file", "gzFile", pointer(U32))],
+        vec![
+            HirStmt::Assign {
+                lhs: HirLValue::Index {
+                    base: Box::new(var("file")),
+                    index: Box::new(HirExpr::Const(20, U32)),
+                    elem_ty: U32,
+                },
+                rhs: HirExpr::Const(0, U32),
+                origin: Default::default(),
+            },
+            returns(HirExpr::Const(0, U64)),
+        ],
+    );
+    let printed = assert_unchanged(&source, &context);
+    assert!(printed.contains("file[20] = 0"), "{printed}");
+}
+
+#[test]
 fn one_unsafe_name_leaves_the_other_bindings_their_fields() {
     let mut context = stream_context();
     context
