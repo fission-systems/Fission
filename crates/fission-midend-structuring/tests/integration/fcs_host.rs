@@ -234,16 +234,14 @@ fn trace_without(terms: &[T], vals: &HashMap<String, bool>, silent: Option<usize
     let mut out = Vec::new();
     let mut b = 0;
     let vals = &mut vals.clone();
-    loop {
-        if Some(b) != silent && visit(&format!("b{b}"), &mut out) == Flow::Ret {
-            return out;
-        }
-        match terms[b] {
-            T::Br(x) => b = x,
-            T::Cond(t, f) => b = if ask(&format!("c{b}"), vals) { t } else { f },
-            T::Ret => return out,
-        }
+    while Some(b) == silent || visit(&format!("b{b}"), &mut out) != Flow::Ret {
+        b = match terms[b] {
+            T::Br(x) => x,
+            T::Cond(t, f) => [f, t][usize::from(ask(&format!("c{b}"), vals))],
+            T::Ret => break,
+        };
     }
+    out
 }
 
 fn every_valuation(n: usize) -> impl Iterator<Item = HashMap<String, bool>> {
@@ -315,7 +313,7 @@ fn a_switch_terminator_is_declined() {
 fn body_for(terms: &[T], bodies: &[(usize, Vec<PreHirStmt>)]) -> Vec<PreHirStmt> {
     let mut host = host_of(terms);
     for (block, body) in bodies {
-        host.replace_body(*block, body.clone());
+        host.stmts[*block] = body.clone();
     }
     let body = structure_by_fcs(&mut host, &config()).unwrap();
     body.unwrap_or_else(|| panic!("{terms:?} is planned"))
@@ -507,46 +505,53 @@ fn emitted_bodies_follow_the_cfg_on_every_valuation() {
     assert!(emitted == 400 && with_goto >= 1);
 }
 
+/// Give some blocks an edge to themselves or to a block before them.
+fn turn_some_back(terms: &mut [T], rng: &mut u64) {
+    for (b, term) in terms.iter_mut().enumerate() {
+        let back = (next(rng) % (b as u64 + 1)) as usize;
+        match *term {
+            T::Br(to) if next(rng) % 2 == 0 => *term = T::Cond(to, back),
+            T::Cond(_, to) if next(rng) % 4 == 0 => *term = T::Cond(back, to),
+            _ => {}
+        }
+    }
+}
+
+/// Count the `while (1)`, tested `while` and `do` loops of `list`.
+fn count_loops(list: &[PreHirStmt], seen: &mut [usize; 3]) {
+    for s in list {
+        match s {
+            PreHirStmt::While { cond, body, .. } => {
+                let is_tested = !matches!(cond, PreHirExpr::Const(..));
+                seen[usize::from(is_tested)] += 1;
+                count_loops(body, seen);
+            }
+            PreHirStmt::DoWhile { body, .. } => {
+                seen[2] += 1;
+                count_loops(body, seen);
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                count_loops(then_body, seen);
+                count_loops(else_body, seen);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The same with edges in both directions. One block has no statements, which
 /// makes a loop whose first statement is its test.
 #[test]
 fn loops_follow_the_cfg_on_every_valuation() {
     let mut rng = 0x0fed_cba9_8765_4321u64;
     let mut seen = [0usize; 3];
-    fn count(list: &[PreHirStmt], seen: &mut [usize; 3]) {
-        for s in list {
-            match s {
-                PreHirStmt::While { cond, body, .. } => {
-                    let is_tested = !matches!(cond, PreHirExpr::Const(..));
-                    seen[usize::from(is_tested)] += 1;
-                    count(body, seen);
-                }
-                PreHirStmt::DoWhile { body, .. } => {
-                    seen[2] += 1;
-                    count(body, seen);
-                }
-                PreHirStmt::If {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    count(then_body, seen);
-                    count(else_body, seen);
-                }
-                _ => {}
-            }
-        }
-    }
     for _ in 0..400 {
         let mut terms = random_terms(&mut rng, 6);
-        for (b, term) in terms.iter_mut().enumerate() {
-            let back = (next(&mut rng) % (b as u64 + 1)) as usize;
-            match *term {
-                T::Br(to) if next(&mut rng) % 2 == 0 => *term = T::Cond(to, back),
-                T::Cond(_, to) if next(&mut rng) % 4 == 0 => *term = T::Cond(back, to),
-                _ => {}
-            }
-        }
+        turn_some_back(&mut terms, &mut rng);
         let Ok(HostOutcome::Emitted { .. }) =
             structure_by_fcs_detailed(&mut host_of(&terms), &config())
         else {
@@ -554,7 +559,7 @@ fn loops_follow_the_cfg_on_every_valuation() {
         };
         let silent = (next(&mut rng) % 6) as usize;
         let body = body_for(&terms, &[(silent, Vec::new())]);
-        count(&body, &mut seen);
+        count_loops(&body, &mut seen);
         for vals in every_valuation(terms.len()) {
             assert_eq!(
                 run(&body, &vals),

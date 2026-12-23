@@ -72,10 +72,6 @@ impl MockVirtualGotoHost {
         self.terminators[block] = terminator;
     }
 
-    pub(crate) fn replace_body(&mut self, block: usize, body: Vec<PreHirStmt>) {
-        self.stmts[block] = body;
-    }
-
     pub(crate) fn new(
         successors: Vec<Vec<usize>>,
         block_addrs: Vec<u64>,

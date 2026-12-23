@@ -133,21 +133,30 @@ impl Partitioner<'_> {
     fn circles(&self, members: u64, round: Option<usize>) -> Vec<u64> {
         let mut reach = vec![0u64; self.cfg.n()];
         for b in bits(members) {
-            let mut fresh = self.goes_on(b, members, round);
-            while fresh != 0 {
-                reach[b] |= fresh;
-                let next = bits(fresh).fold(0, |set, x| set | self.goes_on(x, members, round));
-                fresh = next & !reach[b];
-            }
+            reach[b] = self.reached(b, members, round);
         }
-        let mut found: Vec<u64> = Vec::new();
-        for b in bits(members).filter(|&b| reach[b] & (1 << b) != 0) {
-            if !found.iter().any(|set| set & (1 << b) != 0) {
-                let back = bits(reach[b]).filter(|&x| reach[x] & (1 << b) != 0);
-                found.push(back.fold(0, |set, x| set | 1 << x));
-            }
+        let mut found = Vec::new();
+        let mut rest = members;
+        while rest != 0 {
+            let b = rest.trailing_zeros() as usize;
+            let back = bits(reach[b]).filter(|&x| reach[x] & (1 << b) != 0);
+            let circle = back.fold(0, |set, x| set | 1 << x);
+            found.extend((circle != 0).then_some(circle));
+            rest &= !(circle | 1 << b);
         }
         found
+    }
+
+    /// The blocks a path from `b` of one edge or more leads to.
+    fn reached(&self, b: usize, members: u64, round: Option<usize>) -> u64 {
+        let mut all = 0;
+        let mut fresh = self.goes_on(b, members, round);
+        while fresh != 0 {
+            all |= fresh;
+            let next = bits(fresh).fold(0, |set, x| set | self.goes_on(x, members, round));
+            fresh = next & !all;
+        }
+        all
     }
 
     /// The loops of a region, outermost only, with every other cycle cut.

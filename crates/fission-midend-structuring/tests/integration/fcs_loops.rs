@@ -156,10 +156,8 @@ impl Machine<'_> {
     fn stmt(&mut self, stmt: &St) -> Left {
         match stmt {
             Stmt::Label(_) => Left::End,
+            Stmt::Body(_) if self.trace.len() == STEPS => Left::Over,
             Stmt::Body(b) => {
-                if self.trace.len() == STEPS {
-                    return Left::Over;
-                }
                 self.trace.push(*b);
                 Left::End
             }
@@ -187,14 +185,19 @@ impl Machine<'_> {
                     left => left,
                 }
             }
-            Stmt::Loop(body) => loop {
-                match self.list(body) {
-                    Left::End | Left::Continue if self.trace.len() < STEPS => {}
-                    Left::End | Left::Continue => return Left::Over,
-                    Left::Break => return Left::End,
-                    left => return left,
-                }
-            },
+            Stmt::Loop(body) => self.rounds(body),
+        }
+    }
+
+    /// Run a loop's body until something leaves the loop.
+    fn rounds(&mut self, body: &[St]) -> Left {
+        loop {
+            match self.list(body) {
+                Left::End | Left::Continue if self.trace.len() < STEPS => {}
+                Left::End | Left::Continue => return Left::Over,
+                Left::Break => return Left::End,
+                left => return left,
+            }
         }
     }
 }
@@ -257,8 +260,10 @@ fn assert_shape(terms: &[Term], want: &str) {
     assert!(follows(&cfg, &stmts, 64), "{want}");
 }
 
+/// Loops, each with the shape it has to take.
 #[test]
-fn a_loop_tested_at_the_top() {
+fn loops_take_these_shapes() {
+    // A loop tested at the top.
     assert_shape(
         &[
             Term::Br(1),
@@ -268,32 +273,19 @@ fn a_loop_tested_at_the_top() {
         ],
         "0 loop(1 if!(break) 2) 3 return",
     );
-}
-
-#[test]
-fn a_loop_tested_at_the_bottom() {
+    // A loop tested at the bottom.
     assert_shape(
         &[Term::Br(1), Term::Br(2), Term::Cond(1, 3), Term::Ret],
         "0 loop(1 2 if!(break)) 3 return",
     );
-}
-
-#[test]
-fn a_block_that_repeats_itself_and_starts_the_function() {
+    // A block that repeats itself and starts the function.
     assert_shape(
         &[Term::Cond(0, 1), Term::Ret],
         "loop(0 if!(break)) 1 return",
     );
-}
-
-#[test]
-fn a_loop_without_a_way_out() {
+    // A loop without a way out.
     assert_shape(&[Term::Br(1), Term::Br(2), Term::Br(1)], "0 loop(1 2)");
-}
-
-/// Two tests lead to the same block behind the loop: two `break`s.
-#[test]
-fn a_loop_left_from_two_places() {
+    // Two tests lead to the same block behind the loop: two `break`s.
     assert_shape(
         &[
             Term::Br(1),
@@ -304,12 +296,8 @@ fn a_loop_left_from_two_places() {
         ],
         "0 loop(1 if!(break) 2 if(break) 3) 4 return",
     );
-}
-
-/// `if (bad) return -1;` stays where it happens, and what follows the loop
-/// stays behind it.
-#[test]
-fn a_return_inside_a_loop_stays_there() {
+    // `if (bad) return -1;` stays where it happens, and what follows the loop
+    // stays behind it.
     assert_shape(
         &[
             Term::Br(1),
@@ -322,11 +310,7 @@ fn a_return_inside_a_loop_stays_there() {
         ],
         "0 loop(1 if!(break) 2 if(3 return) 4) 5 6 return",
     );
-}
-
-/// Work done on the way out of a loop belongs to the `break`.
-#[test]
-fn work_on_the_way_out_stands_before_the_break() {
+    // Work done on the way out of a loop belongs to the `break`.
     assert_shape(
         &[
             Term::Br(1),
@@ -338,11 +322,7 @@ fn work_on_the_way_out_stands_before_the_break() {
         ],
         "0 loop(1 if!(break) 2 if(3 break) 4) 5 return",
     );
-}
-
-/// The inner loop's `break` goes on with the outer round.
-#[test]
-fn a_break_leaves_the_inner_loop_only() {
+    // The inner loop's `break` goes on with the outer round.
     assert_shape(
         &[
             Term::Br(1),
@@ -354,11 +334,7 @@ fn a_break_leaves_the_inner_loop_only() {
         ],
         "0 loop(1 if!(break) loop(2 if!(break) 3) 4) 5 return",
     );
-}
-
-/// The inner loop's `break` can lead to one place only.
-#[test]
-fn leaving_the_inner_loop_for_two_places_takes_a_goto() {
+    // The inner loop's `break` can lead to one place only.
     assert_shape(
         &[
             Term::Br(1),

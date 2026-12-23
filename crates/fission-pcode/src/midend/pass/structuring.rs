@@ -169,12 +169,10 @@ impl NirPass for IrreducibleReductionPass {
         let force_linear = !matches!(admission, StructuringAdmissionReason::GraphCollapse);
 
         if ir.builder.whole_graph == WholeGraph::Wanted {
-            let taken = commit_unsplit_by_fcs(ir);
-            if diag {
-                let taken = taken.as_ref().map_or_else(String::as_str, |()| "committed");
-                eprintln!("[DIAG] FCS on the whole graph: {taken}");
-            }
-            return taken.map(|()| PassResult::Changed);
+            return commit_unsplit_by_fcs(ir)
+                .inspect_err(|why| report_whole_graph(diag, why))
+                .inspect(|()| report_whole_graph(diag, "committed"))
+                .map(|()| PassResult::Changed);
         }
 
         let mut changed = false;
@@ -232,6 +230,12 @@ impl NirPass for IrreducibleReductionPass {
 pub(crate) fn fcs_takes_whole_graphs() -> bool {
     forced_driver().is_some_and(|want| want.eq_ignore_ascii_case("FCS"))
         && fission_midend_structuring::fcs::host::fcs_driver_enabled()
+}
+
+fn report_whole_graph(diag: bool, taken: &str) {
+    if diag {
+        eprintln!("[DIAG] FCS on the whole graph: {taken}");
+    }
 }
 
 /// Structure the whole graph by FCS. The other drivers need a reducible one,
