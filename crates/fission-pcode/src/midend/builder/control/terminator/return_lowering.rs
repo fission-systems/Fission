@@ -73,14 +73,6 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
         ret_vn: &Varnode,
     ) -> bool {
-        // A store's inputs are the space, the address and the stored value. A
-        // returned destination is still returned after being stored through.
-        let first_consuming_input = if self.primary_return_def_is_first_argument(block, ret_op_idx)
-        {
-            2
-        } else {
-            1
-        };
         block
             .ops
             .iter()
@@ -89,40 +81,13 @@ impl<'a> PreviewBuilder<'a> {
             .skip(ret_op_idx + 1)
             .any(|(op_idx, op)| {
                 matches!(op.opcode, PcodeOpcode::Store)
-                    && op.inputs.iter().skip(first_consuming_input).any(|input| {
+                    && op.inputs.iter().skip(1).any(|input| {
                         self.varnode_derives_from_varnode_before(block, op_idx, input, ret_vn, 0)
                     })
             })
     }
 
-    /// Whether the op at `ret_op_idx` copies the incoming first argument into
-    /// the return register: the shape of a function that hands back its
-    /// destination (`memcpy`, a memory-class result), as in
-    /// `mov rax, rdi; ...; mov [rax], cl; ret`. Any other value used as a store
-    /// address (`mov rax, [g]; mov [rax], cl`) is scratch.
-    fn primary_return_def_is_first_argument(
-        &self,
-        block: &crate::pcode::PcodeBasicBlock,
-        ret_op_idx: usize,
-    ) -> bool {
-        let Some(def) = block.ops.get(ret_op_idx) else {
-            return false;
-        };
-        let (PcodeOpcode::Copy, [source]) = (def.opcode, def.inputs.as_slice()) else {
-            return false;
-        };
-        is_register_space_id(source.space_id)
-            && self.abi_state().param_slot_for_varnode(source) == Some(0)
-            && !block.ops[..ret_op_idx].iter().any(|prior| {
-                matches!(prior.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                    || prior.output.as_ref().is_some_and(|out| {
-                        self.varnode_aliases_value(out, source)
-                            || self.varnode_aliases_value(source, out)
-                    })
-            })
-    }
-
-    pub(super) fn varnode_derives_from_varnode_before(
+    fn varnode_derives_from_varnode_before(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         before_idx: usize,

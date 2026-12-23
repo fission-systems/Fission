@@ -8967,73 +8967,126 @@ fn a_store_through_the_return_register_does_not_drop_the_return_value() {
     );
 }
 
-/// One block: `mov rax, <source>; mov [rax], sil; ret`.
-fn render_store_through_return_register(source: PcodeOp) -> String {
+/// `ldr q0, [x0]; ldr q1, [x1]; fadd v0.2d, v0.2d, v1.2d; str q0, [x2]; ret`
+/// as SLEIGH lifts it, one `FloatAdd` per lane: the stored vector is also what
+/// `v0` holds at the `ret`, so the function returns a value.
+#[test]
+fn a_computed_vector_stored_and_left_in_the_return_register_is_returned() {
     use crate::midend::cspec::test_maps::apply_preview_cspec;
 
-    let rax = register(0x00, 8);
-    let rsp = register(0x20, 8);
-    let ret_addr = register(0x288, 8);
-    let mut options = sysv_x64_test_options();
+    let q0 = register(0x5000, 16);
+    let pc = register(0x0, 8);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::AArch64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
     apply_preview_cspec(&mut options);
-    let ops = vec![
-        source,
+    let load = |seq, out: Varnode, address| {
         op(
-            1,
-            PcodeOpcode::Store,
-            None,
-            vec![constant_sized(3, 4), rax, register(0x30, 1)],
-        ),
-        op(
-            2,
+            seq,
             PcodeOpcode::Load,
-            Some(ret_addr.clone()),
-            vec![constant_sized(3, 8), rsp.clone()],
-        ),
+            Some(out),
+            vec![constant_sized(3, 8), register(address, 8)],
+        )
+    };
+    let add = |seq, offset| {
         op(
-            3,
-            PcodeOpcode::IntAdd,
-            Some(rsp.clone()),
-            vec![rsp, constant(8)],
-        ),
-        op(4, PcodeOpcode::Return, None, vec![ret_addr]),
-    ];
-    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
-    render_mlil_preview(&pcode, "store_through_rax", 0x1000, &options)
-        .expect("render a store through the return register")
-}
-
-/// The same-block half of the case above: `mov rax, rdi; mov [rax], sil; ret`
-/// returns its destination. It used to render `void` with a bare `return;`.
-#[test]
-fn a_returned_destination_survives_a_store_through_it_in_its_own_block() {
-    let code = render_store_through_return_register(op(
+            seq,
+            PcodeOpcode::FloatAdd,
+            Some(register(offset, 8)),
+            vec![register(offset, 8), register(offset + 0x20, 8)],
+        )
+    };
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
         0,
-        PcodeOpcode::Copy,
-        Some(register(0x00, 8)),
-        vec![register(0x38, 8)],
-    ));
+        vec![
+            load(0, q0.clone(), 0x4000),
+            load(1, register(0x5020, 16), 0x4008),
+            add(2, 0x5000),
+            add(3, 0x5008),
+            op(
+                4,
+                PcodeOpcode::Store,
+                None,
+                vec![constant_sized(3, 8), register(0x4010, 8), q0],
+            ),
+            op(
+                5,
+                PcodeOpcode::Copy,
+                Some(pc.clone()),
+                vec![register(0x40f0, 8)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![pc]),
+        ],
+    )]);
+
+    let code = render_mlil_preview(&pcode, "store_vector", 0x1000, &options).expect("render");
 
     assert!(
-        code.contains("return ptr;"),
-        "rax carries the first argument to the return:\n{code}"
+        !code.contains("void store_vector("),
+        "the vector in v0 is the result:\n{code}"
     );
 }
 
-/// `mov rax, [rdi]; mov [rax], sil; ret` uses `rax` as a scratch pointer.
-/// Nothing says the caller wants it back.
+/// `mov rax, rcx; mov ecx, edx; shl r8d, cl; mov [rax], r8d; ret` is a `void`
+/// Win64 store: `rax` only holds the address while `rcx` is the shift count.
 #[test]
-fn a_loaded_pointer_stored_through_is_not_a_return_value() {
-    let code = render_store_through_return_register(op(
+fn a_store_through_a_copy_of_the_first_argument_returns_nothing() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(0x00, 8);
+    let ecx = register(0x08, 4);
+    let edx = register(0x10, 4);
+    let rsp = register(0x20, 8);
+    let r8d = register(0x80, 4);
+    let ret_addr = register(0x288, 8);
+    let mut options = test_options();
+    apply_preview_cspec(&mut options);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
         0,
-        PcodeOpcode::Load,
-        Some(register(0x00, 8)),
-        vec![constant_sized(3, 8), register(0x38, 8)],
-    ));
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![register(0x08, 8)],
+            ),
+            op(1, PcodeOpcode::Copy, Some(ecx.clone()), vec![edx]),
+            op(
+                2,
+                PcodeOpcode::IntLeft,
+                Some(r8d.clone()),
+                vec![r8d.clone(), ecx],
+            ),
+            op(
+                3,
+                PcodeOpcode::Store,
+                None,
+                vec![constant_sized(3, 4), rax, r8d],
+            ),
+            op(
+                4,
+                PcodeOpcode::Load,
+                Some(ret_addr.clone()),
+                vec![constant_sized(3, 8), rsp.clone()],
+            ),
+            op(
+                5,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![ret_addr]),
+        ],
+    )]);
+
+    let code = render_mlil_preview(&pcode, "shift_store", 0x1000, &options).expect("render");
 
     assert!(
-        code.contains("void store_through_rax("),
-        "a scratch pointer does not give the function a result:\n{code}"
+        code.contains("void shift_store("),
+        "a store gives the function no result:\n{code}"
     );
 }
 

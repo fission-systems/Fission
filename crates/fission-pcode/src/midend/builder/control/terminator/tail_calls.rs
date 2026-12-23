@@ -517,39 +517,9 @@ impl<'a> PreviewBuilder<'a> {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
                             && !self.is_unproduced_incidental_copy_register(output)
-                            && !self
-                                .float_return_write_is_vector_move(block, op_idx, term_idx, output)
                     })
                     .map(|output| (op_idx, output.clone()))
             })
-    }
-
-    /// Whether the float return register write at `op_idx` only carries a
-    /// vector to memory. SSE copies and fills use `xmm0` as a data mover, and
-    /// a value 16 bytes wide is not a scalar result.
-    fn float_return_write_is_vector_move(
-        &self,
-        block: &crate::pcode::PcodeBasicBlock,
-        op_idx: usize,
-        term_idx: usize,
-        output: &Varnode,
-    ) -> bool {
-        self.register_namer().is_float_return_register(output)
-            && block
-                .ops
-                .iter()
-                .enumerate()
-                .take(term_idx)
-                .skip(op_idx + 1)
-                .any(|(store_idx, store)| {
-                    store.opcode == PcodeOpcode::Store
-                        && store.inputs.get(2).is_some_and(|value| {
-                            value.size >= 16
-                                && self.varnode_derives_from_varnode_before(
-                                    block, store_idx, value, output, 0,
-                                )
-                        })
-                })
     }
 
     /// True when `vn` names a pspec `<incidentalcopy>` register and nothing in

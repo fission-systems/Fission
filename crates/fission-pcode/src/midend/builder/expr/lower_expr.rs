@@ -1313,22 +1313,6 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
 
-        if let Some(site) = self.current_lowering_site
-            && let Some((source, first_lane)) = aggregate_recovery::lane_copied_register_source(
-                &self.pcode.blocks[site.block_idx],
-                site.op_idx,
-                vn,
-            )
-        {
-            return self.with_lowering_site(
-                LoweringSite {
-                    block_idx: site.block_idx,
-                    op_idx: first_lane,
-                },
-                |this| this.lower_varnode(&source, &mut HashSet::default()),
-            );
-        }
-
         if let Some(argument) = self.entry_float_register_read(vn) {
             return Ok(argument);
         }
