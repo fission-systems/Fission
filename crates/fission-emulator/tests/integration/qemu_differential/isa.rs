@@ -272,7 +272,51 @@ pub const HEXAGON: Isa = Isa {
     single: Single::Low,
 };
 
-pub const ALL: [&Isa; 9] = [
+/// The condition code of a case comes from the low bits of the fourth input.
+pub const S390X: Isa = Isa {
+    name: "s390x",
+    language: "s390x:BE:64:default",
+    big_endian: true,
+    word_bytes: 8,
+    elf_machine: 22,
+    elf_flags: 0,
+    triple: "s390x",
+    attributes: "+fp-extension,+high-word,+load-store-on-cond,+load-store-on-cond-2,\
+                 +distinct-ops,+population-count,+interlocked-access1,+execution-hint,\
+                 +load-and-trap,+load-and-zero-rightmost-byte,+miscellaneous-extensions,\
+                 +miscellaneous-extensions-2,+miscellaneous-extensions-3,+vector,\
+                 +vector-enhancements-1,+vector-enhancements-2",
+    qemu: "s390x",
+    cpu: "max",
+    cases: include_str!("cases/s390x.txt"),
+    record_register: "r12",
+    directives: "",
+    enter: "llilh %r12, 0x2000",
+    count: "lghi %r13, {states}",
+    load: "lg %r2, 0(%r12); lg %r3, 8(%r12); lg %r4, 16(%r12); lg %r5, 24(%r12)
+           ld %f0, 32(%r12); ld %f2, 40(%r12); ld %f4, 48(%r12)
+           la %r6, 64(%r12); lghi %r0, 0; sfpc %r0; tmll %r5, 3",
+    save: "lghi %r7, 0; ipm %r7; stg %r7, 184(%r12)
+           stg %r2, 128(%r12); stg %r3, 136(%r12); stg %r4, 144(%r12); stg %r5, 152(%r12)
+           std %f0, 160(%r12); std %f2, 168(%r12); std %f4, 176(%r12)",
+    vectors: Some((
+        "vl %v16, 0(%r6); vl %v17, 16(%r6); vl %v18, 32(%r6); vl %v21, 48(%r6)",
+        "vst %v21, 0(%r6)",
+    )),
+    jump: "j {label}",
+    next: "aghi %r12, 256; brctg %r13, {label}",
+    exit: "lghi %r2, 1; llilh %r3, 0x2000; llilh %r4, {len64k}; svc 4; lghi %r2, 0; svc 1",
+    single: Single::High,
+};
+
+/// The vector facility apart from the rest: a run holds every record in memory.
+pub const S390X_VX: Isa = Isa {
+    name: "s390x_vx",
+    cases: include_str!("cases/s390x_vx.txt"),
+    ..S390X
+};
+
+pub const ALL: [&Isa; 11] = [
     &RISCV64,
     &LOONGARCH64,
     &LOONGARCH64_LSX,
@@ -282,4 +326,6 @@ pub const ALL: [&Isa; 9] = [
     &MIPS64,
     &SPARC64,
     &HEXAGON,
+    &S390X,
+    &S390X_VX,
 ];

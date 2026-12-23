@@ -29,6 +29,7 @@ mod cspec_stack_args;
 mod declared_width;
 mod entry_param_promotion;
 mod guarded_loop_update;
+mod instruction_storage_loops;
 mod lane_web;
 mod line_provenance;
 mod movw_movt_pair;

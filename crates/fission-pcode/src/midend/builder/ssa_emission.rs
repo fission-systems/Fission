@@ -266,13 +266,27 @@ impl<'a> PreviewBuilder<'a> {
             .map(|branch| branch.snapshot.as_str())
     }
 
+    /// Adopt the plan over every storage it can name or, when that plan is refused, the
+    /// one over temporaries alone. A register the plan leaves out keeps its legacy
+    /// reading; a temporary that crosses blocks has none, since only the plan carries
+    /// the counter of a loop inside one instruction around that loop.
     pub(super) fn prepare_ssa_emission(&mut self) {
-        let mut trial = self.clone();
-        let result = with_isolated_register_origins(|| {
-            Ok::<_, MlilPreviewError>(trial.try_prepare_ssa_emission().then_some(trial))
-        });
-        if let Ok(Some(trial)) = result {
-            *self = trial;
+        let every: fn(&SsaStorageKey) -> bool = |_| true;
+        let temporary: fn(&SsaStorageKey) -> bool = |storage| is_unique_space_id(storage.space_id);
+        for admitted in [every, temporary] {
+            let mut trial = self.clone();
+            let result = with_isolated_register_origins(|| {
+                let planned = trial.try_prepare_ssa_emission(admitted);
+                Ok::<_, MlilPreviewError>(planned.then_some(trial))
+            });
+            if let Ok(Some(trial)) = result {
+                *self = trial;
+                return;
+            }
+            let joins = self.scalar_ssa.phis.values().flatten();
+            if !joins.map(|phi| phi.storage).any(|s| temporary(&s)) {
+                return;
+            }
         }
     }
 
@@ -379,7 +393,7 @@ impl<'a> PreviewBuilder<'a> {
         candidates
     }
 
-    fn try_prepare_ssa_emission(&mut self) -> bool {
+    fn try_prepare_ssa_emission(&mut self, admitted: fn(&SsaStorageKey) -> bool) -> bool {
         // Every refusal here discards the plan of the whole function.
         macro_rules! discard {
             () => {{
@@ -419,7 +433,7 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             self.ssa_admitted_storages(false)
         };
-        for storage in candidates {
+        for storage in candidates.into_iter().filter(admitted) {
             let values: Vec<_> = self
                 .scalar_ssa
                 .values
@@ -463,7 +477,8 @@ impl<'a> PreviewBuilder<'a> {
                             && matches!(member.definition, SsaValueDefinition::Operation(site)
                                 if self.pcode.blocks[site.block as usize].ops[site.op as usize].opcode == PcodeOpcode::Load)
                     });
-                    let name = if group_bindings.is_empty() {
+                    let is_register = is_register_varnode(&ssa_varnode(storage));
+                    let name = if is_register && group_bindings.is_empty() {
                         self.sla_hw_name(storage.offset, storage.size)
                             .filter(|name| !self.binding_name_exists(name))
                             .unwrap_or_else(|| self.next_unused_temp_binding_name(&ty))
@@ -484,7 +499,9 @@ impl<'a> PreviewBuilder<'a> {
                             initializer: None,
                         },
                     );
-                    record_register_origin(&name, storage.offset, storage.size);
+                    if is_register {
+                        record_register_origin(&name, storage.offset, storage.size);
+                    }
                     group_bindings.insert(high, name.clone());
                     name
                 };
@@ -1043,7 +1060,10 @@ impl<'a> PreviewBuilder<'a> {
         {
             reject!();
         }
-        if !is_register_varnode(&vn)
+        // A temporary reaches a join only where one instruction spans several
+        // blocks (a loop that moves one byte at a time); it needs its variable
+        // there like a register does.
+        if !(is_register_varnode(&vn) || is_unique_space_id(vn.space_id))
             || self.output_is_stack_pointer_register(&vn)
             || !(1..=8).contains(&storage.size)
         {

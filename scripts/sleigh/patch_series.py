@@ -172,9 +172,8 @@ def copy_dirs(src, dst, dirs):
         shutil.copytree(Path(src) / d, Path(dst) / d)
 
 
-def git_base(series, dest):
-    """Extract the pristine upstream snapshot named by [series] into `dest`."""
-    rev, path = series["base_rev"], series["base_path"]
+def git_tree(rev, path, dest):
+    """Extract `path` as of `rev` into `dest`."""
     archive = subprocess.run(
         ["git", "archive", rev, path], cwd=ROOT, capture_output=True
     )
@@ -185,6 +184,16 @@ def git_base(series, dest):
         )
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive.stdout, check=True)
     return Path(dest) / path
+
+
+def copy_pristine(series, base, work, dirs):
+    """Each of `dirs` before its first patch: from `base`, or from the commit that imported a
+    language the upstream snapshot does not have."""
+    imported = {d: source for d, source in series.get("imported", {}).items() if d in dirs}
+    copy_dirs(base, work, [d for d in dirs if d not in imported])
+    for name, source in imported.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dirs(git_tree(source["rev"], f"{source['path']}/{name}", tmp).parent, work, [name])
 
 
 def report_changes(label, changed):
@@ -220,10 +229,10 @@ def cmd_replay(args):
     series, patches = load_registry()
     code = report_changes("apply_*.py scripts missing from patches.toml", unregistered_scripts(patches))
     with tempfile.TemporaryDirectory() as tmp:
-        base = Path(args.base) if args.base else git_base(series, tmp)
+        base = Path(args.base) if args.base else git_tree(series["base_rev"], series["base_path"], tmp)
         work = Path(tmp) / "work"
         dirs = top_dirs(patches)
-        copy_dirs(base, work, dirs)
+        copy_pristine(series, base, work, dirs)
         unstable = apply_checking_repeat(patches, work, find_sleigh(args.sleigh))
         code |= report_changes("not idempotent where applied", unstable)
         code |= report_changes(
