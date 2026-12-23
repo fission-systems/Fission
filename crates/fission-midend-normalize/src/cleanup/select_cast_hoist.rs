@@ -221,8 +221,16 @@ fn rewrite(expr: &mut PreHirExpr, local_types: &HashMap<String, NirType>, change
         unreachable!("matched a Cast above")
     };
 
-    let then_pre_ty = expr_type_of(then_inner_ref, local_types);
-    let else_pre_ty = expr_type_of(else_inner_ref, local_types);
+    let Some(then_pre_ty) =
+        expr_type_of(then_inner_ref, local_types).filter(|ty| *ty != NirType::Unknown)
+    else {
+        return;
+    };
+    let Some(else_pre_ty) =
+        expr_type_of(else_inner_ref, local_types).filter(|ty| *ty != NirType::Unknown)
+    else {
+        return;
+    };
 
     if then_pre_ty != else_pre_ty {
         return;
@@ -247,14 +255,13 @@ fn rewrite(expr: &mut PreHirExpr, local_types: &HashMap<String, NirType>, change
     // The conditional now yields the arms' *pre-cast* value, so its own type
     // is theirs, and the hoisted cast restores what the surrounding
     // expression was given before.
-    let inner_ty = then_pre_ty.unwrap_or_else(|| hoisted.clone());
     *expr = PreHirExpr::Cast {
         ty: hoisted,
         expr: Box::new(PreHirExpr::Select {
             cond: cond.clone(),
             then_expr: Box::new(then_inner),
             else_expr: Box::new(else_inner),
-            ty: inner_ty,
+            ty: then_pre_ty,
         }),
     };
     *changed = true;
@@ -559,5 +566,77 @@ mod tests {
         };
         assert!(!hoist_shared_select_casts(&mut f2));
         assert!(matches!(rhs_of(&f2), PreHirExpr::Select { .. }));
+    }
+}
+
+#[cfg(test)]
+mod unknown_pre_cast_type_tests {
+    use super::*;
+
+    fn ptr_ty() -> NirType {
+        NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }))
+    }
+
+    fn cast_ptr(expr: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Cast {
+            ty: ptr_ty(),
+            expr: Box::new(expr),
+        }
+    }
+
+    fn select_casts(local_names: &[&str]) -> (PreHirFunction, PreHirExpr) {
+        let rhs = PreHirExpr::Select {
+            cond: Box::new(PreHirExpr::Var("c".to_string())),
+            then_expr: Box::new(cast_ptr(PreHirExpr::Var("u1".to_string()))),
+            else_expr: Box::new(cast_ptr(PreHirExpr::Var("u2".to_string()))),
+            ty: ptr_ty(),
+        };
+        let mut locals = vec![PreHirBinding {
+            name: "x".to_string(),
+            ty: ptr_ty(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        }];
+        for name in local_names {
+            locals.push(PreHirBinding {
+                name: name.to_string(),
+                ty: NirType::Unknown,
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            });
+        }
+        let func = PreHirFunction {
+            name: "unknown_cast".to_string(),
+            locals,
+            body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("x".to_string()),
+                rhs: rhs.clone(),
+            }],
+            ..Default::default()
+        };
+        (func, rhs)
+    }
+
+    #[test]
+    fn keeps_select_when_either_pre_cast_type_is_unknown() {
+        let (mut missing_types, expected) = select_casts(&[]);
+        assert!(!hoist_shared_select_casts(&mut missing_types));
+        let PreHirStmt::Assign { rhs, .. } = &missing_types.body[0] else {
+            panic!("shape changed");
+        };
+        assert_eq!(rhs, &expected);
+
+        let (mut unknown_bindings, expected) = select_casts(&["u1", "u2"]);
+        assert!(!hoist_shared_select_casts(&mut unknown_bindings));
+        let PreHirStmt::Assign { rhs, .. } = &unknown_bindings.body[0] else {
+            panic!("shape changed");
+        };
+        assert_eq!(rhs, &expected);
     }
 }
