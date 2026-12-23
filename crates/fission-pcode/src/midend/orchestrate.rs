@@ -593,6 +593,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     let body = fission_midend_structuring::cleanup::finalize_post_layout_body_with(
         &protected,
         body,
+        builder.block_layout,
         &proven_no_return,
     );
     // Layout cleanup copies a join's tail into each arm of the branch above

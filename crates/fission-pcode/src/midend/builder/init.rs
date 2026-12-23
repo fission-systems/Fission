@@ -551,6 +551,7 @@ impl<'a> PreviewBuilder<'a> {
             failed_loop_subgraphs: HashSet::default(),
             lower_varnode_cache: Default::default(),
             structured_body: None,
+            block_layout: Default::default(),
             // The namer built above from the same `options`; the lazy cache
             // would build an identical one on first use.
             register_namer_cache: std::cell::OnceCell::from(register_namer),

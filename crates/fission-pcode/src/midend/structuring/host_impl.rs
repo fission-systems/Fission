@@ -529,6 +529,18 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
             .get(pcode_idx)
             .is_some_and(|block| block.ops.iter().all(|op| op.output.is_none()))
     }
+    /// The width of the temporary or parameter `name`, asked by FCS for a
+    /// name compared with a constant.
+    fn variable_bits(&self, name: &str) -> Option<u32> {
+        let temp = self.temps.get(name);
+        let bytes = temp
+            .and_then(|temp| self.nir_type_byte_size(&temp.ty))
+            .or_else(|| {
+                let param = self.params.values().find(|param| param.name == name)?;
+                self.nir_type_byte_size(&param.ty)
+            })?;
+        u32::try_from(bytes).ok().map(|bytes| 8 * bytes)
+    }
     fn block_only_computes(&self, block_idx: usize) -> bool {
         let pcode_idx = PreviewBuilder::pcode_block_idx(self, block_idx);
         self.pcode.blocks.get(pcode_idx).is_some_and(|block| {
