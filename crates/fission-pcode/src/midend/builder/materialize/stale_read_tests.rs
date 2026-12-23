@@ -6,7 +6,8 @@
 //! body against the original p-code.
 use super::fcs_host_tests::{PARAM_REG, assert_body_matches_pcode, register};
 use super::split_join_tests::{
-    call, function, goto, goto_if_zero, low_half, rax, ret, save_param, saved,
+    beside_a_call_result, call, function, goto, goto_if_zero, low_half, plan_leaves_the_result,
+    rax, ret, save_param, saved,
 };
 use super::*;
 use crate::midend::builder::materialize::test_support::{constant, op, test_options, varnode};
@@ -54,7 +55,9 @@ fn load(to: Varnode) -> Vec<PcodeOp> {
 fn assert_built_right(pcode: &PcodeFunction) {
     let options = test_options();
     let mut builder = PreviewBuilder::new(pcode, &options, None);
-    let hir = builder.build_hir("fixture", 0x1000).expect("body");
+    let entry = pcode.blocks[0].start_address;
+    let hir = builder.build_hir("fixture", entry).expect("body");
+    assert!(plan_leaves_the_result(&builder));
     assert_body_matches_pcode(pcode, &hir.body);
 }
 
@@ -111,7 +114,7 @@ fn zero_flag() -> Varnode {
 fn a_loop_tests_the_flag_it_had_before_it_cleared_it() {
     let taken = vec![constant(0x4000), zero_flag()];
     let je = vec![op(0, PcodeOpcode::CBranch, None, taken)];
-    assert_built_right(&function(vec![
+    assert_built_right(&beside_a_call_result(vec![
         (
             0x1000,
             vec![1],
@@ -239,7 +242,7 @@ fn a_function_that_returns_nothing_gets_no_variable_for_its_exit_register() {
 /// on the way straight from there, never after the second write.
 #[test]
 fn a_shared_return_reads_what_each_way_in_left() {
-    let pcode = function(vec![
+    let pcode = beside_a_call_result(vec![
         (
             0x1000,
             vec![1, 2],
@@ -256,7 +259,7 @@ fn a_shared_return_reads_what_each_way_in_left() {
     assert_built_right(&pcode);
     let options = test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    builder.build_hir("fixture", 0x1000).expect("body");
+    builder.build_hir("fixture", 0x800).expect("body");
     let planned: Vec<_> = builder.join_web.stale_reads.carriers().collect();
     assert!(planned.is_empty(), "{planned:?}");
 }

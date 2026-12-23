@@ -83,7 +83,66 @@ fn load_eax() -> Vec<PcodeOp> {
 }
 
 /// A function of blocks given as `(address, successors, instructions)`.
-pub(super) fn function(blocks: Vec<(u64, Vec<u32>, Vec<Vec<PcodeOp>>)>) -> PcodeFunction {
+/// Whether the scalar-SSA emission plan left the return register alone: what it
+/// takes it names itself, and the repairs have nothing to do.
+pub(super) fn plan_leaves_the_result(builder: &PreviewBuilder<'_>) -> bool {
+    let mut planned = builder.ssa_emission.storages.iter();
+    planned.all(|storage| storage.offset != rax().offset)
+}
+
+/// Address, successors and code of a block.
+pub(super) type Block = (u64, Vec<u32>, Vec<Vec<PcodeOp>>);
+
+/// `if (param == 7) { eax = 3; if (eax != 0) { esi++, edx++ across a call();
+/// call(); } return eax; }` in front of `blocks`. The scalar-SSA emission plan
+/// refuses the return register where a `return` merges the result of a call
+/// with another value, and any other whose value crosses a call.
+pub(super) fn beside_a_call_result(blocks: Vec<Block>) -> PcodeFunction {
+    let after = 1 + blocks.len() as u32;
+    let flag = varnode(0x900);
+    let seven = vec![low_half(register(PARAM_REG)), Varnode::constant(7, 4)];
+    let taken = vec![constant(0xa000), flag.clone()];
+    let three = vec![Varnode::constant(3, 4)];
+    let extend = vec![low_half(rax())];
+    let mut all = vec![(
+        0x800,
+        vec![1, after],
+        vec![vec![
+            op(0, PcodeOpcode::IntEqual, Some(flag), seven),
+            op(0, PcodeOpcode::CBranch, None, taken),
+        ]],
+    )];
+    all.extend(blocks.into_iter().map(|(start, successors, code)| {
+        let successors = successors.into_iter().map(|block| block + 1).collect();
+        (start, successors, code)
+    }));
+    let across_a_call = [0x30, 0x10].map(|offset| {
+        let half = low_half(register(offset));
+        let terms = vec![half.clone(), Varnode::constant(1, 4)];
+        let zero = vec![Varnode::constant(0, 4)];
+        (
+            op(0, PcodeOpcode::Copy, Some(half.clone()), zero),
+            op(0, PcodeOpcode::IntAdd, Some(half), terms),
+        )
+    });
+    let (set, use_them): (Vec<_>, Vec<_>) = across_a_call.into_iter().unzip();
+    let set_three = vec![
+        op(0, PcodeOpcode::Copy, Some(low_half(rax())), three),
+        op(0, PcodeOpcode::IntZExt, Some(rax()), extend),
+    ];
+    all.extend([
+        (
+            0xa000,
+            vec![after + 1, after + 2],
+            vec![set_three, goto_if_zero(low_half(rax()), 0xc000)],
+        ),
+        (0xb000, vec![after + 2], vec![set, call(), use_them, call()]),
+        (0xc000, vec![], vec![ret()]),
+    ]);
+    function(all)
+}
+
+pub(super) fn function(blocks: Vec<Block>) -> PcodeFunction {
     let mut seq = 0..;
     let blocks = (0..).zip(blocks).map(|(index, (start, successors, code))| {
         let ops = code.concat().into_iter().zip(&mut seq);
