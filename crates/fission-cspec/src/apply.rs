@@ -115,6 +115,42 @@ pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &R
     options.cspec_return_live_outs = proto.return_live_outs.clone();
 }
 
+/// Registers `(offset, size)` a callee may hand a result back in: the default
+/// prototype's output entries, join pieces included (`EDX:EAX`, `r1:r0`), and
+/// on x86 the x87 and full SSE registers the spec's output list does not name.
+///
+/// `None` when the compiler spec does not say, so a caller that is proving a
+/// result unused must then assume it is used.
+#[must_use]
+pub fn return_output_registers(options: &NirRenderOptions) -> Option<Vec<(u64, u32)>> {
+    let mut outputs: Vec<(u64, u32)> = options
+        .cspec_return_live_outs
+        .as_ref()?
+        .iter()
+        .copied()
+        .filter(|(offset, _)| {
+            !options.cspec_unaffected_offsets.contains(offset)
+                && options.cspec_stack_pointer_offset != Some(*offset)
+        })
+        .collect();
+    if options.calling_convention.is_x86() {
+        let registers = options.sla_register_map.as_ref()?;
+        outputs.extend(
+            registers
+                .iter()
+                .filter(|(_, name)| {
+                    ["st0", "st1", "xmm0", "xmm1"]
+                        .iter()
+                        .any(|register| name.eq_ignore_ascii_case(register))
+                })
+                .map(|(&storage, _)| storage),
+        );
+    }
+    outputs.sort_unstable();
+    outputs.dedup();
+    (!outputs.is_empty()).then_some(outputs)
+}
+
 /// Load `.cspec` for `options.calling_convention` and populate cspec override fields.
 ///
 /// Returns `true` when a prototype was resolved and applied.
@@ -203,6 +239,22 @@ pub(crate) fn sla_register_map_from_offset_map(
 mod tests {
     use super::*;
     use crate::HashMap;
+
+    #[test]
+    fn return_output_registers_are_the_outputs_without_preserved_registers() {
+        let mut options = NirRenderOptions {
+            cspec_return_live_outs: Some(vec![(0, 4), (4, 4), (8, 4), (16, 4)]),
+            cspec_unaffected_offsets: vec![16],
+            cspec_stack_pointer_offset: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(
+            return_output_registers(&options),
+            Some(vec![(0, 4), (4, 4)])
+        );
+        options.cspec_return_live_outs = None;
+        assert_eq!(return_output_registers(&options), None);
+    }
 
     #[test]
     fn empty_int_param_offsets_still_populates_cspec_param_offsets_for_x86_32() {
