@@ -542,7 +542,11 @@ impl<'a> PreviewBuilder<'a> {
                                         );
                                         err
                                     })?;
-                                if op.opcode != PcodeOpcode::CallOther
+                                if (op.opcode != PcodeOpcode::CallOther
+                                    || crate::midend::builder::init::op_is_supervisor_call(
+                                        this.options,
+                                        op,
+                                    ))
                                     && this.call_result_is_observed(block, op_idx)
                                 {
                                     let lhs = PreHirLValue::Var(

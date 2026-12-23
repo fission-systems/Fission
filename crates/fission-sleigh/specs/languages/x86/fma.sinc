@@ -979,3 +979,630 @@ macro fnmsub231(dest, src1, src2, src3) {
 	ZmmReg1 = zext(XmmReg1);
 }
 
+
+#
+# AMD FMA4 (four-operand fused multiply-add), VEX.66.0F3A map, imm8[7:4] selects the fourth register
+# (is4).  Assembly order is  dest, a, b, c  and the result is a*b +/- c in that order; VEX.W picks
+# which of the last two operands is the ModRM r/m one (W0: b, W1: c).  The packed forms clear the
+# destination's bits above the vector length.  The scalar forms clear the destination's bits
+# above the result element (GCC's `fma4i_vmfmadd` merges with zero; AMD APM Vol. 4).
+# Like the FMA3 macros above, a*b +/- c is written as a separate multiply and add.
+#
+macro fma4_addsub_even(dest, a, b, c) { dest = (a f* b) f- c; }
+macro fma4_addsub_odd(dest, a, b, c)  { dest = (a f* b) f+ c; }
+:VFMADDSUBPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x5c; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_even(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m128[0,32], Xmm_imm8_7_4[0,32]);
+	fma4_addsub_odd(res[32,32], vexVVVV_XmmReg[32,32], XmmReg2_m128[32,32], Xmm_imm8_7_4[32,32]);
+	fma4_addsub_even(res[64,32], vexVVVV_XmmReg[64,32], XmmReg2_m128[64,32], Xmm_imm8_7_4[64,32]);
+	fma4_addsub_odd(res[96,32], vexVVVV_XmmReg[96,32], XmmReg2_m128[96,32], Xmm_imm8_7_4[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSUBPS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x5c; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_even(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m128[0,32]);
+	fma4_addsub_odd(res[32,32], vexVVVV_XmmReg[32,32], Xmm_imm8_7_4[32,32], XmmReg2_m128[32,32]);
+	fma4_addsub_even(res[64,32], vexVVVV_XmmReg[64,32], Xmm_imm8_7_4[64,32], XmmReg2_m128[64,32]);
+	fma4_addsub_odd(res[96,32], vexVVVV_XmmReg[96,32], Xmm_imm8_7_4[96,32], XmmReg2_m128[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSUBPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x5d; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_even(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m128[0,64], Xmm_imm8_7_4[0,64]);
+	fma4_addsub_odd(res[64,64], vexVVVV_XmmReg[64,64], XmmReg2_m128[64,64], Xmm_imm8_7_4[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSUBPD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x5d; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_even(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m128[0,64]);
+	fma4_addsub_odd(res[64,64], vexVVVV_XmmReg[64,64], Xmm_imm8_7_4[64,64], XmmReg2_m128[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSUBPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x5c; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_even(res[0,32], vexVVVV_YmmReg[0,32], YmmReg2_m256[0,32], Ymm_imm8_7_4[0,32]);
+	fma4_addsub_odd(res[32,32], vexVVVV_YmmReg[32,32], YmmReg2_m256[32,32], Ymm_imm8_7_4[32,32]);
+	fma4_addsub_even(res[64,32], vexVVVV_YmmReg[64,32], YmmReg2_m256[64,32], Ymm_imm8_7_4[64,32]);
+	fma4_addsub_odd(res[96,32], vexVVVV_YmmReg[96,32], YmmReg2_m256[96,32], Ymm_imm8_7_4[96,32]);
+	fma4_addsub_even(res[128,32], vexVVVV_YmmReg[128,32], YmmReg2_m256[128,32], Ymm_imm8_7_4[128,32]);
+	fma4_addsub_odd(res[160,32], vexVVVV_YmmReg[160,32], YmmReg2_m256[160,32], Ymm_imm8_7_4[160,32]);
+	fma4_addsub_even(res[192,32], vexVVVV_YmmReg[192,32], YmmReg2_m256[192,32], Ymm_imm8_7_4[192,32]);
+	fma4_addsub_odd(res[224,32], vexVVVV_YmmReg[224,32], YmmReg2_m256[224,32], Ymm_imm8_7_4[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSUBPS YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x5c; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_even(res[0,32], vexVVVV_YmmReg[0,32], Ymm_imm8_7_4[0,32], YmmReg2_m256[0,32]);
+	fma4_addsub_odd(res[32,32], vexVVVV_YmmReg[32,32], Ymm_imm8_7_4[32,32], YmmReg2_m256[32,32]);
+	fma4_addsub_even(res[64,32], vexVVVV_YmmReg[64,32], Ymm_imm8_7_4[64,32], YmmReg2_m256[64,32]);
+	fma4_addsub_odd(res[96,32], vexVVVV_YmmReg[96,32], Ymm_imm8_7_4[96,32], YmmReg2_m256[96,32]);
+	fma4_addsub_even(res[128,32], vexVVVV_YmmReg[128,32], Ymm_imm8_7_4[128,32], YmmReg2_m256[128,32]);
+	fma4_addsub_odd(res[160,32], vexVVVV_YmmReg[160,32], Ymm_imm8_7_4[160,32], YmmReg2_m256[160,32]);
+	fma4_addsub_even(res[192,32], vexVVVV_YmmReg[192,32], Ymm_imm8_7_4[192,32], YmmReg2_m256[192,32]);
+	fma4_addsub_odd(res[224,32], vexVVVV_YmmReg[224,32], Ymm_imm8_7_4[224,32], YmmReg2_m256[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSUBPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x5d; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_even(res[0,64], vexVVVV_YmmReg[0,64], YmmReg2_m256[0,64], Ymm_imm8_7_4[0,64]);
+	fma4_addsub_odd(res[64,64], vexVVVV_YmmReg[64,64], YmmReg2_m256[64,64], Ymm_imm8_7_4[64,64]);
+	fma4_addsub_even(res[128,64], vexVVVV_YmmReg[128,64], YmmReg2_m256[128,64], Ymm_imm8_7_4[128,64]);
+	fma4_addsub_odd(res[192,64], vexVVVV_YmmReg[192,64], YmmReg2_m256[192,64], Ymm_imm8_7_4[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSUBPD YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x5d; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_even(res[0,64], vexVVVV_YmmReg[0,64], Ymm_imm8_7_4[0,64], YmmReg2_m256[0,64]);
+	fma4_addsub_odd(res[64,64], vexVVVV_YmmReg[64,64], Ymm_imm8_7_4[64,64], YmmReg2_m256[64,64]);
+	fma4_addsub_even(res[128,64], vexVVVV_YmmReg[128,64], Ymm_imm8_7_4[128,64], YmmReg2_m256[128,64]);
+	fma4_addsub_odd(res[192,64], vexVVVV_YmmReg[192,64], Ymm_imm8_7_4[192,64], YmmReg2_m256[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x5e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_odd(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m128[0,32], Xmm_imm8_7_4[0,32]);
+	fma4_addsub_even(res[32,32], vexVVVV_XmmReg[32,32], XmmReg2_m128[32,32], Xmm_imm8_7_4[32,32]);
+	fma4_addsub_odd(res[64,32], vexVVVV_XmmReg[64,32], XmmReg2_m128[64,32], Xmm_imm8_7_4[64,32]);
+	fma4_addsub_even(res[96,32], vexVVVV_XmmReg[96,32], XmmReg2_m128[96,32], Xmm_imm8_7_4[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x5e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_odd(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m128[0,32]);
+	fma4_addsub_even(res[32,32], vexVVVV_XmmReg[32,32], Xmm_imm8_7_4[32,32], XmmReg2_m128[32,32]);
+	fma4_addsub_odd(res[64,32], vexVVVV_XmmReg[64,32], Xmm_imm8_7_4[64,32], XmmReg2_m128[64,32]);
+	fma4_addsub_even(res[96,32], vexVVVV_XmmReg[96,32], Xmm_imm8_7_4[96,32], XmmReg2_m128[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x5f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_odd(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m128[0,64], Xmm_imm8_7_4[0,64]);
+	fma4_addsub_even(res[64,64], vexVVVV_XmmReg[64,64], XmmReg2_m128[64,64], Xmm_imm8_7_4[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x5f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fma4_addsub_odd(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m128[0,64]);
+	fma4_addsub_even(res[64,64], vexVVVV_XmmReg[64,64], Xmm_imm8_7_4[64,64], XmmReg2_m128[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x5e; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_odd(res[0,32], vexVVVV_YmmReg[0,32], YmmReg2_m256[0,32], Ymm_imm8_7_4[0,32]);
+	fma4_addsub_even(res[32,32], vexVVVV_YmmReg[32,32], YmmReg2_m256[32,32], Ymm_imm8_7_4[32,32]);
+	fma4_addsub_odd(res[64,32], vexVVVV_YmmReg[64,32], YmmReg2_m256[64,32], Ymm_imm8_7_4[64,32]);
+	fma4_addsub_even(res[96,32], vexVVVV_YmmReg[96,32], YmmReg2_m256[96,32], Ymm_imm8_7_4[96,32]);
+	fma4_addsub_odd(res[128,32], vexVVVV_YmmReg[128,32], YmmReg2_m256[128,32], Ymm_imm8_7_4[128,32]);
+	fma4_addsub_even(res[160,32], vexVVVV_YmmReg[160,32], YmmReg2_m256[160,32], Ymm_imm8_7_4[160,32]);
+	fma4_addsub_odd(res[192,32], vexVVVV_YmmReg[192,32], YmmReg2_m256[192,32], Ymm_imm8_7_4[192,32]);
+	fma4_addsub_even(res[224,32], vexVVVV_YmmReg[224,32], YmmReg2_m256[224,32], Ymm_imm8_7_4[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPS YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x5e; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_odd(res[0,32], vexVVVV_YmmReg[0,32], Ymm_imm8_7_4[0,32], YmmReg2_m256[0,32]);
+	fma4_addsub_even(res[32,32], vexVVVV_YmmReg[32,32], Ymm_imm8_7_4[32,32], YmmReg2_m256[32,32]);
+	fma4_addsub_odd(res[64,32], vexVVVV_YmmReg[64,32], Ymm_imm8_7_4[64,32], YmmReg2_m256[64,32]);
+	fma4_addsub_even(res[96,32], vexVVVV_YmmReg[96,32], Ymm_imm8_7_4[96,32], YmmReg2_m256[96,32]);
+	fma4_addsub_odd(res[128,32], vexVVVV_YmmReg[128,32], Ymm_imm8_7_4[128,32], YmmReg2_m256[128,32]);
+	fma4_addsub_even(res[160,32], vexVVVV_YmmReg[160,32], Ymm_imm8_7_4[160,32], YmmReg2_m256[160,32]);
+	fma4_addsub_odd(res[192,32], vexVVVV_YmmReg[192,32], Ymm_imm8_7_4[192,32], YmmReg2_m256[192,32]);
+	fma4_addsub_even(res[224,32], vexVVVV_YmmReg[224,32], Ymm_imm8_7_4[224,32], YmmReg2_m256[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x5f; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_odd(res[0,64], vexVVVV_YmmReg[0,64], YmmReg2_m256[0,64], Ymm_imm8_7_4[0,64]);
+	fma4_addsub_even(res[64,64], vexVVVV_YmmReg[64,64], YmmReg2_m256[64,64], Ymm_imm8_7_4[64,64]);
+	fma4_addsub_odd(res[128,64], vexVVVV_YmmReg[128,64], YmmReg2_m256[128,64], Ymm_imm8_7_4[128,64]);
+	fma4_addsub_even(res[192,64], vexVVVV_YmmReg[192,64], YmmReg2_m256[192,64], Ymm_imm8_7_4[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBADDPD YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x5f; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fma4_addsub_odd(res[0,64], vexVVVV_YmmReg[0,64], Ymm_imm8_7_4[0,64], YmmReg2_m256[0,64]);
+	fma4_addsub_even(res[64,64], vexVVVV_YmmReg[64,64], Ymm_imm8_7_4[64,64], YmmReg2_m256[64,64]);
+	fma4_addsub_odd(res[128,64], vexVVVV_YmmReg[128,64], Ymm_imm8_7_4[128,64], YmmReg2_m256[128,64]);
+	fma4_addsub_even(res[192,64], vexVVVV_YmmReg[192,64], Ymm_imm8_7_4[192,64], YmmReg2_m256[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x68; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m128[0,32], Xmm_imm8_7_4[0,32]);
+	fmadd(res[32,32], vexVVVV_XmmReg[32,32], XmmReg2_m128[32,32], Xmm_imm8_7_4[32,32]);
+	fmadd(res[64,32], vexVVVV_XmmReg[64,32], XmmReg2_m128[64,32], Xmm_imm8_7_4[64,32]);
+	fmadd(res[96,32], vexVVVV_XmmReg[96,32], XmmReg2_m128[96,32], Xmm_imm8_7_4[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x68; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m128[0,32]);
+	fmadd(res[32,32], vexVVVV_XmmReg[32,32], Xmm_imm8_7_4[32,32], XmmReg2_m128[32,32]);
+	fmadd(res[64,32], vexVVVV_XmmReg[64,32], Xmm_imm8_7_4[64,32], XmmReg2_m128[64,32]);
+	fmadd(res[96,32], vexVVVV_XmmReg[96,32], Xmm_imm8_7_4[96,32], XmmReg2_m128[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x69; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m128[0,64], Xmm_imm8_7_4[0,64]);
+	fmadd(res[64,64], vexVVVV_XmmReg[64,64], XmmReg2_m128[64,64], Xmm_imm8_7_4[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x69; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m128[0,64]);
+	fmadd(res[64,64], vexVVVV_XmmReg[64,64], Xmm_imm8_7_4[64,64], XmmReg2_m128[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x68; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmadd(res[0,32], vexVVVV_YmmReg[0,32], YmmReg2_m256[0,32], Ymm_imm8_7_4[0,32]);
+	fmadd(res[32,32], vexVVVV_YmmReg[32,32], YmmReg2_m256[32,32], Ymm_imm8_7_4[32,32]);
+	fmadd(res[64,32], vexVVVV_YmmReg[64,32], YmmReg2_m256[64,32], Ymm_imm8_7_4[64,32]);
+	fmadd(res[96,32], vexVVVV_YmmReg[96,32], YmmReg2_m256[96,32], Ymm_imm8_7_4[96,32]);
+	fmadd(res[128,32], vexVVVV_YmmReg[128,32], YmmReg2_m256[128,32], Ymm_imm8_7_4[128,32]);
+	fmadd(res[160,32], vexVVVV_YmmReg[160,32], YmmReg2_m256[160,32], Ymm_imm8_7_4[160,32]);
+	fmadd(res[192,32], vexVVVV_YmmReg[192,32], YmmReg2_m256[192,32], Ymm_imm8_7_4[192,32]);
+	fmadd(res[224,32], vexVVVV_YmmReg[224,32], YmmReg2_m256[224,32], Ymm_imm8_7_4[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPS YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x68; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmadd(res[0,32], vexVVVV_YmmReg[0,32], Ymm_imm8_7_4[0,32], YmmReg2_m256[0,32]);
+	fmadd(res[32,32], vexVVVV_YmmReg[32,32], Ymm_imm8_7_4[32,32], YmmReg2_m256[32,32]);
+	fmadd(res[64,32], vexVVVV_YmmReg[64,32], Ymm_imm8_7_4[64,32], YmmReg2_m256[64,32]);
+	fmadd(res[96,32], vexVVVV_YmmReg[96,32], Ymm_imm8_7_4[96,32], YmmReg2_m256[96,32]);
+	fmadd(res[128,32], vexVVVV_YmmReg[128,32], Ymm_imm8_7_4[128,32], YmmReg2_m256[128,32]);
+	fmadd(res[160,32], vexVVVV_YmmReg[160,32], Ymm_imm8_7_4[160,32], YmmReg2_m256[160,32]);
+	fmadd(res[192,32], vexVVVV_YmmReg[192,32], Ymm_imm8_7_4[192,32], YmmReg2_m256[192,32]);
+	fmadd(res[224,32], vexVVVV_YmmReg[224,32], Ymm_imm8_7_4[224,32], YmmReg2_m256[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x69; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmadd(res[0,64], vexVVVV_YmmReg[0,64], YmmReg2_m256[0,64], Ymm_imm8_7_4[0,64]);
+	fmadd(res[64,64], vexVVVV_YmmReg[64,64], YmmReg2_m256[64,64], Ymm_imm8_7_4[64,64]);
+	fmadd(res[128,64], vexVVVV_YmmReg[128,64], YmmReg2_m256[128,64], Ymm_imm8_7_4[128,64]);
+	fmadd(res[192,64], vexVVVV_YmmReg[192,64], YmmReg2_m256[192,64], Ymm_imm8_7_4[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDPD YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x69; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmadd(res[0,64], vexVVVV_YmmReg[0,64], Ymm_imm8_7_4[0,64], YmmReg2_m256[0,64]);
+	fmadd(res[64,64], vexVVVV_YmmReg[64,64], Ymm_imm8_7_4[64,64], YmmReg2_m256[64,64]);
+	fmadd(res[128,64], vexVVVV_YmmReg[128,64], Ymm_imm8_7_4[128,64], YmmReg2_m256[128,64]);
+	fmadd(res[192,64], vexVVVV_YmmReg[192,64], Ymm_imm8_7_4[192,64], YmmReg2_m256[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x6c; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m128[0,32], Xmm_imm8_7_4[0,32]);
+	fmsub(res[32,32], vexVVVV_XmmReg[32,32], XmmReg2_m128[32,32], Xmm_imm8_7_4[32,32]);
+	fmsub(res[64,32], vexVVVV_XmmReg[64,32], XmmReg2_m128[64,32], Xmm_imm8_7_4[64,32]);
+	fmsub(res[96,32], vexVVVV_XmmReg[96,32], XmmReg2_m128[96,32], Xmm_imm8_7_4[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x6c; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m128[0,32]);
+	fmsub(res[32,32], vexVVVV_XmmReg[32,32], Xmm_imm8_7_4[32,32], XmmReg2_m128[32,32]);
+	fmsub(res[64,32], vexVVVV_XmmReg[64,32], Xmm_imm8_7_4[64,32], XmmReg2_m128[64,32]);
+	fmsub(res[96,32], vexVVVV_XmmReg[96,32], Xmm_imm8_7_4[96,32], XmmReg2_m128[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x6d; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m128[0,64], Xmm_imm8_7_4[0,64]);
+	fmsub(res[64,64], vexVVVV_XmmReg[64,64], XmmReg2_m128[64,64], Xmm_imm8_7_4[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x6d; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m128[0,64]);
+	fmsub(res[64,64], vexVVVV_XmmReg[64,64], Xmm_imm8_7_4[64,64], XmmReg2_m128[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x6c; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmsub(res[0,32], vexVVVV_YmmReg[0,32], YmmReg2_m256[0,32], Ymm_imm8_7_4[0,32]);
+	fmsub(res[32,32], vexVVVV_YmmReg[32,32], YmmReg2_m256[32,32], Ymm_imm8_7_4[32,32]);
+	fmsub(res[64,32], vexVVVV_YmmReg[64,32], YmmReg2_m256[64,32], Ymm_imm8_7_4[64,32]);
+	fmsub(res[96,32], vexVVVV_YmmReg[96,32], YmmReg2_m256[96,32], Ymm_imm8_7_4[96,32]);
+	fmsub(res[128,32], vexVVVV_YmmReg[128,32], YmmReg2_m256[128,32], Ymm_imm8_7_4[128,32]);
+	fmsub(res[160,32], vexVVVV_YmmReg[160,32], YmmReg2_m256[160,32], Ymm_imm8_7_4[160,32]);
+	fmsub(res[192,32], vexVVVV_YmmReg[192,32], YmmReg2_m256[192,32], Ymm_imm8_7_4[192,32]);
+	fmsub(res[224,32], vexVVVV_YmmReg[224,32], YmmReg2_m256[224,32], Ymm_imm8_7_4[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPS YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x6c; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmsub(res[0,32], vexVVVV_YmmReg[0,32], Ymm_imm8_7_4[0,32], YmmReg2_m256[0,32]);
+	fmsub(res[32,32], vexVVVV_YmmReg[32,32], Ymm_imm8_7_4[32,32], YmmReg2_m256[32,32]);
+	fmsub(res[64,32], vexVVVV_YmmReg[64,32], Ymm_imm8_7_4[64,32], YmmReg2_m256[64,32]);
+	fmsub(res[96,32], vexVVVV_YmmReg[96,32], Ymm_imm8_7_4[96,32], YmmReg2_m256[96,32]);
+	fmsub(res[128,32], vexVVVV_YmmReg[128,32], Ymm_imm8_7_4[128,32], YmmReg2_m256[128,32]);
+	fmsub(res[160,32], vexVVVV_YmmReg[160,32], Ymm_imm8_7_4[160,32], YmmReg2_m256[160,32]);
+	fmsub(res[192,32], vexVVVV_YmmReg[192,32], Ymm_imm8_7_4[192,32], YmmReg2_m256[192,32]);
+	fmsub(res[224,32], vexVVVV_YmmReg[224,32], Ymm_imm8_7_4[224,32], YmmReg2_m256[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x6d; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmsub(res[0,64], vexVVVV_YmmReg[0,64], YmmReg2_m256[0,64], Ymm_imm8_7_4[0,64]);
+	fmsub(res[64,64], vexVVVV_YmmReg[64,64], YmmReg2_m256[64,64], Ymm_imm8_7_4[64,64]);
+	fmsub(res[128,64], vexVVVV_YmmReg[128,64], YmmReg2_m256[128,64], Ymm_imm8_7_4[128,64]);
+	fmsub(res[192,64], vexVVVV_YmmReg[192,64], YmmReg2_m256[192,64], Ymm_imm8_7_4[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBPD YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x6d; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fmsub(res[0,64], vexVVVV_YmmReg[0,64], Ymm_imm8_7_4[0,64], YmmReg2_m256[0,64]);
+	fmsub(res[64,64], vexVVVV_YmmReg[64,64], Ymm_imm8_7_4[64,64], YmmReg2_m256[64,64]);
+	fmsub(res[128,64], vexVVVV_YmmReg[128,64], Ymm_imm8_7_4[128,64], YmmReg2_m256[128,64]);
+	fmsub(res[192,64], vexVVVV_YmmReg[192,64], Ymm_imm8_7_4[192,64], YmmReg2_m256[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x78; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m128[0,32], Xmm_imm8_7_4[0,32]);
+	fnmadd(res[32,32], vexVVVV_XmmReg[32,32], XmmReg2_m128[32,32], Xmm_imm8_7_4[32,32]);
+	fnmadd(res[64,32], vexVVVV_XmmReg[64,32], XmmReg2_m128[64,32], Xmm_imm8_7_4[64,32]);
+	fnmadd(res[96,32], vexVVVV_XmmReg[96,32], XmmReg2_m128[96,32], Xmm_imm8_7_4[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x78; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m128[0,32]);
+	fnmadd(res[32,32], vexVVVV_XmmReg[32,32], Xmm_imm8_7_4[32,32], XmmReg2_m128[32,32]);
+	fnmadd(res[64,32], vexVVVV_XmmReg[64,32], Xmm_imm8_7_4[64,32], XmmReg2_m128[64,32]);
+	fnmadd(res[96,32], vexVVVV_XmmReg[96,32], Xmm_imm8_7_4[96,32], XmmReg2_m128[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x79; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m128[0,64], Xmm_imm8_7_4[0,64]);
+	fnmadd(res[64,64], vexVVVV_XmmReg[64,64], XmmReg2_m128[64,64], Xmm_imm8_7_4[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x79; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m128[0,64]);
+	fnmadd(res[64,64], vexVVVV_XmmReg[64,64], Xmm_imm8_7_4[64,64], XmmReg2_m128[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x78; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmadd(res[0,32], vexVVVV_YmmReg[0,32], YmmReg2_m256[0,32], Ymm_imm8_7_4[0,32]);
+	fnmadd(res[32,32], vexVVVV_YmmReg[32,32], YmmReg2_m256[32,32], Ymm_imm8_7_4[32,32]);
+	fnmadd(res[64,32], vexVVVV_YmmReg[64,32], YmmReg2_m256[64,32], Ymm_imm8_7_4[64,32]);
+	fnmadd(res[96,32], vexVVVV_YmmReg[96,32], YmmReg2_m256[96,32], Ymm_imm8_7_4[96,32]);
+	fnmadd(res[128,32], vexVVVV_YmmReg[128,32], YmmReg2_m256[128,32], Ymm_imm8_7_4[128,32]);
+	fnmadd(res[160,32], vexVVVV_YmmReg[160,32], YmmReg2_m256[160,32], Ymm_imm8_7_4[160,32]);
+	fnmadd(res[192,32], vexVVVV_YmmReg[192,32], YmmReg2_m256[192,32], Ymm_imm8_7_4[192,32]);
+	fnmadd(res[224,32], vexVVVV_YmmReg[224,32], YmmReg2_m256[224,32], Ymm_imm8_7_4[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPS YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x78; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmadd(res[0,32], vexVVVV_YmmReg[0,32], Ymm_imm8_7_4[0,32], YmmReg2_m256[0,32]);
+	fnmadd(res[32,32], vexVVVV_YmmReg[32,32], Ymm_imm8_7_4[32,32], YmmReg2_m256[32,32]);
+	fnmadd(res[64,32], vexVVVV_YmmReg[64,32], Ymm_imm8_7_4[64,32], YmmReg2_m256[64,32]);
+	fnmadd(res[96,32], vexVVVV_YmmReg[96,32], Ymm_imm8_7_4[96,32], YmmReg2_m256[96,32]);
+	fnmadd(res[128,32], vexVVVV_YmmReg[128,32], Ymm_imm8_7_4[128,32], YmmReg2_m256[128,32]);
+	fnmadd(res[160,32], vexVVVV_YmmReg[160,32], Ymm_imm8_7_4[160,32], YmmReg2_m256[160,32]);
+	fnmadd(res[192,32], vexVVVV_YmmReg[192,32], Ymm_imm8_7_4[192,32], YmmReg2_m256[192,32]);
+	fnmadd(res[224,32], vexVVVV_YmmReg[224,32], Ymm_imm8_7_4[224,32], YmmReg2_m256[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x79; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmadd(res[0,64], vexVVVV_YmmReg[0,64], YmmReg2_m256[0,64], Ymm_imm8_7_4[0,64]);
+	fnmadd(res[64,64], vexVVVV_YmmReg[64,64], YmmReg2_m256[64,64], Ymm_imm8_7_4[64,64]);
+	fnmadd(res[128,64], vexVVVV_YmmReg[128,64], YmmReg2_m256[128,64], Ymm_imm8_7_4[128,64]);
+	fnmadd(res[192,64], vexVVVV_YmmReg[192,64], YmmReg2_m256[192,64], Ymm_imm8_7_4[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDPD YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x79; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmadd(res[0,64], vexVVVV_YmmReg[0,64], Ymm_imm8_7_4[0,64], YmmReg2_m256[0,64]);
+	fnmadd(res[64,64], vexVVVV_YmmReg[64,64], Ymm_imm8_7_4[64,64], YmmReg2_m256[64,64]);
+	fnmadd(res[128,64], vexVVVV_YmmReg[128,64], Ymm_imm8_7_4[128,64], YmmReg2_m256[128,64]);
+	fnmadd(res[192,64], vexVVVV_YmmReg[192,64], Ymm_imm8_7_4[192,64], YmmReg2_m256[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPS XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x7c; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m128[0,32], Xmm_imm8_7_4[0,32]);
+	fnmsub(res[32,32], vexVVVV_XmmReg[32,32], XmmReg2_m128[32,32], Xmm_imm8_7_4[32,32]);
+	fnmsub(res[64,32], vexVVVV_XmmReg[64,32], XmmReg2_m128[64,32], Xmm_imm8_7_4[64,32]);
+	fnmsub(res[96,32], vexVVVV_XmmReg[96,32], XmmReg2_m128[96,32], Xmm_imm8_7_4[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x7c; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m128[0,32]);
+	fnmsub(res[32,32], vexVVVV_XmmReg[32,32], Xmm_imm8_7_4[32,32], XmmReg2_m128[32,32]);
+	fnmsub(res[64,32], vexVVVV_XmmReg[64,32], Xmm_imm8_7_4[64,32], XmmReg2_m128[64,32]);
+	fnmsub(res[96,32], vexVVVV_XmmReg[96,32], Xmm_imm8_7_4[96,32], XmmReg2_m128[96,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPD XmmReg1, vexVVVV_XmmReg, XmmReg2_m128, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x7d; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m128[0,64], Xmm_imm8_7_4[0,64]);
+	fnmsub(res[64,64], vexVVVV_XmmReg[64,64], XmmReg2_m128[64,64], Xmm_imm8_7_4[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x7d; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m128[0,64]);
+	fnmsub(res[64,64], vexVVVV_XmmReg[64,64], Xmm_imm8_7_4[64,64], XmmReg2_m128[64,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPS YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x7c; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmsub(res[0,32], vexVVVV_YmmReg[0,32], YmmReg2_m256[0,32], Ymm_imm8_7_4[0,32]);
+	fnmsub(res[32,32], vexVVVV_YmmReg[32,32], YmmReg2_m256[32,32], Ymm_imm8_7_4[32,32]);
+	fnmsub(res[64,32], vexVVVV_YmmReg[64,32], YmmReg2_m256[64,32], Ymm_imm8_7_4[64,32]);
+	fnmsub(res[96,32], vexVVVV_YmmReg[96,32], YmmReg2_m256[96,32], Ymm_imm8_7_4[96,32]);
+	fnmsub(res[128,32], vexVVVV_YmmReg[128,32], YmmReg2_m256[128,32], Ymm_imm8_7_4[128,32]);
+	fnmsub(res[160,32], vexVVVV_YmmReg[160,32], YmmReg2_m256[160,32], Ymm_imm8_7_4[160,32]);
+	fnmsub(res[192,32], vexVVVV_YmmReg[192,32], YmmReg2_m256[192,32], Ymm_imm8_7_4[192,32]);
+	fnmsub(res[224,32], vexVVVV_YmmReg[224,32], YmmReg2_m256[224,32], Ymm_imm8_7_4[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPS YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x7c; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmsub(res[0,32], vexVVVV_YmmReg[0,32], Ymm_imm8_7_4[0,32], YmmReg2_m256[0,32]);
+	fnmsub(res[32,32], vexVVVV_YmmReg[32,32], Ymm_imm8_7_4[32,32], YmmReg2_m256[32,32]);
+	fnmsub(res[64,32], vexVVVV_YmmReg[64,32], Ymm_imm8_7_4[64,32], YmmReg2_m256[64,32]);
+	fnmsub(res[96,32], vexVVVV_YmmReg[96,32], Ymm_imm8_7_4[96,32], YmmReg2_m256[96,32]);
+	fnmsub(res[128,32], vexVVVV_YmmReg[128,32], Ymm_imm8_7_4[128,32], YmmReg2_m256[128,32]);
+	fnmsub(res[160,32], vexVVVV_YmmReg[160,32], Ymm_imm8_7_4[160,32], YmmReg2_m256[160,32]);
+	fnmsub(res[192,32], vexVVVV_YmmReg[192,32], Ymm_imm8_7_4[192,32], YmmReg2_m256[192,32]);
+	fnmsub(res[224,32], vexVVVV_YmmReg[224,32], Ymm_imm8_7_4[224,32], YmmReg2_m256[224,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPD YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x7d; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmsub(res[0,64], vexVVVV_YmmReg[0,64], YmmReg2_m256[0,64], Ymm_imm8_7_4[0,64]);
+	fnmsub(res[64,64], vexVVVV_YmmReg[64,64], YmmReg2_m256[64,64], Ymm_imm8_7_4[64,64]);
+	fnmsub(res[128,64], vexVVVV_YmmReg[128,64], YmmReg2_m256[128,64], Ymm_imm8_7_4[128,64]);
+	fnmsub(res[192,64], vexVVVV_YmmReg[192,64], YmmReg2_m256[192,64], Ymm_imm8_7_4[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBPD YmmReg1, vexVVVV_YmmReg, Ymm_imm8_7_4, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_YmmReg; byte=0x7d; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+{
+	local res:32 = 0;
+	fnmsub(res[0,64], vexVVVV_YmmReg[0,64], Ymm_imm8_7_4[0,64], YmmReg2_m256[0,64]);
+	fnmsub(res[64,64], vexVVVV_YmmReg[64,64], Ymm_imm8_7_4[64,64], YmmReg2_m256[64,64]);
+	fnmsub(res[128,64], vexVVVV_YmmReg[128,64], Ymm_imm8_7_4[128,64], YmmReg2_m256[128,64]);
+	fnmsub(res[192,64], vexVVVV_YmmReg[192,64], Ymm_imm8_7_4[192,64], YmmReg2_m256[192,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSS XmmReg1, vexVVVV_XmmReg, XmmReg2_m32, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x6a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m32[0,32], Xmm_imm8_7_4[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m32 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x6a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m32[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSD XmmReg1, vexVVVV_XmmReg, XmmReg2_m64, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x6b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m64[0,64], Xmm_imm8_7_4[0,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMADDSD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m64 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x6b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmadd(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m64[0,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBSS XmmReg1, vexVVVV_XmmReg, XmmReg2_m32, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x6e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m32[0,32], Xmm_imm8_7_4[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBSS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m32 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x6e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m32[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBSD XmmReg1, vexVVVV_XmmReg, XmmReg2_m64, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x6f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m64[0,64], Xmm_imm8_7_4[0,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFMSUBSD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m64 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x6f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fmsub(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m64[0,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDSS XmmReg1, vexVVVV_XmmReg, XmmReg2_m32, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x7a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m32[0,32], Xmm_imm8_7_4[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDSS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m32 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x7a; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m32[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDSD XmmReg1, vexVVVV_XmmReg, XmmReg2_m64, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x7b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m64[0,64], Xmm_imm8_7_4[0,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMADDSD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m64 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x7b; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmadd(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m64[0,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBSS XmmReg1, vexVVVV_XmmReg, XmmReg2_m32, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x7e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,32], vexVVVV_XmmReg[0,32], XmmReg2_m32[0,32], Xmm_imm8_7_4[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBSS XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m32 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x7e; (XmmReg1 & ZmmReg1) ... & XmmReg2_m32; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,32], vexVVVV_XmmReg[0,32], Xmm_imm8_7_4[0,32], XmmReg2_m32[0,32]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBSD XmmReg1, vexVVVV_XmmReg, XmmReg2_m64, Xmm_imm8_7_4 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_XmmReg; byte=0x7f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,64], vexVVVV_XmmReg[0,64], XmmReg2_m64[0,64], Xmm_imm8_7_4[0,64]);
+	ZmmReg1 = zext(res);
+}
+
+:VFNMSUBSD XmmReg1, vexVVVV_XmmReg, Xmm_imm8_7_4, XmmReg2_m64 is $(VEX_NDS) & $(VEX_LIG) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W1) & vexVVVV_XmmReg; byte=0x7f; (XmmReg1 & ZmmReg1) ... & XmmReg2_m64; Xmm_imm8_7_4
+{
+	local res:16 = 0;
+	fnmsub(res[0,64], vexVVVV_XmmReg[0,64], Xmm_imm8_7_4[0,64], XmmReg2_m64[0,64]);
+	ZmmReg1 = zext(res);
+}
+

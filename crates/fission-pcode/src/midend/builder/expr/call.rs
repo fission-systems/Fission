@@ -1,6 +1,6 @@
 use super::*;
 
-fn callother_index(input: &Varnode) -> Option<u64> {
+pub(in crate::midend::builder) fn callother_index(input: &Varnode) -> Option<u64> {
     if !input.is_constant {
         return None;
     }

@@ -40,6 +40,7 @@ pub static TARGET: Target = Target {
     mask,
     extra,
     directed_prefix,
+    directed_late_prefix: Some(xop_prefix),
     directed_len: 16,
 };
 
@@ -62,6 +63,13 @@ fn directed_prefix(next: &mut dyn FnMut() -> u64) -> Vec<u8> {
         _ => b.extend_from_slice(&[0x62, next() as u8, next() as u8, next() as u8]),
     }
     b
+}
+
+/// The AMD XOP prefix `8F RXB.mmmmm W.vvvv.L.pp` (APM Vol. 4): maps 8-10, pp = 0.
+/// Without it no XOP constructor is reached, so none would be linted.
+fn xop_prefix(next: &mut dyn FnMut() -> u64) -> Vec<u8> {
+    let map = 8 + (next() % 3) as u8;
+    vec![0x8F, (next() as u8 & 0xE0) | map, next() as u8 & !3]
 }
 
 const CF: u8 = 1 << 0;

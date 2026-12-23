@@ -23,9 +23,10 @@ A knowledge base that does not open is reported once as a warning, and the run
 continues without it.
 
 Target contexts fail closed: only Linux x86-64 ELF64 C binaries with explicit
-OS/ABI evidence (ELF Linux OSABI or GNU Linux ABI-tag note, and a known
-compiler-spec ABI) receive FKB knowledge; unsupported or ambiguous targets and
-positive non-C language markers defer application.
+OS/ABI evidence receive FKB knowledge: the ELF Linux OSABI, a GNU Linux
+ABI-tag note, or, for an image without that note such as a shared library, a
+glibc symbol version; and a known compiler-spec ABI. Unsupported or ambiguous
+targets and positive non-C language markers defer application.
 
 Resolver matches and type/layout resolutions carry `KnowledgeProvenance` with
 generation identity/manifest digest, entity/record ids, original shard claim
