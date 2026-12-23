@@ -598,6 +598,10 @@ fn render_mlil_preview_with_binary_and_context_output(
     // every copy now sits under. Fold it to the arm's own value.
     let mut body = body;
     fission_midend_normalize::fold_branch_decided_selects(&mut body);
+    // Last, once every guard sits with its comparison and no rule that moves
+    // a `!` into a comparison runs again: restate float predicates without
+    // `__isnan` where an operator has the same NaN behaviour.
+    fission_midend_normalize::fold_unordered_predicates(&mut body);
     hir.body = body;
     // Normalize states each widening cast's extension against the binding
     // types it ends with. The copy propagation and call-site typing above run

@@ -12,9 +12,262 @@ use crate::prelude::*;
 pub fn apply_ignore_nan_pass(func: &mut PreHirFunction) -> bool {
     let mut changed = false;
     for stmt in &mut func.body {
-        changed |= visit_stmt(stmt);
+        changed |= visit_stmt(stmt, visit_expr);
     }
     changed
+}
+
+/// Restates float predicates that still carry `__isnan` guards as the C
+/// operators with the same truth table: `isnan(x) || isnan(y) || x < y` is
+/// `!(x >= y)`, and its negation is `x >= y`.
+///
+/// Run this after the last pass that moves a `!` into a comparison.
+/// `!(x >= y)` is not `x < y` when an operand is NaN, and the integer rules in
+/// boolean normalization would say it is.
+pub fn fold_unordered_predicates(body: &mut [PreHirStmt]) -> bool {
+    let mut changed = false;
+    for stmt in body {
+        changed |= visit_stmt(stmt, restate_expr);
+    }
+    changed
+}
+
+// The outcomes of comparing `x` with `y`; exactly one of them holds.
+const LESS: u8 = 1;
+const EQUAL: u8 = 1 << 1;
+const GREATER: u8 = 1 << 2;
+const X_NAN: u8 = 1 << 3;
+const Y_NAN: u8 = 1 << 4;
+const BOTH_NAN: u8 = 1 << 5;
+const ORDERED: u8 = LESS | EQUAL | GREATER;
+const UNORDERED: u8 = X_NAN | Y_NAN | BOTH_NAN;
+const LESS_EQUAL: u8 = LESS | EQUAL;
+const GREATER_EQUAL: u8 = GREATER | EQUAL;
+const LESS_GREATER: u8 = LESS | GREATER;
+
+/// A truth value over one operand pair, read as the set of outcomes on which
+/// it holds. `universe` is the outcomes the operands can produce.
+struct OperandPair<'a> {
+    x: &'a PreHirExpr,
+    y: &'a PreHirExpr,
+    universe: u8,
+}
+
+impl<'a> OperandPair<'a> {
+    fn new(x: &'a PreHirExpr, y: &'a PreHirExpr) -> Self {
+        let mut universe = ORDERED | UNORDERED;
+        if is_number_constant(x) {
+            universe &= !(X_NAN | BOTH_NAN);
+        }
+        if is_number_constant(y) {
+            universe &= !(Y_NAN | BOTH_NAN);
+        }
+        Self { x, y, universe }
+    }
+
+    /// `None` when `expr` says anything about another value. `guarded` is set
+    /// when it tests for NaN.
+    fn outcomes(&self, expr: &PreHirExpr, guarded: &mut bool) -> Option<u8> {
+        Some(match expr {
+            PreHirExpr::Call { target, args, .. } if target == "__isnan" && args.len() == 1 => {
+                *guarded = true;
+                let tested = strip_float_casts(&args[0]);
+                if is_number_constant(tested) {
+                    0
+                } else if tested == strip_float_casts(self.x) {
+                    self.universe & (X_NAN | BOTH_NAN)
+                } else if tested == strip_float_casts(self.y) {
+                    self.universe & (Y_NAN | BOTH_NAN)
+                } else {
+                    return None;
+                }
+            }
+            PreHirExpr::Cast {
+                ty: NirType::Bool | NirType::Int { .. },
+                expr,
+            } => self.outcomes(expr, guarded)?,
+            PreHirExpr::Unary {
+                op: PreHirUnaryOp::Not,
+                expr,
+                ..
+            } => self.universe & !self.outcomes(expr, guarded)?,
+            PreHirExpr::Binary { op, lhs, rhs, .. } => match op {
+                PreHirBinaryOp::LogicalAnd | PreHirBinaryOp::And => {
+                    self.outcomes(lhs, guarded)? & self.outcomes(rhs, guarded)?
+                }
+                PreHirBinaryOp::LogicalOr | PreHirBinaryOp::Or => {
+                    self.outcomes(lhs, guarded)? | self.outcomes(rhs, guarded)?
+                }
+                _ => self.compared(*op, lhs, rhs)?,
+            },
+            _ => return None,
+        })
+    }
+
+    fn compared(&self, op: PreHirBinaryOp, lhs: &PreHirExpr, rhs: &PreHirExpr) -> Option<u8> {
+        let (less, greater) = if lhs == self.x && rhs == self.y {
+            (LESS, GREATER)
+        } else if lhs == self.y && rhs == self.x {
+            (GREATER, LESS)
+        } else {
+            return None;
+        };
+        Some(match op {
+            PreHirBinaryOp::Lt => less,
+            PreHirBinaryOp::Le => less | EQUAL,
+            PreHirBinaryOp::Gt => greater,
+            PreHirBinaryOp::Ge => greater | EQUAL,
+            PreHirBinaryOp::Eq => EQUAL,
+            PreHirBinaryOp::Ne => self.universe & !EQUAL,
+            _ => return None,
+        })
+    }
+
+    /// The expression without `__isnan` that holds on the `ordered` outcomes,
+    /// and on the unordered ones when `unordered`; `None` if no operators
+    /// say that.
+    fn state(&self, ordered: u8, unordered: bool) -> Option<PreHirExpr> {
+        let binary = |op, lhs: PreHirExpr, rhs: PreHirExpr| PreHirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: NirType::Bool,
+        };
+        let compare = |op| binary(op, self.x.clone(), self.y.clone());
+        let less_or_greater = || {
+            binary(
+                PreHirBinaryOp::LogicalOr,
+                compare(PreHirBinaryOp::Lt),
+                compare(PreHirBinaryOp::Gt),
+            )
+        };
+        let negated = |expr| PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(expr),
+            ty: NirType::Bool,
+        };
+        Some(match (ordered, unordered) {
+            (LESS, false) => compare(PreHirBinaryOp::Lt),
+            (EQUAL, false) => compare(PreHirBinaryOp::Eq),
+            (GREATER, false) => compare(PreHirBinaryOp::Gt),
+            (LESS_EQUAL, false) => compare(PreHirBinaryOp::Le),
+            (GREATER_EQUAL, false) => compare(PreHirBinaryOp::Ge),
+            (LESS_GREATER, false) => less_or_greater(),
+            (LESS, true) => negated(compare(PreHirBinaryOp::Ge)),
+            (EQUAL, true) => negated(less_or_greater()),
+            (GREATER, true) => negated(compare(PreHirBinaryOp::Le)),
+            (LESS_EQUAL, true) => negated(compare(PreHirBinaryOp::Gt)),
+            (GREATER_EQUAL, true) => negated(compare(PreHirBinaryOp::Lt)),
+            (LESS_GREATER, true) => compare(PreHirBinaryOp::Ne),
+            _ => return None,
+        })
+    }
+}
+
+/// The operands of the first comparison under the truth-value connectives.
+fn first_comparison(expr: &PreHirExpr) -> Option<(&PreHirExpr, &PreHirExpr)> {
+    match expr {
+        PreHirExpr::Binary { op, lhs, rhs, .. } => match op {
+            PreHirBinaryOp::Eq
+            | PreHirBinaryOp::Ne
+            | PreHirBinaryOp::Lt
+            | PreHirBinaryOp::Le
+            | PreHirBinaryOp::Gt
+            | PreHirBinaryOp::Ge => Some((lhs, rhs)),
+            PreHirBinaryOp::LogicalAnd
+            | PreHirBinaryOp::And
+            | PreHirBinaryOp::LogicalOr
+            | PreHirBinaryOp::Or => first_comparison(lhs).or_else(|| first_comparison(rhs)),
+            _ => None,
+        },
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr,
+            ..
+        }
+        | PreHirExpr::Cast { expr, .. } => first_comparison(expr),
+        _ => None,
+    }
+}
+
+fn restate_predicate(expr: &PreHirExpr) -> Option<PreHirExpr> {
+    // Only a node that combines or negates truth values: replacing a cast
+    // would change the type its user computes in.
+    let ty = match expr {
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            ty,
+            ..
+        }
+        | PreHirExpr::Binary {
+            op:
+                PreHirBinaryOp::LogicalAnd
+                | PreHirBinaryOp::And
+                | PreHirBinaryOp::LogicalOr
+                | PreHirBinaryOp::Or,
+            ty,
+            ..
+        } => ty,
+        _ => return None,
+    };
+    let (x, y) = first_comparison(expr)?;
+    // The restatement may read an operand twice and in another order.
+    if x == y || !is_nan_fold_effect_free(expr) {
+        return None;
+    }
+    let pair = OperandPair::new(x, y);
+    let mut guarded = false;
+    let outcomes = pair.outcomes(expr, &mut guarded)?;
+    if !guarded {
+        return None;
+    }
+    let unordered = match outcomes & UNORDERED {
+        0 => false,
+        held if held == pair.universe & UNORDERED => true,
+        // True when one operand is NaN and false for the other: no operator
+        // does that.
+        _ => return None,
+    };
+    let restated = pair.state(outcomes & ORDERED, unordered)?;
+    Some(match ty {
+        NirType::Bool => restated,
+        _ => PreHirExpr::Cast {
+            ty: ty.clone(),
+            expr: Box::new(restated),
+        },
+    })
+}
+
+fn restate_expr(expr: &mut PreHirExpr) -> bool {
+    if let Some(restated) = restate_predicate(expr) {
+        *expr = restated;
+        return true;
+    }
+    visit_children(expr, restate_expr)
+}
+
+fn strip_float_casts(expr: &PreHirExpr) -> &PreHirExpr {
+    match expr {
+        PreHirExpr::Cast {
+            ty: NirType::Float { .. },
+            expr,
+        } => strip_float_casts(expr),
+        _ => expr,
+    }
+}
+
+/// A constant that is not NaN, so comparing with it needs no guard.
+fn is_number_constant(expr: &PreHirExpr) -> bool {
+    match strip_float_casts(expr) {
+        PreHirExpr::Const(0, _) => true,
+        PreHirExpr::Const(bits, NirType::Float { bits: 32 }) => {
+            !f32::from_bits(*bits as u32).is_nan()
+        }
+        PreHirExpr::Const(bits, NirType::Float { bits: 64 }) => {
+            !f64::from_bits(*bits as u64).is_nan()
+        }
+        _ => false,
+    }
 }
 
 fn get_var_name(expr: &PreHirExpr) -> Option<&str> {
@@ -276,10 +529,8 @@ fn rebuild_or_tree(mut operands: Vec<PreHirExpr>) -> PreHirExpr {
     expr
 }
 
-fn visit_expr(expr: &mut PreHirExpr) -> bool {
+fn visit_children(expr: &mut PreHirExpr, visit: fn(&mut PreHirExpr) -> bool) -> bool {
     let mut changed = false;
-
-    // Recurse first
     match expr {
         PreHirExpr::Cast { expr: inner, .. }
         | PreHirExpr::Unary { expr: inner, .. }
@@ -287,15 +538,15 @@ fn visit_expr(expr: &mut PreHirExpr) -> bool {
         | PreHirExpr::PtrOffset { base: inner, .. }
         | PreHirExpr::AggregateCopy { src: inner, .. }
         | PreHirExpr::FieldAccess { base: inner, .. } => {
-            changed |= visit_expr(inner);
+            changed |= visit(inner);
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            changed |= visit_expr(lhs);
-            changed |= visit_expr(rhs);
+            changed |= visit(lhs);
+            changed |= visit(rhs);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
-                changed |= visit_expr(arg);
+                changed |= visit(arg);
             }
         }
         PreHirExpr::Select {
@@ -304,16 +555,22 @@ fn visit_expr(expr: &mut PreHirExpr) -> bool {
             else_expr,
             ..
         } => {
-            changed |= visit_expr(cond);
-            changed |= visit_expr(then_expr);
-            changed |= visit_expr(else_expr);
+            changed |= visit(cond);
+            changed |= visit(then_expr);
+            changed |= visit(else_expr);
         }
         PreHirExpr::Index { base, index, .. } => {
-            changed |= visit_expr(base);
-            changed |= visit_expr(index);
+            changed |= visit(base);
+            changed |= visit(index);
         }
         _ => {}
     }
+    changed
+}
+
+fn visit_expr(expr: &mut PreHirExpr) -> bool {
+    // Recurse first
+    let mut changed = visit_children(expr, visit_expr);
 
     // The unordered-compare idiom first: it rewrites the operand the
     // And/Or rules below want to look at.
@@ -412,40 +669,40 @@ fn visit_expr(expr: &mut PreHirExpr) -> bool {
     changed
 }
 
-fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
+fn visit_stmt(stmt: &mut PreHirStmt, visit: fn(&mut PreHirExpr) -> bool) -> bool {
     let mut changed = false;
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
-            changed |= visit_expr(rhs);
+            changed |= visit(rhs);
             match lhs {
                 PreHirLValue::Deref { ptr, .. } => {
-                    changed |= visit_expr(ptr);
+                    changed |= visit(ptr);
                 }
                 PreHirLValue::Index { base, index, .. } => {
-                    changed |= visit_expr(base);
-                    changed |= visit_expr(index);
+                    changed |= visit(base);
+                    changed |= visit(index);
                 }
                 PreHirLValue::FieldAccess { base, .. } => {
-                    changed |= visit_expr(base);
+                    changed |= visit(base);
                 }
                 _ => {}
             }
         }
         PreHirStmt::Expr(expr, _) => {
-            changed |= visit_expr(expr);
+            changed |= visit(expr);
         }
         PreHirStmt::VaStart { va_list, .. } => {
-            changed |= visit_expr(va_list);
+            changed |= visit(va_list);
         }
         PreHirStmt::Block(body) => {
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
-                changed |= visit_stmt(s);
+                changed |= visit_stmt(s, visit);
             }
         }
         PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
-            changed |= visit_expr(cond);
+            changed |= visit(cond);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
-                changed |= visit_stmt(s);
+                changed |= visit_stmt(s, visit);
             }
         }
         PreHirStmt::For {
@@ -456,16 +713,16 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
             ..
         } => {
             if let Some(i) = init {
-                changed |= visit_stmt(i.as_mut());
+                changed |= visit_stmt(i.as_mut(), visit);
             }
             if let Some(c) = cond {
-                changed |= visit_expr(c);
+                changed |= visit(c);
             }
             if let Some(u) = update {
-                changed |= visit_stmt(u.as_mut());
+                changed |= visit_stmt(u.as_mut(), visit);
             }
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
-                changed |= visit_stmt(s);
+                changed |= visit_stmt(s, visit);
             }
         }
         PreHirStmt::If {
@@ -474,12 +731,12 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
             else_body,
             ..
         } => {
-            changed |= visit_expr(cond);
+            changed |= visit(cond);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
-                changed |= visit_stmt(s);
+                changed |= visit_stmt(s, visit);
             }
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body) {
-                changed |= visit_stmt(s);
+                changed |= visit_stmt(s, visit);
             }
         }
         PreHirStmt::Switch {
@@ -488,18 +745,18 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
             default,
             ..
         } => {
-            changed |= visit_expr(expr);
+            changed |= visit(expr);
             for case in cases {
                 for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body) {
-                    changed |= visit_stmt(s);
+                    changed |= visit_stmt(s, visit);
                 }
             }
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default) {
-                changed |= visit_stmt(s);
+                changed |= visit_stmt(s, visit);
             }
         }
         PreHirStmt::Return(Some(expr), _) => {
-            changed |= visit_expr(expr);
+            changed |= visit(expr);
         }
         _ => {}
     }
@@ -631,5 +888,271 @@ mod tests {
         let (changed, after) = run_on(guarded.clone());
         assert!(!changed);
         assert_eq!(after, guarded);
+    }
+}
+
+#[cfg(test)]
+mod unordered_predicate_tests {
+    use super::*;
+    use PreHirBinaryOp::{Eq, Ge, Gt, Le, LogicalAnd, LogicalOr, Lt, Ne, Or};
+
+    const SAMPLES: [f64; 7] = [
+        f64::NEG_INFINITY,
+        -1.0,
+        -0.0,
+        0.0,
+        1.0,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn bin(op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: NirType::Bool,
+        }
+    }
+
+    fn not(expr: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(expr),
+            ty: NirType::Bool,
+        }
+    }
+
+    fn call(target: &str, args: Vec<PreHirExpr>) -> PreHirExpr {
+        PreHirExpr::Call {
+            origin: None,
+            target: target.to_string(),
+            args,
+            ty: NirType::Bool,
+        }
+    }
+
+    fn isnan(name: &str) -> PreHirExpr {
+        call("__isnan", vec![var(name)])
+    }
+
+    /// `PF`: the operands are unordered.
+    fn unordered() -> PreHirExpr {
+        bin(LogicalOr, isnan("x"), isnan("y"))
+    }
+
+    fn cmp(op: PreHirBinaryOp) -> PreHirExpr {
+        bin(op, var("x"), var("y"))
+    }
+
+    /// A flag as `fucompe` defines it: `PF | (x CMP y)`.
+    fn flag(op: PreHirBinaryOp) -> PreHirExpr {
+        bin(Or, unordered(), cmp(op))
+    }
+
+    fn value(expr: &PreHirExpr, x: f64, y: f64) -> f64 {
+        let truth = |holds: bool| f64::from(u8::from(holds));
+        match expr {
+            PreHirExpr::Var(name) if name == "x" => x,
+            PreHirExpr::Var(name) if name == "y" => y,
+            PreHirExpr::Const(bits, _) => f64::from_bits(*bits as u64),
+            PreHirExpr::Cast { expr, .. } => value(expr, x, y),
+            PreHirExpr::Call { target, args, .. } if target == "__isnan" => {
+                truth(value(&args[0], x, y).is_nan())
+            }
+            PreHirExpr::Unary {
+                op: PreHirUnaryOp::Not,
+                expr,
+                ..
+            } => truth(value(expr, x, y) == 0.0),
+            PreHirExpr::Binary { op, lhs, rhs, .. } => {
+                let (a, b) = (value(lhs, x, y), value(rhs, x, y));
+                truth(match op {
+                    Eq => a == b,
+                    Ne => a != b,
+                    Lt => a < b,
+                    Le => a <= b,
+                    Gt => a > b,
+                    Ge => a >= b,
+                    LogicalAnd | PreHirBinaryOp::And => a != 0.0 && b != 0.0,
+                    LogicalOr | Or => a != 0.0 || b != 0.0,
+                    other => panic!("no value for {other:?}"),
+                })
+            }
+            other => panic!("no value for {other:?}"),
+        }
+    }
+
+    fn run(expr: PreHirExpr) -> PreHirExpr {
+        let mut body = vec![PreHirStmt::Return(Some(expr), Default::default())];
+        fold_unordered_predicates(&mut body);
+        match body.pop() {
+            Some(PreHirStmt::Return(Some(expr), _)) => expr,
+            other => panic!("return was rewritten into {other:?}"),
+        }
+    }
+
+    fn assert_same_truth_table(before: &PreHirExpr, after: &PreHirExpr) {
+        for x in SAMPLES {
+            for y in SAMPLES {
+                assert_eq!(
+                    value(before, x, y) != 0.0,
+                    value(after, x, y) != 0.0,
+                    "{before:?} -> {after:?} at x={x} y={y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn restates_each_unordered_identity() {
+        let either = || bin(LogicalOr, cmp(Lt), cmp(Gt));
+        let swapped = |op| bin(op, var("y"), var("x"));
+        let cases = [
+            (flag(Lt), not(cmp(Ge))),
+            (flag(Gt), not(cmp(Le))),
+            (flag(Le), not(cmp(Gt))),
+            (flag(Ge), not(cmp(Lt))),
+            (flag(Eq), not(either())),
+            (flag(Ne), cmp(Ne)),
+            (bin(LogicalOr, flag(Lt), flag(Eq)), not(cmp(Gt))),
+            (not(flag(Lt)), cmp(Ge)),
+            (not(flag(Le)), cmp(Gt)),
+            (not(flag(Eq)), either()),
+            (bin(LogicalAnd, not(flag(Lt)), not(flag(Eq))), cmp(Gt)),
+            (bin(Or, unordered(), swapped(Lt)), not(swapped(Ge))),
+            (
+                bin(
+                    LogicalAnd,
+                    bin(LogicalAnd, not(isnan("x")), not(isnan("y"))),
+                    cmp(Lt),
+                ),
+                cmp(Lt),
+            ),
+        ];
+        for (before, expected) in cases {
+            assert_same_truth_table(&before, &expected);
+            assert_eq!(run(before.clone()), expected, "{before:?}");
+        }
+    }
+
+    /// Every conjunction and disjunction of the atoms and their negations,
+    /// and each of those against a flag: folded or not, NaN on either side
+    /// must answer as before.
+    #[test]
+    fn never_changes_a_truth_table() {
+        let atoms = [
+            unordered(),
+            isnan("x"),
+            isnan("y"),
+            cmp(Lt),
+            cmp(Le),
+            cmp(Eq),
+            cmp(Ne),
+            cmp(Gt),
+            cmp(Ge),
+            bin(Lt, var("y"), var("x")),
+        ];
+        let leaves: Vec<PreHirExpr> = atoms
+            .iter()
+            .cloned()
+            .chain(atoms.iter().cloned().map(not))
+            .collect();
+        let flags = [flag(Lt), flag(Eq), not(flag(Lt)), not(flag(Eq))];
+        let mut folded = 0usize;
+        for a in &leaves {
+            for b in &leaves {
+                for op in [LogicalAnd, LogicalOr] {
+                    let pair = bin(op, a.clone(), b.clone());
+                    let with_flags = flags
+                        .iter()
+                        .map(|flag| bin(LogicalAnd, flag.clone(), pair.clone()))
+                        .chain(flags.iter().map(|flag| bin(Or, flag.clone(), pair.clone())));
+                    for before in [pair.clone(), not(pair.clone())]
+                        .into_iter()
+                        .chain(with_flags)
+                    {
+                        let after = run(before.clone());
+                        folded += usize::from(after != before);
+                        assert_same_truth_table(&before, &after);
+                    }
+                }
+            }
+        }
+        assert!(folded > 1000, "only {folded} predicates were restated");
+    }
+
+    #[test]
+    fn a_constant_operand_needs_no_guard_unless_it_is_nan() {
+        let float =
+            |value: f64| PreHirExpr::Const(value.to_bits() as i64, NirType::Float { bits: 64 });
+        let guarded = |bound| bin(Or, isnan("x"), bin(Lt, var("x"), bound));
+        assert_eq!(run(guarded(float(1.0))), not(bin(Ge, var("x"), float(1.0))));
+        assert_eq!(run(guarded(float(f64::NAN))), guarded(float(f64::NAN)));
+    }
+
+    #[test]
+    fn keeps_what_no_operator_states() {
+        let probe = || call("probe", vec![]);
+        for kept in [
+            unordered(),
+            not(unordered()),
+            bin(Or, isnan("x"), cmp(Lt)),
+            bin(Or, isnan("z"), cmp(Lt)),
+            bin(Or, unordered(), bin(Lt, var("x"), var("z"))),
+            bin(
+                Or,
+                call("__isnan", vec![probe()]),
+                bin(Lt, probe(), var("y")),
+            ),
+        ] {
+            assert_eq!(run(kept.clone()), kept);
+        }
+    }
+
+    #[test]
+    fn reaches_nested_predicates_and_keeps_a_wider_type() {
+        let wide = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let typed = PreHirExpr::Binary {
+            op: Or,
+            lhs: Box::new(unordered()),
+            rhs: Box::new(cmp(Lt)),
+            ty: wide.clone(),
+        };
+        let guard = |cond| PreHirStmt::If {
+            cond,
+            then_body: std::rc::Rc::new(vec![PreHirStmt::Break]),
+            else_body: std::rc::Rc::new(vec![]),
+            origin: Default::default(),
+        };
+        let looped = |cond, value| {
+            vec![PreHirStmt::While {
+                cond: var("z"),
+                body: std::rc::Rc::new(vec![
+                    guard(cond),
+                    PreHirStmt::Return(Some(value), Default::default()),
+                ]),
+                origin: Default::default(),
+            }]
+        };
+        let mut body = looped(flag(Lt), typed);
+        assert!(fold_unordered_predicates(&mut body));
+        assert_eq!(
+            body,
+            looped(
+                not(cmp(Ge)),
+                PreHirExpr::Cast {
+                    ty: wide,
+                    expr: Box::new(not(cmp(Ge))),
+                }
+            )
+        );
     }
 }
