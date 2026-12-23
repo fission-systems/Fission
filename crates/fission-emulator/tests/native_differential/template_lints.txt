@@ -19,53 +19,54 @@
 
 # ── x86-64 ────────────────────────────────────────────────────────────────────
 x86_64 flags VCOMISD avx512.sinc:304 #1804 EVEX form writes the first operand, sets no flags
-x86_64 float-to-int FIST ia.sinc:6025 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FIST ia.sinc:6033 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTP ia.sinc:6041 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTP ia.sinc:6050 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTP ia.sinc:6059 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTTP ia.sinc:6068 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTTP ia.sinc:6076 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTTP ia.sinc:6084 #1805 x87 store without the integer indefinite
-x86_64 float-to-int FPREM ia.sinc:6272 #1805 TRUNC's integer bits multiplied as a float
-x86_64 zero-extend CMPSD ia.sinc:3211 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 float-to-int FIST ia.sinc:6040 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FIST ia.sinc:6048 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTP ia.sinc:6056 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTP ia.sinc:6065 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTP ia.sinc:6074 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTTP ia.sinc:6083 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTTP ia.sinc:6091 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTTP ia.sinc:6099 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FPREM ia.sinc:6287 #1805 TRUNC's integer bits multiplied as a float
+x86_64 zero-extend CMPSB ia.sinc:3222 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend GETSEC smx.sinc:14 #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend HRESET ia.sinc:3741 #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend IRET ia.sinc:3878 #1803 stack pointer updated as ESP
-x86_64 zero-extend IRETD ia.sinc:3883 #1803 stack pointer updated as ESP
-x86_64 zero-extend LODSB ia.sinc:4062 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend LODSD ia.sinc:4064 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend LOOP ia.sinc:4070 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend LOOPNZ ia.sinc:4082 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend LOOPZ ia.sinc:4076 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend MONTMUL ia.sinc:10903 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend MOVSW ia.sinc:4339 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend OUTSW ia.sinc:4447 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend POP ia.sinc:4496 #1803 stack pointer updated as ESP
-x86_64 zero-extend PSMASH ia.sinc:5249 #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend PVALIDATE ia.sinc:5253 #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RDFSBASE ia.sinc:4718 #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend RDGSBASE ia.sinc:4722 #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend RDPID ia.sinc:4734 #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend RDPKRU ia.sinc:4740 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend HRESET ia.sinc:3756 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend INSD ia.sinc:3863 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend IRET ia.sinc:3893 #1803 stack pointer updated as ESP
+x86_64 zero-extend IRETD ia.sinc:3898 #1803 stack pointer updated as ESP
+x86_64 zero-extend LODSB ia.sinc:4077 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LODSD ia.sinc:4079 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LODSQ ia.sinc:4081 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOP ia.sinc:4085 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOPNZ ia.sinc:4097 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOPZ ia.sinc:4091 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend MONTMUL ia.sinc:10918 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend MOVSW ia.sinc:4354 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend OUTSW ia.sinc:4462 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend POP ia.sinc:4511 #1803 stack pointer updated as ESP
+x86_64 zero-extend PSMASH ia.sinc:5264 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend PVALIDATE ia.sinc:5268 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RDFSBASE ia.sinc:4733 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDGSBASE ia.sinc:4737 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDPID ia.sinc:4749 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDPKRU ia.sinc:4755 #1802 32-bit result keeps bits 63:32
 x86_64 zero-extend RDRAND rdrand.sinc:15 #1802 r32 form zero-extends RSI, not its destination
-x86_64 zero-extend RETF ia.sinc:4771 #1803 stack pointer updated as ESP
-x86_64 zero-extend RETF ia.sinc:4773 #1803 stack pointer updated as ESP
 x86_64 zero-extend RETF ia.sinc:4786 #1803 stack pointer updated as ESP
-x86_64 zero-extend RETF ia.sinc:4792 #1803 stack pointer updated as ESP
-x86_64 zero-extend RMPADJUST ia.sinc:5257 #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RMPQUERY ia.sinc:5261 #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RMPREAD ia.sinc:5265 #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RMPUPDATE ia.sinc:5277 #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend SCASB ia.sinc:4897 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend SMSW ia.sinc:5052 #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend STOSB ia.sinc:5068 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend STOSD ia.sinc:5070 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend RETF ia.sinc:4788 #1803 stack pointer updated as ESP
+x86_64 zero-extend RETF ia.sinc:4801 #1803 stack pointer updated as ESP
+x86_64 zero-extend RETF ia.sinc:4807 #1803 stack pointer updated as ESP
+x86_64 zero-extend RMPADJUST ia.sinc:5272 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPQUERY ia.sinc:5276 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPREAD ia.sinc:5280 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPUPDATE ia.sinc:5292 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend SCASB ia.sinc:4912 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend SMSW ia.sinc:5067 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend STOSQ ia.sinc:5087 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend VEXTRACTPS avx512.sinc:798 #1875 EVEX r32 destination not zero-extended
-x86_64 zero-extend XSHA1 ia.sinc:10909 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSHA256 ia.sinc:10914 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSTORE ia.sinc:10874 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSTORE ia.sinc:10878 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSHA1 ia.sinc:10924 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSHA256 ia.sinc:10929 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSTORE ia.sinc:10889 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSTORE ia.sinc:10893 #1802 VIA PadLock 32-bit results keep bits 63:32
 
 # ── AArch64 ───────────────────────────────────────────────────────────────────
 aarch64 zero-extend ABS AARCH64base.sinc:8375 #1801 CSSC W form keeps X[d]<63:32>

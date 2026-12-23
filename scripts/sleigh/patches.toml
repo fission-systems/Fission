@@ -281,3 +281,13 @@ args = ["Hexagon"]
 id = "hexagon_hvx_forwarding"
 form = "in-place"
 args = ["Hexagon"]
+
+[[patch]]
+id = "x86_decode_gaps"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_xop"
+form = "in-place"
+args = ["x86"]
