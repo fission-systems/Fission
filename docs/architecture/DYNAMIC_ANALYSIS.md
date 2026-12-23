@@ -21,7 +21,17 @@ The emulator is a core pillar for future dynamic reasoning capabilities:
 
 ```
 fission-emulator
-  ├── core.rs          — Emulator state, main run loop, register I/O, TTD hooks
+  ├── core.rs          — Emulator state
+  ├── core/
+  │   ├── init.rs      — Construction, image loading, policies, runtime configuration
+  │   ├── exec.rs      — Translation blocks, main run loop
+  │   ├── abi.rs       — Register I/O, calling convention, syscall ABI, guest stdio
+  │   ├── ttd.rs       — TTD hooks: snapshots, seek
+  │   ├── debug.rs     — Single step, watchpoints, breakpoints
+  │   ├── observe.rs   — Observers and behavior hooks
+  │   ├── faults.rs    — Signals and memory faults
+  │   ├── taint_tracking.rs — Taint marking and propagation
+  │   └── types.rs     — Policies, outcomes and errors
   ├── pcode/
   │   ├── eval.rs      — P-Code opcode evaluator (taint-aware)
   │   └── state.rs     — MachineState: address spaces + shadow memory
