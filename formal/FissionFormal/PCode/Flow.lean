@@ -13,7 +13,7 @@ inductive Target where
   | addr (a : BitVec 64)
 
 inductive Ctl where
-  | data (n : Nat) (op : Op n)
+  | data (n : Nat) (op : Op n m)
   | goto (t : Target)
   | cond (n : Nat) (c : Input n) (t : Target)
   /-- BRANCHIND and RETURN. -/
@@ -27,7 +27,7 @@ inductive Dest where
 
 /-- An operation whose destination, if any, is resolved. -/
 inductive Cell where
-  | data (n : Nat) (op : Op n)
+  | data (n : Nat) (op : Op n m)
   | goto (d : Dest)
   | cond (n : Nat) (c : Input n) (d : Dest)
   | jump (n : Nat) (a : Input n)
@@ -85,16 +85,16 @@ def word (l : Layout) (s : State) (x : Input n) : Except Fault (Word n) :=
 
 /-- One operation: the new state and where control goes. -/
 def act (l : Layout) (s : State) : Cell → Except (Stop × Option Nat) (State × Move)
-  | .data n op => match execute l s op with
+  | .data _ op => match execute l s op with
     | .ok t => .ok (t, .seq)
-    | .error f => .error (.fault f, f.byte l n)
+    | .error f => .error (.fault f, f.byte l op.width)
   | .goto d => .ok (s, .to d)
   | .cond n c d => match word l s c with
     | .ok w => .ok (s, if w = 0 then .seq else .to d)
-    | .error f => .error (.fault f, f.byte l n)
+    | .error f => .error (.fault f, f.byte l fun _ => n)
   | .jump n a => match word l s a with
     | .ok w => .ok (s, .to (.leave (w.setWidth 64)))
-    | .error f => .error (.fault f, f.byte l n)
+    | .error f => .error (.fault f, f.byte l fun _ => n)
   | .unsupported => .error (.unsupported, none)
 
 /-- Run from operation `i`. `none` means that `fuel` operations did not finish. -/
@@ -359,9 +359,10 @@ theorem go_fuel (h : go l code f s i = some r) (le : f ≤ g) : go l code g s i 
       · exact h
 
 /-- Every operation but a data one leaves the state as it was. -/
-theorem act_control (h : act l s c = .ok (t, m)) (control : ∀ n op, c ≠ .data n op) : t = s := by
+theorem act_control (h : act l s c = .ok (t, m)) (control : ∀ n m (op : Op n m), c ≠ .data n op) :
+    t = s := by
   cases c with
-  | data n op => exact absurd rfl (control n op)
+  | data n op => exact absurd rfl (control n _ op)
   | goto => cases h; rfl
   | unsupported => cases h
   | cond n x d => simp only [act] at h; split at h <;> cases h; rfl
@@ -419,14 +420,14 @@ theorem go_protected (closed : l.permits .write space addr = false)
   | succ fuel ih =>
     have step : ∀ {c t m}, act l s c = .ok (t, m) → t space addr = s space addr := by
       intro c t m hc
-      by_cases data : ∃ n op, c = .data n op
-      · obtain ⟨n, op, rfl⟩ := data
+      by_cases data : ∃ n m, ∃ op : Op n m, c = .data n op
+      · obtain ⟨n, m, op, rfl⟩ := data
         have := run_protected l s [.scalar n op] closed
         simp only [act] at hc
         split at hc <;> cases hc
         rename_i he
         simpa [run, he] using this
-      · rw [act_control hc fun n op e => data ⟨n, op, e⟩]
+      · rw [act_control hc fun n m op e => data ⟨n, m, op, e⟩]
     rw [go_succ] at h
     split at h
     · cases h; rfl
@@ -470,7 +471,7 @@ theorem single_line (l : Layout) (xs : List Instr) (fuel : Nat) (s : State)
       have one : go l (cells 0 [.data n op]) (fuel + 1) s 0 =
           match execute l s op with
           | .ok t => some ⟨t, 1, .next⟩
-          | .error f => some ⟨s, 0, .stop (.fault f) (f.byte l n)⟩ := by
+          | .error f => some ⟨s, 0, .stop (.fault f) (f.byte l op.width)⟩ := by
         unfold go
         simp only [cells, Ctl.place, List.mapIdx_cons, List.mapIdx_nil, List.getElem?_cons_zero, act]
         cases execute l s op with
@@ -520,8 +521,9 @@ theorem straight_line (l : Layout) (xs : List (List Instr)) (fuel : Nat) (s : St
   unfold runBlock
   rw [single, grouped, grouped, alone]
 
-theorem byte_denied (h : check l a p n = some f) (denied : f = .denied b q) :
-    ∃ x, f.byte l n = some x ∧ q.offset ≤ x ∧ l.permits b q.space x = false ∧
+theorem byte_denied {width : Access → Nat} (h : check l a p (width a) = some f)
+    (denied : f = .denied b q) :
+    ∃ x, f.byte l width = some x ∧ q.offset ≤ x ∧ l.permits b q.space x = false ∧
       ∀ y, q.offset ≤ y → y < x → l.permits b q.space y = true := by
   subst denied
   obtain ⟨rfl, rfl, _, x, hx⟩ := (check_denied ..).mp h
@@ -556,7 +558,8 @@ theorem go_refused (h : go l code fuel s i = some r)
               have : execute l s (Op.copy (n := n) src (.slot src)) = .error (.denied a p) := by
                 rename_i width
                 simp only [execute, ite_eq_left width, eval, hw]
-              exact execute_denied this
+              have denied := execute_denied this
+              cases a <;> exact denied
           · cases hw
         cases c with
         | data n op =>

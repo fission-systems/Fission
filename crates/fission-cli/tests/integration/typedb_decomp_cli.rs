@@ -16,6 +16,7 @@ fn cli_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
         .env_remove("FISSION_CONTRACT")
         .env_remove("FISSION_SIGNATURE_PATH")
         .env_remove("FISSION_FKB_GENERATION")
+        .env_remove("FISSION_FKB_IMAGE_ROOT")
         .env_remove("FISSION_KNOWLEDGE_PROVENANCE")
         .env_remove("FISSION_KNOWLEDGE_PROVENANCE_LEGACY")
         .envs(envs.iter().copied())
@@ -421,4 +422,70 @@ fn decomp_uses_fkb_prototypes_and_struct_field_hints() {
     let disabled_body = json(&disabled);
     assert_eq!(disabled_body[0]["code"], body[0]["code"]);
     assert!(disabled_body[0].get("knowledge_provenance").is_none());
+}
+
+/// The answer for `list_len` in the ground-truth fixture, with no knowledge
+/// but the FKB that `envs` names.
+fn decomp_list_len(envs: &[(&str, &str)]) -> Output {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ground_truth_fixture_linux.elf");
+    let root = fission_util::tempdir::tempdir().expect("temp root");
+    cli_with_env(
+        &[
+            "--resource-root",
+            &root.path().to_string_lossy(),
+            "--no-db",
+            "decomp",
+            &fixture.to_string_lossy(),
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        envs,
+    )
+}
+
+#[test]
+fn decomp_answers_the_same_from_an_fpk3_image() {
+    let generation =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fkb-list-len-generation");
+    let image = fission_kb::fpk3::writer::write_generation(&generation, &Default::default())
+        .expect("image of the test generation");
+    let directory = fission_util::tempdir::tempdir().expect("temp image");
+    let path = directory.path().join("list-len.fpk3");
+    std::fs::write(&path, &image.bytes).expect("write the image");
+    let (path, root) = (path.to_string_lossy(), hex(&image.root_sha256));
+    let answer = |envs: &[(&str, &str)]| {
+        let output = decomp_list_len(envs);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let answer = json(&output)[0].clone();
+        (
+            answer["code"].clone(),
+            answer["knowledge_provenance"].clone(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+
+    let expected = answer(&[("FISSION_FKB_GENERATION", &generation.to_string_lossy())]);
+    assert!(expected.0.as_str().unwrap().contains("struct node* head"));
+    assert!(!expected.1.as_array().unwrap().is_empty());
+    let pinned = answer(&[
+        ("FISSION_FKB_GENERATION", &path),
+        ("FISSION_FKB_IMAGE_ROOT", &root),
+    ]);
+    assert_eq!((&pinned.0, &pinned.1), (&expected.0, &expected.1));
+    let unpinned = answer(&[("FISSION_FKB_GENERATION", &path)]);
+    assert_eq!((&unpinned.0, &unpinned.1), (&expected.0, &expected.1));
+
+    // An image with another root gives no knowledge, and the user hears why.
+    let refused = answer(&[
+        ("FISSION_FKB_GENERATION", &path),
+        ("FISSION_FKB_IMAGE_ROOT", &"0".repeat(64)),
+    ]);
+    assert!(!refused.0.as_str().unwrap().contains("struct node* head"));
+    assert!(
+        refused.2.contains("Ignoring the knowledge base"),
+        "{}",
+        refused.2
+    );
 }

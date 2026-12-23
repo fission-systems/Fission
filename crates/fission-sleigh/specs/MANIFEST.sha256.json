@@ -6021,8 +6021,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_instructions.sinc",
-      "sha256": "473e4ae8e03596fbc0786da31550838acc22f7a85afe02ba8db55e2417c12037",
-      "size": 104256,
+      "sha256": "1037697fac3c53bc4c2f1f1c27d4ab1ea52968e3de34cbce5d4c112c5f8791f8",
+      "size": 104276,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_instructions.sinc + local (scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py)"
     },
     {
@@ -6231,14 +6231,14 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/RISCV/riscv.rv32d.sinc",
-      "sha256": "cf4dbcc25da458cab011fe29c2bd44e1f795cf2e7174606aaaf37de3aa2965bb",
-      "size": 7329,
+      "sha256": "854b6f680e215c467d786bf559b049850572fffa7f3260d46c67a5dd2197a226",
+      "size": 7024,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.rv32d.sinc + local (scripts/sleigh/apply_riscv_float_moves_rounding_bitmanip.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/RISCV/riscv.rv32f.sinc",
-      "sha256": "abfa077ab9cb66fe79f2296875a02acc523a221794ba505161c0c2c7f6c75479",
-      "size": 7717,
+      "sha256": "bd2ed900487632490dcd31db70c0a1ea5a8bcd82d1b16986bce110c94b7d9c60",
+      "size": 7436,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.rv32f.sinc + local (scripts/sleigh/apply_riscv_float_moves_rounding_bitmanip.py)"
     },
     {
@@ -6285,14 +6285,14 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/RISCV/riscv.rv64d.sinc",
-      "sha256": "8f57f2c974c2bf8d6f57536c77cc957e121e21803adf54a400e576a8f7657f7f",
-      "size": 1901,
+      "sha256": "b3c86ccb8130a85e2d5dae5e29d4942dc77a13a96db15d916b79708aa6a00d08",
+      "size": 1433,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.rv64d.sinc + local (scripts/sleigh/apply_riscv_float_moves_rounding_bitmanip.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/RISCV/riscv.rv64f.sinc",
-      "sha256": "a668a91c9977f68aab504c411262864ac5b3abfd47ff2091f0e2f40e965585ff",
-      "size": 1533,
+      "sha256": "5b0a04730f064430611a9980d475cfef980645b7475affcd0e36a0d834ed0ac9",
+      "size": 1105,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.rv64f.sinc + local (scripts/sleigh/apply_riscv_float_moves_rounding_bitmanip.py)"
     },
     {
@@ -6339,8 +6339,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/RISCV/riscv.table.sinc",
-      "sha256": "7aa62d5b374483a95849a6d8eebfb272734ec6723dedea417adeade5421f31cb",
-      "size": 60103,
+      "sha256": "645b0a2f1d36ffbfe5134dc3ff1b0758243912ba71d9f92a01847e97fc6468a6",
+      "size": 60222,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/RISCV/data/languages/riscv.table.sinc + local (scripts/sleigh/apply_riscv_float_moves_rounding_bitmanip.py)"
     },
     {

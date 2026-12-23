@@ -7,7 +7,8 @@ use super::*;
 // (sign-extended); both are the same p-code value, and a fold must give the
 // same answer for either.
 
-fn fold(opcode: PcodeOpcode, out_size: u32, lhs: (i64, u32), rhs: (i64, u32)) -> (i64, u32) {
+/// The constant the rules replace `lhs <opcode> rhs` with, if they fold it.
+fn try_fold(opcode: PcodeOpcode, out_size: u32, lhs: (i64, u32), rhs: (i64, u32)) -> Option<i64> {
     let optimizer = PcodeOptimizer::new(PcodeOptimizerConfig::default());
     let op = PcodeOp {
         seq_num: 0,
@@ -26,21 +27,57 @@ fn fold(opcode: PcodeOpcode, out_size: u32, lhs: (i64, u32), rhs: (i64, u32)) ->
         ],
         asm_mnemonic: None,
     };
-    let folded = optimizer
-        .rules
-        .try_optimize(&op)
-        .expect("a constant fold applies");
+    let folded = optimizer.rules.try_optimize(&op)?;
     assert_eq!(folded.opcode, PcodeOpcode::Copy, "{opcode:?}");
     let value = &folded.inputs[0];
     assert!(value.is_constant);
+    Some(value.constant_val)
+}
+
+fn fold(opcode: PcodeOpcode, out_size: u32, lhs: (i64, u32), rhs: (i64, u32)) -> (i64, u32) {
+    let value = try_fold(opcode, out_size, lhs, rhs).expect("a constant fold applies");
     // The value at the output's width, however the constant is stored.
     let bits = out_size * 8;
     let masked = if bits >= 64 {
-        value.constant_val as u64
+        value as u64
     } else {
-        (value.constant_val as u64) & ((1u64 << bits) - 1)
+        (value as u64) & ((1u64 << bits) - 1)
     };
     (masked as i64, out_size)
+}
+
+/// A constant wider than 8 bytes is the zero extension of 64 bits. A fold whose
+/// exact result needs more (a negative difference, a carry out of bit 63) has no
+/// constant to stand for it, and `-1` as an operand is a positive number.
+#[test]
+fn a_wide_fold_needs_a_result_that_fits_64_bits() {
+    use PcodeOpcode::*;
+    for size in [16, 32] {
+        let wide = |opcode, a, b| try_fold(opcode, size, (a, size), (b, size));
+        assert_eq!(wide(IntSub, 0, 1), None, "{size}");
+        assert_eq!(wide(IntAdd, -1, 1), None, "{size}");
+        assert_eq!(wide(IntMult, -1, 2), None, "{size}");
+        assert_eq!(wide(IntSub, -1, 1), Some(-2), "{size}");
+        assert_eq!(wide(IntAdd, i64::MAX, 1), Some(i64::MIN), "{size}");
+        assert_eq!(wide(IntMult, 3, 5), Some(15), "{size}");
+        assert_eq!(wide(IntSDiv, -1, 2), Some(i64::MAX), "{size}");
+        assert_eq!(wide(IntSRem, -1, 2), Some(1), "{size}");
+        for opcode in [IntSLess, IntSLessEqual] {
+            assert_eq!(
+                try_fold(opcode, 1, (-1, size), (0, size)),
+                Some(0),
+                "{size}"
+            );
+        }
+    }
+    // Control: at 8 bytes the folds wrap and `-1` is negative.
+    let narrow = |opcode, a, b| try_fold(opcode, 8, (a, 8), (b, 8));
+    assert_eq!(narrow(IntSub, 0, 1), Some(-1));
+    assert_eq!(narrow(IntAdd, -1, 1), Some(0));
+    assert_eq!(narrow(IntMult, -1, 2), Some(-2));
+    assert_eq!(narrow(IntSDiv, -1, 2), Some(0));
+    assert_eq!(narrow(IntSRem, -1, 2), Some(-1));
+    assert_eq!(try_fold(IntSLess, 1, (-1, 8), (0, 8)), Some(1));
 }
 
 const NEG16_ZEXT: i64 = 0xffff_fff0;

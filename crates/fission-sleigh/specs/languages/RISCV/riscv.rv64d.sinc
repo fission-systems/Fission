@@ -21,26 +21,16 @@
 # fcvt.l.d d,S,m c2200053 fff0007f SIMPLE (64, 0) 
 :fcvt.l.d rdL,frs1D,FRM is frs1D & frs1Drm & FRM & rdL & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct7=0x61 & op2024=0x2
 {
-	# Fission: round, then saturate; a NaN gives the maximum
-	local r:8 = frs1Drm;
-	local hi:1 = !(r f< 0x43e0000000000000:8);
-	local lo:1 = r f< 0xc3e0000000000000:8;
-	local v:8 = (trunc(r) * zext(!(hi || lo))) | (zext(hi) * 0x7fffffffffffffff:8) | (zext(lo) * 0x8000000000000000:8);
-	rdL = v;
+	# Fission: round; an out-of-range value is the emulator's rule
+	rdL = trunc(frs1Drm);
 }
 
 
 # fcvt.lu.d d,S,m c2300053 fff0007f SIMPLE (64, 0) 
 :fcvt.lu.d rdL,frs1D,FRM is frs1D & frs1Drm & FRM & rdL & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct7=0x61 & op2024=0x3
 {
-	# Fission: round, then saturate; a NaN gives the maximum
-	local r:8 = frs1Drm;
-	local hi:1 = !(r f< 0x43f0000000000000:8);
-	local lo:1 = r f< 0:8;
-	local top:1 = r f>= 0x43e0000000000000:8;
-	local part:8 = trunc(r f- (zext(top) * 0x43e0000000000000:8)) ^ (zext(top) << 63);
-	local v:8 = (part * zext(!(hi || lo))) | (zext(hi) * 0xffffffffffffffff:8);
-	rdL = v;
+	# Fission: round; an out-of-range value is the emulator's rule
+	rdL = float_to_unsigned(frs1Drm);
 }
 
 

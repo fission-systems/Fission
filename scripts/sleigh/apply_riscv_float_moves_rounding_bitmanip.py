@@ -9,8 +9,12 @@ The RISC-V Instruction Set Manual, Volume I (unprivileged, 20240411):
 - 21.7/22.6 `FCVT.{W,WU,L,LU}.{S,D}` round in the mode the rm field (or frm, for
   rm = DYN) names, then saturate (Table 29): a NaN and a value above the range give the
   maximum, a value below it the minimum (0 for the unsigned forms). The lift always rounded
-  toward zero, did not saturate, and tested the sign of an unsigned operand on its bits.
+  toward zero and tested the sign of an unsigned operand on its bits.
   The rounding steps are the exact IEEE constructions of apply_aarch64_fcvt_saturate.py.
+  Saturation is not spelled in p-code, so that a C cast (rm = RTZ) stays one operation:
+  the signed forms are FLOAT_TRUNC, whose out-of-range result is the emulator's rule for
+  RISC-V, and the unsigned forms the user operation `float_to_unsigned`, which the emulator
+  answers by the same rule and the decompiler reads as an unsigned FLOAT_TRUNC.
 - 16.5 `C.JALR` reads rs1 before it writes x1; `c.jalr ra` called its own return address.
 - 28 (Zba, Zbb, Zbs): the instructions were `unimpl` placeholders from the 0.92 draft. The ones
   whose encodings were ratified get their semantics and ratified mnemonics (`sbset` is
@@ -28,20 +32,22 @@ MARK = "# Fission: "
 
 # ---- float to integer -------------------------------------------------------------------
 
-# float bytes -> (sign, one, half, exponent bias, mantissa bits)
+# float bytes -> (sign, one, half)
 FLOAT = {
-    4: (0x80000000, 0x3F800000, 0x3F000000, 127, 23),
-    8: (0x8000000000000000, 0x3FF0000000000000, 0x3FE0000000000000, 1023, 52),
+    4: (0x80000000, 0x3F800000, 0x3F000000),
+    8: (0x8000000000000000, 0x3FF0000000000000, 0x3FE0000000000000),
 }
 
-
-def pow2(fb, k):
-    return (FLOAT[fb][3] + k) << FLOAT[fb][4]
+# Toward zero to an unsigned integer of the output width: FLOAT_TRUNC is signed only.
+UNSIGNED = "float_to_unsigned"
+UNSIGNED_DEFINE = f"""{MARK}FLOAT_TRUNC toward an unsigned integer, which p-code has no operator for
+define pcodeop {UNSIGNED};
+"""
 
 
 def nearest(fb, src):
     """RNE and RMM of `src` as locals r_e and r_a."""
-    sign, one, half = FLOAT[fb][:3]
+    sign, one, half = FLOAT[fb]
     even = f"""	local e_f:{fb} = floor({src});
 	local e_d:{fb} = {src} f- e_f;
 	local e_h:{fb} = e_f f* {half:#x}:{fb};
@@ -87,38 +93,13 @@ def rounding_table(letter, fb):
 
 
 def convert(letter, fb, kind):
+    op = "trunc" if kind in ("w", "l") else UNSIGNED
     x = f"frs1{letter}rm"
-    sign, big = FLOAT[fb][0], pow2(fb, 63)
-    out = [MARK + "round, then saturate; a NaN gives the maximum"]
-    if kind in ("w", "l"):
-        nb, bits = (4, 32) if kind == "w" else (8, 64)
-        top = pow2(fb, bits - 1)
-        out += [
-            f"local r:{fb} = {x};",
-            f"local hi:1 = !(r f< {top:#x}:{fb});",
-            f"local lo:1 = r f< {top | sign:#x}:{fb};",
-            f"local v:{nb} = (trunc(r) * zext(!(hi || lo))) | (zext(hi) * {(1 << (bits - 1)) - 1:#x}:{nb})"
-            f" | (zext(lo) * {1 << (bits - 1):#x}:{nb});",
-        ]
-    elif kind == "wu":
-        out += [
-            f"local r:{fb} = {x};",
-            f"local hi:1 = !(r f< {pow2(fb, 32):#x}:{fb});",
-            f"local lo:1 = r f< 0:{fb};",
-            "local wide:8 = trunc(r);",
-            "local v:4 = (wide:4 * zext(!(hi || lo))) | (zext(hi) * 0xffffffff:4);",
-        ]
+    if kind in ("w", "wu"):
+        out = [f"local tmp:4 = {op}({x});", "rd = sext(tmp);"]
     else:
-        out += [
-            f"local r:{fb} = {x};",
-            f"local hi:1 = !(r f< {pow2(fb, 64):#x}:{fb});",
-            f"local lo:1 = r f< 0:{fb};",
-            f"local top:1 = r f>= {big:#x}:{fb};",
-            f"local part:8 = trunc(r f- (zext(top) * {big:#x}:{fb})) ^ (zext(top) << 63);",
-            "local v:8 = (part * zext(!(hi || lo))) | (zext(hi) * 0xffffffffffffffff:8);",
-        ]
-    out.append("rd = sext(v);" if kind in ("w", "wu") else "rdL = v;")
-    return "".join(f"\t{line}\n" for line in out)
+        out = [f"rdL = {op}({x});"]
+    return "".join(f"\t{line}\n" for line in [MARK + "round; an out-of-range value is the emulator's rule", *out])
 
 
 def fix_convert(text, letter, fb, kinds):
@@ -138,7 +119,7 @@ def replace(text, old, new):
 def table(text):
     dyn = 'FRM: "dyn" is op1214=7 { local tmp:1 = 7; export tmp; }\n'
     double = '@if ((FPSIZE == "64") || (FPSIZE == "128"))\n' + rounding_table("D", 8) + "@endif\n"
-    return replace(text, dyn, dyn + rounding_table("S", 4) + double)
+    return replace(text, dyn, dyn + "\n" + UNSIGNED_DEFINE + rounding_table("S", 4) + double)
 
 
 def rv32f(text):
