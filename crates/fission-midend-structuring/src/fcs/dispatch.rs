@@ -104,41 +104,34 @@ impl<'a> Original<'a> {
 
     /// Whether some way out of block `b` reads one of `names` before writing it.
     pub(super) fn is_read_after(&self, b: usize, names: Vec<&'a str>) -> bool {
-        let mut asked: Vec<Vec<&str>> = vec![Vec::new(); self.cfg.n()];
-        let mut pending = vec![(b, names)];
-        while let Some((from, names)) = pending.pop() {
-            for to in self.cfg.term(from).targets() {
-                // A `return` of its own belongs to the edge, not to the block.
-                let is_own = self.own.contains_key(&(from, to));
-                let new = |name: &&&str| is_own || !asked[to].contains(name);
-                let fresh: Vec<&str> = names.iter().filter(new).copied().collect();
-                if !is_own {
-                    asked[to].extend(&fresh);
-                }
-                match self.unread_along((from, to), fresh) {
-                    Some(left) if left.is_empty() => {}
-                    Some(left) => pending.push((to, left)),
-                    None => return true,
-                }
-            }
-        }
-        false
+        let mut asked = vec![Vec::new(); self.cfg.n()];
+        let mut ways = self.cfg.term(b).targets().into_iter();
+        ways.any(|to| self.is_read_along((b, to), &names, &mut asked))
     }
 
-    /// The names of `names` still to follow after the edge `(from, to)` and what
-    /// it leads to; `None` when one is read there.
-    fn unread_along(
+    /// The same for the edge `(from, to)`. `asked` has the names each block was
+    /// followed for.
+    fn is_read_along(
         &self,
         (from, to): (usize, usize),
-        names: Vec<&'a str>,
-    ) -> Option<Vec<&'a str>> {
-        match self.own.get(&(from, to)) {
-            Some(leaf) => {
-                let is_read = names.iter().any(|name| term_reads(Some(leaf), name));
-                (!is_read).then(Vec::new)
-            }
-            None => self.unwritten_after(to, names),
+        names: &[&'a str],
+        asked: &mut [Vec<&'a str>],
+    ) -> bool {
+        // A `return` of its own belongs to the edge, not to the block.
+        if let Some(leaf) = self.own.get(&(from, to)) {
+            return names.iter().any(|name| term_reads(Some(leaf), name));
         }
+        let new = |name: &&&str| !asked[to].contains(name);
+        let fresh: Vec<&str> = names.iter().filter(new).copied().collect();
+        if fresh.is_empty() {
+            return false;
+        }
+        asked[to].extend(&fresh);
+        let Some(left) = self.unwritten_after(to, fresh) else {
+            return true;
+        };
+        let mut ways = self.cfg.term(to).targets().into_iter();
+        ways.any(|next| self.is_read_along((to, next), &left, asked))
     }
 
     /// Whether leaving out the statements of block `b` changes nothing.

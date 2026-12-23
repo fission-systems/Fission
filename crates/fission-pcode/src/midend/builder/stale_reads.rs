@@ -340,7 +340,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut stale = Vec::new();
         for ((name, storage), reads) in self.reads_by_name(lowered) {
             let storage = register_varnode(storage);
-            if let Some(track) = self.track_of(name, &storage, lowered.0, copies) {
+            if let Some(track) = self.track_of((name, &storage), lowered.0, copies) {
                 let is_stale = |read: &PlacedRead<'_>| self.is_stale(read, &track, &storage);
                 stale.extend(reads.into_iter().filter(is_stale));
             }
@@ -390,8 +390,7 @@ impl<'a> PreviewBuilder<'a> {
     /// `None` when `name` is assigned by a statement of no known operation.
     fn track_of(
         &self,
-        name: &String,
-        storage: &Varnode,
+        (name, storage): (&String, &Varnode),
         bodies: &LoweredBodies,
         copies: &[SplitJoinCopy],
     ) -> Option<NameTrack> {
