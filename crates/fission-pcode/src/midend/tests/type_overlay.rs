@@ -485,6 +485,10 @@ fn a_global_assigned_from_a_retyped_value_keeps_its_declaration() {
 fn a_prototype_a_type_name_would_drop_is_kept() {
     // Declared `gzFile`, `rbx` leaves the inferred prototype unprintable, and
     // `e1(rbx, -1)` then passes a 32-bit -1.
+    let walk = vec![
+        call("e1", vec![var("rbx"), HirExpr::Const(-1, U64)]),
+        assign("rbx", at("rbx", 24)),
+    ];
     let mut source = function(
         vec![param("file", "gzFile", U64)],
         vec![
@@ -495,7 +499,16 @@ fn a_prototype_a_type_name_would_drop_is_kept() {
                     expr: Box::new(var("file")),
                 },
             ),
-            call("e1", vec![var("rbx"), HirExpr::Const(-1, U64)]),
+            HirStmt::DoWhile {
+                body: walk,
+                cond: HirExpr::Call {
+                    origin: None,
+                    target: "g1".to_string(),
+                    args: Vec::new(),
+                    ty: U64,
+                },
+                origin: Default::default(),
+            },
             returns(HirExpr::Const(0, U64)),
         ],
     );
