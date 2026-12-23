@@ -155,40 +155,139 @@ fn sample(host_file: &str) -> Vec<u8> {
     assert!(asm.0.len() < DESCRIPTORS as usize);
     put(&mut stub, 0, &asm.0);
 
+    pe32(
+        rva(DESCRIPTORS),
+        &[
+            Section {
+                name: b".stub",
+                rva: 0x1000,
+                flags: 0xE000_0020,
+                data: &stub,
+            },
+            ORIG_SECTION,
+        ],
+    )
+}
+
+struct Section<'a> {
+    name: &'a [u8],
+    rva: u32,
+    flags: u32,
+    data: &'a [u8],
+}
+
+/// Empty, writable and executable: where the stubs "unpack" to.
+const ORIG_SECTION: Section<'static> = Section {
+    name: b".orig",
+    rva: 0x2000,
+    flags: 0xE000_0080,
+    data: &[],
+};
+
+/// A PE32 at [`BASE`] with entry RVA `0x1000`. Each section spans a page and
+/// their data follows the headers in order.
+fn pe32(import_directory: u32, sections: &[Section]) -> Vec<u8> {
     let mut file = vec![0u8; 0x400];
     put(&mut file, 0, b"MZ");
     put(&mut file, 0x3C, &0x40u32.to_le_bytes());
     put(&mut file, 0x40, b"PE\0\0");
     let coff = 0x44;
     put(&mut file, coff, &0x014Cu16.to_le_bytes());
-    put(&mut file, coff + 2, &2u16.to_le_bytes()); // sections
+    put(&mut file, coff + 2, &(sections.len() as u16).to_le_bytes());
     put(&mut file, coff + 16, &0xE0u16.to_le_bytes());
     put(&mut file, coff + 18, &0x0102u16.to_le_bytes());
     let opt = coff + 20;
+    let size_of_image = sections.iter().map(|s| s.rva).max().unwrap_or(0) + 0x1000;
     put(&mut file, opt, &0x010Bu16.to_le_bytes());
     put(&mut file, opt + 16, &0x1000u32.to_le_bytes()); // entry RVA
     put(&mut file, opt + 28, &BASE.to_le_bytes());
     put(&mut file, opt + 32, &0x1000u32.to_le_bytes()); // SectionAlignment
     put(&mut file, opt + 36, &0x200u32.to_le_bytes()); // FileAlignment
     put(&mut file, opt + 48, &6u16.to_le_bytes()); // subsystem version
-    put(&mut file, opt + 56, &0x3000u32.to_le_bytes()); // SizeOfImage
+    put(&mut file, opt + 56, &size_of_image.to_le_bytes());
     put(&mut file, opt + 60, &0x400u32.to_le_bytes()); // SizeOfHeaders
     put(&mut file, opt + 68, &3u16.to_le_bytes()); // console
     put(&mut file, opt + 92, &16u32.to_le_bytes()); // directories
-    put(&mut file, opt + 96 + 8, &rva(DESCRIPTORS).to_le_bytes());
+    put(&mut file, opt + 96 + 8, &import_directory.to_le_bytes());
     put(&mut file, opt + 96 + 12, &40u32.to_le_bytes());
-    let mut section = |at: usize, name: &[u8], va: u32, raw: u32, size: u32, flags: u32| {
-        put(&mut file, at, name);
+    let mut raw = 0x400u32;
+    for (index, section) in sections.iter().enumerate() {
+        let at = opt + 0xE0 + index * 40;
+        let size = section.data.len() as u32;
+        let pointer = if size == 0 { 0 } else { raw };
+        put(&mut file, at, section.name);
         put(&mut file, at + 8, &0x1000u32.to_le_bytes());
-        put(&mut file, at + 12, &va.to_le_bytes());
+        put(&mut file, at + 12, &section.rva.to_le_bytes());
         put(&mut file, at + 16, &size.to_le_bytes());
-        put(&mut file, at + 20, &raw.to_le_bytes());
-        put(&mut file, at + 36, &flags.to_le_bytes());
-    };
-    section(opt + 0xE0, b".stub", 0x1000, 0x400, 0x800, 0xE000_0020);
-    section(opt + 0xE0 + 40, b".orig", 0x2000, 0, 0, 0xE000_0080);
-    file.extend_from_slice(&stub);
+        put(&mut file, at + 20, &pointer.to_le_bytes());
+        put(&mut file, at + 36, &section.flags.to_le_bytes());
+        raw += size;
+    }
+    for section in sections {
+        file.extend_from_slice(section.data);
+    }
     file
+}
+
+/// `.rdata` of [`layout_sample`] and its two IAT slots.
+const RDATA: u32 = BASE + 0x3000;
+const RDATA_SLEEP: u32 = RDATA + 0x60;
+const RDATA_GET_PROC: u32 = RDATA + 0x64;
+const READ_ONLY_DATA: u32 = 0x4000_0040;
+const WRITABLE_DATA: u32 = 0xC000_0040;
+
+/// The layout a linker emits: code in `.text`, the import tables in their own
+/// `.rdata`, and the empty `.orig`. The stub copies the `Sleep` pointer,
+/// resolves `proc_name`, writes code into `.orig` and jumps there.
+fn layout_sample(rdata_flags: u32, proc_name: &str) -> Vec<u8> {
+    let rva = |offset: u32| 0x3000 + offset;
+    let mut rdata = vec![0u8; 0x800];
+    let mut hint = 0x80u32;
+    for (index, name) in ["Sleep", "GetProcAddress"].iter().enumerate() {
+        let entry = rva(hint).to_le_bytes();
+        put(&mut rdata, 0x40 + index * 4, &entry);
+        put(&mut rdata, 0x60 + index * 4, &entry);
+        put(&mut rdata, hint as usize + 2, name.as_bytes());
+        hint += (2 + name.len() as u32 + 1).next_multiple_of(2);
+    }
+    put(&mut rdata, 0xC0, b"kernel32.dll");
+    put(&mut rdata, 0x100, proc_name.as_bytes());
+    put(&mut rdata, 0, &rva(0x40).to_le_bytes());
+    put(&mut rdata, 12, &rva(0xC0).to_le_bytes());
+    put(&mut rdata, 16, &rva(0x60).to_le_bytes());
+
+    let mut asm = Asm::default();
+    asm.load_eax(RDATA_SLEEP);
+    asm.store_eax(COPY_SLOT);
+    asm.push_imm32(RDATA + 0x100);
+    asm.push_imm8(0);
+    asm.call_slot(RDATA_GET_PROC);
+    asm.store_eax(PROC_SLOT);
+    asm.store_imm32(ORIG, 0xFEEB_9090);
+    asm.0.push(0xB8);
+    asm.0.extend_from_slice(&ORIG.to_le_bytes());
+    asm.0.extend_from_slice(&[0xFF, 0xE0]);
+    let mut text = asm.0;
+    text.resize(0x200, 0);
+
+    pe32(
+        rva(0),
+        &[
+            Section {
+                name: b".text",
+                rva: 0x1000,
+                flags: 0x6000_0020,
+                data: &text,
+            },
+            ORIG_SECTION,
+            Section {
+                name: b".rdata",
+                rva: 0x3000,
+                flags: rdata_flags,
+                data: &rdata,
+            },
+        ],
+    )
 }
 
 fn emulator(bytes: Vec<u8>) -> Emulator {
@@ -321,6 +420,37 @@ fn the_rebuilt_image_imports_what_was_observed() {
             "{wanted} missing from {names:?}"
         );
     }
+}
+
+/// The usual MSVC layout: the IAT is in a section nothing may write, and the
+/// unpack has to repoint it all the same.
+#[test]
+fn an_image_with_a_read_only_iat_unpacks() {
+    let mut emu = emulator(layout_sample(READ_ONLY_DATA, "GetTickCount"));
+    let result = emulate_unpack(&mut emu, &limits()).expect("the stub reaches its OEP");
+    assert_eq!(result.oep, u64::from(ORIG));
+    assert_eq!(import_at(&result, RDATA_SLEEP), kernel32("Sleep"));
+    assert_eq!(import_at(&result, COPY_SLOT), kernel32("Sleep"));
+    assert_eq!(
+        import_at(&result, PROC_SLOT),
+        Some((None, "GetTickCount".to_string()))
+    );
+    // The section is still read-only to the guest.
+    assert_eq!(emu.state.writable_len(u64::from(RDATA_SLEEP), 4), 0);
+}
+
+#[test]
+fn an_over_long_import_name_is_not_recorded() {
+    let name = "A".repeat(1025);
+    let mut emu = emulator(layout_sample(WRITABLE_DATA, &name));
+    let result = emulate_unpack(&mut emu, &limits()).expect("the stub reaches its OEP");
+    assert_eq!(import_at(&result, COPY_SLOT), kernel32("Sleep"));
+    assert_eq!(import_at(&result, PROC_SLOT), None);
+    assert!(
+        result.limitations.iter().any(|l| l.contains("longer than")),
+        "{:?}",
+        result.limitations
+    );
 }
 
 #[test]

@@ -50,7 +50,8 @@ impl tracing::Subscriber for PrintSubscriber {
 
 fn dump_first_exec_section(emu: &Emulator, path: &str) {
     if let Some(sec0) = emu.binary.sections.iter().find(|s| s.is_executable) {
-        let len = sec0.virtual_size.max(sec0.file_size) as usize;
+        // The size is the header's claim.
+        let len = sec0.virtual_size.max(sec0.file_size).min(64 << 20) as usize;
         if let Ok(sec) =
             emu.state
                 .read_space_readonly(emu.state.ram_space(), sec0.virtual_address, len)

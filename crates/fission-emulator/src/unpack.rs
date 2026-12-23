@@ -6,6 +6,7 @@
 //! mutates loader facts; the CLI hands the typed [`EmulatedUnpackResult`] to
 //! `fission_loader::loader::packers::derived_from_emulated`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use crate::core::{Emulator, RunOutcome};
 use crate::os::vfs::HostFiles;
 use crate::os::windows::imports::{bare_api_name, import_dll};
 use crate::pcode::page_map::{GuestMapping, PAGE_MASK, PAGE_SIZE};
+use fission_loader::loader::packers::MAX_IMPORT_NAME_LEN;
 
 pub use fission_loader::loader::packers::{
     EMULATED_UNPACK_SCHEMA_VERSION, EmulatedRegion, EmulatedUnpackResult, ObservedImport,
@@ -599,35 +601,43 @@ pub fn emulate_unpack(
     slots.extend(loaded_imports.keys());
     let mut imports = Vec::with_capacity(slots.len());
     let mut unresolved = 0u64;
+    let mut over_long = 0u64;
     for slot in slots {
         let Some(value) = read_slot(emu, slot, pointer_size) else {
             continue;
         };
-        if let Some(loaded) = loaded_imports.get(&slot)
-            && loaded.value == value
-        {
-            imports.push(loaded.import.clone());
-            continue;
-        }
-        // Anything else in the slot means it was reused for data.
-        let Some(magic) = tracker.trampoline_for(value) else {
-            continue;
-        };
-        match emu.os.describe_import_stub(&emu.binary, magic) {
-            Some((module, symbol)) => imports.push(ObservedImport {
-                slot_address: slot,
-                symbol,
-                module,
-            }),
-            None => {
-                unresolved += 1;
-                imports.push(ObservedImport {
+        let import = match loaded_imports.get(&slot) {
+            Some(loaded) if loaded.value == value => Cow::Borrowed(&loaded.import),
+            _ => {
+                // Anything else in the slot means it was reused for data.
+                let Some(magic) = tracker.trampoline_for(value) else {
+                    continue;
+                };
+                let (module, symbol) = emu
+                    .os
+                    .describe_import_stub(&emu.binary, magic)
+                    .unwrap_or_else(|| {
+                        unresolved += 1;
+                        (None, format!("Unknown@0x{magic:X}"))
+                    });
+                Cow::Owned(ObservedImport {
                     slot_address: slot,
-                    symbol: format!("Unknown@0x{magic:X}"),
-                    module: None,
-                });
+                    symbol,
+                    module,
+                })
             }
+        };
+        // The guest names these, and every slot keeps its own copy.
+        if import.names_fit() {
+            imports.push(import.into_owned());
+        } else {
+            over_long += 1;
         }
+    }
+    if over_long > 0 {
+        limitations.push(format!(
+            "emulated unpack: {over_long} import slot(s) named longer than {MAX_IMPORT_NAME_LEN} bytes were not recorded"
+        ));
     }
     if unresolved > 0 {
         limitations.push(format!(

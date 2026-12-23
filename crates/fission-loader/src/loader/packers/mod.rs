@@ -16,7 +16,7 @@ pub use detect::{
 };
 pub use emulated::{
     EMULATED_UNPACK_SCHEMA_VERSION, EmulatedRebuildError, EmulatedRegion, EmulatedUnpackResult,
-    ObservedImport, OepEvidence, derived_from_emulated,
+    MAX_IMPORT_NAME_LEN, ObservedImport, OepEvidence, derived_from_emulated,
 };
 
 use serde::Serialize;

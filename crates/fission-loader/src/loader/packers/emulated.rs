@@ -25,6 +25,10 @@ pub struct EmulatedRegion {
     pub bytes: Vec<u8>,
 }
 
+/// The longest DLL or symbol name an import keeps. The dumped program chooses
+/// the names, and every slot carries its own.
+pub const MAX_IMPORT_NAME_LEN: usize = 1024;
+
 /// A resolved import pointer the stub stored into the image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedImport {
@@ -33,6 +37,17 @@ pub struct ObservedImport {
     pub symbol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
+}
+
+impl ObservedImport {
+    /// Whether both names are within [`MAX_IMPORT_NAME_LEN`].
+    pub fn names_fit(&self) -> bool {
+        self.symbol.len() <= MAX_IMPORT_NAME_LEN
+            && self
+                .module
+                .as_ref()
+                .is_none_or(|module| module.len() <= MAX_IMPORT_NAME_LEN)
+    }
 }
 
 /// Why the emulator stopped at the recorded OEP.
@@ -375,21 +390,19 @@ fn rebuild_elf(
 }
 
 #[derive(Debug, Clone)]
-struct ImportRun {
-    module: String,
-    slots: Vec<(u64, String)>,
+struct ImportRun<'a> {
+    module: &'a str,
+    slots: Vec<(u64, &'a str)>,
 }
 
-fn split_import_runs(imports: &[ObservedImport], ptr_size: u64) -> Vec<ImportRun> {
-    let mut sorted: Vec<(u64, String, String)> = imports
+fn split_import_runs<'a>(imports: &[&'a ObservedImport], ptr_size: u64) -> Vec<ImportRun<'a>> {
+    let mut sorted: Vec<(u64, &str, &str)> = imports
         .iter()
         .map(|imp| {
             (
                 imp.slot_address,
-                imp.module
-                    .clone()
-                    .unwrap_or_else(|| "unknown.dll".to_string()),
-                imp.symbol.clone(),
+                imp.module.as_deref().unwrap_or("unknown.dll"),
+                imp.symbol.as_str(),
             )
         })
         .collect();
@@ -399,7 +412,7 @@ fn split_import_runs(imports: &[ObservedImport], ptr_size: u64) -> Vec<ImportRun
     for (slot, module, symbol) in sorted {
         match runs.last_mut() {
             Some(run)
-                if run.module.eq_ignore_ascii_case(&module)
+                if run.module.eq_ignore_ascii_case(module)
                     && run
                         .slots
                         .last()
@@ -513,23 +526,41 @@ fn rebuild_pe(
     let mut image_bytes = view.read(image_start, image_vsize as usize);
     let ptr_size: u64 = if pe64 { 8 } else { 4 };
 
-    // Group observed slot writes into contiguous runs per module.
-    let in_image: Vec<ObservedImport> = result
+    // Group observed slot writes into contiguous runs per module. The runs
+    // borrow the names, so a name shared by many slots is not copied here.
+    let (in_image, over_long): (Vec<&ObservedImport>, Vec<&ObservedImport>) = result
         .imports
         .iter()
         .filter(|i| i.slot_address >= image_start && i.slot_address < image_end)
-        .cloned()
-        .collect();
+        .partition(|i| i.names_fit());
     let runs = split_import_runs(&in_image, ptr_size);
     let mut limitations = vec![
         "emulated PE dump: header/section table rebuilt around the dumped image; original section names and non-import data directories were not restored".to_string(),
         "emulated PE dump: base relocations not restored; the image is valid at its preferred base only".to_string(),
     ];
+    if !over_long.is_empty() {
+        limitations.push(format!(
+            "emulated PE dump: {} import slot(s) named longer than {MAX_IMPORT_NAME_LEN} bytes were not written",
+            over_long.len()
+        ));
+    }
     if in_image.iter().any(|i| i.module.is_none()) {
         limitations.push(
             "emulated PE dump: some observed import slots had no recorded DLL; they are grouped under unknown.dll"
                 .to_string(),
         );
+    }
+
+    // Refuse an import section past the ceiling before any name is copied.
+    let name_bytes: u64 = runs
+        .iter()
+        .map(|run| {
+            let symbols: usize = run.slots.iter().map(|(_, symbol)| symbol.len()).sum();
+            (run.module.len() + symbols) as u64
+        })
+        .sum();
+    if name_bytes > ceiling as u64 {
+        return Err(EmulatedRebuildError::TooLarge(name_bytes));
     }
 
     // Build .idata contents (descriptors + ILTs + hint/name entries + names).
@@ -868,6 +899,27 @@ mod tests {
                 "SizeOfImage {size_of_image:#x}"
             );
         }
+    }
+
+    #[test]
+    fn an_over_long_import_name_is_not_written() {
+        let (packed, mut result) = pe_case(0x1000, 0x200);
+        let long = "A".repeat(1025);
+        result.imports = vec![import(0x40_1000, "send"), import(0x40_1004, &long)];
+        let derived = derived_from_emulated(&packed, &result).expect("rebuild");
+        assert!(
+            !derived
+                .bytes
+                .windows(long.len())
+                .any(|w| w == long.as_bytes())
+        );
+        assert!(
+            derived
+                .provenance
+                .limitations
+                .iter()
+                .any(|l| l.contains("longer than"))
+        );
     }
 
     #[test]

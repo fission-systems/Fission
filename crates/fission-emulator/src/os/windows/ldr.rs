@@ -328,7 +328,9 @@ impl MappedDlls {
                 .resolve(u64::from_le_bytes(slot))
                 .is_some_and(|held| held == sym)
             {
-                state.write_ram_unwatched(addr, &stub_va.to_le_bytes()[..ptr_size])?;
+                // The loader's write, so page protection does not apply: an
+                // IAT usually sits in a read-only `.rdata`.
+                state.write_ram_unprotected(addr, &stub_va.to_le_bytes()[..ptr_size])?;
             }
         }
         Ok(self.stubs.clone())

@@ -86,7 +86,8 @@ pub struct WindowsEnv {
     /// handle names.
     dlls: Mutex<MappedDlls>,
     /// What `SetCurrentDirectory*` last stored.
-    current_dir: Mutex<String>,
+    /// As `SetCurrentDirectoryA` was given it; UTF-8 when set by the wide call.
+    current_dir: Mutex<Vec<u8>>,
     /// `_initterm` calls in progress, innermost last.
     initterm: Mutex<Vec<InitTermCall>>,
     /// Built when imports are patched, because the IAT points into it.
@@ -148,7 +149,7 @@ impl WindowsEnv {
             heap: Mutex::new(DummyHeap::new(0x20000000)), // Dummy heap base
             imports: Mutex::new(ImportTable::default()),
             dlls: Mutex::new(MappedDlls::default()),
-            current_dir: Mutex::new("C:\\".to_string()),
+            current_dir: Mutex::new(b"C:\\".to_vec()),
             initterm: Mutex::new(Vec::new()),
             crt_globals: Mutex::new(None),
             image: Mutex::new(None),
@@ -275,7 +276,7 @@ struct WindowsEnvSnapshot {
     heap: DummyHeap,
     imports: ImportTable,
     dlls: MappedDlls,
-    current_dir: String,
+    current_dir: Vec<u8>,
     initterm: Vec<InitTermCall>,
     crt_globals: Option<CrtGlobals>,
     image: Option<(u64, u64, bool, String)>,
@@ -586,7 +587,7 @@ impl OsEnvironment for WindowsEnv {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 if func_name == "GetCurrentDirectoryW" {
-                    handle_current_directory_w(emu, &dir)?;
+                    handle_current_directory_w(emu, &String::from_utf8_lossy(&dir))?;
                 } else {
                     handle_current_directory_a(emu, &dir)?;
                 }
@@ -1028,15 +1029,13 @@ impl OsEnvironment for WindowsEnv {
                     };
                     emu.write_return_val(u64::from(out))?;
                 } else {
-                    let mut s = read_string(emu, arg)?.into_bytes();
-                    for b in &mut s {
-                        *b = if upper {
-                            b.to_ascii_uppercase()
-                        } else {
-                            b.to_ascii_lowercase()
-                        };
+                    // In place: the guest's bytes, as many as it has.
+                    let mut s = read_string_bytes(emu, arg, STRING_BYTES_MAX)?;
+                    if upper {
+                        s.make_ascii_uppercase();
+                    } else {
+                        s.make_ascii_lowercase();
                     }
-                    s.push(0);
                     emu.hle_write(arg, &s)?;
                     emu.write_return_val(arg)?;
                 }
@@ -1508,21 +1507,28 @@ impl OsEnvironment for WindowsEnv {
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-pub(super) fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+/// How far a string that is copied or rewritten in guest memory is followed.
+const STRING_BYTES_MAX: usize = 0x10_0000;
+
+/// The NUL-terminated string at `addr` as the guest stores it, without the
+/// NUL and cut at `limit` bytes. What is written back to the guest is taken
+/// from this: decoding it first would change its length.
+fn read_string_bytes(emu: &mut Emulator, addr: u64, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut cur = addr;
-    loop {
+    while bytes.len() < limit {
         let b = emu.state.read_space(emu.state.ram_space(), cur, 1)?[0];
         if b == 0 {
             break;
         }
         bytes.push(b);
-        cur += 1;
-        if bytes.len() > 4096 {
-            break;
-        }
+        cur = cur.wrapping_add(1);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
+}
+
+pub(super) fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+    Ok(String::from_utf8_lossy(&read_string_bytes(emu, addr, 4097)?).into_owned())
 }
 
 pub(super) fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> {
@@ -2855,8 +2861,7 @@ pub(crate) const DUPLICATED_SELF_HANDLE: u64 = 0x3E8;
 fn handle_lstrcpy_a(emu: &mut Emulator) -> Result<()> {
     let dst = emu.read_arg(0)?;
     let src = emu.read_arg(1)?;
-    let s = read_string(emu, src)?;
-    let mut bytes = s.into_bytes();
+    let mut bytes = read_string_bytes(emu, src, STRING_BYTES_MAX)?;
     bytes.push(0);
     emu.hle_write(dst, &bytes)?;
     emu.write_return_val(dst)?;
@@ -2866,11 +2871,10 @@ fn handle_lstrcpy_a(emu: &mut Emulator) -> Result<()> {
 fn handle_lstrcat_a(emu: &mut Emulator) -> Result<()> {
     let dst = emu.read_arg(0)?;
     let src = emu.read_arg(1)?;
-    let d = read_string(emu, dst)?;
-    let s = read_string(emu, src)?;
-    let mut bytes = format!("{}{}", d, s).into_bytes();
+    let end = read_string_bytes(emu, dst, STRING_BYTES_MAX)?.len() as u64;
+    let mut bytes = read_string_bytes(emu, src, STRING_BYTES_MAX)?;
     bytes.push(0);
-    emu.hle_write(dst, &bytes)?;
+    emu.hle_write(dst.wrapping_add(end), &bytes)?;
     emu.write_return_val(dst)?;
     Ok(())
 }
@@ -2955,10 +2959,10 @@ fn handle_directory_a(emu: &mut Emulator, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn handle_current_directory_a(emu: &mut Emulator, path: &str) -> Result<()> {
+fn handle_current_directory_a(emu: &mut Emulator, path: &[u8]) -> Result<()> {
     let size = emu.read_arg(0)? as u32 as usize;
     let buf = emu.read_arg(1)?;
-    let (bytes, ret) = directory_reply(path.as_bytes(), size);
+    let (bytes, ret) = directory_reply(path, size);
     if buf != 0 && !bytes.is_empty() {
         emu.hle_write(buf, &bytes)?;
     }
@@ -2987,31 +2991,38 @@ fn handle_set_current_directory(emu: &mut Emulator, env: &WindowsEnv, wide: bool
     const MAX_PATH: usize = 260;
     let addr = emu.read_arg(0)?;
     let path = if addr == 0 {
-        String::new()
+        Vec::new()
     } else if wide {
-        read_wide_string(emu, addr)?
+        read_wide_string(emu, addr)?.into_bytes()
     } else {
-        read_string(emu, addr)?
+        read_string_bytes(emu, addr, 4097)?
     };
-    let bytes = path.as_bytes();
-    let drive_absolute = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    if !drive_absolute && !path.starts_with("\\\\") {
+    let drive_absolute = path.len() >= 3
+        && path[0].is_ascii_alphabetic()
+        && path[1] == b':'
+        && matches!(path[2], b'\\' | b'/');
+    if !drive_absolute && !path.starts_with(b"\\\\") {
         emu.win_last_error = ERROR_PATH_NOT_FOUND;
         return emu.write_return_val(0);
     }
-    if path.encode_utf16().count() >= MAX_PATH {
+    // ANSI paths are counted in bytes, wide ones in UTF-16 units.
+    let chars = if wide {
+        String::from_utf8_lossy(&path).encode_utf16().count()
+    } else {
+        path.len()
+    };
+    if chars >= MAX_PATH {
         emu.win_last_error = ERROR_FILENAME_EXCED_RANGE;
         return emu.write_return_val(0);
     }
-    let trimmed = path.trim_end_matches(['\\', '/']);
-    let stored = if trimmed.len() == 2 {
-        format!("{trimmed}\\")
-    } else {
-        trimmed.to_string()
-    };
+    let end = path
+        .iter()
+        .rposition(|&b| b != b'\\' && b != b'/')
+        .map_or(0, |at| at + 1);
+    let mut stored = path[..end].to_vec();
+    if stored.len() == 2 {
+        stored.push(b'\\');
+    }
     *env.current_dir.lock().unwrap_or_else(|e| e.into_inner()) = stored;
     emu.win_last_error = 0;
     emu.write_return_val(1)
@@ -4935,6 +4946,63 @@ mod win32_unpack_support_tests {
                 "{api} wrote past the size"
             );
         }
+    }
+
+    fn read(emu: &mut Emulator, at: u64, len: usize) -> Vec<u8> {
+        let ram = emu.state.ram_space();
+        emu.state.read_space(ram, at, len).unwrap()
+    }
+
+    #[test]
+    fn case_conversion_keeps_the_bytes_of_a_string_that_is_not_utf8() {
+        let (mut emu, env) = setup();
+        // Latin-1: decoded as UTF-8, 0xC9 would come back as three bytes.
+        emu.state
+            .write_ram_unwatched(BUF, b"CaF\xC9\0\xAA\xAA\xAA")
+            .unwrap();
+        assert_eq!(call(&mut emu, &env, "CharLowerA", &[BUF]), BUF);
+        assert_eq!(read(&mut emu, BUF, 8), b"caf\xC9\0\xAA\xAA\xAA");
+        assert_eq!(call(&mut emu, &env, "CharUpperA", &[BUF]), BUF);
+        assert_eq!(read(&mut emu, BUF, 8), b"CAF\xC9\0\xAA\xAA\xAA");
+    }
+
+    #[test]
+    fn case_conversion_reaches_the_end_of_a_long_string() {
+        let (mut emu, env) = setup();
+        let mut text = vec![b'a'; 0x1800];
+        text.push(0);
+        emu.state.write_ram_unwatched(BUF, &text).unwrap();
+        call(&mut emu, &env, "CharUpperA", &[BUF]);
+        let mut expected = vec![b'A'; 0x1800];
+        expected.push(0);
+        assert!(read(&mut emu, BUF, expected.len()) == expected, "cut short");
+    }
+
+    #[test]
+    fn lstrcpy_and_lstrcat_copy_the_bytes_they_are_given() {
+        let (mut emu, env) = setup();
+        emu.state.write_ram_unwatched(BUF, b"caf\xE9\0").unwrap();
+        emu.state
+            .write_ram_unwatched(BUF + 0x100, &[0xAA; 16])
+            .unwrap();
+        call(&mut emu, &env, "lstrcpy", &[BUF + 0x100, BUF]);
+        assert_eq!(read(&mut emu, BUF + 0x100, 6), b"caf\xE9\0\xAA");
+        call(&mut emu, &env, "lstrcatA", &[BUF + 0x100, BUF]);
+        assert_eq!(read(&mut emu, BUF + 0x100, 10), b"caf\xE9caf\xE9\0\xAA");
+    }
+
+    #[test]
+    fn a_current_directory_is_read_back_byte_for_byte() {
+        let (mut emu, env) = setup();
+        emu.state
+            .write_ram_unwatched(BUF, b"C:\\caf\xE9\0")
+            .unwrap();
+        assert_eq!(call(&mut emu, &env, "SetCurrentDirectoryA", &[BUF]), 1);
+        assert_eq!(
+            call(&mut emu, &env, "GetCurrentDirectoryA", &[64, BUF + 0x100]),
+            7
+        );
+        assert_eq!(read(&mut emu, BUF + 0x100, 8), b"C:\\caf\xE9\0");
     }
 
     #[test]
