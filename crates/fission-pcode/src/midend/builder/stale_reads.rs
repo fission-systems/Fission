@@ -68,6 +68,12 @@ pub(super) struct ReadAt {
 /// A read, and the name it came out as.
 type NamedRead = (JoinReadKey, String);
 
+/// A read and the places its expression ended up at.
+type PlacedRead<'r> = (&'r NamedRead, BTreeSet<ReadAt>);
+
+/// The reads of a register's bytes under one name.
+type ReadsByName<'r> = BTreeMap<(&'r String, (u64, u64, u32)), Vec<PlacedRead<'r>>>;
+
 /// The recorded reads of one lowering, with every point their expression was
 /// placed at.
 pub(super) type NamedReads = BTreeMap<NamedRead, BTreeSet<ReadAt>>;
@@ -304,14 +310,13 @@ impl<'a> PreviewBuilder<'a> {
             || self.return_register_unwritten_on_a_return_path()
     }
 
-    /// The recorded reads whose name may not have the register's value, or may
-    /// lose it before their expression is read.
-    fn stale_reads<'r>(
-        &'r self,
+    /// The recorded reads, with the places that still read the name, by the name
+    /// and the register they read.
+    fn reads_by_name(
+        &self,
         (bodies, leaving): (&LoweredBodies, &[Option<PreHirExpr>]),
-        copies: &[SplitJoinCopy],
-    ) -> Vec<(&'r NamedRead, BTreeSet<ReadAt>)> {
-        let mut by_name: BTreeMap<(&String, (u64, u64, u32)), Vec<_>> = BTreeMap::new();
+    ) -> ReadsByName<'_> {
+        let mut by_name = ReadsByName::new();
         for (read, places) in &self.join_web.named_reads {
             let ((_, _, space, offset, size), name) = read;
             let mut places = places.clone();
@@ -322,26 +327,41 @@ impl<'a> PreviewBuilder<'a> {
                 reads.push((read, places));
             }
         }
+        by_name
+    }
+
+    /// The recorded reads whose name may not have the register's value, or may
+    /// lose it before their expression is read.
+    fn stale_reads<'r>(
+        &'r self,
+        lowered: (&LoweredBodies, &[Option<PreHirExpr>]),
+        copies: &[SplitJoinCopy],
+    ) -> Vec<PlacedRead<'r>> {
         let mut stale = Vec::new();
-        for ((name, storage), reads) in by_name {
+        for ((name, storage), reads) in self.reads_by_name(lowered) {
             let storage = register_varnode(storage);
-            let Some(track) = self.track_of(name, &storage, bodies, copies) else {
-                continue;
-            };
-            let is_stale = |(read, places): &(&NamedRead, BTreeSet<ReadAt>)| {
-                let from = (read.0.0, at_op(read.0.1));
-                let is_behind_merge =
-                    matches!(self.origin_of(&read.0), Some(Origin::Merge(_)) | None);
-                // The value of a single write may be read under the name it
-                // was copied from, which never stood for this register.
-                let is_checked = is_behind_merge || track.ever_has_value();
-                (is_checked && !self.ssa_emission_owns(&storage) && !track.has_value_at(from))
-                    || (places.iter()).any(|&to| self.runs_between(&track.assigned, from, to))
-            };
-            stale.extend(reads.into_iter().filter(is_stale));
+            if let Some(track) = self.track_of(name, &storage, lowered.0, copies) {
+                let is_stale = |read: &PlacedRead<'_>| self.is_stale(read, &track, &storage);
+                stale.extend(reads.into_iter().filter(is_stale));
+            }
         }
         stale.sort();
         stale
+    }
+
+    fn is_stale(
+        &self,
+        (read, places): &PlacedRead<'_>,
+        track: &NameTrack,
+        storage: &Varnode,
+    ) -> bool {
+        let from = (read.0.0, at_op(read.0.1));
+        let is_behind_merge = matches!(self.origin_of(&read.0), Some(Origin::Merge(_)) | None);
+        // The value of a single write may be read under the name it was copied
+        // from, which never stood for this register.
+        let is_checked = is_behind_merge || track.ever_has_value();
+        (is_checked && !self.ssa_emission_owns(storage) && !track.has_value_at(from))
+            || (places.iter()).any(|&to| self.runs_between(&track.assigned, from, to))
     }
 
     /// Whether what the first lowering has at `place` reads `name`. An

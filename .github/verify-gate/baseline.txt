@@ -31,7 +31,6 @@ crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_trut
 # verify-gate-results artifact, the authority per the header above.
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100237c ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002610 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002be0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002ef0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10032c0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x10045b9 ground_truth #1549 untriaged: added with the manifest entry, see the PR
