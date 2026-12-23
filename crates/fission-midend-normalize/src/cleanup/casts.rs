@@ -294,7 +294,13 @@ pub fn collapse_trivial_pointer_alias_bindings(func: &mut PreHirFunction) -> boo
         // `p` for later uses of `q` is only valid when `p` cannot change after
         // that snapshot: it is a declared local/formal, never reassigned in
         // the function body, and its address is not exposed.
-        if let Some(source) = pointer_alias_source_var(&replacement)
+        //
+        // A `slot_N` alias is no snapshot: memory-slot surfacing made it to
+        // stand for an access the body spelled out, so putting `p` back is
+        // what the body read at each use. Keeping the declaration would read
+        // `p` once on entry, ahead of any call that changes it.
+        if !binding.name.starts_with("slot_")
+            && let Some(source) = pointer_alias_source_var(&replacement)
             && (!declared.contains(source)
                 || var_is_assigned_in_stmts(&func.body, source)
                 || pointer_var_is_address_taken(func, source))
@@ -2102,6 +2108,40 @@ mod pointer_alias_snapshot_tests {
             PreHirStmt::Expr(PreHirExpr::Load { ptr, .. }, _)
                 if matches!(ptr.as_ref(), PreHirExpr::Var(name) if name == "p")
         ));
+    }
+
+    /// `slot_0 = (T *)g_ptr; retarget(); *slot_0` would read `g_ptr` before
+    /// the call that changes it; the access read it after. The source is one
+    /// no snapshot may stand in for: file-scope storage here, and likewise a
+    /// register the builder left undeclared.
+    #[test]
+    fn puts_the_source_back_for_a_memory_slot_alias() {
+        for source in ["g_ptr", "esp"] {
+            let mut func = PreHirFunction {
+                name: "slot_alias".to_string(),
+                locals: vec![binding("slot_0", Some(PreHirExpr::Var(source.to_string())))],
+                body: vec![
+                    PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            origin: None,
+                            target: "retarget".to_string(),
+                            args: vec![],
+                            ty: NirType::Unknown,
+                        },
+                        Default::default(),
+                    ),
+                    load_use("slot_0"),
+                ],
+                ..Default::default()
+            };
+            assert!(collapse_trivial_pointer_alias_bindings(&mut func));
+            assert!(func.locals.is_empty());
+            assert!(matches!(
+                &func.body[1],
+                PreHirStmt::Expr(PreHirExpr::Load { ptr, .. }, _)
+                    if matches!(ptr.as_ref(), PreHirExpr::Var(name) if name == source)
+            ));
+        }
     }
 
     #[test]
