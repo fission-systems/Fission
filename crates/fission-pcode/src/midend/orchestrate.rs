@@ -600,9 +600,8 @@ fn render_mlil_preview_with_binary_and_context_output(
     // Layout cleanup copies a join's tail into each arm of the branch above
     // it; a value the join merged per path is a select on that branch, which
     // every copy now sits under. Fold it to the arm's own value.
-    let mut body = body;
-    fission_midend_normalize::fold_branch_decided_selects(&mut body);
     hir.body = body;
+    fission_midend_normalize::fold_branch_decided_selects(&mut hir);
     // Normalize states each widening cast's extension against the binding
     // types it ends with. The copy propagation and call-site typing above run
     // after that and can leave a variable of the other signedness under such
