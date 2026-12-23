@@ -29,7 +29,10 @@
 //! the edge, as in most loops) is not repaired here.
 use super::inline_selects::{replace_selects, replace_selects_in_body};
 use super::join_web::{JoinWebCheckpoint, join_web_diag_enabled, reads_before_assignment};
+use super::merge_selects::{SelectRepairs, stmt_address};
+use super::stale_reads::StaleReadRepairs;
 use super::*;
+use fission_midend_prehir::util::var_rename::{rename_var_in_expr, rename_vars_in_stmts};
 use fission_midend_structuring::guarded_tail_pure::{slice_defines_var, stmt_defines_var};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -37,9 +40,13 @@ use std::rc::Rc;
 /// Where in its block a copy stands.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum CopyPlace {
+    Start,
     End,
     /// After the last statement that assigns this variable.
     After(String),
+    /// After the last statement of the instruction at this address that
+    /// assigns this variable.
+    AfterWrite(u64, String),
     /// Where the write at this site belongs.
     At(LoweringSite),
 }
@@ -68,6 +75,20 @@ pub(super) struct ReachingWrite {
     pub(super) width: u32,
 }
 
+/// What a rebuild does differently.
+#[derive(Debug, Clone)]
+struct RebuildPlan {
+    copies: Vec<SplitJoinCopy>,
+    selects: SelectRepairs,
+    stale_reads: StaleReadRepairs,
+}
+
+impl RebuildPlan {
+    fn is_empty(&self) -> bool {
+        self.copies.is_empty() && self.selects.is_empty() && self.stale_reads.is_empty()
+    }
+}
+
 /// The statements every block was lowered to, by p-code block index.
 pub(super) type LoweredBodies = Vec<Rc<Vec<PreHirStmt>>>;
 
@@ -81,10 +102,17 @@ impl<'a> PreviewBuilder<'a> {
             .partition(|copy| copy.place == CopyPlace::End);
         for copy in within.into_iter().chain(at_end) {
             let at = match &copy.place {
+                CopyPlace::Start => Some(0),
                 CopyPlace::End => Some(body.len()),
                 CopyPlace::After(name) => body
                     .iter()
                     .rposition(|stmt| stmt_defines_var(stmt, name))
+                    .map(|at| at + 1),
+                CopyPlace::AfterWrite(address, name) => body
+                    .iter()
+                    .rposition(|stmt| {
+                        stmt_defines_var(stmt, name) && stmt_address(stmt) == Some(*address)
+                    })
                     .map(|at| at + 1),
                 CopyPlace::At(site) => self.position_of_write(*site, body),
             };
@@ -215,8 +243,15 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// The bytes of the builder variable `name`.
-    fn temp_width(&self, name: &str) -> Option<u32> {
+    pub(super) fn temp_width(&self, name: &str) -> Option<u32> {
         u32::try_from(self.nir_type_byte_size(&self.lowered_temp(name)?.ty)?).ok()
+    }
+
+    /// The bytes of the parameter `name`, which a write of its register may
+    /// have been emitted under.
+    pub(super) fn param_width(&self, name: &str) -> Option<u32> {
+        let param = self.params.values().find(|param| param.name == name)?;
+        u32::try_from(self.nir_type_byte_size(&param.ty)?).ok()
     }
 
     /// The temporary the blocks were lowered with under `name`.
@@ -287,13 +322,8 @@ impl<'a> PreviewBuilder<'a> {
         bodies: &LoweredBodies,
     ) -> Option<ReachingWrite> {
         let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
-        let name = match op.output.as_ref() {
-            Some(output) => self
-                .materialized_vns
-                .get(&MaterializedVarnodeKey::new(output, op))?,
-            None => self.call_result_bindings.get(&site)?,
-        };
-        let width = self.temp_width(name)?;
+        let name = self.name_of_write(site)?;
+        let width = (self.temp_width(name)).or_else(|| self.param_width(name))?;
         // The write must have shipped as a statement of its own, and be the
         // last one of its block to assign the variable.
         let last = bodies[site.block_idx]
@@ -305,6 +335,17 @@ impl<'a> PreviewBuilder<'a> {
             name: name.clone(),
             width,
         })
+    }
+
+    /// The variable what the operation at `site` writes was named by.
+    pub(super) fn name_of_write(&self, site: LoweringSite) -> Option<&String> {
+        let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
+        match op.output.as_ref() {
+            Some(output) => self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op)),
+            None => self.call_result_bindings.get(&site),
+        }
     }
 
     /// The write whose variable has the value of `storage` at the end of
@@ -431,7 +472,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Whether `op` can change any byte of `storage`.
-    fn may_write_storage(&self, op: &PcodeOp, storage: &Varnode) -> bool {
+    pub(super) fn may_write_storage(&self, op: &PcodeOp, storage: &Varnode) -> bool {
         let is_call = matches!(
             op.opcode,
             PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
@@ -454,7 +495,7 @@ impl<'a> PreviewBuilder<'a> {
     /// then the low bytes of what it writes. A call does so for the register
     /// its result is read from; that register may be spelled in another of the
     /// register spaces, which share their offsets.
-    fn writes_all_of_storage(&self, site: LoweringSite, storage: &Varnode) -> bool {
+    pub(super) fn writes_all_of_storage(&self, site: LoweringSite, storage: &Varnode) -> bool {
         let covers = |written: &Varnode| {
             written.offset == storage.offset
                 && (written.size == storage.size
@@ -469,40 +510,100 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Lower the function again with the edge copies `first` is missing and
-    /// without the selects that do not hold at their merge, and return the
-    /// result if it is `first` but for those. `None` keeps
-    /// `first`; the caller restores the side channels either way it needs.
+    /// Lower the function again with the edge copies `first` is missing,
+    /// without the selects that do not hold at their merge and the names that
+    /// do not have the value read, and return the result if it is `first` but
+    /// for those. `None` keeps `first`; the caller restores the side channels
+    /// either way it needs.
     pub(super) fn rebuild_with_split_join_copies(
         &self,
         address: u64,
         first: &PreHirFunction,
+        checkpoint: Option<JoinWebCheckpoint<'a>>,
+    ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
+        let mut names = self.carrier_names();
+        let mut copies = Vec::new();
+        let mut selects = SelectRepairs::default();
+        if checkpoint.is_some() {
+            copies = self.plan_split_join_copies(first);
+            selects = self.plan_select_repairs(&mut names, &copies);
+            copies.extend(selects.copies.iter().cloned());
+        }
+        let stale_reads = self.plan_stale_read_repairs(&mut names, &copies);
+        let plan = RebuildPlan {
+            copies,
+            selects,
+            stale_reads,
+        };
+        let checkpoint = match checkpoint {
+            Some(checkpoint) => checkpoint,
+            None if plan.stale_reads.is_empty() => return None,
+            None => self.checkpoint_from_scratch(address)?,
+        };
+        if plan.stale_reads.is_empty() {
+            return self.rebuild_as_planned(address, plan, checkpoint);
+        }
+        let without_stale_reads = RebuildPlan {
+            stale_reads: StaleReadRepairs::default(),
+            ..plan.clone()
+        };
+        self.rebuild_as_planned(address, plan, checkpoint.clone())
+            .or_else(|| self.rebuild_as_planned(address, without_stale_reads, checkpoint))
+    }
+
+    /// The checkpoint of a function that kept none: few have a read to
+    /// repair, so only those pay for a second prelude.
+    fn checkpoint_from_scratch(&self, address: u64) -> Option<JoinWebCheckpoint<'a>> {
+        take_register_origins();
+        let mut builder = PreviewBuilder::new_with_binary(
+            self.pcode,
+            self.options,
+            self.binary,
+            self.type_context,
+        );
+        let name = self.current_function_name.as_deref()?;
+        builder.run_prelude(name, address).ok()?;
+        Some(JoinWebCheckpoint {
+            builder,
+            origins: snapshot_register_origins(),
+        })
+    }
+
+    fn rebuild_as_planned(
+        &self,
+        address: u64,
+        plan: RebuildPlan,
         checkpoint: JoinWebCheckpoint<'a>,
     ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
         let name = self.current_function_name.as_deref()?;
-        let mut copies = self.plan_split_join_copies(first);
-        let repairs = self.plan_select_repairs(&copies);
-        if copies.is_empty() && repairs.is_empty() {
+        if plan.is_empty() {
             return None;
         }
         if join_web_diag_enabled() {
-            eprintln!("[JOINWEB] split-join fn=0x{address:x} copies={copies:?}");
-            eprintln!("[JOINWEB] merge-select fn=0x{address:x} repairs={repairs:?}");
+            eprintln!("[JOINWEB] split-join fn=0x{address:x} plan={plan:?}");
         }
-        copies.extend(repairs.copies.iter().cloned());
         for (name, origin) in &checkpoint.origins {
             record_register_origin(name, origin.0, origin.1);
         }
         let mut fresh = checkpoint.builder;
-        for carrier in &repairs.carriers {
+        let RebuildPlan {
+            mut copies,
+            selects,
+            stale_reads,
+        } = plan;
+        for carrier in selects.carriers.iter().chain(stale_reads.carriers()) {
             let binding = carrier.binding.clone();
             record_register_origin(&binding.name, carrier.storage.offset, carrier.storage.size);
             fresh.temps.insert(binding.name.clone(), binding);
         }
+        copies.extend(stale_reads.copies().cloned());
         fresh.join_web.edge_copies = Rc::new(copies);
-        fresh.join_web.select_repairs = Rc::new(repairs);
+        fresh.join_web.select_repairs = Rc::new(selects);
+        fresh.join_web.stale_reads = Rc::new(stale_reads);
         let second = fresh.build_hir_after_prelude(name, address).ok()?;
-        if !self.is_first_lowering_plus_copies(&fresh) {
+        if !self.is_first_lowering_plus_copies(&fresh)
+            || !self.stale_read_repairs_hold(&fresh, &second)
+        {
             if join_web_diag_enabled() {
                 eprintln!("[JOINWEB] split-join-discarded fn=0x{address:x}");
             }
@@ -512,17 +613,22 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Whether `fresh` lowered every block to this builder's statements, with
-    /// the planned selects replaced and nothing but the planned copies after
-    /// them.
+    /// the planned selects and names replaced and nothing but the planned
+    /// copies after them.
     fn is_first_lowering_plus_copies(&self, fresh: &PreviewBuilder<'_>) -> bool {
         let (Some(first), Some(second)) = (self.lowered_bodies(), fresh.lowered_bodies()) else {
             return false;
         };
         let replacements = self.inline_replacements(&fresh.join_web.select_repairs.inline);
-        let leaves_alike = replacements.is_empty()
+        let new_names = fresh.join_web.stale_reads.replaced_names();
+        let leaves_alike = (replacements.is_empty() && new_names.is_empty())
             || self.reads_leaving_blocks().is_some_and(|mut reads| {
                 (reads.iter_mut().flatten()).for_each(|read| replace_selects(read, &replacements));
-                fresh.reads_leaving_blocks() == Some(reads)
+                fresh.reads_leaving_blocks().is_some_and(|mut second| {
+                    (second.iter_mut().flatten())
+                        .for_each(|read| rename_var_in_expr(read, &new_names));
+                    second == reads
+                })
             });
         leaves_alike
             && first
@@ -538,7 +644,10 @@ impl<'a> PreviewBuilder<'a> {
                     );
                     replace_selects_in_body(&mut expected, &replacements);
                     fresh.append_split_join_copies(block, &mut expected);
-                    replaced && expected == **second
+                    rename_vars_in_stmts(&mut expected, &new_names);
+                    let mut second = second.as_ref().clone();
+                    rename_vars_in_stmts(&mut second, &new_names);
+                    replaced && expected == second
                 })
     }
 }

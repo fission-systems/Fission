@@ -2087,6 +2087,8 @@ mod join_web_tests;
 mod merge_select_tests;
 #[cfg(test)]
 mod split_join_tests;
+#[cfg(test)]
+mod stale_read_tests;
 
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway
 /// expression can be attributed to the statement that carries it.

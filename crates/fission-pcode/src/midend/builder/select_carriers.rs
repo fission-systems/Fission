@@ -48,33 +48,38 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<Carrier> {
         let places = self.places_to_copy(selects, bodies)?;
         let storage = selects.first()?.storage.clone();
-        let ty = self.carrier_type(selects, &places)?;
+        let binding = self.carrier_binding(self.carrier_type(selects, &places)?, names);
+        let copies = places
+            .into_iter()
+            .map(|(block, place, value)| SplitJoinCopy {
+                block,
+                place,
+                join: binding.name.clone(),
+                value,
+            })
+            .collect();
+        Some(Carrier {
+            binding,
+            storage,
+            copies,
+        })
+    }
+
+    /// A variable of type `ty` under a name nothing has.
+    pub(super) fn carrier_binding(&self, ty: NirType, names: &mut CarrierNames) -> PreHirBinding {
         let name = loop {
             let name = next_temp_name(&ty, &mut names.next_id);
             if !self.binding_name_exists(&name) {
                 break name;
             }
         };
-        let copies = places
-            .into_iter()
-            .map(|(block, place, value)| SplitJoinCopy {
-                block,
-                place,
-                join: name.clone(),
-                value,
-            })
-            .collect();
-        Some(Carrier {
-            binding: PreHirBinding {
-                name,
-                ty,
-                surface_type_name: None,
-                origin: Some(NirBindingOrigin::Temp),
-                initializer: None,
-            },
-            storage,
-            copies,
-        })
+        PreHirBinding {
+            name,
+            ty,
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }
     }
 
     /// Every copy the carrier of `selects` needs, each once. `None` as well when

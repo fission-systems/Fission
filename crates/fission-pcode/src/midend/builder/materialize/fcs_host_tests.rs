@@ -261,7 +261,15 @@ fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
                     let r = u64::from(
                         value(&o.inputs[0], &regs, &uniq) == value(&o.inputs[1], &regs, &uniq),
                     );
-                    uniq.insert(o.output.as_ref().unwrap().offset, r);
+                    let to = o.output.as_ref().unwrap();
+                    match is_register_space_id(to.space_id) {
+                        true => write(to, r, &mut regs),
+                        false => drop(uniq.insert(to.offset, r)),
+                    }
+                }
+                PcodeOpcode::IntAnd => {
+                    let [l, r] = [0, 1].map(|input| value(&o.inputs[input], &regs, &uniq));
+                    uniq.insert(o.output.as_ref().unwrap().offset, l & r);
                 }
                 PcodeOpcode::IntAdd => {
                     let r = value(&o.inputs[0], &regs, &uniq).wrapping_add(value(
@@ -304,6 +312,8 @@ fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
 #[derive(Debug, PartialEq)]
 enum Flow {
     Done,
+    Break,
+    Continue,
     Ret(u64),
     Goto(String),
 }
@@ -329,6 +339,12 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
             rhs,
             ..
         } => u64::from(eval(lhs, vars) == eval(rhs, vars)),
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs,
+            rhs,
+            ..
+        } => u64::from(eval(lhs, vars) != eval(rhs, vars)),
         PreHirExpr::Call { .. } => CALL_RESULT,
         PreHirExpr::Load {
             ptr,
@@ -345,6 +361,8 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
                     };
                     l.wrapping_add(r) & low_bytes(bits / 8)
                 }
+                PreHirBinaryOp::LogicalOr => u64::from(l != 0 || r != 0),
+                PreHirBinaryOp::LogicalAnd => u64::from(l != 0 && r != 0),
                 PreHirBinaryOp::Or => l | r,
                 PreHirBinaryOp::And => l & r,
                 PreHirBinaryOp::Shl => l << r,
@@ -399,6 +417,25 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
             };
             exec(body, vars, fuel)
         }
+        PreHirStmt::While { cond, body, .. } => {
+            while eval(cond, vars) != 0 {
+                match exec(body, vars, fuel) {
+                    Flow::Done | Flow::Continue => {}
+                    Flow::Break => break,
+                    leaves => return leaves,
+                }
+            }
+            Flow::Done
+        }
+        PreHirStmt::DoWhile { cond, body, .. } => loop {
+            match exec(body, vars, fuel) {
+                Flow::Done | Flow::Continue if eval(cond, vars) != 0 => {}
+                Flow::Done | Flow::Continue | Flow::Break => return Flow::Done,
+                leaves => return leaves,
+            }
+        },
+        PreHirStmt::Break => Flow::Break,
+        PreHirStmt::Continue => Flow::Continue,
         PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
         PreHirStmt::Return(Some(e), _) => Flow::Ret(eval(e, vars)),
         other => panic!("fixture statement {other:?}"),
@@ -413,6 +450,10 @@ fn label_at(list: &[PreHirStmt], label: &str) -> Option<usize> {
 
 fn exec(list: &[PreHirStmt], vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> Flow {
     let mut pc = 0;
+    // A loop may have an empty body.
+    *fuel = fuel
+        .checked_sub(1)
+        .expect("emitted body does not terminate");
     while pc < list.len() {
         *fuel = fuel
             .checked_sub(1)
@@ -435,6 +476,9 @@ fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<Str
         match e {
             PreHirExpr::Var(v) => out.push(v.clone()),
             PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => expr_vars(expr, out),
+            PreHirExpr::Load { ptr, .. } | PreHirExpr::PtrOffset { base: ptr, .. } => {
+                expr_vars(ptr, out);
+            }
             PreHirExpr::Binary { lhs, rhs, .. } => {
                 expr_vars(lhs, out);
                 expr_vars(rhs, out);
@@ -463,6 +507,10 @@ fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<Str
                 assigned.push(n.clone());
             }
             PreHirStmt::Block(b) => free_vars(b, assigned, read),
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
+                expr_vars(cond, read);
+                free_vars(body, assigned, read);
+            }
             PreHirStmt::If {
                 cond,
                 then_body,

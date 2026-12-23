@@ -91,7 +91,7 @@ use fission_midend_core::ir::SsaStorageKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `(block, op, space, offset, size)` of the read that took the fallback.
-type JoinReadKey = (usize, usize, u64, u64, u32);
+pub(super) type JoinReadKey = (usize, usize, u64, u64, u32);
 
 #[derive(Debug, Clone)]
 pub(super) struct JoinWebRead {
@@ -249,6 +249,10 @@ pub(super) struct JoinWebState {
     >,
     /// Rebuild only: what replaces those that do not hold where they are read.
     pub(super) select_repairs: std::rc::Rc<super::merge_selects::SelectRepairs>,
+    /// The register reads that came out as a name (see `stale_reads.rs`).
+    pub(super) named_reads: super::stale_reads::NamedReads,
+    /// Rebuild only: what those of them read whose name had lost the value.
+    pub(super) stale_reads: std::rc::Rc<super::stale_reads::StaleReadRepairs>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// The build is a pre-pass whose result is read for call arity and
@@ -1437,6 +1441,13 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
         labels: HashMap<String, usize>,
         names: &'n [String],
     }
+    /// Where a loop goes from its test: `while (1)` is left by a jump only.
+    fn after_test(cond: &PreHirExpr, body: usize, next: usize) -> Vec<usize> {
+        match cond {
+            PreHirExpr::Const(value, _) if *value != 0 => vec![body],
+            _ => vec![body, next],
+        }
+    }
     impl Cfg<'_> {
         fn mask(&self, exprs: &[&PreHirExpr]) -> u64 {
             let mut vars = HashSet::default();
@@ -1521,14 +1532,14 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
                     let reads = self.mask(&[cond]);
                     let head = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, head, Some(next), Some(head));
-                    self.nodes[head].succs = vec![entry, next];
+                    self.nodes[head].succs = after_test(cond, entry, next);
                     head
                 }
                 PreHirStmt::DoWhile { body, cond, .. } => {
                     let reads = self.mask(&[cond]);
                     let test = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, test, Some(next), Some(test));
-                    self.nodes[test].succs = vec![entry, next];
+                    self.nodes[test].succs = after_test(cond, entry, next);
                     entry
                 }
                 PreHirStmt::For {
@@ -2103,8 +2114,8 @@ impl<'a> PreviewBuilder<'a> {
         let mut checkpoint = None;
         let built = self.build_hir_with_join_webs(name, address, &mut checkpoint);
         let mut origins = take_register_origins();
-        let rebuilt = match (&built, checkpoint) {
-            (Ok(first), Some(checkpoint)) => {
+        let rebuilt = match &built {
+            Ok(first) if checkpoint.is_some() || !self.join_web.named_reads.is_empty() => {
                 rebuild_meter(meter.as_ref(), used_before).and_then(|scratch| {
                     self.rebuild_split_joins_within(
                         scratch,
@@ -2141,7 +2152,7 @@ impl<'a> PreviewBuilder<'a> {
         scratch: Option<fission_core::work_budget::WorkMeter>,
         address: u64,
         first: &PreHirFunction,
-        checkpoint: JoinWebCheckpoint<'a>,
+        checkpoint: Option<JoinWebCheckpoint<'a>>,
         wave_before: NirBuildStats,
     ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
         use fission_midend_core::{operand_metatypes, wave_stats};
@@ -2170,7 +2181,7 @@ impl<'a> PreviewBuilder<'a> {
     /// to the budget the first lowering left, and a skipped, failed or
     /// over-budget rebuild leaves the function's budget exactly as the first
     /// lowering did.
-    fn build_hir_with_join_webs(
+    pub(super) fn build_hir_with_join_webs(
         &mut self,
         name: &str,
         address: u64,

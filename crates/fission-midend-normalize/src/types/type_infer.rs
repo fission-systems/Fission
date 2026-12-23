@@ -3799,6 +3799,45 @@ mod tests {
         PreHirStmt::Return(Some(expr), Default::default())
     }
 
+    /// `r = (word)p; [r = last;] return r;` with `p` a pointer and an `int`
+    /// return type.
+    fn returned_pointer_alias_func(last: Option<i64>) -> PreHirFunction {
+        let pointer = NirType::Ptr(Box::new(int_ty(8, false)));
+        let word = |name: &str| make_typed_binding(name, int_ty(64, true), NirBindingOrigin::Temp);
+        let mut body = vec![assign_var(
+            "r",
+            PreHirExpr::Cast {
+                ty: int_ty(64, true),
+                expr: Box::new(PreHirExpr::Var("p".into())),
+            },
+        )];
+        body.extend(last.map(|value| assign_var("r", PreHirExpr::Const(value, int_ty(32, true)))));
+        body.push(return_expr(PreHirExpr::Var("r".into())));
+        let locals = vec![
+            make_typed_binding("p", pointer, NirBindingOrigin::Temp),
+            word("r"),
+        ];
+        let mut func = make_func(locals, body, int_ty(32, true));
+        func.is_64bit = true;
+        func
+    }
+
+    #[test]
+    fn a_pointer_overwritten_by_a_literal_is_not_the_return_type() {
+        // Two variables merged into one keep the first one's assignment, which
+        // the return no longer reads.
+        for (last, returns_pointer) in [(None, true), (Some(0), true), (Some(-1), false)] {
+            let mut func = returned_pointer_alias_func(last);
+            super::apply_type_inference_pass(&mut func);
+            assert_eq!(
+                matches!(func.return_type, NirType::Ptr(_)),
+                returns_pointer,
+                "last assignment {last:?}: {:?}",
+                func.return_type
+            );
+        }
+    }
+
     #[test]
     fn rederive_return_type_reads_a_variable_reached_only_by_a_literal_as_that_literal() {
         // r = 4294967295; if (c) return r; r = f(); return (int)x;

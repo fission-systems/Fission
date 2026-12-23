@@ -104,13 +104,21 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The replacement of every select of this lowering that may not hold at
     /// its merge. `edge_copies` are the copies planned for other joins.
-    pub(super) fn plan_select_repairs(&self, edge_copies: &[SplitJoinCopy]) -> SelectRepairs {
-        self.repairs_of_failing_selects(edge_copies)
+    pub(super) fn plan_select_repairs(
+        &self,
+        names: &mut CarrierNames,
+        edge_copies: &[SplitJoinCopy],
+    ) -> SelectRepairs {
+        self.repairs_of_failing_selects(names, edge_copies)
             .unwrap_or_default()
     }
 
     /// `None` when none was recorded, or when the lowering cannot be read back.
-    fn repairs_of_failing_selects(&self, edge_copies: &[SplitJoinCopy]) -> Option<SelectRepairs> {
+    fn repairs_of_failing_selects(
+        &self,
+        names: &mut CarrierNames,
+        edge_copies: &[SplitJoinCopy],
+    ) -> Option<SelectRepairs> {
         if self.join_web.merge_selects.is_empty() && self.join_web.inline_selects.is_empty() {
             return None;
         }
@@ -120,8 +128,7 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let leaving = self.reads_leaving_blocks()?;
-        let mut names = self.carrier_names();
-        let mut inline = self.plan_inline_repairs(&mut names, &bodies, &leaving);
+        let mut inline = self.plan_inline_repairs(names, &bodies, &leaving);
         let others: Vec<SplitJoinCopy> = (inline.values().flat_map(|carrier| &carrier.copies))
             .chain(edge_copies)
             .cloned()
@@ -139,11 +146,11 @@ impl<'a> PreviewBuilder<'a> {
                 let repair = self
                     .read_common_value(select, head, &bodies)
                     .or_else(|| self.assign_on_the_edges(select, head, &bodies))
-                    .or_else(|| self.carry(select, &mut names, &bodies))?;
+                    .or_else(|| self.carry(select, names, &bodies))?;
                 Some((*key, repair))
             })
             .collect();
-        self.replace_repairs_seen_elsewhere(&mut repairs, &mut names, &first);
+        self.replace_repairs_seen_elsewhere(&mut repairs, names, &first);
         // A value moved to an edge keeps the selects it was lowered with.
         let moved: Vec<&PreHirExpr> = (repairs.values())
             .flat_map(|repair| {

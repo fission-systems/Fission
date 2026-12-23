@@ -80,13 +80,20 @@ impl<'a> PreviewBuilder<'a> {
         if self.ssa_emission_owns(input) {
             return expr;
         }
-        if let Some(explicit_expr) = self.current_explicit_merge_binding_expr(block_idx, input) {
+        // A rebuild has already given this read a variable of its own.
+        if self.names_stale_read_carrier(&expr) {
+            return expr;
+        }
+        if let Some(mut explicit_expr) = self.current_explicit_merge_binding_expr(block_idx, input)
+        {
+            self.note_named_read(input, &mut explicit_expr);
             return explicit_expr;
         }
         if input.size != self.options.pointer_size {
-            if let Some(incoming_expr) =
+            if let Some(mut incoming_expr) =
                 self.block_entry_partial_gpr_incoming_expr(block_idx, op_idx, op_seq, input)
             {
+                self.note_named_read(input, &mut incoming_expr);
                 return incoming_expr;
             }
             self.trace_block_entry_accumulator_read_merge_rejected(
@@ -131,7 +138,9 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.ensure_live_register_binding(live_name, self.options.pointer_size);
         self.trace_block_entry_accumulator_read_merge_accepted(block_idx, op_seq, input, live_name);
-        PreHirExpr::Var(live_name.to_string())
+        let mut live = PreHirExpr::Var(live_name.to_string());
+        self.note_named_read(input, &mut live);
+        live
     }
 
     fn current_explicit_merge_binding_expr(

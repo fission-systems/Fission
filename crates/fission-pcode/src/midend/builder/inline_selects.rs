@@ -18,9 +18,9 @@ pub(super) type InlineRepairs = BTreeMap<MergeKey, Carrier>;
 
 /// A place that reads a select: `prefix` statements of `block` run before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Place {
-    block: usize,
-    prefix: usize,
+pub(super) struct Place {
+    pub(super) block: usize,
+    pub(super) prefix: usize,
 }
 
 /// The selects of the first lowering, each with what to put in its place.
@@ -142,7 +142,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// The blocks that can run between entering `merge` and entering `block`.
-    fn blocks_between(&self, merge: usize, block: usize) -> BTreeSet<usize> {
+    pub(super) fn blocks_between(&self, merge: usize, block: usize) -> BTreeSet<usize> {
         if block == merge {
             return BTreeSet::new();
         }
@@ -155,7 +155,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Every statement that can run between entering `merge` and `place`.
-    fn statements_between<'r>(
+    pub(super) fn statements_between<'r>(
         &self,
         merge: usize,
         place: Place,

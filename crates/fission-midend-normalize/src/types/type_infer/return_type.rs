@@ -393,7 +393,7 @@ pub(super) fn promote_pointer_return_from_casts(
     let Some(candidate) = candidate else {
         return false;
     };
-    if !saw_pointer || saw_non_pointer || saw_bare_return {
+    if !saw_pointer || saw_non_pointer || saw_bare_return || returns_nonzero_literal(body) {
         return false;
     }
 
@@ -402,6 +402,15 @@ pub(super) fn promote_pointer_return_from_casts(
         *return_type = candidate;
     }
     changed
+}
+
+/// Whether a variable is returned that a non-zero literal was assigned to last,
+/// on some path. `defs` has only the first assignment of a name, which need
+/// not reach the return: `x = p; ... x = -1; return x;` returns no pointer.
+fn returns_nonzero_literal(body: &[PreHirStmt]) -> bool {
+    let reaching = reaching_returns::assignments_reaching_returns(body);
+    let mut writes = reaching.returns.values().flat_map(|(_, writes)| writes);
+    writes.any(|rhs| integer_literal(rhs).is_some_and(|value| value != 0))
 }
 
 fn collect_pointer_return_evidence(
