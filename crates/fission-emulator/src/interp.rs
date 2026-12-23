@@ -601,6 +601,11 @@ impl PreparedBlock {
         self.entry_context
     }
 
+    /// Entry PC of this translated block.
+    pub(crate) fn entry_pc(&self) -> u64 {
+        self.entry_pc
+    }
+
     /// The flowing context after the instruction at `pc`. The outer `None`
     /// means this block carries no flow metadata (for example a block built
     /// directly in a test); `Some(None)` means the instruction left no
@@ -1268,7 +1273,9 @@ impl Emulator {
                             .map_or(0, |next| next.wrapping_sub(site) as u32);
                         self.notify_indirect(site, site_len, addr, kind);
                     }
-                    if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                    let is_call = matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd);
+                    self.last_branch_was_call = is_call;
+                    if is_call {
                         let site = self.current_instruction_pc();
                         if self.prefix_call_sites.contains(&site) {
                             return Ok(InterpExit::PrefixCall(site));

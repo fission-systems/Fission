@@ -93,6 +93,12 @@ extended_ops! {
     ShiftRightLogical = "lane_shr_u",
     /// `(a, count, lane)`: every lane shifted right, copies of its sign in.
     ShiftRightArithmetic = "lane_shr_s",
+    /// `(a, counts, lane)`: as `lane_shl`, each lane by its own unsigned count.
+    ShiftLeftEach = "lane_shlv",
+    /// `(a, counts, lane)`: as `lane_shr_u`, each lane by its own count.
+    ShiftRightLogicalEach = "lane_shrv_u",
+    /// `(a, counts, lane)`: as `lane_shr_s`, each lane by its own count.
+    ShiftRightArithmeticEach = "lane_shrv_s",
     /// `(x, lane)`: `x[0] + x[1], x[2] + x[3], ...`, modulo the lane.
     AddPairs = "lane_add_pairs",
     /// `(x, lane)`: lanes 0, 2, 4, ... of `x`, packed.
@@ -109,6 +115,14 @@ extended_ops! {
     ExpandMask = "lane_expand_mask",
     /// `(x, lane)`: the bits of each lane in the opposite order.
     BitReverse = "lane_bit_reverse",
+    /// `(x, lane)`: the number of ones in each lane.
+    PopulationCount = "lane_popcount",
+    /// `(x, lane)`: the number of zeros above each lane's highest one; a zero
+    /// lane gives its width.
+    LeadingZeros = "lane_clz",
+    /// `(table, indices, lane)`: lane `i` of the result is the lane of `table`
+    /// whose number is lane `i` of `indices`, zero past the table's end.
+    Lookup = "lane_lookup",
     /// `(a, b)`: the carry-less (GF(2) polynomial) product.
     CarrylessMultiply = "carryless_multiply",
 }
@@ -217,7 +231,11 @@ impl ExtendedOp {
             | Op::ShiftLeft
             | Op::ShiftRightLogical
             | Op::ShiftRightArithmetic
+            | Op::ShiftLeftEach
+            | Op::ShiftRightLogicalEach
+            | Op::ShiftRightArithmeticEach
             | Op::Interleave
+            | Op::Lookup
             | Op::CarrylessMultiply => 2,
             _ => 1,
         }
@@ -275,10 +293,9 @@ impl ExtendedOp {
         use ExtendedOp as Op;
         let Shape { lane, out } = shape;
         match self {
-            Op::BitReverse => shape.keeps(x).then(|| {
-                let unused = 128 - lane as u32 * 8;
-                map(x, lane, lane, |l| l.unsigned().reverse_bits() >> unused)
-            }),
+            Op::BitReverse | Op::PopulationCount | Op::LeadingZeros => shape
+                .keeps(x)
+                .then(|| map(x, lane, lane, |l| self.count_or_reverse(l))),
             Op::AddPairs | Op::Even | Op::Odd => self.on_pairs(x, shape),
             Op::Splat => (x.len() == lane && out % lane == 0).then(|| x.repeat(out / lane)),
             Op::SignMask => sign_mask(x, shape),
@@ -294,6 +311,7 @@ impl ExtendedOp {
                 self.shift(x, y, shape)
             }
             Op::Interleave => interleave(x, y, shape),
+            Op::Lookup => lookup(x, y, shape),
             _ => (shape.keeps(x) && shape.keeps(y)).then(|| {
                 let lane = shape.lane;
                 let pairs = x.lanes(lane).zip(y.lanes(lane));
@@ -337,6 +355,17 @@ impl ExtendedOp {
         })
     }
 
+    /// The bits of one lane, counted or reversed.
+    fn count_or_reverse(self, lane: Bytes) -> u128 {
+        let bits = lane.unsigned();
+        let unused = 128 - lane.len() as u32 * 8;
+        match self {
+            Self::PopulationCount => bits.count_ones().into(),
+            Self::LeadingZeros => (bits.leading_zeros() - unused).into(),
+            _ => bits.reverse_bits() >> unused,
+        }
+    }
+
     /// One lane out of every two.
     fn on_pairs(self, x: Bytes, shape: Shape) -> Option<Vec<u8>> {
         let Shape { lane, out } = shape;
@@ -366,6 +395,9 @@ impl ExtendedOp {
             Op::Equal => all_ones(a.0 == b.0),
             Op::LessSigned => all_ones(a.signed() < b.signed()),
             Op::LessUnsigned => all_ones(a.unsigned() < b.unsigned()),
+            Op::ShiftLeftEach => a.shifted_left(b.shift_count()),
+            Op::ShiftRightLogicalEach => a.shifted_right(b.shift_count()),
+            Op::ShiftRightArithmeticEach => a.shifted_right_signed(b.shift_count()),
             _ => a.unsigned().wrapping_add(b.unsigned()),
         }
     }
@@ -397,6 +429,19 @@ fn interleave(x: Bytes, y: Bytes, Shape { lane, out }: Shape) -> Option<Vec<u8>>
     (x.len() % lane == 0 && y.len() == x.len() && out == 2 * x.len()).then(|| {
         let pairs = x.lanes(lane).zip(y.lanes(lane));
         pairs.flat_map(|(a, b)| [a.0, b.0].concat()).collect()
+    })
+}
+
+/// The lanes of `table` that the lanes of `indices` number.
+fn lookup(table: Bytes, indices: Bytes, shape: Shape) -> Option<Vec<u8>> {
+    let lane = shape.lane;
+    (table.len() % lane == 0 && shape.keeps(indices)).then(|| {
+        map(indices, lane, lane, |index| {
+            let index = usize::try_from(index.unsigned()).ok();
+            index
+                .and_then(|i| table.lanes(lane).nth(i))
+                .map_or(0, Bytes::unsigned)
+        })
     })
 }
 
@@ -561,9 +606,8 @@ mod tests {
     }
 
     #[test]
-    fn shifts_and_moves_are_as_documented() {
+    fn shifts_are_as_documented() {
         use ExtendedOp as Op;
-        let x = 0x8001_7fff_00ff_ff80;
         check(vec![
             (
                 Op::ShiftLeft,
@@ -583,6 +627,52 @@ mod tests {
                 4,
                 0xc000_3fff,
             ),
+            (
+                Op::ShiftLeftEach,
+                vec![(0x8001_7fff, 4), (0x0801_0700, 4), (1, 1)],
+                4,
+                0x0002_80ff,
+            ),
+            (
+                Op::ShiftRightLogicalEach,
+                vec![(0x8001_7fff, 4), (0x0900_0304, 4), (1, 1)],
+                4,
+                0x0001_0f0f,
+            ),
+            (
+                Op::ShiftRightArithmeticEach,
+                vec![(0x8001_7fff, 4), (0x0900_0304, 4), (1, 1)],
+                4,
+                0xff01_0fff,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn moves_are_as_documented() {
+        use ExtendedOp as Op;
+        let x = 0x8001_7fff_00ff_ff80;
+        check(vec![
+            (
+                Op::PopulationCount,
+                vec![(0x8001_7fff, 4), (2, 1)],
+                4,
+                0x0002_000f,
+            ),
+            (
+                Op::LeadingZeros,
+                vec![(0x00ff_0000, 4), (2, 1)],
+                4,
+                0x0008_0010,
+            ),
+            (
+                Op::Lookup,
+                vec![(0x4433_2211, 4), (0xff00_0403, 4), (1, 1)],
+                4,
+                0x0011_0044,
+            ),
+            // The table may be wider than the indices, or narrower.
+            (Op::Lookup, vec![(0x4433_2211, 4), (2, 1), (1, 1)], 1, 0x33),
             (Op::AddPairs, vec![(x, 8), (2, 1)], 4, 0x0000_007f),
             (Op::Even, vec![(x, 8), (2, 1)], 4, 0x7fff_ff80),
             (Op::Odd, vec![(x, 8), (2, 1)], 4, 0x8001_00ff),
@@ -649,6 +739,10 @@ mod tests {
             (Op::Truncate, vec![(0, 8), (2, 1)], 16),
             (Op::ZeroExtend, vec![(0, 2), (4, 1)], 8),
             (Op::Even, vec![(0, 4), (4, 1)], 2),
+            (Op::ShiftLeftEach, vec![(0, 8), (0, 1), (2, 1)], 8),
+            (Op::PopulationCount, vec![(0, 8), (2, 1)], 4),
+            (Op::Lookup, vec![(0, 16), (0, 8), (1, 1)], 16),
+            (Op::Lookup, vec![(0, 6), (0, 8), (4, 1)], 8),
             (Op::Splat, vec![(0, 2), (1, 1)], 8),
             (Op::SignMask, vec![(0, 16), (1, 1)], 1),
             (Op::ExpandMask, vec![(0, 1), (1, 1)], 16),

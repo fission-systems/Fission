@@ -1,8 +1,10 @@
 # Packed binaries: detection, static unpacking, and emulated unpacking (design)
 
 Status: detection and static UPX unpacking are implemented
-(`crates/fission-loader/src/loader/packers/`). Emulated unpacking is a
-**design only**; nothing in this document beyond sections 1-2 exists yet.
+(`crates/fission-loader/src/loader/packers/`). Emulated unpacking is
+implemented in `crates/fission-emulator/src/unpack.rs` with bounded
+multi-stage deferred-section tracking and `fission-loader`'s
+`packers::derived_from_emulated` builder.
 
 ## 1. Detection (implemented)
 
@@ -78,7 +80,7 @@ Not yet supported, each detected and reported as
   after UPX shared libraries, but they are below x86 ELF/PE on Fission's
   priority list.
 
-## 3. Emulated unpacking (design, follow-up)
+## 3. Emulated unpacking (implemented in `fission-emulator` + `fission-loader`)
 
 Goal: for a packer with no static unpacker, run the stub **inside
 `fission-emulator`** until it hands control to the original program. Then
@@ -142,11 +144,32 @@ dump the image and analyse that dump as a derived image.
 - Measure decomp parity (functions found, per-function output) against
   the unpacked original before any claim of quality.
 
-### Out of scope
+### Out of scope / current limits
 
-Anti-emulation and anti-debug packers (VMProtect, Themida), virtualised
-code, and stolen-OEP byte recovery. These are reported as `suspected` with
-the packer family and are not unpacked.
+- Anti-emulation and anti-debug packers (VMProtect, Themida) are still reported
+  as `suspected` with their packer family and are never auto-unpacked by
+  default.
+- The Windows emulator now models standard system DLL export images
+  (`ntdll`, `kernel32`, `KERNELBASE`, `user32`, `advapi32`, `winmm`, `gdi32`,
+  `ole32`, `shlwapi`, `gdiplus`, `ws2_32`, `shell32`, `oleaut32`, `comctl32`,
+  `version`) with IAT redirection to real PE export stubs, 32-bit SEH
+  exception dispatch (`STATUS_PRIVILEGED_INSTRUCTION` for `in`/`out`,
+  `STATUS_ILLEGAL_INSTRUCTION` for `0F 3F`/`0F 0B` `#UD`, `FissionSehReturn`),
+  descriptor-table userops (`SLDT`, `SIDT`, `SGDT`), and common anti-analysis
+  APIs (`GetVersion`/`GetVersionExA/W`/`RtlGetVersion`, `RegOpenKey*`,
+  `GetForegroundWindow`/`GetWindowText*`/`FindWindow*`, `CharLower*/Upper*`,
+  `IsBadReadPtr`/`IsBadWritePtr`, `lstrcmpiA`, `CreateToolhelp32Snapshot`/
+  `Process32*`/`Module32*`, `NtQuerySystemInformation(SystemModuleInformation)`,
+  `GetCurrentDirectory*`/`SetCurrentDirectory*`, `timeGetTime`).
+- Verified against real 32-bit Themida samples inside `fission-emulator`
+  (never executed natively): both samples pass anti-debug/anti-VM/SEH checks,
+  fully decrypt `.text` (93.68% and 99.87% raw byte equality against unpacked
+  references, with the remaining bytes accounted for by ASLR base relocations
+  and Themida IAT trampolines; exact OEP bytes match 100%), patch IAT wrapper
+  pages, and reach `GetEnvironmentVariableA("WLNumDLLsProt")` followed by
+  `ExitProcess(0)` (~199M–204M instructions) without yet transferring control
+  to OEP. Virtualised handler lifting and stolen-OEP byte recovery remain out
+  of scope.
 
 ## 4. VM protection recognition (implemented)
 

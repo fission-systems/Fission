@@ -17,7 +17,8 @@
 #   riscv64      riscv-isa-manual, unprivileged, chapters "F" and "D" (section titles)
 #   loongarch64  LoongArch Reference Manual Volume 1 (LoongArch-Documentation;
 #                instruction descriptions and their pseudocode)
-#   ppc64le      Power ISA 2.07 B, Book I (section numbers)
+#   ppc64[le]    Power ISA 2.07 B, Book I (section numbers); not at hand: 3.0, whose
+#                instructions have QEMU as their only reference
 #   mips64       MD00087, The MIPS64 Instruction Set: revision 6.06, and
 #                revision 0.95 for the instructions Release 6 removed
 #   sparc64      The SPARC Architecture Manual, Version 9 (appendix A)
@@ -70,31 +71,57 @@ loongarch64 flogb* refused unsupported no handler for the user operation the spe
 loongarch64 fscaleb* refused unsupported no handler for the user operation the spec calls
 
 # ppc64le
+ppc64le lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
+ppc64le lxsspx mem fission 7.6.3: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
 ppc64le fnmadd f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64le fnmadds f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64le fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64le fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64le lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
-ppc64le sradi. flags fission 3.3.14.2.1: Rc=1 sets CR0
-ppc64le popcnt* refused unsupported 3.3.13: the spec has no constructor
-ppc64le prty* refused unsupported 3.3.13: the spec has no constructor
-ppc64le cmpb refused unsupported 3.3.13: the spec has no constructor
-ppc64le bpermd refused unsupported 3.3.13: the spec has no constructor
-ppc64le ldbrx refused unsupported 3.3.5.1, Book II 4.4.2: the spec has no constructor
-ppc64le stdbrx refused unsupported 3.3.5.1, Book II 4.4.2: the spec has no constructor
-ppc64le lbarx_stbcx refused unsupported 3.3.5.1, Book II 4.4.2: the spec has no constructor
-ppc64le lharx_sthcx refused unsupported 3.3.5.1, Book II 4.4.2: the spec has no constructor
-ppc64le lfiwax refused unsupported 4.6.2, 4.6.5, 3.3.16: the spec has no constructor
-ppc64le lfiwzx refused unsupported 4.6.2, 4.6.5, 3.3.16: the spec has no constructor
-ppc64le fcpsgn refused unsupported 4.6.2, 4.6.5, 3.3.16: the spec has no constructor
-ppc64le mffprd refused unsupported 4.6.2, 4.6.5, 3.3.16: the spec has no constructor
-ppc64le mtfprd refused unsupported 4.6.2, 4.6.5, 3.3.16: the spec has no constructor
-ppc64le fctidu refused unsupported 4.6.7: the spec has no constructor
-ppc64le fctiduz refused unsupported 4.6.7: the spec has no constructor
-ppc64le fcfids refused unsupported 4.6.7: the spec has no constructor
-ppc64le fcfidu refused unsupported 4.6.7: the spec has no constructor
-ppc64le fcfidus refused unsupported 4.6.7: the spec has no constructor
-ppc64le fri* refused unsupported 4.6.7: the spec has no constructor
+ppc64le xsnmadd* mem fission 7.6.3: a QNaN result is not negated
+ppc64le xsnmsub* mem fission 7.6.3: a QNaN result is not negated
+ppc64le vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le vrsqrtefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64le xsredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xsresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xsrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xsrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le xvrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64le vcipher* refused unsupported 6.11.1: AES
+ppc64le vncipher* refused unsupported 6.11.1: AES
+ppc64le vsbox refused unsupported 6.11.1: AES
+ppc64le xscvuxdsp mem qemu 7.6.3: one rounding, to single precision; QEMU rounds to double precision first
+ppc64le divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
+
+# ppc64
+ppc64 lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
+ppc64 lxsspx mem fission 7.6.3: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
+ppc64 fnmadd f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 fnmadds f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
+ppc64 xsnmadd* mem fission 7.6.3: a QNaN result is not negated
+ppc64 xsnmsub* mem fission 7.6.3: a QNaN result is not negated
+ppc64 vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 vrsqrtefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
+ppc64 xsredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xsresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xsrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xsrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvredp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvresp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvrsqrtedp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 xvrsqrtesp refused unsupported 7.6.3: an estimate, whose value is left to the processor
+ppc64 vcipher* refused unsupported 6.11.1: AES
+ppc64 vncipher* refused unsupported 6.11.1: AES
+ppc64 vsbox refused unsupported 6.11.1: AES
+ppc64 divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
 
 # mips64
 mips64 dsllv r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
