@@ -674,6 +674,9 @@ pub struct LoadedBinary {
     /// Packed-binary detection fact for these bytes (see `loader::packers`).
     /// Not serialized; recomputed on each load.
     pub packing: Option<Arc<super::packers::PackingReport>>,
+    /// Static VM-protection recognition fact for these bytes (see
+    /// `loader::packers::vm`). Not serialized; recomputed on each load.
+    pub vm_protection: Option<Arc<super::packers::VmRecognitionReport>>,
     /// Set when these bytes are not the input file but an image Fission
     /// derived from it by static unpacking. Not serialized.
     pub unpacked_from: Option<Arc<super::packers::UnpackProvenance>>,
@@ -718,6 +721,7 @@ impl LoadedBinary {
             pdb_functions: Arc::new(std::collections::HashMap::new()),
             identity_report: None,
             packing: None,
+            vm_protection: None,
             unpacked_from: None,
             go_version: None,
             function_candidates: Arc::new(Vec::new()),

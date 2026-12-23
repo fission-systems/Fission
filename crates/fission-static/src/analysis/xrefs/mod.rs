@@ -51,6 +51,7 @@ pub struct Xref {
     pub flow_kind: Option<DecodedFlowKind>,
 }
 
+pub mod address_taken;
 mod code;
 pub mod pointer_sweep;
 

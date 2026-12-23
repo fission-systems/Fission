@@ -9,6 +9,7 @@
 pub mod detect;
 pub mod emulated;
 pub mod upx;
+pub mod vm;
 
 pub use detect::{
     PACKING_SCHEMA_VERSION, PackerIdentity, PackingReport, PackingSignal, PackingSignalKind,
@@ -17,6 +18,10 @@ pub use detect::{
 pub use emulated::{
     EMULATED_UNPACK_SCHEMA_VERSION, EmulatedRebuildError, EmulatedRegion, EmulatedUnpackResult,
     MAX_IMPORT_NAME_LEN, ObservedImport, OepEvidence, derived_from_emulated,
+};
+pub use vm::{
+    HandlerPatternSite, HandlerSiteKind, VM_RECOGNITION_SCHEMA_VERSION, VirtualizedRange, VmFamily,
+    VmRecognitionReport, VmRecognitionVerdict, VmSignal, VmSignalKind, detect_vm_protection,
 };
 
 use serde::Serialize;
