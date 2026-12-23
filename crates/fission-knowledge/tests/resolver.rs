@@ -6,14 +6,24 @@ use fission_knowledge::{
     consumer_context_from_binary_facts, elf_linux_os,
 };
 
+/// The function in the mini FKB generation with `operand` in its relocation
+/// slot. It is long enough outside that slot for its bytes to identify it.
+fn mini_function(operand: [u8; 4]) -> Vec<u8> {
+    [
+        &[0x55, 0x48, 0x89, 0xE5, 0xB8][..],
+        &operand,
+        &[0x83, 0xC0, 0x01].repeat(9),
+        &[0x5D, 0xC3],
+    ]
+    .concat()
+}
+
 #[test]
 fn recovers_fixture_function_layout_and_prototype() {
     let generation = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mini-generation");
     let knowledge = FissionKnowledge::open(&generation).unwrap();
     let context = c_consumer_context();
-    let code: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
     let matches = knowledge.identify_function_bytes(&code, &context).unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].symbol_name.as_deref(), Some("restored_fkb_name"));
@@ -63,9 +73,7 @@ fn identifies_linked_function_bytes_via_relocation_normalization() {
     let context = c_consumer_context();
     // Linked bytes: relocation slot 5..9 holds a resolved value instead of the
     // object-file bytes, so the raw hash differs but normalization matches.
-    let linked: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x3C, 0x12, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let linked = mini_function([0x3C, 0x12, 0x00, 0x00]);
     let matches = knowledge
         .identify_function_bytes(&linked, &context)
         .unwrap();
@@ -291,13 +299,13 @@ fn elf_os_requires_linux_evidence() {
     header[4] = 2; // 64-bit
     header[5] = 1; // little-endian
     header[7] = 3; // ELFOSABI_LINUX
-    assert_eq!(elf_linux_os(&header, None), Some("linux"));
+    assert_eq!(elf_linux_os(&header, None, []), Some("linux"));
 
     header[7] = 9; // FreeBSD
-    assert_eq!(elf_linux_os(&header, None), None);
+    assert_eq!(elf_linux_os(&header, None, []), None);
 
     header[7] = 0; // SYSV: ambiguous without a Linux ABI tag note
-    assert_eq!(elf_linux_os(&header, None), None);
+    assert_eq!(elf_linux_os(&header, None, []), None);
     let mut note = Vec::new();
     note.extend_from_slice(&4u32.to_le_bytes()); // namesz
     note.extend_from_slice(&16u32.to_le_bytes()); // descsz
@@ -307,10 +315,32 @@ fn elf_os_requires_linux_evidence() {
     note.extend_from_slice(&3u32.to_le_bytes());
     note.extend_from_slice(&2u32.to_le_bytes());
     note.extend_from_slice(&0u32.to_le_bytes());
-    assert_eq!(elf_linux_os(&header, Some(&note)), Some("linux"));
+    assert_eq!(elf_linux_os(&header, Some(&note), []), Some("linux"));
     let mut freebsd_note = note.clone();
     freebsd_note[16..20].copy_from_slice(&3u32.to_le_bytes());
     header[7] = 0;
-    assert_eq!(elf_linux_os(&header, Some(&freebsd_note)), None);
-    assert_eq!(elf_linux_os(b"not an elf", Some(&note)), None);
+    assert_eq!(elf_linux_os(&header, Some(&freebsd_note), []), None);
+    assert_eq!(elf_linux_os(b"not an elf", Some(&note), []), None);
+}
+
+#[test]
+fn glibc_versions_identify_a_shared_library_as_linux() {
+    // A shared library is SYSV and has no ABI tag note.
+    let mut header = [0u8; 16];
+    header[..4].copy_from_slice(b"\x7fELF");
+    header[4] = 2; // 64-bit
+    header[5] = 1; // little-endian
+    let glibc = ["GLIBC_2.2.5", "GLIBC_2.14"];
+    assert_eq!(elf_linux_os(&header, None, glibc), Some("linux"));
+
+    // Another C library, or a library's own versions, are not evidence.
+    let other = ["LIBC", "ZLIB_1.2.9", "GLIBCXX_3.4", "FBSD_1.0"];
+    assert_eq!(elf_linux_os(&header, None, other), None);
+
+    // A note that does not name Linux wins over the versions.
+    assert_eq!(elf_linux_os(&header, Some(&[0; 32]), glibc), None);
+    // So does another OSABI.
+    header[7] = 9; // FreeBSD
+    assert_eq!(elf_linux_os(&header, None, glibc), None);
+    assert_eq!(elf_linux_os(b"not an elf", None, glibc), None);
 }

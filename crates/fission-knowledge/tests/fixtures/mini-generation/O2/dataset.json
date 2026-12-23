@@ -19,9 +19,9 @@
       "container": "functions",
       "format": "fpk2",
       "fpk": "functions.fpk",
-      "fpk_sha256": "810935846dffa8b87f191280699c25f75bc96ade46bc24d13e99f1f9040c301c",
+      "fpk_sha256": "d4ccbc2608c9b42f95b6eff4507c1b4f9dc791e43c37ba437d69c1d3fc3bcf05",
       "jsonl": "functions.jsonl",
-      "jsonl_sha256": "30decda7f11bd5f0bcc12f8b04817179c5553347369d9caea70f062f767f864f",
+      "jsonl_sha256": "783a521ae3085e1d223d4d976374d95a4c3748c0a9ddd2198a18e6d77a921563",
       "kind": 20,
       "record_count": 2
     },
