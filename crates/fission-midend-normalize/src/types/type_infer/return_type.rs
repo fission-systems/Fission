@@ -37,36 +37,85 @@ pub(super) fn rederive_return_type(
     let reaching = reaching_return_types(body, defs, known_binding_types);
     collect_return_types(body, defs, known_binding_types, &reaching, &mut all);
 
-    // A literal constrains the return type but does not vote for it: when any
-    // other return supplies a type, choose among those, then make sure the
-    // chosen integer type can hold every literal. Otherwise the choice among
-    // `return (int)x` and `return 4294967295` would follow which of the two
-    // happens to come first in the text.
-    // Only when something else supplies a type; a list of literals alone keeps
-    // voting as it always did.
-    let has_non_literal = all.iter().any(|c| c.literal.is_none());
-    let (candidates, literals): (Vec<NirType>, Vec<i64>) = if has_non_literal {
-        (
-            all.iter()
-                .filter(|c| c.literal.is_none())
-                .map(|c| c.ty.clone())
-                .collect(),
-            all.iter().filter_map(|c| c.literal).collect(),
-        )
-    } else {
-        (all.iter().map(|c| c.ty.clone()).collect(), Vec::new())
-    };
+    let others: Vec<NirType> = all
+        .iter()
+        .filter(|c| c.literal.is_none())
+        .map(|c| c.ty.clone())
+        .collect();
+    let literals: Vec<ReturnLiteral> = all.iter().filter_map(|c| c.literal).collect();
+    let consensus =
+        |candidates: &[NirType]| return_consensus(candidates, body, defs, known_binding_types);
 
-    if candidates.is_empty() {
-        return;
+    // A literal constrains the return type but does not vote for it, as long
+    // as the other returns settle the type on their own: otherwise the choice
+    // among `return (int)x` and `return 4294967295` would follow which of the
+    // two happens to come first in the text. The chosen integer type must then
+    // hold every literal.
+    if settles_without_literals(&others) {
+        let chosen = consensus(&others);
+        let literals_fit_kind = match &chosen {
+            NirType::Int { .. } | NirType::Ptr(_) => true,
+            // `return flag` against `return -1`: a `bool` holds 0 and 1 only.
+            NirType::Bool => literals.iter().all(|l| matches!(l.value, 0 | 1)),
+            _ => literals.is_empty(),
+        };
+        if literals_fit_kind {
+            *return_type = widen_to_hold_literals(chosen, &literals);
+            return;
+        }
     }
 
+    // Otherwise every return votes, the literals included. Among others that
+    // disagree (`uint` and `ulong`) a literal written first still decides, and
+    // a list of literals alone keeps voting as it always did.
+    if all.is_empty() {
+        return;
+    }
+    let every: Vec<NirType> = all.iter().map(|c| c.ty.clone()).collect();
+    let chosen = consensus(&every);
+    if others.is_empty() {
+        *return_type = chosen;
+        return;
+    }
+    // Only a literal that needs more than 32 bits widens here. Raising a
+    // sub-register choice to 32 bits is the ABI passes' work, which also pick
+    // its signedness: widening `uchar` for `mov eax, -5` would make an `int`
+    // function `uint`.
+    let wide: Vec<ReturnLiteral> = literals
+        .into_iter()
+        .filter(|literal| !literal.fits(32, false))
+        .collect();
+    *return_type = widen_to_hold_literals(chosen, &wide);
+}
+
+/// Whether `candidates` name one type whatever order they come in: they all
+/// agree, one is a pointer, or the integers among them agree.
+fn settles_without_literals(candidates: &[NirType]) -> bool {
+    let Some(first) = candidates.first() else {
+        return false;
+    };
+    if candidates.iter().all(|t| t == first)
+        || candidates.iter().any(|t| matches!(t, NirType::Ptr(_)))
+    {
+        return true;
+    }
+    let mut ints = candidates
+        .iter()
+        .filter(|t| matches!(t, NirType::Int { .. }));
+    ints.next()
+        .is_some_and(|int| ints.all(|other| other == int))
+}
+
+/// The return type a non-empty candidate list names.
+fn return_consensus(
+    candidates: &[NirType],
+    body: &[PreHirStmt],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> NirType {
     // Consensus: if all agree, use that type.
     if candidates.iter().all(|t| t == &candidates[0]) {
-        *return_type =
-            widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
-        *return_type = widen_to_hold_literals(return_type.clone(), &literals);
-        return;
+        return widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
     }
 
     // If there are pointer candidates, prefer Ptr over Int/Bool for disagreement
@@ -80,8 +129,7 @@ pub(super) fn rederive_return_type(
             .iter()
             .find(|t| !matches!(t, NirType::Ptr(inner) if **inner == NirType::Unknown))
             .unwrap_or(&ptr_candidates[0]);
-        *return_type = (*best_ptr).clone();
-        return;
+        return (*best_ptr).clone();
     }
 
     // Prefer integer types over Bool for disagreement resolution.
@@ -90,27 +138,45 @@ pub(super) fn rederive_return_type(
         .filter(|t| matches!(t, NirType::Int { .. }))
         .collect();
     if !int_candidates.is_empty() && int_candidates.iter().all(|t| *t == int_candidates[0]) {
-        *return_type = widen_to_hold_literals(int_candidates[0].clone(), &literals);
-        return;
+        return int_candidates[0].clone();
     }
 
     // Fall back: use the first non-Unknown candidate.
-    *return_type = widen_to_hold_literals(candidates[0].clone(), &literals);
+    candidates[0].clone()
+}
+
+/// A returned integer literal: its value and the width of the register image it
+/// was written as.
+#[derive(Clone, Copy)]
+struct ReturnLiteral {
+    value: i64,
+    bits: u32,
+}
+
+impl ReturnLiteral {
+    /// Whether a `width`-bit return hands back what the machine wrote.
+    ///
+    /// `mov eax, -1` is `4294967295` in a 64-bit register and fits 32 bits.
+    /// `mov rax, -1` sets all 64 and fits nothing narrower: a negative literal
+    /// is not a small one. Below 32 bits a signed type also needs the sign bit
+    /// clear, or `return 200` would hand back -56.
+    fn fits(self, width: u32, signed: bool) -> bool {
+        if self.bits <= width {
+            return true;
+        }
+        let image = (self.value as u64) & (u64::MAX >> (u64::BITS - self.bits.clamp(1, 64)));
+        let needed = u64::BITS - image.leading_zeros();
+        needed <= width.saturating_sub(u32::from(signed && width < 32))
+    }
 }
 
 /// Raise an integer return type until it can hold every literal returned.
-///
-/// A literal fits when its bit pattern fits: `4294967295` and `-1` both fit a
-/// 32-bit return (the register write is the same), `4294967296` does not.
-fn widen_to_hold_literals(chosen: NirType, literals: &[i64]) -> NirType {
+fn widen_to_hold_literals(chosen: NirType, literals: &[ReturnLiteral]) -> NirType {
     let NirType::Int { bits, signed } = chosen else {
         return chosen;
     };
-    let fits = |width: u32, value: i64| {
-        width >= 64 || (value >= -(1i64 << (width - 1)) && value < (1i64 << width))
-    };
     let mut width = bits;
-    while width < 64 && literals.iter().any(|&value| !fits(width, value)) {
+    while width < 64 && literals.iter().any(|l| !l.fits(width, signed)) {
         width = match width {
             0..=8 => 16,
             9..=16 => 32,
@@ -429,7 +495,7 @@ pub(super) fn promote_pointer_return_from_casts(
 fn returns_nonzero_literal(body: &[PreHirStmt]) -> bool {
     let reaching = reaching_returns::assignments_reaching_returns(body);
     let mut writes = reaching.returns.values().flat_map(|(_, writes)| writes);
-    writes.any(|rhs| integer_literal(rhs).is_some_and(|value| value != 0))
+    writes.any(|rhs| integer_literal(rhs).is_some_and(|literal| literal.value != 0))
 }
 
 fn collect_pointer_return_evidence(
@@ -593,15 +659,23 @@ fn is_zero_constant_return(expr: &PreHirExpr) -> bool {
 /// must be able to hold, not a vote for its width.
 struct ReturnCandidate {
     ty: NirType,
-    literal: Option<i64>,
+    literal: Option<ReturnLiteral>,
 }
 
-/// The value of an integer or bool literal return, `None` for anything else.
-fn integer_literal(expr: &PreHirExpr) -> Option<i64> {
-    match expr {
-        PreHirExpr::Const(value, NirType::Int { .. } | NirType::Bool) => Some(*value),
-        _ => None,
-    }
+/// An integer or bool literal expression, `None` for anything else.
+fn integer_literal(expr: &PreHirExpr) -> Option<ReturnLiteral> {
+    let PreHirExpr::Const(value, ty) = expr else {
+        return None;
+    };
+    let bits = match ty {
+        NirType::Int { bits, .. } => *bits,
+        NirType::Bool => 1,
+        _ => return None,
+    };
+    Some(ReturnLiteral {
+        value: *value,
+        bits,
+    })
 }
 
 /// What the assignments reaching one `return x` say about it.
@@ -609,10 +683,10 @@ fn integer_literal(expr: &PreHirExpr) -> Option<i64> {
 struct ReachingReturn {
     /// The type every reaching assignment gives `x`.
     ty: NirType,
-    /// When every reaching assignment is an integer literal, their values:
+    /// When every reaching assignment is an integer literal, those literals:
     /// `x = 4294967295; ... return x;` returns a literal as surely as `return
     /// 4294967295;` does, and constrains the return type the same way.
-    literals: Vec<i64>,
+    literals: Vec<ReturnLiteral>,
 }
 
 /// Each `return x` decided by the assignments that reach it, keyed by the
@@ -640,7 +714,8 @@ fn reaching_return_types(
         let Some(ty) = typing.agreed_type(name, rhss, 0) else {
             continue;
         };
-        let literals: Option<Vec<i64>> = rhss.iter().map(|rhs| integer_literal(rhs)).collect();
+        let literals: Option<Vec<ReturnLiteral>> =
+            rhss.iter().map(|rhs| integer_literal(rhs)).collect();
         out.insert(
             *stmt,
             ReachingReturn {
@@ -791,9 +866,9 @@ fn return_candidates(
             Some(ReachingReturn { literals, ty }) if !literals.is_empty() => {
                 return literals
                     .iter()
-                    .map(|&value| ReturnCandidate {
+                    .map(|&literal| ReturnCandidate {
                         ty: ty.clone(),
-                        literal: Some(value),
+                        literal: Some(literal),
                     })
                     .collect();
             }

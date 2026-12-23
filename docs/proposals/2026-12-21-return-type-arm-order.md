@@ -355,6 +355,17 @@ for the stated reason (reversed order gives `u64`, the widening test keeps
 (1,047 + 28 tests), `cargo fmt --check` and `cargo clippy -D warnings` are
 clean. `fission-pcode`'s suite was not run locally.
 
+**Correction (review of #2689).** Two parts of this rule narrowed returns that
+must stay wide. A 64-bit `-1` passed the fit test for every width, so
+`long long find(...)` returning an element or `-1` was typed `uchar`. And where
+the non-literal returns disagree, leaving the literals out let the first of
+them decide: `return 0; return (uint)y; return u64_call();` became `uint`. Now
+a literal is read at the width of its own type (a 64-bit `-1` needs 64 bits,
+`mov eax, -1` needs 32), and literals are left out of the vote only when the
+other returns settle on a type by themselves (all the same, a pointer among
+them, or one integer type); otherwise every return votes, as before this
+change, and only a literal that needs more than 32 bits widens the choice.
+
 Method. `before` and `after` are two quick-release builds of the same tree,
 differing only by this change. `decomp --all` on the 12 binaries, control
 (`FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1`), compared per function (output is
