@@ -80,7 +80,7 @@ The emulator uses High-Level Emulation (HLE) rather than emulating an actual OS 
 | OS | HLE Handler | Key syscalls |
 |---|---|---|
 | Linux x86-64 | `os/linux/mod.rs` | `read`, `write`, `mmap`, `brk`, `exit_group`, `open`, `close`, `fstat`, `stat` |
-| Windows x86-64 | `os/windows/hle.rs` | `VirtualAlloc`, `HeapAlloc`, `WriteFile`, `ExitProcess`, and common NT stubs |
+| Windows x86-64 | `os/windows/hle.rs` and `os/windows/hle/` | `VirtualAlloc`, `HeapAlloc`, `WriteFile`, `ExitProcess`, and common NT stubs |
 | Bare Metal | `os/bare_metal/mod.rs` | Minimal: `semihosting` stubs only |
 
 HLE handlers can intercept function calls by name (via PLT/IAT hooks) or by recognized calling patterns.
