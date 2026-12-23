@@ -75,6 +75,7 @@ mod unlace_processor_smoke_cli;
 mod upx_unpack_cli;
 mod verify_assurance_cli;
 mod verify_embed_parity_cli;
+mod wide_constant_cli;
 mod work_budget_cli;
 
 /// Compare diagnostic wording without depending on miette's terminal wrapping.

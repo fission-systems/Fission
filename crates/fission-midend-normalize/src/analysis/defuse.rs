@@ -1549,6 +1549,12 @@ fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
         {
             Some(mask_to_bits(sign_extend_bits(a, *bits), dst_bits))
         }
+        // As above for a signed destination: the value is not the `-1` that the
+        // `i64` would read as in a wider type.
+        NirType::Int {
+            bits,
+            signed: false,
+        } if *bits < dst_bits && is_wide(dst_ty) && a < 0 => None,
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
@@ -2335,6 +2341,27 @@ mod tests {
         assert_eq!(
             eval_cast_const(-1_840_700_269, &ity(32, false), &ity(64, true)),
             Some(-1_840_700_269)
+        );
+    }
+
+    /// No `i64` holds the zero extension of `0xffff_ffff_ffff_ffff:u64` to 128
+    /// bits, whatever the signedness of the destination: `-1` there is all ones.
+    #[test]
+    fn a_wide_widening_of_a_negative_unsigned_constant_is_not_folded() {
+        let ity = |bits, signed| NirType::Int { bits, signed };
+        for signed in [false, true] {
+            assert_eq!(
+                eval_cast_const(-1, &ity(64, false), &ity(128, signed)),
+                None
+            );
+            assert_eq!(
+                eval_cast_const(5, &ity(64, false), &ity(128, signed)),
+                Some(5)
+            );
+        }
+        assert_eq!(
+            eval_cast_const(-1, &ity(64, true), &ity(128, true)),
+            Some(-1)
         );
     }
 
