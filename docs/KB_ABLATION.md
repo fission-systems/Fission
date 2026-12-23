@@ -16,10 +16,14 @@ paths or parsing.
 | variant | resource root | FKB environment |
 |---|---|---|
 | `baseline` | clean staged root (empty `databases/functions`, `databases/types`, `signatures/fid`) | unset |
-| `legacy` | staged root with the legacy `databases/{functions,types}` and the legacy root's whole `signatures/` tree | unset |
+| `legacy` | staged root with the legacy FunctionDB/TypeDB as `databases/{functions,types}`, and the legacy root's whole `signatures/` tree | unset |
 | `fkb` | clean staged root | `FISSION_FKB_GENERATION=<generation>` |
 | `combined` | staged legacy root | `FISSION_FKB_GENERATION=<generation>` |
 | `combined-prov-off` | same as `combined` | also `FISSION_KNOWLEDGE_PROVENANCE=0` |
+
+The legacy databases come from the legacy root's `databases/<kind>`, or from
+its `signatures/<kind>` when it has no `databases/<kind>`, which is the order
+Fission resolves them in.
 
 The last row is a control, not a fifth arm. It measures the cost of collecting
 provenance, and it checks that turning provenance off leaves every output and
@@ -94,7 +98,7 @@ record's stripped binary, the address is the record's (a Thumb record at
 code byte for byte. The `Capture` table reports records that no answer
 produced (`unmatched`) and records whose matching answers disagree on name or
 provenance (`inconsistent`). It also reports malformed provenance, and calls
-that failed, were cut short or printed no JSON. A variant with any unmatched,
+that failed, were cut short or printed no list of results. A variant with any unmatched,
 inconsistent or malformed record, or any unreadable call, is marked
 `PARTIAL`: its knowledge metrics do not cover every function.
 
@@ -117,8 +121,12 @@ are computed over every record of the run, failures included:
   - A prototype is compared with the source definition's signature, using
     parameter names, parameter types at the applied indices, and the return
     type, with C scalar spellings made canonical (`unsigned int` equals
-    `unsigned`). Every source parameter must be covered. A typedef or tag the
-    comparison cannot resolve leaves the event unchecked rather than wrong.
+    `unsigned`). Every source parameter must be covered, and the output must
+    have as many parameters as the source. A typedef or tag the comparison
+    cannot resolve leaves the event unchecked rather than wrong. Callback
+    signatures are not compared: a function-pointer parameter against a
+    built-in type is wrong, and against another function pointer or a typedef
+    it is unchecked.
     When neither definition can be parsed, the check falls back to the
     parameter count FreshBench scored against DWARF.
   - A struct layout is correct when at least one applied field name appears

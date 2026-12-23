@@ -142,18 +142,22 @@ def copy_tree(src: Path, dst: Path) -> None:
 
 def stage_resource_root(root: Path, legacy: Path | None) -> dict:
     """A resource root holding nothing optional (`legacy` None) or the legacy
-    FunctionDB/TypeDB of `legacy`: `databases/{functions,types}` and its whole
-    `signatures/` tree. `signatures/fid` always exists, empty unless the legacy
-    root brings FID packs. Returns the root and the fingerprint of everything
-    staged in it."""
+    FunctionDB/TypeDB of `legacy` as `databases/{functions,types}`, plus its
+    whole `signatures/` tree. `signatures/fid` always exists, empty unless the
+    legacy root brings FID packs. Returns the root and the fingerprint of
+    everything staged in it."""
     reset_dir(root)
     for d in ("databases/functions", "databases/types", "signatures/fid"):
         (root / d).mkdir(parents=True, exist_ok=True)
     if legacy is not None:
         for kind in LEGACY_RESOURCE_DIRS:
-            src = legacy / "databases" / kind
-            if src.is_dir():
-                copy_tree(src, root / "databases" / kind)
+            # PathConfig's precedence: `databases/<kind>` wins over
+            # `signatures/<kind>`, even when empty. The staged root always has
+            # the former, so a legacy root's databases must be staged there.
+            for src in (legacy / "databases" / kind, legacy / "signatures" / kind):
+                if src.is_dir():
+                    copy_tree(src, root / "databases" / kind)
+                    break
         if (legacy / "signatures").is_dir():
             reset_dir(root / "signatures")
             copy_tree(legacy / "signatures", root / "signatures")
@@ -273,6 +277,8 @@ def parse_answer(stdout: bytes, binary: str) -> list[Item]:
         raise ValueError("no results array")
     out = []
     for it in value:
+        if not isinstance(it, dict):
+            raise ValueError("result entry is not an object")
         address, code = it.get("address"), it.get("code")
         if not isinstance(address, str) or not isinstance(code, str):
             continue
@@ -374,6 +380,8 @@ ATTRIBUTE_CALLS = {"__attribute__", "__attribute", "__asm__", "__asm", "asm", "_
 TYPE_WORDS = {"void", "char", "short", "int", "long", "signed", "unsigned", "float", "double", "_Bool", "bool",
               "__int128", "_Complex"}
 TAGS = {"struct", "union", "enum"}
+# The type of a function-pointer parameter: callback signatures are not compared.
+CALLBACK = "(*)()"
 
 
 def strip_c(text: str) -> str:
@@ -458,17 +466,15 @@ def _param(tokens: list[str]) -> tuple[str, str] | None:
     if not tokens:
         return None
     if "(" in tokens:
-        # a function pointer: `base *(*name)(...)` gives (base**, name)
+        # a function pointer: `base *(*name)(...)` gives (CALLBACK, name)
         i = tokens.index("(")
         end = _match(tokens, i, "(", ")")
         inner = tokens[i + 1:end]
-        if end < 0 or any(t in "()[]" for t in inner) or not inner or not _is_ident(inner[-1]):
+        if end < 0 or any(t in "()[]" for t in inner) or inner[:1] != ["*"] or not _is_ident(inner[-1]):
             return None
         if any(t != "*" for t in inner[:-1]):
             return None
-        pre = tokens[:i]
-        base = [t for t in pre if t != "*"]
-        return (normalize_type(base, pre.count("*") + len(inner) - 1), inner[-1]) if base else None
+        return (CALLBACK, inner[-1]) if any(t != "*" for t in tokens[:i]) else None
     array = "[" in tokens
     if array:
         i = tokens.index("[")
@@ -586,9 +592,13 @@ def canonical_builtin(base: str) -> str | None:
 
 
 def type_equivalence(left: str, right: str) -> str:
-    """`equal`, `different` or `unknown` (a typedef or tag the comparison
-    cannot resolve)."""
+    """`equal`, `different` or `unknown` (a typedef, tag or pair of callbacks
+    the comparison cannot resolve)."""
     (lb, ls), (rb, rs) = split_type(left), split_type(right)
+    if CALLBACK in (lb, rb):
+        # a built-in type is never a function pointer
+        other = rb if lb == CALLBACK else lb
+        return "unknown" if canonical_builtin(other) is None else "different"
     if lb == rb:
         return "equal" if ls == rs else "different"
     lc, rc = canonical_builtin(lb), canonical_builtin(rb)
@@ -664,10 +674,12 @@ def token_in_text(text: str, token: str) -> bool:
 def prototype_event_correct(e: dict, source: dict, output: dict) -> bool | None:
     result, covered = "equal", set()
     sp, op = source["params"], output["params"]
+    if len(sp) != len(op):
+        return False
     for app in applications(e):
         location, index = app.get("location"), app.get("parameter_index")
         if location in ("param_name", "param_type"):
-            if not isinstance(index, int) or index >= len(sp) or index >= len(op):
+            if not isinstance(index, int) or index >= len(sp):
                 return False
             if location == "param_name":
                 claimed = app.get("field_name")

@@ -98,6 +98,25 @@ class Staging(unittest.TestCase):
             self.assertEqual((d / "root/signatures/functions/f.fpk").read_bytes(), b"f")
             self.assertTrue((d / "root/signatures/fid").is_dir())
 
+    def test_legacy_databases_are_staged_where_fission_resolves_them(self):
+        # fission_cli takes a resource root's databases/<kind> over its
+        # signatures/<kind>, even when empty
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            legacy = d / "legacy"
+            for rel in ("signatures/functions/f.fpk", "signatures/types/t.fpk"):
+                (legacy / rel).parent.mkdir(parents=True)
+                (legacy / rel).write_bytes(b"sig")
+            kb.stage_resource_root(d / "root", legacy)
+            self.assertEqual([r for r, _ in kb.list_files(d / "root/databases/functions")], ["f.fpk"])
+            self.assertEqual([r for r, _ in kb.list_files(d / "root/databases/types")], ["t.fpk"])
+            # a legacy databases/<kind> wins, as it would without staging
+            (legacy / "databases/functions").mkdir(parents=True)
+            (legacy / "databases/functions/a.fpk").write_bytes(b"db")
+            kb.stage_resource_root(d / "root", legacy)
+            self.assertEqual([r for r, _ in kb.list_files(d / "root/databases/functions")], ["a.fpk"])
+            self.assertEqual([r for r, _ in kb.list_files(d / "root/databases/types")], ["t.fpk"])
+
 
 class Environment(unittest.TestCase):
     def test_variant_variables(self):
@@ -243,6 +262,15 @@ class Join(unittest.TestCase):
         records, stats = kb.join_records(self.run_dir, items, kb.sha256_file)
         self.assertEqual(next(r for r in records if r["function"] == "one")["capture"], "unmatched")
 
+    def test_an_answer_with_a_non_object_entry_is_unreadable(self):
+        argv = ["--no-db", "decomp", str(self.binary)]
+        capture_call(self.cap, 1, argv, [None])
+        capture_call(self.cap, 2, argv, {"results": ["text"]})
+        capture_call(self.cap, 3, argv, [{"address": "0x10", "code": "int one(void){}", "name": "one"}])
+        items, calls = kb.load_captures(self.cap)
+        self.assertEqual(calls["unreadable_calls"], 2)
+        self.assertEqual([it.name for it in items], ["one"])
+
     def test_malformed_provenance_is_reported_not_used(self):
         capture_call(self.cap, 1, ["--no-db", "decomp", str(self.binary)],
                      [{"address": "0x10", "code": "int one(void){}", "knowledge_provenance": [{"kind": 1}]}])
@@ -274,8 +302,10 @@ int after(char c) { return c; }
         defs = kb.definitions(self.SOURCE)
         self.assertEqual(defs["greet"], {"return_type": "char*", "params": [
             {"type": "char*", "name": "name"}, {"type": "unsigned int", "name": "n"}]})
-        self.assertEqual(defs["sum"]["params"], [{"type": "int*", "name": "a"}, {"type": "int*", "name": "cb"},
+        self.assertEqual(defs["sum"]["params"], [{"type": "int*", "name": "a"}, {"type": kb.CALLBACK, "name": "cb"},
                                                  {"type": "struct foo*", "name": "p"}])
+        # a parameter of function type is not read as a parameter named `int`
+        self.assertNotIn("f", kb.definitions("void f(int cb(int)) {}"))
         self.assertEqual(defs["big"], {"return_type": "unsigned long long", "params": []})
         self.assertEqual(defs["attr"]["return_type"], "long")
         self.assertEqual(defs["abstract"]["params"], [{"type": "int", "name": ""}, {"type": "size_t", "name": ""}])
@@ -383,6 +413,31 @@ class Metrics(unittest.TestCase):
         partial = kb.prototype_event_correct(event("applied", "fkb", "crc", kind="prototype",
                                                    apps=[{"location": "return_type"}]), source, source)
         self.assertFalse(partial)
+
+    def test_prototype_with_another_parameter_count_is_wrong(self):
+        e = event("applied", "fkb", "f", kind="prototype", apps=[{"location": "param_type", "parameter_index": 0}])
+        one = kb.definitions("int f(int x) {}")["f"]
+        two = kb.definitions("int f(int x, int extra) {}")["f"]
+        self.assertIs(kb.prototype_event_correct(e, one, one), True)
+        self.assertIs(kb.prototype_event_correct(e, one, two), False)
+        self.assertIs(kb.prototype_event_correct(e, two, one), False)
+
+    def test_callback_parameters_are_never_counted_as_correct(self):
+        e = event("applied", "fkb", "f", kind="prototype", apps=[{"location": "param_type", "parameter_index": 0}])
+
+        def verdict(source, output):
+            sig = lambda p: kb.definitions("void f(%s) {}" % p)["f"]
+            return kb.prototype_event_correct(e, sig(source), sig(output))
+
+        # a data pointer or a scalar is wrong, whichever side has the callback
+        self.assertIs(verdict("int (*cb)(int)", "int *cb"), False)
+        self.assertIs(verdict("void (*cb)(void)", "void *cb"), False)
+        self.assertIs(verdict("int *cb", "int (*cb)(int)"), False)
+        self.assertIs(verdict("int (*cb)(int)", "long cb"), False)
+        # signatures are not compared, and a typedef may name the callback type
+        self.assertIsNone(verdict("int (*cb)(int)", "int (*cb)(char *, long)"))
+        self.assertIsNone(verdict("int (*cb)(int)", "int (*cb)(int)"))
+        self.assertIsNone(verdict("int (*cb)(int)", "handler_t cb"))
 
     def test_prototype_falls_back_to_the_scored_parameter_count(self):
         e = event("applied", "fkb", "m", provenance(), kind="prototype", apps=[{"location": "return_type"}])
@@ -600,6 +655,15 @@ class EndToEnd(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             self.run_main(self.args, self.env)
         self.assertIn("another --label or --force", str(e.exception))
+
+    def test_a_malformed_answer_marks_the_capture_partial(self):
+        self.run_main(self.args, self.env)
+        base = self.d / "runs/t"
+        capture_call(base / "capture/fkb", 1, ["--no-db", "decomp", str(self.d / "corpus/stripped/gcc-O2/p/b")], [None])
+        self.run_main(["report", str(base)], {"PATH": os.environ["PATH"]})
+        capture = json.loads((base / "ablation.json").read_text())["variants"]["fkb"]["capture"]
+        self.assertEqual((capture["unreadable_calls"], capture["complete"]), (1, False))
+        self.assertIn("PARTIAL", (base / "ablation.md").read_text())
 
     def test_an_interrupted_session_still_guards_its_checkpoints(self):
         with self.assertRaises(SystemExit):
