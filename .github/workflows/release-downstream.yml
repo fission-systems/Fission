@@ -15,6 +15,7 @@ name: Release downstream
 #   scoop         fission-systems/scoop-bucket        update.yml          Scoop manifest, after a Windows install
 #   asdf          fission-systems/asdf-fission        test.yml            asdf install on 4 hosts
 #   mcp-registry  fission-systems/fission-mcp-registry publish.yml        MCP Registry entry for fission-mcp.mcpb
+#   npm           fission-systems/npm-fission         publish.yml         @fission-systems/cli on npm, after a 5-runner install
 #
 # This workflow is separate from the release on purpose: a target that fails
 # here leaves the published release as it is, and is retried alone (Run
@@ -48,7 +49,7 @@ on:
         required: true
         type: string
       targets:
-        description: "all, or a comma list of: studio,homebrew,homepage,profile,vscode,setup-action,integrations,orca,scoop,asdf,mcp-registry"
+        description: "all, or a comma list of: studio,homebrew,homepage,profile,vscode,setup-action,integrations,orca,scoop,asdf,mcp-registry,npm"
         required: false
         default: all
         type: string
