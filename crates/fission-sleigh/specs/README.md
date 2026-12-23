@@ -158,6 +158,7 @@ and logged here.
 | 2026-12-22 | `Loongarch/*` (4) | LSX and LASX compute with the extended p-code operations instead of a user operation an instruction, and scalar `fmax`/`fmin`, `fcmp.cne`, `ldle.d`, `movcf2gr`, `fclass` and `flogb` are fixed; control: no other digest moved | `apply_loongarch_vector_operations.py` |
 | 2026-12-22 | `s390x/s390x` | Storage-to-storage and string instructions, the vector facility and the rounding of binary floating point compute with p-code and the extended operations instead of user operations; `VLM`/`VSTM` and `POPCNT` are fixed; control: no other digest moved | `apply_s390x_operations.py` |
 | 2026-12-23 | `Hexagon/hexagon` | 360 of HVX's 512 user operations, every integer, move, compare, shift, multiply and predicate form, compute with the extended p-code operations; vector alignment, `if (Ps) vcombine`, the carry forms, `vlut16`, `vshuffe` and others are fixed; control: no other digest moved | `apply_hexagon_hvx_operations.py` |
+| 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -678,10 +679,14 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   the byte form; two forms of `vlut16` accumulated; `valign4` did not end its packet;
   `vwhist128(#u1)` lost its immediate; and one name stood for operations to different float formats.
   Checked against QEMU 8.2.2 (`qemu_differential::hexagon_hvx`) and, where the two differ, against
-  the V73 HVX manual, 80-N2040-54. Known and not fixed: `.cur` and `.tmp` vectors do not reach the
-  packet's other instructions, which come before the load in the packet's words. Not changed: every
+  the V73 HVX manual, 80-N2040-54. Not changed: every
   floating-point form (QEMU 8.2.2 has none), histograms, scatter and gather, `vrmpy` by a register
   pair and `zextract`. Re-apply with `scripts/sleigh/apply_hexagon_hvx_operations.py`.
+- `Hexagon/{hexagon.slaspec,hexagon.sinc,hexagon_hvx.sinc,hexagon_hvx2.sinc}`: `.cur` and `.tmp` vectors reach
+  the packet's other instructions (80-N2040-54, 5.2), whose words come before the load. The end of a
+  packet runs FORWARD (the register takes the loaded value), EXEC (the vector instructions read and
+  compute) and RESTORE (a `.tmp` register takes back what it held), then the sections it had.
+  Re-apply with `scripts/sleigh/apply_hexagon_hvx_forwarding.py`, after the script above.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

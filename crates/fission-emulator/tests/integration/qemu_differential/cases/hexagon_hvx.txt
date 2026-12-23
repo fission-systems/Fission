@@ -546,3 +546,29 @@ vscatter_r4_m0_w2_w_h_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand
 vscatter_r4_m0_w2_w_h_acc_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); vscatter(r4,m0,v3:2.w).h+=v4
 if_q1_vscatter_r4_m0_v2_w_w_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); if (q1) vscatter(r4,m0,v2.w).w=v4
 if_q1_vscatter_r4_m0_v2_h_h_v4 vector: r6=#127; m0=r6; r4=##0x00ff00ff; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); if (q1) vscatter(r4,m0,v2.h).h=v4
+v0_tmp_vmem_r8_4_vmem_r8_5_v0_new vector: { v0.tmp=vmem(r8+#4); vmem(r8+#5)=v0.new }
+v0_cur_vmem_r8_4_vmem_r8_5_v0_new vector: { v0.cur=vmem(r8+#4); vmem(r8+#5)=v0.new }
+v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w_vmem_r8_5_v1_new vector: { v0.tmp=vmem(r8+#4); v1.w=vadd(v0.w,v2.w); vmem(r8+#5)=v1.new }
+v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w_vmem_r8_5_v1_new vector: { v0.cur=vmem(r8+#4); v1.w=vadd(v0.w,v2.w); vmem(r8+#5)=v1.new }
+v0_tmp_vmem_r8_4_vmem_r8_5_v0 vector: { v0.tmp=vmem(r8+#4); vmem(r8+#5)=v0 }
+v0_tmp_vmem_r8_4_if_p1_vmem_r8_5_v0 vector: { v0.tmp=vmem(r8+#4); if (p1) vmem(r8+#5)=v0 }
+v0_tmp_vmem_r8_4_if_q1_vmem_r8_5_v0 vector: { v0.tmp=vmem(r8+#4); if (q1) vmem(r8+#5)=v0 }
+v0_cur_vmem_r8_inc_2_vmem_r8_5_v0 vector: { v0.cur=vmem(r8++#2); vmem(r8+#5)=v0 }
+if_p1_v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { if (p1) v0.tmp=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+if_not_p1_v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { if (!p1) v0.tmp=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+if_not_p1_v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { if (!p1) v0.cur=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+if_p1_v0_tmp_vmem_r8_inc_2_v1_w_vadd_v0_w_v2_w vector: { if (p1) v0.tmp=vmem(r8++#2); v1.w=vadd(v0.w,v2.w) }
+if_p1_v0_cur_vmem_r8_inc_m0_v1_w_vadd_v0_w_v2_w vector: { if (p1) v0.cur=vmem(r8++m0); v1.w=vadd(v0.w,v2.w) }
+v0_tmp_vmem_r8_inc_2_v1_w_vadd_v0_w_v2_w vector: { v0.tmp=vmem(r8++#2); v1.w=vadd(v0.w,v2.w) }
+v0_cur_vmem_r8_inc_m0_v1_w_vadd_v0_w_v2_w vector: { v0.cur=vmem(r8++m0); v1.w=vadd(v0.w,v2.w) }
+v0_tmp_vmem_r8_4_v0_w_vadd_v0_w_v2_w vector: { v0.tmp=vmem(r8+#4); v0.w=vadd(v0.w,v2.w) }
+v0_tmp_vmem_r8_4_v1_w_vmpyi_v0_w_r1_h vector: { v0.tmp=vmem(r8+#4); v1.w+=vmpyi(v0.w,r1.h) }
+v0_tmp_vmem_r8_4_if_p1_v1_v0 vector: { v0.tmp=vmem(r8+#4); if (p1) v1=v0 }
+v0_tmp_vmem_r8_4_if_p1_w2_vcombine_v0_v4 vector: { v0.tmp=vmem(r8+#4); if (p1) v3:2=vcombine(v0,v4) }; v1:0=v3:2
+v0_tmp_vmem_r8_4_q1_vcmp_gt_v0_w_v2_w vector: { v0.tmp=vmem(r8+#4); q1=vcmp.gt(v0.w,v2.w) }; v0=vand(q1,r4)
+v0_tmp_vmem_r8_4_w2_w_vadd_w0_w_w4_w vector: { v0.tmp=vmem(r8+#4); v3:2.w=vadd(v1:0.w,v5:4.w) }; v1:0=v3:2
+v0_cur_vmem_r8_4_w2_w_vadd_w0_w_w4_w vector: { v0.cur=vmem(r8+#4); v3:2.w=vadd(v1:0.w,v5:4.w) }; v1:0=v3:2
+v0_cur_vmem_r8_4_v1_valign_v3_v0_r4_w4_uh_vmpy_v2_ub_r5_ub vector: { v0.cur=vmem(r8+#4); v1=valign(v3,v0,r4); v5:4.uh=vmpy(v2.ub,r5.ub) }
+v0_tmp_vmem_r8_4_v1_w_vadd_v2_w_v3_w_v2_w_vsub_v1_w_v0_w vector: { v0.tmp=vmem(r8+#4); v1.w=vadd(v2.w,v3.w); v2.w=vsub(v1.w,v0.w) }; v0=v2
+v0_tmp_v3_v1_w_vadd_v0_w_v2_w vector: { v0.tmp=v3; v1.w=vadd(v0.w,v2.w) }
+v1_v2_v2_v1 vector: { v1=v2; v2=v1 }; v0=v2

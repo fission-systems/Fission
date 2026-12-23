@@ -249,7 +249,8 @@ define context contextreg
     # xreg - tracks immext use required for Ns8 and Os8 new register tracking
     xreg         = (56,60) noflow #(keep) slot reduction count when identifying nreg assignment slot
 
-	unused2 	 = (61,63) noflow # Required to prevent field split across 32-bit integer boundary
+	tmpnew       = (61,61) noflow # the packet has a .tmp vector
+	unused2 	 = (62,63) noflow # Required to prevent field split across 32-bit integer boundary
 
   #--- end of auto-propogated packetBits ---
   
@@ -938,8 +939,10 @@ GetVNAltReg: is nregSlot=2 & packetOffset=3 & nreg2	                        [ nr
 # 1) register pair: if '1' .new corresponds to the other register in the aligned pair (GetVNAltReg)
 # 2) dual independent registers: Vx(0), Vy(1) use case (not yet supported)
 
-VNreg0002: vnreg_	is GetVNReg & vnreg_ & vnreg & nreg_0002lsb=0 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
-VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
+VNreg0002: vnreg_	is GetVNReg & vnreg_ & vnreg & nreg_0002lsb=0 & nreg_0002 & tmpnew=0 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
+VNreg0002: vnreg_	is GetVNReg & vnreg_ & vnreg & nreg_0002lsb=0 & nreg_0002 & tmpnew=1 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg_; }	
+VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 & tmpnew=0 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg; }	
+VNreg0002: vnreg_	is GetVNAltReg & vnreg_ & vnreg & nreg_0002lsb=1 & nreg_0002 & tmpnew=1 [ nregSlot = packetOffset - xreg - (nreg_0002 >> 1); ] { export vnreg_; }	
 
 #
 # General Instruction Set parse and execute packet and crossbuild constructors
