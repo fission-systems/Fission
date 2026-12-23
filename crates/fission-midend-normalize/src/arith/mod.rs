@@ -41,7 +41,7 @@ pub use flags_cond::{
 };
 pub use float_const::apply_float_constant_pass;
 pub use float_sign::apply_float_sign_pass;
-pub use ignore_nan::apply_ignore_nan_pass;
+pub use ignore_nan::{apply_ignore_nan_pass, fold_unordered_predicates};
 pub use or_compare::apply_or_compare_pass;
 pub use simplify_algebraic::{
     simplify_collect_mul_terms, simplify_distribute_common_factor, simplify_double_add,

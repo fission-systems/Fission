@@ -272,10 +272,16 @@ pub struct BinaryTargetFacts<'a> {
 /// Determine whether an ELF image is positively identified as Linux.
 ///
 /// `ELFOSABI_LINUX`/GNU is explicit. The SYSV (0) value is shared with
-/// bare-metal and other ELF images, so it is accepted only when the
-/// `.note.ABI-tag` section carries a GNU ABI tag whose OS is Linux (0).
-/// FreeBSD, OpenBSD, standalone/embedded and unknown ABI tags fail closed.
-pub fn elf_linux_os(data: &[u8], note_abi_tag: Option<&[u8]>) -> Option<&'static str> {
+/// bare-metal and other ELF images, so it needs further evidence. A
+/// `.note.ABI-tag` section decides when there is one: it must carry a GNU ABI
+/// tag whose OS is Linux (0), so FreeBSD, OpenBSD, standalone/embedded and
+/// unknown ABI tags fail closed. Shared libraries carry no such note; without
+/// one, a glibc symbol version (`GLIBC_…`) is accepted instead.
+pub fn elf_linux_os<'a>(
+    data: &[u8],
+    note_abi_tag: Option<&[u8]>,
+    symbol_versions: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
     if data.len() < 16 || &data[..4] != b"\x7fELF" {
         return None;
     }
@@ -286,9 +292,13 @@ pub fn elf_linux_os(data: &[u8], note_abi_tag: Option<&[u8]>) -> Option<&'static
     };
     match data[7] {
         3 => Some("linux"),
-        0 => note_abi_tag
-            .filter(|note| note_contains_gnu_linux_abi(note, little))
-            .map(|_| "linux"),
+        0 => match note_abi_tag {
+            Some(note) => note_contains_gnu_linux_abi(note, little),
+            None => symbol_versions
+                .into_iter()
+                .any(|version| version.starts_with("GLIBC_")),
+        }
+        .then_some("linux"),
         _ => None,
     }
 }

@@ -8967,6 +8967,129 @@ fn a_store_through_the_return_register_does_not_drop_the_return_value() {
     );
 }
 
+/// `ldr q0, [x0]; ldr q1, [x1]; fadd v0.2d, v0.2d, v1.2d; str q0, [x2]; ret`
+/// as SLEIGH lifts it, one `FloatAdd` per lane: the stored vector is also what
+/// `v0` holds at the `ret`, so the function returns a value.
+#[test]
+fn a_computed_vector_stored_and_left_in_the_return_register_is_returned() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let q0 = register(0x5000, 16);
+    let pc = register(0x0, 8);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::AArch64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    apply_preview_cspec(&mut options);
+    let load = |seq, out: Varnode, address| {
+        op(
+            seq,
+            PcodeOpcode::Load,
+            Some(out),
+            vec![constant_sized(3, 8), register(address, 8)],
+        )
+    };
+    let add = |seq, offset| {
+        op(
+            seq,
+            PcodeOpcode::FloatAdd,
+            Some(register(offset, 8)),
+            vec![register(offset, 8), register(offset + 0x20, 8)],
+        )
+    };
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            load(0, q0.clone(), 0x4000),
+            load(1, register(0x5020, 16), 0x4008),
+            add(2, 0x5000),
+            add(3, 0x5008),
+            op(
+                4,
+                PcodeOpcode::Store,
+                None,
+                vec![constant_sized(3, 8), register(0x4010, 8), q0],
+            ),
+            op(
+                5,
+                PcodeOpcode::Copy,
+                Some(pc.clone()),
+                vec![register(0x40f0, 8)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![pc]),
+        ],
+    )]);
+
+    let code = render_mlil_preview(&pcode, "store_vector", 0x1000, &options).expect("render");
+
+    assert!(
+        !code.contains("void store_vector("),
+        "the vector in v0 is the result:\n{code}"
+    );
+}
+
+/// `mov rax, rcx; mov ecx, edx; shl r8d, cl; mov [rax], r8d; ret` is a `void`
+/// Win64 store: `rax` only holds the address while `rcx` is the shift count.
+#[test]
+fn a_store_through_a_copy_of_the_first_argument_returns_nothing() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(0x00, 8);
+    let ecx = register(0x08, 4);
+    let edx = register(0x10, 4);
+    let rsp = register(0x20, 8);
+    let r8d = register(0x80, 4);
+    let ret_addr = register(0x288, 8);
+    let mut options = test_options();
+    apply_preview_cspec(&mut options);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![register(0x08, 8)],
+            ),
+            op(1, PcodeOpcode::Copy, Some(ecx.clone()), vec![edx]),
+            op(
+                2,
+                PcodeOpcode::IntLeft,
+                Some(r8d.clone()),
+                vec![r8d.clone(), ecx],
+            ),
+            op(
+                3,
+                PcodeOpcode::Store,
+                None,
+                vec![constant_sized(3, 4), rax, r8d],
+            ),
+            op(
+                4,
+                PcodeOpcode::Load,
+                Some(ret_addr.clone()),
+                vec![constant_sized(3, 8), rsp.clone()],
+            ),
+            op(
+                5,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![ret_addr]),
+        ],
+    )]);
+
+    let code = render_mlil_preview(&pcode, "shift_store", 0x1000, &options).expect("render");
+
+    assert!(
+        code.contains("void shift_store("),
+        "a store gives the function no result:\n{code}"
+    );
+}
+
 #[test]
 fn ppc64_entry_registers_resolve_toc_setup_operands() {
     let mut options = test_options();
