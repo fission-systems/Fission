@@ -52,6 +52,7 @@ change, and only `release-tag.yml` attaches the results to a release.
 | winget (Windows) | `FissionSystems.FissionCli*.yaml` | `cd.yml` windows-manifests: `winget validate` + portable layout | `microsoft/winget-pkgs` (0.8.0 submitted as microsoft/winget-pkgs#499421) | maintainer opens a PR |
 | Container | none (image) | `cd.yml` container: built and run per architecture | `ghcr.io/fission-systems/fission` | `release-tag.yml` container-image, when `FISSION_PUBLISH_GHCR` is `true` |
 | MCP bundle | `fission-mcp.mcpb` | `cd.yml` mcp-bundle: `mcpb validate`, then the bundled server lists its tools | Releases page (Claude Desktop and other MCPB clients); the official MCP Registry | [fission-mcp-registry](https://github.com/fission-systems/fission-mcp-registry) `publish.yml`, which pulls the latest release |
+| npm | archives | [npm-fission](https://github.com/fission-systems/npm-fission): installed and run on macOS, Linux and Windows | `npx -y @fission-systems/cli` | npm-fission `publish.yml` (trusted publishing) |
 
 ### cargo binstall
 
@@ -206,8 +207,6 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
 
 ## Not built
 
-**PyPI and npm wrappers.** Each archive is about 106 MB, past PyPI's default
-100 MB file limit, and an npm wrapper would download the same archive in a
-postinstall script. MCP clients that would launch Fission through `uvx` or
-`npx` install the MCP bundle above instead, or run `fission_cli mcp` from
-any channel in this table.
+**A PyPI wrapper.** MCP clients that launch servers with `uvx` can use the npm
+package, the MCP bundle above, or run `fission_cli mcp` from any channel in
+this table.
