@@ -1,5 +1,12 @@
 # Decompiler Change Proposal: unobserved internal return value becomes void
 
+> Scope narrowed before merge. The first implementation inferred on every
+> format and ISA. `verify` found three new divergences, and probes found that a
+> function called through its address (`adrp`+`add`), a caller reading only the
+> high half of a register pair, and a returned global read were all dropped.
+> Sections 3 and 5 describe the narrowed rule. The AArch64 and i686 rows in
+> section 1 are **no longer inferred**; no FreshBench gain is claimed.
+
 ## 1. Baseline Row Anchor
 
 - Binary: local FreshBench M1 sample set rows (910 rows, 904 scored; not the
@@ -53,15 +60,23 @@ Generalized rule:
 
 ```text
 For a non-import, non-export, non-thunk internal function A with no explicit
-return-type hint, build the binary xref database only if its disassembly and
-pointer-data coverage is complete. If every reference to A is a direct call
-xref (no data/jump/tail references), and every direct caller can be decoded
-from the call site into a complete CFG, prove that no path after the call reads
-a live ABI return carrier (integer or floating, including full-vector views of
-the float return slot) before it is overwritten, clobbered by another call, or
-control leaves the caller. Unknown paths, indirect branches, CallOther,
-decode gaps, exports, imports, thunks, missing/non-call xrefs, observed reads,
-and unresolved forwarding cycles all fail closed.
+return-type hint, drop A's return only when all of the following are shown:
+
+1. A has no caller the reference scan cannot list. The image is a linked x86-64
+   ELF with section headers, the disassembly and pointer-data coverage is
+   complete, every reference to A is a direct call xref, and A's address is not
+   held anywhere else: any data word at any alignment, a word in code, a
+   relocation value, or a table-relative 32-bit offset.
+2. A's whole body was decoded.
+3. A cannot return a value it read from memory outside its frame.
+4. No direct caller reads, after the call, any return register A may have left
+   a result in: the primary register, the float register, and the other
+   registers of the cspec's output list (RDX, XMM1, x87; r1; x1), before it is
+   overwritten, clobbered by another call, or control leaves the caller. A
+   result still live at the caller's `ret` is forwarded: the caller must pass
+   the same test.
+
+Anything not shown fails closed.
 
 When the hint is added, build_nir_type_context sets the existing
 `return_type_name = "void"` only if no return type was already supplied, and
@@ -69,32 +84,53 @@ refine_callee_summaries propagates `returns_void = true` to a callee prototype
 summary only when the binary context had no existing prototype summary.
 ```
 
+Why other formats and ISAs are excluded from condition 1: they form addresses in
+pieces (`adrp`+`add`, `lui`+`addiu`, `auipc`+`addi`, `lis`+`addi`, literal
+pools), relative to another base (GOTOFF, PE RVAs), or through fixup chains
+(Mach-O), and the reference scan records none of these. The fact is owned by
+`fission-static::analysis::xrefs::address_taken`.
+
 Carrier details:
 
-- Integer and floating ABI return carriers are tracked independently; overwriting the integer carrier does not hide a later read of a live float carrier.
-- Direct reads of a floating return carrier are treated as observed on every available float ABI slot, even if the callee body did not visibly produce a floating result (for example an optimized identity forwarding its entry argument).
-- Floating-return forwarding is possible when the decoded callee body touches the floating return slot (including vector views at that slot) or contains Call/CallInd/CallOther; incomplete decode keeps both carriers conservative.
-- A call result that reaches a caller `ret` with a live carrier is classified as forwarded; the resolver recurses through the caller's own callers with a cycle guard. Wrappers therefore are not mistaken for void, including a floating wrapper whose integer carrier is overwritten by its epilogue.
-- Caller windows are bounded (0x4000 bytes / 512 instructions) and decoded from the call site; missing successors, duplicate/ambiguous call ops, indirect branches, CallOther, or paths leaving the window return Unknown and fail closed.
-- Xref and decoded-window caches are process-wide and keyed by binary identity; the xref cache holds its lock across the one-per-binary build so parallel decompile workers do not each rebuild the whole-binary xref database.
+- The carriers are the default prototype's output registers from the cspec
+  (`fission_cspec::apply::return_output_registers`), with overlapping registers
+  merged, plus the x87 and full SSE registers on x86.
+- A carrier other than the primary one is watched when the callee writes it.
+  Every carrier is possible when the callee calls on, has an intrinsic, or
+  leaves without `ret` (tail or indirect jump). The float carrier is also
+  watched when the callee was not seen to write it (an identity function).
+- Condition 3 is a forward dataflow over the callee: a value loaded from a
+  non-frame address, or reloaded after such a value was spilled, must not reach
+  the primary or float register at a `ret`.
+- Caller windows are bounded (0x4000 bytes / 512 instructions) and decoded from
+  the call site; missing successors, ambiguous call ops, indirect branches,
+  CallOther, or paths leaving the window fail closed.
+- The reference facts and decoded windows are cached per binary.
 
 ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
 
-- [x] Production condition uses ABI return carriers from `RegisterNamer`, direct call xrefs, pcode CFG/value uses, and `return_type_name` hints rather than a function/address/binary/compiler guard.
+- [x] Production condition uses ABI return registers from the cspec, direct call xrefs, pcode CFG/value uses, and `return_type_name` hints rather than a function/address/binary/compiler guard. The one ISA condition states which images the reference scan can see completely; it is not a semantic rule per ISA.
 - [x] ISA-specific return carrier identity stays in `RegisterNamer` / cspec; no new per-ISA naming rule.
 - [x] Synthetic/unit tests cover a read call result, a killed/unused call result, overwritten/clobbered results, independent integer/float carriers, 16-byte vector views of the float return slot, a diamond CFG join, forwarded return, missing successor, indirect branch, and CallOther. CLI fixtures cover unused internal void results, integer forwarding, and floating forwarding through a wrapper whose epilogue restores the integer carrier.
 
 Comparable coverage:
 
-- Similar shape 1: AArch64 `iotx_mc_pub_wait_list_deinit` returning untouched `ptr` with caller ignoring `x0`.
-- Similar shape 2: i686 `print_effect_usage` returning branch-dependent scratch/call value with callers ignoring `eax`.
-- Synthetic invariant test: caller CFG call result read vs immediately overwritten vs returned/unknown, independent float carrier, vector slot width, diamond join, plus real CLI fixtures.
+- The corpus shapes in section 1 (AArch64, i686) are outside the narrowed rule.
+- Inside it: the x86-64 CLI fixture (`latch`) and the synthesized images in
+  `caller_returns::soundness_tests`.
 
 Residual conservatism/tradeoff:
 
-- A source-nonvoid internal function whose result is unobserved by every direct caller in the binary is intentionally printed `void` under this binary-level rule (the stripped binary has no source prototype to distinguish it). In the local sample this is 2 rows; both are GED-neutral in the final run.
-- Because the heuristic is conservative on floating carriers, a source-void function whose body contains calls may stay value-returning when a caller path leaves the float carrier untouched and reaches a `ret` after overwriting the integer carrier. In the local sample this leaves the `print_effect_usage` anchor as `int` while fixing `iotx_mc_pub_wait_list_deinit` and 32 other source-void rows.
-- An optimized leaf returning its unmodified floating argument without touching the float carrier is not provable from the body alone; direct reads of the carrier are still caught, but a forwarding wrapper whose own path overwrites the integer carrier could hide it. This is left fail-safe only as far as direct read evidence permits; it does not fabricate a value return.
+- A source-nonvoid internal function whose result is unobserved by every direct
+  caller is printed `void` under this binary-level rule (a stripped binary has
+  no source prototype to tell them apart).
+- Coverage is small: in practice leaf functions of x86-64 ELF programs. A callee
+  that calls on usually keeps its return, because `RDX`, `XMM0` or x87 stay live
+  in some caller up to a `ret` whose own callers cannot be listed.
+- A void function that ends with a loaded value in `RAX` or `XMM0` (`*dst =
+  *src`), or that has a stack canary, keeps its fabricated return.
+- Not checked: a preceding function falling through into A, and x86-64 large
+  code model PIC, which forms addresses as GOT-relative offsets.
 
 ## 4. Risk And Ownership Check
 
@@ -114,7 +150,7 @@ Residual conservatism/tradeoff:
 - Possible interaction with existing normalize/structuring/materialize passes:
   only functions with no explicit return hint and all direct caller sites proven not to observe the result gain the void hint; function bodies are handled by existing `drop_return_values`. Callers whose call prototype summary already has a prototype preserve it and only gain `returns_void = true` when no stronger prototype was present.
 - New or changed owner-to-owner dependency:
-  - [x] None (use existing `fission-static` xrefs and `fission-pcode` decode/register model already used by `facts.rs`)
+  - [x] No new crate dependency: `fission-static` gains the address-visibility fact beside its xref scan, `fission-cspec` the return-output-register list, and `fission-pcode` re-exports the `fission-pcode-ir` space numbering.
   - [ ] Existing migration debt only
   - [ ] New dependency justified below:
 - Telemetry impact, if any: none; no new metric.
@@ -122,37 +158,32 @@ Residual conservatism/tradeoff:
 
 ## 5. Validation Matrix
 
-- [x] Targeted invariant unit tests:
-  - Command: `cargo test -p fission-decompiler --lib --locked caller_returns`
-  - Result: 6 passed (`call_result_read_before_overwrite_is_observed`, `overwritten_or_clobber_after_call_is_unobserved`, `overwriting_one_return_carrier_keeps_the_other_live`, `full_vector_view_of_float_return_slot_is_tracked`, `diamond_join_with_dead_result_is_unobserved`, `live_result_at_return_is_forwarded_and_successor_read_is_observed`).
-- [x] Targeted CLI fixtures:
-  - Command: `cargo nextest run -p fission-cli --test integration --locked -E 'test(decomp_void_unobserved_return_cli)'`
-  - Result: 2 passed. Fixtures: `crates/fission-loader/fixtures/void_unobserved_return.{c,elf}`, `crates/fission-loader/fixtures/float_forwarded_return.{c,elf}`; test module `crates/fission-cli/tests/integration/decomp_void_unobserved_return_cli.rs`.
-  - Negative control 1: temporarily disabling the `build_nir_type_context` hint made `unobserved_internal_void_result_and_forwarded_value_are_separated` fail with `latch` printed as `int latch(int param_1)` returning fabricated values; restoring the hook passed 2/2.
-  - Negative control 2: temporarily reverting floating-carrier call tracking/read observation (so the callee mask excluded calls and only tracked float when the mask allowed forwarding) made `floating_return_forwarded_through_a_wrapper_is_not_marked_void` fail with `void helper_float(void) { ... return; }`; restoring passed 2/2.
-- [x] Crate-level gates:
-  - Command: `cargo nextest run -p fission-decompiler --lib --locked`
-  - Result: 211 passed, 0 skipped.
-  - Command: `cargo nextest run -p fission-cli --test integration --locked -E 'test(/decomp_/)'`
-  - Result: 46 passed (includes the 2 new tests).
-  - Command: `cargo test -p fission-pcode --lib --locked return_value_paths`
-  - Result: 7 passed.
-  - Note: plain `cargo test -p fission-decompiler --lib --locked` hit the existing parallel global-state test race between `orchestration::worker::tests::a_worker_with_a_runtime_artifact_failure_answers_failure_and_carries_it` and `the_supervisor_records_a_worker_runtime_artifact_failure` (210 passed, 1 failed); the failing test passes alone and the full crate passes under nextest.
-- [x] Lint/format/audits:
-  - `cargo fmt --all -- --check` passed.
-  - `cargo clippy -p fission-decompiler -p fission-cli --locked -- -D warnings -A clippy::style -A clippy::complexity` passed.
-  - `python3 scripts/audit/nir_boundary_scan.py --root .`: 0 violations, 83 existing migration debt.
-  - `bash scripts/check/pass_gate_patterns.sh`, `bash scripts/check/owner_boundaries.sh`, `python3 scripts/check/phase_spec_anchors.py` (51 anchors match), `python3 scripts/check/repo_layout.py`, `python3 scripts/test/no_benchmark_fixture_refs_in_crates.py` passed.
-- [x] Focused benchmark rows:
-  - `iotx_mc_pub_wait_list_deinit` `0x21954`: `long long *` with fabricated `return ptr;` became `void` with dropped returns.
-  - `print_effect_usage` `0xac90`: remains `int` under the conservative floating-carrier rule (documented tradeoff above); no regression relative to baseline output.
-- [x] Smoke/automation sample (local only; not a ranking):
-  - Command: local FreshBench M1 sample run (48 binaries, 910 rows) with `quick-release` `fission_cli`, compared to local baseline `latest-sample-run`.
-  - Baseline: scored 904/904, GED perfect 181, mean GED 65.1162, median 12.00; `return_right_false` 467, `types.perfect` 276, `params_output` 2526 / `params_right` 1372, `locals_output` 60878; decompile 41.8s.
-  - Final (`entryvoid-pr-sample-run`): scored 904/904, GED perfect 190, mean GED 64.9823, median 12.00; `return_right_false` 436, `types.perfect` 276, `params_output` 2526 / `params_right` 1372, `locals_output` 60858; decompile 37.2s, scoring 7.5s (local run timing includes machine variance; an earlier draft that rebuilt xrefs per worker measured 56.6s, fixed by holding the xref cache lock across the one-per-binary build).
-  - Changed rows vs baseline: 40 total. 33 source-`void` rows became `void`; 2 source-nonvoid rows became `void` (`avr_vcd_input_parse_line` GED 62 -> 62, `ss_cpy_erase_u` GED 0 -> 0; both internal, results unobserved); 5 other rows changed only through caller call-summary propagation with unchanged own return classification and unchanged GED (`MQTTSubscribe`, `ConsInit`, `main`, `data_available_for_stream`, `mk_http_session_remove`).
-- [x] Boundary audit, if a new pass/helper/dependency was added:
-  - `python3 scripts/audit/nir_boundary_scan.py --root .`: no new violations; no new dependency.
+- [x] Targeted invariant tests:
+  - Command: `cargo nextest run -p fission-decompiler -p fission-static -p fission-cspec`
+  - Result: 627 passed, 1 skipped.
+  - `caller_returns` unit tests cover the caller walk, including the other half
+    of a register pair on x86-64, x86-32, ARM32 and AArch64.
+  - `caller_returns::soundness_tests` synthesizes one image per hazard: an
+    address in unaligned data, a table-relative address, an `adrp`+`add`
+    address, a caller reading `RDX`, a returned global read, and a tail jump
+    that leaves a result in `XMM0`, plus a positive case.
+  - Negative control: with the first implementation's `caller_returns.rs` and the
+    same tests, the six hazard tests fail at their hazard assertion and the
+    positive case passes.
+- [x] CLI fixtures:
+  - Command: `cargo nextest run -p fission-cli --test integration -E 'test(/decomp_/)'`
+  - Result: 50 passed. Fixtures: `crates/fission-loader/fixtures/void_unobserved_return.{c,elf}`
+    and `float_forwarded_return.{c,elf}`.
+- [x] Lint/format/audits: `cargo fmt --all --check`, clippy on the four touched
+  crates with `-D warnings -A clippy::style -A clippy::complexity`,
+  `pass_gate_patterns.sh`, `owner_boundaries.sh`, `phase_spec_anchors.py`,
+  `repo_layout.py`, `no_benchmark_fixture_refs_in_crates.py`.
+- [x] `verify`: the three rows the first implementation made diverge (a `void`
+  `say`, `touch` and a `free` wrapper in the gate's fixtures) are no longer
+  inferred and print the same as before this change. The baseline is unchanged.
+- [ ] FreshBench: not re-measured after the narrowing. The first implementation's
+  sample run does not describe this rule, and no improvement is claimed.
+- [x] Boundary audit: no new crate dependency.
 
 ## 6. AI Review / Prompt Firewall
 
