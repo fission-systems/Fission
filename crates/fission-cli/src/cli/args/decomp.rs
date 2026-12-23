@@ -61,12 +61,14 @@ pub struct DecompArgs {
     #[arg(long)]
     pub include_nonuser_functions: bool,
 
-    /// Language to print the code in: c (default), go, rust or python. Every
-    /// language prints the same structured tree, so statements and their
-    /// order are the same; only the syntax differs. JSON rows in a language
-    /// other than C carry `code_language`. Python imports `fission_rt`
-    /// (`fission_cli runtime python`).
-    #[arg(long = "lang", value_name = "LANG", value_parser = ["c", "go", "rust", "python"], default_value = "c")]
+    /// Language to print the code in: c (default), go, rust, python or
+    /// llvm-ir (experimental textual LLVM IR, ADR 0037). Every language
+    /// prints the same structured tree, so statements and their order are the
+    /// same; only the syntax differs. JSON rows in a language other than C
+    /// carry `code_language`. Python imports `fission_rt` (`fission_cli
+    /// runtime python`); `llvm-ir` is a syntax-only view, not a
+    /// semantic-equivalence claim.
+    #[arg(long = "lang", value_name = "LANG", value_parser = ["c", "go", "rust", "python", "llvm-ir"], default_value = "c")]
     pub lang: String,
 
     /// Also emit the mutable PreHIR body captured before structuring.
