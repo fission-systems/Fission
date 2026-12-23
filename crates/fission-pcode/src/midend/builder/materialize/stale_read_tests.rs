@@ -11,6 +11,7 @@ use super::split_join_tests::{
 };
 use super::*;
 use crate::midend::builder::materialize::test_support::{constant, op, test_options, varnode};
+use crate::midend::builder::state::WholeGraph;
 
 fn rdx() -> Varnode {
     register(0x10)
@@ -229,7 +230,8 @@ fn a_function_that_returns_nothing_gets_no_variable_for_its_exit_register() {
         ..Default::default()
     };
     let is_repaired = |context| {
-        let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, context);
+        let mut builder =
+            PreviewBuilder::new_with_binary(&pcode, &options, None, context, WholeGraph::No);
         builder.build_hir("fixture", 0x1000).expect("body");
         builder.join_web.stale_reads.carriers().next().is_some()
     };

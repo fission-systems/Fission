@@ -9,6 +9,7 @@ use super::*;
 use crate::PcodeBasicBlock;
 use crate::midend::builder::join_web::{JoinWeb, JoinWebDecline};
 use crate::midend::builder::materialize::test_support::test_options;
+use crate::midend::builder::state::WholeGraph;
 use crate::midend::builder::telemetry::MaterializationTelemetry;
 use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 
@@ -302,7 +303,7 @@ fn built(pcode: &PcodeFunction) -> PreviewBuilder<'static> {
     // struct per test keeps the borrow simple.
     let options: &'static MlilPreviewOptions = Box::leak(Box::new(options()));
     let pcode: &'static PcodeFunction = Box::leak(Box::new(pcode.clone()));
-    let mut builder = PreviewBuilder::new_with_binary(pcode, options, None, None);
+    let mut builder = PreviewBuilder::new_with_binary(pcode, options, None, None, WholeGraph::No);
     // The first lowering only: the detector is observed before any rebuild.
     builder.build_hir_pass("join_web", 0x1000).expect("build");
     builder

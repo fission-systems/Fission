@@ -5,8 +5,6 @@ use std::cell::RefCell;
 pub(super) type BuilderCacheMap<K, V> = rustc_hash::FxHashMap<K, V>;
 pub(super) type BuilderCacheSet<T> = rustc_hash::FxHashSet<T>;
 
-/// One logged change to a register parameter's width evidence and binding
-/// type; see `PreviewBuilder::register_param_width_undo`.
 /// What became of a build on the graph with its irreducible edges in place.
 /// Only FCS structures such a graph, so a build it declines is thrown away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +15,8 @@ pub(crate) enum WholeGraph {
     Structured,
 }
 
+/// One logged change to a register parameter's width evidence and binding
+/// type; see `PreviewBuilder::register_param_width_undo`.
 #[derive(Debug, Clone)]
 pub(crate) struct RegisterParamWidthUndo {
     pub(crate) param_index: usize,

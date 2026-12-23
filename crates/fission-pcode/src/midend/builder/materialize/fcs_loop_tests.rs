@@ -306,7 +306,8 @@ fn the_values_a_round_ends_with_matter() {
 fn a_cycle_entered_twice_is_structured_without_splitting_blocks() {
     let pcode = function(entered_twice());
     let options = test_options();
-    let mut builder = PreviewBuilder::on_whole_graph(&pcode, &options, None, None);
+    let mut builder =
+        PreviewBuilder::new_with_binary(&pcode, &options, None, None, WholeGraph::Wanted);
     let body = builder.build_hir("f", 0x1000).expect("a body").body;
     assert_eq!(builder.whole_graph, WholeGraph::Structured);
     assert!(builder.virtual_block_map.is_empty());

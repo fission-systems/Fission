@@ -1,5 +1,6 @@
 use crate::midend::builder::state::WholeGraph;
 use crate::midend::ir::MlilPreviewError;
+use crate::midend::pass::whole_graph::commit_unsplit_by_fcs;
 use crate::midend::pass::{AnalysisStore, InvariantBasis, NirFunc, NirPass, PassResult};
 use crate::midend::structuring::irreducible::{compute_fas_virtual_gotos, compute_node_splits};
 use fission_midend_core::ir::{IrInvariant, IrInvariantSet, PassContract};
@@ -169,10 +170,7 @@ impl NirPass for IrreducibleReductionPass {
         let force_linear = !matches!(admission, StructuringAdmissionReason::GraphCollapse);
 
         if ir.builder.whole_graph == WholeGraph::Wanted {
-            return commit_unsplit_by_fcs(ir)
-                .inspect_err(|why| report_whole_graph(diag, why))
-                .inspect(|()| report_whole_graph(diag, "committed"))
-                .map(|()| PassResult::Changed);
+            return commit_unsplit_by_fcs(ir).map(|()| PassResult::Changed);
         }
 
         let mut changed = false;
@@ -224,39 +222,6 @@ impl NirPass for IrreducibleReductionPass {
     }
 }
 
-/// Whether FCS gets irreducible functions as they are, in front of node
-/// splitting: research runs that force it only. FCS cuts the edges it cannot
-/// nest itself and copies no block (ADR 0038, stage 3).
-pub(crate) fn fcs_takes_whole_graphs() -> bool {
-    forced_driver().is_some_and(|want| want.eq_ignore_ascii_case("FCS"))
-        && fission_midend_structuring::fcs::host::fcs_driver_enabled()
-}
-
-fn report_whole_graph(diag: bool, taken: &str) {
-    if diag {
-        eprintln!("[DIAG] FCS on the whole graph: {taken}");
-    }
-}
-
-/// Structure the whole graph by FCS. The other drivers need a reducible one,
-/// so there is nothing to go on with when FCS declines.
-fn commit_unsplit_by_fcs(ir: &mut NirFunc<'_, '_>) -> Result<(), String> {
-    use fission_midend_structuring::fcs::host::{
-        HostConfig, HostOutcome, structure_by_fcs_detailed,
-    };
-    let config = HostConfig::default();
-    let outcome = structure_by_fcs_detailed(ir.builder, &config).map_err(|e| e.to_string())?;
-    let HostOutcome::Emitted { body, .. } = outcome else {
-        return Err(outcome.reason().to_owned());
-    };
-    let protected = ir.builder.lsda_landing_pad_labels();
-    let body = crate::midend::structuring::finalize_structured_body(&protected, body);
-    ir.set_structured_body(body);
-    ir.builder.block_layout = BlockLayout::Decided;
-    ir.builder.whole_graph = WholeGraph::Structured;
-    Ok(())
-}
-
 /// Offer each opt-in driver a chance to beat `baseline`, keeping it unless one
 /// strictly wins.
 ///
@@ -299,7 +264,7 @@ fn oracle_enabled(env_present: bool) -> bool {
 /// may intentionally produce worse output** -- measured, forcing DREAM took
 /// `user_name` from GED 3 to 35. It is therefore refused unless the oracle is
 /// also on, so no single misplaced variable can put it on a production run.
-fn forced_driver() -> Option<String> {
+pub(super) fn forced_driver() -> Option<String> {
     forced_driver_from(oracle_mode(), std::env::var(FORCE_VAR).ok())
 }
 

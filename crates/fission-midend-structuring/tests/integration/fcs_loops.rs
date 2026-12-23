@@ -260,9 +260,9 @@ fn assert_shape(terms: &[Term], want: &str) {
     assert!(follows(&cfg, &stmts, 64), "{want}");
 }
 
-/// Loops, each with the shape it has to take.
+/// One loop, with the shape it has to take.
 #[test]
-fn loops_take_these_shapes() {
+fn a_loop_takes_these_shapes() {
     // A loop tested at the top.
     assert_shape(
         &[
@@ -322,6 +322,11 @@ fn loops_take_these_shapes() {
         ],
         "0 loop(1 if!(break) 2 if(3 break) 4) 5 return",
     );
+}
+
+/// The same with a loop in a loop.
+#[test]
+fn nested_loops_take_these_shapes() {
     // The inner loop's `break` goes on with the outer round.
     assert_shape(
         &[
