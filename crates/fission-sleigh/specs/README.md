@@ -153,6 +153,8 @@ and logged here.
 | 2026-12-22 | `MIPS/*` (6) | `clz`/`clo` count the low word, `drotrv`, FP condition codes 1-7, `c.ueq`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_mips_word_count_and_fcc.py` |
 | 2026-12-22 | `RISCV/*` (3), `Loongarch/*` (4), `PowerPC/ppc_*` (18), `MIPS/*` (6) | Fused multiply-add rounds once, RISC-V singles are NaN-boxed, float to integral rounds by the mode the manual names; control: no digest outside these 31 moved | `apply_fused_multiply_add_and_rounding.py` |
 | 2026-12-22 | `Hexagon/hexagon` | The scalar core computes with the extended p-code operations instead of a user operation an instruction, and the wrong lifts that QEMU showed are fixed; control: no other digest moved | `apply_hexagon_lane_operations.py` |
+| 2026-12-22 | `PowerPC/ppc_*` (18) | AltiVec computes with the extended p-code operations instead of a user operation an instruction, with the wrong ones fixed; control: no other digest moved | `apply_powerpc_altivec_operations.py` |
+| 2026-12-22 | `PowerPC/ppc_*` (18) | The same for VSX and the ISA 2.05 to 3.0 instructions, which the two 64-bit default languages now decode; control: no other digest moved | `apply_powerpc_vsx_operations.py` |
 | 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
 
 ## Local deviations from upstream Ghidra 12.2
@@ -638,6 +640,16 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   available. Not changed: `decbin`, `sfrecipa`, `sfinvsqrta`, `sffixup*`, the `:scale` products,
   `dfmpy{fix,ll,lh,hh}`, circular addressing, USR.OVF of vector saturation, and HVX. Re-apply with
   `scripts/sleigh/apply_hexagon_lane_operations.py`.
+- `PowerPC/{altivec,vsx,ppc_isa,FPRC,ppc_common,ppc_instructions}.sinc`, `ppc_64_{be,le}.slaspec` and
+  the new `ppc_lanes.sinc`: AltiVec, VSX and the instructions since ISA 2.05 are p-code with Fission's
+  extended operations (ADR 0036), and the 64-bit default languages, which every ppc64 ELF file loads
+  as, decode VSX and those instructions. The scripts list what computed something else before.
+  Checked against QEMU 8.2.2 in both byte orders (`qemu_differential::ppc64le`, `ppc64`) and, where
+  the two differ, against the Power ISA 2.07 B; the ISA 3.0 instructions against QEMU only.
+  Their encodings agree with llvm-mc and objdump (`decode_differential`), except the lines in its
+  baseline: 213 `ppc64be rejects` lines are gone. Not changed: AES and decimal instructions, estimates, quad precision, `l[x]vl`/`st[x]vl`, and FPSCR and
+  VSCR. Re-apply with `scripts/sleigh/apply_powerpc_altivec_operations.py`, then
+  `apply_powerpc_vsx_operations.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

@@ -4,8 +4,8 @@
 //! Every row failed before the spec fix it names (`scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`,
 //! `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_loongarch_fma_sc_bytepick.py`,
 //! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`,
-//! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`) or pins a
-//! neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
+//! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`,
+//! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`) or pins a neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
 //! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon}` 8.2.2. Hexagon's are worked out by
 //! hand from the V68 instruction names and have QEMU as their only reference.
@@ -155,6 +155,11 @@ const PPC: Isa = Isa {
     cases: PPC_CASES,
 };
 
+const PPC_VECTOR: Isa = Isa {
+    cases: PPC_VECTOR_CASES,
+    ..PPC
+};
+
 const MIPS: Isa = Isa {
     language: "MIPS:BE:64:default",
     big_endian: true,
@@ -194,6 +199,11 @@ fn loongarch_fused_multiply_store_conditional_and_byte_pick() {
 #[test]
 fn powerpc_reservations_xer_and_byte_reverse() {
     check(&PPC);
+}
+
+#[test]
+fn powerpc_vectors_out_of_extended_operations() {
+    check(&PPC_VECTOR);
 }
 
 #[test]
@@ -1748,5 +1758,472 @@ const HEXAGON_CASES: &[Case] = &[
         regs: &[("R2", 0x7fc00000)],
         mem: 0x0,
         out: ("R0", 0xffffffff),
+    },
+];
+
+/// AltiVec, VSX and the instructions of ISA 2.05 to 3.0. A row puts its operands in v2 to v5.
+const PPC_VECTOR_CASES: &[Case] = &[
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 36, 8, 9; vperm 5, 2, 3, 4; mfvsrd 3, 37
+    Case {
+        name: "vperm_numbers_bytes_from_the_left",
+        code: "672b447c673b667c674b887c2b19a2106700a37c",
+        regs: &[
+            ("r4", 0x11223344556677),
+            ("r5", 0x8899aabbccddeeff),
+            ("r6", 0x1011121314151617),
+            ("r7", 0x18191a1b1c1d1e1f),
+            ("r8", 0x1f100f07180801),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1f10ff77188811),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vadduhm 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vadduhm_drops_each_carry",
+        code: "672b447c673b667c4018a2106700a37c",
+        regs: &[
+            ("r4", 0xffff000180007fff),
+            ("r5", 0x0),
+            ("r6", 0x1000180000001),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x200008000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vaddubs 5, 2, 3; mfvsrld 3, 37
+    Case {
+        name: "vaddubs_saturates_each_byte",
+        code: "672b447c673b667c001aa2106702a37c",
+        regs: &[
+            ("r4", 0x0),
+            ("r5", 0xf001807fff000102),
+            ("r6", 0x0),
+            ("r7", 0x2001807f01000304),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xff02fffeff000406),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vpkswss 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vpkswss_packs_the_first_operand_left",
+        code: "672b447c673b667cce19a2106700a37c",
+        regs: &[
+            ("r4", 0x1000000000002),
+            ("r5", 0xffff7ffffffffffe),
+            ("r6", 0x0),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7fff00028000fffe),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vmulesh 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vmulesh_takes_the_left_halves",
+        code: "672b447c673b667c481ba2106700a37c",
+        regs: &[
+            ("r4", 0xffff000200030004),
+            ("r5", 0x0),
+            ("r6", 0x5000600070008),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xfffffffb00000015),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vsrah 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vsrah_counts_in_each_lane",
+        code: "672b447c673b667c441ba2106700a37c",
+        regs: &[
+            ("r4", 0x8000800080007fff),
+            ("r5", 0x0),
+            ("r6", 0x1000f00100013),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc000ffff80000fff),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vcmpequw. 5, 2, 3; mfocrf 3, 2
+    Case {
+        name: "vcmpequw_record_sets_all_and_none",
+        code: "672b447c673b667c861ca2102620707c",
+        regs: &[("r4", 0x1), ("r5", 0x2), ("r6", 0x1), ("r7", 0x2)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x80),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vcmpequw. 5, 2, 3; mfocrf 3, 2
+    Case {
+        name: "vcmpequw_record_of_some_is_zero",
+        code: "672b447c673b667c861ca2102620707c",
+        regs: &[("r4", 0x1), ("r5", 0x2), ("r6", 0x1), ("r7", 0x3)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x0),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vclzw 5, 2; vpopcntw 5, 5; mfvsrd 3, 37
+    Case {
+        name: "vclzw_and_vpopcntw",
+        code: "672b447c673b667c8217a010832fa0106700a37c",
+        regs: &[
+            ("r4", 0xff000000000000),
+            ("r5", 0x0),
+            ("r6", 0x0),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x100000001),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; vbpermq 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vbpermq_gathers_bits",
+        code: "672b447c673b667c4c1da2106700a37c",
+        regs: &[
+            ("r4", 0x8000000000000000),
+            ("r5", 0x1),
+            ("r6", 0x7f010203040506),
+            ("r7", 0x80ff000000000000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc03f),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 36, 8, 9; vmaddfp 5, 2, 3, 4; mfvsrd 3, 37
+    Case {
+        name: "vmaddfp_rounds_once",
+        code: "672b447c673b667c674b887cee20a2106700a37c",
+        regs: &[
+            ("r4", 0x3f8000013f800000),
+            ("r5", 0x0),
+            ("r6", 0x3f80000140000000),
+            ("r7", 0x0),
+            ("r8", 0xbf8000023f800000),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x2880000040400000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xsadddp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsadddp_adds_the_left_doublewords",
+        code: "672b447c673b667c0719a2f06700a37c",
+        regs: &[
+            ("r4", 0x3ff0000000000000),
+            ("r5", 0x0),
+            ("r6", 0x4000000000000000),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4008000000000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 37, 8, 9; xsmaddadp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsmaddadp_adds_the_target",
+        code: "672b447c673b667c674ba87c0f19a2f06700a37c",
+        regs: &[
+            ("r4", 0x4000000000000000),
+            ("r5", 0x0),
+            ("r6", 0x4008000000000000),
+            ("r7", 0x0),
+            ("r8", 0x3ff0000000000000),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x401c000000000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 37, 8, 9; xsmaddmdp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsmaddmdp_multiplies_by_the_target",
+        code: "672b447c673b667c674ba87c4f19a2f06700a37c",
+        regs: &[
+            ("r4", 0x4000000000000000),
+            ("r5", 0x0),
+            ("r6", 0x4008000000000000),
+            ("r7", 0x0),
+            ("r8", 0x3ff0000000000000),
+            ("r9", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4014000000000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xsmaxdp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xsmaxdp_prefers_a_number_to_a_quiet_nan",
+        code: "672b447c673b667c071da2f06700a37c",
+        regs: &[
+            ("r4", 0x7ff8000000000000),
+            ("r5", 0x0),
+            ("r6", 0x3ff0000000000000),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x3ff0000000000000),
+    },
+    // mtvsrdd 34, 4, 5; xsrdpi 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xsrdpi_rounds_a_half_away_from_zero",
+        code: "672b447c2711a0f06700a37c",
+        regs: &[("r4", 0xc004000000000000), ("r5", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc008000000000000),
+    },
+    // mtvsrdd 34, 4, 5; xscvdpuxds 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xscvdpuxds_keeps_the_upper_half_of_the_range",
+        code: "672b447c2315a0f06700a37c",
+        regs: &[("r4", 0x43e8000000000000), ("r5", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc000000000000000),
+    },
+    // mtvsrdd 34, 4, 5; xvcvspsxws 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xvcvspsxws_saturates",
+        code: "672b447c6312a0f06700a37c",
+        regs: &[("r4", 0x4f000000ffc00000), ("r5", 0x0)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7fffffff80000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xvcmpgtsp 37, 34, 35; mfvsrd 3, 37
+    Case {
+        name: "xvcmpgtsp_gives_masks",
+        code: "672b447c673b667c5f1aa2f06700a37c",
+        regs: &[
+            ("r4", 0x400000007fc00000),
+            ("r5", 0x0),
+            ("r6", 0x3f8000003f800000),
+            ("r7", 0x0),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xffffffff00000000),
+    },
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; xxpermdi 37, 34, 35, 2; mfvsrld 3, 37
+    Case {
+        name: "xxpermdi_takes_right_and_left",
+        code: "672b447c673b667c571aa2f06702a37c",
+        regs: &[("r4", 0x1), ("r5", 0x2), ("r6", 0x3), ("r7", 0x4)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x3),
+    },
+    // mtvsrdd 34, 4, 5; xxspltw 37, 34, 1; mfvsrd 3, 37
+    Case {
+        name: "xxspltw_numbers_words_from_the_left",
+        code: "672b447c9312a1f06700a37c",
+        regs: &[("r4", 0x11223344556677), ("r5", 0x8899aabbccddeeff)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4455667744556677),
+    },
+    // mtvsrdd 34, 4, 5; xxbrd 37, 34; mfvsrd 3, 37
+    Case {
+        name: "xxbrd_reverses_bytes",
+        code: "672b447c6f17b7f06700a37c",
+        regs: &[("r4", 0x11223344556677), ("r5", 0x8899aabbccddeeff)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7766554433221100),
+    },
+    // li 4, 0; lis 5, 0; ori 5, 5, 0x8000; lxvw4x 37, 0, 5; mfvsrd 3, 37
+    Case {
+        name: "lxvw4x_puts_the_first_word_left",
+        code: "000080380000a03c0080a560192ea07c6700a37c",
+        regs: &[],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x5566778811223344),
+    },
+    // mtvsrdd 34, 4, 5; stxvw4x 34, 0, 8; ld 3, 0(8)
+    Case {
+        name: "stxvw4x_stores_the_left_word_first",
+        code: "672b447c1947407c000068e8",
+        regs: &[
+            ("r4", 0x11223344556677),
+            ("r5", 0x8899aabbccddeeff),
+            ("r8", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x4455667700112233),
+    },
+    // mtvsrdd 34, 4, 5; stxsdx 34, 0, 8; ld 3, 0(8)
+    Case {
+        name: "stxsdx_stores_the_left_doubleword",
+        code: "672b447c9945407c000068e8",
+        regs: &[
+            ("r4", 0x11223344556677),
+            ("r5", 0x8899aabbccddeeff),
+            ("r8", 0x8000),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x11223344556677),
+    },
+    // divweu 3, 4, 5
+    Case {
+        name: "divweu_shifts_the_dividend",
+        code: "162b647c",
+        regs: &[("r4", 0x1), ("r5", 0x3)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x55555555),
+    },
+    // divde 3, 4, 5
+    Case {
+        name: "divde_shifts_the_dividend",
+        code: "522b647c",
+        regs: &[("r4", 0xffffffffffffffff), ("r5", 0x4)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc000000000000000),
+    },
+    // popcntb 3, 4
+    Case {
+        name: "popcntb_counts_each_byte",
+        code: "f400837c",
+        regs: &[("r4", 0xff017f0080000003)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x801070001000002),
+    },
+    // prtyw 3, 4
+    Case {
+        name: "prtyw_uses_the_low_bit_of_each_byte",
+        code: "3401837c",
+        regs: &[("r4", 0x101010001000100)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x100000000),
+    },
+    // cmpb 3, 4, 5
+    Case {
+        name: "cmpb_marks_equal_bytes",
+        code: "f82b837c",
+        regs: &[("r4", 0x1122334455667788), ("r5", 0x1100330055007700)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xff00ff00ff00ff00),
+    },
+    // bpermd 3, 4, 5
+    Case {
+        name: "bpermd_numbers_bits_from_the_left",
+        code: "f829837c",
+        regs: &[("r4", 0x3f0140ff000208), ("r5", 0xa000000000000001)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xc6),
+    },
+    // cnttzw 3, 4
+    Case {
+        name: "cnttzw_looks_at_a_word",
+        code: "3404837c",
+        regs: &[("r4", 0x100000000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x20),
+    },
+    // addg6s 3, 4, 5
+    Case {
+        name: "addg6s_marks_digits_that_do_not_carry",
+        code: "9428647c",
+        regs: &[("r4", 0x19), ("r5", 0x9)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x6666666666666660),
+    },
+    // ldbrx 3, 0, 4
+    Case {
+        name: "ldbrx_reverses_a_doubleword",
+        code: "2824607c",
+        regs: &[("r4", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x8877665544332211),
+    },
+    // lbarx 3, 4, 5; mr 3, 4
+    Case {
+        name: "lbarx_leaves_the_base_register",
+        code: "6828647c7823837c",
+        regs: &[("r4", 0x7ff8), ("r5", 0x8)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x7ff8),
+    },
+    // stbcx. 4, 0, 5; ld 3, 0(5)
+    Case {
+        name: "stbcx_without_a_reservation_stores_nothing",
+        code: "6d2d807c000065e8",
+        regs: &[("r4", 0x0), ("r5", 0x8000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1122334455667788),
+    },
+    // sradi. 4, 4, 1; mfocrf 3, 128
+    Case {
+        name: "sradi_record_sets_cr0",
+        code: "750e847c2600787c",
+        regs: &[("r4", 0x2)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x40000000),
+    },
+    // cmpdi 7, 4, 5; cmpdi 0, 4, 0; setb 3, 7
+    Case {
+        name: "setb_reads_the_field_it_names",
+        code: "0500a42f0000242c00017c7c",
+        regs: &[("r4", 0x2)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xffffffffffffffff),
+    },
+    // xscvdpspn 0, 1; mffprwz 3, 0
+    Case {
+        name: "xscvdpspn_copies_the_word_that_mffprwz_reads",
+        code: "2c0c00f0e600037c",
+        regs: &[("f1", 0x3ff8000000000000)],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x3fc00000),
+    },
+    // frin 1, 2
+    Case {
+        name: "frin_rounds_a_half_away_from_zero",
+        code: "101320fc",
+        regs: &[("f2", 0x4004000000000000)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0x4008000000000000),
+    },
+    // friz 1, 2
+    Case {
+        name: "friz_gives_a_float",
+        code: "501320fc",
+        regs: &[("f2", 0xc004000000000000)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0xc000000000000000),
+    },
+    // fctiduz 1, 2
+    Case {
+        name: "fctiduz_keeps_the_upper_half_of_the_range",
+        code: "5e1720fc",
+        regs: &[("f2", 0x43e8000000000000)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0xc000000000000000),
+    },
+    // fcfidu 1, 2
+    Case {
+        name: "fcfidu_reads_an_unsigned_doubleword",
+        code: "9c1720fc",
+        regs: &[("f2", 0xffffffffffffffff)],
+        mem: 0x1122334455667788,
+        out: ("f1", 0x43f0000000000000),
+    },
+    // vrldmi's fields are bytes of each doubleword of the second operand: mask begin, mask end,
+    // rotate count. The other bits are ignored. QEMU is no reference for it (see
+    // qemu_differential/cases/ppc64le.txt).
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 37, 8, 9; vrldmi 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vrldmi_inserts_a_rotated_field",
+        code: "672b447c673b667c674ba87cc518a2106700a37c",
+        regs: &[
+            ("r4", 0x123456789abcdef),
+            ("r5", 0xfedcba9876543210),
+            ("r6", 0xffffffffffc8d7cc),
+            ("r7", 0x380704),
+            ("r8", 0x1111111111111111),
+            ("r9", 0x2222222222222222),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1156781111111111),
+    },
+    // the same, reading the low doubleword (mfvsrld 3, 37), whose mask wraps from bit 56 to 7
+    Case {
+        name: "vrldmi_mask_wraps_and_keeps_the_bits_outside_it",
+        code: "672b447c673b667c674ba87cc518a2106702a37c",
+        regs: &[
+            ("r4", 0x123456789abcdef),
+            ("r5", 0xfedcba9876543210),
+            ("r6", 0xffffffffffc8d7cc),
+            ("r7", 0x380704),
+            ("r8", 0x1111111111111111),
+            ("r9", 0x2222222222222222),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xed2222222222220f),
     },
 ];
