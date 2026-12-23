@@ -98,13 +98,16 @@ pub enum RenderSurfaceError {
     Unsupported(UnsupportedOutputLanguage),
     /// This one function nests deeper than CPython accepts.
     PythonLimit(&'static str),
+    /// This one function has a construct the LLVM IR emitter cannot write
+    /// without changing what it does.
+    LlvmIr(&'static str),
 }
 
 impl std::fmt::Display for RenderSurfaceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported(inner) => inner.fmt(f),
-            Self::PythonLimit(reason) => f.write_str(reason),
+            Self::PythonLimit(reason) | Self::LlvmIr(reason) => f.write_str(reason),
         }
     }
 }
@@ -119,7 +122,9 @@ impl RenderSurfaceError {
             Self::Unsupported(_) => {
                 crate::MlilPreviewError::OutputLanguageRefused("output language not available")
             }
-            Self::PythonLimit(reason) => crate::MlilPreviewError::OutputLanguageRefused(reason),
+            Self::PythonLimit(reason) | Self::LlvmIr(reason) => {
+                crate::MlilPreviewError::OutputLanguageRefused(reason)
+            }
         }
     }
 }
@@ -157,7 +162,9 @@ pub(crate) fn render_final_surface(
     match options.output_language {
         OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
-        OutputLanguage::LlvmIr => Ok((llvm::render(hir_tree, options), Vec::new())),
+        OutputLanguage::LlvmIr => llvm::render(hir_tree, options)
+            .map(|code| (code, Vec::new()))
+            .map_err(|llvm::Unsupported(reason)| RenderSurfaceError::LlvmIr(reason)),
         OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
         // Not available until the emitter is complete.
         OutputLanguage::Python => python::render(hir_tree, options)

@@ -16,8 +16,9 @@
 //!   of evaluating both arms eagerly (`select` would duplicate calls/loads and
 //!   change side effects);
 //! - raw memory is a byte-addressed opaque-pointer memory: loads and stores
-//!   name their width, pointer steps are `getelementptr i8`, and pointer
-//!   <-> integer conversions are explicit `ptrtoint`/`inttoptr`;
+//!   name their width and assume no alignment, pointer steps are
+//!   `getelementptr i8`, and pointer <-> integer conversions are explicit
+//!   `ptrtoint`/`inttoptr`;
 //! - all arithmetic is wrapping (no `nsw`/`nuw`), so LLVM's optimizer is not
 //!   handed undefined-behavior assumptions the C print does not make;
 //! - shifts are guarded for counts >= the width, matching the other emitters'
@@ -27,6 +28,10 @@
 //!
 //! Nothing is duplicated or reordered: each call, load and store appears once,
 //! in the order the C print has it.
+//!
+//! The emitter fails closed: a construct it cannot write without producing an
+//! invalid module or a different program refuses the whole function
+//! ([`Unsupported`]) with a reason beginning `llvm-ir:`.
 //!
 //! Version policy (ADR 0037): the module header names the dialect
 //! [`LLVM_IR_DIALECT`] and the lowest LLVM major version that parses it
@@ -40,8 +45,12 @@ use super::common::{self, Prepared, decode_string_literal};
 use super::flatten::{Exit, flatten};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{Stmt, lower};
-use fission_midend_core::ir::HirBinaryOp;
+use fission_midend_core::ir::{HirBinaryOp, string_literal_width};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// Why a function cannot be printed as LLVM IR without changing what it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Unsupported(pub(super) &'static str);
 
 /// Dialect name in the emitted module header (ADR 0037).
 pub(crate) const LLVM_IR_DIALECT: &str = "opaque-ptr-v1";
@@ -49,9 +58,16 @@ pub(crate) const LLVM_IR_DIALECT: &str = "opaque-ptr-v1";
 pub(crate) const LLVM_IR_MINIMUM_LLVM: u32 = 15;
 
 /// Print `hir_tree` (after presentation) as textual LLVM IR.
-pub(super) fn render(hir_tree: &HirFunction, options: &MlilPreviewOptions) -> String {
+pub(super) fn render(
+    hir_tree: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> Result<String, Unsupported> {
     let prepared = common::prepare(hir_tree, options);
-    LlvmEmitter::new(&prepared).module()
+    let emitter = LlvmEmitter::new(&prepared);
+    match emitter.refusal {
+        Some(reason) => Err(Unsupported(reason)),
+        None => Ok(emitter.module()),
+    }
 }
 
 #[derive(Clone)]
@@ -75,6 +91,13 @@ struct Block {
     terminated: bool,
 }
 
+/// A callee's declaration.
+struct Signature {
+    params: Vec<Scalar>,
+    ret: Scalar,
+    variadic: bool,
+}
+
 struct LlvmEmitter<'a> {
     prepared: &'a Prepared,
     env: &'a TypeEnv,
@@ -94,6 +117,20 @@ struct LlvmEmitter<'a> {
     next_temp: u32,
     next_expr_block: u32,
     used_va_start_extern: bool,
+    /// Callee name -> the declaration every one of its call sites fits.
+    signatures: BTreeMap<String, Signature>,
+    /// Stack arrays recovered from debug information -> element size. The C
+    /// print declares them as arrays, so their name is their address.
+    arrays: HashMap<String, u32>,
+    /// Parameters past the fixed arity, which nothing defines.
+    unbound: HashSet<String>,
+    /// Whether the function has an 80-bit float, whose recovered size (10) is
+    /// not the step the C print takes over it.
+    has_x87: bool,
+    /// `alloca`s for temporaries, placed in the entry block.
+    entry_slots: Vec<String>,
+    /// The first reason this function has to be refused.
+    refusal: Option<&'static str>,
 }
 
 impl<'a> LlvmEmitter<'a> {
@@ -111,22 +148,27 @@ impl<'a> LlvmEmitter<'a> {
             locals.insert(binding.name.clone(), id);
         }
 
+        let mut functions = BTreeMap::new();
+        let mut used_functions = HashSet::new();
+        let mut function_names: BTreeSet<String> = prepared.callees.keys().cloned().collect();
+        function_names.insert(function.name.clone());
+        for name in function_names {
+            let id = unique_ident("fn", &name, &mut used_functions);
+            functions.insert(name, id);
+        }
+
         let mut globals = BTreeMap::new();
         let mut global_types = BTreeMap::new();
         let mut used_globals = HashSet::new();
         let mut global_names: BTreeSet<String> = prepared.globals.keys().cloned().collect();
         // Every free variable the body names, so a name prepare left out still
-        // gets a declaration the verifier accepts.
+        // gets a declaration the verifier accepts. A function's name is its
+        // own symbol, not a variable.
         common::for_each_expr_in_function(function, &mut |expr| match expr {
-            HirExpr::Var(name)
-                if !locals.contains_key(name)
-                    && !fission_midend_core::ir::is_string_literal_name(name) =>
-            {
+            HirExpr::Var(name) if !locals.contains_key(name) && !functions.contains_key(name) => {
                 global_names.insert(name.clone());
             }
-            HirExpr::AddressOfGlobal(name)
-                if !fission_midend_core::ir::is_string_literal_name(name) =>
-            {
+            HirExpr::AddressOfGlobal(name) if !functions.contains_key(name) => {
                 global_names.insert(name.clone());
             }
             _ => {}
@@ -146,6 +188,15 @@ impl<'a> LlvmEmitter<'a> {
             global_types.insert(name, scalar);
         }
 
+        let mut refusal = None;
+        let odd_float =
+            |ty: &NirType| matches!(ty, NirType::Float { bits } if !matches!(bits, 32 | 64 | 80));
+        if common::function_has_type(function, &odd_float)
+            || prepared.globals.values().any(odd_float)
+        {
+            refusal = Some("llvm-ir: a floating-point width other than 32, 64 or 80 bits");
+        }
+
         let mut strings = BTreeMap::new();
         let mut string_bytes = BTreeMap::new();
         let mut literal_names = BTreeSet::new();
@@ -159,20 +210,49 @@ impl<'a> LlvmEmitter<'a> {
         });
         let mut used_strings = HashSet::new();
         for name in literal_names {
-            let bytes = decode_string_literal(&name).unwrap_or_default();
+            if function.is_big_endian
+                && string_literal_width(&name).is_some_and(|width| width.unit_bits() > 8)
+            {
+                // The decoded code units are little-endian.
+                refusal.get_or_insert("llvm-ir: a wide string literal on a big-endian target");
+            }
+            let bytes = decode_string_literal(&name).unwrap_or_else(|| {
+                refusal.get_or_insert("llvm-ir: a string literal that does not decode");
+                Vec::new()
+            });
             let id = unique_ident("s", &name, &mut used_strings);
             strings.insert(name.clone(), id);
             string_bytes.insert(name, bytes);
         }
 
-        let mut functions = BTreeMap::new();
-        let mut used_functions = HashSet::new();
-        let mut function_names: BTreeSet<String> = prepared.callees.keys().cloned().collect();
-        function_names.insert(function.name.clone());
-        for name in function_names {
-            let id = unique_ident("fn", &name, &mut used_functions);
-            functions.insert(name, id);
-        }
+        let arrays = function
+            .locals
+            .iter()
+            .filter(|binding| {
+                binding
+                    .surface_type_name
+                    .as_deref()
+                    .is_some_and(|name| name.trim_end().ends_with(']'))
+            })
+            .filter_map(|binding| {
+                let NirType::Aggregate { fields, .. } = &binding.ty else {
+                    return None;
+                };
+                let stride = fields.first().and_then(|field| env.size_of(&field.ty));
+                Some((binding.name.clone(), stride.unwrap_or(1).max(1)))
+            })
+            .collect();
+        let unbound = function
+            .variadic_fixed_arity
+            .map(|fixed| {
+                function
+                    .params
+                    .iter()
+                    .skip(fixed)
+                    .map(|param| param.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let mut emitter = Self {
             prepared,
@@ -189,9 +269,131 @@ impl<'a> LlvmEmitter<'a> {
             next_temp: 0,
             next_expr_block: 0,
             used_va_start_extern: false,
+            signatures: BTreeMap::new(),
+            arrays,
+            unbound,
+            has_x87: common::function_has_type(function, &|ty| {
+                matches!(ty, NirType::Float { bits: 80 })
+            }),
+            entry_slots: Vec::new(),
+            refusal,
         };
+        emitter.declare_callees();
         emitter.emit_function();
         emitter
+    }
+
+    // ---- callee declarations ----
+
+    /// One declaration per callee that no call site loses bits against. The
+    /// shared prototype is read off the first call site, which a wider or
+    /// differently classed later argument would be converted down to; only a
+    /// prototype from signature data is authoritative about its parameters.
+    fn declare_callees(&mut self) {
+        let prepared = self.prepared;
+        let mut sites: Vec<(String, Vec<Scalar>, Scalar)> = Vec::new();
+        common::for_each_expr_in_function(&prepared.function, &mut |expr| {
+            let HirExpr::Call {
+                target, args, ty, ..
+            } = expr
+            else {
+                return;
+            };
+            if prepared.callees.contains_key(target) {
+                let args = args.iter().map(|arg| self.argument_type(arg)).collect();
+                sites.push((target.clone(), args, self.call_type(ty)));
+            }
+        });
+        let pointer_bits = self.pointer_bits();
+        for (name, args, ret) in sites {
+            let callee = &prepared.callees[&name];
+            let fixed = if callee.variadic {
+                callee.fixed.min(callee.params.len())
+            } else {
+                callee.params.len()
+            };
+            let Some(signature) = self.signatures.get_mut(&name) else {
+                let params = if callee.from_signature_data {
+                    callee.params[..fixed].to_vec()
+                } else {
+                    args[..fixed.min(args.len())].to_vec()
+                };
+                self.signatures.insert(
+                    name,
+                    Signature {
+                        params,
+                        ret,
+                        variadic: callee.variadic,
+                    },
+                );
+                continue;
+            };
+            let mut fits = true;
+            if !callee.from_signature_data {
+                for (param, arg) in signature.params.iter_mut().zip(&args) {
+                    match join(*param, *arg, pointer_bits) {
+                        Some(joined) => *param = joined,
+                        None => fits = false,
+                    }
+                }
+            }
+            // A return register holds one format: two float widths are not a
+            // truncation of each other.
+            let floats = signature.ret.is_float() || ret.is_float();
+            match join(signature.ret, ret, pointer_bits) {
+                Some(joined) if !floats || signature.ret == ret => signature.ret = joined,
+                _ => fits = false,
+            }
+            if !fits {
+                self.refuse("llvm-ir: call sites of one function disagree on a type's class");
+            }
+        }
+    }
+
+    /// The type an argument is passed with.
+    fn argument_type(&self, arg: &HirExpr) -> Scalar {
+        match arg {
+            HirExpr::Var(name) if let Some(&stride) = self.arrays.get(name) => {
+                Scalar::Ptr { stride }
+            }
+            HirExpr::Var(name) if self.is_function(name) => Scalar::Ptr { stride: 1 },
+            other => self.env.of(other),
+        }
+    }
+
+    fn call_type(&self, ty: &NirType) -> Scalar {
+        match ty {
+            NirType::Unknown => Scalar::U64,
+            other => self.env.scalar(other),
+        }
+    }
+
+    /// Whether `name` read as a value is a function rather than a variable.
+    fn is_function(&self, name: &str) -> bool {
+        !self.locals.contains_key(name) && self.functions.contains_key(name)
+    }
+
+    fn refuse(&mut self, reason: &'static str) {
+        self.refusal.get_or_insert(reason);
+    }
+
+    /// An `x87` value is stored in 10 bytes but laid out in 12 or 16, so a
+    /// step over one by its recovered size lands in the wrong place.
+    fn check_stride(&mut self, stride: u32) {
+        if stride == 10 && self.has_x87 {
+            self.refuse("llvm-ir: pointer arithmetic over an 80-bit float");
+        }
+    }
+
+    /// The representation of one load or store of `ty` through a pointer.
+    fn access_type(&mut self, ty: &NirType) -> Scalar {
+        let scalar = self.env.scalar(ty);
+        if let (NirType::Int { bits, .. }, Scalar::Int { bits: rounded, .. }) = (ty, scalar)
+            && bits.div_ceil(8) * 8 != rounded
+        {
+            self.refuse("llvm-ir: a memory access of a width no integer type here has");
+        }
+        scalar
     }
 
     // ---- identifiers / types ----
@@ -222,6 +424,9 @@ impl<'a> LlvmEmitter<'a> {
         if let Some(id) = self.strings.get(name) {
             return id.clone();
         }
+        if let Some(id) = self.functions.get(name) {
+            return id.clone();
+        }
         self.globals
             .get(name)
             .cloned()
@@ -249,9 +454,13 @@ impl<'a> LlvmEmitter<'a> {
         name
     }
 
-    fn fresh_alloca(&mut self) -> String {
-        let name = self.fresh_temp();
-        name
+    /// A temporary stack slot, allocated once in the entry block however often
+    /// the code that uses it runs.
+    fn temp_slot(&mut self, ty: Scalar) -> String {
+        let slot = self.fresh_temp();
+        self.entry_slots
+            .push(format!("{slot} = alloca {}", llvm_type(ty)));
+        slot
     }
 
     fn push_block(&mut self, label: impl Into<String>) {
@@ -285,10 +494,6 @@ impl<'a> LlvmEmitter<'a> {
         let name = self.fresh_temp();
         self.emit(format!("{name} = {}", rhs.as_ref()));
         Value::new(name, ty)
-    }
-
-    fn comment(&mut self, text: &str) {
-        self.emit(format!("; {text}"));
     }
 
     // ---- module ----
@@ -345,30 +550,13 @@ impl<'a> LlvmEmitter<'a> {
         }
 
         // Callee declarations, sorted by original name.
-        for (name, callee) in &self.prepared.callees {
-            if *name == self.function.name
-                || fission_midend_core::labels::is_transfer_through_pointer(name)
-            {
-                continue;
-            }
+        for (name, signature) in &self.signatures {
             let id = self.function_ident(name);
-            let fixed = if callee.variadic {
-                callee.fixed.min(callee.params.len())
-            } else {
-                callee.params.len()
-            };
-            let mut params: Vec<String> = callee.params[..fixed]
-                .iter()
-                .map(|ty| llvm_type(*ty))
-                .collect();
-            if callee.variadic {
-                params.push("...".into());
-            }
             out.push_str(&format!(
                 "declare {} @{}({})  ; {}\n",
-                llvm_type(callee.ret),
+                llvm_type(signature.ret),
                 id,
-                params.join(", "),
+                parameter_list(&signature.params, signature.variadic),
                 comment_text(name)
             ));
         }
@@ -488,6 +676,8 @@ impl<'a> LlvmEmitter<'a> {
             }
             self.exit(&block.exit);
         }
+        let slots = std::mem::take(&mut self.entry_slots);
+        self.blocks[0].lines.splice(0..0, slots);
     }
 
     fn exit(&mut self, exit: &Exit) {
@@ -516,13 +706,17 @@ impl<'a> LlvmEmitter<'a> {
                     Scalar::Int { bits, .. } => bits,
                     _ => 64,
                 };
-                let mut seen = HashSet::new();
+                let mut seen = HashMap::new();
                 let mut entries = Vec::new();
                 for (values, target) in cases {
                     for value in values {
                         let text = const_int_text(*value, bits);
-                        if seen.insert(text.clone()) {
-                            entries.push(format!("i{bits} {text}, label %bb{target}"));
+                        match seen.insert(text.clone(), *target) {
+                            None => entries.push(format!("i{bits} {text}, label %bb{target}")),
+                            Some(other) if other != *target => {
+                                self.refuse("llvm-ir: two switch cases have one value");
+                            }
+                            Some(_) => {}
                         }
                     }
                 }
@@ -544,9 +738,7 @@ impl<'a> LlvmEmitter<'a> {
     fn leaf(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Assign { lhs, rhs } => self.assign(lhs, rhs),
-            Stmt::Expr(expr) => {
-                let _ = self.expr(expr);
-            }
+            Stmt::Expr(expr) => self.discard(expr),
             Stmt::VaStart { va_list, .. } => {
                 let ap = self.expr(va_list);
                 let ap = self.conv(ap, Scalar::Ptr { stride: 1 });
@@ -556,12 +748,17 @@ impl<'a> LlvmEmitter<'a> {
                 self.used_va_start_extern = true;
                 self.emit(format!("call void @fission_va_start(ptr {})", ap.operand));
             }
-            Stmt::StrayJump(what) => {
-                self.comment(&format!(
-                    "fission: the C print has a `{what}` outside any loop or switch here"
-                ));
-            }
+            Stmt::StrayJump(_) => self.refuse("llvm-ir: a jump with no destination"),
             _ => {}
+        }
+    }
+
+    /// Evaluate `expr` for its effects only.
+    fn discard(&mut self, expr: &HirExpr) {
+        if matches!(expr, HirExpr::Call { .. }) {
+            let _ = self.call(expr, false);
+        } else {
+            let _ = self.expr(expr);
         }
     }
 
@@ -570,6 +767,9 @@ impl<'a> LlvmEmitter<'a> {
     fn assign(&mut self, lhs: &HirLValue, rhs: &HirExpr) {
         match lhs {
             HirLValue::Var(name) => {
+                if self.is_function(name) || self.arrays.contains_key(name) {
+                    self.refuse("llvm-ir: an assignment to a function or array name");
+                }
                 let scalar = self
                     .env
                     .var_type(name)
@@ -577,28 +777,20 @@ impl<'a> LlvmEmitter<'a> {
                     .unwrap_or_else(|| self.env.word());
                 let value = self.expr(rhs);
                 let value = self.conv(value, scalar);
-                let id = self.local_ident(name);
-                if self.locals.contains_key(name) {
-                    self.emit(format!(
-                        "store {} {}, ptr %{id}",
-                        llvm_type(scalar),
-                        value.operand
-                    ));
-                } else {
-                    let gid = self.global_ident(name);
-                    self.emit(format!(
-                        "store {} {}, ptr @{gid}",
-                        llvm_type(scalar),
-                        value.operand
-                    ));
-                }
+                let address = self.var_address(name);
+                self.emit(format!(
+                    "store {} {}, ptr {}",
+                    llvm_type(scalar),
+                    value.operand,
+                    address.operand
+                ));
             }
             other => {
                 let (address, scalar) = self.address_of_lvalue(other);
                 let value = self.expr(rhs);
                 let value = self.conv(value, scalar);
                 self.emit(format!(
-                    "store {} {}, ptr {}",
+                    "store {} {}, ptr {}, align 1",
                     llvm_type(scalar),
                     value.operand,
                     address.operand
@@ -619,7 +811,7 @@ impl<'a> LlvmEmitter<'a> {
                 self.terminate(format!("ret {} {zero}", llvm_type(ret)));
             }
             (Some(value), None) => {
-                let _ = self.expr(value);
+                self.discard(value);
                 self.terminate("ret void");
             }
             (None, None) => self.terminate("ret void"),
@@ -636,7 +828,7 @@ impl<'a> LlvmEmitter<'a> {
                     .unwrap_or_else(|| self.env.word()),
             ),
             HirLValue::Deref { ptr, ty } => {
-                let scalar = self.env.scalar(ty);
+                let scalar = self.access_type(ty);
                 let ptr = self.expr(ptr);
                 let ptr = self.conv(ptr, Scalar::Ptr { stride: 1 });
                 (ptr, scalar)
@@ -646,15 +838,16 @@ impl<'a> LlvmEmitter<'a> {
                 index,
                 elem_ty,
             } => {
-                let scalar = self.env.scalar(elem_ty);
+                let scalar = self.access_type(elem_ty);
                 let address = self.element_address(base, index, elem_ty);
                 (address, scalar)
             }
             HirLValue::FieldAccess {
                 base, offset, ty, ..
             } => {
-                let scalar = self.env.scalar(ty);
-                let address = self.field_address(base, *offset);
+                let scalar = self.access_type(ty);
+                let size = self.env.scalar_size(scalar);
+                let address = self.field_address(base, *offset, size, true);
                 (address, scalar)
             }
         }
@@ -662,39 +855,49 @@ impl<'a> LlvmEmitter<'a> {
 
     // ---- places ----
 
-    fn var_address(&self, name: &str) -> Value {
-        if self.locals.contains_key(name) {
-            Value::new(
-                format!("%{}", self.local_ident(name)),
-                Scalar::Ptr { stride: 1 },
-            )
-        } else {
-            let id = self.global_ident(name);
-            Value::new(format!("@{id}"), Scalar::Ptr { stride: 1 })
+    /// The storage `name` names, typed as raw bytes.
+    fn var_address(&mut self, name: &str) -> Value {
+        if !self.locals.contains_key(name) {
+            return self.symbol_address(name);
         }
+        if self.unbound.contains(name) {
+            self.refuse("llvm-ir: a parameter past the fixed arity has no value");
+        }
+        Value::new(
+            format!("%{}", self.local_ident(name)),
+            Scalar::Ptr { stride: 1 },
+        )
     }
 
-    fn address_of_global(&self, name: &str) -> Value {
+    /// The address of a file-scope object, string literal or function.
+    fn symbol_address(&self, name: &str) -> Value {
         let id = self.global_ident(name);
         Value::new(format!("@{id}"), Scalar::Ptr { stride: 1 })
     }
 
-    fn load_value(&mut self, ptr: &Value, ty: Scalar) -> Value {
+    /// Load a `ty` from `ptr`. `raw` marks a recovered address, about whose
+    /// alignment nothing is known.
+    fn load_value(&mut self, ptr: &Value, ty: Scalar, raw: bool) -> Value {
+        let align = if raw { ", align 1" } else { "" };
         if ty == Scalar::Bool {
             let raw = self.inst(
                 Scalar::Int {
                     bits: 8,
                     signed: false,
                 },
-                format!("load i8, ptr {}", ptr.operand),
+                format!("load i8, ptr {}{align}", ptr.operand),
             );
             return self.conv(raw, Scalar::Bool);
         }
-        self.inst(ty, format!("load {}, ptr {}", llvm_type(ty), ptr.operand))
+        self.inst(
+            ty,
+            format!("load {}, ptr {}{align}", llvm_type(ty), ptr.operand),
+        )
     }
 
     fn element_address(&mut self, base: &HirExpr, index: &HirExpr, elem_ty: &NirType) -> Value {
         let stride = self.env.size_of(elem_ty).unwrap_or(self.pointer_bits() / 8);
+        self.check_stride(stride);
         let base = self.expr(base);
         let base = self.conv(base, Scalar::Ptr { stride });
         let index = self.expr(index);
@@ -717,23 +920,34 @@ impl<'a> LlvmEmitter<'a> {
         }
     }
 
-    fn field_address(&mut self, base: &HirExpr, offset: u32) -> Value {
+    /// The address of the `size`-byte field at `offset` of `base`, which is a
+    /// pointer (`->`) or an object (`.`).
+    fn field_address(&mut self, base: &HirExpr, offset: u32, size: u32, write: bool) -> Value {
+        let end = offset.saturating_add(size);
         let base_ty = self.env.of(base);
         let pointer = if base_ty.is_ptr() {
             let value = self.expr(base);
             self.conv(value, Scalar::Ptr { stride: 1 })
-        } else if let HirExpr::Var(name) = base {
-            self.var_address(name)
-        } else {
+        } else if let Some(object) = self.object_address(base, end, write) {
+            object
+        } else if !write && matches!(base_ty, Scalar::Agg { size } if end <= size) {
+            // A field of a value with no address (a call's result): read it
+            // from a copy.
             let value = self.expr(base);
-            let slot = self.fresh_alloca();
-            self.emit(format!("{slot} = alloca {}", llvm_type(value.ty)));
+            let slot = self.temp_slot(value.ty);
             self.emit(format!(
                 "store {} {}, ptr {slot}",
                 llvm_type(value.ty),
                 value.operand
             ));
             Value::new(slot, Scalar::Ptr { stride: 1 })
+        } else {
+            self.refuse(if write {
+                "llvm-ir: a field write into a value that has no address"
+            } else {
+                "llvm-ir: a field of a value that is neither a pointer nor an object"
+            });
+            Value::new("null", Scalar::Ptr { stride: 1 })
         };
         if offset == 0 {
             pointer
@@ -745,17 +959,60 @@ impl<'a> LlvmEmitter<'a> {
         }
     }
 
+    /// The address of the object `base` names, when it names one that holds at
+    /// least `end` bytes. Copying it instead would lose every store to it.
+    fn object_address(&mut self, base: &HirExpr, end: u32, write: bool) -> Option<Value> {
+        let aggregate = matches!(self.env.of(base), Scalar::Agg { .. });
+        match base {
+            HirExpr::Var(name)
+                if !fission_midend_core::ir::is_string_literal_name(name)
+                    && !self.is_function(name)
+                    && end <= self.env.scalar_size(self.env.of(base)) =>
+            {
+                Some(self.var_address(name))
+            }
+            HirExpr::Index {
+                base,
+                index,
+                elem_ty,
+            } if aggregate => Some(self.element_address(base, index, elem_ty)),
+            HirExpr::Load { ptr: address, .. } | HirExpr::AggregateCopy { src: address, .. }
+                if aggregate =>
+            {
+                let value = self.expr(address);
+                Some(self.conv(value, Scalar::Ptr { stride: 1 }))
+            }
+            HirExpr::FieldAccess {
+                base: outer,
+                offset,
+                ..
+            } if aggregate => {
+                let size = self.env.scalar_size(self.env.of(base));
+                Some(self.field_address(outer, *offset, size, write))
+            }
+            _ => None,
+        }
+    }
+
     // ---- expressions ----
 
     fn expr(&mut self, expr: &HirExpr) -> Value {
         match expr {
             HirExpr::Var(name) if fission_midend_core::ir::is_string_literal_name(name) => {
-                self.address_of_global(name)
+                let mut address = self.symbol_address(name);
+                address.ty = self.env.of(expr);
+                address
             }
+            HirExpr::Var(name) if let Some(&stride) = self.arrays.get(name) => {
+                let mut address = self.var_address(name);
+                address.ty = Scalar::Ptr { stride };
+                address
+            }
+            HirExpr::Var(name) if self.is_function(name) => self.symbol_address(name),
             HirExpr::Var(name) => {
                 let address = self.var_address(name);
                 let ty = self.env.of(expr);
-                self.load_value(&address, ty)
+                self.load_value(&address, ty, false)
             }
             HirExpr::Const(value, ty) => {
                 let scalar = self.env.of(expr);
@@ -770,11 +1027,26 @@ impl<'a> LlvmEmitter<'a> {
                     Scalar::Bool => Value::new(if *value != 0 { "1" } else { "0" }, scalar),
                     Scalar::Int { bits, .. } => Value::new(const_int_text(*value, bits), scalar),
                     Scalar::Float { bits } => self.float_constant(*value, bits, scalar),
-                    Scalar::Agg { .. } => Value::new("zeroinitializer", scalar),
+                    Scalar::Agg { .. } => {
+                        if *value != 0 {
+                            self.refuse("llvm-ir: a non-zero aggregate constant");
+                        }
+                        Value::new("zeroinitializer", scalar)
+                    }
                 }
             }
-            HirExpr::AddressOfLocal(name) => self.var_address(name),
-            HirExpr::AddressOfGlobal(name) => self.address_of_global(name),
+            // An address steps by the size of what it points to, as in the C
+            // print, not by one byte.
+            HirExpr::AddressOfLocal(name) => {
+                let mut address = self.var_address(name);
+                address.ty = self.env.of(expr);
+                address
+            }
+            HirExpr::AddressOfGlobal(name) => {
+                let mut address = self.symbol_address(name);
+                address.ty = self.env.of(expr);
+                address
+            }
             HirExpr::Cast { ty, expr: inner } => {
                 let value = self.expr(inner);
                 let to = self.env.scalar(ty);
@@ -793,6 +1065,11 @@ impl<'a> LlvmEmitter<'a> {
                     }
                     HirUnaryOp::Neg | HirUnaryOp::BitNot => {
                         let ty = promote(value.ty);
+                        if matches!(ty, Scalar::Agg { size } if matches!(op, HirUnaryOp::Neg)
+                            || bits_view(Scalar::Agg { size }).is_none())
+                        {
+                            self.refuse("llvm-ir: arithmetic on an aggregate");
+                        }
                         if matches!(op, HirUnaryOp::BitNot) && !ty.is_int() {
                             let value = self.bits(value);
                             let ty = promote(value.ty);
@@ -821,12 +1098,12 @@ impl<'a> LlvmEmitter<'a> {
                 let ty = self.env.of(expr);
                 self.select(cond, then_expr, else_expr, ty)
             }
-            HirExpr::Call { .. } => self.call(expr),
+            HirExpr::Call { .. } => self.call(expr, true),
             HirExpr::Load { ptr, ty } => {
+                let scalar = self.access_type(ty);
                 let ptr = self.expr(ptr);
                 let ptr = self.conv(ptr, Scalar::Ptr { stride: 1 });
-                let scalar = self.env.scalar(ty);
-                self.load_value(&ptr, scalar)
+                self.load_value(&ptr, scalar, true)
             }
             HirExpr::PtrOffset { base, offset } => {
                 let base = self.expr(base);
@@ -845,22 +1122,23 @@ impl<'a> LlvmEmitter<'a> {
                 index,
                 elem_ty,
             } => {
+                let scalar = self.access_type(elem_ty);
                 let address = self.element_address(base, index, elem_ty);
-                let scalar = self.env.scalar(elem_ty);
-                self.load_value(&address, scalar)
+                self.load_value(&address, scalar, true)
             }
             HirExpr::FieldAccess {
                 base, offset, ty, ..
             } => {
-                let address = self.field_address(base, *offset);
-                let scalar = self.env.scalar(ty);
-                self.load_value(&address, scalar)
+                let scalar = self.access_type(ty);
+                let size = self.env.scalar_size(scalar);
+                let address = self.field_address(base, *offset, size, false);
+                self.load_value(&address, scalar, true)
             }
             HirExpr::AggregateCopy { src, size } => {
                 let src = self.expr(src);
                 let src = self.conv(src, Scalar::Ptr { stride: 1 });
                 let scalar = Scalar::Agg { size: *size };
-                self.load_value(&src, scalar)
+                self.load_value(&src, scalar, true)
             }
         }
     }
@@ -881,19 +1159,9 @@ impl<'a> LlvmEmitter<'a> {
                 let raw = (value as u64) as i64;
                 self.inst(scalar, format!("bitcast i64 {raw} to double"))
             }
-            _ => {
-                // x87 extended: the tree carries the 64-bit double bit
-                // pattern; widen it to x86_fp80.
-                let raw = (value as u64) as i64;
-                let double = self.inst(
-                    Scalar::Float { bits: 64 },
-                    format!("bitcast i64 {raw} to double"),
-                );
-                self.inst(
-                    scalar,
-                    format!("fpext double {} to x86_fp80", double.operand),
-                )
-            }
+            // x87 extended: the C print does not decode the bits of such a
+            // constant, it prints the integer, which C converts.
+            _ => self.inst(scalar, format!("sitofp i64 {value} to x86_fp80")),
         }
     }
 
@@ -978,6 +1246,7 @@ impl<'a> LlvmEmitter<'a> {
                 let Scalar::Ptr { stride } = ptr else {
                     unreachable!("a pointer step steps a pointer")
                 };
+                self.check_stride(stride);
                 let pointer = self.conv(pointer, ptr);
                 let count = self.conv(count, Scalar::I64);
                 let bytes = if stride == 1 {
@@ -999,6 +1268,9 @@ impl<'a> LlvmEmitter<'a> {
                 )
             }
             Arith::Shift { view, value } => {
+                if !value.is_int() {
+                    self.refuse("llvm-ir: a shift of a value that is not an integer");
+                }
                 let left = self.bits(left);
                 let left = self.conv(left, view);
                 let left = self.conv(left, value);
@@ -1170,18 +1442,21 @@ impl<'a> LlvmEmitter<'a> {
         Value::new(result, ty)
     }
 
-    fn call(&mut self, expr: &HirExpr) -> Value {
+    /// Emit a call. `used` is false for a call made only for its effects.
+    fn call(&mut self, expr: &HirExpr, used: bool) -> Value {
         let HirExpr::Call {
             target, args, ty, ..
         } = expr
         else {
             unreachable!("call() takes a call")
         };
-        let call_ty = match ty {
-            NirType::Unknown => Scalar::U64,
-            other => self.env.scalar(other),
-        };
-        if fission_midend_core::labels::is_transfer_through_pointer(target) && !args.is_empty() {
+        let call_ty = self.call_type(ty);
+        let unused = Value::new(zero_value(call_ty), call_ty);
+        if fission_midend_core::labels::is_transfer_through_pointer(target) {
+            if args.is_empty() {
+                self.refuse("llvm-ir: an indirect transfer with no target expression");
+                return unused;
+            }
             let callee = self.expr(&args[0]);
             let callee = self.conv(callee, Scalar::Ptr { stride: 1 });
             let mut typed = Vec::with_capacity(args.len() - 1);
@@ -1201,11 +1476,20 @@ impl<'a> LlvmEmitter<'a> {
                 ),
             );
         }
+        if self.locals.contains_key(target) {
+            self.refuse("llvm-ir: a call through the name of a variable");
+            return unused;
+        }
         let (params, ret, variadic) = if *target == self.function.name {
+            let variadic = self.function.variadic_fixed_arity.is_some();
             let fixed = self
                 .function
                 .variadic_fixed_arity
-                .unwrap_or(self.function.params.len());
+                .unwrap_or(self.function.params.len())
+                .min(self.function.params.len());
+            if args.len() < fixed || (!variadic && args.len() > fixed) {
+                self.refuse("llvm-ir: a recursive call with another argument count");
+            }
             let params = self
                 .function
                 .params
@@ -1213,49 +1497,56 @@ impl<'a> LlvmEmitter<'a> {
                 .take(fixed)
                 .map(|param| self.env.scalar(&param.ty))
                 .collect::<Vec<_>>();
+            (params, self.ret_scalar(), variadic)
+        } else if let Some(signature) = self.signatures.get(target) {
             (
-                params,
-                self.ret_scalar(),
-                self.function.variadic_fixed_arity.is_some(),
+                signature.params.clone(),
+                Some(signature.ret),
+                signature.variadic,
             )
         } else {
-            match self.prepared.callees.get(target) {
-                Some(callee) => {
-                    let fixed = if callee.variadic {
-                        callee.fixed.min(callee.params.len())
-                    } else {
-                        callee.params.len()
-                    };
-                    (
-                        callee.params[..fixed].to_vec(),
-                        Some(callee.ret),
-                        callee.variadic,
-                    )
-                }
-                None => (Vec::new(), Some(call_ty), true),
-            }
+            self.refuse("llvm-ir: a call to a function with no declaration");
+            return unused;
         };
         let mut typed = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             let value = self.expr(arg);
             let value = match params.get(index) {
                 Some(param) => self.conv(value, *param),
-                None if variadic => {
+                None => {
                     let passed = default_promotion(value.ty);
                     self.conv(value, passed)
                 }
-                None => value,
             };
             let llvm = llvm_type(value.ty);
             typed.push(format!("{llvm} {}", value.operand));
         }
         let id = self.function_ident(target);
         let args_text = typed.join(", ");
+        let ret_text = ret.map(llvm_type).unwrap_or_else(|| "void".to_string());
+        // A variadic call has to name the function type: without it the call
+        // is a non-variadic one, which passes the arguments differently.
+        let callee_ty = if variadic {
+            format!("{ret_text} ({})", parameter_list(&params, true))
+        } else {
+            ret_text
+        };
+        let call = format!("call {callee_ty} @{id}({args_text})");
         match ret {
-            Some(ret) => self.inst(ret, format!("call {} @{id}({args_text})", llvm_type(ret))),
+            Some(ret) => {
+                let result = self.inst(ret, call);
+                if used {
+                    self.conv(result, call_ty)
+                } else {
+                    result
+                }
+            }
             None => {
-                self.emit(format!("call void @{id}({args_text})"));
-                Value::new(zero_value(call_ty), call_ty)
+                self.emit(call);
+                if used {
+                    self.refuse("llvm-ir: the value of a call to a void function");
+                }
+                unused
             }
         }
     }
@@ -1263,6 +1554,10 @@ impl<'a> LlvmEmitter<'a> {
     // ---- conversions ----
 
     fn bits(&mut self, value: Value) -> Value {
+        if value.ty == (Scalar::Float { bits: 80 }) {
+            // The 64-bit view below is not the 80 bits of the value.
+            self.refuse("llvm-ir: a bit operation on an 80-bit float");
+        }
         let Some(ty) = bits_view(value.ty) else {
             return value;
         };
@@ -1295,10 +1590,16 @@ impl<'a> LlvmEmitter<'a> {
         if from_llvm == to_llvm {
             return Value::new(value.operand, to);
         }
-        let slot = self.fresh_alloca();
-        self.emit(format!("{slot} = alloca {from_llvm}"));
+        // Reading a slot as another type is a copy only when both hold the
+        // same bytes; otherwise it reads past the slot or drops some.
+        if self.env.scalar_size(value.ty) != self.env.scalar_size(to) {
+            self.refuse("llvm-ir: a copy between values of different sizes");
+            return Value::new(zero_value(to), to);
+        }
+        let slot = self.temp_slot(value.ty);
         self.emit(format!("store {from_llvm} {}, ptr {slot}", value.operand));
-        self.inst(to, format!("load {to_llvm}, ptr {slot}"))
+        // The slot is only as aligned as the type it was made for.
+        self.inst(to, format!("load {to_llvm}, ptr {slot}, align 1"))
     }
 
     fn bool_from_i1(&mut self, cond: &str) -> Value {
@@ -1322,8 +1623,9 @@ impl<'a> LlvmEmitter<'a> {
             }
             Scalar::Float { bits } => {
                 let cond = self.fresh_temp();
+                let zero = zero_value(value.ty);
                 self.emit(format!(
-                    "{cond} = fcmp une {} {}, 0.0",
+                    "{cond} = fcmp une {} {}, {zero}",
                     float_type(bits),
                     value.operand
                 ));
@@ -1453,7 +1755,12 @@ impl<'a> LlvmEmitter<'a> {
                 );
                 self.conv(raw, to)
             }
-            (Scalar::Int { .. } | Scalar::Float { .. }, Scalar::Ptr { .. }) => {
+            (Scalar::Float { .. }, Scalar::Ptr { .. })
+            | (Scalar::Ptr { .. }, Scalar::Float { .. }) => {
+                self.refuse("llvm-ir: a conversion between a pointer and a float");
+                Value::new(zero_value(to), to)
+            }
+            (Scalar::Int { .. }, Scalar::Ptr { .. }) => {
                 let raw = self.conv(
                     value,
                     Scalar::Int {
@@ -1466,21 +1773,34 @@ impl<'a> LlvmEmitter<'a> {
                     format!("inttoptr i{pointer_bits} {} to ptr", raw.operand),
                 )
             }
-            (Scalar::Ptr { .. }, Scalar::Float { .. }) => {
-                let raw = self.conv(
-                    value,
-                    Scalar::Int {
-                        bits: pointer_bits,
-                        signed: false,
-                    },
-                );
-                self.conv(raw, to)
-            }
             (Scalar::Agg { .. }, Scalar::Agg { .. })
             | (Scalar::Agg { .. }, _)
             | (_, Scalar::Agg { .. }) => self.reinterpret(value, to),
         }
     }
+}
+
+/// The type both `a` and `b` convert to without losing bits, if there is one.
+fn join(a: Scalar, b: Scalar, pointer_bits: u32) -> Option<Scalar> {
+    match (a, b) {
+        _ if a == b => Some(a),
+        (Scalar::Ptr { .. }, Scalar::Ptr { .. }) => Some(a),
+        (Scalar::Int { bits, .. }, Scalar::Ptr { .. }) if bits <= pointer_bits => Some(b),
+        (Scalar::Ptr { .. }, Scalar::Int { bits, .. }) if bits <= pointer_bits => Some(a),
+        (Scalar::Bool, Scalar::Int { .. } | Scalar::Ptr { .. }) => Some(b),
+        (Scalar::Int { .. } | Scalar::Ptr { .. }, Scalar::Bool) => Some(a),
+        (Scalar::Int { bits: x, .. }, Scalar::Int { bits: y, .. })
+        | (Scalar::Float { bits: x }, Scalar::Float { bits: y }) => Some(if y > x { b } else { a }),
+        _ => None,
+    }
+}
+
+fn parameter_list(params: &[Scalar], variadic: bool) -> String {
+    let mut params: Vec<String> = params.iter().map(|ty| llvm_type(*ty)).collect();
+    if variadic {
+        params.push("...".into());
+    }
+    params.join(", ")
 }
 
 fn default_promotion(value: Scalar) -> Scalar {
@@ -1520,6 +1840,8 @@ fn float_type(bits: u32) -> &'static str {
 fn zero_value(value: Scalar) -> String {
     match value {
         Scalar::Bool | Scalar::Int { .. } => "0".into(),
+        // LLVM has no decimal spelling for an x87 constant.
+        Scalar::Float { bits: 80 } => "0xK00000000000000000000".into(),
         Scalar::Float { .. } => "0.0".into(),
         Scalar::Ptr { .. } => "null".into(),
         Scalar::Agg { .. } => "zeroinitializer".into(),

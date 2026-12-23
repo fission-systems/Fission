@@ -58,8 +58,9 @@ accepts.
      `select`, preserving short-circuit evaluation and evaluation order
      (ADR 0011);
    - raw memory is byte-addressed with opaque pointers, explicit width
-     `load`/`store`, `getelementptr i8` pointer steps, and explicit
-     `ptrtoint`/`inttoptr`;
+     `load`/`store` with `align 1` (a recovered address carries no alignment
+     fact), `getelementptr i8` pointer steps scaled by the object size, and
+     explicit `ptrtoint`/`inttoptr`;
    - arithmetic is wrapping (no `nsw`/`nuw`), and shifts are guarded for
      counts at or beyond the width to match the other emitters' p-code
      semantics instead of C's undefined shift behavior;
@@ -68,7 +69,18 @@ accepts.
      (`llvm.va_start.p0` and friends). Consumers that execute the module supply
      that helper, just as they supply other declared externals;
    - functions with explicit vector types are refused, as by the other
-     non-C emitters.
+     non-C emitters;
+   - a callee's parameters come from API signature data when it has them, and
+     otherwise from all its call sites, so that no later argument is truncated
+     to the first site's type; a variadic call spells the variadic function
+     type;
+   - **fail closed:** a function the subset cannot express without changing
+     what the tree does is refused with an `llvm-ir:` reason instead of being
+     printed. Examples are a jump with no destination, an indirect transfer
+     with no target, a store into a value that has no address, a copy between
+     values of different sizes, a memory width or floating-point width with no
+     matching type, and call sites whose argument classes cannot be declared
+     together.
 4. **Dialect and common subset.** The emitter prints only the following
    conservative subset, valid from LLVM 15 onward with opaque pointers:
    - types: `iN`, `float`, `double`, `x86_fp80`, `ptr`, `void`, `[N x i8]`;
@@ -99,9 +111,10 @@ accepts.
    llvm-ir --json` and runs every non-empty module through `llvm-as` and
    `opt -passes=verify` for each supplied `--llvm-bin` toolchain, reporting
    the version from `llvm-as --version` and failing on any rejected module.
-   The draft workflow `.github/workflows/llvm-ir-versions.yml` (manual
-   `workflow_dispatch`, non-required) runs that matrix on pinned LLVM 18.1.8,
-   20.1.8 and 22.1.8 toolchains installed by the composite action
+   The draft workflow `.github/workflows/llvm-ir-versions.yml` (non-required;
+   pull requests that touch the target, and manual `workflow_dispatch`) runs
+   that matrix on pinned LLVM 18.1.8, 20.1.8 and 22.1.8 toolchains installed
+   by the composite action
    `.github/actions/setup-llvm-ir-oracles` (Linux x86-64 packages checked
    against pinned SHA-256 digests, cached, wrapped for `LD_LIBRARY_PATH`).
    Extending the matrix means adding a pinned version to that action and to
