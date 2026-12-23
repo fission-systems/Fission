@@ -184,6 +184,26 @@ pub(super) fn apply_preview_type_hints_with_stack_bias_and_pointer_size(
         register_origins,
         debug_cfa_stack_offset_bias,
         pointer_size,
+        type_hints::HintReach::Typedefs,
+    )
+}
+
+/// [`apply_preview_type_hints_with_stack_bias_and_pointer_size`] using only
+/// what a surface name itself spells.
+pub(super) fn apply_declared_type_hints(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+    register_origins: &HashMap<String, (u64, u32)>,
+    debug_cfa_stack_offset_bias: Option<i64>,
+    pointer_size: u32,
+) -> PreviewHintStats {
+    type_hints::apply_preview_type_hints(
+        func,
+        context,
+        register_origins,
+        debug_cfa_stack_offset_bias,
+        pointer_size,
+        type_hints::HintReach::Declared,
     )
 }
 

@@ -56,7 +56,7 @@ Every key is a BLAKE3 digest over three things.
    `<binary>.fission.json` (renames and structures, read outside the loader),
    the flags that shape a render
    (`--ghidra-compat`, `--no-warnings`, `--prehir`, `--lang`, `--no-stats`,
-   the work limits, JSON or text), what the facts shared by the batch cover
+   `--project`, the work limits, JSON or text), what the facts shared by the batch cover
    (a request for several functions matches signatures across the program,
    and `--project` adds the call arities), the function and the address it
    was asked for at; for `xrefs` and `callgraph`, the whole command line.

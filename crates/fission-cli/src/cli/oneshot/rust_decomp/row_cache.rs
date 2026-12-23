@@ -123,6 +123,7 @@ impl RowCache {
             resource_limits,
             prehir,
             output_language,
+            shared_translation_unit,
         } = request.config;
         if benchmark || debug_decomp || debug_decomp_bundle {
             return None;
@@ -138,6 +139,7 @@ impl RowCache {
             .bool(ghidra_compat)
             .bool(effective_no_warnings)
             .bool(prehir)
+            .bool(shared_translation_unit)
             .str(output_language.as_str())
             .debug(&resource_limits);
         match request.form {
@@ -448,6 +450,7 @@ mod tests {
             resource_limits: Default::default(),
             prehir: false,
             output_language: OutputLanguage::C,
+            shared_translation_unit: false,
         }
     }
 
@@ -794,6 +797,9 @@ mod tests {
             ("ghidra_compat", |r| r.config.ghidra_compat = true),
             ("no_warnings", |r| r.config.effective_no_warnings = true),
             ("prehir", |r| r.config.prehir = true),
+            ("shared translation unit", |r| {
+                r.config.shared_translation_unit = true
+            }),
             ("language", |r| {
                 r.config.output_language = OutputLanguage::Python
             }),

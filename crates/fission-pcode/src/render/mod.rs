@@ -98,6 +98,7 @@ pub(crate) use layered::{
     PreparedPrint, prepare_print, printed_declared_callees, printed_string_literals,
     render_prepared_print,
 };
+pub(crate) use layered::{PrintedFunction, compare_printed_accesses};
 pub(crate) use layered::{
     printed_hir_tree, render_hir_function_with_provenance, render_pseudocode_with_provenance,
 };

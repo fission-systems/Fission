@@ -752,6 +752,8 @@ fn preview_type_hints_apply_stack_local_type_to_surfaced_slot_alias() {
         struct_types: std::collections::HashMap::default(),
         function_type_aliases: std::collections::HashMap::default().into(),
         pointer_type_aliases: std::collections::HashMap::default(),
+        typedef_aliases: std::collections::HashMap::default(),
+        database_typedefs: Default::default(),
         function_hints: Some(PreviewFunctionHints {
             param_names: Vec::new(),
             param_type_names: std::collections::HashMap::default(),

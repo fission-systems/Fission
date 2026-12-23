@@ -818,3 +818,395 @@ fn function_pointer_surface_alias_uses_callable_signature() {
     );
     assert!(!rendered.contains("typedef void * binop_fn;"), "{rendered}");
 }
+
+#[test]
+fn typedef_aliases_emit_chained_targets_in_topological_order() {
+    let func = HirFunction {
+        name: "compress_like".into(),
+        params: vec![
+            NirBinding {
+                name: "dest".into(),
+                ty: NirType::Ptr(Box::new(NirType::Int {
+                    bits: 64,
+                    signed: false,
+                })),
+                surface_type_name: Some("Bytef*".into()),
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            },
+            NirBinding {
+                name: "len".into(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: true,
+                },
+                surface_type_name: Some("uLongf".into()),
+                origin: Some(NirBindingOrigin::ParamIndex(1)),
+                initializer: None,
+            },
+            NirBinding {
+                name: "strm".into(),
+                ty: NirType::Ptr(Box::new(NirType::Int {
+                    bits: 64,
+                    signed: true,
+                })),
+                surface_type_name: Some("z_streamp".into()),
+                origin: Some(NirBindingOrigin::ParamIndex(2)),
+                initializer: None,
+            },
+        ],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let mut type_context = NirTypeContext::default();
+    type_context
+        .typedef_aliases
+        .insert("Byte".into(), "unsigned char".into());
+    type_context
+        .typedef_aliases
+        .insert("Bytef".into(), "Byte".into());
+    type_context
+        .typedef_aliases
+        .insert("uLong".into(), "unsigned long".into());
+    type_context
+        .typedef_aliases
+        .insert("uLongf".into(), "uLong".into());
+    type_context
+        .typedef_aliases
+        .insert("z_stream".into(), "struct z_stream_s".into());
+    type_context
+        .typedef_aliases
+        .insert("z_streamp".into(), "z_stream *".into());
+
+    let (rendered, _) = render_hir_function_with_provenance(
+        &func,
+        &MlilPreviewOptions::default(),
+        Some(&type_context),
+        PrintProfile::Hir,
+        &HashMap::new(),
+    );
+
+    let pos = |needle: &str| {
+        rendered
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{rendered}"))
+    };
+    assert!(pos("typedef unsigned char Byte;") < pos("typedef Byte Bytef;"));
+    assert!(pos("typedef unsigned long uLong;") < pos("typedef uLong uLongf;"));
+    assert!(pos("typedef struct z_stream_s z_stream;") < pos("typedef z_stream * z_streamp;"));
+    assert!(
+        !rendered.contains("typedef unsigned long long Bytef;"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("typedef long long uLongf;"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("typedef long long * z_streamp;"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn typedef_alias_with_missing_dependency_falls_back_instead_of_dangling() {
+    let func = HirFunction {
+        name: "gz_like".into(),
+        params: vec![NirBinding {
+            name: "s".into(),
+            ty: NirType::Ptr(Box::new(NirType::Int {
+                bits: 64,
+                signed: false,
+            })),
+            surface_type_name: Some("gz_statep".into()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let mut type_context = NirTypeContext::default();
+    type_context
+        .typedef_aliases
+        .insert("gz_statep".into(), "gz_state *".into());
+
+    let (rendered, _) = render_hir_function_with_provenance(
+        &func,
+        &MlilPreviewOptions::default(),
+        Some(&type_context),
+        PrintProfile::Hir,
+        &HashMap::new(),
+    );
+    assert!(
+        !rendered.contains("typedef gz_state * gz_statep;"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn context_function_pointer_typedef_emits_dependency_typedefs_first() {
+    let func = HirFunction {
+        name: "register_alloc".into(),
+        params: vec![NirBinding {
+            name: "cb".into(),
+            ty: NirType::Ptr(Box::new(NirType::Unknown)),
+            surface_type_name: Some("alloc_func".into()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let mut type_context = NirTypeContext::default();
+    type_context
+        .typedef_aliases
+        .insert("voidpf".into(), "void *".into());
+    type_context
+        .typedef_aliases
+        .insert("uInt".into(), "unsigned int".into());
+    type_context.function_type_aliases.insert(
+        "alloc_func".into(),
+        NirFunctionType {
+            return_type: "voidpf".into(),
+            param_types: vec!["voidpf".into(), "uInt".into(), "uInt".into()],
+            variadic: false,
+        },
+    );
+
+    let (rendered, _) = render_hir_function_with_provenance(
+        &func,
+        &MlilPreviewOptions::default(),
+        Some(&type_context),
+        PrintProfile::Hir,
+        &HashMap::new(),
+    );
+    let pos = |needle: &str| {
+        rendered
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{rendered}"))
+    };
+    let alloc_pos = pos("typedef voidpf (*alloc_func)(voidpf, uInt, uInt);");
+    assert!(pos("typedef unsigned int uInt;") < alloc_pos);
+    assert!(pos("typedef void * voidpf;") < alloc_pos);
+}
+
+/// Render a function returning `value`, with one parameter per
+/// `(name, surface spelling, recovered type)`, against `type_context`.
+fn render_typed_params(
+    params: &[(&str, &str, NirType)],
+    value: HirExpr,
+    type_context: &NirTypeContext,
+) -> String {
+    let func = HirFunction {
+        name: "typed".into(),
+        params: params
+            .iter()
+            .enumerate()
+            .map(|(index, (name, surface, ty))| NirBinding {
+                name: (*name).into(),
+                ty: ty.clone(),
+                surface_type_name: Some((*surface).into()),
+                origin: Some(NirBindingOrigin::ParamIndex(index)),
+                initializer: None,
+            })
+            .collect(),
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        body: vec![HirStmt::Return(Some(value), Default::default())],
+        ..Default::default()
+    };
+    render_hir_function_with_provenance(
+        &func,
+        &MlilPreviewOptions::default(),
+        Some(type_context),
+        PrintProfile::Hir,
+        &HashMap::new(),
+    )
+    .0
+}
+
+fn typedef_context(aliases: &[(&str, &str)]) -> NirTypeContext {
+    let mut type_context = NirTypeContext::default();
+    type_context.typedef_aliases = aliases
+        .iter()
+        .map(|(name, target)| ((*name).into(), (*target).into()))
+        .collect();
+    type_context
+}
+
+fn typed_int(bits: u32) -> NirType {
+    NirType::Int { bits, signed: true }
+}
+
+fn typed_ptr(ty: NirType) -> NirType {
+    NirType::Ptr(Box::new(ty))
+}
+
+#[test]
+fn struct_typedef_is_defined_from_the_layout_its_fields_are_read_through() {
+    // No struct tag is ever defined by the output, so `typedef struct node
+    // node_t;` would leave `head->next` reading an incomplete type.
+    let node = typed_ptr(NirType::Aggregate {
+        size: 16,
+        fields: vec![StructField {
+            offset: 0,
+            ty: NirType::Unknown,
+            name: "next".into(),
+        }],
+    });
+    let rendered = render_typed_params(
+        &[
+            ("head", "node_ptr", node.clone()),
+            ("tail", "node_ref", node),
+            ("opaque", "state_t *", typed_ptr(NirType::Unknown)),
+        ],
+        HirExpr::FieldAccess {
+            base: Box::new(HirExpr::Var("head".into())),
+            field_name: "next".into(),
+            offset: 0,
+            ty: NirType::Unknown,
+        },
+        &typedef_context(&[
+            ("node_t", "struct node"),
+            ("node_ptr", "node_t *"),
+            ("node_ref", "const struct node *"),
+            ("state_t", "struct internal_state"),
+        ]),
+    );
+    for line in [
+        "typedef struct s16 node_t;",
+        "typedef node_t * node_ptr;",
+        "typedef const struct s16 * node_ref;",
+        // Nothing reads through this one, so it keeps its tag.
+        "typedef struct internal_state state_t;",
+    ] {
+        assert!(rendered.contains(line), "missing {line:?} in:\n{rendered}");
+    }
+    assert!(!rendered.contains("struct node"), "{rendered}");
+    assert!(rendered.contains("head->next"), "{rendered}");
+}
+
+#[test]
+fn enum_typedef_of_a_value_is_defined_from_the_recovered_integer() {
+    let rendered = render_typed_params(
+        &[("color", "color_t", typed_int(32))],
+        HirExpr::Var("color".into()),
+        &typedef_context(&[("color_t", "enum color")]),
+    );
+    assert!(rendered.contains("typedef int color_t;"), "{rendered}");
+    assert!(!rendered.contains("enum color"), "{rendered}");
+}
+
+#[test]
+fn typedef_targets_that_are_not_prefix_declarators_fall_back() {
+    // `typedef int[4] Values;` and `typedef int (*)(FILE *) visitor;` are not C.
+    let rendered = render_typed_params(
+        &[
+            ("values", "Values", typed_int(64)),
+            ("visit", "visitor", typed_ptr(NirType::Unknown)),
+        ],
+        HirExpr::Var("values".into()),
+        &typedef_context(&[("Values", "int[4]"), ("visitor", "int (*)(FILE *)")]),
+    );
+    assert!(rendered.contains("typedef long long Values;"), "{rendered}");
+    assert!(rendered.contains("typedef void * visitor;"), "{rendered}");
+    assert!(!rendered.contains("int[4]"), "{rendered}");
+    assert!(!rendered.contains("(*)"), "{rendered}");
+}
+
+#[test]
+fn typedef_chain_through_an_implementation_name_does_not_define_it() {
+    // The C library's headers define `__off_t`; a second definition conflicts.
+    let type_context = typedef_context(&[("off_t", "__off_t"), ("__off_t", "long")]);
+    let rendered = render_typed_params(
+        &[("length", "off_t", typed_int(64))],
+        HirExpr::Var("length".into()),
+        &type_context,
+    );
+    assert!(rendered.contains("typedef long long off_t;"), "{rendered}");
+    assert!(!rendered.contains("__off_t"), "{rendered}");
+
+    // Nor when a callback signature is what refers to it.
+    let mut type_context = type_context;
+    type_context.function_type_aliases.insert(
+        "seeker".into(),
+        NirFunctionType {
+            return_type: "void".into(),
+            param_types: vec!["__off_t".into()],
+            variadic: false,
+        },
+    );
+    let rendered = render_typed_params(
+        &[("seek", "seeker", typed_ptr(NirType::Unknown))],
+        HirExpr::Const(0, typed_int(32)),
+        &type_context,
+    );
+    assert!(!rendered.contains("typedef long __off_t;"), "{rendered}");
+}
+
+#[test]
+fn undefined_typedef_dependencies_are_not_declared() {
+    let mut type_context = typedef_context(&[
+        ("Handle", "Missing *"),
+        ("outer_t", "middle_t *"),
+        ("middle_t", "Missing"),
+    ]);
+    type_context.function_type_aliases.insert(
+        "Callback".into(),
+        NirFunctionType {
+            return_type: "void".into(),
+            param_types: vec!["Handle".into()],
+            variadic: false,
+        },
+    );
+    let rendered = render_typed_params(
+        &[
+            ("callback", "Callback", typed_ptr(NirType::Unknown)),
+            ("outer", "outer_t", typed_int(64)),
+        ],
+        HirExpr::Var("outer".into()),
+        &type_context,
+    );
+    assert!(!rendered.contains("Missing"), "{rendered}");
+}

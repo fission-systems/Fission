@@ -56,6 +56,7 @@ mod type_hints_aliases;
 mod type_hints_function_hints;
 mod type_hints_imports;
 mod type_hints_stack_slots;
+mod type_overlay;
 mod typed_output;
 mod unique_x86_regs;
 mod unrolled_remainder_loop;

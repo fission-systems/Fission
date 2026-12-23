@@ -276,6 +276,28 @@ pub(crate) fn build_nir_type_context(
     }
     let mut ctx = (*base).clone();
     ctx.function_hints = function_hints;
+    let mut typedef_seeds = Vec::new();
+    if let Some(hints) = ctx.function_hints.as_ref() {
+        for type_name in hints.param_type_names.values() {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(type_name));
+        }
+        if let Some(ret) = hints.return_type_name.as_deref() {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(ret));
+        }
+    }
+    for summary in ctx.call_prototype_summaries.values() {
+        for surface in summary.param_surface_type_names.iter().flatten() {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(surface));
+        }
+    }
+    for struct_hint in ctx.struct_types.values() {
+        for field in &struct_hint.fields {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(&field.type_name));
+        }
+    }
+    typedef_seeds.sort();
+    typedef_seeds.dedup();
+    crate::typedb::populate_typedef_hints(binary, &mut ctx, &typedef_seeds);
     ctx
 }
 
@@ -481,5 +503,7 @@ pub(super) fn build_base_nir_type_context_uncached(
                 )
             })
             .collect(),
+        typedef_aliases: HashMap::new(),
+        database_typedefs: Default::default(),
     }
 }

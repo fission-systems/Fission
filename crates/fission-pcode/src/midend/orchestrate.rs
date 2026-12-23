@@ -9,10 +9,8 @@
 //!
 //! This module must not re-implement owner logic; it only sequences stages.
 
-use super::builder::{
-    apply_pre_hir_debug_array_hints_with_pointer_size,
-    apply_preview_type_hints_with_stack_bias_and_pointer_size,
-};
+use super::builder::apply_pre_hir_debug_array_hints_with_pointer_size;
+use super::type_overlay::apply_type_hints;
 use super::{
     DecompFacts, GhidraActionConcept, MlilPreviewError, MlilPreviewOptions, NirRenderOptions,
     NirTypeContext, PreviewBuildStats, PreviewBuilder, PreviewHintStats, PreviewTypeContext,
@@ -682,20 +680,23 @@ fn render_mlil_preview_with_binary_and_context_output(
     // reused across unrelated functions' compilations).
     let register_origins = super::builder::take_register_origins();
     let mut hint_stats = None;
+    let mut type_overlay = None;
     if let Some(context) = type_context {
         if debug.preview_debug {
             eprintln!("[mlil-preview] stage=type_hints start fn=0x{address:x}");
         }
         debug_log("type_hints_start");
         let type_hints_start = Instant::now();
-        let stats = apply_preview_type_hints_with_stack_bias_and_pointer_size(
+        let (stats, overlay) = apply_type_hints(
             &mut hir,
             context,
+            options,
             &register_origins,
             builder.debug_cfa_stack_offset_bias(),
             pointer_size,
         );
         hint_stats = Some(stats);
+        type_overlay = overlay;
         if debug.diag {
             eprintln!(
                 "[DIAG] type_hints done: fn=0x{address:x} elapsed={:.3}s",
@@ -704,6 +705,10 @@ fn render_mlil_preview_with_binary_and_context_output(
         }
         debug_log("type_hints_done");
     }
+    let (options, type_context) = match &type_overlay {
+        Some(overlay) => (&overlay.options, Some(&overlay.context)),
+        None => (options, type_context),
+    };
     recover_global_symbol_accesses(&mut hir, options);
     // Collect the recovered variables here rather than from the snapshot
     // above: this is after the DWARF/signature overlay has put real names and

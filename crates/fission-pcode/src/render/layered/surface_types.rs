@@ -17,12 +17,18 @@ use super::*;
 pub(super) fn collect_undefined_surface_types(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
-) -> BTreeMap<String, String> {
+    type_context: Option<&NirTypeContext>,
+) -> Vec<(String, String)> {
     // A parameter and its O0 spill can carry the same debug spelling while
     // only the parameter has been promoted to an aggregate. Keep the most
     // informative definition instead of letting the later scalar spill
     // overwrite the aggregate alias.
     let mut names: BTreeMap<String, (u8, String)> = BTreeMap::new();
+    let mut valid_memo: BTreeMap<String, bool> = BTreeMap::new();
+    let mut in_progress: HashSet<String> = HashSet::new();
+    // Aliases still to declare, each with the recovered type it stands for
+    // where the code shows one.
+    let mut aliases: Vec<(String, Option<NirType>)> = Vec::new();
     // The return type is not a binding, and leaving it out left every name
     // that only ever appears there undefined: `BOOL __dyn_tls_dtor(...)` with
     // no `BOOL`. Debug info supplies plenty of those.
@@ -48,8 +54,19 @@ pub(super) fn collect_undefined_surface_types(
         if is_aggregate_type_name(base) || is_known_c_type_name(base) {
             continue;
         }
-        if options.function_type_aliases.contains_key(base) {
-            names.insert(base.to_string(), (5, String::new()));
+        // A function-pointer alias spells its own signature, so it is
+        // declared as given; only its dependencies are checked below.
+        if lookup_function_type_alias(base, options, type_context).is_some()
+            || typedef_dependencies_valid(
+                base,
+                options,
+                type_context,
+                &mut valid_memo,
+                &mut in_progress,
+            )
+        {
+            let stands_for = surface_type_definition_source(surface, ty).cloned();
+            aliases.push((base.to_string(), stands_for));
             continue;
         }
         let Some(source) = surface_type_definition_source(surface, ty) else {
@@ -64,10 +81,289 @@ pub(super) fn collect_undefined_surface_types(
             names.insert(base.to_string(), (candidate_rank, candidate));
         }
     }
-    names
+
+    // Declare each alias and, transitively, what it depends on (e.g. Bytef ->
+    // Byte, z_streamp -> z_stream, alloc_func -> voidpf/uInt), to be emitted
+    // in deterministic topological order so every alias follows its target.
+    // Validity rejects cycles, so this walk ends; each name is visited once per
+    // recovered type it stands for.
+    let mut declared: HashSet<(String, Option<String>)> = HashSet::new();
+    // Names whose uses recovered different layouts for the tag behind them.
+    let mut disputed: HashSet<String> = HashSet::new();
+    while let Some((name, stands_for)) = aliases.pop() {
+        if !declared.insert((name.clone(), stands_for.as_ref().map(print_type))) {
+            continue;
+        }
+        let mut behind_target = None;
+        let (rank, definition) = if lookup_function_type_alias(&name, options, type_context)
+            .is_some()
+        {
+            (5, String::new())
+        } else if let Some(target) = type_context.and_then(|ctx| ctx.typedef_aliases.get(&name)) {
+            let stands_for = stands_for.as_ref();
+            match stands_for.and_then(|ty| define_tag_from_recovered_type(target, ty)) {
+                Some(recovered) => recovered,
+                None => {
+                    let stars = target.matches('*').count();
+                    behind_target = stands_for.and_then(|ty| pointee_after(ty, stars));
+                    (5, target.clone())
+                }
+            }
+        } else {
+            continue;
+        };
+        match names.get(&name) {
+            Some((current_rank, current)) if rank == 7 && *current_rank == 7 => {
+                if *current != definition {
+                    disputed.insert(name.clone());
+                }
+            }
+            Some((current_rank, _)) if rank <= *current_rank => {}
+            _ => {
+                names.insert(name.clone(), (rank, definition));
+            }
+        }
+        for dep in typedef_dependencies(&name, options, type_context) {
+            if is_aggregate_type_name(&dep) || is_known_c_type_name(&dep) {
+                continue;
+            }
+            // Declaring an alias with a missing dependency would only move the
+            // undefined name one line up, and the C library's headers define
+            // its own names.
+            if !is_implementation_type_name(&dep)
+                && typedef_dependencies_valid(
+                    &dep,
+                    options,
+                    type_context,
+                    &mut valid_memo,
+                    &mut in_progress,
+                )
+            {
+                aliases.push((dep, behind_target.cloned()));
+            }
+        }
+    }
+    // No one layout is right for a disputed name, so it keeps its tag,
+    // whatever order the uses came in.
+    for name in disputed {
+        if let Some(target) = type_context.and_then(|ctx| ctx.typedef_aliases.get(&name)) {
+            names.insert(name, (5, target.clone()));
+        }
+    }
+    let all_defs: BTreeMap<String, String> = names
         .into_iter()
         .map(|(name, (_, definition))| (name, definition))
-        .collect()
+        .collect();
+
+    let mut ordered = Vec::with_capacity(all_defs.len());
+    let mut visited = HashSet::new();
+    let mut visiting = HashSet::new();
+    let keys: Vec<String> = all_defs.keys().cloned().collect();
+    for key in keys {
+        topo_visit_typedef(
+            &key,
+            &all_defs,
+            options,
+            type_context,
+            &mut visited,
+            &mut visiting,
+            &mut ordered,
+        );
+    }
+    ordered
+}
+
+pub(super) fn lookup_function_type_alias<'a>(
+    name: &str,
+    options: &'a MlilPreviewOptions,
+    type_context: Option<&'a NirTypeContext>,
+) -> Option<&'a NirFunctionType> {
+    options
+        .function_type_aliases
+        .get(name)
+        .or_else(|| type_context.and_then(|ctx| ctx.function_type_aliases.get(name)))
+}
+
+fn typedef_dependencies(
+    name: &str,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+) -> Vec<String> {
+    let mut deps = Vec::new();
+    if let Some(fn_ty) = lookup_function_type_alias(name, options, type_context) {
+        deps.extend(referenced_type_identifiers(&fn_ty.return_type));
+        for param in &fn_ty.param_types {
+            deps.extend(referenced_type_identifiers(param));
+        }
+    } else if let Some(target) = type_context.and_then(|ctx| ctx.typedef_aliases.get(name)) {
+        deps.extend(referenced_type_identifiers(target));
+    }
+    deps.sort();
+    deps.dedup();
+    deps
+}
+
+fn typedef_dependencies_valid(
+    name: &str,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+    memo: &mut BTreeMap<String, bool>,
+    in_progress: &mut HashSet<String>,
+) -> bool {
+    if let Some(&cached) = memo.get(name) {
+        return cached;
+    }
+    if !in_progress.insert(name.to_string()) {
+        return false;
+    }
+    let spelled = if let Some(fn_ty) = lookup_function_type_alias(name, options, type_context) {
+        !fn_ty.return_type.contains("<anonymous>")
+            && fn_ty
+                .param_types
+                .iter()
+                .all(|param| !param.contains("<anonymous>"))
+    } else if let Some(target) = type_context.and_then(|ctx| ctx.typedef_aliases.get(name)) {
+        // `typedef <target> <name>;` has no room for an array bound or a
+        // parameter list, which C writes around the name.
+        !target.is_empty() && !target.contains("<anonymous>") && !target.contains(['(', '['])
+    } else {
+        false
+    };
+    let valid = spelled
+        && typedef_dependencies(name, options, type_context)
+            .into_iter()
+            .all(|dep| {
+                is_known_c_type_name(&dep)
+                    || is_aggregate_type_name(&dep)
+                    // The C library's headers define its own names, so a second
+                    // definition here would conflict with theirs.
+                    || (!is_implementation_type_name(&dep)
+                        && typedef_dependencies_valid(
+                            &dep,
+                            options,
+                            type_context,
+                            memo,
+                            in_progress,
+                        ))
+            });
+    in_progress.remove(name);
+    memo.insert(name.to_string(), valid);
+    valid
+}
+
+fn topo_visit_typedef(
+    name: &str,
+    all_defs: &BTreeMap<String, String>,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+    visited: &mut HashSet<String>,
+    visiting: &mut HashSet<String>,
+    ordered: &mut Vec<(String, String)>,
+) {
+    if visited.contains(name) || !visiting.insert(name.to_string()) {
+        return;
+    }
+    for dep in typedef_dependencies(name, options, type_context) {
+        if all_defs.contains_key(&dep) {
+            topo_visit_typedef(
+                &dep,
+                all_defs,
+                options,
+                type_context,
+                visited,
+                visiting,
+                ordered,
+            );
+        }
+    }
+    visiting.remove(name);
+    visited.insert(name.to_string());
+    if let Some(definition) = all_defs.get(name) {
+        ordered.push((name.to_string(), definition.clone()));
+    }
+}
+
+/// `ty` with `levels` pointers removed, if it has that many.
+fn pointee_after(mut ty: &NirType, levels: usize) -> Option<&NirType> {
+    for _ in 0..levels {
+        let NirType::Ptr(pointee) = ty else {
+            return None;
+        };
+        ty = pointee;
+    }
+    Some(ty)
+}
+
+/// `target` with the `struct`, `union` or `enum` tag it names spelled as the
+/// recovered type, ranked above the tag left as it is.
+///
+/// The output never defines a tag, so `typedef struct node node_t;` leaves the
+/// name incomplete. Where the code reads fields through it or holds an enum's
+/// value, the name has to be declared from what was recovered; `None` keeps
+/// the tag.
+fn define_tag_from_recovered_type(target: &str, stands_for: &NirType) -> Option<(u8, String)> {
+    let mut keyword = None;
+    let mut tag = None;
+    crate::render::visit_c_identifiers(target, |start, end, word| match keyword {
+        None if matches!(word, "struct" | "union" | "enum") => keyword = Some((start, word)),
+        Some((from, kind)) if tag.is_none() => tag = Some((from, end, kind)),
+        _ => {}
+    });
+    let (start, end, kind) = tag?;
+    let pointee = pointee_after(stands_for, target.matches('*').count())?;
+    match pointee {
+        NirType::Aggregate { fields, .. } if kind != "enum" && !fields.is_empty() => {}
+        NirType::Int { .. } | NirType::Bool if kind == "enum" => {}
+        _ => return None,
+    }
+    let definition = format!(
+        "{}{}{}",
+        &target[..start],
+        print_type(pointee),
+        &target[end..]
+    );
+    Some((7, definition))
+}
+
+/// Extract non-keyword, non-tag C type identifiers from a type expression so
+/// transitive typedef dependencies are declared before their dependents.
+fn referenced_type_identifiers(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut skip_next_tag = false;
+    let mut current = String::new();
+    let flush = |word: &mut String, skip_next_tag: &mut bool, out: &mut Vec<String>| {
+        if word.is_empty() {
+            return;
+        }
+        let token = std::mem::take(word);
+        if *skip_next_tag {
+            *skip_next_tag = false;
+            return;
+        }
+        if matches!(token.as_str(), "struct" | "union" | "enum" | "class") {
+            *skip_next_tag = true;
+            return;
+        }
+        if matches!(
+            token.as_str(),
+            "const" | "volatile" | "restrict" | "signed" | "unsigned"
+        ) || is_known_c_type_name(&token)
+        {
+            return;
+        }
+        if is_c_identifier(&token) {
+            out.push(token);
+        }
+    };
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            current.push(ch);
+        } else {
+            flush(&mut current, &mut skip_next_tag, &mut tokens);
+        }
+    }
+    flush(&mut current, &mut skip_next_tag, &mut tokens);
+    tokens
 }
 
 /// The typedef that defines one name [`collect_undefined_surface_types`]
@@ -77,8 +373,9 @@ pub(super) fn render_undefined_surface_type(
     name: &str,
     definition: &str,
     options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
 ) -> String {
-    match options.function_type_aliases.get(name) {
+    match lookup_function_type_alias(name, options, type_context) {
         Some(function_type) => format!(
             "typedef {};\n",
             render_function_type_definition(function_type, name)
