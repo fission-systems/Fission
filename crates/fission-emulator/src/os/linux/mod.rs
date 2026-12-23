@@ -47,6 +47,11 @@ use fission_loader::loader::LoadedBinary;
 pub const MAGIC_BASE: u64 = 0xFFFFFFF100000000;
 pub const MAGIC_BASE_32: u64 = 0x7FFF_0000;
 pub const MAGIC_SPAN: u64 = 0x1_0000;
+/// 64-bit HLE/trampoline range (the default `OsEnvironment` range). It also
+/// holds the lazy-PLT markers (`0xFFFFFFF1_8000_0000`) and resolver stub, so
+/// it is deliberately wider than the import trampoline table itself.
+const MAGIC_RANGE_64: (u64, u64) = (0xFFFF_FFF0_0000_0000, u64::MAX);
+const MAGIC_RANGE_32: (u64, u64) = (MAGIC_BASE_32, MAGIC_BASE_32 + MAGIC_SPAN);
 /// Synthetic return target after `__libc_start_main` → main; HLE as `exit(RAX)`.
 pub const POST_MAIN_EXIT_STUB: u64 = 0xFFFFFFF1000000F8;
 pub const POST_MAIN_EXIT_STUB_32: u64 = 0x7FFF_FFF8;
@@ -62,6 +67,8 @@ pub struct LinuxEnv {
     pub plt_lazy: std::sync::Mutex<Option<dynlink::PltLazyTable>>,
     /// Cooperative Linux guest tasks; guest execution still uses one host thread.
     task_scheduler: std::sync::Mutex<task::LinuxTaskScheduler>,
+    /// Trampoline range selected by `patch_imports` for the guest's bitness.
+    magic_range: std::sync::Mutex<(u64, u64)>,
 }
 
 impl LinuxEnv {
@@ -192,6 +199,7 @@ impl LinuxEnv {
             task_scheduler: std::sync::Mutex::new(task::LinuxTaskScheduler::with_process_identity(
                 identity,
             )),
+            magic_range: std::sync::Mutex::new(MAGIC_RANGE_64),
         }
     }
 
@@ -318,6 +326,10 @@ impl OsEnvironment for LinuxEnv {
         true
     }
 
+    fn magic_range(&self) -> (u64, u64) {
+        *self.magic_range.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn capture_concolic_state(
         &self,
     ) -> Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
@@ -379,6 +391,13 @@ impl OsEnvironment for LinuxEnv {
     }
 
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
+        let is_64bit = binary.inner().is_64bit;
+        let range = if is_64bit {
+            MAGIC_RANGE_64
+        } else {
+            MAGIC_RANGE_32
+        };
+        *self.magic_range.lock().unwrap_or_else(|e| e.into_inner()) = range;
         // Loader uses "ELF64" / "ELF32" / "ELF".
         if !binary.format.starts_with("ELF") {
             return Ok(());
@@ -389,7 +408,6 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
-        let is_64bit = binary.inner().is_64bit;
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 
@@ -537,10 +555,18 @@ impl OsEnvironment for LinuxEnv {
             // using the generic table translates into it. A number with no
             // counterpart stays raw and is reported unknown -- see
             // `syscall_conv` for why inventing one would be worse.
+            let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+                let arch_name = emu.arch.name;
+                tracing::warn!("No Linux syscall ABI registered for `{arch_name}`");
+                emu.metrics
+                    .note_hle_miss(&format!("syscall_abi:{arch_name}"));
+                return Ok(HleResult::Unimplemented(format!(
+                    "Linux syscall ABI for `{arch_name}`"
+                )));
+            };
             let raw_num = emu.raw_syscall_number();
             emu.metrics.note_guest_syscall(raw_num);
-            let canonical = emu.syscall_number();
-            let abi = syscall_conv::SyscallAbi::for_arch(&emu.arch);
+            let canonical = abi.canonical_number(raw_num);
             let guest_abi = abi.abi_name();
             let task_id = emu.current_tid;
             let args = emu.syscall_args();
@@ -549,7 +575,7 @@ impl OsEnvironment for LinuxEnv {
             } else {
                 emu.pc
             };
-            let spec = canonical.and_then(syscall_abi::spec);
+            let spec = syscall_abi::spec_for_abi(&abi, raw_num);
             let event_id = if !emu.observers.is_empty() {
                 let id = emu.next_behavior_event_id();
                 let detail = spec
@@ -662,9 +688,7 @@ impl OsEnvironment for LinuxEnv {
                         }
                         _ if emu.current_tid == task_id => {
                             let ret = emu.read_register_u64(abi.result).ok();
-                            let outcome = match ret
-                                .and_then(|r| decode_linux_syscall_errno(r, emu.arch.pointer_size))
-                            {
+                            let outcome = match emu.read_syscall_errno() {
                                 Some(errno) => {
                                     crate::observe::CallOutcome::error(ret, Some(errno), None)
                                 }
@@ -682,9 +706,7 @@ impl OsEnvironment for LinuxEnv {
                     },
                     Ok(HleResult::Continue | HleResult::JumpTo(_)) => {
                         let ret = emu.read_register_u64(abi.result).ok();
-                        let outcome = match ret
-                            .and_then(|r| decode_linux_syscall_errno(r, emu.arch.pointer_size))
-                        {
+                        let outcome = match emu.read_syscall_errno() {
                             Some(38) => crate::observe::CallOutcome::unsupported(
                                 ret,
                                 Some(38),
@@ -713,8 +735,13 @@ impl OsEnvironment for LinuxEnv {
 
         // After main returns into our synthetic stub: exit code is in the ABI return register.
         if func_name == "__fission_post_main_exit" {
-            let ret_reg = syscall_conv::SyscallAbi::for_arch(&emu.arch).result;
-            let code = emu.read_register_u64(ret_reg).unwrap_or(0) as u32;
+            let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+                return Ok(HleResult::Unimplemented(format!(
+                    "Linux return ABI for `{}`",
+                    emu.arch.name
+                )));
+            };
+            let code = emu.read_register_u64(abi.result).unwrap_or(0) as u32;
             tracing::info!("post-main exit stub: code={}", code);
             return Ok(HleResult::Halt(code));
         }
@@ -807,7 +834,7 @@ impl OsEnvironment for LinuxEnv {
                     userop_name,
                     inputs
                 );
-                emu.metrics.note_unhandled_userop(userop_name);
+                emu.note_unanswered_userop(userop_name);
             }
         }
         Ok(HleResult::Continue)
@@ -909,10 +936,15 @@ fn check_syscall_taint(emu: &mut Emulator, number: u64) {
     // The registers this guest passes syscall arguments in. They were
     // x86-64's by name, which on any other architecture do not exist: every
     // argument read as zero, so nothing was ever reported.
-    let regs = syscall_conv::SyscallAbi::for_arch(&emu.arch).args;
+    let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+        return;
+    };
+    let regs = abi.args;
     let args = emu.syscall_args();
 
-    for (index, reg) in regs.iter().enumerate() {
+    // Only the registers that carry arguments: a stack-passed argument has no
+    // register to ask about.
+    for (index, reg) in regs.iter().take(abi.register_arg_count()).enumerate() {
         if let Some(set) = emu.register_taint(reg) {
             let detail = format!("{name} arg{index}");
             emu.taint.hit(pc, "syscall arg", detail.clone(), set);
@@ -962,7 +994,14 @@ fn taint_syscall_output(emu: &mut Emulator, number: u64) {
         318 => (0, true),
         _ => return,
     };
-    let abi = syscall_conv::SyscallAbi::for_arch(&emu.arch);
+    // A call that failed read nothing in, whatever its result register holds:
+    // under a flag-and-positive-errno ABI an `EBADF` looks like a byte count.
+    if emu.read_syscall_errno().is_some() {
+        return;
+    }
+    let Some(abi) = syscall_conv::SyscallAbi::try_for_arch(&emu.arch) else {
+        return;
+    };
     let Ok(addr) = emu.read_register_u64(abi.args[buf_arg]) else {
         return;
     };

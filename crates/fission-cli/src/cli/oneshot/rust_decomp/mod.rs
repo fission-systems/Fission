@@ -51,7 +51,7 @@ pub(crate) struct FunctionRenderResult {
 #[cfg(test)]
 impl FunctionRenderResult {
     pub(crate) fn json_entry(&self) -> serde_json::Value {
-        record_to_json(&self.record, false)
+        record_to_json(&self.record, false, false)
     }
 
     pub(crate) fn plain_output(&self) -> String {
@@ -68,10 +68,13 @@ struct RustSleighRender {
     fallback_reason: Option<String>,
     build_stats: Option<fission_decompiler::NirBuildStats>,
     hint_stats: Option<fission_decompiler::NirHintStats>,
+    knowledge_provenance: Vec<fission_decompiler::KnowledgeRecord>,
     evidence: fission_decompiler::RustSleighPipelineEvidence,
     /// The variables this decompilation recovered, for a consumer that wants
     /// them as data rather than as printed declarations.
     variables: Vec<fission_decompiler::RecoveredVariable>,
+    /// The return type as the printed signature spells it.
+    return_type: Option<String>,
     line_mappings: Vec<fission_decompiler::RecoveredLineMapping>,
     globals: Vec<record::DecompiledGlobal>,
     frame: Vec<record::FrameSlot>,
@@ -123,6 +126,11 @@ fn render_with_rust_sleigh(
         .and_then(|output| output.recovered_variables.clone())
         .unwrap_or_default();
 
+    let return_type = result
+        .render_output
+        .as_ref()
+        .and_then(|output| output.recovered_return_type.clone());
+
     let line_mappings = result
         .render_output
         .as_ref()
@@ -143,8 +151,10 @@ fn render_with_rust_sleigh(
         fallback_reason: result.fallback_reason,
         build_stats: result.build_stats,
         hint_stats: result.hint_stats,
+        knowledge_provenance: result.knowledge_provenance,
         evidence: result.evidence,
         variables,
+        return_type,
         line_mappings,
     })
 }
@@ -378,6 +388,7 @@ pub(crate) fn make_aborted_render_result(
     let asm_fallback = fallback.is_some();
     let record = CliRustDecompileRecord {
         func: func.clone(),
+        requested_address: None,
         outcome: CliRustOutcome::WorkerInternalError {
             kind,
             message,
@@ -532,6 +543,7 @@ pub(crate) fn render_one_function_inner(
 
             let record = CliRustDecompileRecord {
                 func: func.clone(),
+                requested_address: None,
                 outcome: CliRustOutcome::Success {
                     code,
                     code_prehir,
@@ -539,8 +551,10 @@ pub(crate) fn render_one_function_inner(
                     fallback_reason: rendered.fallback_reason,
                     build_stats: rendered.build_stats.clone(),
                     hint_stats: rendered.hint_stats.clone(),
+                    knowledge_provenance: rendered.knowledge_provenance,
                     decomp_sec,
                     variables: rendered.variables,
+                    return_type: rendered.return_type,
                     line_mappings,
                     globals: rendered.globals,
                     frame: rendered.frame,
@@ -622,6 +636,7 @@ pub(crate) fn render_one_function_inner(
             ) {
                 let record = CliRustDecompileRecord {
                     func: func.clone(),
+                    requested_address: None,
                     outcome: CliRustOutcome::AssemblyFallback {
                         fallback_code,
                         original_error: error_text.clone(),
@@ -636,6 +651,7 @@ pub(crate) fn render_one_function_inner(
             } else {
                 let record = CliRustDecompileRecord {
                     func: func.clone(),
+                    requested_address: None,
                     outcome: CliRustOutcome::HardError {
                         error_text,
                         decomp_sec,
@@ -669,14 +685,16 @@ fn render_config(cli: &OneShotArgs) -> RenderConfig {
 /// The functions `decomp` renders for `cli`, read against the binary it
 /// renders them from (scan-inferred functions left out). An `--addr` that
 /// names no known function renders a synthetic `sub_<addr>` from there.
-/// Also returns the requested addresses that lie outside every executable
-/// section, which the caller reports.
+/// Also returns each function's requested address (aligned with `functions`)
+/// and the requested addresses that lie outside every executable section,
+/// which the caller reports.
 fn functions_to_render(
     cli: &OneShotArgs,
     binary: &LoadedBinary,
 ) -> io::Result<(
     LoadedBinary,
     Vec<FunctionInfo>,
+    Vec<Option<u64>>,
     BatchSelectionAccounting,
     Vec<NonExecutableAddress>,
 )> {
@@ -684,6 +702,8 @@ fn functions_to_render(
     let selection_accounting = selected_functions.accounting;
     let non_executable = selected_functions.non_executable;
     let mut functions = selected_functions.functions;
+    let mut requested_addresses = selected_functions.requested_addresses;
+    debug_assert_eq!(requested_addresses.len(), functions.len());
     // Selection above reads the whole inventory; decompilation reads only the
     // functions something other than a scan vouches for.
     let binary = binary.without_scan_inferred_functions();
@@ -697,9 +717,16 @@ fn functions_to_render(
                 is_import: false,
                 ..Default::default()
             }];
+            requested_addresses.push(Some(addr));
         }
     }
-    Ok((binary, functions, selection_accounting, non_executable))
+    Ok((
+        binary,
+        functions,
+        requested_addresses,
+        selection_accounting,
+        non_executable,
+    ))
 }
 
 /// Say that each address in `non_executable` was decompiled from bytes no
@@ -729,15 +756,17 @@ pub(crate) fn decomp_address_value(
         json: true,
         ..OneShotArgs::default()
     };
-    let (binary, functions, _, _) = functions_to_render(&cli, binary)?;
+    let (binary, functions, requested_addresses, _, _) = functions_to_render(&cli, binary)?;
     let config = render_config(&cli);
     let facts = shared_fact_store(&binary, functions.len() > 1, false);
     Ok(serde_json::Value::Array(
         functions
             .iter()
-            .map(|func| {
-                let res = render_one_function_inner(&binary, &facts, func, config);
-                record_to_json(&res.record, false)
+            .zip(requested_addresses)
+            .map(|(func, requested_address)| {
+                let mut res = render_one_function_inner(&binary, &facts, func, config);
+                res.record.requested_address = requested_address;
+                record_to_json(&res.record, false, false)
             })
             .collect(),
     ))
@@ -753,16 +782,24 @@ pub(crate) fn run_decompilation_rust_sleigh(
     }
 
     let init_start = std::time::Instant::now();
-    let (binary, functions, selection_accounting, non_executable) =
+    let (binary, functions, requested_addresses, selection_accounting, non_executable) =
         functions_to_render(cli, binary)?;
     report_non_executable_addresses(&non_executable);
-    run_with_functions(cli, &binary, &functions, selection_accounting, init_start)
+    run_with_functions(
+        cli,
+        &binary,
+        &functions,
+        &requested_addresses,
+        selection_accounting,
+        init_start,
+    )
 }
 
 fn run_with_functions(
     cli: &OneShotArgs,
     binary: &LoadedBinary,
     functions: &[FunctionInfo],
+    requested_addresses: &[Option<u64>],
     selection_accounting: BatchSelectionAccounting,
     init_start: std::time::Instant,
 ) -> io::Result<()> {
@@ -872,7 +909,29 @@ fn run_with_functions(
             batch_accounting.timed_out, batch_accounting.accepted
         );
     }
-    let results = batch_report.results;
+    debug_assert_eq!(requested_addresses.len(), functions.len());
+    let mut results = batch_report.results;
+    // Results are ordered for presentation by canonical address, but each row
+    // keeps the task id of the request that produced it. Stamp the caller's
+    // requested address onto that row so JSON answers the identity that was
+    // asked for, including for duplicate/interior/Thumb requests.
+    for entry in &mut results {
+        let Some(task_id) = entry.task_id() else {
+            continue;
+        };
+        let Some(requested_address) = requested_addresses.get(task_id.0).copied().flatten() else {
+            continue;
+        };
+        entry.record.requested_address = Some(requested_address);
+        if let Some(bundle) = entry.debug_bundle.as_mut()
+            && let Some(function) = bundle.get_mut("function").and_then(|v| v.as_object_mut())
+        {
+            function.insert(
+                "requested_address".to_string(),
+                serde_json::Value::String(format!("0x{requested_address:x}")),
+            );
+        }
+    }
     // Match the contract's row-error policy, but let the supervisor consume
     // its own child's complete JSON and classify all_items_failed itself.
     // Benchmark mode retains its diagnostic envelope even on failed batches.
@@ -900,6 +959,7 @@ fn run_with_functions(
             .map(|entry| StreamingRecordJson {
                 record: &entry.record,
                 benchmark: cli.benchmark,
+                no_stats: cli.no_stats,
                 debug_decomp: cli
                     .debug_decomp
                     .then_some(entry.debug_bundle.as_ref())

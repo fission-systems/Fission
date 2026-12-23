@@ -110,6 +110,12 @@ pub(super) fn infer_entry_stack_layout_with_namer(
     let mut frame_pointer_established = false;
     let mut frame_pointer_bias = 0_i64;
     let pointer_size = i64::from(options.pointer_size);
+    // The walk below reads whole pointer-width registers only: a 16-bit
+    // `sp`/`bp` write is not a frame move.
+    let is_full_width_stack_pointer =
+        |vn: &Varnode| vn.size == options.pointer_size && is_stack_pointer(register_namer, vn);
+    let is_full_width_frame_pointer =
+        |vn: &Varnode| vn.size == options.pointer_size && is_frame_pointer(register_namer, vn);
 
     // Pure pcode-level tracking (independent of the asm-text-based
     // `frame_size`/`PUSH `/`SUB RSP,` scan below), used only to compute
@@ -183,15 +189,15 @@ pub(super) fn infer_entry_stack_layout_with_namer(
             known_consts.remove(&VarnodeKey::from(output));
         }
 
-        if matches!(op.opcode, PcodeOpcode::IntSub)
+        // `sp = sp - k` (x86 `push`/`sub`) and `sp = sp + k` (AArch64's
+        // pre-indexed `stp ..., [sp, #-k]!`, MIPS `addiu sp, sp, -k`) move
+        // the stack pointer alike. Counting only the subtraction put GCC's
+        // AArch64 `mov x29, sp` at entry instead of `k` below it.
+        if matches!(op.opcode, PcodeOpcode::IntSub | PcodeOpcode::IntAdd)
             && let Some(output) = op.output.as_ref()
             && op.inputs.len() == 2
         {
-            let output_name = register_namer.hw_name_at(output.offset, output.size);
-            let base_name = register_namer.hw_name_at(op.inputs[0].offset, op.inputs[0].size);
-            if matches!(output_name.as_deref(), Some("esp") | Some("rsp"))
-                && matches!(base_name.as_deref(), Some("esp") | Some("rsp"))
-            {
+            if is_full_width_stack_pointer(output) && is_full_width_stack_pointer(&op.inputs[0]) {
                 let delta = signed_const_displacement(&op.inputs[1]).or_else(|| {
                     known_consts
                         .get(&VarnodeKey::from(&op.inputs[1]))
@@ -200,7 +206,11 @@ pub(super) fn infer_entry_stack_layout_with_namer(
                         })
                 });
                 if let Some(delta) = delta {
-                    rsp_delta -= delta;
+                    if op.opcode == PcodeOpcode::IntSub {
+                        rsp_delta -= delta;
+                    } else {
+                        rsp_delta += delta;
+                    }
                 }
             }
         }
@@ -236,7 +246,7 @@ pub(super) fn infer_entry_stack_layout_with_namer(
             // `ret` pops, not what the callee's does. Without this every
             // later site of the block resolved a step below the slot the
             // instruction names.
-            let probe_size = (!options.is_64bit
+            let probe_size = (options.calling_convention == CallingConvention::X86_32
                 && matches!(op.opcode, PcodeOpcode::Call)
                 && probe_calls.contains(&op.address))
             .then(|| {
@@ -265,14 +275,9 @@ pub(super) fn infer_entry_stack_layout_with_namer(
             && let (Some(output), Some(input)) = (op.output.as_ref(), op.inputs.first())
             && is_register_varnode(output)
         {
-            let output_name = register_namer.hw_name_at(output.offset, output.size);
-            if matches!(output_name.as_deref(), Some("ebp") | Some("rbp")) {
+            if is_full_width_frame_pointer(output) {
                 if is_register_varnode(input) {
-                    let input_name = register_namer.hw_name_at(input.offset, input.size);
-                    if matches!(
-                        (output_name.as_deref(), input_name.as_deref()),
-                        (Some("ebp"), Some("esp")) | (Some("rbp"), Some("rsp"))
-                    ) {
+                    if is_full_width_stack_pointer(input) {
                         // Zero-displacement `lea rbp, [rsp+0]` lifts as this
                         // same direct-register `Copy` (confirmed empirically
                         // -- SLEIGH collapses the +0 case, it doesn't go
@@ -305,17 +310,23 @@ pub(super) fn infer_entry_stack_layout_with_namer(
             } else {
                 (&op.inputs[1], &op.inputs[0])
             };
-            let reg_name = register_namer.hw_name_at(reg_input.offset, reg_input.size);
-            if matches!(reg_name.as_deref(), Some("esp") | Some("rsp"))
+            if is_full_width_stack_pointer(reg_input)
                 && let Some(k) = signed_const_displacement(const_input)
             {
                 pending_rsp_add = Some((VarnodeKey::from(output), k));
             }
         }
     }
-    let (frame_size, pcode_frame_pointer) =
-        scan_prologue_from_pcode(&entry.ops, register_namer, pointer_size);
-    frame_pointer_established |= pcode_frame_pointer;
+    let (frame_size, prologue_frame_pointer) = scan_prologue_from_pcode(&entry.ops, register_namer);
+    // The scan follows every form that moves the stack pointer (`stp ...,
+    // [sp, #-16]!`, `addiu`, `stwu`); the walk above follows x86's. Where
+    // only the scan saw the frame pointer set, its place is the one there
+    // is, measured the way the walk measures it: from entry SP, plus the
+    // word `push ebp; mov ebp, esp` puts the bias at 0 for.
+    if !frame_pointer_established && let Some(address) = prologue_frame_pointer {
+        frame_pointer_established = true;
+        frame_pointer_bias = address + pointer_size;
+    }
 
     // The stack pointer each entry-block op reads, from entry-rsp: what the
     // bare stack-pointer varnode holds there, since p-code does not rename
@@ -389,14 +400,15 @@ pub(super) fn infer_entry_stack_layout_with_namer(
 /// and x86_64) always uses the already-handled `___chkstk_ms`
 /// convention instead, never this one -- ported directly from Ghidra's
 /// own cspec rather than a fixture-verified derivation like every
-/// other rule in this file. Gated to 32-bit only, matching that this
-/// callfixup exists solely in `x86win.cspec`, not `x86-64-win.cspec`.
+/// other rule in this file. Gated to the i386 convention, matching that
+/// this callfixup exists solely in `x86win.cspec`, not `x86-64-win.cspec`
+/// nor any other processor's cspec.
 fn alloca_probe_call_addresses(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
 ) -> HashSet<u64> {
-    if options.is_64bit {
+    if options.calling_convention != CallingConvention::X86_32 {
         return HashSet::default();
     }
     alloca_probe_fixup_call_addresses(pcode, options, type_context)
@@ -455,6 +467,8 @@ fn alloca_probe_fixup_call_addresses(
     // (e.g. a synthetic `MlilPreviewOptions`/`NirRenderOptions` built
     // directly in a unit test, never routed through `apply_spec_overrides`)
     // -- keeps those tests behavior-identical without needing cspec loading.
+    // It names x86 Windows routines, so it stands in for an x86 cspec only:
+    // another processor's empty list means it has no probe.
     const FALLBACK_CHKSTK32_TARGETS: &[&str] = &[
         "chkstk",
         "alloca_probe",
@@ -462,6 +476,9 @@ fn alloca_probe_fixup_call_addresses(
         "alloca_probe_16",
     ];
     let chkstk32_targets: Vec<&str> = if options.cspec_alloca_probe_targets.is_empty() {
+        if !options.calling_convention.is_x86() {
+            return HashSet::default();
+        }
         FALLBACK_CHKSTK32_TARGETS.to_vec()
     } else {
         options
@@ -494,14 +511,14 @@ fn alloca_probe_size_register() -> Varnode {
     }
 }
 
-fn register_name(namer: &RegisterNamer, vn: &Varnode) -> Option<String> {
-    is_register_varnode(vn)
-        .then(|| namer.hw_name_at(vn.offset, vn.size))
-        .flatten()
+/// The stack pointer, as the register namer knows it for this ABI.
+fn is_stack_pointer(namer: &RegisterNamer, vn: &Varnode) -> bool {
+    is_register_varnode(vn) && namer.is_stack_pointer_varnode(vn)
 }
 
-fn is_stack_pointer(name: Option<&str>) -> bool {
-    matches!(name, Some("esp") | Some("rsp") | Some("sp"))
+/// The frame pointer, as the register namer knows it for this ABI.
+fn is_frame_pointer(namer: &RegisterNamer, vn: &Varnode) -> bool {
+    is_register_varnode(vn) && namer.is_frame_pointer_varnode(vn)
 }
 
 /// Whether the x86 frame pointer holds this function's frame wherever it is
@@ -542,14 +559,15 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
     options: &MlilPreviewOptions,
     namer: &RegisterNamer,
 ) -> bool {
-    if !options.calling_convention.call_pushes_return_address() {
+    let loongarch = matches!(
+        options.calling_convention,
+        CallingConvention::LoongArch32 | CallingConvention::LoongArch64
+    );
+    if !options.calling_convention.call_pushes_return_address() && !loongarch {
         return true;
     }
-    let named = |vn: &Varnode| register_name(namer, vn);
-    let is_frame_pointer = |vn: &Varnode| {
-        named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl"))
-    };
-    let is_bare_stack_pointer = |vn: &Varnode| is_stack_pointer(named(vn).as_deref());
+    let is_frame_pointer = |vn: &Varnode| is_frame_pointer(namer, vn);
+    let is_bare_stack_pointer = |vn: &Varnode| is_stack_pointer(namer, vn);
     // A value the stack pointer gives the frame pointer: the pointer itself,
     // the pointer moved by a constant, or the word a `pop` takes off the
     // stack top. A load from the stack top that leaves the stack pointer
@@ -567,7 +585,38 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
                     && op.inputs.get(1).is_some_and(|amount| amount.is_constant)
             }
             PcodeOpcode::Load => {
-                op.inputs.get(1).is_some_and(is_bare_stack_pointer)
+                let stack_derived_pointer = |ptr: &Varnode| {
+                    if is_bare_stack_pointer(ptr) {
+                        return loongarch;
+                    }
+                    if is_register_varnode(ptr) {
+                        return false;
+                    }
+                    (0..op_idx)
+                        .rev()
+                        .take_while(|&earlier| block.ops[earlier].address == op.address)
+                        .find(|&earlier| {
+                            block.ops[earlier].output.as_ref().is_some_and(|output| {
+                                output.space_id == ptr.space_id
+                                    && output.offset == ptr.offset
+                                    && output.size == ptr.size
+                            })
+                        })
+                        .is_some_and(|definition| {
+                            let def = &block.ops[definition];
+                            matches!(
+                                def.opcode,
+                                PcodeOpcode::IntAdd
+                                    | PcodeOpcode::IntSub
+                                    | PcodeOpcode::PtrAdd
+                                    | PcodeOpcode::PtrSub
+                            ) && def.inputs.first().is_some_and(is_bare_stack_pointer)
+                                && def.inputs.get(1).is_some_and(|amount| amount.is_constant)
+                        })
+                };
+                let pointer = op.inputs.get(1);
+                let loongarch_restore = loongarch && pointer.is_some_and(stack_derived_pointer);
+                let x86_pop = pointer.is_some_and(is_bare_stack_pointer)
                     && block.ops.iter().any(|other| {
                         other.address == op.address
                             && other.opcode == PcodeOpcode::IntAdd
@@ -577,7 +626,8 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
                                 .inputs
                                 .get(1)
                                 .is_some_and(|amount| amount.is_constant && amount.constant_val > 0)
-                    })
+                    });
+                loongarch_restore || x86_pop
             }
             _ => false,
         }
@@ -644,11 +694,9 @@ fn call_instruction_stack_effect(
     let stack_pointer_writes = instruction_ops
         .iter()
         .filter(|op| {
-            op.output.as_ref().is_some_and(|output| {
-                register_name(namer, output)
-                    .as_deref()
-                    .is_some_and(|name| is_stack_pointer(Some(name)))
-            })
+            op.output
+                .as_ref()
+                .is_some_and(|output| is_stack_pointer(namer, output))
         })
         .count();
     if call_count == 0 && !has_other_call || stack_pointer_writes == 0 {
@@ -664,16 +712,10 @@ fn call_instruction_stack_effect(
         .filter(|op| {
             matches!(op.opcode, PcodeOpcode::IntSub)
                 && op.output.as_ref().is_some_and(|output| {
-                    output.size == options.pointer_size
-                        && register_name(namer, output)
-                            .as_deref()
-                            .is_some_and(|name| is_stack_pointer(Some(name)))
+                    output.size == options.pointer_size && is_stack_pointer(namer, output)
                 })
                 && op.inputs.first().is_some_and(|input| {
-                    input.size == options.pointer_size
-                        && register_name(namer, input)
-                            .as_deref()
-                            .is_some_and(|name| is_stack_pointer(Some(name)))
+                    input.size == options.pointer_size && is_stack_pointer(namer, input)
                 })
                 && op
                     .inputs
@@ -691,9 +733,7 @@ fn call_instruction_stack_effect(
             let pointer = &op.inputs[1];
             let value = &op.inputs[2];
             pointer.size == options.pointer_size
-                && register_name(namer, pointer)
-                    .as_deref()
-                    .is_some_and(|name| is_stack_pointer(Some(name)))
+                && is_stack_pointer(namer, pointer)
                 && value.is_constant
                 && {
                     let return_address = value.offset;
@@ -806,10 +846,6 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
         }
     }
 
-    fn is_frame_pointer(name: Option<&str>) -> bool {
-        matches!(name, Some("ebp") | Some("rbp") | Some("fp"))
-    }
-
     fn transfer_stack_pointer(
         op: &PcodeOp,
         current: i64,
@@ -817,29 +853,22 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
         frame_pointer_coordinate: Option<i64>,
     ) -> Option<i64> {
         let output = op.output.as_ref()?;
-        let output_name = register_name(namer, output);
-        if !is_stack_pointer(output_name.as_deref()) {
+        if !is_stack_pointer(namer, output) {
             return Some(current);
         }
         if output.size != namer.pointer_size {
             return None;
         }
 
-        let input_name = |index: usize| {
-            op.inputs
-                .get(index)
-                .and_then(|input| register_name(namer, input))
-        };
         match op.opcode {
             PcodeOpcode::Copy => {
                 let input = op.inputs.first()?;
                 if input.size != output.size {
                     return None;
                 }
-                let name = input_name(0);
-                if is_stack_pointer(name.as_deref()) {
+                if is_stack_pointer(namer, input) {
                     Some(current)
-                } else if is_frame_pointer(name.as_deref()) {
+                } else if is_frame_pointer(namer, input) {
                     frame_pointer_coordinate
                 } else {
                     None
@@ -850,7 +879,7 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
             | PcodeOpcode::PtrAdd
             | PcodeOpcode::PtrSub => {
                 let base_index = (0..op.inputs.len()).find(|&index| {
-                    is_stack_pointer(input_name(index).as_deref())
+                    is_stack_pointer(namer, &op.inputs[index])
                         && op.inputs[index].size == output.size
                 })?;
                 let mut delta = if op.opcode == PcodeOpcode::PtrAdd && op.inputs.len() >= 3 {
@@ -912,9 +941,7 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
             while op_index < block.ops.len() && block.ops[op_index].address == address {
                 if let OffsetState::Known(offset) = state
                     && let Some(output) = block.ops[op_index].output.as_ref()
-                    && register_name(namer, output)
-                        .as_deref()
-                        .is_some_and(|name| is_stack_pointer(Some(name)))
+                    && is_stack_pointer(namer, output)
                 {
                     state = transfer_stack_pointer(
                         &block.ops[op_index],
@@ -992,9 +1019,7 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
                     site_offset,
                 );
                 if let Some(output) = op.output.as_ref()
-                    && register_name(namer, output)
-                        .as_deref()
-                        .is_some_and(|name| is_stack_pointer(Some(name)))
+                    && is_stack_pointer(namer, output)
                 {
                     offset = transfer_stack_pointer(op, offset, namer, frame_pointer_coordinate)?;
                 }
@@ -1373,6 +1398,7 @@ pub(super) fn infer_block_stack_pointer_table_with_namer(
 /// Walks one block's stack-pointer moves; see
 /// [`infer_block_stack_pointer_table`].
 struct BlockStackWalker<'a> {
+    space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
     namer: &'a RegisterNamer,
     options: &'a MlilPreviewOptions,
     type_context: Option<&'a PreviewTypeContext>,
@@ -1421,6 +1447,7 @@ impl<'a> BlockStackWalker<'a> {
         // ([`Self::walk`]).
         let frame_pointer_rewritten = !frame_pointer_holds_frame_with_namer(pcode, options, namer);
         Some(Self {
+            space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode),
             namer,
             options,
             type_context,
@@ -1483,7 +1510,7 @@ impl<'a> BlockStackWalker<'a> {
             .iter()
             .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
         // The delta counts the popped return address too.
-        callee_return_stack_delta(self.type_context, call)?
+        callee_return_stack_delta(self.type_context, call, self.space_numbering)?
             .checked_sub(i64::from(self.options.pointer_size))
             .filter(|&bytes| bytes >= 0)
     }
@@ -1610,9 +1637,7 @@ impl<'a> BlockStackWalker<'a> {
 
     /// Whether `vn` is any part of the frame pointer register.
     fn overlaps_frame_pointer(&self, vn: &Varnode) -> bool {
-        is_register_varnode(vn)
-            && register_name(&self.namer, vn)
-                .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp" | "bp" | "bpl"))
+        is_frame_pointer(self.namer, vn)
     }
 
     /// The stack address `op` computes, given the stack pointer's coordinate
@@ -1687,12 +1712,8 @@ impl<'a> BlockStackWalker<'a> {
         if !is_stack_pointer(output) {
             return None;
         }
-        let is_frame_pointer = |vn: &Varnode| {
-            is_register_varnode(vn)
-                && vn.size == pointer_size
-                && register_name(&self.namer, vn)
-                    .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp"))
-        };
+        let is_frame_pointer =
+            |vn: &Varnode| vn.size == pointer_size && is_frame_pointer(self.namer, vn);
         match (op.opcode, op.inputs.as_slice()) {
             (PcodeOpcode::Copy, [input]) if is_stack_pointer(input) => Some(delta),
             // `mov esp, ebp` (`leave`): back to where the prologue set the
@@ -1743,92 +1764,180 @@ impl<'a> BlockStackWalker<'a> {
 /// the frame, stop at the first that does not. Instructions that lower to no
 /// p-code at all -- `endbr64` -- are invisible here and so do not end the run,
 /// which is what the text scan's skip-until-started did for them.
-fn scan_prologue_from_pcode(
-    ops: &[PcodeOp],
-    register_namer: &RegisterNamer,
-    pointer_size: i64,
-) -> (i64, bool) {
-    fn is_stack_pointer(namer: &RegisterNamer, vn: &Varnode) -> bool {
-        matches!(
-            namer.hw_name_at(vn.offset, vn.size).as_deref(),
-            Some("esp") | Some("rsp") | Some("sp")
-        )
-    }
-    fn is_frame_pointer(namer: &RegisterNamer, vn: &Varnode) -> bool {
-        matches!(
-            namer.hw_name_at(vn.offset, vn.size).as_deref(),
-            Some("ebp") | Some("rbp") | Some("fp")
-        )
-    }
-
+fn scan_prologue_from_pcode(ops: &[PcodeOp], register_namer: &RegisterNamer) -> (i64, Option<i64>) {
     let mut frame_size = 0_i64;
     let mut frame_pointer = false;
+    // Where the prologue set the frame pointer, from entry SP.
+    let mut frame_pointer_address: Option<i64> = None;
     let mut started = false;
     let mut current: Option<u64> = None;
-    let mut this_instruction_sets_up = false;
+    let mut instruction_sets_up = false;
 
-    // One extra iteration with `None` flushes the final instruction.
-    let flush = |started: &mut bool, sets_up: bool, frame_size: &mut i64, pending: i64| -> bool {
+    // Absolute offsets (relative to entry SP) carried by stack-pointer-derived
+    // temporaries within the current instruction, and constants materialized
+    // through Copy/Cast/extension ops (e.g. Hexagon allocframe's `zext(8)`).
+    let mut stack_addresses: HashMap<VarnodeKey, i64> = HashMap::default();
+    let mut known_consts: HashMap<VarnodeKey, i64> = HashMap::default();
+    let mut sp_offset: i64 = 0;
+
+    let const_value = |vn: &Varnode, known: &HashMap<VarnodeKey, i64>| -> Option<i64> {
+        signed_const_displacement(vn).or_else(|| known.get(&VarnodeKey::from(vn)).copied())
+    };
+    let stack_address_of =
+        |vn: &Varnode, sp: i64, addresses: &HashMap<VarnodeKey, i64>| -> Option<i64> {
+            if is_stack_pointer(register_namer, vn) {
+                Some(sp)
+            } else if !is_register_varnode(vn) {
+                addresses.get(&VarnodeKey::from(vn)).copied()
+            } else {
+                None
+            }
+        };
+
+    let flush_instruction = |started: &mut bool,
+                             sets_up: bool,
+                             frame_size: &mut i64,
+                             frame_pointer: &mut bool,
+                             sp_offset: i64,
+                             frame_pointer_set: bool|
+     -> bool {
+        if frame_pointer_set {
+            *frame_pointer = true;
+        }
         if sets_up {
             *started = true;
-            *frame_size += pending;
+            *frame_size = sp_offset.checked_neg().unwrap_or(*frame_size);
             false
         } else {
             *started
         }
     };
 
-    let mut pending_delta = 0_i64;
     for op in ops {
         if current != Some(op.address) {
             if current.is_some()
-                && flush(
+                && flush_instruction(
                     &mut started,
-                    this_instruction_sets_up,
+                    instruction_sets_up,
                     &mut frame_size,
-                    pending_delta,
+                    &mut frame_pointer,
+                    sp_offset,
+                    false,
                 )
             {
-                return (frame_size, frame_pointer);
+                return (
+                    frame_size,
+                    frame_pointer.then_some(frame_pointer_address).flatten(),
+                );
             }
             current = Some(op.address);
-            this_instruction_sets_up = false;
-            pending_delta = 0;
+            instruction_sets_up = false;
+            stack_addresses.clear();
+            known_consts.clear();
         }
 
-        // `push reg` and `sub rsp, N` are the same p-code shape: the stack
-        // pointer decremented by a constant.
-        if matches!(op.opcode, PcodeOpcode::IntSub)
-            && op.inputs.len() == 2
-            && let Some(output) = op.output.as_ref()
-            && is_stack_pointer(register_namer, output)
-            && is_stack_pointer(register_namer, &op.inputs[0])
-            && let Some(delta) = signed_const_displacement(&op.inputs[1]).filter(|delta| *delta > 0)
-        {
-            this_instruction_sets_up = true;
-            pending_delta += delta;
-        }
+        let mut instruction_frame_pointer = false;
+        if let Some(output) = op.output.as_ref() {
+            // Constant materialization through projections of a constant.
+            match (op.opcode, op.inputs.as_slice()) {
+                (
+                    PcodeOpcode::Copy
+                    | PcodeOpcode::Cast
+                    | PcodeOpcode::IntZExt
+                    | PcodeOpcode::IntSExt,
+                    [input],
+                ) => {
+                    let value = if op.opcode == PcodeOpcode::IntZExt {
+                        input.is_constant.then(|| {
+                            let bits = u32::from(input.size).saturating_mul(8);
+                            let raw = input.constant_val as u64;
+                            if bits > 0 && bits < 64 {
+                                (raw & ((1u64 << bits) - 1)) as i64
+                            } else {
+                                raw as i64
+                            }
+                        })
+                    } else {
+                        const_value(input, &known_consts)
+                    };
+                    if let Some(value) = value {
+                        known_consts.insert(VarnodeKey::from(output), value);
+                    } else {
+                        known_consts.remove(&VarnodeKey::from(output));
+                    }
+                }
+                _ => {
+                    known_consts.remove(&VarnodeKey::from(output));
+                }
+            }
 
-        // `mov rbp, rsp`.
-        if matches!(op.opcode, PcodeOpcode::Copy)
-            && let (Some(output), Some(input)) = (op.output.as_ref(), op.inputs.first())
-            && is_frame_pointer(register_namer, output)
-            && is_stack_pointer(register_namer, input)
-        {
-            this_instruction_sets_up = true;
+            let computed_address = match (op.opcode, op.inputs.as_slice()) {
+                // `mov`, and `move fp, sp` (`fp = sp | 0`) on MIPS.
+                (PcodeOpcode::Copy | PcodeOpcode::IntOr, _) => {
+                    op.identity_copy_input().and_then(|input| {
+                        stack_address_of(&op.inputs[input], sp_offset, &stack_addresses)
+                    })
+                }
+                (PcodeOpcode::PtrAdd, [base, amount]) => {
+                    stack_address_of(base, sp_offset, &stack_addresses)
+                        .zip(const_value(amount, &known_consts))
+                        .and_then(|(address, amount)| address.checked_add(amount))
+                }
+                (PcodeOpcode::IntAdd, [left, right]) => {
+                    stack_address_of(left, sp_offset, &stack_addresses)
+                        .zip(const_value(right, &known_consts))
+                        .or_else(|| {
+                            stack_address_of(right, sp_offset, &stack_addresses)
+                                .zip(const_value(left, &known_consts))
+                        })
+                        .and_then(|(address, amount)| address.checked_add(amount))
+                }
+                (PcodeOpcode::IntSub, [base, amount]) => {
+                    stack_address_of(base, sp_offset, &stack_addresses)
+                        .zip(const_value(amount, &known_consts))
+                        .filter(|(_, amount)| *amount > 0)
+                        .and_then(|(address, amount)| address.checked_sub(amount))
+                }
+                _ => None,
+            };
+
+            if is_stack_pointer(register_namer, output) {
+                if let Some(address) = computed_address {
+                    if address != sp_offset {
+                        instruction_sets_up = true;
+                    }
+                    sp_offset = address;
+                }
+            } else if is_frame_pointer(register_namer, output) {
+                if let Some(address) = computed_address {
+                    instruction_frame_pointer = true;
+                    instruction_sets_up = true;
+                    frame_pointer_address.get_or_insert(address);
+                }
+            } else if !is_register_varnode(output)
+                && let Some(address) = computed_address
+            {
+                stack_addresses.insert(VarnodeKey::from(output), address);
+            }
+        }
+        if instruction_frame_pointer {
             frame_pointer = true;
         }
     }
     if current.is_some() {
-        flush(
+        flush_instruction(
             &mut started,
-            this_instruction_sets_up,
+            instruction_sets_up,
             &mut frame_size,
-            pending_delta,
+            &mut frame_pointer,
+            sp_offset,
+            false,
         );
     }
-    let _ = pointer_size;
-    (frame_size, frame_pointer)
+    (
+        frame_size,
+        frame_pointer.then_some(frame_pointer_address).flatten(),
+    )
 }
 
 fn parse_signed_asm_immediate(text: &str) -> Option<i64> {
@@ -2547,7 +2656,7 @@ mod tests {
             vec![esp, imm(0xffff_fbd4, 4)],
         )];
 
-        assert_eq!(scan_prologue_from_pcode(&ops, &namer, 4), (0, false));
+        assert_eq!(scan_prologue_from_pcode(&ops, &namer), (0, None));
     }
 
     #[test]
@@ -3701,5 +3810,277 @@ mod tests {
             other.calling_convention = CallingConvention::AArch64;
             assert!(frame_pointer_holds_frame(&func, &other), "{shape}");
         }
+    }
+
+    #[test]
+    fn loongarch_fp_overwritten_from_a_register_is_not_a_frame_base() {
+        let mut options = MlilPreviewOptions {
+            pe_x64_only: false,
+            is_64bit: false,
+            is_big_endian: false,
+            pointer_size: 4,
+            format: "ELF32".to_string(),
+            calling_convention: CallingConvention::LoongArch32,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        let fp = reg(0x158, 4);
+        let a0 = reg(0x110, 4);
+        let sp = reg(0x10c, 4);
+        let func = function(
+            vec![vec![op(0, PcodeOpcode::Copy, Some(fp.clone()), vec![a0])]],
+            &[vec![]],
+        );
+        assert!(
+            !frame_pointer_holds_frame(&func, &options),
+            "LoongArch fp overwritten with a non-stack value must not be a frame base"
+        );
+        let frame_func = function(
+            vec![vec![
+                op(0, PcodeOpcode::Copy, Some(fp.clone()), vec![sp.clone()]),
+                op(1, PcodeOpcode::Load, Some(fp.clone()), vec![imm(3, 4), sp]),
+            ]],
+            &[vec![]],
+        );
+        assert!(frame_pointer_holds_frame(&frame_func, &options));
+    }
+
+    fn elf32_options(
+        calling_convention: CallingConvention,
+        is_big_endian: bool,
+    ) -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions {
+            pe_x64_only: false,
+            is_64bit: false,
+            is_big_endian,
+            pointer_size: 4,
+            format: "ELF32".to_string(),
+            calling_convention,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        options
+    }
+
+    /// One instruction per op, as `op` numbers them; the ops of
+    /// `instruction` share one address.
+    fn at(address: u64, mut instruction: Vec<PcodeOp>) -> Vec<PcodeOp> {
+        for op in &mut instruction {
+            op.address = address;
+        }
+        instruction
+    }
+
+    #[test]
+    fn powerpc_stwu_prologue_sets_the_frame_size() {
+        // `stwu r1, -32(r1)`: the stack pointer is `r1`, which no name
+        // list of x86 spellings knows.
+        let options = elf32_options(CallingConvention::PowerPc32, true);
+        let r1 = reg(0x04, 4);
+        let r3 = reg(0x0c, 4);
+        let chain = tmp(0x1a300, 4);
+        let mut ops = at(
+            0x1000,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(chain.clone()),
+                    vec![r1.clone(), imm(-32, 4)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![imm(0x110, 4), chain.clone(), r1.clone()],
+                ),
+                op(2, PcodeOpcode::Copy, Some(r1.clone()), vec![chain]),
+            ],
+        );
+        ops.extend(at(
+            0x1004,
+            vec![op(3, PcodeOpcode::Copy, Some(r3), vec![imm(7, 4)])],
+        ));
+        let (frame_size, _, _, _) = infer_entry_stack_layout(&pcode(ops), &options, None, false);
+        assert_eq!(frame_size, 32);
+    }
+
+    #[test]
+    fn mips_move_from_the_stack_pointer_establishes_the_frame_pointer() {
+        // `addiu sp, sp, -8; move s8, sp`: SLEIGH lowers the move as
+        // `s8 = sp | 0`, and `s8` is MIPS's frame pointer.
+        let options = elf32_options(CallingConvention::Mips32, true);
+        let sp = reg(0x74, 4);
+        let s8 = reg(0x78, 4);
+        let v0 = reg(0x08, 4);
+        let mut ops = at(
+            0x1000,
+            vec![op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(sp.clone()),
+                vec![sp.clone(), imm(-8, 4)],
+            )],
+        );
+        ops.extend(at(
+            0x1004,
+            vec![op(1, PcodeOpcode::IntOr, Some(s8), vec![sp, imm(0, 4)])],
+        ));
+        ops.extend(at(
+            0x1008,
+            vec![op(2, PcodeOpcode::Copy, Some(v0), vec![imm(7, 4)])],
+        ));
+        let (frame_size, established, bias, _) =
+            infer_entry_stack_layout(&pcode(ops), &options, None, false);
+        assert_eq!(frame_size, 8);
+        assert!(established, "`move s8, sp` sets the frame pointer");
+        // The bias is the frame pointer's place below entry plus one word,
+        // the same measure `push ebp; mov ebp, esp` gives 0 for.
+        assert_eq!(bias, -8 + 4);
+    }
+
+    #[test]
+    fn aarch64_pre_indexed_stp_then_mov_sets_the_frame_pointer_below_entry() {
+        // GCC's `stp x29, x30, [sp, #-32]!; mov x29, sp`: the write-back
+        // lifts as `sp = sp + -32` (an add, not x86's `sub`), and the move as
+        // a plain copy. The frame pointer sits 32 bytes below entry.
+        let mut options = MlilPreviewOptions {
+            pe_x64_only: false,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".to_string(),
+            calling_convention: CallingConvention::AArch64,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        let sp = reg(0x08, 8);
+        let x29 = reg(0x40e8, 8);
+        let x30 = reg(0x40f0, 8);
+        let x0 = reg(0x4000, 8);
+        let slot = tmp(0xf000, 8);
+        let mut ops = at(
+            0x1000,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(sp.clone()),
+                    vec![sp.clone(), imm(-32, 8)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![imm(3, 8), sp.clone(), x29.clone()],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::IntAdd,
+                    Some(slot.clone()),
+                    vec![sp.clone(), imm(8, 8)],
+                ),
+                op(3, PcodeOpcode::Store, None, vec![imm(3, 8), slot, x30]),
+            ],
+        );
+        ops.extend(at(
+            0x1004,
+            vec![op(4, PcodeOpcode::Copy, Some(x29), vec![sp])],
+        ));
+        ops.extend(at(
+            0x1008,
+            vec![op(5, PcodeOpcode::Copy, Some(x0), vec![imm(7, 8)])],
+        ));
+        let (frame_size, established, bias, _) =
+            infer_entry_stack_layout(&pcode(ops), &options, None, false);
+        assert_eq!(frame_size, 32);
+        assert!(established, "`mov x29, sp` sets the frame pointer");
+        assert_eq!(bias, -32 + 8, "the frame pointer is 32 bytes below entry");
+    }
+
+    #[test]
+    fn x86_ebp_frame_is_established_with_the_canonical_bias() {
+        let mut options = elf32_options(CallingConvention::X86_32, false);
+        options.format = "PE".to_string();
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let eax = reg(0x00, 4);
+        let mut ops = at(
+            0x1000,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntSub,
+                    Some(esp.clone()),
+                    vec![esp.clone(), imm(4, 4)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![imm(0x1b1, 4), esp.clone(), ebp.clone()],
+                ),
+            ],
+        );
+        ops.extend(at(
+            0x1001,
+            vec![op(2, PcodeOpcode::Copy, Some(ebp), vec![esp])],
+        ));
+        ops.extend(at(
+            0x1003,
+            vec![op(3, PcodeOpcode::Copy, Some(eax), vec![imm(7, 4)])],
+        ));
+        let (frame_size, established, bias, _) =
+            infer_entry_stack_layout(&pcode(ops), &options, None, false);
+        assert_eq!(frame_size, 4);
+        assert!(established);
+        assert_eq!(bias, 0);
+    }
+
+    /// `__chkstk` and `__alloca_probe` are the x86 Windows probes (the
+    /// `x86win.cspec` callfixup): their size in `eax` and their net effect on
+    /// the stack pointer are x86 facts. An ARM32 call to a routine of that
+    /// name is an ordinary call, and the ARM cspec lists no probe.
+    #[test]
+    fn alloca_probe_is_not_assumed_on_arm32() {
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            format: "ELF".to_string(),
+            calling_convention: CallingConvention::Arm32,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        options
+            .relocation_names
+            .insert(0x1001, "__chkstk".to_string());
+        let function = pcode(vec![
+            op(0, PcodeOpcode::Copy, Some(reg(0, 4)), vec![imm(0x2000, 4)]),
+            op(1, PcodeOpcode::Call, None, vec![imm(0x2000, 4)]),
+            op(2, PcodeOpcode::Return, None, vec![reg(0x58, 4)]),
+        ]);
+        assert!(alloca_probe_call_addresses(&function, &options, None).is_empty());
+        assert!(alloca_probe_fixup_call_addresses(&function, &options, None).is_empty());
+    }
+
+    /// Control: the same call under the i386 convention is the probe.
+    #[test]
+    fn alloca_probe_is_found_on_x86_32() {
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            format: "PE".to_string(),
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        options
+            .relocation_names
+            .insert(0x1001, "__chkstk".to_string());
+        let function = pcode(vec![
+            op(0, PcodeOpcode::Copy, Some(reg(0, 4)), vec![imm(0x2000, 4)]),
+            op(1, PcodeOpcode::Call, None, vec![imm(0x2000, 4)]),
+            op(2, PcodeOpcode::Return, None, vec![reg(0x58, 4)]),
+        ]);
+        assert!(alloca_probe_call_addresses(&function, &options, None).contains(&0x1001));
     }
 }

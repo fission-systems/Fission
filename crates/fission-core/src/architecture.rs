@@ -1464,8 +1464,7 @@ mod tests {
         assert!(known.contains("PIC-24E:LE:24:default"));
         assert!(known.contains("6502:LE:16:default"));
         // Ghidra's own internal test architecture must not leak in (no
-        // checked-in compiled .sla for it -- see gdt_extract_structs.py's
-        // sibling investigation this session for the same Toy exclusion)
+        // checked-in compiled .sla for it)
         assert!(!known.iter().any(|id| id.starts_with("Toy")));
     }
 

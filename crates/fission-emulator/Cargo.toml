@@ -29,8 +29,10 @@ serde_json = "1.0.150"
 libc = "0.2"
 
 [dev-dependencies]
+fission-core = { path = "../fission-core" }
 fission-cspec = { path = "../fission-cspec" }
 fission-sleigh-specs = { path = "../fission-sleigh/specs" }
+fission-util = { path = "../fission-util" }
 
 [[bench]]
 name = "throughput"

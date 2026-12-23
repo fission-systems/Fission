@@ -67,6 +67,27 @@ class NoBenchmarkFixtureRefsTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.scan("tests/x.rs", line), [])
 
+    def test_ignores_a_bare_benchmark_identifier(self) -> None:
+        # A clap argument id or a JSON key, not a path: `decomp --no-stats`
+        # declares `conflicts_with = "benchmark"` (#2559).
+        for line in (
+            '#[arg(long, visible_alias = "brief", conflicts_with = "benchmark")]\n',
+            'obj.insert("benchmark".to_string(), value);\n',
+            'let mode = if fast { "quick" } else { "benchmark" };\n',
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.scan("src/lib.rs", line), [])
+
+    def test_flags_a_bare_benchmark_component_in_a_path_call(self) -> None:
+        for line in (
+            'let d = root.join( "benchmark");\n',
+            'p.push("benchmark");\n',
+            'let d = Path::new("benchmark");\n',
+            'let d = PathBuf::from("benchmark");\n',
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.scan("src/lib.rs", line)), 1, line)
+
     def test_skips_build_output(self) -> None:
         self.assertEqual(self.scan("target/debug/build/out.rs", '"../../benchmark"\n'), [])
 

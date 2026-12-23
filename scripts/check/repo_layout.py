@@ -40,12 +40,7 @@ STANDARD = {
 
 # Directories that predate ADR 0032, with their destination (Decision 4).
 # Remove an entry in the pull request that moves its directory.
-BASELINE = {
-    "bench": "crates/fission-emulator/benches/differential/",
-    "benchmark": "removed or moved with the tool that reads it",
-    "skills": "crates/fission-cli/ (the CLI embeds the skill)",
-    "utils": "docs/RESOURCES.md; regeneration inputs to fission-data",
-}
+BASELINE: dict[str, str] = {}
 
 
 def tracked_top_dirs(root: Path) -> set[str]:
@@ -56,19 +51,20 @@ def tracked_top_dirs(root: Path) -> set[str]:
     return {path.split("/", 1)[0] for path in out.split("\0") if "/" in path}
 
 
-def check(dirs: set[str]) -> tuple[list[str], list[str]]:
+def check(dirs: set[str], baseline: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """Errors and the baseline directories still waiting to move."""
+    baseline = BASELINE if baseline is None else baseline
     errors = []
-    for name in sorted(dirs - STANDARD.keys() - BASELINE.keys()):
+    for name in sorted(dirs - STANDARD.keys() - baseline.keys()):
         errors.append(
             f"{name}/: not a standard top-level directory (ADR 0032); "
             "put it under the owner that changes and verifies it"
         )
-    for name in sorted(BASELINE.keys() - dirs):
+    for name in sorted(baseline.keys() - dirs):
         errors.append(
             f"{name}/: moved, so remove its BASELINE entry in scripts/check/repo_layout.py"
         )
-    pending = sorted(BASELINE.keys() & dirs)
+    pending = sorted(baseline.keys() & dirs)
     return errors, pending
 
 
@@ -81,11 +77,15 @@ def self_test() -> int:
     errors, _ = check(clean | {"tools2"})
     if len(errors) != 1 or not errors[0].startswith("tools2/: not a standard"):
         failures.append(f"new directory not rejected: {errors}")
-    moved = min(BASELINE)
-    errors, pending = check(clean - {moved})
-    if len(errors) != 1 or not errors[0].startswith(f"{moved}/: moved"):
+    # A synthetic baseline, so the test still runs once the real one is empty.
+    old = {"legacy": "somewhere/"}
+    errors, pending = check(clean | {"legacy"}, old)
+    if errors or pending != ["legacy"]:
+        failures.append(f"baseline directory not accepted as pending: {errors} {pending}")
+    errors, pending = check(clean, old)
+    if len(errors) != 1 or not errors[0].startswith("legacy/: moved"):
         failures.append(f"stale baseline entry not rejected: {errors}")
-    if moved in pending:
+    if pending:
         failures.append("moved directory still reported as pending")
     if STANDARD.keys() & BASELINE.keys():
         failures.append("a directory is both standard and baseline")

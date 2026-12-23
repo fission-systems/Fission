@@ -12,11 +12,16 @@ use super::*;
 pub fn symbolic_ast_return_scope() -> ObservationScope {
     ObservationScope {
         return_value: true,
+        return_bits: None,
         exit_kind: false,
+        callee_saved: false,
         live_out_locations: Vec::new(),
         memory_ranges: Vec::new(),
         calls: CallObservation::Ignored,
+        memory_comparison: None,
+        call_comparison: None,
         traps: false,
+        unsupported_effects: Vec::new(),
     }
 }
 

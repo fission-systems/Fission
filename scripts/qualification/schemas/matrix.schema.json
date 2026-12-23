@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission-systems.dev/schemas/caqp-matrix.schema.json",
+  "title": "Fission CAQP matrix report",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "program",
+    "profiles",
+    "inventory",
+    "oracles",
+    "cells",
+    "summary"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "program": { "const": "caqp" },
+    "generated_from": {
+      "type": "object",
+      "properties": {
+        "rows": { "type": "string" },
+        "executable_entries": { "type": "string" },
+        "language_manifest": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "fallback", "processors"],
+        "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "fallback": { "type": "boolean" },
+          "processors": { "type": "array", "items": { "type": "string" } },
+          "required_axes": { "type": "array", "items": { "type": "string" } },
+          "oracle_expectations": { "type": "string" }
+        }
+      }
+    },
+    "inventory": {
+      "type": "object",
+      "required": ["rows_total", "rows_mapped", "rows_skipped", "executable_entries"],
+      "properties": {
+        "rows_total": { "type": "integer", "minimum": 0 },
+        "rows_mapped": { "type": "integer", "minimum": 0 },
+        "rows_skipped": { "type": "integer", "minimum": 0 },
+        "executable_entries": { "type": "integer", "minimum": 0 },
+        "executable_processors": { "type": "integer", "minimum": 0 },
+        "languages": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "oracles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["entry", "processor", "profile", "oracle_tests"],
+        "properties": {
+          "entry": { "type": "string" },
+          "processor": { "type": "string" },
+          "profile": { "type": "string" },
+          "oracle_tests": { "type": "array", "items": { "type": "string" } },
+          "scope": { "const": "entry-recorded-cases" }
+        }
+      }
+    },
+    "cells": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "profile",
+          "language",
+          "entry",
+          "processor",
+          "endian",
+          "address_bits",
+          "abi",
+          "compiler",
+          "format",
+          "opt_level",
+          "provenance",
+          "loader",
+          "row_id",
+          "level",
+          "verdict",
+          "evidence",
+          "levels",
+          "xfail",
+          "not_run"
+        ],
+        "properties": {
+          "profile": { "type": "string" },
+          "language": { "type": "string" },
+          "entry": { "type": "string" },
+          "processor": { "type": "string" },
+          "endian": { "type": ["string", "null"], "enum": ["LE", "BE", null] },
+          "address_bits": { "type": ["integer", "null"] },
+          "word_size": { "type": ["integer", "null"] },
+          "abi": { "type": ["string", "null"] },
+          "compiler": { "type": ["string", "null"] },
+          "format": { "type": ["string", "null"] },
+          "opt_level": { "type": ["string", "null"] },
+          "provenance": { "type": ["string", "null"] },
+          "loader": {
+            "type": "object",
+            "required": ["evidence", "relocations"],
+            "properties": {
+              "evidence": { "type": "array", "items": { "type": "string" } },
+              "relocations": { "type": ["string", "null"] }
+            }
+          },
+          "row_id": { "type": "string" },
+          "level": { "type": "integer", "minimum": -1, "maximum": 7 },
+          "verdict": {
+            "type": "string",
+            "enum": ["pass", "fail", "xfail", "skip", "refused", "na", "unknown"]
+          },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "levels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["verdict", "evidence"],
+              "properties": {
+                "verdict": {
+                  "type": "string",
+                  "enum": ["pass", "fail", "xfail", "skip", "refused", "na", "unknown"]
+                },
+                "evidence": { "type": "array", "items": { "type": "string" } },
+                "note": { "type": ["string", "null"] }
+              }
+            }
+          },
+          "xfail": { "type": ["object", "string", "null"] },
+          "not_run": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["by_profile", "by_verdict", "by_level"],
+      "properties": {
+        "by_profile": { "type": "object" },
+        "by_verdict": { "type": "object" },
+        "by_level": { "type": "object" }
+      }
+    }
+  }
+}

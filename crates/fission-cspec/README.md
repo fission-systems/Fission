@@ -29,12 +29,18 @@ per-ISA copies of a decompiler rule.
   reads before writing), `infer_entry_fp_reads` (floating-point argument
   registers), and `summarize_callee_stack_frame` / `call_stack_alignment`
   (stack facts a callee's body proves to its callers).
-- **`cpool` tag tables.** `cpool_tags` / `cpool_tag` say what each tag of the
+- **`cpool` tag tables.** (Defined in `fission_loader::loader::cpool`, re-exported here as `cpool_tags`; the drift tests against the spec source live in this crate.) `cpool_tags` / `cpool_tag` say what each tag of the
   JVM and Dalvik `cpool(ref, token, TAG)` operation asks (an index into which
   `fission_loader` pool space and entry kinds, a `newarray` type code, or no
   token). The tables are hand-written and checked against the `@define
   CPOOL_*` macros and every `cpool(...)` call of the spec source by tests
   (ADR 0030).
+  `resolve_cpool` is the one consumer lookup over them: against the loader's
+  `pool_records` it returns the declared entry's nonzero handle
+  (`handle_of_record`, row index + 1) when `ref` is the constant `0`, the
+  declared entry only when `ref` is a runtime value, and a reason
+  (`CpoolUnresolved`) when the pool does not answer. The emulator's `CPOOLREF`
+  is its first caller.
 - `test_maps`: helpers that populate the register map and cspec from the
   checked-in specs. Public because `fission-pcode`'s tests use them; no
   production code should.

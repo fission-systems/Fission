@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
+use crate::json::Json;
 use crate::workflow;
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
@@ -53,9 +54,13 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
 /// CI jobs `change_plan.py` can select that preflight does not reproduce,
 /// with the reason. Listed after the table so a green preflight is not read
 /// as a green CI.
-const NOT_LOCAL: [(&str, &str); 15] = [
+const NOT_LOCAL: [(&str, &str); 22] = [
     ("run_doc_checks", "Documentation examples and schemas"),
     ("run_replay_checks", "Native fixture replay and Python port"),
+    (
+        "run_sleigh_series",
+        "SLEIGH patch series replay (`cargo xtask sleigh-patches replay`; needs full history)",
+    ),
     ("run_security", "Security Check (cargo deny / audit)"),
     ("run_actionlint", "actionlint + zizmor"),
     ("run_debugger_tests", "Native Debugger Tests (Linux)"),
@@ -72,6 +77,24 @@ const NOT_LOCAL: [(&str, &str); 15] = [
     ("run_package_check", "Package candidate rehearsal"),
     ("run_sweep_smoke", "FreshBench sweep smoke"),
     ("run_sccache_fallback", "sccache outage fallback"),
+    (
+        "run_verify_gate",
+        "Verify gate (scripts/ci/verify_gate.py; needs a release CLI)",
+    ),
+    ("run_advisories", "Advisory scans (non-blocking)"),
+    ("run_native_diff", "Native differential (pre-merge lane)"),
+    ("run_decode_diff", "Decode differential (pre-merge lane)"),
+    ("run_single_binary", "Single-binary gate"),
+    ("run_release_cli", "Release CLI build (Linux, shared)"),
+];
+
+/// `change_plan.py` flags that [`plan`] turns into checks.
+#[cfg(test)]
+pub const PLANNED_FLAGS: [&str; 4] = [
+    "run_lint",
+    "run_pass_gate",
+    "run_script_checks",
+    "run_tests",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,19 +114,36 @@ impl Profile {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
+    pub plan_only: bool,
     pub fast: bool,
     pub full: bool,
+    /// Select from uncommitted and untracked changes too, not only commits.
+    pub worktree: bool,
     pub profile: Profile,
     pub base: String,
+    /// Machine-readable report on stdout; progress goes to stderr.
+    pub json: bool,
+    /// Capture each check's output and show the tail of a failing one only.
+    pub quiet: bool,
+    /// Run only these checks (names from `--list`).
+    pub only: Vec<String>,
+    /// Leave these checks out.
+    pub skip: Vec<String>,
 }
 
 impl Options {
     pub fn parse(args: &[String]) -> Result<Options, String> {
         let mut options = Options {
+            plan_only: false,
             fast: false,
             full: false,
+            worktree: false,
             profile: Profile::Debug,
             base: "origin/main".to_string(),
+            json: false,
+            quiet: false,
+            only: Vec::new(),
+            skip: Vec::new(),
         };
         let mut profile_set = None;
         let mut iter = args.iter();
@@ -111,6 +151,33 @@ impl Options {
             match arg.as_str() {
                 "--fast" => options.fast = true,
                 "--full" => options.full = true,
+                "--worktree" => options.worktree = true,
+                "--plan" | "--list" => options.plan_only = true,
+                "--json" => options.json = true,
+                "--quiet" => options.quiet = true,
+                "--only" | "--skip" => {
+                    let names = iter
+                        .next()
+                        .ok_or_else(|| format!("{arg} needs check names"))?;
+                    let target = if arg == "--only" {
+                        &mut options.only
+                    } else {
+                        &mut options.skip
+                    };
+                    let before = target.len();
+                    target.extend(
+                        names
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_string),
+                    );
+                    // An empty variable must not turn into "no filter", which
+                    // would run the whole plan.
+                    if target.len() == before {
+                        return Err(format!("{arg} needs at least one check name"));
+                    }
+                }
                 "--debug" | "--release" => {
                     let profile = if arg == "--debug" {
                         Profile::Debug
@@ -128,6 +195,12 @@ impl Options {
                 }
                 other => return Err(format!("unknown argument `{other}`")),
             }
+        }
+        if options.worktree && options.full {
+            return Err("--worktree and --full are mutually exclusive".into());
+        }
+        if let Some(both) = options.only.iter().find(|n| options.skip.contains(n)) {
+            return Err(format!("`{both}` is in both --only and --skip"));
         }
         Ok(options)
     }
@@ -343,11 +416,111 @@ impl Check {
     }
 }
 
+/// The checks CI runs on every change, before it classifies the paths: no
+/// job flag selects them.
+fn layout_checks() -> Vec<Check> {
+    let mut checks = Vec::new();
+    const LAYOUT_STEP: &str = "Repository layout (ADR 0032)";
+    for (name, args, other) in [
+        (
+            "repo-layout-self-test",
+            &["scripts/check/repo_layout.py", "--self-test"][..],
+            "python3 scripts/check/repo_layout.py",
+        ),
+        (
+            "repo-layout",
+            &["scripts/check/repo_layout.py"][..],
+            "python3 scripts/check/repo_layout.py --self-test",
+        ),
+    ] {
+        let mut check = Check::new(name, "python3", args).in_ci(CI_WORKFLOW, LAYOUT_STEP);
+        check.ci[0].setup = vec![other];
+        checks.push(check);
+    }
+    checks
+}
+
+/// The Script Checks job's steps.
+fn script_checks() -> Vec<Check> {
+    let mut checks = Vec::new();
+    checks.push(
+        Check::new(
+            "script-syntax-py",
+            "bash",
+            &["scripts/ci/script_syntax.sh", "py"],
+        )
+        .in_ci(CI_WORKFLOW, "Python syntax (scripts/)"),
+    );
+    checks.push(
+        Check::new(
+            "script-syntax-sh",
+            "bash",
+            &["scripts/ci/script_syntax.sh", "sh"],
+        )
+        .in_ci(CI_WORKFLOW, "Shell syntax (scripts/**/*.sh)"),
+    );
+    checks.push(
+        Check::new(
+            "ci-script-tests",
+            "python3",
+            &[
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "scripts/ci",
+                "-p",
+                "test_*.py",
+            ],
+        )
+        .in_ci(CI_WORKFLOW, "CI classifier and tooling tests"),
+    );
+    for (name, dir, step) in [
+        (
+            "release-script-tests",
+            "scripts/release",
+            "Release tooling tests",
+        ),
+        (
+            "oracle-script-tests",
+            "scripts/test",
+            "Verification oracle calibration tests",
+        ),
+    ] {
+        checks.push(
+            Check::new(
+                name,
+                "python3",
+                &["-m", "unittest", "discover", "-s", dir, "-p", "test_*.py"],
+            )
+            .in_ci(CI_WORKFLOW, step),
+        );
+    }
+    checks
+}
+
+/// The optional-feature suites the selector turned on.
+fn feature_suite_checks(ci: &CiConfig, selection: &Selection) -> Vec<Check> {
+    let mut checks = Vec::new();
+    for (flag, suite, step) in FEATURE_SUITES {
+        if selection.suites.get(flag).copied().unwrap_or(false) {
+            checks.push(
+                Check::new(suite, "bash", &["scripts/ci/feature_suite.sh", suite])
+                    .envs(&ci.test_env)
+                    .in_ci(TEST_WORKFLOW, step),
+            );
+        }
+    }
+    checks
+}
+
 /// The ordered list of checks for a selection. Pure: the same inputs always
 /// give the same list.
 pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str) -> Vec<Check> {
     let mut checks = Vec::new();
     let crates = selection.crates.join(",");
+
+    checks.extend(layout_checks());
 
     if selection.job("run_lint") {
         checks.push(
@@ -415,14 +588,25 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         .in_ci(CI_WORKFLOW, "Owner boundary scan (ADR 0008 / 0011 / 0012)");
         owner.requires = Some("rg");
         checks.push(owner);
-        let mut literals = Check::new(
-            "resource-path-literals",
-            "bash",
-            &["scripts/test/check_resource_path_literals.sh"],
-        )
-        .in_ci(CI_WORKFLOW, "Resource path literal guard (ADR 0022)");
-        literals.requires = Some("rg");
-        checks.push(literals);
+        checks.push(
+            Check::new(
+                "x86-register-literals",
+                "python3",
+                &["scripts/test/x86_fallback_literals.py"],
+            )
+            .in_ci(
+                CI_WORKFLOW,
+                "x86 register literal ratchet (zero x86 fallback)",
+            ),
+        );
+        checks.push(
+            Check::new(
+                "resource-path-literals",
+                "bash",
+                &["scripts/test/check_resource_path_literals.sh"],
+            )
+            .in_ci(CI_WORKFLOW, "Resource path literal guard (ADR 0022)"),
+        );
         checks.push(
             Check::new(
                 "phase-spec-anchors",
@@ -467,38 +651,7 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
     }
 
     if selection.job("run_script_checks") {
-        checks.push(
-            Check::new(
-                "script-syntax-py",
-                "bash",
-                &["scripts/ci/script_syntax.sh", "py"],
-            )
-            .in_ci(CI_WORKFLOW, "Python syntax (scripts/)"),
-        );
-        checks.push(
-            Check::new(
-                "script-syntax-sh",
-                "bash",
-                &["scripts/ci/script_syntax.sh", "sh"],
-            )
-            .in_ci(CI_WORKFLOW, "Shell syntax (scripts/**/*.sh)"),
-        );
-        checks.push(
-            Check::new(
-                "ci-script-tests",
-                "python3",
-                &[
-                    "-m",
-                    "unittest",
-                    "discover",
-                    "-s",
-                    "scripts/ci",
-                    "-p",
-                    "test_*.py",
-                ],
-            )
-            .in_ci(CI_WORKFLOW, "CI classifier and tooling tests"),
-        );
+        checks.extend(script_checks());
     }
 
     if selection.job("run_tests") && !options.fast && !selection.crates.is_empty() {
@@ -526,15 +679,7 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
                 .env("PROFILE", profile)
                 .in_ci(TEST_WORKFLOW, "Run Doctests (Specific Crates)"),
         );
-        for (flag, suite, step) in FEATURE_SUITES {
-            if selection.suites.get(flag).copied().unwrap_or(false) {
-                checks.push(
-                    Check::new(suite, "bash", &["scripts/ci/feature_suite.sh", suite])
-                        .envs(&ci.test_env)
-                        .in_ci(TEST_WORKFLOW, step),
-                );
-            }
-        }
+        checks.extend(feature_suite_checks(ci, selection));
     }
     checks
 }
@@ -663,31 +808,55 @@ fn python(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, Str
 }
 
 /// Changed paths and the merge base, as `change_plan.py` lists them for a
-/// pull request (renames as a removal and an addition).
-fn changed_paths(root: &Path, base: &str) -> Result<(String, Vec<String>), String> {
+/// pull request (renames as a removal and an addition). With `worktree`, the
+/// staged, unstaged and untracked (not ignored) changes count too: what a
+/// commit of the work in progress would add to the pull request.
+fn changed_paths(root: &Path, base: &str, worktree: bool) -> Result<(String, Vec<String>), String> {
     let merge_base = git(root, &["merge-base", base, "HEAD"])?.trim().to_string();
-    let diff = git(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            &merge_base,
-            "HEAD",
-        ],
-    )?;
-    let paths = diff
+    // Without HEAD, `git diff` compares the working tree with the merge base.
+    let end = if worktree { None } else { Some("HEAD") };
+    let mut diff = vec!["diff", "--name-only", "--no-renames", "-z", &merge_base];
+    diff.extend(end);
+    let mut listing = git(root, &diff)?;
+    if worktree {
+        let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        listing.push('\0');
+        listing.push_str(&untracked);
+    }
+    let mut paths: Vec<String> = listing
         .split('\0')
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect();
+    paths.sort();
+    paths.dedup();
     Ok((merge_base, paths))
 }
 
+/// Remove the checks `--worktree` cannot run, and say so.
+fn drop_commit_only(checks: &mut Vec<Check>) -> Vec<Omitted> {
+    let mut omitted = Vec::new();
+    checks.retain(|c| {
+        let commit_only = COMMIT_ONLY_CHECKS.contains(&c.name);
+        if commit_only {
+            omitted.push((c.name.to_string(), "--worktree"));
+        }
+        !commit_only
+    });
+    omitted
+}
+
+/// Checks that read commits only, which `--worktree` work has not made yet:
+/// run on it they would pass without looking at the change.
+const COMMIT_ONLY_CHECKS: [&str; 1] = ["targeted-tests"];
+
 fn select(root: &Path, paths: &[String], event: &str) -> Result<Selection, String> {
     let list = paths.join("\n") + "\n";
-    let file = std::env::temp_dir().join(format!("xtask-preflight-{}.txt", std::process::id()));
+    // One file per call: tests run `select` from several threads of one process.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file =
+        std::env::temp_dir().join(format!("xtask-preflight-{}-{call}.txt", std::process::id()));
     std::fs::write(&file, &list).map_err(|e| format!("{}: {e}", file.display()))?;
     let plan_out = python(
         root,
@@ -726,18 +895,55 @@ fn tool_available(tool: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn spawn(check: &Check, args: &[String], extra_env: &[(String, String)]) -> Result<bool, String> {
-    let status = Command::new(&check.program)
-        .args(args)
+/// How many trailing lines of a failing check's output a report keeps.
+const TAIL_LINES: usize = 60;
+
+/// What one check printed, in order, when its output was captured.
+fn tail(output: &str) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    let from = lines.len().saturating_sub(TAIL_LINES);
+    lines[from..].join("\n")
+}
+
+/// Run `cmd`. With `capture`, stdout and stderr are returned (stdout first,
+/// then stderr) instead of streaming to the terminal.
+fn run_cmd(cmd: &mut Command, capture: bool, who: &str) -> Result<(bool, String), String> {
+    let fail = |e: std::io::Error| format!("{who}: {e}");
+    if !capture {
+        let status = cmd.status().map_err(fail)?;
+        return Ok((status.success(), String::new()));
+    }
+    // One pipe for both streams, so the text is in the order the check wrote it.
+    let (mut reader, writer) = std::io::pipe().map_err(fail)?;
+    cmd.stdout(writer.try_clone().map_err(fail)?).stderr(writer);
+    let mut child = cmd.spawn().map_err(fail)?;
+    // `cmd` still holds the write ends; release them so the read ends.
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut bytes).map_err(fail)?;
+    let status = child.wait().map_err(fail)?;
+    Ok((
+        status.success(),
+        String::from_utf8_lossy(&bytes).into_owned(),
+    ))
+}
+
+fn spawn(
+    check: &Check,
+    args: &[String],
+    extra_env: &[(String, String)],
+    capture: bool,
+) -> Result<(bool, String), String> {
+    let mut cmd = Command::new(&check.program);
+    cmd.args(args)
         .envs(check.env.iter().cloned())
-        .envs(extra_env.iter().cloned())
-        .status()
-        .map_err(|e| format!("{}: {e}", check.program))?;
-    Ok(status.success())
+        .envs(extra_env.iter().cloned());
+    run_cmd(&mut cmd, capture, &check.program)
 }
 
 /// Run one check. `Err` carries a reason that is not the command's own output.
-fn execute(check: &Check) -> Result<bool, String> {
+/// The string is the captured output (empty unless `capture`).
+fn execute(check: &Check, capture: bool) -> Result<(bool, String), String> {
     if let Some(tool) = check.requires {
         if !tool_available(tool) {
             return Err(format!(
@@ -746,15 +952,22 @@ fn execute(check: &Check) -> Result<bool, String> {
         }
     }
     match check.kind {
-        Kind::Plain => spawn(check, &check.args, &[]),
+        Kind::Plain => spawn(check, &check.args, &[], capture),
         Kind::TargetedTests => {
-            let out = Command::new(&check.program)
-                .args(&check.args)
-                .stderr(Stdio::inherit())
+            let mut collect = Command::new(&check.program);
+            collect.args(&check.args);
+            if !capture {
+                collect.stderr(Stdio::inherit());
+            }
+            let out = collect
                 .output()
                 .map_err(|e| format!("{}: {e}", check.program))?;
+            let mut text = String::new();
+            if capture {
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+            }
             if !out.status.success() {
-                return Ok(false);
+                return Ok((false, text));
             }
             let outputs = parse_outputs(&String::from_utf8_lossy(&out.stdout));
             let env: Vec<(String, String)> = [
@@ -769,16 +982,31 @@ fn execute(check: &Check) -> Result<bool, String> {
                 )
             })
             .collect();
-            println!("+ bash scripts/ci/targeted_test_gate.sh enforce");
-            spawn(
+            progress("+ bash scripts/ci/targeted_test_gate.sh enforce");
+            let (passed, more) = spawn(
                 check,
                 &[
                     "scripts/ci/targeted_test_gate.sh".to_string(),
                     "enforce".to_string(),
                 ],
                 &env,
-            )
+                capture,
+            )?;
+            text.push_str(&more);
+            Ok((passed, text))
         }
+    }
+}
+
+/// Progress lines: stdout normally, stderr when stdout is reserved for JSON.
+static PROGRESS_TO_STDERR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn progress(line: &str) {
+    if PROGRESS_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
     }
 }
 
@@ -787,9 +1015,11 @@ struct Outcome {
     passed: bool,
     seconds: f64,
     note: String,
+    /// Tail of the captured output of a failing check (`--quiet`/`--json`).
+    output: String,
 }
 
-fn repo_root() -> Result<PathBuf, String> {
+pub(crate) fn repo_root() -> Result<PathBuf, String> {
     let top = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
@@ -827,21 +1057,18 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             "workflow_dispatch",
         )
     } else {
-        let (merge_base, paths) = changed_paths(&root, &options.base)?;
+        let (merge_base, paths) = changed_paths(&root, &options.base, options.worktree)?;
         (merge_base, paths, "pull_request")
     };
+    let json = options.json;
+    PROGRESS_TO_STDERR.store(json, std::sync::atomic::Ordering::Relaxed);
+    let capture = options.quiet || json;
     if paths.is_empty() {
-        println!(
-            "preflight: no commits on HEAD since {} ({}); nothing to check. \
-             Commit first, or pass --full.",
-            options.base,
-            &merge_base[..merge_base.len().min(12)]
-        );
-        return Ok(true);
+        return nothing_to_check(options, &merge_base);
     }
     let dirty = git(&root, &["status", "--porcelain", "--untracked-files=no"])?;
     let selection = select(&root, &paths, event)?;
-    let checks = plan(options, &ci, &selection, &merge_base);
+    let mut checks = plan(options, &ci, &selection, &merge_base);
     let files: BTreeMap<&str, String> = [CI_WORKFLOW, LINT_WORKFLOW, TEST_WORKFLOW]
         .into_iter()
         .map(|f| std::fs::read_to_string(root.join(f)).map(|text| (f, text)))
@@ -854,71 +1081,302 @@ fn run_inner(options: &Options) -> Result<bool, String> {
             problems.join("\n")
         ));
     }
+    let mut omitted = if options.worktree {
+        drop_commit_only(&mut checks)
+    } else {
+        Vec::new()
+    };
+    omitted.extend(filter_checks(&mut checks, options)?);
+    if options.fast && selection.job("run_tests") {
+        omitted.push(("nextest, doctests, feature suites".to_string(), "--fast"));
+    }
 
-    println!(
-        "preflight: base {} (merge-base {}), {} changed path(s), event {}, lane {}",
+    let not_local: Vec<(&str, &str)> = NOT_LOCAL
+        .iter()
+        .filter(|(flag, _)| selection.job(flag))
+        .copied()
+        .collect();
+    let header = format!(
+        "preflight: base {} (merge-base {}), {} changed path(s){}, event {}, lane {}",
         options.base,
         &merge_base[..merge_base.len().min(12)],
         if options.full { 0 } else { paths.len() },
+        if options.worktree {
+            " (work tree included)"
+        } else {
+            ""
+        },
         event,
         selection.lane
     );
+    let scope = Scope {
+        header: &header,
+        selection: &selection,
+        not_local: &not_local,
+        omitted: &omitted,
+    };
+
+    if options.plan_only {
+        print_plan(json, &scope, &checks);
+        return Ok(true);
+    }
+
+    progress(&header);
     if !selection.crates.is_empty() {
-        println!(
+        progress(&format!(
             "preflight: affected packages (with reverse dependents, as CI selects them): {}",
             selection.crates.join(", ")
-        );
+        ));
     }
-    if !dirty.trim().is_empty() {
-        println!(
+    if !dirty.trim().is_empty() && !options.worktree {
+        progress(
             "preflight: note: uncommitted changes are checked here, but CI's change \
-             selection sees only commits"
+             selection sees only commits",
         );
     }
 
+    let outcomes = run_checks(&checks, capture, json);
+    let ok = all_passed(&checks, &outcomes);
+    print_result(options, &scope, &checks, &outcomes, ok);
+    Ok(ok)
+}
+
+/// `--list`: the plan, without running it.
+fn print_plan(json: bool, scope: &Scope, checks: &[Check]) {
+    if json {
+        print!("{}", report(scope, checks, None, true).render());
+        return;
+    }
+    println!("PLAN ONLY: no checks executed; this is not validation.");
+    println!("{}", scope.header);
+    for check in checks {
+        println!("{:<26} {}", check.name, check.display());
+    }
+    for (name, reason) in scope.omitted {
+        println!("omitted by {reason}: {name}");
+    }
+    for (flag, job) in scope.not_local {
+        println!("not local: {flag}: {job}");
+    }
+}
+
+/// No commits on HEAD since the base: say so, and succeed. A `--only` or
+/// `--skip` name has nothing to match then, so it is the usual error.
+fn nothing_to_check(options: &Options, merge_base: &str) -> Result<bool, String> {
+    if let Some(name) = options.only.iter().chain(&options.skip).next() {
+        return Err(format!(
+            "no check named `{name}`: nothing is planned, there are no changes on HEAD \
+             since {}",
+            options.base
+        ));
+    }
+    let note = format!(
+        "preflight: no {} since {} ({}); nothing to check. {}",
+        if options.worktree {
+            "changes in the work tree or commits on HEAD"
+        } else {
+            "commits on HEAD"
+        },
+        options.base,
+        &merge_base[..merge_base.len().min(12)],
+        if options.worktree {
+            "Edit something, or pass --full."
+        } else {
+            "Commit first, pass --worktree for uncommitted work, or pass --full."
+        }
+    );
+    if options.plan_only {
+        progress("PLAN ONLY: no checks executed; this is not validation.");
+    }
+    progress(&note);
+    if options.json {
+        let empty = Json::object()
+            .field("ok", true)
+            .field("plan_only", options.plan_only)
+            .field("complete", true)
+            .field("note", note)
+            .field("checks", Json::Array(Vec::new()));
+        print!("{}", empty.render());
+    }
+    Ok(true)
+}
+
+/// Run every check in order; each one runs even if an earlier one failed.
+fn run_checks(checks: &[Check], capture: bool, json: bool) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
     for (i, check) in checks.iter().enumerate() {
-        println!(
+        progress(&format!(
             "\n==> [{}/{}] {}: {}",
             i + 1,
             checks.len(),
             check.name,
             check.display()
-        );
+        ));
         let start = Instant::now();
-        let result = execute(check);
+        let result = execute(check, capture);
         let seconds = start.elapsed().as_secs_f64();
-        let (passed, note) = match result {
-            Ok(passed) => (passed, String::new()),
+        let (passed, note, output) = match result {
+            Ok((passed, text)) => (passed, String::new(), text),
             Err(reason) => {
-                println!("preflight: {}: {reason}", check.name);
-                (false, reason)
+                progress(&format!("preflight: {}: {reason}", check.name));
+                (false, reason, String::new())
             }
         };
+        if capture && !passed && !check.advisory && !json {
+            // The failing check's own words, which --quiet kept back.
+            println!("{}", tail(&output));
+        }
         outcomes.push(Outcome {
             name: check.name,
             passed,
             seconds,
             note,
+            output: if passed { String::new() } else { tail(&output) },
         });
     }
+    outcomes
+}
 
-    print!("{}", summary(&checks, &outcomes));
-    let skipped: Vec<&str> = NOT_LOCAL
-        .iter()
-        .filter(|(flag, _)| selection.job(flag))
-        .map(|(_, job)| *job)
-        .collect();
-    if !skipped.is_empty() {
+/// The closing report: JSON on stdout with the table on stderr, or the table.
+fn print_result(
+    options: &Options,
+    scope: &Scope,
+    checks: &[Check],
+    outcomes: &[Outcome],
+    ok: bool,
+) {
+    if options.json {
+        print!("{}", report(scope, checks, Some(outcomes), ok).render());
+        eprint!("{}", summary(checks, outcomes));
+        return;
+    }
+    print!("{}", summary(checks, outcomes));
+    if !scope.not_local.is_empty() {
+        let jobs: Vec<&str> = scope.not_local.iter().map(|(_, job)| *job).collect();
         println!(
             "\nCI also selects (not run by preflight): {}",
-            skipped.join("; ")
+            jobs.join("; ")
         );
     }
-    if options.fast && selection.job("run_tests") {
-        println!("--fast: nextest, doctests and feature suites skipped.");
+    if !scope.omitted.is_empty() {
+        let names: Vec<&str> = scope.omitted.iter().map(|(n, _)| n.as_str()).collect();
+        println!(
+            "Omitted by --only/--skip/--fast, so this is a partial run: {}",
+            names.join(", ")
+        );
     }
-    Ok(all_passed(&checks, &outcomes))
+}
+
+/// A check preflight left out of this run, and why.
+type Omitted = (String, &'static str);
+
+/// Apply `--only` / `--skip`. A name the plan does not contain is an error
+/// that lists what it does contain: a typo must not turn into a green run.
+/// Returns what the filters removed.
+fn filter_checks(checks: &mut Vec<Check>, options: &Options) -> Result<Vec<Omitted>, String> {
+    for name in options.only.iter().chain(&options.skip) {
+        if !checks.iter().any(|c| c.name == name) {
+            let planned: Vec<&str> = checks.iter().map(|c| c.name).collect();
+            return Err(format!(
+                "no check named `{name}` in this plan; planned: {}",
+                planned.join(", ")
+            ));
+        }
+    }
+    let mut omitted = Vec::new();
+    checks.retain(|c| {
+        let reason = if !options.only.is_empty() && !options.only.iter().any(|n| n == c.name) {
+            "--only"
+        } else if options.skip.iter().any(|n| n == c.name) {
+            "--skip"
+        } else {
+            return true;
+        };
+        omitted.push((c.name.to_string(), reason));
+        false
+    });
+    Ok(omitted)
+}
+
+/// What a report says about the run besides the checks themselves.
+struct Scope<'a> {
+    header: &'a str,
+    selection: &'a Selection,
+    /// CI jobs preflight does not run at all.
+    not_local: &'a [(&'a str, &'a str)],
+    /// Planned checks this run left out (`--only`, `--skip`, `--fast`).
+    omitted: &'a [Omitted],
+}
+
+/// The `--json` report. `outcomes` is `None` for `--list`.
+fn report(scope: &Scope, checks: &[Check], outcomes: Option<&[Outcome]>, ok: bool) -> Json {
+    let Scope {
+        header,
+        selection,
+        not_local,
+        omitted,
+    } = scope;
+    let rows = checks
+        .iter()
+        .enumerate()
+        .map(|(i, check)| {
+            let mut row = Json::object()
+                .field("name", check.name)
+                .field("command", check.display())
+                .field("ci_step", check.ci.first().map_or("local only", |r| r.step))
+                .field("advisory", check.advisory);
+            if let Some(outcome) = outcomes.and_then(|o| o.get(i)) {
+                row = row
+                    .field("result", if outcome.passed { "pass" } else { "fail" })
+                    .field("seconds", outcome.seconds);
+                if !outcome.note.is_empty() {
+                    row = row.field("note", outcome.note.clone());
+                }
+                if !outcome.passed && !outcome.output.is_empty() {
+                    row = row.field("output_tail", outcome.output.clone());
+                }
+            }
+            row
+        })
+        .collect();
+    let omitted_rows = omitted
+        .iter()
+        .map(|(name, reason)| {
+            Json::object()
+                .field("name", name.as_str())
+                .field("reason", *reason)
+        })
+        .collect();
+    Json::object()
+        .field("ok", ok)
+        // A plan lists checks without running them: `ok` is not a verdict.
+        .field("plan_only", outcomes.is_none())
+        // Not every planned check ran (--only, --skip, --fast): `ok` then
+        // speaks for the checks that did.
+        .field("complete", omitted.is_empty())
+        .field("summary", *header)
+        .field("lane", selection.lane.clone())
+        .field(
+            "packages",
+            Json::Array(
+                selection
+                    .crates
+                    .iter()
+                    .map(|c| Json::from(c.as_str()))
+                    .collect(),
+            ),
+        )
+        .field("checks", Json::Array(rows))
+        .field("omitted", Json::Array(omitted_rows))
+        .field(
+            "not_run_locally",
+            Json::Array(
+                not_local
+                    .iter()
+                    .map(|(flag, job)| Json::object().field("flag", *flag).field("job", *job))
+                    .collect(),
+            ),
+        )
 }
 
 /// The exit status: every check that CI also runs passed.
@@ -1009,7 +1467,8 @@ mod tests {
         let o = options();
         assert_eq!(o.profile, Profile::Debug);
         assert_eq!(o.base, "origin/main");
-        assert!(!o.fast && !o.full);
+        assert!(!o.fast && !o.full && !o.plan_only);
+        assert!(Options::parse(&["--plan".into()]).unwrap().plan_only);
         let o = Options::parse(&["--release".into(), "--base".into(), "HEAD~1".into()]).unwrap();
         assert_eq!(o.profile, Profile::Release);
         assert_eq!(o.base, "HEAD~1");
@@ -1089,6 +1548,8 @@ mod tests {
         assert_eq!(
             names(&checks),
             vec![
+                "repo-layout-self-test",
+                "repo-layout",
                 "fmt",
                 "benchmark-fixture-refs",
                 "clippy",
@@ -1097,6 +1558,7 @@ mod tests {
                 "pass-gate-patterns",
                 "max-structuring-passes",
                 "owner-boundaries",
+                "x86-register-literals",
                 "resource-path-literals",
                 "phase-spec-anchors",
                 "targeted-tests",
@@ -1105,7 +1567,7 @@ mod tests {
                 "cli_alt",
             ]
         );
-        let clippy = &checks[2];
+        let clippy = checks.iter().find(|c| c.name == "clippy").unwrap();
         assert_eq!(
             clippy.display(),
             "CRATES=fission-cli,fission-pcode EXCLUDE_CRATES=fission-signatures bash scripts/ci/clippy.sh"
@@ -1159,8 +1621,16 @@ mod tests {
 
     #[test]
     fn docs_lane_runs_nothing_and_scripts_lane_runs_script_checks() {
-        // Negative: no job selected, no check.
-        assert!(plan(&options(), &ci_config(), &selection(&[], &[], &[]), "x").is_empty());
+        // Negative: no job selected, only the checks CI runs on every change.
+        assert_eq!(
+            names(&plan(
+                &options(),
+                &ci_config(),
+                &selection(&[], &[], &[]),
+                "x"
+            )),
+            vec!["repo-layout-self-test", "repo-layout"]
+        );
         // Positive control: the same call with the scripts flags set.
         let checks = plan(
             &options(),
@@ -1170,6 +1640,7 @@ mod tests {
         );
         let n = names(&checks);
         assert!(n.contains(&"script-syntax-py") && n.contains(&"ci-script-tests"));
+        assert!(n.contains(&"release-script-tests") && n.contains(&"oracle-script-tests"));
         assert!(
             !n.contains(&"targeted-tests"),
             "CI enforces it only when tests run"
@@ -1186,6 +1657,7 @@ mod tests {
             passed,
             seconds: 0.0,
             note: String::new(),
+            output: String::new(),
         };
         // No planned check is advisory today; mark one to exercise the path.
         let literal = |c: &Check| c.name == "resource-path-literals";
@@ -1205,6 +1677,300 @@ mod tests {
             .collect();
         assert!(!all_passed(&checks, &ci_fails));
         assert!(summary(&checks, &ci_fails).contains("| owner-boundaries | FAIL"));
+    }
+
+    // --- every CI job is run or reported ------------------------------------
+
+    /// A job `change_plan.py` can select must be either turned into checks
+    /// or named in the "CI also selects" report. A new flag that is neither
+    /// would let a green preflight hide a red CI job.
+    #[test]
+    fn every_change_plan_flag_is_run_or_reported() {
+        let sel = select(
+            &root(),
+            &["crates/fission-pcode-ir/src/lib.rs".into()],
+            "pull_request",
+        )
+        .expect("python3 and cargo are required to run the classifiers");
+        let reported: Vec<&str> = NOT_LOCAL.iter().map(|(flag, _)| *flag).collect();
+        for flag in sel.jobs.keys() {
+            let planned = PLANNED_FLAGS.contains(&flag.as_str());
+            let listed = reported.contains(&flag.as_str());
+            assert!(
+                planned ^ listed,
+                "{flag}: planned={planned}, reported={listed}; it must be exactly one"
+            );
+        }
+        for flag in PLANNED_FLAGS.iter().chain(&reported) {
+            assert!(
+                sel.jobs.contains_key(*flag),
+                "{flag} is no longer a change_plan.py flag; drop it here"
+            );
+        }
+    }
+
+    // --- agent options ------------------------------------------------------
+
+    #[test]
+    fn agent_options_parse_and_conflicts_are_rejected() {
+        let o = Options::parse(&[
+            "--list".into(),
+            "--json".into(),
+            "--quiet".into(),
+            "--only".into(),
+            "fmt, clippy".into(),
+            "--skip".into(),
+            "nextest".into(),
+        ])
+        .unwrap();
+        assert!(o.plan_only && o.json && o.quiet, "--list is --plan");
+        assert_eq!(o.only, vec!["fmt", "clippy"]);
+        assert_eq!(o.skip, vec!["nextest"]);
+        assert!(Options::parse(&["--only".into()]).is_err());
+        assert!(
+            Options::parse(&["--only".into(), "fmt".into(), "--skip".into(), "fmt".into()])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_and_skip_filter_and_a_typo_is_an_error() {
+        let sel = selection(&["run_lint", "run_pass_gate"], &["a"], &[]);
+        let all = plan(&options(), &ci_config(), &sel, "x");
+        let with = |only: &[&str], skip: &[&str]| {
+            let mut o = options();
+            o.only = only.iter().map(|n| n.to_string()).collect();
+            o.skip = skip.iter().map(|n| n.to_string()).collect();
+            let mut checks = all.clone();
+            filter_checks(&mut checks, &o).map(|_| names(&checks))
+        };
+        assert_eq!(
+            with(&["fmt", "clippy"], &[]).unwrap(),
+            vec!["fmt", "clippy"]
+        );
+        let skipped = with(&[], &["fmt"]).unwrap();
+        assert!(!skipped.contains(&"fmt") && skipped.contains(&"clippy"));
+        let error = with(&["fmtt"], &[]).unwrap_err();
+        assert!(
+            error.contains("`fmtt`") && error.contains("fmt,"),
+            "{error}"
+        );
+        // A check this plan does not contain (no tests selected) is also a typo.
+        assert!(with(&["nextest"], &[]).is_err());
+    }
+
+    #[test]
+    fn json_report_carries_the_failing_checks_output() {
+        let sel = selection(&["run_pass_gate"], &[], &[]);
+        let checks = plan(&options(), &ci_config(), &sel, "x");
+        let outcomes: Vec<Outcome> = checks
+            .iter()
+            .map(|c| Outcome {
+                name: c.name,
+                passed: c.name != "owner-boundaries",
+                seconds: 1.5,
+                note: String::new(),
+                output: if c.name == "owner-boundaries" {
+                    "violation at a.rs:1".into()
+                } else {
+                    String::new()
+                },
+            })
+            .collect();
+        let ok = all_passed(&checks, &outcomes);
+        assert!(!ok);
+        let not_local = [("run_x", "X job")];
+        let omitted = [("nextest".to_string(), "--skip")];
+        let scope = Scope {
+            header: "h",
+            selection: &sel,
+            not_local: &not_local,
+            omitted: &omitted,
+        };
+        let text = report(&scope, &checks, Some(&outcomes), ok).render();
+        let parsed = crate::json::parse(&text).unwrap();
+        assert_eq!(parsed.get("ok"), Some(&Json::Bool(false)));
+        let rows = parsed.get("checks").and_then(Json::as_array).unwrap();
+        let failing: Vec<_> = rows
+            .iter()
+            .filter(|r| r.get("result").and_then(Json::as_str) == Some("fail"))
+            .collect();
+        assert_eq!(failing.len(), 1);
+        assert_eq!(
+            failing[0].get("output_tail").and_then(Json::as_str),
+            Some("violation at a.rs:1")
+        );
+        assert!(
+            rows.iter()
+                .filter(|r| r.get("result").and_then(Json::as_str) == Some("pass"))
+                .all(|r| r.get("output_tail").is_none()),
+            "a passing check carries no output"
+        );
+        assert!(text.contains("run_x"), "not-run jobs are listed");
+        assert_eq!(parsed.get("complete"), Some(&Json::Bool(false)));
+        let left_out = parsed.get("omitted").and_then(Json::as_array).unwrap();
+        assert_eq!(
+            left_out[0].get("name").and_then(Json::as_str),
+            Some("nextest")
+        );
+        assert_eq!(
+            left_out[0].get("reason").and_then(Json::as_str),
+            Some("--skip")
+        );
+        // --list: no results at all, and a full plan says it is complete.
+        let whole = Scope {
+            omitted: &[],
+            ..scope
+        };
+        let listed = report(&whole, &checks, None, true).render();
+        assert!(!listed.contains("\"result\""));
+        assert!(listed.contains("\"complete\": true"));
+    }
+
+    /// An empty `--only` must not read as "no filter": that runs the plan.
+    #[test]
+    fn an_empty_filter_is_rejected() {
+        for args in [["--only", ""], ["--only", " , "], ["--skip", ","]] {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let error = Options::parse(&args).unwrap_err();
+            assert!(error.contains("at least one check name"), "{error}");
+        }
+        // Positive control: a named check parses.
+        assert!(Options::parse(&["--only".into(), "fmt".into()]).is_ok());
+    }
+
+    /// With no commits there is no plan, so a name cannot match: still exit 2.
+    #[test]
+    fn a_check_name_with_nothing_planned_is_an_error() {
+        let mut o = options();
+        assert_eq!(nothing_to_check(&o, "0123456789abcdef"), Ok(true));
+        o.only = vec!["nope".into()];
+        let error = nothing_to_check(&o, "0123456789abcdef").unwrap_err();
+        assert!(error.contains("`nope`"), "{error}");
+        o.only.clear();
+        o.skip = vec!["nope".into()];
+        assert!(nothing_to_check(&o, "0123456789abcdef").is_err());
+    }
+
+    #[test]
+    fn filters_report_what_they_left_out() {
+        let sel = selection(&["run_lint", "run_pass_gate"], &["a"], &[]);
+        let mut checks = plan(&options(), &ci_config(), &sel, "x");
+        let total = checks.len();
+        let mut o = options();
+        o.only = vec!["fmt".into(), "clippy".into()];
+        let omitted = filter_checks(&mut checks, &o).unwrap();
+        assert_eq!(checks.len(), 2);
+        assert_eq!(omitted.len(), total - 2);
+        assert!(omitted.iter().all(|(_, reason)| *reason == "--only"));
+        assert!(omitted.iter().any(|(name, _)| name == "owner-boundaries"));
+        // Nothing filtered, nothing omitted.
+        let mut all = plan(&options(), &ci_config(), &sel, "x");
+        assert!(filter_checks(&mut all, &options()).unwrap().is_empty());
+    }
+
+    /// The captured text keeps the order the check wrote it in, stdout and
+    /// stderr interleaved, so the last lines are the check's last words.
+    #[cfg(unix)]
+    #[test]
+    fn captured_output_keeps_stream_order() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo out1; echo err1 >&2; echo out2; exit 3"]);
+        let (passed, text) = run_cmd(&mut cmd, true, "sh").unwrap();
+        assert!(!passed);
+        assert_eq!(text, "out1\nerr1\nout2\n");
+        let mut ok = Command::new("sh");
+        ok.args(["-c", "echo fine"]);
+        assert_eq!(
+            run_cmd(&mut ok, true, "sh").unwrap(),
+            (true, "fine\n".to_string())
+        );
+    }
+
+    // --- --worktree -----------------------------------------------------------
+
+    /// A scratch git repository with a `base` tag, one commit after it, and
+    /// work in progress: an unstaged edit, a staged new file, an untracked
+    /// file, an ignored file and a deleted tracked file.
+    fn scratch_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xtask-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        git(&["init", "-q"]);
+        write(".gitignore", "ignored.txt\n");
+        write("a.txt", "a\n");
+        write("gone.txt", "gone\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["tag", "base"]);
+        write("committed.txt", "c\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "committed"]);
+        write("a.txt", "changed\n");
+        write("staged.txt", "s\n");
+        git(&["add", "staged.txt"]);
+        write("untracked.txt", "u\n");
+        write("ignored.txt", "i\n");
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn worktree_selection_adds_uncommitted_and_untracked_paths() {
+        let dir = scratch_repo("worktree-paths");
+        let (_, commits) = changed_paths(&dir, "base", false).unwrap();
+        assert_eq!(commits, vec!["committed.txt"], "default: commits only");
+        let (_, all) = changed_paths(&dir, "base", true).unwrap();
+        assert_eq!(
+            all,
+            vec![
+                "a.txt",
+                "committed.txt",
+                "gone.txt",
+                "staged.txt",
+                "untracked.txt"
+            ],
+            "edits, a staged file, an untracked file and a deletion count; \
+             an ignored file does not"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_conflicts_with_full_and_drops_commit_only_checks() {
+        assert!(Options::parse(&["--worktree".into(), "--full".into()]).is_err());
+        let o = Options::parse(&["--worktree".into()]).unwrap();
+        assert!(o.worktree);
+        let sel = selection(&["run_pass_gate", "run_tests"], &["a"], &[]);
+        let mut checks = plan(&o, &ci_config(), &sel, "x");
+        assert!(
+            names(&checks).contains(&"targeted-tests"),
+            "positive control: the plan has the gate before the mode drops it"
+        );
+        let total = checks.len();
+        let omitted = drop_commit_only(&mut checks);
+        assert_eq!(omitted, vec![("targeted-tests".to_string(), "--worktree")]);
+        assert_eq!(checks.len(), total - 1);
+        assert!(!names(&checks).contains(&"targeted-tests"));
+    }
+
+    #[test]
+    fn tail_keeps_the_last_lines_only() {
+        let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        let kept = tail(&text);
+        assert_eq!(kept.lines().count(), TAIL_LINES);
+        assert!(kept.ends_with("line 199") && !kept.contains("line 0\n"));
     }
 
     // --- drift: preflight against the workflow files ------------------------
@@ -1240,7 +2006,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 20, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 25, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

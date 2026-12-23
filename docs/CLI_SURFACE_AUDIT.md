@@ -162,7 +162,7 @@ Guarded from now on by
 `crates/fission-cli/tests/integration/docs_command_drift_cli.rs` (`--help` vs the
 summary table) and `src/cli/skill.rs` (every `fission_cli` line in the
 READMEs, `docs/CLI.md`, `docs/EVALUATION.md`, `docs/CRACKME_WORKFLOW.md`,
-`docs/VERIFY_REPLAY.md`, `skills/fission/SKILL.md` and the CLI AGENTS.md
+`docs/VERIFY_REPLAY.md`, `crates/fission-cli/SKILL.md` and the CLI AGENTS.md
 parses against the real command tree, flags included).
 
 Still open: `docs/roadmap/1.0-criteria.md` describes `script` as

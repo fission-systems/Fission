@@ -528,6 +528,7 @@ mod tests {
             direct_target: target,
             references: Vec::new(),
             pending_context_commits: Vec::new(),
+            deferred_call_prefix: false,
         }
     }
 

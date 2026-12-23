@@ -1,0 +1,61 @@
+{
+  "compiler": {
+    "family": "gcc",
+    "version": "13.3.0"
+  },
+  "dataset_id": "phase1/mini/1/linux-x86_64-gcc-13.3.0/O2",
+  "domains": {
+    "compiler": {
+      "container": "compilers",
+      "format": "fpk2",
+      "fpk": "compilers.fpk",
+      "fpk_sha256": "0fbd3da54ac2203497c4d31ec7e5f18d3a65795c96e4ce8797dd290c4a0c1c57",
+      "jsonl": "compilers.jsonl",
+      "jsonl_sha256": "37dc805342aa949816ce4f10cadecf0e65658235ebeef0946f53fce47f4eb9c7",
+      "kind": 25,
+      "record_count": 1
+    },
+    "functions": {
+      "container": "functions",
+      "format": "fpk2",
+      "fpk": "functions.fpk",
+      "fpk_sha256": "810935846dffa8b87f191280699c25f75bc96ade46bc24d13e99f1f9040c301c",
+      "jsonl": "functions.jsonl",
+      "jsonl_sha256": "30decda7f11bd5f0bcc12f8b04817179c5553347369d9caea70f062f767f864f",
+      "kind": 20,
+      "record_count": 2
+    },
+    "types": {
+      "container": "types",
+      "format": "fpk2",
+      "fpk": "types.fpk",
+      "fpk_sha256": "90a3e071224a4469b26053de5a78b7543dbde4dfa548d12b5e43bea90744bfb0",
+      "jsonl": "types.jsonl",
+      "jsonl_sha256": "024413ccf6435f98defed89868f35c360766608029920933f849d34085b5ade7",
+      "kind": 21,
+      "record_count": 4
+    }
+  },
+  "library": {
+    "license": "Zlib",
+    "name": "mini",
+    "version": "1"
+  },
+  "optimization": "O2",
+  "rulesets": {
+    "identity_ruleset_version": "1.1.0",
+    "layout_ruleset_version": "1.0.0",
+    "schema_version": "2.0.0",
+    "trust_policy_version": "1.0.0"
+  },
+  "schema": "fission-kb/phase1-dataset/1",
+  "target": {
+    "abi_ref": "abi:sysv-amd64",
+    "architecture": "x86_64",
+    "binary_format": "elf",
+    "data_model": "LP64",
+    "endianness": "little",
+    "os": "linux",
+    "pointer_width": 64
+  }
+}

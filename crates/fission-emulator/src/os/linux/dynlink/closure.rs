@@ -64,7 +64,7 @@ fn validate_soname_for_root_lookup(soname: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_hle_modeled_runtime_soname(soname: &str) -> bool {
+pub(super) fn is_hle_modeled_runtime_soname(soname: &str) -> bool {
     const HLE_PREFIXES: &[&str] = &[
         "libc.so",
         "libc.musl-",

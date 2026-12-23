@@ -28,22 +28,11 @@ use crate::space::{
 /// uses the same evidence); a register in space 1 settles the legacy one.
 /// With neither, nothing is known to be a temporary.
 pub fn function_unique_space_id(func: &PcodeFunction) -> Option<u64> {
-    let mut legacy = false;
-    for op in func.blocks.iter().flat_map(|block| &block.ops) {
-        for vn in op.output.iter().chain(op.inputs.iter()) {
-            if vn.is_constant {
-                continue;
-            }
-            match vn.space_id {
-                RUST_SLEIGH_UNIQUE_SPACE_ID
-                | RUST_SLEIGH_REGISTER_SPACE_ID
-                | RUST_SLEIGH_ALT_REGISTER_SPACE_ID => return Some(RUST_SLEIGH_UNIQUE_SPACE_ID),
-                REGISTER_SPACE_ID => legacy = true,
-                _ => {}
-            }
-        }
+    match crate::space::PcodeSpaceNumbering::detect(func) {
+        crate::space::PcodeSpaceNumbering::RustSleigh => Some(RUST_SLEIGH_UNIQUE_SPACE_ID),
+        crate::space::PcodeSpaceNumbering::Legacy => Some(UNIQUE_SPACE_ID),
+        crate::space::PcodeSpaceNumbering::Unknown => None,
     }
-    legacy.then_some(UNIQUE_SPACE_ID)
 }
 
 /// Whether a space may hold memory with externally observable accesses.

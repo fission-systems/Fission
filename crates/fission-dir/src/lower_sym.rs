@@ -28,9 +28,16 @@
 //!   (`clamp`, `max`, ...) actually use; `Switch` is deferred rather than
 //!   rushed (its fallthrough/break semantics interacting with path-
 //!   condition forking is a real design decision, not free).
-//! - **No `Div`/`Mod`**: the concrete tier traps on a zero divisor while the
-//!   solver's division is total, so lowering one would prove a function the
-//!   concrete tier cannot run. Refused until traps are modelled.
+//! - **`Div`/`Mod` only by a literal**: the concrete tier traps on a zero
+//!   divisor while the solver's division is total, so a variable divisor
+//!   would prove a function the concrete tier cannot run, and `MIN / -1`
+//!   overflows. A literal divisor that is neither zero nor (signed) minus one
+//!   can do neither, so the two tiers agree on every input; every other
+//!   divisor stays refused until traps are modelled. The node must also mean
+//!   what the printed C means (the operand width and signedness C's usual
+//!   arithmetic conversions give, and each literal read as printed), as the
+//!   concrete tier requires, and `division_by_a_literal_agrees_with_the_concrete_tier`
+//!   holds the two tiers to each other.
 //! - **Memory is read-only, and only with a pointer width**: given the
 //!   target's pointer width, pointers are unsigned integers of that width and
 //!   `Load`/`PtrOffset`/`Index`/`FieldAccess` through a pointer read one

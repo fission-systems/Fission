@@ -302,6 +302,13 @@ pub(crate) fn finish_rust_sleigh_render(
         evidence
             .pipeline_stage_status
             .insert("nir_render".into(), "success".into());
+        let knowledge_provenance = crate::knowledge::function_knowledge_records(
+            binary,
+            fact_store,
+            entry_address,
+            selection.hint_stats.as_ref(),
+            Some(&code),
+        );
         return Ok(RustSleighDecompileResult {
             code,
             render_output: selection.render_output,
@@ -309,6 +316,7 @@ pub(crate) fn finish_rust_sleigh_render(
             fallback_reason: selection.fallback_reason,
             build_stats: selection.build_stats,
             hint_stats: selection.hint_stats,
+            knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
         });
@@ -327,13 +335,22 @@ pub(crate) fn finish_rust_sleigh_render(
         evidence
             .pipeline_stage_status
             .insert("nir_render".into(), "pcode_dump_arch_unsupported".into());
+        let code = render_pcode_text(name, pcode);
+        let knowledge_provenance = crate::knowledge::function_knowledge_records(
+            binary,
+            fact_store,
+            entry_address,
+            None,
+            Some(&code),
+        );
         return Ok(RustSleighDecompileResult {
-            code: render_pcode_text(name, pcode),
+            code,
             render_output: None,
             fell_back: true,
             fallback_reason: Some("nir_unsupported_arch:pcode_dump".to_string()),
             build_stats: None,
             hint_stats: None,
+            knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
         });

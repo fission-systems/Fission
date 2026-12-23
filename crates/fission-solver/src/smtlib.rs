@@ -29,7 +29,14 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 mod read;
-pub use read::{parse_script, ReadError, Script};
+mod real;
+mod run;
+pub use read::{
+    parse_incremental_script, parse_script, Check, IncrementalScript, ReadError, Script, Step,
+    ValueSort, ValueTerm,
+};
+
+pub use run::run_script;
 
 use crate::ast::{Sort, SymExpr};
 use crate::validate::{validate_assertions, ValidationError};

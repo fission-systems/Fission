@@ -7,11 +7,18 @@ pub mod arch;
 pub mod block;
 pub mod block_cache;
 pub mod call_stack;
+pub mod concolic;
+pub mod concrete_capabilities;
 mod control_flow;
 pub mod core;
 pub mod float_ops;
 mod fp_environment;
+mod fp_machine_state;
+pub use fp_machine_state::{FpRegisterDifference, X86FpMachineState};
+mod fx_state;
+pub use fx_state::LegacyFpState;
 pub mod interp;
+pub mod launch;
 pub mod loader;
 pub mod metrics;
 pub mod observe;
@@ -22,7 +29,6 @@ mod shadow_ops;
 pub mod snapshot;
 pub mod softfloat;
 pub mod srd;
-pub mod sym;
 pub mod taint;
 pub mod trace;
 mod typed_call;
@@ -35,7 +41,11 @@ pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {
 
 pub use arch::{ArchInfo, Endianness};
 pub use call_stack::{CallFrame, FrameOrigin};
-pub use core::{Emulator, GuestTrap, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
+pub use concolic::{CONCOLIC_PATH_STATE_VERSION, ConcolicPathState, GuestRuntimeState};
+pub use core::{
+    Emulator, GuestTrap, RunOutcome, SymbolicAddressPolicy, TtdSeekIncomplete, TtdSeekRefused,
+    UnansweredUserop, UnansweredUseropCause, UnansweredUseropPolicy,
+};
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,
     MemoryReadReport, ReportWarning, SandboxMetricsReport, SolvedInputReport,

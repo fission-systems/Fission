@@ -347,7 +347,26 @@ fn classify_keeps_the_outcomes_apart() {
         classify(Some(0), "error: Illegal axiom detected: 'x'\n"),
         Verdict::Rejected { .. }
     ));
-    assert!(matches!(classify(None, ""), Verdict::Rejected { .. }));
+    assert_eq!(
+        reason(classify(
+            Some(1),
+            "error: build failed\nerror: Child exited with 1\n"
+        )),
+        Rejection::BuildFailed
+    );
+    assert_eq!(
+        reason(classify(Some(1), "error: Child exited with 1\n")),
+        Rejection::Other
+    );
+    assert_eq!(
+        reason(classify(Some(1), "error: nanoda exited with 1\n")),
+        Rejection::KernelRejected("nanoda".into())
+    );
+    for exit in [None, Some(2), Some(126), Some(139)] {
+        for output in ["", "error: build failed", "Illegal axiom detected: 'x'"] {
+            assert!(matches!(classify(exit, output), Verdict::CheckerError(_)));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -829,6 +848,10 @@ fn the_optimizer_corpus_is_stable_and_states_cleanly() {
             .collect()
     };
     assert_eq!(digests(&rewrites), digests(&again));
+    eprintln!(
+        "FVI inventory {}",
+        digest(digests(&rewrites).join("\n").as_bytes())
+    );
     let mut rng = Rng(0x1348);
     let refuted: Vec<_> = rewrites
         .iter()
@@ -1329,6 +1352,10 @@ fn optimizer_rewrites_through_the_checker() {
                     let t = Instant::now();
                     let kernel = verdict_of(checker, obligation, &Prover::Kernel.solve(&challenge));
                     let kernel_seconds = t.elapsed().as_secs_f64();
+                    assert!(
+                        matches!(kernel, Verdict::Proved | Verdict::Rejected { .. }),
+                        "incomplete kernel check at {i}: {kernel:?}"
+                    );
                     let (outcome, native_seconds, detail) = if kernel == Verdict::Proved {
                         (Outcome::Kernel, None, String::new())
                     } else {
@@ -1339,6 +1366,10 @@ fn optimizer_rewrites_through_the_checker() {
                             &Prover::NativeBitBlast.solve(&challenge),
                         );
                         let seconds = Some(t.elapsed().as_secs_f64());
+                        assert!(
+                            matches!(native, Verdict::Proved | Verdict::Rejected { .. }),
+                            "incomplete fallback at {i}: {native:?}"
+                        );
                         match native {
                             // Accepted under the strict profile: the
                             // native prover's preprocessing closed it.
@@ -1350,6 +1381,11 @@ fn optimizer_rewrites_through_the_checker() {
                             other => (Outcome::Neither, seconds, format!("{kernel:?} / {other:?}")),
                         }
                     };
+                    eprintln!(
+                        "FVI case {i} {} {outcome:?} {}",
+                        challenge.statement_digest,
+                        refuted.is_some()
+                    );
                     eprintln!(
                         "checked {:?}<{}> {outcome:?} refuted={} kernel {kernel_seconds:.2}s",
                         rewrite.original.opcode,

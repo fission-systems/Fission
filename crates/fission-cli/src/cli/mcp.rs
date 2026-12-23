@@ -35,7 +35,7 @@ Start with list_functions, then decompile by address or name, and follow callers
 The C is an estimate: confirm an answer-critical branch, width or loop bound with verify or the disassembly before relying on it. \
 Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query and evidence_explain read; \
 call, sandbox and fuzz run guest code ONLY inside Fission's emulator, never natively, under an instruction budget; patch writes a new file and never overwrites one. \
-`fission_cli skill` prints the full guide, including the commands that are not tools (debug, script, quotient, db and fid writes).";
+`fission_cli skill` prints the full guide, including the commands that are not tools (debug, script, db and fid writes).";
 
 /// Per-item fields left out of `decompile` results: optional, untyped
 /// structuring telemetry (`docs/schemas/cli-decomp-data.v1.schema.json`).
@@ -537,11 +537,17 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             let explore = args.flag("sym_explore")?;
             let find = args.string("find")?;
             let avoid = args.strings("avoid")?;
+            let sym_argv = args.flag("sym_argv")?;
+            let sym_ranges = args.strings("sym_ranges")?;
             if !explore
-                && (find.is_some() || !avoid.is_empty() || args.integer("sym_max_steps")?.is_some())
+                && (find.is_some()
+                    || !avoid.is_empty()
+                    || args.integer("sym_max_steps")?.is_some()
+                    || sym_argv
+                    || !sym_ranges.is_empty())
             {
                 return Err(invalid(
-                    "`find`, `avoid` and `sym_max_steps` need `sym_explore`",
+                    "`find`, `avoid`, `sym_max_steps`, `sym_argv` and `sym_ranges` need `sym_explore`",
                 ));
             }
             if find.is_none() && !avoid.is_empty() {
@@ -553,6 +559,8 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             push_string(&mut argv, &args, "find", "find")?;
             push_each(&mut argv, &args, "avoid", "avoid")?;
             push_integer(&mut argv, &args, "sym_max_steps", "sym-max-steps")?;
+            push_flag(&mut argv, &args, "sym_argv", "sym-argv")?;
+            push_each(&mut argv, &args, "sym_ranges", "sym-range")?;
             guest_argv = args
                 .strings("args")?
                 .into_iter()

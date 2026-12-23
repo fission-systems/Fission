@@ -33,12 +33,28 @@ pub struct EmulatorMetrics {
     pub hle_misses: BTreeMap<String, u64>,
     /// `CALLOTHER` names no environment answered (name → count).
     ///
-    /// The trait's default `dispatch_userop` logs a warning and returns zero,
-    /// so an unanswered userop is a wrong value the run never mentions. On a
+    /// Under `UnansweredUseropPolicy::ContinueAsZero` (not the default; the DIR
+    /// harness uses it) the run goes on with an output of zero, so an
+    /// unanswered userop is a wrong value the run never mentions beyond this
+    /// counter. The default, `Fail`, stops instead. On a
     /// Cortex-M image that is every `bx`: `setISAMode` is the single most
     /// common userop in the benchmark corpus.
     #[serde(default)]
     pub unhandled_userops: BTreeMap<String, u64>,
+    /// `CALLOTHER`s that ran with a symbolic or tainted input while a shadow mode was on, so the
+    /// output's (or the effect's) dependency on that input was dropped (name → count). In
+    /// symbolic mode also every other p-code op with no symbolic model, under its opcode's name.
+    ///
+    /// The userop's concrete answer is written either way; no shadow model relates it to its
+    /// inputs, so a symbolic or taint consumer downstream sees a constant (symbolic) or an
+    /// untainted value (taint) where the real dependency exists. Count only: the run is not
+    /// changed or stopped. A non-empty map means symbolic or taint results are incomplete at
+    /// those userops. A supervisor call names no operands, so it is counted under
+    /// `"<name> [registers] nr=<number>"` when any register of the syscall ABI was shadowed
+    /// (an upper bound: the handler may read fewer than six, and one that never returns, such as
+    /// `exit`, loses nothing by it).
+    #[serde(default)]
+    pub shadow_dependencies_dropped: BTreeMap<String, u64>,
     /// Unimplemented Linux syscall numbers (fake RAX=0 path).
     #[serde(default)]
     pub unknown_syscalls: BTreeMap<u64, u64>,
@@ -89,6 +105,13 @@ impl EmulatorMetrics {
 
     pub fn note_unhandled_userop(&mut self, name: &str) {
         *self.unhandled_userops.entry(name.to_string()).or_insert(0) += 1;
+    }
+
+    pub fn note_shadow_dependency_dropped(&mut self, userop: &str) {
+        *self
+            .shadow_dependencies_dropped
+            .entry(userop.to_string())
+            .or_insert(0) += 1;
     }
 
     pub fn note_hle_miss(&mut self, name: &str) {
@@ -505,8 +528,25 @@ pub struct SymbolicExploreReport {
     pub found: Vec<ExploredStateReport>,
     /// States whose path ended (exit, error or no further symbolic branch).
     pub deadended: Vec<ExploredStateReport>,
-    /// States left out of `found`/`deadended` because of the report's cap.
+    /// Forced-PC forks that could not be replayed and were parked without
+    /// being explored or reported as found. Empty when every fork replayed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified: Vec<ExploredStateReport>,
+    /// States left out of `found`/`deadended`/`unverified` because of the report's cap.
     pub omitted: usize,
+    /// Counts of exploration outcomes/failure reasons observed by the manager.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasons: BTreeMap<String, usize>,
+    /// Forks whose solver model took their path when run from the start.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replay_successes: u64,
+    /// Forks no replay took, parked in `unverified`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replay_fallbacks: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// One explored state.

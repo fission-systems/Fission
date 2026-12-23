@@ -16,6 +16,7 @@
 //! path never searches host library directories by soname.
 
 mod closure;
+mod elf32;
 mod elf_read;
 mod elf_tables;
 mod mapping;
@@ -27,7 +28,8 @@ mod tests;
 
 pub use self::closure::{build_plt_lazy_table, install_lazy_got};
 pub use self::elf_read::parse_dt_needed;
-pub use self::elf_tables::apply_rela_aarch64;
+pub use self::elf_tables::{apply_rela_aarch64, apply_rela_loongarch64, apply_rela_riscv64};
+pub use self::elf32::apply_relocations_elf32;
 pub use self::options::{
     DynlinkInfo, DynlinkMode, DynlinkOptions, LoadedLibIdentity, PLT_LAZY_MARK, PLT_LAZY_MARK_32,
     PLT_RESOLVER_STUB, PLT_RESOLVER_STUB_32, PltLazyTable, SymbolConflict, is_bound_got_slot,

@@ -30,15 +30,18 @@ Re-exported from `src/lib.rs`:
   and `import_flat::symbol_for_win_api_database_lookup`: Windows API facts.
 - `ghidra_patterns` (`GhidraFuncPattern`, `load_ghidra_patterns`),
   `ordinals` (`OrdinalDatabase`), `golang_typeinfo`.
+- `regen` (`enum_groups`, `exports`, `gdt`, `golang`, `ordinals`, `phnt`, `py_json`, `struct_layout`, `struct_merge`, `structures`, `text_pack`, `wdk`): regenerating the packed
+  resources from their source inputs, behind the `repack_signatures` binary.
 - `prelude`: the common imports.
 
 Binaries in `src/bin/`: `pack_fid` (`.fidbf` to `.fpk`, decoding every
 table back before it is written), `repack_signatures` (re-pack embedded
-tables) and `export_win_api`.
+tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`, `pack-exports`, `pack-golang`, `wdk-extract`, `enum-groups`, `gdt-enums`, `gdt-structs`, `gdt-signatures`, `phnt-structs`, `merge-struct-widths`, `pack-structures`) and `export_win_api`. `pack-structures` errors on a missing
+`win32/structures.json` base (it exists only inside the shipped pack) unless
+`--allow-missing-base` is passed.
 
 Used by `fission-cli`, `fission-decompiler`, `fission-loader`,
-`fission-midend-normalize`, `fission-pcode`, `fission-quotient` and
-`fission-static`.
+`fission-midend-normalize`, `fission-pcode` and `fission-static`.
 
 ## Testing
 

@@ -1,6 +1,7 @@
 //! Reader for `.fpk`: a sparse index over independently compressed blocks.
 //!
-//! Written by `scripts/fpk_pack.py`. The point is lazy reads. Parsing
+//! Written by [`crate::regen::text_pack`] and the packers beside it (the
+//! retired `scripts/fpk_pack.py` wrote the same format). The point is lazy reads. Parsing
 //! `win_api_signatures.txt` costs ~120ms of the ~160ms every process spends
 //! loading resource data, and compressing the file whole would only add a
 //! decompress in front of that same parse. Sorting the records into ~64KB
@@ -338,6 +339,11 @@ impl FpkReader {
         self.blocks.len()
     }
 
+    /// The first key of each block, in block order: what the index holds.
+    pub fn block_keys(&self) -> Vec<&str> {
+        self.blocks.iter().map(|b| b.first_key.as_str()).collect()
+    }
+
     fn decode_bounded<R: Read>(
         reader: R,
         expected_len: usize,
@@ -420,8 +426,8 @@ impl FpkReader {
     /// scan pays for every line of a ~64KB block on each of them.
     ///
     /// Only for row-layout tables sorted by their first `|` field, which is
-    /// what [`pack`] and `scripts/fpk_pack.py --kind pipe-text` write: the
-    /// search relies on that order inside the block.
+    /// what [`pack`] and [`crate::regen::text_pack::pack_text`] with pipe-text
+    /// write: the search relies on that order inside the block.
     pub fn first_record_for(&self, key: &str) -> Result<Option<String>, FpkError> {
         let Some(index) = self.block_index_for(key) else {
             return Ok(None);
@@ -867,12 +873,54 @@ const MAX_RESERVED_BLOCK_BYTES: usize = 64 << 20;
 /// Directory entry length: first key, offset, compressed length, entry count.
 const HASH_DIR_LEN: usize = 24;
 
+/// Whether two packs carry the same content, whatever bytes encode it.
+///
+/// Compared: kind, codec, record count, block count, each block's first key
+/// and each block's decompressed text. Not compared: the compressed bytes and
+/// the digest, which differ between zlib implementations at the same level.
+/// The `Err` names the first difference.
+pub fn content_matches(a: &FpkReader, b: &FpkReader) -> Result<(), String> {
+    if a.kind() != b.kind() {
+        return Err(format!("kind {} != {}", a.kind(), b.kind()));
+    }
+    if a.codec != b.codec {
+        return Err(format!("codec {:#06x} != {:#06x}", a.codec, b.codec));
+    }
+    if a.record_count != b.record_count {
+        return Err(format!(
+            "record count {} != {}",
+            a.record_count, b.record_count
+        ));
+    }
+    if a.block_count() != b.block_count() {
+        return Err(format!(
+            "block count {} != {}",
+            a.block_count(),
+            b.block_count()
+        ));
+    }
+    for (i, (ka, kb)) in a.block_keys().iter().zip(b.block_keys()).enumerate() {
+        if *ka != kb {
+            return Err(format!("block {i} first key {ka:?} != {kb:?}"));
+        }
+    }
+    for i in 0..a.block_count() {
+        let (ta, tb) = (
+            a.block_at(i).map_err(|e| format!("block {i}: {e}"))?,
+            b.block_at(i).map_err(|e| format!("block {i}: {e}"))?,
+        );
+        if ta != tb {
+            return Err(format!("block {i} text differs"));
+        }
+    }
+    Ok(())
+}
+
 /// Pack sorted records into an `.fpk` image.
 ///
-/// Byte-for-byte the same container `scripts/fpk_pack.py` writes, so a table
-/// can be produced by whichever side already holds the data -- Python for the
-/// text tables it extracts, Rust for anything that must go through a parser
-/// first, like the FID databases.
+/// The container the text tables and the FID databases share, so a table can
+/// be produced by whichever step already holds the data. For text input,
+/// [`crate::regen::text_pack::pack_text`] is this with the file filtering.
 ///
 /// Records are sorted by their key here rather than by the caller: block
 /// boundaries depend on the order, and a caller that sorted differently would
@@ -927,7 +975,15 @@ pub fn pack_with_locators(
     sort_field: usize,
     block_target: usize,
 ) -> (Vec<u8>, Vec<Locator>) {
-    pack_grouped(records, kind, codec, sort_field, block_target, false)
+    pack_grouped(
+        records,
+        kind,
+        codec,
+        RecordKey::PipeField(sort_field),
+        block_target,
+        false,
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// [`pack_with`] sorted by the first field, never splitting a run of records
@@ -943,37 +999,99 @@ pub fn pack_keeping_key_runs(
     codec: u16,
     block_target: usize,
 ) -> Vec<u8> {
-    pack_grouped(records, kind, codec, 0, block_target, true).0
+    pack_keyed(
+        records,
+        kind,
+        codec,
+        RecordKey::PipeField(0),
+        block_target,
+        true,
+    )
+}
+
+/// How a record names itself for sorting and for the block index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordKey {
+    /// The n-th `|`-separated field (`""` when the record has fewer).
+    PipeField(usize),
+    /// The top-level `"name"` string member of a JSON-object record, or `""`
+    /// when it is absent or not a string.
+    JsonName,
+}
+
+impl RecordKey {
+    /// A `JsonName` record that is not valid JSON has no key, so it is an error
+    /// rather than a silent `""`: it would sort first and hide the bad line.
+    fn of(self, record: &str) -> Result<String, FpkError> {
+        match self {
+            RecordKey::PipeField(n) => Ok(record.split('|').nth(n).unwrap_or("").to_owned()),
+            RecordKey::JsonName => {
+                let value: serde_json::Value = serde_json::from_str(record)
+                    .map_err(|_| FpkError::Malformed("json-lines record is not valid JSON"))?;
+                Ok(value
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned())
+            }
+        }
+    }
+}
+
+/// Pack records into an `.fpk` image, ordered and indexed by `key`.
+///
+/// The sort is stable, so records with equal keys keep their input order, as
+/// Python's `sorted` does. Panics when `key` is [`RecordKey::JsonName`] and a
+/// record is not valid JSON; callers feeding untrusted text validate first.
+pub fn pack_keyed(
+    records: &[String],
+    kind: u16,
+    codec: u16,
+    key: RecordKey,
+    block_target: usize,
+    keep_key_runs: bool,
+) -> Vec<u8> {
+    pack_grouped(records, kind, codec, key, block_target, keep_key_runs)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .0
 }
 
 fn pack_grouped(
     records: &[String],
     kind: u16,
     codec: u16,
-    sort_field: usize,
+    key: RecordKey,
     block_target: usize,
     keep_key_runs: bool,
-) -> (Vec<u8>, Vec<Locator>) {
+) -> Result<(Vec<u8>, Vec<Locator>), FpkError> {
     use std::io::Write;
 
-    let key_of = |line: &str| line.split('|').nth(sort_field).unwrap_or("").to_owned();
+    // Keys are computed once per record: `JsonName` parses JSON, and the
+    // sort, run check and index all need them.
+    let keys: Vec<String> = records
+        .iter()
+        .map(|r| key.of(r))
+        .collect::<Result<_, _>>()?;
     // Indices into `records`, so the caller's ordering can be recovered.
     let mut order: Vec<usize> = (0..records.len()).collect();
-    order.sort_by_key(|i| key_of(&records[*i]));
+    order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
     let sorted: Vec<&String> = order.iter().map(|i| &records[*i]).collect();
 
     let mut locators = vec![Locator { block: 0, row: 0 }; records.len()];
     let mut groups: Vec<Vec<&String>> = Vec::new();
+    // The key of each group's first record, for the block index.
+    let mut group_keys: Vec<&str> = Vec::new();
     let mut current: Vec<&String> = Vec::new();
     let mut size = 0usize;
     for (position, record) in sorted.iter().enumerate() {
-        let continues_run = keep_key_runs
-            && current
-                .last()
-                .is_some_and(|last| key_of(last) == key_of(record));
+        let continues_run =
+            keep_key_runs && position > 0 && keys[order[position - 1]] == keys[order[position]];
         if size + record.len() + 1 > block_target && !current.is_empty() && !continues_run {
             groups.push(std::mem::take(&mut current));
             size = 0;
+        }
+        if current.is_empty() {
+            group_keys.push(&keys[order[position]]);
         }
         locators[order[position]] = Locator {
             block: groups.len() as u32,
@@ -988,7 +1106,7 @@ fn pack_grouped(
 
     let mut payload: Vec<u8> = Vec::new();
     let mut index: Vec<u8> = Vec::new();
-    for group in &groups {
+    for (group, first_key) in groups.iter().zip(&group_keys) {
         let raw: Vec<u8> = if codec & 0xff00 == LAYOUT_COLUMNAR {
             columns_from_rows(group)
         } else {
@@ -1009,7 +1127,6 @@ fn pack_grouped(
                 .expect("zlib write to Vec cannot fail");
             encoder.finish().expect("zlib finish on Vec cannot fail")
         };
-        let first_key = key_of(group[0]);
         index.extend_from_slice(&(first_key.len() as u32).to_le_bytes());
         index.extend_from_slice(first_key.as_bytes());
         index.extend_from_slice(&((HEADER_LEN + payload.len()) as u64).to_le_bytes());
@@ -1030,7 +1147,7 @@ fn pack_grouped(
     debug_assert_eq!(out.len(), HEADER_LEN);
     out.extend_from_slice(&payload);
     out.extend_from_slice(&index);
-    (out, locators)
+    Ok((out, locators))
 }
 
 /// SHA-256 of the payload, stored so a truncated or swapped body is caught.
@@ -1401,92 +1518,6 @@ mod tests {
             }
         }
         assert!(embedded > 10, "only {embedded} embedded packs");
-    }
-
-    #[test]
-    fn rust_and_python_packers_produce_equivalent_files() {
-        // Two packers exist because each side already holds some of the data:
-        // Python for the text tables it extracts, Rust for anything that has to
-        // go through a parser first. They cannot agree byte for byte -- Python
-        // uses zlib and flate2 uses miniz_oxide, which emit different streams at
-        // the same level -- so what is pinned is what matters: both files carry
-        // the same records, in the same order, with the same block boundaries.
-        //
-        // The records are generated here rather than read from
-        // `utils/.../wdk_signatures.txt`, which is not committed: with it
-        // absent this test returned before packing anything, everywhere.
-        // Names are scrambled so the packers' sort is exercised, and there are
-        // enough of them to span several blocks.
-        let mut text = String::from("# generated pipe-text records\n\n");
-        for i in 0..20_000u64 {
-            let scrambled = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
-            text.push_str(&format!(
-                "Fn{scrambled:06x}_{i}|{}|HANDLE h, DWORD n{}\n",
-                ["int", "void", "BOOL"][(i % 3) as usize],
-                i % 7
-            ));
-        }
-        let records: Vec<String> = text
-            .lines()
-            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-            .map(str::to_owned)
-            .collect();
-        let src_path = std::env::temp_dir().join(format!("fpk_src_{}.txt", std::process::id()));
-        std::fs::write(&src_path, &text).unwrap();
-
-        let ours_path = std::env::temp_dir().join(format!("fpk_ours_{}.fpk", std::process::id()));
-        std::fs::write(&ours_path, super::pack(&records, 1)).unwrap();
-
-        let theirs_path =
-            std::env::temp_dir().join(format!("fpk_theirs_{}.fpk", std::process::id()));
-        let run = std::process::Command::new("python3")
-            .args([
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fpk_pack.py"),
-                src_path.to_str().unwrap(),
-                "--kind",
-                "pipe-text",
-                "--output",
-                theirs_path.to_str().unwrap(),
-            ])
-            .output();
-        std::fs::remove_file(&src_path).ok();
-        let run = match run {
-            Ok(run) => run,
-            Err(e) => {
-                std::fs::remove_file(&ours_path).ok();
-                fission_core::test_inputs::absent(&format!("python3 ({e})"));
-                return;
-            }
-        };
-        if !run.status.success() {
-            std::fs::remove_file(&ours_path).ok();
-            panic!(
-                "scripts/fpk_pack.py failed: {}",
-                String::from_utf8_lossy(&run.stderr)
-            );
-        }
-
-        let ours = FpkReader::open(&ours_path).unwrap();
-        let theirs = FpkReader::open(&theirs_path).unwrap();
-        assert_eq!(ours.record_count(), theirs.record_count());
-        assert_eq!(
-            ours.block_count(),
-            theirs.block_count(),
-            "block boundaries differ"
-        );
-        assert_eq!(ours.read_all().unwrap(), theirs.read_all().unwrap());
-        // And both agree with the source they were built from.
-        let mut expected = records;
-        expected.sort_by(|a, b| {
-            a.split('|')
-                .next()
-                .unwrap_or("")
-                .cmp(b.split('|').next().unwrap_or(""))
-        });
-        assert_eq!(ours.read_all().unwrap(), expected);
-
-        std::fs::remove_file(&ours_path).ok();
-        std::fs::remove_file(&theirs_path).ok();
     }
 
     #[test]

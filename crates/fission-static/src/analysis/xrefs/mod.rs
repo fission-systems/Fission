@@ -176,8 +176,16 @@ impl XrefDatabase {
             })
             .collect();
 
+        let entries: rustc_hash::FxHashSet<u64> = binary
+            .functions
+            .iter()
+            .filter(|f| !f.is_import)
+            .map(|f| f.address)
+            .collect();
         let scanned = scan_executable_code(binary, frontend, |instruction| {
-            visit_instruction_xrefs(&instruction, Some(&mapped), |xref| db.add_xref(xref));
+            visit_instruction_xrefs(&instruction, Some(&mapped), Some(&entries), |xref| {
+                db.add_xref(xref)
+            });
         });
         coverage.completed_units += scanned.completed;
         for reason in scanned.omitted {

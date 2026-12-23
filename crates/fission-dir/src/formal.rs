@@ -476,8 +476,9 @@ pub fn classify(exit: Option<i32>, output: &str) -> Verdict {
     match exit {
         Some(0) if !output.contains("error:") => Verdict::Proved,
         Some(124) | Some(137) => Verdict::Timeout,
-        Some(2) => Verdict::CheckerError(detail),
-        _ => {
+        // Only normal comparator exits can carry a rejection. A signal or
+        // wrapper failure must stop the observation before either fallback.
+        Some(0 | 1) => {
             let reason = if let Some(at) = output.find("Illegal axiom detected: '") {
                 let rest = &output[at + "Illegal axiom detected: '".len()..];
                 Rejection::IllegalAxiom(rest.split('\'').next().unwrap_or("").to_string())
@@ -489,6 +490,10 @@ pub fn classify(exit: Option<i32>, output: &str) -> Verdict {
                     .or_else(|| {
                         l.strip_prefix("error: ")
                             .and_then(|r| r.split_once(" exited with "))
+                            // Lake also emits "Child exited with 1" on a build error.
+                            .filter(|(label, _)| {
+                                replay::Kernel::ALL.iter().any(|k| k.label() == *label)
+                            })
                             .map(|(label, _)| label.to_string())
                     })
             }) {
@@ -505,6 +510,7 @@ pub fn classify(exit: Option<i32>, output: &str) -> Verdict {
             };
             Verdict::Rejected { reason, detail }
         }
+        _ => Verdict::CheckerError(format!("comparator exit {exit:?}: {detail}")),
     }
 }
 

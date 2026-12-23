@@ -33,6 +33,7 @@ const TYPE_SOURCES: &[&str] = &[
     "pe_header",
     "elf_header",
     "te_header",
+    "mz_header",
     "user_sidecar",
 ];
 

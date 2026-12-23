@@ -62,6 +62,8 @@ pub enum XrefSourceLayer {
     SymbolTable,
     Disassembly,
     Pcode,
+    /// Case targets of table-driven dispatches the lifter inferred.
+    JumpTable,
     StaticAnalyzer,
     DebugInfo,
     Manual,

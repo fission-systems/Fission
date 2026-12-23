@@ -1,0 +1,28 @@
+[package]
+name = "fission-knowledge"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Integration layer between Fission and the Fission Knowledge Base (FKB) Rust resolver"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+keywords = ["fission", "knowledge-base", "resolver", "fpk3"]
+categories = ["development-tools::debugging"]
+
+[dependencies]
+fission-kb = { workspace = true }
+serde = { version = "1.0", features = ["derive"] }
+tracing = "0.1"
+
+[dev-dependencies]
+# The FPK3 writer, to build test images from the test generation.
+fission-kb = { workspace = true, features = ["writer"] }
+fission-util = { path = "../fission-util" }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false

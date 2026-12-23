@@ -115,7 +115,15 @@ fn legacy_arrays_filters_and_empty_context_keep_their_contracts() {
         &["--context", "--contains", "this-string-is-not-present"],
     );
     assert!(empty["strings"].as_array().unwrap().is_empty());
-    assert_eq!(empty["analysis"]["layers"].as_array().unwrap().len(), 5);
+    // loader, relocation, symbol_table, disassembly, jump_table, pcode.
+    assert_eq!(empty["analysis"]["layers"].as_array().unwrap().len(), 6);
+    assert!(
+        empty["analysis"]["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|layer| layer["layer"] == "jump_table")
+    );
     assert!(
         empty["analysis"]["layers"]
             .as_array()

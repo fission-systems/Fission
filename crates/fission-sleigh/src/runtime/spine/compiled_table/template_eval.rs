@@ -185,6 +185,7 @@ pub(super) fn emit_pcode_for_state_with_bytes(
         decoded,
         flow,
         None,
+        None,
     )
 }
 
@@ -192,30 +193,46 @@ pub(super) fn emit_pcode_for_state_with_bytes(
 /// decodes another instruction out of `memory_window` (a delay slot or a
 /// CROSSBUILD target). Those reads are outside the instruction context's own
 /// read tracking.
-pub(super) fn emit_pcode_for_state_with_bytes_tracked(
-    compiled: &CompiledFrontend,
+pub(super) fn emit_pcode_for_state_with_bytes_tracked<'a>(
+    compiled: &'a CompiledFrontend,
     address: u64,
-    memory_window: &[u8],
+    memory_window: &'a [u8],
     memory_base: u64,
     decoded: &RuntimeConstructState,
     flow: FlowEmitOptions,
-    window_read: Option<&std::cell::Cell<bool>>,
+    window_read: Option<&'a std::cell::Cell<bool>>,
+    crossbuild_contexts: Option<
+        &'a std::collections::BTreeMap<u64, crate::packed_context::PackedContextOverride>,
+    >,
 ) -> Result<(Vec<PcodeOp>, RuntimeExecutionDetails)> {
     let mut emitter =
         CompiledTableEmitter::new(compiled, address, memory_window, memory_base, flow);
     emitter.window_read = window_read;
+    emitter.crossbuild_contexts = crossbuild_contexts;
     emitter.next_label_base = template_label_span(
         decoded.constructor_template.num_labels,
         &decoded.constructor_template.ops,
     )?;
-    // If the template uses InstNext2 (delay-slot architectures), pre-decode the
-    // delay-slot instruction to get its actual length.
-    if (uses_inst_next2(&decoded.constructor_template.ops)
-        || uses_delay_slot_indirect(&decoded.constructor_template.ops))
+    // If the template uses InstNext2 (skip-next / delay-slot architectures),
+    // or emits delay-slot instructions inline (`delayslot`), pre-decode the
+    // next instruction(s) to get the actual byte length(s). Ghidra sets the
+    // instruction's `naddr` (`inst_next`) past every delay-slot instruction.
+    let delay_directive_bytes = delay_slot_directive_bytes(&decoded.constructor_template.ops)?;
+    let mut delay_slot_total = 0u32;
+    if (uses_inst_next2(&decoded.constructor_template.ops) || delay_directive_bytes.is_some())
         && !memory_window.is_empty()
     {
-        emitter.precompute_delay_slot_length(decoded.length)?;
+        delay_slot_total =
+            emitter.precompute_delay_slot_length(decoded.length, delay_directive_bytes)?;
     }
+    let inst_length = u64::try_from(decoded.length)
+        .map_err(|_| anyhow!("decoded instruction length exceeds u64"))?;
+    emitter.inst_next_address = Some(
+        address
+            .checked_add(inst_length)
+            .and_then(|next| next.checked_add(u64::from(delay_slot_total)))
+            .ok_or_else(|| anyhow!("InstNext address overflowed"))?,
+    );
     let mut details = RuntimeTemplateEvaluator::new(&mut emitter)
         .emit(&compiled.entry_id, decoded)
         .map_err(|err| template_emit_error(compiled, err))?;
@@ -258,6 +275,14 @@ fn indirect_placeholder_delay_bytes(op: &CompiledOpTpl) -> Result<u32> {
 fn uses_delay_slot_indirect(ops: &[CompiledOpTpl]) -> bool {
     ops.iter()
         .any(|op| op.opcode == CompiledOpTplOpcode::DelaySlotIndirect)
+}
+
+/// Byte count declared by a constructor's `delayslot` directive, if it has one.
+fn delay_slot_directive_bytes(ops: &[CompiledOpTpl]) -> Result<Option<u32>> {
+    ops.iter()
+        .find(|op| op.opcode == CompiledOpTplOpcode::DelaySlotIndirect)
+        .map(indirect_placeholder_delay_bytes)
+        .transpose()
 }
 
 /// Returns true if the template contains an InstNext2 constant, meaning this
@@ -372,6 +397,16 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// Pre-computed delay slot instruction length in bytes (first slot only).
     /// Used for `InstNext2 = inst_next + delay_slot_length`.
     delay_slot_length: Option<u32>,
+    /// Ghidra `ParserContext::getAddr()` for the constructor being emitted:
+    /// the root instruction address, or a delay-slot instruction's own
+    /// address while its p-code is emitted inline. A CROSSBUILD keeps the
+    /// parent instruction's address (`ParserWalker::getAddr` with cross context).
+    inst_start_address: u64,
+    /// Ghidra `ParserContext::getNaddr()` for the constructor being emitted:
+    /// the address after the instruction, including all of a delayed
+    /// instruction's delay-slot bytes. `None` falls back to state length for
+    /// direct emitter tests that do not set `flow.instruction_length`.
+    inst_next_address: Option<u64>,
     /// Bytes of delay-slot instructions emitted inline into this instruction's
     /// p-code (`DelaySlotIndirect`), reported as
     /// [`RuntimeExecutionDetails::delay_slot_bytes`].
@@ -382,6 +417,11 @@ pub(super) struct CompiledTableEmitter<'c> {
     in_delay_slot: bool,
     uniq_mask: u64,
     crossbuild_depth: u32,
+    /// Decoded instruction-start context overrides by address, supplied by
+    /// whole-function/block lifters so a CROSSBUILD target earlier in the same
+    /// packet binds under its own context (packetOffset/immexted/packetBits).
+    crossbuild_contexts:
+        Option<&'c std::collections::BTreeMap<u64, crate::packed_context::PackedContextOverride>>,
     /// Set whenever emission reads `memory_window` itself.
     window_read: Option<&'c std::cell::Cell<bool>>,
 }
@@ -405,13 +445,17 @@ impl<'c> CompiledTableEmitter<'c> {
         memory_base: u64,
         flow: FlowEmitOptions,
     ) -> Self {
-        let uniqbase = compiled.sla_uniqbase;
+        let unique_seed =
+            RuntimePcodeEmitter::unique_seed_for_address(compiled.sla_uniqmask, address);
+        let mut emitter = RuntimePcodeEmitter::new(address, compiled.sla_uniqbase);
+        emitter.set_unique_offset(unique_seed);
+        emitter.set_unique_space_index(compiled.sla_unique_space_index);
         Self {
             compiled,
             memory_window,
             memory_base,
             address,
-            emitter: RuntimePcodeEmitter::new(address, uniqbase),
+            emitter,
             built_operands: std::collections::BTreeSet::new(),
             exported_build_varnodes: std::collections::BTreeMap::new(),
             unique_space_index: compiled.sla_unique_space_index,
@@ -421,12 +465,15 @@ impl<'c> CompiledTableEmitter<'c> {
             next_label_base: 0,
             pending_label_refs: Vec::new(),
             delay_slot_length: None,
+            inst_start_address: address,
+            inst_next_address: None,
             delay_slot_bytes: 0,
             flow,
             pcode_build_secnum: -1,
             in_delay_slot: false,
             uniq_mask: compiled.sla_uniqmask,
             crossbuild_depth: 0,
+            crossbuild_contexts: None,
             window_read: None,
         }
     }
@@ -437,37 +484,70 @@ impl<'c> CompiledTableEmitter<'c> {
         }
     }
 
-    /// Pre-compute the delay slot instruction length. Called from the emit wrapper
-    /// when instruction bytes are available, so `resolve_const_value(InstNext2)` can
-    /// return `inst_next + delay_slot_length` without needing `CompiledFrontend` again.
-    fn precompute_delay_slot_length(&mut self, inst_length: usize) -> Result<()> {
+    /// Pre-compute the delay slot instruction length (first slot, for
+    /// `InstNext2 = inst_next + delay_slot_length`). Called from the emit
+    /// wrapper when instruction bytes are available. When the constructor has
+    /// a `delayslot` directive, walks all of its slot instructions and returns
+    /// their total byte count for the root `inst_next` (`naddr`), matching
+    /// Ghidra's `Sleigh::oneInstruction`.
+    fn precompute_delay_slot_length(
+        &mut self,
+        inst_length: usize,
+        delay_total: Option<u32>,
+    ) -> Result<u32> {
         self.note_window_read();
-        let inst_next_address = self
+        let base = self
             .address
             .checked_add(
                 u64::try_from(inst_length)
                     .map_err(|_| anyhow!("delay-slot instruction length exceeds u64"))?,
             )
             .ok_or_else(|| anyhow!("delay-slot InstNext address overflowed"))?;
-        let inst_next_offset =
-            inst_next_address
-                .checked_sub(self.memory_base)
-                .ok_or_else(|| {
-                    anyhow!(
-                    "delay-slot instruction at 0x{inst_next_address:x} precedes memory base 0x{:x}",
+        let mut fall_offset = u64::try_from(inst_length)
+            .map_err(|_| anyhow!("delay-slot instruction length exceeds u64"))?;
+        let mut byte_count = 0u32;
+        let mut first = true;
+        loop {
+            if let Some(total) = delay_total {
+                if byte_count >= total {
+                    break;
+                }
+            } else if !first {
+                break;
+            }
+            let slot_address = self
+                .address
+                .checked_add(fall_offset)
+                .ok_or_else(|| anyhow!("delay-slot instruction address overflowed"))?;
+            let slot_offset = slot_address.checked_sub(self.memory_base).ok_or_else(|| {
+                anyhow!(
+                    "delay-slot instruction at 0x{slot_address:x} precedes memory base 0x{:x}",
                     self.memory_base
                 )
-                })?;
-        let inst_next_offset = usize::try_from(inst_next_offset)
-            .map_err(|_| anyhow!("delay-slot memory offset exceeds usize"))?;
-        let len = decode_instruction_length(
-            self.compiled,
-            self.memory_window,
-            inst_next_address,
-            inst_next_offset,
-        )?;
-        self.delay_slot_length = Some(len);
-        Ok(())
+            })?;
+            let slot_offset = usize::try_from(slot_offset)
+                .map_err(|_| anyhow!("delay-slot memory offset exceeds usize"))?;
+            let len = decode_instruction_length(
+                self.compiled,
+                self.memory_window,
+                slot_address,
+                slot_offset,
+            )?;
+            if first {
+                self.delay_slot_length = Some(len);
+                first = false;
+                if delay_total.is_none() {
+                    break;
+                }
+            }
+            fall_offset = fall_offset
+                .checked_add(u64::from(len))
+                .ok_or_else(|| anyhow!("delay-slot fallthrough offset overflowed"))?;
+            byte_count = byte_count
+                .checked_add(len)
+                .ok_or_else(|| anyhow!("delay-slot byte count overflowed"))?;
+        }
+        Ok(if delay_total.is_some() { byte_count } else { 0 })
     }
 
     fn truncate_to_pointer_size(
@@ -1025,8 +1105,21 @@ impl<'c> CompiledTableEmitter<'c> {
                     self.crossbuild_flat_address(&op.inputs[0], state)?;
                 let target_pc = Self::truncate_to_pointer_size(&target_space, target_offset)?;
                 let section = ptrsub_named_section_index(op)?;
-                let ctx_reg = self.flow.instruction_context_register;
-                let ctx_mask = self.flow.instruction_context_known_mask;
+                let (ctx_reg, ctx_mask) = match self
+                    .crossbuild_contexts
+                    .and_then(|contexts| contexts.get(&target_pc))
+                {
+                    Some(override_bits) => {
+                        let mut register = self.compiled.default_context;
+                        let mut known_mask = self.compiled.default_context_known_mask;
+                        override_bits.apply_to(&mut register, &mut known_mask);
+                        (register, known_mask)
+                    }
+                    None => (
+                        self.flow.instruction_context_register,
+                        self.flow.instruction_context_known_mask,
+                    ),
+                };
                 self.note_window_read();
                 let cross_state = try_bind_runtime_state_at(
                     self.compiled,
@@ -1041,25 +1134,36 @@ impl<'c> CompiledTableEmitter<'c> {
                 let saved_emit = self.emitter.emit_context();
                 let saved_built = std::mem::take(&mut self.built_operands);
                 let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
-                self.emitter.set_emit_context(target_pc, unique_seed);
+                let saved_inst_start = self.inst_start_address;
+                let saved_inst_next = self.inst_next_address;
+                // Cross-built p-code executes as part of the enclosing
+                // instruction (Hexagon's packet tail), even though its unique
+                // temporaries are seeded at the earlier target address.  Keep
+                // the enclosing instruction address on emitted ops so CFG
+                // construction attributes packet flow to that instruction
+                // instead of splitting it onto an earlier packet word.
+                self.emitter
+                    .set_emit_context(saved_emit.0, saved_emit.1, unique_seed);
+                self.inst_start_address = target_pc;
+                self.inst_next_address = Some(
+                    target_pc
+                        .checked_add(
+                            u64::try_from(cross_state.length)
+                                .map_err(|_| anyhow!("crossbuild target length exceeds u64"))?,
+                        )
+                        .ok_or_else(|| anyhow!("crossbuild target InstNext overflowed"))?,
+                );
                 self.crossbuild_depth += 1;
-                let emit_result = (|| -> Result<()> {
-                    let Some(Some(named)) = cross_state.named_templates.get(section) else {
-                        bail!(
-                            "crossbuild: named template section {section} missing at target 0x{target_pc:x}"
-                        );
-                    };
-                    self.with_label_scope(named.num_labels, &named.ops, |this| {
-                        for cop in &named.ops {
-                            this.emit_op_template(&cross_state, cop)?;
-                        }
-                        Ok(())
-                    })
-                })();
+                let saved_sec = self.pcode_build_secnum;
+                let emit_result = self.emit_named_section_tree(&cross_state, section, 0);
+                self.pcode_build_secnum = saved_sec;
                 self.crossbuild_depth -= 1;
                 self.exported_build_varnodes = saved_exported;
                 self.built_operands = saved_built;
-                self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
+                self.emitter
+                    .set_emit_context(saved_emit.0, saved_emit.1, saved_emit.2);
+                self.inst_start_address = saved_inst_start;
+                self.inst_next_address = saved_inst_next;
                 emit_result
             }
             CompiledOpTplOpcode::DelaySlotIndirect => {
@@ -1101,7 +1205,16 @@ impl<'c> CompiledTableEmitter<'c> {
                         let saved_emit = self.emitter.emit_context();
                         let saved_built = std::mem::take(&mut self.built_operands);
                         let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
-                        self.emitter.set_emit_context(slot_pc, unique_seed);
+                        let saved_inst_start = self.inst_start_address;
+                        let saved_inst_next = self.inst_next_address;
+                        self.emitter
+                            .set_emit_context(slot_pc, saved_emit.1, unique_seed);
+                        self.inst_start_address = slot_pc;
+                        self.inst_next_address = Some(
+                            slot_pc
+                                .checked_add(u64::from(slot_len))
+                                .ok_or_else(|| anyhow!("delay-slot InstNext overflowed"))?,
+                        );
                         let inner = self.with_label_scope(
                             slot_state.constructor_template.num_labels,
                             &slot_state.constructor_template.ops,
@@ -1114,7 +1227,10 @@ impl<'c> CompiledTableEmitter<'c> {
                         );
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
-                        self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
+                        self.emitter
+                            .set_emit_context(saved_emit.0, saved_emit.1, saved_emit.2);
+                        self.inst_start_address = saved_inst_start;
+                        self.inst_next_address = saved_inst_next;
                         inner?;
                         fall_offset = fall_offset
                             .checked_add(u64::from(slot_len))
@@ -1182,18 +1298,17 @@ impl<'c> CompiledTableEmitter<'c> {
             // Child negative handles name its own BUILD results. Resolve its
             // export before restoring the caller, and publish only that result.
             let child_result = (|| -> Result<Option<Varnode>> {
-                if child.constructor_template.ops.is_empty() {
-                    self.pcode_build_secnum = build_operand_section_index(operand_index)?;
-                    if let Some(Some(named_tpl)) = state.named_templates.get(operand_index) {
-                        self.with_label_scope(named_tpl.num_labels, &named_tpl.ops, |this| {
-                            for named_op in &named_tpl.ops {
-                                this.emit_op_template(child, named_op)?;
-                            }
-                            Ok(())
-                        })?;
-                    }
+                // Ghidra `PcodeBuilder::appendBuild`: the current named section
+                // (`secnum`, -1 for the main template) selects the child
+                // constructor's named template of the same section id, falling
+                // back to its main template when it has none. Hexagon's
+                // `<<COMMIT_COND>>`/`<<FLOW>>` phases and every other sectioned
+                // language rely on this propagation.
+                if self.pcode_build_secnum >= 0 {
+                    let section = usize::try_from(self.pcode_build_secnum)
+                        .map_err(|_| anyhow!("negative p-code build section"))?;
+                    self.emit_named_section_tree(child, section, 0)?;
                 } else {
-                    self.pcode_build_secnum = -1;
                     self.with_label_scope(
                         child.constructor_template.num_labels,
                         &child.constructor_template.ops,
@@ -1224,6 +1339,44 @@ impl<'c> CompiledTableEmitter<'c> {
         })();
         self.pcode_build_secnum = saved_sec;
         result
+    }
+
+    /// Ghidra `SleighBuilder::buildEmpty`: a constructor that has no p-code of
+    /// its own for `section` still propagates that named phase to its subtable
+    /// operands. Wrappers (`:^instruction` phase constructors) have no named
+    /// templates themselves; their nested instruction constructor does.
+    fn emit_named_section_tree(
+        &mut self,
+        state: &RuntimeConstructState,
+        section: usize,
+        depth: usize,
+    ) -> Result<()> {
+        if depth > 64 {
+            bail!("named p-code section {section} recursion limit exceeded");
+        }
+        if let Some(named) = state.named_templates.get(section).and_then(Option::as_ref) {
+            let saved_sec = self.pcode_build_secnum;
+            let saved_built = std::mem::take(&mut self.built_operands);
+            let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
+            self.pcode_build_secnum = i32::try_from(section)
+                .map_err(|_| anyhow!("p-code section {section} exceeds i32"))?;
+            let result = self.with_label_scope(named.num_labels, &named.ops, |this| {
+                for op in &named.ops {
+                    this.emit_op_template(state, op)?;
+                }
+                Ok(())
+            });
+            self.pcode_build_secnum = saved_sec;
+            self.exported_build_varnodes = saved_exported;
+            self.built_operands = saved_built;
+            return result;
+        }
+        for handle in &state.handles {
+            if let Some(child) = handle.subtable_state.as_deref() {
+                self.emit_named_section_tree(child, section, depth + 1)?;
+            }
+        }
+        Ok(())
     }
 
     fn template_varnode_size(
@@ -1726,13 +1879,16 @@ impl<'c> CompiledTableEmitter<'c> {
                 u64::try_from(*value).map_err(|_| anyhow!("positive integer ConstTpl exceeds u64"))
             }
             CompiledConstTpl::Integer { value, .. } => Ok(i64_to_u64_bits(*value)),
-            CompiledConstTpl::InstStart => Ok(self.address),
-            CompiledConstTpl::InstNext => {
-                let fall_offset = self.inst_next_fall_offset(state)?;
-                self.address
-                    .checked_add(fall_offset)
-                    .ok_or_else(|| anyhow!("InstNext address overflowed"))
-            }
+            CompiledConstTpl::InstStart => Ok(self.inst_start_address),
+            CompiledConstTpl::InstNext => match self.inst_next_address {
+                Some(next) => Ok(next),
+                None => {
+                    let fall_offset = self.inst_next_fall_offset(state)?;
+                    self.inst_start_address
+                        .checked_add(fall_offset)
+                        .ok_or_else(|| anyhow!("InstNext address overflowed"))
+                }
+            },
             CompiledConstTpl::SpaceId(space) => Ok(space.index),
             CompiledConstTpl::Handle {
                 handle_index,
@@ -1767,11 +1923,15 @@ impl<'c> CompiledTableEmitter<'c> {
                 // `inst_next` = address of the instruction after the current one.
                 // `delay_slot_length` = actual length of the instruction in the delay slot,
                 // pre-decoded in `precompute_delay_slot_length`.
-                let fall_offset = self.inst_next_fall_offset(state)?;
-                let inst_next = self
-                    .address
-                    .checked_add(fall_offset)
-                    .ok_or_else(|| anyhow!("InstNext2 base address overflowed"))?;
+                let inst_next = match self.inst_next_address {
+                    Some(next) => next,
+                    None => {
+                        let fall_offset = self.inst_next_fall_offset(state)?;
+                        self.inst_start_address
+                            .checked_add(fall_offset)
+                            .ok_or_else(|| anyhow!("InstNext2 base address overflowed"))?
+                    }
+                };
                 let delay_len = self
                     .delay_slot_length
                     .ok_or_else(|| anyhow!("InstNext2 requires decoded delay-slot length"))?;
@@ -1965,7 +2125,8 @@ impl RuntimeTemplateExecutor for CompiledTableEmitter<'_> {
 mod tests {
     use super::*;
     use crate::compiler::{
-        CompiledConstructorTemplate, CompiledDisplayTemplate, CompiledLanguageLayout,
+        CompiledConstructTpl, CompiledConstructorTemplate, CompiledDisplayTemplate,
+        CompiledLanguageLayout,
     };
     use crate::runtime::spine::RuntimeMatchTrace;
 
@@ -2043,6 +2204,7 @@ mod tests {
             operands: Vec::new(),
             context_register: Default::default(),
             context_known_mask: Default::default(),
+            context_commit_values: Vec::new(),
             absolute_offset: 0,
             relative_length: 0,
             length: 0,
@@ -2431,6 +2593,142 @@ mod tests {
             temp_space: None,
             temp_offset: None,
         }
+    }
+
+    fn named_section_op(space_name: &str, marker: u64) -> CompiledOpTpl {
+        let ram = CompiledSpaceRef {
+            name: space_name.into(),
+            index: 1,
+            word_size: 1,
+            addr_size: 8,
+        };
+        CompiledOpTpl {
+            sla_raw_pcode_opcode: 0,
+            opcode: CompiledOpTplOpcode::Copy,
+            output: Some(CompiledVarnodeTpl::Varnode {
+                space: CompiledSpaceTpl::SpaceRef(ram),
+                offset: Box::new(CompiledConstTpl::Real { value: 0x10 }),
+                size: Box::new(CompiledConstTpl::Real { value: 4 }),
+            }),
+            inputs: vec![CompiledVarnodeTpl::Varnode {
+                space: CompiledSpaceTpl::Const(Box::new(CompiledConstTpl::Real { value: 0 })),
+                offset: Box::new(CompiledConstTpl::Real { value: marker }),
+                size: Box::new(CompiledConstTpl::Real { value: 4 }),
+            }],
+            label: None,
+        }
+    }
+
+    fn state_with_named_section(
+        main_ops: Vec<CompiledOpTpl>,
+        named_templates: Vec<Option<CompiledConstructTpl>>,
+        handles: Vec<RuntimeHandle>,
+    ) -> RuntimeConstructState {
+        let mut state = minimal_construct_state();
+        let template = std::sync::Arc::new(CompiledConstructorTemplate {
+            handles: Vec::new(),
+            decode_steps: Vec::new(),
+            num_labels: 0,
+            result: None,
+            ops: main_ops,
+            template_source: CompiledTemplateSource::SpecDerived,
+        });
+        state.constructor = crate::runtime::spine::construct::test_constructor_metadata(
+            "test".to_string(),
+            CompiledConstructTplKind::Generic,
+            template,
+            named_templates,
+            Vec::new(),
+            CompiledDisplayTemplate {
+                constructor_hash: 0,
+                pieces: Vec::new(),
+                first_whitespace: None,
+                flowthru_operand_index: None,
+                display: String::new(),
+            }
+            .into(),
+            Vec::new().into(),
+        );
+        state.handles = handles;
+        state
+    }
+
+    #[test]
+    fn build_operand_propagates_active_named_section_and_walks_empty_wrappers() {
+        let spaces = std::collections::BTreeMap::from([
+            (
+                0,
+                CompiledSpaceRef {
+                    name: "const".into(),
+                    index: 0,
+                    word_size: 0,
+                    addr_size: 0,
+                },
+            ),
+            (
+                1,
+                CompiledSpaceRef {
+                    name: "ram".into(),
+                    index: 1,
+                    word_size: 1,
+                    addr_size: 8,
+                },
+            ),
+        ]);
+        let compiled = minimal_frontend_with_spaces(spaces);
+        let child = state_with_named_section(
+            vec![named_section_op("ram", 0x11)],
+            vec![
+                None,
+                Some(CompiledConstructTpl {
+                    constructor_hash: 0,
+                    num_labels: 0,
+                    result: None,
+                    ops: vec![named_section_op("ram", 0x44)],
+                }),
+            ],
+            Vec::new(),
+        );
+        let root =
+            state_with_named_section(Vec::new(), Vec::new(), vec![review_child_handle(child)]);
+        let mut emitter =
+            CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
+        emitter.pcode_build_secnum = 1;
+        emitter.emit_build_operand(&root, 0).unwrap();
+        let ops = emitter.finish().unwrap();
+        assert_eq!(ops.len(), 1, "ops={ops:?}");
+        assert_eq!(ops[0].inputs[0].offset, 0x44);
+
+        let grandchild = state_with_named_section(
+            Vec::new(),
+            vec![
+                None,
+                Some(CompiledConstructTpl {
+                    constructor_hash: 0,
+                    num_labels: 0,
+                    result: None,
+                    ops: vec![named_section_op("ram", 0x88)],
+                }),
+            ],
+            Vec::new(),
+        );
+        let empty_child = state_with_named_section(
+            Vec::new(),
+            Vec::new(),
+            vec![review_child_handle(grandchild)],
+        );
+        let root = state_with_named_section(
+            Vec::new(),
+            Vec::new(),
+            vec![review_child_handle(empty_child)],
+        );
+        let mut emitter =
+            CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
+        emitter.pcode_build_secnum = 1;
+        emitter.emit_build_operand(&root, 0).unwrap();
+        let ops = emitter.finish().unwrap();
+        assert_eq!(ops.len(), 1, "ops={ops:?}");
+        assert_eq!(ops[0].inputs[0].offset, 0x88);
     }
 
     #[test]

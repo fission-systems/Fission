@@ -423,7 +423,7 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
                 (
                     "source",
                     text_property(
-                        "Only types from this analysis: cpp_rtti, dwarf, pdb, go, rust_vtable, objc, swift, pe_header, elf_header, te_header",
+                        "Only types from this analysis: cpp_rtti, dwarf, pdb, go, rust_vtable, objc, swift, pe_header, elf_header, te_header, mz_header",
                     ),
                 ),
                 (
@@ -753,6 +753,19 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
                         "With sym_explore: rounds of stepping every live path (default 64)",
                         1,
                         Some(MAX_SANDBOX_SYM_STEPS),
+                    ),
+                ),
+                (
+                    "sym_argv",
+                    flag_property(
+                        "With sym_explore: treat Linux ELF argv[1..] strings as symbolic",
+                    ),
+                ),
+                (
+                    "sym_ranges",
+                    list_property(
+                        "With sym_explore: guest memory ranges ADDR:SIZE to mark symbolic",
+                        16,
                     ),
                 ),
             ],

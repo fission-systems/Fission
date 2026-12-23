@@ -23,8 +23,8 @@
 
 use crate::coverage::{Cmp, CmpLogObserver, EdgeObserver};
 use anyhow::{Context, Result, bail};
+use fission_emulator::ConcolicPathState;
 use fission_emulator::pcode::page_map::{AccessKind, prot};
-use fission_emulator::sym::ConcolicPathState;
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
 };

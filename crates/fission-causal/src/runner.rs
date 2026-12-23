@@ -318,6 +318,21 @@ struct SearchTally {
     truncated: bool,
 }
 
+/// Whether a model's replay took the predicted path and, when the target is
+/// Φ itself, flipped Φ. A mismatch rejects the model and records doubt in
+/// [`SearchTally::rejected`].
+fn model_replay_matches(
+    expected: &[(u64, bool)],
+    observed: &[(u64, bool)],
+    phi_flip_required: bool,
+    phi0: Option<bool>,
+    phi: Option<bool>,
+) -> bool {
+    let path_ok = observed.len() >= expected.len() && observed[..expected.len()] == expected[..];
+    let phi_ok = !phi_flip_required || phi == phi0.map(|h| !h);
+    path_ok && phi_ok
+}
+
 impl SearchTally {
     /// An empty queue is `Exhausted` only if nothing the search saw could
     /// hide a flip. A model the emulator did not reproduce, or one whose
@@ -1444,10 +1459,13 @@ impl Runner<'_, '_> {
                     expected.push((path.branches[j].pc, !path.branches[j].taken));
                 }
                 let observed = child.signature();
-                let path_ok =
-                    observed.len() >= expected.len() && observed[..expected.len()] == expected[..];
-                let phi_ok = target.is_some() || child.holds() == phi0.map(|h| !h);
-                if !path_ok || !phi_ok {
+                if !model_replay_matches(
+                    &expected,
+                    &observed,
+                    target.is_none(),
+                    phi0,
+                    child.holds(),
+                ) {
                     tally.rejected += 1;
                     record.outcome = ModelOutcome::Rejected {
                         expected: format!(
@@ -2109,6 +2127,51 @@ pub fn record_and_slice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_whose_replay_takes_another_path_is_rejected() {
+        let expected = [(0x1000, true), (0x1010, false)];
+        // Positive control: the replay takes the predicted prefix; steps
+        // after it are allowed.
+        assert!(model_replay_matches(
+            &expected,
+            &[(0x1000, true), (0x1010, false), (0x1020, true)],
+            false,
+            Some(true),
+            Some(true)
+        ));
+        // A predicted branch taken the other way, or a replay that ends
+        // before the predicted prefix, is rejected.
+        assert!(!model_replay_matches(
+            &expected,
+            &[(0x1000, true), (0x1010, true)],
+            false,
+            Some(true),
+            Some(true)
+        ));
+        assert!(!model_replay_matches(
+            &expected,
+            &[(0x1000, true)],
+            false,
+            Some(true),
+            Some(true)
+        ));
+        // For a Φ target the path must match and Φ must flip.
+        assert!(!model_replay_matches(
+            &expected,
+            &expected,
+            true,
+            Some(true),
+            Some(true)
+        ));
+        assert!(model_replay_matches(
+            &expected,
+            &expected,
+            true,
+            Some(true),
+            Some(false)
+        ));
+    }
 
     #[test]
     fn an_empty_queue_is_exhausted_only_when_no_model_left_doubt() {

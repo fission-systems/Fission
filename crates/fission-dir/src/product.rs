@@ -82,26 +82,72 @@ pub enum CallObservation {
     TypedEffects,
 }
 
+/// How external memory effects are compared in concrete ground-truth checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryComparisonKind {
+    /// Final written byte states agree across all addresses outside the audited
+    /// private stack frame exclusion, plus the full extent of every frame
+    /// object whose address escaped (returned, stored, passed to a callee, or
+    /// received as an input) and whose bounds are known. A frame address with
+    /// no known bounding object makes the run inconclusive instead of being
+    /// compared over a guessed window. Intermediate write order is not
+    /// enforced.
+    FinalStateOutsideExcludedFrame,
+}
+
+impl MemoryComparisonKind {
+    /// Whether this comparison observes every intermediate store in order.
+    /// Final-state comparison does not: two runs that end with identical bytes
+    /// can still differ in write order.
+    #[must_use]
+    pub const fn observes_intermediate_store_order(self) -> bool {
+        false
+    }
+}
+
+/// How stubbed callee invocations are compared in concrete ground-truth checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallComparisonKind {
+    /// Ordered call sequence, instruction sites, and argument widths/values agree.
+    OrderedTrace,
+}
+
 /// Explicit boundary of what equivalence means for one DIR artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationScope {
     pub return_value: bool,
+    /// Width of the compared return value, when the verifier knows it.
+    pub return_bits: Option<u32>,
     pub exit_kind: bool,
+    /// Whether callee-saved registers are required to be preserved across the
+    /// return.
+    pub callee_saved: bool,
     pub live_out_locations: Vec<ObservedLocation>,
     pub memory_ranges: Vec<ObservedMemoryRange>,
     pub calls: CallObservation,
+    /// Concrete memory comparison policy, when memory is compared.
+    pub memory_comparison: Option<MemoryComparisonKind>,
+    /// Concrete call comparison policy, when calls are compared.
+    pub call_comparison: Option<CallComparisonKind>,
     pub traps: bool,
+    /// Effects known to lie outside this observation scope.
+    pub unsupported_effects: Vec<String>,
 }
 
 impl Default for ObservationScope {
     fn default() -> Self {
         Self {
             return_value: true,
+            return_bits: None,
             exit_kind: true,
+            callee_saved: false,
             live_out_locations: Vec::new(),
             memory_ranges: Vec::new(),
             calls: CallObservation::TypedEffects,
+            memory_comparison: None,
+            call_comparison: None,
             traps: true,
+            unsupported_effects: Vec::new(),
         }
     }
 }
@@ -113,11 +159,16 @@ impl ObservationScope {
     pub fn location_only(location: ObservedLocation) -> Self {
         Self {
             return_value: false,
+            return_bits: None,
             exit_kind: false,
+            callee_saved: false,
             live_out_locations: vec![location],
             memory_ranges: Vec::new(),
             calls: CallObservation::Ignored,
+            memory_comparison: None,
+            call_comparison: None,
             traps: false,
+            unsupported_effects: Vec::new(),
         }
     }
 }

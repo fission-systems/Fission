@@ -80,18 +80,30 @@ fn code_after_a_repeat_prefix_loop_survives() {
     );
 }
 
+/// Lines that step a variable by 8 and are followed at once by a store: the
+/// shape a `rep stosq` iteration takes once the direction flag is folded.
+/// Variable names carry a numbering that moves with unrelated changes, so the
+/// step is found by its shape and not by its name.
+fn count_step_then_store(code: &str) -> usize {
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .filter(|pair| {
+            pair[0].starts_with("xVar") && pair[0].ends_with(" += 8;") && pair[1].starts_with('*')
+        })
+        .count()
+}
+
 #[test]
 fn a_repeat_prefix_loop_advances_its_pointers() {
     let functions = decompile_all("x64_dyn_split_debug_test.elf");
-    // `rep stosq` writes through rdi and steps it by 8 (or -8 with DF set);
-    // the step must be in the loop, or every iteration stores to one slot.
+    // x86-64's pspec tracked set pins DF = 0, so the direction-flag dependent
+    // step prints in its single-direction form: `rep stosq` writes through
+    // rdi and steps it by 8. The step must be in the loop, or every iteration
+    // stores to one slot.
     let init = &functions["__init_libc"];
-    assert_eq!(count(init, " + 8 - 16 * df"), 1, "{init}");
+    assert_eq!(count_step_then_store(init), 1, "{init}");
     // `rep movsq` steps both rsi and rdi.
     let memcpy = &functions["memcpy"];
-    assert_eq!(
-        count(memcpy, " + 8 - 16 * df") + count(memcpy, "-(16 * df)) + 8"),
-        2,
-        "{memcpy}"
-    );
+    assert_eq!(count(memcpy, " + 8"), 2, "{memcpy}");
 }

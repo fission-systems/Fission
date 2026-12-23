@@ -1,0 +1,124 @@
+suffix	rust	matcher	before	after	theorems	dependencies
+{add,sub,xor}.fold	simplify_{op}	equal widths, masked literals	op(c,d)	Const(op(c,d))	localRewrite_sound fold_sound Word.hostFold_sound	-
+{add,xor}.zero_{left,right}	simplify_{op}	equal widths, indicated side masked zero	op(x,0) or op(0,x)	x	localRewrite_sound reject_widths	-
+sub.zero_right	simplify_sub	equal widths, masked zero	x-0	x	localRewrite_sound reject_widths	-
+{sub,xor}.self	simplify_{op}	equal widths and same ID	op(x,x)	Const(0)	localRewrite_sound	-
+add.merge_{left,right}	simplify_add	nested add and two literals	add(add(x,c),d) up to orientation	x+(c+d)	Word.nestedAdd_eval Word.merge_eval	-
+add.cancel_{left,right}	simplify_add	nested subtraction and repeated ID	add(x-y,y) up to orientation	x	Word.nestedAdd_eval	-
+sub.cancel_{right,left}	simplify_sub	nested addition and repeated ID	(x+y)-y or (y+x)-y	x	Word.nestedSub_eval	-
+sub.merge_add	simplify_sub	two literals	(x+c)-d	x+(c-d)	Word.nestedSub_eval Word.merge_eval	-
+sub.merge_sub	simplify_sub	two literals	(x-c)-d	x-(c+d)	Word.nestedSub_eval Word.merge_eval	-
+{mul,and,or}.fold	simplify_{op}	equal widths, masked literals	op(c,d)	Const(op(c,d))	Word.binary_eval Word.hostFold_sound	-
+{mul,and}.zero_{left,right}	simplify_{op}	masked zero on indicated side	op(x,0) up to orientation	Const(0)	Word.identities_eval	-
+mul.one_{left,right}	simplify_mul	masked one on indicated side	mul(x,1) up to orientation	x	Word.identities_eval	-
+{and,or}.self	simplify_{op}	same ID	op(x,x)	x	Word.identities_eval	-
+and.mask_{left,right}	simplify_and	all ones on indicated side	and(x,M) up to orientation	x	Word.identities_eval	-
+or.zero_{left,right}	simplify_or	masked zero on indicated side	or(x,0) up to orientation	x	Word.identities_eval	-
+or.mask_{left,right}	simplify_or	all ones on indicated side	or(x,M) up to orientation	Const(M)	Word.identities_eval	-
+xor.cancel_{left,right}_{right,left}	cancel_xor	repeated inner ID	xor(xor(x,y),y) up to orientation	x	Word.nestedXor_eval	-
+xor.merge_{left,right}_{right,left}	cancel_xor	inner and outer literals	xor(xor(x,c),d) up to orientation	xor(x,xor(c,d))	Word.nestedXor_eval Word.merge_eval	-
+{shl,lshr,ashr}.fold	simplify_shift	equal widths, unsigned count, sign fill only for ashr	op(c,d)	Const(op(c,d))	Word.binary_eval Word.hostFold_sound	-
+{shl,lshr,ashr}.zero_amount	simplify_shift	zero count	op(x,0)	x	Word.binary_eval	-
+{shl,lshr}.overshift	simplify_shift	unsigned d >= w	op(x,d)	Const(0)	Word.binary_eval	-
+{eq,neq,ult,ule,slt,sle,sgt}.fold	simplify_compare	equal widths, signed for slt/sle/sgt	op(c,d)	Const(op(c,d),1)	Word.compare_eval Word.hostCompare_sound	-
+{eq,neq,ult,ule,slt,sle,sgt}.self	simplify_compare	same ID	op(x,x)	Const(op in [eq,ule,sle],1)	Word.compare_eval	-
+concat.fold	simplify_concat	checked sum <= 64	Concat(c,d)	Const((c << width(d)) OR d)	Word.concat_eval Word.concat_host	-
+extract.full	apply_extract	i=0 and n=width(x)	E(x,i,n)	x	Word.extract_eval	-
+extract.fold	apply_extract	literal source	E(c,i,n)	low n bits of c >> i	Word.extract_eval Word.slice_host	-
+extract.nested	apply_extract	i+n <= m and checked offset	E(E(x,j,m),i,n)	E(x,j+i,n)	Word.extract_eval Word.nested_slice	-
+extract.high	apply_extract	i >= width(l) and fits h	E(Concat(h,l),i,n)	E(h,i-width(l),n)	Word.extract_eval	-
+extract.low	apply_extract	i+n <= width(l)	E(Concat(h,l),i,n)	E(l,i,n)	Word.extract_eval	-
+extract.residual	apply_extract	after a hop, crossing or stop including fuel 256	initial extract	current residual extract	Word.extract_eval	extract.nested extract.high extract.low
+ite.live_{true,false}	simplify_ite	literal condition, selected arm at maximum width	Ite(c,t,f)	selected arm	Word.mux_eval	-
+ite.same	simplify_ite	equal arm IDs	Ite(x,y,y)	y	Word.equalArms_eval	-
+ite.identity	simplify_ite	one-bit arms	Ite(x,1,0)	x	Word.mux_eval	-
+ite.invert	simplify_ite	one-bit arms	Ite(x,0,1)	xor(x,1)	Word.mux_eval Word.xorConst_eval	ite.invert.emit ite.invert.merge_left ite.invert.merge_right
+ite.invert.fold	xor_with_const	literal helper input, shadowed	xor(c,k)	Const(xor(c,k))	Word.xorConst_eval	-
+ite.invert.zero	xor_with_const	zero helper key, shadowed	xor(x,0)	x	Word.xorConst_eval	-
+ite.invert.merge_{right,left}	xor_with_const	inner literal on indicated side	xor(xor(x,c),1) up to inner orientation	xor(x,xor(c,1))	Word.xorConst_eval	-
+ite.invert.emit	xor_with_const	helper fallback	xor(x,1)	BinaryConst(x XOR 1)	Word.xorConst_eval	-
+known.{eq,neq,ult,ule,slt,sle,sgt}.{true,false}	known_compare	matching widths and decisive fact comparison for stated outcome	op(a,b)	one-bit outcome	Word.knownCompare_sound Word.analyze_eval	-
+known.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,extract,concat,ite}.constant	rewrite_with_known_bits	full mask at semantic width and successful u64 extraction	op(children)	masked known constant	Word.knownFold_sound Word.analyze_eval	-
+range.{add,sub,mul,udiv,urem,sdiv,srem,smod,and,or,xor,shl,lshr,ashr,eq,neq,ult,ule,slt,sle,sgt,extract,concat,ite}.singleton	rewrite_with_ranges	singleton at expected width	op(children)	masked singleton	Word.Range.singleton_sound Word.analyze_eval	-
+circuit.polarity	aig.not	signed wire or constant	literal	complemented truth value	AIG.flip_read	-
+circuit.sharing	aig.add_and	earlier well-formed gate in either order	unordered pair	bounded hit with the same value	AIG.older AIG.lookup_sound	circuit.polarity
+circuit.and	aig.add_and	successful allocation or reuse	two bounded literals	fold constants and complements, absorb or restrict one level, reuse or append one gate	AIG.gate_read AIG.kids_sound AIG.restrict_sound AIG.intern_sound AIG.addAnd_sound	circuit.sharing
+circuit.blast	aig.lower_expr	bounded bit formulas over existing wires	ordered outputs	shared graph with the same output vector and unchanged prefix	AIG.Bit.stable AIG.blast_sound AIG.blastAll_sound	circuit.and
+circuit.or	aig.add_or	two bits	disjunction	inverted AND of inverted inputs	AIG.disj_eval	circuit.and
+circuit.xor	aig.add_xor	two bits	exclusive or	disjunction of opposite input pairs after phase and order normalization	AIG.xor_eval AIG.xorForm_eval AIG.addXor_sound	circuit.or
+circuit.mux	aig.add_ite	one-bit guard and arms	selection	disjunction of guarded arms after constant folds and phase normalization	AIG.mux_eval AIG.muxForm_eval AIG.addIte_sound	circuit.or
+circuit.equal	aig.add_eq	little-endian slices	equality	agreement at every zero-extended index	AIG.eqLoop_sound AIG.equalBits_sound	circuit.xor
+circuit.adder	aig.add_full_adder	three input bits	two bits and carry	exact sum and carry with shared products	AIG.fullAdder_sound	circuit.and
+circuit.ripple	aig.add_ripple_carry_adder	zero-padded slices and carry	addition	low bits modulo the wider width with an exact carry invariant	AIG.ripple_length AIG.ripple_exact AIG.value_lt AIG.ripple_mod	circuit.adder
+circuit.rename	cnf.get_cnf_lit	positive mapped ID	signed AIG edge	same value after variable renaming	AIG.rename_read	circuit.polarity
+circuit.gate	cnf.add_and_gate	positive gate and input IDs	two signed edges	three clauses force exactly their conjunction	AIG.three_clauses	circuit.rename
+circuit.assert	cnf.assert_lit	signed roots including constants	conjunction of assertions	unit clauses, empty clause for false and no clause for true	AIG.assert_exact AIG.roots_exact	circuit.rename
+circuit.delta	aig.to_cnf	old frontier and stable numbering	append-only suffix	previous definitions followed by exactly the new clauses	AIG.delta_exact	circuit.gate
+circuit.graph	aig.to_cnf	valid topology and pinned inputs	entire gate list	models agree with evaluation at every allocated node	AIG.node_agree AIG.step_exact AIG.graph_exact	circuit.gate
+circuit.project	aig.evaluate_node_memo	total model of all definitions	CNF assignment	re-evaluation from projected inputs recovers all represented bits	AIG.self_pins AIG.recover	circuit.graph
+circuit.sat	aig.to_cnf	bounded assertions on a valid graph	satisfying inputs	existential CNF models in both directions, also under fixed inputs	AIG.extend_model AIG.outputs_congr AIG.pinned_iff AIG.sat_iff	circuit.assert circuit.graph circuit.project
+circuit.query	aig.lower_expr	supported formulas on a valid prefix	one or more asserted bits	equivalent existential query under fixed inputs	AIG.blast_cnf AIG.query_iff	circuit.blast circuit.sat
+circuit.unit	sat.check_clause_rup	active clause hints	unit propagation	no conflict under a consistent model	AIG.RUP.conflict_sound	circuit.polarity
+circuit.proof	sat.verify_drat_rup_proof	hinted RUP additions and deletions	trace with an active final empty clause	acceptance excludes every CNF model	AIG.RUP.check_sound	circuit.unit
+circuit.refute	sat.solve_pure_bv_certified	accepted trace for exactly the encoded roots	checked CNF contradiction	no satisfying AIG input under these assertions	AIG.RUP.no_inputs AIG.RUP.no_query	circuit.proof circuit.sat circuit.query
+structural.decline	rewrite_dag_op_existing	no match on typed input	typed operation	preserved candidate for analysis	Word.dispatch_eval Word.structural_sound	-
+known.decline	rewrite_with_known_bits	missing or inconclusive fact	candidate	candidate for range	Word.analyze_eval	-
+range.decline	rewrite_with_ranges	missing or inconclusive fact	candidate	candidate	Word.analyze_eval	-
+transfer.masks	known_bits.from_masks	validated disjoint masks	width and bit masks	inhabited exactly when consistent	Word.Bits.consistent_iff Word.Bits.exact_sound Word.Bits.top_sound	-
+transfer.refine	known_bits.refine_with	matching widths	two masks	intersection or conflict	Word.Bits.refine_none Word.Bits.refine_some Word.Bits.meet_iff Word.Bits.logic_mono	transfer.masks
+transfer.bounds	known_bits.signed_bounds_i128	scalar known masks	zero and one masks	unsigned and signed intervals	Word.Bits.unsigned_sound Word.Bits.signed_split Word.Bits.bounds_sound	transfer.masks
+transfer.extend	known_bits.zero_extend	target width at least source	operand	known zero high bits	Word.Bits.extend_sound Word.Bits.extend_mono	transfer.masks
+transfer.extract	known_bits.extract	nonempty in-bounds slice	operand and offset	sliced masks	Word.Bits.slice_sound Word.Bits.slice_mono	transfer.masks
+transfer.concat	known_bits.concat	checked width sum	high and low operands	appended masks	Word.Bits.append_sound Word.Bits.append_mono	transfer.masks
+transfer.and	known_bits.bitwise_and	widen pair	two operands	bitwise AND masks	Word.Bits.logic_sound Word.Bits.logic_mono	transfer.extend
+transfer.or	known_bits.bitwise_or	widen pair	two operands	bitwise OR masks	Word.Bits.logic_sound Word.Bits.logic_mono	transfer.extend
+transfer.xor	known_bits.bitwise_xor	widen pair	two operands	bitwise XOR masks	Word.Bits.logic_sound Word.Bits.logic_mono	transfer.extend
+transfer.add	known_bits.add	widen pair	two operands	possible sums and carries	Word.Bits.addSub_sound Word.Bits.ripple_sound Word.Bits.incoming_mem Word.Bits.addSub_mono	transfer.extend
+transfer.sub	known_bits.sub	widen pair	two operands	possible differences and borrows	Word.Bits.addSub_sound Word.Bits.ripple_sound Word.Bits.arith_bit Word.Bits.addSub_mono	transfer.extend
+transfer.mul	known_bits.mul	widen pair	two operands	exact scalar or low zeros	Word.Bits.mul_sound Word.Bits.product_sound Word.Bits.trailing_dvd Word.Bits.mul_mono	transfer.extend
+transfer.shift	known_bits.shift_constant	matching widths	value and amount	constant or symbolic shift	Word.Bits.shifts_sound Word.Bits.shift_distance Word.Bits.shift_mono	transfer.masks
+transfer.ite	known_bits.analyze_op	one-bit condition	condition and widened arms	selection or join	Word.Bits.join_least Word.Bits.join_sound Word.Bits.choose_sound Word.Bits.choose_mono	transfer.extend
+transfer.tree	known_bits.analyze_op	typed tree with supported widths	expression	context-independent masks	Word.Bits.binary_sound Word.Bits.mixed_sound Word.Bits.infer_sound Word.Bits.infer_consistent	transfer.extract transfer.concat transfer.and transfer.or transfer.xor transfer.add transfer.sub transfer.mul transfer.shift transfer.ite
+transfer.pass	known_bits.analyze_op	Known Bits alone on scalar trees	expression	equivalent expression	Word.Bits.analysis_sound Word.Bits.pass_known_sound	transfer.tree transfer.bounds
+interval.hull	range.from_pieces	canonical input pieces	empty or finite list	covering circular arc	Word.Range.pieces_iff Word.Range.point_sound Word.Range.linear_sound Word.Range.hull_sound	-
+interval.union	range.union	matching widths	two arcs	cover both inputs	Word.Range.union_sound	interval.hull
+interval.disjoint	range.disjoint	matching widths	two arcs	positive test excludes shared values	Word.Range.disjoint_sound	interval.hull
+interval.intersect	range.intersect	matching widths	two arcs	exact when returned	Word.Range.subset_sound Word.Range.intersect_exact	interval.hull
+interval.span	range.from_unsigned_span	inclusive projected span	integer endpoints	cover all residues	Word.Range.residues Word.Range.span_sound	interval.hull
+interval.extend	range.zero_extend	target at least source width	operand	zero-extended arc	Word.Range.extend_sound Word.Product.extend_sound	interval.hull transfer.extend
+interval.add	range.add	widen pair	two arcs	modular sum	Word.Range.add_sound	interval.span interval.extend
+interval.sub	range.sub	widen pair	two arcs	modular difference via signed span	Word.Range.sub_sound	interval.span interval.extend
+interval.mul	range.mul	widen pair	two arcs	modular product	Word.Range.mul_sound	interval.span interval.extend
+interval.extract	range.extract	nonempty in-bounds slice	operand and offset	project shifted span	Word.Range.extract_sound	interval.span
+interval.concat	range.concat	checked width sum	two arcs	appended words	Word.Range.append_nat Word.Range.concat_sound	interval.span
+interval.bounds	range.signed_bounds_i128	inhabited arc	unsigned pieces	unsigned and signed envelopes	Word.Range.unsigned_sound Word.Range.signedPieces_sound Word.Range.signed_sound	interval.hull
+interval.compare	range.compare_range	equal widths after permitted widening	two arcs	truth value or full	Word.Range.equality_sound Word.Range.ordered_sound Word.Range.compare_sound	interval.disjoint interval.bounds interval.extend
+interval.shl	range.shl	equal widths	source and amount	left shift or overshift	Word.Range.shl_sound Word.Range.shift_sound	interval.span
+interval.lshr	range.lshr	equal widths	source and amount	logical right shift or overshift	Word.Range.lshr_sound Word.Range.shift_sound	interval.extract
+interval.ashr	range.ashr	equal widths	source and amount	arithmetic right shift or sign fill	Word.Range.signFill_sound Word.Range.ashr_sound Word.Range.shift_sound	interval.bounds interval.span
+interval.ite	range.analyze_op	one-bit condition	condition and widened arms	select or cover both arms	Word.Product.choose_sound	interval.extend interval.union transfer.ite
+interval.to_bits	range.to_known_bits	inhabited arc	unsigned pieces	exclude impossible bits	Word.Range.possible_sound Word.Range.toBits_sound	interval.hull transfer.masks
+interval.from_bits	range.from_known_bits	consistent masks	known bits	unsigned enclosure	Word.Range.fromBits_sound	transfer.bounds interval.hull
+interval.reduce	range.refine_pair	one round at matching widths	bits and range	same joint values and no component widening	Word.Range.narrow_sound Word.Range.narrow_le Word.Product.reduce_sound Word.Product.reduce_bits_le Word.Product.reduce_range_le Word.Product.reduce_exact	interval.to_bits interval.from_bits interval.intersect transfer.refine
+interval.tree	range.analyze_op	scalar tree with optional known bits	typed expression	containing facts at every node	Word.Product.binary_sound Word.Product.mixed_sound Word.Product.infer_sound	interval.add interval.sub interval.mul interval.shl interval.lshr interval.ashr interval.compare interval.extract interval.concat interval.ite interval.reduce transfer.tree
+interval.pass	range.analyze_op	range alone or with known bits	typed expression	equivalent expression	Word.Product.analysis_sound Word.Product.pass_range_sound	interval.tree transfer.bounds pass.materialize
+equation.inverse	equations.odd_modular_inverse	odd word with valid width	masked coefficient	six Newton rounds yield a multiplicative inverse	Word.Equation.newton_error Word.Equation.inverse_sound	-
+equation.collect	equations.add_term	same-width terms	scaled term and term list	combine equal expressions and discard zero coefficients	Word.Equation.insert_sound Word.Equation.accumulate_sound Word.Equation.combine_sound	-
+equation.normalize	equations.normalize_linear_equation	pure equal-width operands	typed equality	affine difference equals zero	Word.Equation.atom_sound Word.Equation.shell_sound Word.Equation.form_sound Word.Equation.normalize_iff	equation.collect
+equation.factor	equations.solve_linear_equation	normalized terms	coefficients	greatest common power of two up to width	Word.Equation.divides_iff Word.Equation.common_spec Word.Equation.common_lt	equation.normalize
+equation.divide	equations.solve_linear_equation	common factor divides coefficients	affine equality	constant divisibility and equivalent low equation	Word.Equation.low_eval Word.Equation.divide_total Word.Equation.divide_iff	equation.factor
+equation.classes	equations.solve_linear_equation	one scaled odd variable and constant	reduced word	exact residue class and every high-bit choice	Word.Equation.class_iff Word.Equation.free_high Word.Equation.reconstruct	equation.inverse equation.divide
+equation.pivot	equations.solve_linear_equation	positive reduced width	maximally divided terms	odd candidate exists	Word.Equation.has_odd Word.Equation.pivot_exists	equation.factor equation.divide
+equation.emit	equations.build_linear_expression	typed reduced terms	constant and scaled terms	equivalent RHS including zero and unit shortcuts	Word.Equation.emit_sound Word.Equation.remove_sound	equation.collect
+equation.isolate	equations.solve_linear_equation	selected coefficient odd	reduced equation	equivalent isolated equality	Word.Equation.isolate_iff Word.Equation.pivot_iff	equation.inverse equation.emit equation.pivot
+equation.rewrite	equations.rewrite_linear_equation	typed scalar equality with candidate index	equation	trivial result or equivalent assertion with conservative fallback	Word.Equation.eq_iff Word.Equation.solve_iff Word.Equation.rewrite_iff	equation.normalize equation.divide equation.isolate
+equation.substitute	equations.resolve_expression	retained equalities hold	term and typed bindings	equal evaluation under finite replacements	Word.Equation.replace_eval Word.Equation.resolve_eval	-
+equation.scope	equations.rewrite_leaf	full-width variable definitions only	ordered equality assertions	same models and valid accumulated scope	Word.Equation.answer_iff Word.Equation.learn_sound Word.Equation.run_sound	equation.rewrite equation.substitute
+equation.query	equations.rewrite_constraint	temporary equalities under persistent definitions	two lists of constraints	same environments and no cross-query leakage	Word.Equation.rollback Word.Equation.query_iff Word.Equation.next_query_iff	equation.scope
+dag.opaque	rewrite_dag_op_existing	wide, FP, array or opaque parent	original node	preserve unsupported behavior	-	-
+dag.ite_{true,false}	aig.intern_expr_iterative_mode	literal condition, dead width <= live width, scan bounded by 4096	Ite(c,t,f)	visit live arm	Word.early_sound Word.visitMux_eval	ite.live_true ite.live_false
+dag.lookup	expr_dag.lookup_with_alias	sound prior abstract root cache	lookup(root)	equivalent root on hit	Word.Cache.insert_sound Word.intern_sound	-
+dag.apply	aig.intern_rewrite_result	direct typed recipe construction	operation	equivalent node	Word.dispatch_eval Word.structural_sound	-
+dag.facts	aig.push_simplified_dag_node	canonical scalar insertion after earlier guards miss	typed operation and cached child facts	sound reduced facts and stable prior roots	Word.DAG.empty_sound Word.DAG.unique Word.DAG.read_sound Word.DAG.transfer_sound Word.DAG.finish_sound Word.DAG.analysis_sound Word.DAG.push_preserves Word.DAG.push_sound Word.DAG.hit_reused Word.DAG.miss_iff Word.DAG.insert_sound Word.DAG.result_sound Word.DAG.frozen Word.DAG.configure_sound Word.DAG.trace_sound Word.DAG.old_value Word.DAG.pass_after Word.DAG.run_after	interval.tree transfer.bounds dag.lookup pass.materialize pass.materialize_failure
+pass.materialize	simplify_expr	valid structural tree, analyses disabled	tree	equivalent valid tree	Word.structural_sound Word.pass_valid Word.checked_success	@structural
+pass.{intern_failure,materialize_failure}	simplify_expr	abstract budget failure, prior cache sound	original tree	unchanged tree	Word.run_sound Word.checked_sound	dag.lookup

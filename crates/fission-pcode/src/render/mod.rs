@@ -49,6 +49,7 @@ pub(crate) fn expr_type(expr: &HirExpr) -> NirType {
     }
 }
 
+mod c_text;
 mod globals;
 mod lang;
 mod layer;
@@ -67,24 +68,26 @@ pub use lang::{
 };
 pub use layer::{PrintProfile, RecoveredLineMapping};
 
+pub use c_text::visit_c_identifiers;
 use layered::referenced_global_decls;
 #[cfg(test)]
 pub(crate) use pipeline::render_layered_pseudocode;
 pub(crate) use pipeline::{recover_global_symbol_accesses, render_hir_function_with_global_decls};
 use printer::has_unknown_arity_declaration;
 pub use printer::{
-    INFERRED_PROTOTYPE_MARKER, aggregate_type_name, is_aggregate_type_name, print_inferred_extern,
-    print_unknown_arity_extern, render_contracted_wrapper_summary,
+    INFERRED_PROTOTYPE_MARKER, OUTPUT_TYPE_DECLARATIONS, OutputTypeDeclaration,
+    aggregate_type_name, is_aggregate_type_name, output_type_declaration_line,
+    print_inferred_extern, print_unknown_arity_extern, render_contracted_wrapper_summary,
 };
 pub(crate) use printer::{
     print_expr, print_hir_function, print_hir_function_with_global_names,
     print_hir_function_with_profile, print_stmt, print_type, type_byte_size,
 };
-pub(crate) use variables::recovered_variables_with_instruction_addresses;
 pub use variables::{
     RecoveredTypeEvidence, RecoveredTypeField, RecoveredTypeShape, RecoveredVariable,
     recovered_variables,
 };
+pub(crate) use variables::{recovered_return_type, recovered_variables_with_instruction_addresses};
 
 pub(crate) use lang::for_each_expr_in_function;
 pub use layered::PrintedGlobal;

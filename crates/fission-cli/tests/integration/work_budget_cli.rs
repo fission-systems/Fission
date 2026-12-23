@@ -99,6 +99,20 @@ fn each_stage_budget_fails_the_function_closed_with_its_stage_and_limit() {
 }
 
 #[test]
+fn no_stats_and_brief_omit_preview_telemetry() {
+    for flag in ["--no-stats", "--brief"] {
+        let row = decomp_row(&[flag], 0);
+        assert_eq!(row["fell_back"], false, "{flag}: {row}");
+        assert!(row.get("preview_build_stats").is_none(), "{flag}: {row}");
+        assert!(row.get("preview_hint_stats").is_none(), "{flag}: {row}");
+        assert!(
+            row["code"].as_str().is_some_and(|code| !code.is_empty()),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
 fn the_default_budgets_leave_a_small_function_decompiled() {
     let row = decomp_row(&[], 0);
     assert_eq!(row["fell_back"], false, "{row}");

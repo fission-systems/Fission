@@ -110,12 +110,10 @@ impl ThreadContext {
     }
 
     fn set_syscall_result(&mut self, emu: &Emulator, value: u64) -> bool {
-        set_context_register(
-            emu,
-            &mut self.registers,
-            SyscallAbi::for_arch(&emu.arch).result,
-            value,
-        )
+        let Some(abi) = SyscallAbi::try_for_arch(&emu.arch) else {
+            return false;
+        };
+        set_context_register(emu, &mut self.registers, abi.result, value)
     }
 }
 
@@ -906,11 +904,24 @@ impl LinuxTaskScheduler {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TlsTarget {
+    /// x86-64: the CLONE_SETTLS argument is the new FS base.
+    FsOffset,
+    /// AArch64: the CLONE_SETTLS argument is the new TPIDR_EL0 value.
+    Aarch64Tpidr,
+    /// x86-32: the CLONE_SETTLS argument is a `struct user_desc *` whose
+    /// `base_addr` becomes the GS/thread-pointer base.
+    X86UserDescGs,
+    /// ARM32: the CLONE_SETTLS argument is the raw thread-pointer value.
+    GenericBase,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CloneLayout {
     child_tid_arg: usize,
     tls_arg: usize,
-    aarch64_tls: bool,
+    tls: TlsTarget,
 }
 
 impl CloneLayout {
@@ -919,13 +930,25 @@ impl CloneLayout {
             Some(Self {
                 child_tid_arg: 3,
                 tls_arg: 4,
-                aarch64_tls: false,
+                tls: TlsTarget::FsOffset,
             })
         } else if emu.arch.name.starts_with("AARCH64") {
             Some(Self {
                 child_tid_arg: 4,
                 tls_arg: 3,
-                aarch64_tls: true,
+                tls: TlsTarget::Aarch64Tpidr,
+            })
+        } else if emu.arch.name.starts_with("x86:LE:32") {
+            Some(Self {
+                child_tid_arg: 4,
+                tls_arg: 3,
+                tls: TlsTarget::X86UserDescGs,
+            })
+        } else if emu.arch.name.starts_with("ARM") {
+            Some(Self {
+                child_tid_arg: 4,
+                tls_arg: 3,
+                tls: TlsTarget::GenericBase,
             })
         } else {
             None
@@ -933,10 +956,11 @@ impl CloneLayout {
     }
 
     fn can_set_tls(self, emu: &Emulator) -> bool {
-        let name = if self.aarch64_tls {
-            "TPIDR_EL0"
-        } else {
-            "FS_OFFSET"
+        let name = match self.tls {
+            TlsTarget::FsOffset => "FS_OFFSET",
+            TlsTarget::Aarch64Tpidr => "TPIDR_EL0",
+            TlsTarget::X86UserDescGs => "GS_OFFSET",
+            TlsTarget::GenericBase => return true,
         };
         emu.register_map
             .keys()
@@ -944,13 +968,31 @@ impl CloneLayout {
     }
 
     fn set_tls(self, context: &mut ThreadContext, emu: &Emulator, value: u64) -> bool {
-        let name = if self.aarch64_tls {
-            "TPIDR_EL0"
-        } else {
-            context.fs_base = value;
-            "FS_OFFSET"
-        };
-        set_context_register(emu, &mut context.registers, name, value)
+        match self.tls {
+            TlsTarget::FsOffset => {
+                context.fs_base = value;
+                set_context_register(emu, &mut context.registers, "FS_OFFSET", value)
+            }
+            TlsTarget::Aarch64Tpidr => {
+                set_context_register(emu, &mut context.registers, "TPIDR_EL0", value)
+            }
+            TlsTarget::X86UserDescGs => {
+                // `struct user_desc` is 16 bytes; base_addr is the second word.
+                let Ok(raw) = emu
+                    .state
+                    .read_space_readonly(emu.state.ram_space(), value, 16)
+                else {
+                    return false;
+                };
+                let base = crate::os::linux::guest_load(emu, &raw[4..8]) & 0xffff_ffff;
+                context.gs_base = base;
+                set_context_register(emu, &mut context.registers, "GS_OFFSET", base)
+            }
+            TlsTarget::GenericBase => {
+                context.fs_base = value;
+                true
+            }
+        }
     }
 }
 
@@ -1798,6 +1840,49 @@ mod tests {
             emu.state.read_space(ram, rest, 23).unwrap(),
             payload[writable_len..]
         );
+    }
+
+    /// A replay's values belong to positions in standard input: two reads into
+    /// one buffer each get their own, and a file read there keeps its bytes.
+    /// The same byte read again on another run is the same variable.
+    #[test]
+    fn a_replay_gives_its_values_to_standard_input_by_position() {
+        let env = LinuxEnv::new();
+        let mut emu = emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        emu.seed_stdin(b"AB");
+        let file = emu.vfs.open("file.bin", b"F".to_vec());
+        let ram = emu.state.ram_space();
+        let page = 0x5300_0000u64;
+        emu.state
+            .page_map
+            .map_region(page, 0x1000, crate::pcode::page_map::prot::RW, true);
+        let start = crate::concolic::ConcolicPathState::capture(&emu).expect("checkpoint");
+        let mut run = |values: &[(usize, u8)]| {
+            start.restore(&mut emu).expect("restore");
+            emu.set_symbolic_stdin_overrides(values.iter().copied().collect());
+            [0, 0, file].map(|fd| {
+                dispatch_syscall(&env, &mut emu, 0, [fd, page, 1, 0, 0, 0]);
+                assert_eq!(read_syscall_result(&mut emu), 1);
+                let byte = emu.state.read_space(ram, page, 1).unwrap()[0];
+                (byte, emu.state.get_shadow_memory(ram, page))
+            })
+        };
+
+        let [(a, first), (b, second), (from_file, none)] = run(&[]);
+        assert_eq!([a, b, from_file], *b"ABF");
+        assert!(first.is_some() && second.is_some() && first != second);
+        assert_eq!(none, None);
+        // Position 2 is the next standard-input byte, not the file's.
+        let replayed = run(&[(0, b'x'), (1, b'y'), (2, b'!')]);
+        assert_eq!(
+            replayed,
+            [(b'x', first), (b'y', second), (b'F', None)],
+            "the second run's bytes and variables"
+        );
+        assert_eq!(run(&[(1, b'z')])[0], (b'A', first));
+        assert_eq!(emu.symbolic_stdin_position(first.unwrap()), Some(0));
+        assert_eq!(emu.symbolic_stdin_position(second.unwrap()), Some(1));
     }
 
     #[test]

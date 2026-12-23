@@ -455,8 +455,7 @@ pub fn stat64(emu: &mut Emulator, globals: &CrtGlobals, wide_size: bool) -> Resu
         emu.vfs
             .host_aliases
             .get(&path)
-            .and_then(|host| std::fs::metadata(host).ok())
-            .map(|meta| meta.len())
+            .and_then(|host| emu.vfs.host_file_len(host))
     };
     match size {
         Some(size) => {

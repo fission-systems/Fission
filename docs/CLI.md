@@ -17,7 +17,7 @@ Run `fission_cli --help` for the installed command list and
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
-| Experimental | `quotient`, `fuzz` |
+| Experimental | `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
@@ -116,11 +116,26 @@ The installer downloads the pinned archive, refuses it unless its SHA-256 matche
 |-----------|--------|
 | **`--resource-root <DIR>`** | Global CLI flag (may appear **before** the subcommand). Stored via `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parsing. Must be applied **before the first read of `PATHS`** in-process (`PATHS` is lazily initialized once). |
 | **`FISSION_RESOURCE_ROOT`** | Environment variable pointing at a bundle root directory (typically containing a `signatures` subdirectory). |
-| **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
+| **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) and IDA FLIRT `*.sig` files searched **after** the bundle; the language check still decides which apply to the program. |
 | **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal). |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
-A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
+A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases and of IDA FLIRT `.sig` files found in it. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
+
+#### IDA FLIRT signatures
+
+A `*.sig` file (extension compared without case) in a `--signature-path` or `FISSION_SIGNATURE_PATH` directory is read as an IDA FLIRT signature file, versions 5 to 10, compressed or not. Fission ships none: they are yours or IDA's, and `fission-data` carries no FLIRT data ([ADR 0033](adr/0033-flirt-signatures-from-user-paths.md)).
+
+They name functions in whole-program runs (`decomp --all`, `inventory`), the same runs that apply FID, not in a single-function `decomp --addr`. What a `.sig` may and may not do:
+
+- **Only functions nothing has named.** A function with a symbol, an export or a PDB name keeps it, and so does one a FID match named; the loader's address-made `FUN_0x…` / `sub_…` name does not count as a name. The FLIRT name ranks below every symbol-backed source.
+- **x86 and x86-64 programs only.** A file for another processor is ignored.
+- **One answer or none.** A function is named when the modules that match its start agree on one name, the module fits in the function (its length is at most the function's extent) and the signature maker did not mark the name as an unresolved collision. Two modules that disagree, or the placeholder name `?`, give no name: a prefix and a short CRC leave room for look-alikes, and the shortest library stubs share their bytes with unrelated ones. A module that is told apart from its siblings only by a global variable it reads cannot be checked (no name is known for the variable), so it is never accepted -- but it still counts: if it would match the function under a different name than the confirmed modules give, the function stays unnamed.
+- **Referenced functions are confirmed, not assumed.** Some modules are told apart from their siblings only by what they call. Every reference is read from a decoded instruction (a byte pattern that merely looks like a `call`, such as the `E8` of `81 E8 imm32`, or a displacement followed by an immediate, is not one), so without a SLEIGH decoder for the program no reference is confirmed. Such a module matches when the `call rel32` / `jmp rel32` at each reference lands on a function that already carries exactly the name the module gives it (a demangled loader name counts as the decorated one), so naming runs in rounds (a callee named in one round confirms its callers in the next, at most eight rounds). A reference through an import slot (`call [mem]` / `jmp [mem]`, `FF 15` / `FF 25` with a 32-bit displacement) is confirmed against the loader's import table: the slot, read as an absolute address in 32-bit code and relative to the next instruction in 64-bit code, must be an import whose name is the one the module gives (`GetLastError`, or `__imp_GetLastError` as 64-bit signatures spell it). A reference to a global variable (`mov reg, [addr]`, `lea`, `push offset`) is confirmed only for the security cookie, whose address a PE declares in its load configuration: the module must say `___security_cookie` (32-bit signatures) or `__security_cookie` (64-bit ones) and the instruction must read that address, and a module that says the cookie while the instruction reads another variable, or says another variable while it reads the cookie, is rejected. A reference to any other variable, to a function nothing has named yet (it may be named in a later round), or to an import by ordinal is not confirmed, and that module does not match.
+- **Applied last, within limits.** FLIRT runs after symbols, PDB names, ELF `main` recovery and user renames. A module's other public names label other functions only where every matching module agrees, the name is not `?`, and it lies inside the module; two sources that disagree about one address leave it unnamed. A `.sig` larger than 256 MiB (or inflating past it) is refused.
+- **Names are as the file spells them**, decorated (`_strlen`, `?f@@YAXXZ`).
+- **A file that cannot be read is reported**, as a `warn` log line naming the file and the reason; it is not skipped silently.
+- **`identify` reports FLIRT in its own block.** With at least one readable `.sig` for the binary, `identify --json` adds `flirt: {signature_files, functions_matched, matches: [{address, fission_name, name, library, module_length, module_offset}]}` and `identify --function ADDR --json` adds `flirt: {matched, name, library, module_length, module_offset}` (`{matched: false}` when no `.sig` names it); the text output gains matching `flirt:` lines. It is what the `.sig` files name, independent of the FID answer, and only for functions nothing else has named, so the FID counters (`functions_matched`, `matched`) keep meaning FID. A `module_offset` other than 0 is a module's inner public name, at that many bytes from the function start. `fission_name` is the name Fission shows (`sub_<addr>` for an unnamed function). The FID `fid_no_databases` warning is unchanged by a `.sig`: FLIRT is a separate search, so with no FID database it is still given, and says the `.sig` files were searched separately. Without a readable `.sig` there is no `flirt` key and the output is unchanged.
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
@@ -474,7 +489,7 @@ so a raw image runs in Fission's emulator (a bare-metal environment, no operatin
 system under it) and is verified as the bytes `decomp` shows. `verify` also puts
 the analysis database's decisions on the tree it checks, as `decomp` does
 (`--no-db` skips them); the oracle always runs the image as loaded. Commands that
-load the file their own way (`db`, `script`, `quotient`, `evidence`, `debug`) warn
+load the file their own way (`db`, `script`, `evidence`, `debug`) warn
 that they ignore both flags.
 
 ### Ask what something is
@@ -884,9 +899,24 @@ fission_cli sandbox ./crackme.elf --stdin-mock X --sym-explore \
 ```
 
 Inputs are named `stdin_<address>` after the buffer byte they were read into,
-in read order; `inputs: null` means the solver found the path unsatisfiable or
-could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
-states are listed, and the rest are counted in `omitted`.
+in read order; a program that reads into one buffer twice has two inputs of
+the same name, the first read first. `inputs: null` means the solver found the
+path unsatisfiable or could not decide. `--sym-max-steps` bounds the rounds (default 64); at most 64
+states are listed, and the rest are counted in `omitted`. The report also
+carries `reasons` (outcome/failure counters such as `solver_unknown` or
+`replay_fallback`) and `replay_successes` / `replay_fallbacks` when non-zero.
+Every fork is checked by running the program again from the start of the
+exploration on the input the solver gives for it. A fork whose run does not
+take its path is parked in the `unverified` stash and listed under
+`unverified` (when present); it is never reported as `found`. Run failures
+are parked in `errored`, not `deadended`. Give the program its input with
+`--stdin-mock` or `--stdin-file`: a terminal is asked again on every such run.
+
+Additional symbolic inputs for `--sym-explore`:
+
+- `--sym-argv`: Linux ELF `argv[1..]` strings are symbolic.
+- `--sym-range ADDR:SIZE` (repeatable): mark a guest memory range symbolic,
+  for example a loaded file buffer at a known address.
 
 ### Time travel and snapshots
 
@@ -1036,7 +1066,17 @@ only, and one JSON evidence file with no coordination between concurrent
 fission_cli verify ./a.out --addr 0x1139 --tier ground-truth --json
 fission_cli verify ./a.out --all --tier ground-truth > verify.jsonl
 fission_cli verify ./a.out --addresses-file addrs.txt --tier ground-truth > verify.jsonl
+fission_cli verify ./a.out --all --jobs 8 > verify.jsonl
 ```
+
+A batch verifies several functions at once: `--jobs N` workers, by default
+the available cores up to 4 (`--jobs 1` verifies one at a time). Each worker
+decompiles and verifies whole functions with an emulator of its own, and the
+rows print in function order, so the output and the stderr summary are the
+same for any `--jobs`; only the wall time changes. A function that runs
+every sample into the step budget still takes as long as before, since one
+function is not split across workers. `--mutate` and `--cross-check-oracle`
+run on one thread.
 
 The ground-truth tier interprets the tree the pseudocode was printed from and
 calls the same function in the emulator, with the same arguments, the same
@@ -1086,6 +1126,15 @@ reason naming the unsupported format; `inconclusive` means the emulator ran
 but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the `unsupported` count alongside the `diverged` count.
+
+Every row also carries `undefined_reads`: the locals the pseudocode reads
+before anything assigns them, each with its `name`, the `address` of the first
+such read and its `reach` (`every_path`, or `some_paths` when only some paths
+into the read leave it unassigned). An empty array means none; `null` means
+the check gave no answer. It is a finding of its own and changes no tier
+outcome: such a function can still be `inconclusive` or `unsupported` in every
+tier. Address-taken locals and aggregates are not checked. A batch adds the
+totals to the stderr summary.
 
 The `concrete` tier compares the pre-structuring tree with the printed one on
 boundary inputs, and `symbolic` asks the solver to prove them equivalent for
@@ -1365,62 +1414,6 @@ code runs, entry module first). With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
-## Quotient Command
-
-`quotient` is **experimental** (RFC #1093). It treats one function as a
-single step of a state machine, such as a protocol parser or a flattened
-dispatcher, and prints the smallest machine that behaves the same, instead of
-pseudocode.
-
-```sh
-fission_cli quotient proto.elf --name parser_step
-fission_cli quotient proto.elf --addr 0x401130 --input cmd:1:8 --context-bytes 16 --json
-fission_cli --contract v1 quotient proto.elf --name parser_step --json
-```
-
-The function is called as `step(ctx, inputs...)`, and each call is one step:
-
-- Each `--input NAME:ARG:BITS` port takes the low BITS of integer argument
-  ARG. Every port gets a fresh value at each step. Default: `input:1:32`.
-- Argument `--context-arg` (default 0) points at a buffer of
-  `--context-bytes` bytes (default 8, zero-filled), or `--context-init HEX`.
-  The buffer persists from one step to the next.
-- What is observed is the low `--output-bits` of the return value.
-
-The command:
-
-- executes the lifted P-code symbolically to find every feasible path of one
-  step;
-- prunes branch sides that no input and no state can take, such as opaque
-  predicates;
-- splits the context into control fields (those that reach a branch or the
-  result) and data fields, which it reports as symbolic updates;
-- learns the machine from the emulator;
-- asks the solver for an input word of up to `--horizon` steps on which the
-  machine and the function differ, then deepens the check on results to
-  `states + --max-states` steps. Two machines of those sizes that differ at
-  all differ within that length (Moore), so a state told apart only by a long
-  word is not merged because the horizon was short.
-
-Every pair of states comes with an input sequence that tells them apart, and
-the emulator re-runs it. `status` says how far the result reaches:
-
-| `status.kind` | Meaning |
-|---|---|
-| `proved_under_model` | The solver refuted every distinguishing word up to `horizon` steps (the deepest it reached), under the memory model in `model_id`. |
-| `empirically_consistent` | The solver could not decide within `--conflict-budget`, and probes found no difference. This is evidence, not proof. |
-| `partial_frontier` | More than `--max-states` states. The states found are real, but there is no machine. |
-| `refuted` | A data field changes in a way the control states cannot express. The input word is confirmed on the emulator. |
-| `unsupported_semantics` | The function calls out, uses a user-defined operation (`rdtsc`, ...), reads or writes a global, or computes an address from data. `reason` says which. |
-
-Every status is a result (exit 0). Only a missing input, an unknown name, or
-a bad flag is an error. The JSON is the `quotient.v1` payload (`fission_cli
-schema quotient`). It contains `states` (each with its access word and
-control-field values), `transitions` (guard, result and data updates, as
-expressions over the ports and the `ctx[offset:size]` fields),
-`apartness_witnesses`, `assumptions`, `evidence` and `metrics`. The emulator
-runs the binary's code, so use this only on binaries you may run.
-
 ## Decomp Command
 
 `decomp` is the canonical human-facing decompilation entrypoint.
@@ -1454,6 +1447,14 @@ in the envelope's `warnings`. The JSON rows and the exit code are unchanged.
 A binary that marks no section executable (a raw image or format without
 section permissions) is not checked, and an address in no section at all is
 still a failed row.
+
+JSON rows answer the address the caller requested. When a request resolves to
+a function whose entry address differs -- an ARM Thumb request carrying its
+low mode bit (`0x...1` for a function whose entry is `0x...0`), or an address
+inside a function instead of at its entry -- `address` is the requested
+address and `canonical_address` gives the function entry address. The
+`canonical_address` field is omitted when the two are equal, so exact entry
+requests and `--all` rows keep their existing shape.
 
 ### Main options
 
@@ -1679,6 +1680,9 @@ Besides `code`, each record has `variables` (recovered locals and parameters,
 with types), `line_mappings` (which instructions each output line came from),
 and, from the same render:
 
+- `return_type`: the function's return type, spelled as its printed signature
+  spells it, so a consumer does not parse it out of `code` (absent when the
+  record was rendered without its typed tree, as the out-of-process worker does);
 - `globals`: every global the code declares, with its C `type` and `address`
   (`null` when several symbols share the name);
 - `frame`: stack slots whose offset from the canonical frame address is proven
@@ -1721,6 +1725,12 @@ as structured JSON diagnostics.
 Requests a more Ghidra-compatible output mode.
 
 Use this when you want output closer to current benchmark and comparison surfaces.
+
+#### `--no-stats` (alias `--brief`)
+
+Omits the `preview_build_stats` and `preview_hint_stats` telemetry objects from
+JSON rows. Useful for scripts and agent calls that only need `code` and the
+recovered variables/mappings. Conflicts with `--benchmark`.
 
 #### `--benchmark`
 
@@ -2351,6 +2361,20 @@ the flag.
 
 ---
 
+## Removed after 1.0
+
+`quotient` (experimental, RFC #1093) was removed after v1.2.0. It printed the
+smallest state machine that behaves like one step function. It was right on
+every machine it built, but 87% of the real step functions measured were
+outside its model, and only one of them had more than one state
+([evaluation](proposals/2026-11-23-wbcq-p3-evaluation.md), section 12). There
+is no replacement; `decomp` and `verify` are the commands for reading and
+checking such a function. `fission_cli quotient` is now a usage error (exit
+2), and `fission_cli schema quotient` no longer exists. Experimental commands
+can be removed in a minor release ([`VERSIONING.md`](VERSIONING.md#deprecation-policy)).
+
+---
+
 ## Recommended Workflows
 
 ### Human inspection workflow
@@ -2456,7 +2480,7 @@ before 1.0.
 fission_cli skill
 ```
 
-Prints `skills/fission/SKILL.md`, compiled into the binary, so an agent reads the
+Prints `crates/fission-cli/SKILL.md`, compiled into the binary, so an agent reads the
 guide that matches the version it is about to drive. A unit test checks every
 `fission_cli ...` line in the guide against the real command tree (subcommands,
 nested subcommands, flags) and every error code it names against the registry,
@@ -2571,8 +2595,8 @@ those variables are operator opt-ins that read host files at image load.) A
 second is typical for a small function.
 
 Not tools, by design: `debug` (native process control and stateful sessions),
-`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`, `quotient`
-(experimental), `fid build` and `evidence import` (they write host files),
+`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`,
+`fid build` and `evidence import` (they write host files),
 the editing `db` subcommands, `inventory function-facts` and `preview-candidates`
 (batch writers), `nir-stats` and `pcode-topology` (developer telemetry), and the
 TTD record and replay options of `sandbox`.
@@ -2595,7 +2619,7 @@ On timeout the server kills the child and, on Unix, every process in its process
 
 The Claude Code plugin in `packaging/claude-plugin/` (listed by
 `.claude-plugin/marketplace.json`) starts this server and ships the `skill`
-guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+guide as its `fission-cli` skill; after editing `crates/fission-cli/SKILL.md`, run
 `scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
 the copy matches). Design:
 [`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).

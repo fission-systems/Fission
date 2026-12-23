@@ -7,12 +7,14 @@
 use crate::HashSet;
 use crate::analysis::defuse::DefUseMap;
 use fission_midend_core::ir::{NirBindingOrigin, NirType};
-use fission_midend_core::{AbiState, CallingConvention, float_param_bits_for_name};
+use fission_midend_core::{AbiState, CallingConvention};
 use fission_midend_prehir::util::rename_vars_in_function_refs;
 use fission_midend_prehir::{PreHirBinding, PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt};
 use std::collections::BTreeSet;
 
 use fission_midend_core::wave_stats::add_entry_param_promotions;
+
+mod float_bank;
 
 fn abi_pointer_size(is_64bit: bool, abi: CallingConvention) -> u32 {
     if is_64bit
@@ -603,12 +605,9 @@ fn promote_direct_param_register_reads(func: &mut PreHirFunction) -> usize {
             {
                 continue;
             }
-            let ty = match float_param_bits_for_name(&hw) {
-                Some(bits)
-                    if abi_state_for_func(func)
-                        .float_param_slot_for_name(&hw)
-                        .is_some() =>
-                {
+            let abi = abi_state_for_func(func);
+            let ty = match abi.float_param_bits_for_name(&hw) {
+                Some(bits @ (32 | 64)) if abi.float_param_slot_for_name(&hw).is_some() => {
                     NirType::Float { bits }
                 }
                 _ => param_ty_for_abi(func),
@@ -624,7 +623,114 @@ fn promote_direct_param_register_reads(func: &mut PreHirFunction) -> usize {
     if !renames.is_empty() {
         rename_vars_in_function_refs(func, &renames);
     }
+    promotions += float_bank::promote_independent_float_param_registers(func);
     promotions
+}
+
+fn next_formal_param_slot(func: &PreHirFunction) -> usize {
+    func.params
+        .iter()
+        .filter_map(|binding| match binding.origin {
+            Some(NirBindingOrigin::ParamIndex(index)) => Some(index),
+            _ => binding
+                .name
+                .strip_prefix("param_")
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+                .map(|index| index.saturating_sub(1)),
+        })
+        .max()
+        .map_or(0, |slot| slot.saturating_add(1))
+        .max(func.params.len())
+}
+
+fn expr_is_simple_var_use(expr: &PreHirExpr, target: &str) -> bool {
+    match expr {
+        PreHirExpr::Var(_) | PreHirExpr::Const(_, _) => true,
+        PreHirExpr::Cast { expr, .. } => expr_is_simple_var_use(expr, target),
+        PreHirExpr::Call { args, .. } => args.iter().all(|arg| expr_is_simple_var_use(arg, target)),
+        PreHirExpr::AddressOfGlobal(name) | PreHirExpr::AddressOfLocal(name) => name != target,
+        _ => !expr_contains_var(expr, target),
+    }
+}
+
+fn stmt_has_complex_var_use(stmt: &PreHirStmt, target: &str) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_address_contains_var(lhs, target) || !expr_is_simple_var_use(rhs, target)
+        }
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            !expr_is_simple_var_use(expr, target)
+        }
+        PreHirStmt::VaStart { va_list, .. } => !expr_is_simple_var_use(va_list, target),
+        PreHirStmt::Block(body) => body
+            .iter()
+            .any(|stmt| stmt_has_complex_var_use(stmt, target)),
+        PreHirStmt::While { cond, body, .. } => {
+            !expr_is_simple_var_use(cond, target)
+                || body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::DoWhile { body, cond, .. } => {
+            body.iter()
+                .any(|stmt| stmt_has_complex_var_use(stmt, target))
+                || !expr_is_simple_var_use(cond, target)
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref()
+                .is_some_and(|stmt| stmt_has_complex_var_use(stmt, target))
+                || cond
+                    .as_ref()
+                    .is_some_and(|cond| !expr_is_simple_var_use(cond, target))
+                || update
+                    .as_deref()
+                    .is_some_and(|stmt| stmt_has_complex_var_use(stmt, target))
+                || body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            !expr_is_simple_var_use(cond, target)
+                || then_body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+                || else_body
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            !expr_is_simple_var_use(expr, target)
+                || cases.iter().any(|case| {
+                    case.body
+                        .iter()
+                        .any(|stmt| stmt_has_complex_var_use(stmt, target))
+                })
+                || default
+                    .iter()
+                    .any(|stmt| stmt_has_complex_var_use(stmt, target))
+        }
+        PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(None, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
 }
 
 fn sort_params_by_index(params: &mut [fission_midend_prehir::PreHirBinding]) {
@@ -694,6 +800,9 @@ fn abi_state_for_func(func: &PreHirFunction) -> AbiState {
     .with_float_params(
         Some(func.float_param_offsets.clone()),
         func.float_shares_int_slots,
+    )
+    .with_float_param_regs(
+        (!func.float_param_regs.is_empty()).then(|| func.float_param_regs.clone()),
     )
 }
 
@@ -1250,5 +1359,56 @@ mod tests {
                 offset: 8,
             })
         );
+    }
+
+    #[test]
+    fn grouped_non_x86_float_param_regs_promote_with_cspec_bit_width() {
+        use fission_midend_core::FloatParamReg;
+
+        let mut func = PreHirFunction {
+            name: "mips_float_add".to_string(),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: fission_midend_prehir::PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("f12".to_string())),
+                    rhs: Box::new(PreHirExpr::Var("f13".to_string())),
+                    ty: NirType::Float { bits: 64 },
+                }),
+                Default::default(),
+            )],
+            calling_convention: CallingConvention::Mips64,
+            is_64bit: true,
+            int_param_offsets: vec![0x10, 0x18],
+            float_param_offsets: vec![0x1060, 0x1068],
+            float_param_regs: vec![
+                vec![
+                    FloatParamReg {
+                        name: "f12".to_string(),
+                        bits: 64,
+                    },
+                    FloatParamReg {
+                        name: "f12_s".to_string(),
+                        bits: 32,
+                    },
+                    FloatParamReg {
+                        name: "q12".to_string(),
+                        bits: 128,
+                    },
+                ],
+                vec![FloatParamReg {
+                    name: "f13".to_string(),
+                    bits: 32,
+                }],
+            ],
+            float_shares_int_slots: true,
+            ..Default::default()
+        };
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(func.params.len(), 2);
+        assert_eq!(func.params[0].name, "param_1");
+        assert_eq!(func.params[0].ty, NirType::Float { bits: 64 });
+        assert_eq!(func.params[1].name, "param_2");
+        assert_eq!(func.params[1].ty, NirType::Float { bits: 32 });
     }
 }

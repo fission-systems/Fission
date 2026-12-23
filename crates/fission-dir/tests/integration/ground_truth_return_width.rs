@@ -124,6 +124,20 @@ fn the_correct_wide_pass_through_is_equivalent() {
     }
 }
 
+/// `either` returns `_Bool` from two paths: `mov al, 1` on one and
+/// `setl al; and al, cl` on the other, so the machine defines the low byte
+/// alone. The tree used to print `int`, which claims the other three bytes
+/// (#2073); every value it returns is a truth value, so it is a `bool`.
+#[test]
+fn a_bool_returned_on_two_paths_is_not_printed_as_int() {
+    let fixture = "return_width_x64_o2.elf";
+    let report = check(fixture, "either", |_| {});
+    match &report.outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(*checked, RUNS),
+        other => panic!("{fixture}: expected agreement, got {other:?}"),
+    }
+}
+
 /// A genuine 32-bit function: every path writes the 32-bit register, so the
 /// machine's high half is clean however the arguments' high halves were set,
 /// and the narrow tree agrees on every run.

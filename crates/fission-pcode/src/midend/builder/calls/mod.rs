@@ -13,11 +13,12 @@ pub(super) mod stack_address_sight;
 pub(super) fn callee_stack_frame_of_call(
     type_context: Option<&PreviewTypeContext>,
     op: &PcodeOp,
+    numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
 ) -> Option<fission_midend_core::ir::NirCalleeStackFrame> {
     if op.opcode != PcodeOpcode::Call {
         return None;
     }
-    let target = branch_target_address(op.inputs.first()?)?;
+    let target = branch_target_address(op.inputs.first()?, numbering)?;
     type_context?.callee_stack_frames.get(&target).copied()
 }
 
@@ -35,6 +36,7 @@ pub(super) fn callee_stack_frame_of_call(
 pub(super) fn callee_return_stack_delta(
     type_context: Option<&PreviewTypeContext>,
     op: &PcodeOp,
+    numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
 ) -> Option<i64> {
-    callee_stack_frame_of_call(type_context, op)?.return_stack_delta
+    callee_stack_frame_of_call(type_context, op, numbering)?.return_stack_delta
 }

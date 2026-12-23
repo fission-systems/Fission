@@ -1,6 +1,9 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, dex, hex, java_class, mz_ne, omf, te, uf2, wasm},
+    formats::{
+        aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mdt, mz_ne, nes,
+        nro, nso, omf, pebble, psxexe, te, uf2, wasm,
+    },
     macho, pe,
 };
 use crate::prelude::*;
@@ -27,6 +30,22 @@ pub enum DetectedFormat {
     JavaClass,
     Dex,
     Omf,
+    PsxExe,
+    Dol,
+    Nro,
+    Cgc,
+    Mclf,
+    Gba,
+    GameBoy,
+    Nso,
+    Nes,
+    Pebble,
+    Avr,
+    Bios,
+    Ftab,
+    Gns1,
+    Mbn,
+    Mdt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +175,7 @@ impl LoaderPipeline {
                 pe::PeLoader::parse_with_library_dirs(data, path, options.library_dirs)
             }
             DetectedFormat::Coff => coff::CoffLoader::parse(data, path),
-            DetectedFormat::Elf => elf::ElfLoader::parse(data, path),
+            DetectedFormat::Elf => elf::ElfLoader::parse_with_language(data, path, language),
             DetectedFormat::MachO => macho::MachoLoader::parse(data, path),
             DetectedFormat::IntelHex => {
                 hex::IntelHexLoader::parse_with_language(data, path, language)
@@ -173,6 +192,22 @@ impl LoaderPipeline {
             DetectedFormat::JavaClass => java_class::JavaClassLoader::parse(data, path),
             DetectedFormat::Dex => dex::DexLoader::parse(data, path),
             DetectedFormat::Omf => omf::OmfLoader::parse(data, path),
+            DetectedFormat::PsxExe => psxexe::PsxExeLoader::parse(data, path),
+            DetectedFormat::Dol => dol::DolLoader::parse(data, path),
+            DetectedFormat::Nro => nro::NroLoader::parse(data, path),
+            DetectedFormat::Cgc => cgc::CgcLoader::parse(data, path),
+            DetectedFormat::Mclf => mclf::MclfLoader::parse(data, path),
+            DetectedFormat::Gba => gba::GbaLoader::parse(data, path),
+            DetectedFormat::GameBoy => gb::GameBoyLoader::parse(data, path),
+            DetectedFormat::Nso => nso::NsoLoader::parse(data, path),
+            DetectedFormat::Nes => nes::NesLoader::parse(data, path),
+            DetectedFormat::Pebble => pebble::PebbleLoader::parse(data, path),
+            DetectedFormat::Avr => avr::AvrLoader::parse(data, path),
+            DetectedFormat::Bios => bios::BiosLoader::parse(data, path),
+            DetectedFormat::Ftab => ftab::FtabLoader::parse_with_language(data, path, language),
+            DetectedFormat::Gns1 => ftab::Gns1Loader::parse_with_language(data, path, language),
+            DetectedFormat::Mbn => mbn::MbnLoader::parse_with_language(data, path, language),
+            DetectedFormat::Mdt => mdt::MdtLoader::parse(data, path),
         }
     }
 
@@ -200,8 +235,25 @@ impl LoaderPipeline {
         if looks_like_pe(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Pe));
         }
+        // Before generic ELF: an MDT descriptor is an ELF32 image whose first
+        // program header carries the Qualcomm layout type in p_flags.
+        if mdt::MdtLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mdt));
+        }
         if bytes.starts_with(b"\x7fELF") {
             return Ok(LoaderRoute::Executable(DetectedFormat::Elf));
+        }
+        if cgc::CgcLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Cgc));
+        }
+        if mclf::MclfLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mclf));
+        }
+        if gba::GbaLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Gba));
+        }
+        if gb::GameBoyLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::GameBoy));
         }
         if coff::CoffLoader::looks_like_coff_object(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Coff));
@@ -241,8 +293,46 @@ impl LoaderPipeline {
         if aout::UnixAoutLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::UnixAout));
         }
+        if psxexe::PsxExeLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::PsxExe));
+        }
+        if nro::NroLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Nro));
+        }
+        if nso::NsoLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Nso));
+        }
+        if nes::NesLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Nes));
+        }
+        if pebble::PebbleLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Pebble));
+        }
         if let Some(container) = containers::detect_container(bytes)? {
             return Ok(LoaderRoute::Container(container));
+        }
+        if ftab::FtabLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Ftab));
+        }
+        if ftab::Gns1Loader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Gns1));
+        }
+        // MBN has no magic; its version-3 header shape is strict enough to run
+        // after the container magics and before the headerless DOL check.
+        if mbn::MbnLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Mbn));
+        }
+        // DOL has no magic; its shape check runs after the container magics
+        // so an archive that happens to fill the header fields is not taken
+        // for a headerless DOL.
+        if dol::DolLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dol));
+        }
+        if avr::AvrLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Avr));
+        }
+        if bios::BiosLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Bios));
         }
         if let Some(loader_family) = known_unsupported_loader_family(bytes) {
             return Ok(LoaderRoute::KnownUnsupported(loader_family));

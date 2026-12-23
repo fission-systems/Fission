@@ -1,7 +1,7 @@
 name: Reusable base-vs-head decompiler comparison
 
-# Fast Gate calls this for decompiler changes, or a PR labelled
-# type:performance, after the Linux tests pass. The head is the checkout (a PR's
+# Fast Gate calls this for decompiler changes on a PR that is not a draft, or a
+# PR labelled type:performance, after the Linux tests pass. The head is the checkout (a PR's
 # merge ref); the base is its first parent (scripts/ci/base_sha.py), the base
 # branch tip the merge ref was built on. Not `pull_request.base.sha`: that is
 # the PR's stale merge-base, and the merge ref already holds everything main
@@ -107,7 +107,7 @@ jobs:
             --resource-root "$RUNNER_TEMP/base/utils" --out output-diff/verify-base
           python3 scripts/ci/verify_gate.py run --cli "$RUNNER_TEMP/head_cli" --out output-diff/verify-head
           python3 scripts/ci/verify_gate.py delta --base output-diff/verify-base --head output-diff/verify-head
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: base-vs-head

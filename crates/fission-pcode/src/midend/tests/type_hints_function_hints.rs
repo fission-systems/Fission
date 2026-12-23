@@ -552,6 +552,7 @@ fn preview_type_hints_restore_debug_pointer_typedef_shape() {
                 offset: 12,
                 size: 4,
             }],
+            knowledge_id: None,
         },
     );
 
@@ -1037,6 +1038,7 @@ fn point_struct_type_hint() -> fission_midend_core::NirStructTypeHint {
                 size: 4,
             },
         ],
+        knowledge_id: None,
     }
 }
 
@@ -1714,6 +1716,7 @@ fn preview_type_hints_promotes_4byte_pointer_field_when_pointer_size_is_32bit() 
                 offset: 0,
                 size: 4,
             }],
+            knowledge_id: None,
         },
     );
 
@@ -1874,4 +1877,285 @@ fn declared_signedness_leaves_sign_blind_reads_and_agreeing_types_alone() {
     let rendered = print_hir_function(&func);
     assert!(rendered.contains("kind <= 3"), "rendered:\n{rendered}");
     assert!(!rendered.contains("(uint)kind"), "rendered:\n{rendered}");
+}
+
+#[test]
+fn knowledge_application_events_are_source_specific_for_prototype_hints() {
+    let make_func = || HirFunction {
+        name: "sample".to_string(),
+        params: vec![NirBinding {
+            name: "param_1".to_string(),
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Unknown,
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let mut hints = PreviewFunctionHints {
+        param_names: vec!["value".to_string()],
+        param_type_names: HashMap::from([(0, "int".to_string())]),
+        return_type_name: Some("int".to_string()),
+        ..Default::default()
+    };
+    hints
+        .knowledge_sources
+        .param_names
+        .insert(0, "fkb:prototype-a".to_string());
+    hints
+        .knowledge_sources
+        .param_type_names
+        .insert(0, "fkb:prototype-a".to_string());
+    hints.knowledge_sources.return_type_name = Some("fkb:prototype-a".to_string());
+    let mut context = PreviewTypeContext::default();
+    context.function_hints = Some(hints);
+    let mut func = make_func();
+    let stats = apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    let locations = stats
+        .knowledge_applications
+        .iter()
+        .map(|event| {
+            (
+                event.knowledge_id.as_str(),
+                event.location.as_str(),
+                event.parameter_index,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(locations.contains(&("fkb:prototype-a", "param_name", Some(0))));
+    assert!(locations.contains(&("fkb:prototype-a", "param_type", Some(0))));
+    assert!(locations.contains(&("fkb:prototype-a", "return_type", None)));
+
+    // Identical hints supplied by another source (well-known/debug) carry no
+    // FKB source tag and therefore emit no FKB application events.
+    let mut untagged = context.clone();
+    untagged.function_hints.as_mut().unwrap().knowledge_sources = Default::default();
+    let mut func = make_func();
+    let stats = apply_preview_type_hints(&mut func, &untagged, &HashMap::default());
+    assert!(stats.knowledge_applications.is_empty());
+}
+
+#[test]
+fn knowledge_application_events_name_only_the_struct_layout_actually_applied() {
+    let struct_hint = |knowledge_id: Option<&str>| NirStructTypeHint {
+        name: "Node".to_string(),
+        size: 8,
+        fields: vec![NirStructFieldHint {
+            name: "value".to_string(),
+            type_name: "int".to_string(),
+            offset: 0,
+            size: 4,
+        }],
+        knowledge_id: knowledge_id.map(str::to_owned),
+    };
+    let mut func = HirFunction {
+        name: "sample".to_string(),
+        params: vec![NirBinding {
+            name: "ptr".to_string(),
+            ty: NirType::Ptr(Box::new(NirType::Aggregate {
+                size: 8,
+                fields: vec![StructField {
+                    offset: 0,
+                    ty: NirType::Unknown,
+                    name: "field_0".to_string(),
+                }],
+            })),
+            surface_type_name: Some("struct Node*".to_string()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Unknown,
+        ..Default::default()
+    };
+    let mut context = PreviewTypeContext::default();
+    context
+        .struct_types
+        .insert("Node".to_string(), struct_hint(Some("fkb:struct-a")));
+    context
+        .struct_types
+        .insert("OtherNode".to_string(), struct_hint(Some("fkb:struct-b")));
+    let stats = apply_preview_type_hints(&mut func, &context, &HashMap::default());
+    let applied_ids = stats
+        .knowledge_applications
+        .iter()
+        .filter(|event| event.location == "struct_field")
+        .map(|event| event.knowledge_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(applied_ids, vec!["fkb:struct-a"]);
+    assert_eq!(stats.knowledge_applications[0].field_offset, Some(0));
+    assert_eq!(
+        stats.knowledge_applications[0].field_name.as_deref(),
+        Some("value")
+    );
+
+    // A DWARF-sourced layout (no FKB knowledge id) must not be attributed to
+    // FKB even when name, size and fields are identical.
+    let mut dwarfish_func = HirFunction {
+        params: vec![NirBinding {
+            name: "ptr".to_string(),
+            ty: NirType::Ptr(Box::new(NirType::Aggregate {
+                size: 8,
+                fields: vec![StructField {
+                    offset: 0,
+                    ty: NirType::Unknown,
+                    name: "field_0".to_string(),
+                }],
+            })),
+            surface_type_name: Some("struct Node*".to_string()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        ..Default::default()
+    };
+    let mut dwarf_context = PreviewTypeContext::default();
+    dwarf_context
+        .struct_types
+        .insert("Node".to_string(), struct_hint(None));
+    let stats = apply_preview_type_hints(&mut dwarfish_func, &dwarf_context, &HashMap::default());
+    assert!(stats.knowledge_applications.is_empty());
+}
+
+/// The formals the ABI gives `declared`: `(kind, body uses it)` in recovered
+/// order, then rendered under the declaration.
+fn render_declared(
+    abi: CallingConvention,
+    formals: &[(usize, NirType)],
+    declared: &[(&str, &str)],
+) -> (String, Vec<Option<NirBindingOrigin>>) {
+    let (float_param_offsets, float_shares_int_slots) = float_params_for(abi);
+    let mut func = HirFunction {
+        name: "f".to_string(),
+        calling_convention: abi,
+        is_64bit: abi != CallingConvention::Arm32,
+        int_param_offsets: int_params_for(abi),
+        float_param_offsets,
+        float_shares_int_slots,
+        params: formals
+            .iter()
+            .map(|(index, ty)| NirBinding {
+                name: format!("param_{}", index + 1),
+                ty: ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(*index)),
+                initializer: None,
+            })
+            .collect(),
+        body: formals
+            .iter()
+            .map(|(index, _)| {
+                HirStmt::Return(
+                    Some(HirExpr::Var(format!("param_{}", index + 1))),
+                    Default::default(),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let context = PreviewTypeContext {
+        function_hints: Some(PreviewFunctionHints {
+            param_names: declared.iter().map(|(_, name)| name.to_string()).collect(),
+            param_type_names: declared
+                .iter()
+                .enumerate()
+                .map(|(index, (ty, _))| (index, ty.to_string()))
+                .collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    apply_preview_type_hints(&mut func, &context, &crate::midend::HashMap::default());
+    let origins = func.params.iter().map(|param| param.origin).collect();
+    (print_hir_function(&func), origins)
+}
+
+const INT64: NirType = NirType::Int {
+    bits: 64,
+    signed: true,
+};
+const DOUBLE: NirType = NirType::Float { bits: 64 };
+
+/// Separate float and integer banks: the recovered order is integers first,
+/// the declaration's is the source's.
+#[test]
+fn names_follow_the_register_class_where_the_float_bank_is_separate() {
+    for abi in [
+        CallingConvention::SystemVAmd64,
+        CallingConvention::AArch64,
+        CallingConvention::Arm32,
+    ] {
+        let (rendered, origins) = render_declared(
+            abi,
+            &[(0, INT64), (1, INT64), (2, DOUBLE)],
+            &[("int", "n"), ("double", "x"), ("const double *", "w")],
+        );
+        assert!(
+            rendered.contains("(int n, double x, const double * w)"),
+            "{abi:?}:\n{rendered}"
+        );
+        // The body returned the integer formals, then the float one.
+        let order: Vec<_> = ["return n", "return w", "return x"]
+            .iter()
+            .map(|text| rendered.find(text))
+            .collect();
+        assert!(
+            order.iter().all(Option::is_some) && order.is_sorted(),
+            "{abi:?}:\n{rendered}"
+        );
+        assert_eq!(
+            origins,
+            (0..3)
+                .map(|index| Some(NirBindingOrigin::ParamIndex(index)))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// `f(double x, int unused)` recovers one formal, the first of its list.
+#[test]
+fn a_declared_parameter_the_body_ignores_does_not_shift_the_others() {
+    let (rendered, _) = render_declared(
+        CallingConvention::SystemVAmd64,
+        &[(0, INT64)],
+        &[("double", "unused"), ("int", "n")],
+    );
+    assert!(rendered.contains("(double unused, int n)"), "{rendered}");
+    assert!(rendered.contains("return n;"), "{rendered}");
+}
+
+#[test]
+fn shared_slots_and_unknown_classes_keep_the_recovered_numbers() {
+    // Win64 numbers both kinds in one list, which is the source's.
+    let (rendered, _) = render_declared(
+        CallingConvention::WindowsX64,
+        &[(0, INT64), (1, DOUBLE), (2, INT64)],
+        &[("int", "n"), ("double", "x"), ("const double *", "w")],
+    );
+    let order: Vec<_> = ["return n", "return x", "return w"]
+        .iter()
+        .map(|text| rendered.find(text))
+        .collect();
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{rendered}"
+    );
+    // Two float formals and one known float type: `real` may be the other.
+    let (_, origins) = render_declared(
+        CallingConvention::SystemVAmd64,
+        &[(0, INT64), (1, DOUBLE), (2, DOUBLE)],
+        &[("real", "x"), ("int", "n"), ("double", "y")],
+    );
+    assert_eq!(
+        origins,
+        (0..3)
+            .map(|index| Some(NirBindingOrigin::ParamIndex(index)))
+            .collect::<Vec<_>>()
+    );
 }
