@@ -286,6 +286,7 @@ pub(crate) fn build_nir_type_context(
         .and_then(|hints| hints.return_type_name.as_deref())
         .is_none_or(|name| name.trim().is_empty())
         && caller_returns::internal_function_result_unobserved(binary, address)
+        && !call_name_is_shared(binary, &base, address)
     {
         let mut hints = function_hints.unwrap_or_default();
         hints.return_type_name = Some("void".to_string());
@@ -1678,7 +1679,8 @@ fn refine_callee_summaries(
         // would contradict it.
         let target_returns_void = !had_existing_prototype
             && !function_has_declared_return_type(binary, target_addr)
-            && caller_returns::internal_function_result_unobserved(binary, target_addr);
+            && caller_returns::internal_function_result_unobserved(binary, target_addr)
+            && !call_name_is_shared(binary, type_context, target_addr);
         if let Some(prototype_summary) = prototype_summary {
             if let Some(log) = restore.as_deref_mut() {
                 log.prototypes.push((
@@ -1715,6 +1717,37 @@ fn refine_callee_summaries(
             existing.returns_void = true;
         }
     }
+}
+
+/// Call sites look a callee's prototype up by name, and names are cut at `(`:
+/// `emit(int)` and `emit(long)` are both `emit`. A fact proven about the body
+/// at `address` may be stored under its name only while no other function goes
+/// by that name, and the definition follows the same rule so both agree.
+fn call_name_is_shared(binary: &LoadedBinary, context: &NirTypeContext, address: u64) -> bool {
+    let refs = || {
+        context
+            .call_target_refs
+            .iter()
+            .chain(context.iat_target_refs.iter())
+    };
+    let functions = || {
+        binary
+            .functions
+            .iter()
+            .map(|function| (function.address, sanitize_nir_symbol_name(&function.name)))
+    };
+    let names: BTreeSet<String> = functions()
+        .filter(|&(at, _)| at == address)
+        .map(|(_, name)| name)
+        .chain(
+            refs()
+                .filter(|&(&at, _)| at == address)
+                .map(|(_, target)| target.symbol.clone()),
+        )
+        .filter(|name| !name.is_empty())
+        .collect();
+    refs().any(|(&at, target)| at != address && names.contains(&target.symbol))
+        || functions().any(|(at, name)| at != address && names.contains(&name))
 }
 
 fn collect_direct_internal_callee_targets(pcode: &PcodeFunction) -> BTreeSet<u64> {
