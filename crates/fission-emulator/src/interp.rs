@@ -1408,6 +1408,16 @@ impl Emulator {
                     input_vals,
                     output_size,
                 } => {
+                    if let Some(extended) = self
+                        .userop_map
+                        .get(&userop_id)
+                        .and_then(|name| fission_pcode_ir::ExtendedOp::from_name(name))
+                    {
+                        Evaluator::concrete(&mut self.state, &mut self.solver)
+                            .extended(extended, &flat[idx])?;
+                        idx += 1;
+                        continue;
+                    }
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
                         if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
@@ -1552,6 +1562,22 @@ impl Emulator {
         self.pending_unanswered_userop = None;
         if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
             return self.settle_unanswered_userop();
+        }
+        // Float operations SLEIGH has no operator for, on every ISA alike.
+        if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
+            userop_name.as_str()
+        {
+            let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
+                .with_nan_policy(self.arch.nan_policy)
+                .with_default_nan(self.arch.default_nan)
+                .with_float_arithmetic(self.arch.float_arithmetic);
+            let result = if userop_name.starts_with("fused") {
+                evaluator.fused_multiply_add(op, userop_name == "fused_multiply_sub")?
+            } else {
+                evaluator.round_to_integral(op)?
+            };
+            self.callother_result = result as u64;
+            return Ok(());
         }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
         if matches!(userop_name.as_str(), "min" | "minu") && input_vals.len() >= 2 {

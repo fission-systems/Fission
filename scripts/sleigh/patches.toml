@@ -235,3 +235,14 @@ args = ["PowerPC"]
 id = "mips_word_count_and_fcc"
 form = "in-place"
 args = ["MIPS"]
+
+[[patch]]
+id = "fused_multiply_add_and_rounding"
+script = "apply_fused_multiply_add_and_rounding.py"
+form = "in-place"
+args = ["RISCV", "Loongarch", "PowerPC", "MIPS"]
+
+[[patch]]
+id = "hexagon_lane_operations"
+form = "in-place"
+args = ["Hexagon"]

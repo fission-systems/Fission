@@ -22,6 +22,8 @@ pub struct Isa {
     pub name: &'static str,
     pub language: &'static str,
     pub big_endian: bool,
+    /// Bytes of an address, and so the ELF class.
+    pub word_bytes: usize,
     pub elf_machine: u64,
     pub elf_flags: u64,
     pub triple: &'static str,
@@ -54,6 +56,7 @@ pub const RISCV64: Isa = Isa {
     name: "riscv64",
     language: "RISCV:LE:64:default",
     big_endian: false,
+    word_bytes: 8,
     elf_machine: 243,
     elf_flags: 5,
     triple: "riscv64",
@@ -81,6 +84,7 @@ pub const LOONGARCH64: Isa = Isa {
     name: "loongarch64",
     language: "Loongarch:LE:64:lp64d",
     big_endian: false,
+    word_bytes: 8,
     elf_machine: 258,
     elf_flags: 0x43,
     triple: "loongarch64",
@@ -111,6 +115,7 @@ pub const PPC64LE: Isa = Isa {
     name: "ppc64le",
     language: "PowerPC:LE:64:default",
     big_endian: false,
+    word_bytes: 8,
     elf_machine: 21,
     elf_flags: 2,
     triple: "powerpc64le",
@@ -138,6 +143,7 @@ pub const MIPS64: Isa = Isa {
     name: "mips64",
     language: "MIPS:BE:64:default",
     big_endian: true,
+    word_bytes: 8,
     elf_machine: 8,
     elf_flags: 0x8000_0000,
     triple: "mips64",
@@ -167,6 +173,7 @@ pub const SPARC64: Isa = Isa {
     name: "sparc64",
     language: "sparc:BE:64:default",
     big_endian: true,
+    word_bytes: 8,
     elf_machine: 43,
     elf_flags: 0,
     triple: "sparcv9",
@@ -191,4 +198,43 @@ pub const SPARC64: Isa = Isa {
     single: Single::High,
 };
 
-pub const ALL: [&Isa; 5] = [&RISCV64, &LOONGARCH64, &PPC64LE, &MIPS64, &SPARC64];
+/// The inputs are the register pairs r1:0 to r7:6, and P3:0 gets the low word
+/// of the last. A line is a packet. USR.OVF, which every saturating
+/// instruction may set, is not compared: the spec does not model it.
+pub const HEXAGON: Isa = Isa {
+    name: "hexagon",
+    language: "Hexagon:LE:32:default",
+    big_endian: false,
+    word_bytes: 4,
+    elf_machine: 164,
+    elf_flags: 0x68,
+    triple: "hexagon",
+    attributes: "+v5,+v55,+v60,+v62,+v65,+v66,+v67,+v68,+audio",
+    qemu: "hexagon",
+    cpu: "v68",
+    cases: include_str!("cases/hexagon.txt"),
+    record_register: "R16",
+    directives: "",
+    enter: "r16.h = #0x2000; r16.l = #0",
+    count: "r17 = #{states}",
+    load: "r1:0 = memd(r16+#0); r3:2 = memd(r16+#8)
+           r5:4 = memd(r16+#16); r7:6 = memd(r16+#24)
+           p3:0 = r6; r8 = add(r16,#64)",
+    save: "memd(r16+#128) = r1:0; memd(r16+#136) = r3:2
+           memd(r16+#144) = r5:4; memd(r16+#152) = r7:6
+           r10 = p3:0; r11 = #0; memd(r16+#184) = r11:10",
+    jump: "jump {label}",
+    next: "r16 = add(r16,#256); r17 = add(r17,#-1); p0 = cmp.eq(r17,#0); if (!p0) jump {label}",
+    exit: "r0 = #1; r1.h = #0x2000; r1.l = #0; r2.h = #{len64k}; r2.l = #0; r6 = #64; trap0(#1)
+           r0 = #0; r6 = #93; trap0(#1)",
+    single: Single::Low,
+};
+
+pub const ALL: [&Isa; 6] = [
+    &RISCV64,
+    &LOONGARCH64,
+    &PPC64LE,
+    &MIPS64,
+    &SPARC64,
+    &HEXAGON,
+];

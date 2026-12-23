@@ -1713,7 +1713,8 @@ impl OsEnvironment for SnapOs {
                 st.seen.push(func_name.to_string());
             }
         }
-        if std::env::var_os("FISSION_WINSNAP_TRACE").is_some() {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("FISSION_WINSNAP_TRACE").is_some()) {
             let a: Vec<u32> = (0..6).map(|i| arg(emu, i).unwrap_or(0)).collect();
             let name = if matches!(func_name, "CreateFileA" | "OpenFile" | "_lopen") {
                 cstr(emu, u64::from(a[0]), 260).unwrap_or_default()

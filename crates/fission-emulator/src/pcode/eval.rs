@@ -1,8 +1,9 @@
 use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
 use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_normal_or_zero};
 use crate::pcode::state::MachineState;
-use crate::softfloat::{self, Format};
+use crate::softfloat::{self, Format, IntegralRound};
 use anyhow::Result;
+use fission_pcode_ir::ExtendedOp;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 /// The flat op index a resolved intra-block branch names.
@@ -583,6 +584,21 @@ impl<'a> Evaluator<'a> {
         } else {
             self.write_varnode_bytes(vn, &le[..size])
         }
+    }
+
+    /// An operation of the extended set, on values of any width. The first
+    /// input of a `CALLOTHER` names the operation.
+    pub(crate) fn extended(&mut self, extended: ExtendedOp, op: &PcodeOp) -> Result<()> {
+        let operands = op.inputs.iter().skip(1);
+        let operands: Vec<Vec<u8>> = operands
+            .map(|vn| self.read_wide_le(vn))
+            .collect::<Result<_>>()?;
+        let operands: Vec<&[u8]> = operands.iter().map(Vec::as_slice).collect();
+        let Some(out) = &op.output else {
+            return Ok(()); // a value nobody asked for
+        };
+        let value = extended.evaluate(&operands, out.size as usize)?;
+        self.write_wide_le(out, &value)
     }
 
     fn read_shift_count(&mut self, vn: &Varnode) -> Result<Option<usize>> {
@@ -1474,6 +1490,68 @@ impl<'a> Evaluator<'a> {
             )?;
         }
         self.write_float_bits(out, res)
+    }
+
+    /// `fused_multiply_add(a, b, c)`: `a * b + c` (`fused_multiply_sub`:
+    /// `a * b - c`) rounded once, to the output's format, refused where this architecture's NaN rules are
+    /// unchecked. `op` is the `CALLOTHER`, whose first input is the userop.
+    pub(crate) fn fused_multiply_add(&mut self, op: &PcodeOp, subtract: bool) -> Result<u128> {
+        let ([_, a, b, c], Some(out)) = (op.inputs.as_slice(), op.output.as_ref()) else {
+            anyhow::bail!("fused_multiply_add takes three operands and has a result");
+        };
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
+        let mut inputs = [(0, 0); 3];
+        for (slot, vn) in inputs.iter_mut().zip([a, b, c]) {
+            *slot = (vn.size, self.read_float_bits(vn)?);
+        }
+        self.refuse_an_unverified_nan_propagation(op.opcode, &inputs)?;
+        let same = inputs.iter().all(|&(size, _)| size == a.size);
+        let formats = Format::from_size(a.size).zip(Format::from_size(out.size));
+        // A NaN addend propagates with its own sign (Power ISA 4.6.6.2).
+        if let Some((src, _)) = formats
+            && subtract
+            && !softfloat::is_nan(src, inputs[2].1)
+        {
+            inputs[2].1 ^= 1 << (c.size * 8 - 1);
+        }
+        let res = formats
+            .filter(|_| same)
+            .and_then(|(src, dst)| {
+                softfloat::fused_multiply_add(src, dst, self.default_nan, inputs.map(|i| i.1))
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "fused_multiply_add: no float format for {inputs:?} -> {}",
+                    out.size
+                )
+            })?;
+        self.refuse_an_unverified_default_nan(op.opcode, out.size, res, &inputs)?;
+        Ok(res)
+    }
+
+    /// `roundeven(x)` and `round_to_integral(x, mode)`: `x` rounded to an
+    /// integral value of its format, a NaN quieted. Mode 0 is nearest even,
+    /// 1 zero, 2 up, 3 down: the MIPS, LoongArch and Power ISA encoding.
+    pub(crate) fn round_to_integral(&mut self, op: &PcodeOp) -> Result<u128> {
+        let (x, mode) = match op.inputs.as_slice() {
+            [_, x] => (x, 0),
+            [_, x, mode] => (x, self.read_varnode_u64(mode)?),
+            _ => anyhow::bail!("rounding to integral takes a value and at most a mode"),
+        };
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
+        let mode = match mode {
+            0 => IntegralRound::NearestEven,
+            1 => IntegralRound::Truncate,
+            2 => IntegralRound::Ceil,
+            3 => IntegralRound::Floor,
+            _ => anyhow::bail!("round_to_integral: no rounding mode {mode}"),
+        };
+        let same = op.output.as_ref().is_some_and(|out| out.size == x.size);
+        let fmt = Format::from_size(x.size)
+            .filter(|_| same)
+            .ok_or_else(|| anyhow::anyhow!("rounding to integral: no float format for {op:?}"))?;
+        let bits = self.read_float_bits(x)?;
+        Ok(softfloat::round_integral(fmt, mode, bits))
     }
 
     fn eval_float_unop(&mut self, op: &PcodeOp, fop: FloatUnOp) -> Result<()> {

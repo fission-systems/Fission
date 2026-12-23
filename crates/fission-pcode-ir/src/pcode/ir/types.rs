@@ -118,6 +118,13 @@ pub enum PcodeOpcode {
     LzCount,
 
     Unknown,
+
+    /// A [`Self::CallOther`] whose operation only computes a value from its
+    /// operands; `inputs[0]` names the operation, as there. No specification
+    /// lifts it: a consumer that knows which user operations are values
+    /// renames them before analysis, so that none takes one for a call.
+    /// Declared last so that the other variants keep their numbers.
+    ValueUserOp,
 }
 
 /// Ghidra OpCode (1-based) to PcodeOpcode. Indices 0..=73; CPUI_COPY=1..CPUI_MAX=74.
@@ -206,6 +213,8 @@ fn rust_opcode_to_ghidra(o: PcodeOpcode) -> u32 {
         PcodeOpcode::Insert => 70, PcodeOpcode::Extract => 71,
         PcodeOpcode::PopCount => 72, PcodeOpcode::LzCount => 73,
         PcodeOpcode::Unknown => 0,
+        // Ghidra has no code of its own for it: it is a CALLOTHER.
+        PcodeOpcode::ValueUserOp => 9,
     }
 }
 
@@ -771,6 +780,11 @@ impl PcodeOpcode {
                 output: Optional,
                 inputs: Range { min: 1, max: None },
                 category: ControlFlow,
+            },
+            Self::ValueUserOp => PcodeShapeContract {
+                output: Required,
+                inputs: Range { min: 1, max: None },
+                category: DataFlow,
             },
             Self::MultiEqual => PcodeShapeContract {
                 output: Required,

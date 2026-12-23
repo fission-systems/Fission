@@ -505,6 +505,15 @@ define pcodeop f_logb;
 define pcodeop f_class;
 define pcodeop round_even;
 
+# Fission: fused multiply-add and rounding to integral
+# a * b + c and a * b - c, rounded once
+define pcodeop fused_multiply_add;
+define pcodeop fused_multiply_sub;
+# x rounded to an integral value of the same format, a NaN quieted
+define pcodeop roundeven;
+# mode 0 nearest even, 1 zero, 2 up, 3 down
+define pcodeop round_to_integral;
+
 #
 # MACROS
 #

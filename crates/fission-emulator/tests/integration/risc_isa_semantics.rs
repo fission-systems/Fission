@@ -1,11 +1,14 @@
-//! Single-instruction semantics of the SPARC, RISC-V, LoongArch, PowerPC and MIPS SLEIGH specs.
+//! Single-instruction semantics of the SPARC, RISC-V, LoongArch, PowerPC, MIPS and Hexagon
+//! SLEIGH specs.
 //!
 //! Every row failed before the spec fix it names (`scripts/sleigh/apply_sparcv9_delay_slot_and_pairs.py`,
 //! `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_loongarch_fma_sc_bytepick.py`,
-//! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`) or pins a
+//! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`,
+//! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`) or pins a
 //! neighbouring value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
-//! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64}` 8.2.2.
+//! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon}` 8.2.2. Hexagon's are worked out by
+//! hand from the V68 instruction names and have QEMU as their only reference.
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
@@ -92,7 +95,7 @@ fn run(isa: &Isa, case: &Case) -> Result<u64, String> {
         emu.write_register_u64(reg, value).unwrap();
     }
     emu.pc = CODE;
-    let outcome = emu.run_until_pc(end).map_err(|e| e.to_string())?;
+    let outcome = emu.run_until_pc(end).map_err(|e| format!("{e:#}"))?;
     if emu.pc != end {
         return Err(format!("stopped at {:#x}: {outcome:?}", emu.pc));
     }
@@ -159,6 +162,20 @@ const MIPS: Isa = Isa {
     cases: MIPS_CASES,
 };
 
+const MIPS_R6: Isa = Isa {
+    language: "MIPS:BE:64:R6",
+    big_endian: true,
+    stop: &[0x10, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00],
+    cases: MIPS_R6_CASES,
+};
+
+const HEXAGON: Isa = Isa {
+    language: "Hexagon:LE:32:default",
+    big_endian: false,
+    stop: &[0x00, 0xc0, 0x00, 0x58],
+    cases: HEXAGON_CASES,
+};
+
 #[test]
 fn sparc_v9_delay_slots_pairs_and_conversions() {
     check(&SPARC);
@@ -182,6 +199,31 @@ fn powerpc_reservations_xer_and_byte_reverse() {
 #[test]
 fn mips64_word_counts_and_fp_conditions() {
     check(&MIPS);
+}
+
+#[test]
+fn hexagon_scalar_core_out_of_extended_operations() {
+    check(&HEXAGON);
+}
+
+#[test]
+fn mips64_release_6_invalid_conversions() {
+    check(&MIPS_R6);
+}
+
+/// Which NaN a LoongArch fused operation returns is unchecked, so it is not guessed.
+#[test]
+fn a_fused_operation_on_a_nan_is_refused_where_propagation_is_unverified() {
+    // fmadd.d $fa0, $fa1, $fa2, $fa3
+    let case = Case {
+        name: "",
+        code: "20882108",
+        regs: &[("fa1", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x0),
+    };
+    let error = run(&LOONG, &case).expect_err("a NaN operand");
+    assert!(error.contains("NaN propagation"), "{error}");
 }
 
 const SPARC_CASES: &[Case] = &[
@@ -1048,6 +1090,50 @@ const RV64_CASES: &[Case] = &[
         mem: 0x0,
         out: ("a0", 0xffffffff0),
     },
+    // fmadd.d fa0, fa1, fa2, fa3
+    Case {
+        name: "fmadd_d_rounds_once",
+        code: "43f5c56a",
+        regs: &[
+            ("fa1", 0x3ff0000000400000),
+            ("fa2", 0x3fefffffff800000),
+            ("fa3", 0xbff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0xbc30000000000000),
+    },
+    // fnmsub.d fa0, fa1, fa2, fa3
+    Case {
+        name: "fnmsub_d_rounds_once",
+        code: "4bf5c56a",
+        regs: &[
+            ("fa1", 0x3ff0000000400000),
+            ("fa2", 0x3fefffffff800000),
+            ("fa3", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0x3c30000000000000),
+    },
+    // fmadd.s fa0, fa1, fa2, fa3
+    Case {
+        name: "fmadd_s_rounds_once_and_is_boxed",
+        code: "43f5c568",
+        regs: &[
+            ("fa1", 0xffffffff3f800400),
+            ("fa2", 0xffffffff3f7ff800),
+            ("fa3", 0xffffffffbf800000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0xffffffffb2800000),
+    },
+    // fadd.s fa0, fa1, fa2
+    Case {
+        name: "fadd_s_is_boxed",
+        code: "53f5c500",
+        regs: &[("fa1", 0xffffffff3f800000), ("fa2", 0xffffffff40000000)],
+        mem: 0x0,
+        out: ("fa0", 0xffffffff40400000),
+    },
 ];
 
 const LOONG_CASES: &[Case] = &[
@@ -1195,6 +1281,66 @@ const LOONG_CASES: &[Case] = &[
         mem: 0x0,
         out: ("a0", 0x3344112277885566),
     },
+    // fmadd.d $fa0, $fa1, $fa2, $fa3
+    Case {
+        name: "fmadd_d_rounds_once",
+        code: "20882108",
+        regs: &[
+            ("fa1", 0x3ff0000000400000),
+            ("fa2", 0x3fefffffff800000),
+            ("fa3", 0xbff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0xbc30000000000000),
+    },
+    // ftintrne.w.d $fa0, $fa1
+    Case {
+        name: "ftintrne_takes_the_even_neighbour",
+        code: "20c81a01",
+        regs: &[("fa1", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x2),
+    },
+    // ftintrm.l.s $fa0, $fa1
+    Case {
+        name: "ftintrm_l_s_rounds_down_to_64_bits",
+        code: "20241a01",
+        regs: &[("fa1", 0xbfc00000)],
+        mem: 0x0,
+        out: ("fa0", 0xfffffffffffffffe),
+    },
+    // ftint.w.d $fa0, $fa1
+    Case {
+        name: "ftint_rounds_up_when_fcsr_says_so",
+        code: "20081b01",
+        regs: &[("fcsr", 0x200), ("fa1", 0x3ff4000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x2),
+    },
+    // frint.d $fa0, $fa1
+    Case {
+        name: "frint_keeps_a_large_value",
+        code: "20481e01",
+        regs: &[("fa1", 0x7e37e43c8800759c)],
+        mem: 0x0,
+        out: ("fa0", 0x7e37e43c8800759c),
+    },
+    // frint.d $fa0, $fa1
+    Case {
+        name: "frint_keeps_the_sign_of_zero",
+        code: "20481e01",
+        regs: &[("fa1", 0xbfd0000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x8000000000000000),
+    },
+    // ffint.s.l $fa0, $fa1
+    Case {
+        name: "ffint_s_l_reads_its_source",
+        code: "20181d01",
+        regs: &[("fa1", 0x10000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x53800000),
+    },
 ];
 
 const PPC_CASES: &[Case] = &[
@@ -1270,6 +1416,58 @@ const PPC_CASES: &[Case] = &[
         mem: 0x0,
         out: ("r3", 0x0),
     },
+    // fmadds 1, 2, 3, 4
+    Case {
+        name: "fmadds_rounds_a_double_sum_once_to_single",
+        code: "fa2022ec",
+        regs: &[
+            ("f2", 0x3e10000000000000),
+            ("f3", 0x3e10000000000000),
+            ("f4", 0x3ff0000010000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x3ff0000020000000),
+    },
+    // fmsub. 1, 2, 3, 4
+    Case {
+        name: "fmsub_record_form_is_a_fused_double",
+        code: "f92022fc",
+        regs: &[
+            ("f2", 0x3ff0000000400000),
+            ("f3", 0x3fefffffff800000),
+            ("f4", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0xbc30000000000000),
+    },
+    // fctid 1, 2
+    Case {
+        name: "fctid_rounds_to_nearest_even",
+        code: "5c1620fc",
+        regs: &[("f2", 0xbff8000000000000)],
+        mem: 0x0,
+        out: ("f1", 0xfffffffffffffffe),
+    },
+    // fctid 1, 2
+    Case {
+        name: "fctid_rounds_up_when_fpscr_says_so",
+        code: "5c1620fc",
+        regs: &[("fp_rn0", 0x1), ("f2", 0x3ff4000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x2),
+    },
+    // fmsub. 1, 2, 3, 4
+    Case {
+        name: "fmsub_leaves_the_sign_of_a_nan_addend",
+        code: "f92022fc",
+        regs: &[
+            ("f2", 0x3ff0000000000000),
+            ("f3", 0x3ff0000000000000),
+            ("f4", 0x7ff8000000000001),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000001),
+    },
 ];
 
 const MIPS_CASES: &[Case] = &[
@@ -1328,5 +1526,227 @@ const MIPS_CASES: &[Case] = &[
         regs: &[("a0", 0x7ff7ffffffffffff)],
         mem: 0x0,
         out: ("v0", 0x1),
+    },
+    // round.w.d $f0, $f12
+    Case {
+        name: "round_takes_the_even_neighbour",
+        code: "4620600c",
+        regs: &[("f12", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x2),
+    },
+    // cvt.l.d $f0, $f12
+    Case {
+        name: "cvt_rounds_up_when_fcsr_says_so",
+        code: "46206025",
+        regs: &[("fcsr", 0x2), ("f12", 0x3ff4000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x2),
+    },
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_of_a_nan_is_the_maximum",
+        code: "4620600d",
+        regs: &[("f12", 0x7ff7ffffffffffff)],
+        mem: 0x0,
+        out: ("f0", 0x7fffffff),
+    },
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_below_the_range_is_the_maximum",
+        code: "4620600d",
+        regs: &[("f12", 0xfe37e43c8800759c)],
+        mem: 0x0,
+        out: ("f0", 0x7fffffff),
+    },
+    // trunc.l.s $f0, $f12
+    Case {
+        name: "trunc_l_s_writes_64_bits",
+        code: "46006009",
+        regs: &[("f12", 0x53800000)],
+        mem: 0x0,
+        out: ("f0", 0x10000000000),
+    },
+];
+
+const MIPS_R6_CASES: &[Case] = &[
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_of_a_nan_is_zero",
+        code: "4620600d",
+        regs: &[("f12", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x0),
+    },
+    // trunc.w.d $f0, $f12
+    Case {
+        name: "trunc_w_below_the_range_is_the_minimum",
+        code: "4620600d",
+        regs: &[("f12", 0xfe37e43c8800759c)],
+        mem: 0x0,
+        out: ("f0", 0x80000000),
+    },
+];
+
+const HEXAGON_CASES: &[Case] = &[
+    // r1:0 = vmpyweh(r3:2,r5:4):<<1:rnd:sat
+    Case {
+        name: "vmpyweh_scales_rounds_and_saturates",
+        code: "a0c4a2e8",
+        regs: &[("R3R2", 0x4000000080000000), ("R5R4", 0x400000008000)],
+        mem: 0x0,
+        out: ("R1R0", 0x200000007fffffff),
+    },
+    // r0 = cmpy(r2,r4*):<<1:rnd:sat
+    Case {
+        name: "cmpy_conjugates_after_widening",
+        code: "c0c4e2ed",
+        regs: &[("R2", 0x20004000), ("R4", 0x40004000)],
+        mem: 0x0,
+        out: ("R0", 0xf0003000),
+    },
+    // r1:0 = vaddub(r3:2,r5:4):sat
+    Case {
+        name: "vaddub_saturates_each_byte",
+        code: "20c402d3",
+        regs: &[("R3R2", 0xff7f0100000000), ("R5R4", 0x101ff0100000001)],
+        mem: 0x0,
+        out: ("R1R0", 0x1ffff0200000001),
+    },
+    // r0 = vsathub(r3:2)
+    Case {
+        name: "vsathub_takes_signed_halfwords",
+        code: "00c00288",
+        regs: &[("R3R2", 0xffff010000ff0001)],
+        mem: 0x0,
+        out: ("R0", 0xffff01),
+    },
+    // r1:0 = vmux(p0,r3:2,r5:4)
+    Case {
+        name: "vmux_picks_a_byte_a_bit",
+        code: "00c402d1",
+        regs: &[
+            ("P0", 0xf),
+            ("R3R2", 0x1111111111111111),
+            ("R5R4", 0x2222222222222222),
+        ],
+        mem: 0x0,
+        out: ("R1R0", 0x2222222211111111),
+    },
+    // p0 = vcmph.gt(r3:2,r5:4)
+    Case {
+        name: "vcmph_sets_two_bits_a_halfword",
+        code: "80c402d2",
+        regs: &[("R3R2", 0x1ffff00007fff), ("R5R4", 0x8000)],
+        mem: 0x0,
+        out: ("P0", 0xc3),
+    },
+    // r1:0 = interleave(r3:2)
+    Case {
+        name: "interleave_puts_the_high_word_on_odd_bits",
+        code: "a0c0c280",
+        regs: &[("R3R2", 0xffffffff00000000)],
+        mem: 0x0,
+        out: ("R1R0", 0xaaaaaaaaaaaaaaaa),
+    },
+    // r1:0 = pmpyw(r2,r4)
+    Case {
+        name: "pmpyw_has_no_carries",
+        code: "e0c442e5",
+        regs: &[("R2", 0xffffffff), ("R4", 0x3)],
+        mem: 0x0,
+        out: ("R1R0", 0x100000001),
+    },
+    // r1:0 = vrmaxh(r3:2,r4)
+    Case {
+        name: "vrmaxh_keeps_the_first_address",
+        code: "24c022cb",
+        regs: &[
+            ("R1R0", 0x123400000000ffff),
+            ("R3R2", 0x500090009fffe),
+            ("R4", 0x100),
+        ],
+        mem: 0x0,
+        out: ("R1R0", 0x10200000009),
+    },
+    // r0 = clb(r2)
+    Case {
+        name: "clb_counts_ones",
+        code: "80c0028c",
+        regs: &[("R2", 0xfffffff0)],
+        mem: 0x0,
+        out: ("R0", 0x1c),
+    },
+    // r1:0 = brev(r3:2)
+    Case {
+        name: "brev_reverses_a_pair",
+        code: "c0c0c280",
+        regs: &[("R3R2", 0x1)],
+        mem: 0x0,
+        out: ("R1R0", 0x8000000000000000),
+    },
+    // r1:0 = vcrotate(r3:2,r4)
+    Case {
+        name: "vcrotate_multiplies_by_i",
+        code: "00c4c2c3",
+        regs: &[("R3R2", 0x4000300020001), ("R4", 0x6)],
+        mem: 0x0,
+        out: ("R1R0", 0xfffd00040001fffe),
+    },
+    // r0 = cround(r2,#2)
+    Case {
+        name: "cround_goes_to_even",
+        code: "00c2e28c",
+        regs: &[("R2", 0xa)],
+        mem: 0x0,
+        out: ("R0", 0x2),
+    },
+    // r0 = mpy(r2.l,r4.l):rnd
+    Case {
+        name: "mpy_rnd_keeps_the_low_half",
+        code: "00c422ec",
+        regs: &[("R2", 0x3), ("R4", 0x5)],
+        mem: 0x0,
+        out: ("R0", 0x800f),
+    },
+    // r0 = extract(r2,#8,#4)
+    Case {
+        name: "extract_extends_the_sign",
+        code: "80c8828d",
+        regs: &[("R2", 0xff0)],
+        mem: 0x0,
+        out: ("R0", 0xffffffff),
+    },
+    // r1:0 = packhl(r2,r4)
+    Case {
+        name: "packhl_interleaves_halfwords",
+        code: "00c482f5",
+        regs: &[("R2", 0x11112222), ("R4", 0x33334444)],
+        mem: 0x0,
+        out: ("R1R0", 0x1111333322224444),
+    },
+    // r0 = p1
+    Case {
+        name: "p1_is_the_second_byte_of_p3_0",
+        code: "00c04189",
+        regs: &[("P3P0", 0x44332211)],
+        mem: 0x0,
+        out: ("R0", 0x22),
+    },
+    // r0 = convert_sf2w(r2)
+    Case {
+        name: "convert_sf2w_rounds_to_nearest",
+        code: "00c0828b",
+        regs: &[("R2", 0x40600000)],
+        mem: 0x0,
+        out: ("R0", 0x4),
+    },
+    // r0 = convert_sf2uw(r2)
+    Case {
+        name: "convert_sf2uw_of_a_nan_is_all_ones",
+        code: "00c0628b",
+        regs: &[("R2", 0x7fc00000)],
+        mem: 0x0,
+        out: ("R0", 0xffffffff),
     },
 ];

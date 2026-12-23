@@ -151,6 +151,8 @@ and logged here.
 | 2026-12-22 | `Loongarch/loongarch{32,64}_f{32,64}` | Fused multiply-add addend, `sc.{w,d}` result, `bytepick.{w,d}`, `revh.{d,2w}`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_loongarch_fma_sc_bytepick.py` |
 | 2026-12-22 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | `lwarx`/`ldarx` reservation and `stwcx.`/`stdcx.` result, `mfxer`/`mtxer` flags, little-endian `lhbrx`/`lwbrx`, OX in CR1; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_ppc_reservation_xer_byte_reverse.py` |
 | 2026-12-22 | `MIPS/*` (6) | `clz`/`clo` count the low word, `drotrv`, FP condition codes 1-7, `c.ueq`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_mips_word_count_and_fcc.py` |
+| 2026-12-22 | `RISCV/*` (3), `Loongarch/*` (4), `PowerPC/ppc_*` (18), `MIPS/*` (6) | Fused multiply-add rounds once, RISC-V singles are NaN-boxed, float to integral rounds by the mode the manual names; control: no digest outside these 31 moved | `apply_fused_multiply_add_and_rounding.py` |
+| 2026-12-22 | `Hexagon/hexagon` | The scalar core computes with the extended p-code operations instead of a user operation an instruction, and the wrong lifts that QEMU showed are fixed; control: no other digest moved | `apply_hexagon_lane_operations.py` |
 | 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
 
 ## Local deviations from upstream Ghidra 12.2
@@ -615,9 +617,27 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   the paired-single forms and microMIPS. Re-apply with
   `scripts/sleigh/apply_mips_word_count_and_fcc.py`.
 
-  These five are checked by `risc_isa_semantics` (emulator; every group fails with the previous spec), whose
+- The same four families, `{RISCV,Loongarch,PowerPC,MIPS}`: `f[n]m{add,sub}` round once, through the
+  user operations `fused_multiply_add` and `fused_multiply_sub`; a RISC-V single written to a
+  64-bit register sets its upper half; LoongArch `ftint*`/`frint`, MIPS `cvt.{w,l}`, `round.{w,l}`
+  and `rint` (microMIPS too), and Power `fctid`/`fctiw` round through `floor`, `ceil`, `roundeven` or
+  `round_to_integral(x, mode)`; `ftint*.l.s` and `trunc.l.s` write 64 bits, `ffint.s.l` reads its
+  source. The emulator implements the four user operations for every ISA. Not changed: MIPS
+  `[n]madd`/`[n]msub`, Power's sign of a NaN result of `fnm*`, and NaN2008 selected by FCSR. MIPS
+  `rint` is checked by the compiler only: no Release 6 instruction decodes yet. Re-apply with
+  `scripts/sleigh/apply_fused_multiply_add_and_rounding.py`.
+
+  These are checked by `risc_isa_semantics` (emulator; every group fails with the previous spec), whose
   expected values also match QEMU 8.2.2. The section numbers in the script headers were cited from
   memory and are not confirmed against the PDFs.
+- `Hexagon/{hexagon.slaspec,hexagon.sinc,hexagon_float.sinc}` and the new `hexagon_lanes.sinc`: the
+  scalar core computes with Fission's extended p-code operations (ADR 0036) instead of a user
+  operation for each instruction, and P3:0, the rounding half-word products, `extract`/`insert`,
+  `tableidx*`, `packhl`, `mem{b,ub}h`, the float conversions and others are fixed (the script lists
+  them). Checked against QEMU 8.2.2 only (`qemu_differential::hexagon`): the manual was not
+  available. Not changed: `decbin`, `sfrecipa`, `sfinvsqrta`, `sffixup*`, the `:scale` products,
+  `dfmpy{fix,ll,lh,hh}`, circular addressing, USR.OVF of vector saturation, and HVX. Re-apply with
+  `scripts/sleigh/apply_hexagon_lane_operations.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
