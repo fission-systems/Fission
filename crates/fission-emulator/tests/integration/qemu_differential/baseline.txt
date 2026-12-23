@@ -74,7 +74,6 @@ ppc64le fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64le fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64le xsnmadd* mem fission 7.6.3: a QNaN result is not negated
 ppc64le xsnmsub* mem fission 7.6.3: a QNaN result is not negated
-ppc64le vrldmi mem qemu ISA 3.0 "Rotate Left Doubleword then Mask Insert": the bits outside the mask are kept, as its vrlwmi keeps them
 ppc64le vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64le vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64le vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
@@ -102,7 +101,6 @@ ppc64 fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64 fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
 ppc64 xsnmadd* mem fission 7.6.3: a QNaN result is not negated
 ppc64 xsnmsub* mem fission 7.6.3: a QNaN result is not negated
-ppc64 vrldmi mem qemu ISA 3.0 "Rotate Left Doubleword then Mask Insert": the bits outside the mask are kept, as its vrlwmi keeps them
 ppc64 vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64 vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64 vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor

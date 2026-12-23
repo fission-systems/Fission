@@ -2217,6 +2217,39 @@ const PPC_VECTOR_CASES: &[Case] = &[
         mem: 0x1122334455667788,
         out: ("f1", 0x43f0000000000000),
     },
+    // vrldmi's fields are bytes of each doubleword of the second operand: mask begin, mask end,
+    // rotate count. The other bits are ignored. QEMU is no reference for it (see
+    // qemu_differential/cases/ppc64le.txt).
+    // mtvsrdd 34, 4, 5; mtvsrdd 35, 6, 7; mtvsrdd 37, 8, 9; vrldmi 5, 2, 3; mfvsrd 3, 37
+    Case {
+        name: "vrldmi_inserts_a_rotated_field",
+        code: "672b447c673b667c674ba87cc518a2106700a37c",
+        regs: &[
+            ("r4", 0x123456789abcdef),
+            ("r5", 0xfedcba9876543210),
+            ("r6", 0xffffffffffc8d7cc),
+            ("r7", 0x380704),
+            ("r8", 0x1111111111111111),
+            ("r9", 0x2222222222222222),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0x1156781111111111),
+    },
+    // the same, reading the low doubleword (mfvsrld 3, 37), whose mask wraps from bit 56 to 7
+    Case {
+        name: "vrldmi_mask_wraps_and_keeps_the_bits_outside_it",
+        code: "672b447c673b667c674ba87cc518a2106702a37c",
+        regs: &[
+            ("r4", 0x123456789abcdef),
+            ("r5", 0xfedcba9876543210),
+            ("r6", 0xffffffffffc8d7cc),
+            ("r7", 0x380704),
+            ("r8", 0x1111111111111111),
+            ("r9", 0x2222222222222222),
+        ],
+        mem: 0x1122334455667788,
+        out: ("r3", 0xed2222222222220f),
+    },
 ];
 
 /// LSX, LASX and the scalar instructions `apply_loongarch_vector_operations.py` corrects.
