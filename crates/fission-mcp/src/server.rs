@@ -6,7 +6,7 @@ use crate::model::{
 use crate::process::{ChildOutcome, output_until_with_limit};
 use crate::protocol::{
     Action, Protocol, ToolCall, failure, notification, paginate, success, tool_error,
-    tool_result_with_limits,
+    tool_result_from_envelope, tool_result_with_limits,
 };
 use crate::{ArgvError, ChildCommand, ServerInfo, ServerLimits, ToolRunner};
 use anyhow::{Context, Result};
@@ -464,20 +464,38 @@ impl<R: ToolRunner> Server<R> {
         }
         let child = &self.child;
         let mut command = self.child_command(&argv);
+        let child_state = self.runner.prepare_child(tool, &mut command);
+        let started = Instant::now();
         let result = match output_until_with_limit(
             &mut command,
             timeout,
             limits.max_child_output_bytes,
             cancelled,
         ) {
-            Ok(ChildOutcome::Exited(output)) => tool_result_with_limits(
-                &child.display_name,
-                self.runner.dropped_item_fields(tool),
-                Some(output.status),
-                &String::from_utf8_lossy(&output.stdout),
-                &String::from_utf8_lossy(&output.stderr),
-                limits.diagnostic_tail_chars,
-            ),
+            Ok(ChildOutcome::Exited(output)) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let dropped = self.runner.dropped_item_fields(tool);
+                if let Some(envelope) = self.runner.wrap_child_output(
+                    &argv,
+                    child_state.as_deref(),
+                    Some(output.status),
+                    &stdout,
+                    &stderr,
+                    started.elapsed(),
+                ) {
+                    tool_result_from_envelope(envelope, dropped)
+                } else {
+                    tool_result_with_limits(
+                        &child.display_name,
+                        dropped,
+                        Some(output.status),
+                        &stdout,
+                        &stderr,
+                        limits.diagnostic_tail_chars,
+                    )
+                }
+            }
             Ok(ChildOutcome::Cancelled) => {
                 if let Some(session) = session {
                     session.log(

@@ -122,7 +122,8 @@ pub(super) fn sla_runtime_maps_for_language(
     language_id: &str,
 ) -> Result<Option<std::sync::Arc<SlaRuntimeMaps>>> {
     use crate::compiler::{
-        packaged_sla_image_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
+        packaged_sla_with_stream_for_entry_spec,
+        sla::{load_runtime_maps_from_sla_bytes, load_runtime_maps_from_sla_stream},
     };
 
     let entries = crate::compiler::runtime_entry_specs()?;
@@ -132,7 +133,7 @@ pub(super) fn sla_runtime_maps_for_language(
     else {
         return Ok(None);
     };
-    let Some(sla) = packaged_sla_image_for_entry_spec(&entry.path)
+    let Some((sla, inflated_stream)) = packaged_sla_with_stream_for_entry_spec(&entry.path)
         .with_context(|| format!("resolve the .sla of {}", entry.path.display()))?
     else {
         return Ok(None);
@@ -151,15 +152,19 @@ pub(super) fn sla_runtime_maps_for_language(
         return Ok(Some(maps.clone()));
     }
 
-    // The checked bytes feed both the version fingerprint and the table
-    // decode; the cached file is not read again.
+    // Reuse the stream inflated during digest verification when present so the
+    // `.sla` is inflated once, and decode only register/userop tables without
+    // parsing constructor templates or decision trees.
     let spec_version = compute_sla_spec_version(&sla.image);
-    let library = load_construct_templates_from_sla_bytes(&sla.path, &sla.image)
-        .with_context(|| format!("decode {}", sla.path.display()))?;
+    let tables = match inflated_stream {
+        Some(stream) => load_runtime_maps_from_sla_stream(&sla.path, &stream),
+        None => load_runtime_maps_from_sla_bytes(&sla.path, &sla.image),
+    }
+    .with_context(|| format!("decode {}", sla.path.display()))?;
     #[cfg(test)]
     SLA_RUNTIME_MAP_PARSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let maps = std::sync::Arc::new(SlaRuntimeMaps {
-        registers: library
+        registers: tables
             .register_map
             .into_iter()
             .map(|(name, varnode)| {
@@ -169,7 +174,7 @@ pub(super) fn sla_runtime_maps_for_language(
                 )
             })
             .collect(),
-        userops: library.userops,
+        userops: tables.userops,
         spec_version,
     });
     Ok(Some(

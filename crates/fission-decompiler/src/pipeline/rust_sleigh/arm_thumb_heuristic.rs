@@ -39,7 +39,7 @@ use std::sync::{LazyLock, Mutex};
 /// caller -- keying on the binary's own content hash keeps facts from one
 /// binary from ever leaking into another's lookups within the same process,
 /// which is all correctness requires here.
-static THUMB_CALL_TARGETS: LazyLock<Mutex<HashMap<(String, u64), bool>>> =
+static THUMB_CALL_TARGETS: LazyLock<Mutex<HashMap<String, HashMap<u64, bool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Scans a just-decoded function's direct calls (`BL`/`BLX` with a constant
@@ -86,8 +86,9 @@ pub(crate) fn record_direct_call_targets(
         return;
     }
     if let Ok(mut registry) = THUMB_CALL_TARGETS.lock() {
+        let entry = registry.entry(binary_hash.to_string()).or_default();
         for (addr, is_thumb) in targets {
-            registry.insert((binary_hash.to_string(), addr), is_thumb);
+            entry.insert(addr, is_thumb);
         }
     }
 }
@@ -96,7 +97,8 @@ fn known_direct_call_target_mode(binary_hash: &str, decode_entry_address: u64) -
     THUMB_CALL_TARGETS
         .lock()
         .ok()?
-        .get(&(binary_hash.to_string(), decode_entry_address & !1))
+        .get(binary_hash)?
+        .get(&(decode_entry_address & !1))
         .copied()
 }
 

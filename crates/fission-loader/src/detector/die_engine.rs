@@ -21,7 +21,9 @@ use resources::{collect_sg_files, detect_it_easy_mirror_root};
 pub use rules::{CompareOp, SectionNumericField, SectionSelector, Signature, SignatureRule};
 
 /// DIE signature database
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(
+    Debug, Clone, Deserialize, Serialize, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize,
+)]
 pub struct SignatureDatabase {
     pub format_version: String,
     pub description: String,
@@ -68,7 +70,7 @@ impl SignatureDatabase {
                 // Check disk cache
                 let cache_path = loader_cache_dir().map(|d| {
                     d.join(format!(
-                        "die_pe_json_cache.v{SIGNATURE_PARSER_VERSION}.json"
+                        "die_pe_json_cache.v{SIGNATURE_PARSER_VERSION}.rkyv"
                     ))
                 });
                 if let Some(db) = cache_path
@@ -123,7 +125,7 @@ impl SignatureDatabase {
                 let embedded_tag = embedded_content_tag(json.iter().chain(packed.iter()));
                 let cache_path = loader_cache_dir().map(|d| {
                     d.join(format!(
-                        "die_default_cache.v{SIGNATURE_PARSER_VERSION}{embedded_tag}.json"
+                        "die_default_cache.v{SIGNATURE_PARSER_VERSION}{embedded_tag}.rkyv"
                     ))
                 });
                 let sources = default_cache_sources(path.as_deref(), mirror_root.as_deref());
@@ -841,10 +843,24 @@ fn dedup_rules(rules: &mut Vec<SignatureRule>) {
 /// of loading a small binary, paid on every `LoadedBinary` and so on every
 /// CLI call. Build it once per database and share it; see
 /// [`PreparedSignatures::default_shared`].
+enum DatabaseBacking {
+    Owned(SignatureDatabase),
+    Shared(&'static SignatureDatabase),
+}
+
+impl std::ops::Deref for DatabaseBacking {
+    type Target = SignatureDatabase;
+
+    fn deref(&self) -> &SignatureDatabase {
+        match self {
+            Self::Owned(db) => db,
+            Self::Shared(db) => db,
+        }
+    }
+}
+
 pub struct PreparedSignatures {
-    database: SignatureDatabase,
-    /// Every EP/file/overlay pattern of `database`, parsed.
-    patterns: HashMap<String, Vec<Option<u8>>>,
+    database: DatabaseBacking,
     /// Every distinct non-empty `StringMatch` value, in database order.
     needles: Vec<String>,
     needle_index: HashMap<String, usize>,
@@ -855,25 +871,22 @@ pub struct PreparedSignatures {
 
 impl PreparedSignatures {
     pub fn new(database: SignatureDatabase) -> Self {
-        let mut patterns = HashMap::new();
+        Self::from_backing(DatabaseBacking::Owned(database))
+    }
+
+    fn from_backing(database: DatabaseBacking) -> Self {
         let mut needles = Vec::new();
         let mut needle_index = HashMap::new();
+        // Hex patterns (~3,271 in the bundled corpus) are parsed lazily in
+        // `DieMatcher::pattern_bytes` only after format/section/arch filters
+        // pass, avoiding thousands of upfront heap allocations on cold start.
         for rule in database.signatures.iter().flat_map(|sig| &sig.rules) {
-            match rule {
-                SignatureRule::EpPattern { pattern, .. }
-                | SignatureRule::FilePattern { pattern, .. }
-                | SignatureRule::OverlayPattern { pattern, .. } => {
-                    patterns
-                        .entry(pattern.clone())
-                        .or_insert_with(|| DieMatcher::parse_pattern(pattern));
-                }
-                SignatureRule::StringMatch { value } if !value.is_empty() => {
-                    if !needle_index.contains_key(value) {
-                        needle_index.insert(value.clone(), needles.len());
-                        needles.push(value.clone());
-                    }
-                }
-                _ => {}
+            if let SignatureRule::StringMatch { value } = rule
+                && !value.is_empty()
+                && !needle_index.contains_key(value)
+            {
+                needle_index.insert(value.clone(), needles.len());
+                needles.push(value.clone());
             }
         }
         // Each member is an escaped literal, so whether member `i` matches is
@@ -887,7 +900,6 @@ impl PreparedSignatures {
         };
         Self {
             database,
-            patterns,
             needles,
             needle_index,
             needle_set,
@@ -902,7 +914,8 @@ impl PreparedSignatures {
         static DEFAULT: OnceLock<Option<Arc<PreparedSignatures>>> = OnceLock::new();
         DEFAULT
             .get_or_init(|| {
-                SignatureDatabase::default_shared().map(|db| Arc::new(Self::new(db.clone())))
+                SignatureDatabase::default_shared()
+                    .map(|db| Arc::new(Self::from_backing(DatabaseBacking::Shared(db))))
             })
             .clone()
     }
@@ -1082,13 +1095,10 @@ impl DieMatcher {
         self.string_hits.get(idx).copied().flatten()
     }
 
-    /// `pattern` parsed: from the prepared database, or parsed now for a
-    /// rule that is not in it.
+    /// `pattern` parsed on demand (only reached for rules passing format/arch
+    /// filters).
     fn pattern_bytes<'p>(&'p self, pattern: &str) -> std::borrow::Cow<'p, [Option<u8>]> {
-        match self.prepared.patterns.get(pattern) {
-            Some(parsed) => std::borrow::Cow::Borrowed(parsed.as_slice()),
-            None => std::borrow::Cow::Owned(Self::parse_pattern(pattern)),
-        }
+        std::borrow::Cow::Owned(Self::parse_pattern(pattern))
     }
 
     pub(crate) fn match_signature(
@@ -1688,18 +1698,15 @@ fn read_fresh_cache(cache: &Path, sources: &[PathBuf]) -> Option<SignatureDataba
     if !cache_is_fresh(cache, sources) {
         return None;
     }
-    serde_json::from_str(&fs::read_to_string(cache).ok()?).ok()
+    let bytes = fs::read(cache).ok()?;
+    rkyv::from_bytes::<SignatureDatabase, rkyv::rancor::Error>(&bytes).ok()
 }
 
-/// Write the cache whole or not at all.
-///
-/// `fs::write` truncates the file and then fills it, so a second process
-/// reading the cache meanwhile -- or this one, after an interrupted write --
-/// saw a truncated JSON document. A sibling temporary file renamed over the
-/// cache replaces it in one step.
+/// Write the cache whole or not at all using validated `rkyv` binary encoding
+/// so cold starts skip lexing and allocating from a ~593 KB JSON document.
 fn write_cache(cache: &Path, db: &SignatureDatabase) {
-    if let Ok(serialized) = serde_json::to_string(db) {
-        let _ = fission_core::config_store::write_file_atomically(cache, serialized.as_bytes());
+    if let Ok(serialized) = rkyv::to_bytes::<rkyv::rancor::Error>(db) {
+        let _ = fission_core::config_store::write_file_atomically(cache, serialized.as_slice());
     }
 }
 
@@ -2277,8 +2284,9 @@ mod cache_tests {
         let earlier = SystemTime::now() - Duration::from_secs(3600);
         let later = SystemTime::now();
         touch(&root.join("db").join("packer.sg"), earlier);
-        let cache = dir.path().join("cache.json");
-        fs::write(&cache, serde_json::to_string(&database("old")).unwrap()).unwrap();
+        let cache = dir.path().join("cache.rkyv");
+        let encoded = rkyv::to_bytes::<rkyv::rancor::Error>(&database("old")).unwrap();
+        fs::write(&cache, encoded.as_slice()).unwrap();
         touch(&cache, earlier + Duration::from_secs(60));
 
         // Before the corpus changes, the cache is current.
@@ -2318,24 +2326,29 @@ mod cache_tests {
     #[test]
     fn a_cache_write_replaces_the_file_whole() {
         let dir = fission_util::tempdir::tempdir().expect("tempdir");
-        let cache = dir.path().join("cache.json");
-        let old = serde_json::to_string(&database("old")).unwrap();
-        fs::write(&cache, &old).unwrap();
+        let cache = dir.path().join("cache.rkyv");
+        let old = rkyv::to_bytes::<rkyv::rancor::Error>(&database("old")).unwrap();
+        fs::write(&cache, old.as_slice()).unwrap();
         let mut reader = fs::File::open(&cache).expect("open");
 
         write_cache(&cache, &database("new"));
 
-        let mut seen = String::new();
-        reader.read_to_string(&mut seen).expect("read");
-        assert_eq!(seen, old, "an open reader saw the file change under it");
-        let current: SignatureDatabase =
-            serde_json::from_str(&fs::read_to_string(&cache).unwrap()).unwrap();
+        let mut seen = Vec::new();
+        reader.read_to_end(&mut seen).expect("read");
+        assert_eq!(
+            seen.as_slice(),
+            old.as_slice(),
+            "an open reader saw the file change under it"
+        );
+        let current =
+            rkyv::from_bytes::<SignatureDatabase, rkyv::rancor::Error>(&fs::read(&cache).unwrap())
+                .unwrap();
         assert_eq!(current.source, "new");
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name())
-            .filter(|name| name != "cache.json")
+            .filter(|name| name != "cache.rkyv")
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }

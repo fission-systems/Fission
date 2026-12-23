@@ -1,0 +1,608 @@
+use super::*;
+
+impl<'a> PreviewBuilder<'a> {
+    pub(in crate::midend::builder::materialize) fn trace_no_consumer_materialization(
+        &self,
+        block_addr: u64,
+        op_seq: u32,
+        event: &str,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+        preserve_materialization: bool,
+        legacy_inline_candidate: bool,
+        profile: NoConsumerMaterializationProfile,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        self.emit_ready_trace(format!(
+            "no-consumer-materialization output=space:{} off:0x{:x} size:{} def_block=0x{:x} op_seq={} rhs={:?} materialization_event={} preserve_materialization={} legacy_inline_candidate={} has_later_block_use={} has_phi_merge_use={} has_debug_use={} same_block_consumers={} cross_block_consumers={} rhs_side_effectful={}",
+            output.space_id,
+            output.offset,
+            output.size,
+            block_addr,
+            op_seq,
+            rhs,
+            event,
+            preserve_materialization,
+            legacy_inline_candidate,
+            profile.has_later_block_use,
+            profile.has_phi_merge_use,
+            profile.has_debug_use,
+            profile.same_block_consumers,
+            profile.cross_block_consumers,
+            profile.rhs_side_effectful,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_malformed_def_use_window(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let detail = self.describe_malformed_def_use_window(block, op_idx, output, rhs);
+        {
+            let mut summary = self.materialize_owner_repartition.borrow_mut();
+            Self::bump_materialize_owner_histogram(
+                &mut summary.malformed_def_use_window_relation,
+                format!("{:?}", detail.relation),
+            );
+        }
+        let terminator_idx = detail
+            .terminator_idx
+            .map(|idx| idx.to_string())
+            .unwrap_or_else(|| "none".to_string());
+        let first_consumer_block = detail
+            .first_consumer_block
+            .map(|addr| format!("0x{addr:x}"))
+            .unwrap_or_else(|| "none".to_string());
+        let first_consumer_idx = detail
+            .first_consumer_idx
+            .map(|idx| idx.to_string())
+            .unwrap_or_else(|| "none".to_string());
+        let first_consumer_op_seq = detail
+            .first_consumer_op_seq
+            .map(|seq| seq.to_string())
+            .unwrap_or_else(|| "none".to_string());
+        self.emit_ready_trace(format!(
+            "malformed-def-use-window output=space:{} off:0x{:x} size:{} def_block=0x{:x} def_op_seq={} def_op_idx={} terminator_idx={} consumer_count={} first_consumer_block={} first_consumer_idx={} first_consumer_op_seq={} relation={:?} rhs_kind={:?}",
+            output.space_id,
+            output.offset,
+            output.size,
+            block.start_address,
+            block.ops
+                .get(op_idx)
+                .map(|op| op.seq_num.to_string())
+                .unwrap_or_else(|| "none".to_string()),
+            detail.def_op_idx,
+            terminator_idx,
+            detail.consumer_count,
+            first_consumer_block,
+            first_consumer_idx,
+            first_consumer_op_seq,
+            detail.relation,
+            detail.rhs_kind,
+        ));
+        if detail.relation == MalformedDefUseWindowRelation::ConsumerInDifferentBlock {
+            self.trace_cross_block_consumer_provenance(block, op_idx, output, rhs);
+        }
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_copy_overwrite_restart_proof(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        redef: &CrossBlockRedefinitionDetail,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let Some(proof) = self.describe_copy_overwrite_restart_proof(block, op_idx, output, redef)
+        else {
+            return;
+        };
+        self.emit_ready_trace(format!(
+            "overwrite-copy-proof output=space:{} off:0x{:x} size:{} def_block=0x{:x} def_op_seq={} redef_op_seq={} redef_rhs={} consumer_block=0x{:x} consumer_op_seq={} same_value={} redef_dominates_consumer={} old_def_has_pre_redef_use={}",
+            output.space_id,
+            output.offset,
+            output.size,
+            block.start_address,
+            block.ops[op_idx].seq_num,
+            redef.redef_op_seq,
+            proof.redef_rhs,
+            proof.consumer_block_addr,
+            proof.consumer_op_seq,
+            proof.same_value,
+            proof.redef_dominates_consumer,
+            proof.old_def_has_pre_redef_use,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_predicate_overwrite_refresh_proof(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        redef: &CrossBlockRedefinitionDetail,
+        consumer_relation: CrossBlockConsumerRelation,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let Some(proof) = self.describe_predicate_overwrite_refresh_proof(
+            block,
+            op_idx,
+            output,
+            redef,
+            consumer_relation,
+        ) else {
+            return;
+        };
+        self.emit_ready_trace(format!(
+            "predicate-overwrite-proof output=space:{} off:0x{:x} size:{} def_block=0x{:x} def_op_seq={} redef_op_seq={} redef_rhs={} predicate_consumer_block=0x{:x} predicate_consumer_op_seq={} predicate_rhs={} same_guard_family={} old_def_has_pre_redef_use={} redef_dominates_predicate={} consumer_relation={:?}",
+            output.space_id,
+            output.offset,
+            output.size,
+            block.start_address,
+            block.ops[op_idx].seq_num,
+            proof.redef_op_seq,
+            proof.redef_rhs,
+            proof.predicate_consumer_block_addr,
+            proof.predicate_consumer_op_seq,
+            proof.predicate_rhs,
+            proof.same_guard_family,
+            proof.old_def_has_pre_redef_use,
+            proof.redef_dominates_predicate,
+            proof.consumer_relation,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_loop_carried_overwrite_provenance(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        redef: &CrossBlockRedefinitionDetail,
+        consumer_block_addr: u64,
+        consumer_op_seq: u32,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let Some(provenance) = self.describe_loop_carried_overwrite_provenance(
+            block,
+            output,
+            redef,
+            consumer_block_addr,
+            consumer_op_seq,
+        ) else {
+            return;
+        };
+        {
+            let mut summary = self.materialize_owner_repartition.borrow_mut();
+            Self::bump_materialize_owner_histogram(
+                &mut summary.loop_carried_value_kind,
+                format!("{:?}", provenance.carried_value_kind),
+            );
+        }
+        self.emit_ready_trace(format!(
+            "loop-carried-overwrite output=space:{} off:0x{:x} size:{} def_block=0x{:x} def_op_seq={} redef_op_seq={} redef_rhs={} loop_header=0x{:x} backedge_block=0x{:x} consumer_block=0x{:x} consumer_op_seq={} has_multiequal={} phi_input_count={} induction_like={} carried_value_kind={:?}",
+            output.space_id,
+            output.offset,
+            output.size,
+            block.start_address,
+            block.ops.get(op_idx).map(|op| op.seq_num).unwrap_or_default(),
+            provenance.redef_op_seq,
+            provenance.redef_rhs,
+            provenance.loop_header,
+            provenance.backedge_block,
+            provenance.consumer_block,
+            provenance.consumer_op_seq,
+            provenance.has_multiequal,
+            provenance.phi_input_count,
+            provenance.induction_like,
+            provenance.carried_value_kind,
+        ));
+        if provenance.carried_value_kind == LoopCarriedValueKind::BooleanFlag {
+            self.trace_loop_boolean_flag_proof(
+                block,
+                op_idx,
+                output,
+                redef,
+                consumer_block_addr,
+                consumer_op_seq,
+            );
+        }
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_loop_boolean_flag_proof(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        redef: &CrossBlockRedefinitionDetail,
+        consumer_block_addr: u64,
+        consumer_op_seq: u32,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let Some(proof) = self.describe_loop_boolean_flag_proof(
+            block,
+            op_idx,
+            output,
+            redef,
+            consumer_block_addr,
+            consumer_op_seq,
+        ) else {
+            return;
+        };
+        {
+            let mut summary = self.materialize_owner_repartition.borrow_mut();
+            Self::bump_materialize_owner_histogram(
+                &mut summary.loop_boolean_guard_family,
+                format!("{:?}", proof.guard_family),
+            );
+        }
+        let exit_edge = proof
+            .exit_edge
+            .map(|addr| format!("0x{addr:x}"))
+            .unwrap_or_else(|| "none".to_string());
+        let backedge_edge = proof
+            .backedge_edge
+            .map(|addr| format!("0x{addr:x}"))
+            .unwrap_or_else(|| "none".to_string());
+        self.emit_ready_trace(format!(
+            "loop-boolean-flag-proof output=space:{} off:0x{:x} size:{} loop_header=0x{:x} def_block=0x{:x} def_op_seq={} redef_op_seq={} redef_rhs={} consumer_block=0x{:x} consumer_op_seq={} consumer_opcode={:?} exit_edge={} backedge_edge={} guard_family={:?} same_guard_as_exit={} old_def_has_pre_redef_use={} redef_dominates_backedge={} consumer_is_loop_header_predicate={}",
+            output.space_id,
+            output.offset,
+            output.size,
+            consumer_block_addr,
+            block.start_address,
+            block.ops.get(op_idx).map(|op| op.seq_num).unwrap_or_default(),
+            redef.redef_op_seq,
+            self.format_redefinition_rhs(redef),
+            consumer_block_addr,
+            consumer_op_seq,
+            proof.consumer_opcode,
+            exit_edge,
+            backedge_edge,
+            proof.guard_family,
+            proof.same_guard_as_exit,
+            proof.old_def_has_pre_redef_use,
+            proof.redef_dominates_backedge,
+            proof.consumer_is_loop_header_predicate,
+        ));
+        if proof.same_guard_as_exit && proof.consumer_is_loop_header_predicate {
+            self.trace_loop_guard_refresh_dominance(
+                block,
+                op_idx,
+                output,
+                redef,
+                consumer_block_addr,
+                consumer_op_seq,
+                &proof,
+            );
+        }
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_loop_guard_refresh_dominance(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        redef: &CrossBlockRedefinitionDetail,
+        consumer_block_addr: u64,
+        consumer_op_seq: u32,
+        boolean_proof: &LoopBooleanFlagProof,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let Some(proof) = self.describe_loop_guard_refresh_dominance_proof(
+            block,
+            op_idx,
+            output,
+            redef,
+            consumer_block_addr,
+            consumer_op_seq,
+        ) else {
+            return;
+        };
+        let exit_edge = boolean_proof
+            .exit_edge
+            .map(|addr| format!("0x{addr:x}"))
+            .unwrap_or_else(|| "none".to_string());
+        let backedge_edge = boolean_proof
+            .backedge_edge
+            .map(|addr| format!("0x{addr:x}"))
+            .unwrap_or_else(|| "none".to_string());
+        self.emit_ready_trace(format!(
+            "loop-guard-refresh-dominance loop_header=0x{:x} def_block=0x{:x} redef_block=0x{:x} redef_op_seq={} backedge_block=0x{:x} backedge_edge={} exit_edge={} redef_before_backedge_branch={} all_backedge_paths_covered={} header_predicate_uses_redef={} reason={:?}",
+            consumer_block_addr,
+            block.start_address,
+            proof.redef_block,
+            redef.redef_op_seq,
+            proof.backedge_block,
+            backedge_edge,
+            exit_edge,
+            proof.redef_before_backedge_branch,
+            proof.all_backedge_paths_covered,
+            proof.header_predicate_uses_redef,
+            proof.reason,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_loop_boundary_binding_correlation(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        reason: MaterializationRejectionReason,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let Some(correlation) =
+            self.describe_loop_boundary_binding_correlation(block, op_idx, output, reason)
+        else {
+            return;
+        };
+        let merge_block = correlation
+            .merge_block
+            .map(|addr| format!("0x{addr:x}"))
+            .unwrap_or_else(|| "none".to_string());
+        let existing_binding = correlation
+            .existing_binding
+            .unwrap_or_else(|| "none".to_string());
+        self.emit_ready_trace(format!(
+            "loop-boundary-binding-correlation output=space:{} off:0x{:x} size:{} loop_header=0x{:x} family={:?} missing_merge_binding={} stable_representative_required={} merge_block={} candidate_binding={} existing_binding={}",
+            output.space_id,
+            output.offset,
+            output.size,
+            correlation.loop_header,
+            correlation.family,
+            correlation.missing_merge_binding,
+            correlation.stable_representative_required,
+            merge_block,
+            correlation.candidate_binding,
+            existing_binding,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_no_consumer_suppressed(
+        &self,
+        block_addr: u64,
+        op_seq: u32,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        self.emit_ready_trace(format!(
+            "no-consumer-suppressed output=space:{} off:0x{:x} size:{} def_block=0x{:x} op_seq={} rhs={:?}",
+            output.space_id, output.offset, output.size, block_addr, op_seq, rhs,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_no_consumer_kept(
+        &self,
+        block_addr: u64,
+        op_seq: u32,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+        reason: NoConsumerMaterializationKeepReason,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        self.emit_ready_trace(format!(
+            "no-consumer-kept output=space:{} off:0x{:x} size:{} def_block=0x{:x} op_seq={} rhs={:?} reason={:?}",
+            output.space_id, output.offset, output.size, block_addr, op_seq, rhs, reason,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_no_consumer_suppression_detail(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+        applied: bool,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let rhs_kind = Self::classify_no_consumer_suppression_rhs_kind(rhs);
+        let output_kind = Self::classify_no_consumer_suppression_output_kind(output);
+        let block_position = self.classify_no_consumer_suppression_block_position(block, op_idx);
+        self.emit_ready_trace(format!(
+            "no-consumer-suppression-detail output=space:{} off:0x{:x} size:{} rhs={:?} rhs_kind={:?} block=0x{:x} op_seq={} block_position={:?} output_kind={:?} applied={} preserve=false unique={}",
+            output.space_id,
+            output.offset,
+            output.size,
+            rhs,
+            rhs_kind,
+            block.start_address,
+            block.ops[op_idx].seq_num,
+            block_position,
+            output_kind,
+            applied,
+            output.space_id == UNIQUE_SPACE_ID && !output.is_constant,
+        ));
+    }
+
+    pub(in crate::midend::builder::materialize) fn trace_cross_block_consumer_provenance(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+    ) {
+        if !self.emit_ready_trace_enabled_for_current_fn() {
+            return;
+        }
+        let Some(provenance) = self.describe_cross_block_consumer_provenance(block, op_idx, output)
+        else {
+            return;
+        };
+        {
+            let mut summary = self.materialize_owner_repartition.borrow_mut();
+            Self::bump_materialize_owner_histogram(
+                &mut summary.cross_block_consumer_relation,
+                format!("{:?}", provenance.2.relation),
+            );
+        }
+        let def_successors = self
+            .address_to_index
+            .get(&block.start_address)
+            .and_then(|idx| self.successors.get(*idx))
+            .map(|succs| {
+                succs
+                    .iter()
+                    .filter_map(|succ| {
+                        self.pcode
+                            .blocks
+                            .get(*succ)
+                            .map(|block| format!("0x{:x}", block.start_address))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "none".to_string());
+        let consumer_block = provenance
+            .0
+            .map(|addr| format!("0x{addr:x}"))
+            .unwrap_or_else(|| "none".to_string());
+        let consumer_op_seq = provenance
+            .1
+            .map(|seq| seq.to_string())
+            .unwrap_or_else(|| "none".to_string());
+        let consumer_opcode = provenance
+            .2
+            .consumer_opcode
+            .map(|opcode| format!("{opcode:?}"))
+            .unwrap_or_else(|| "None".to_string());
+        self.emit_ready_trace(format!(
+            "cross-block-consumer output=space:{} off:0x{:x} size:{} def_block=0x{:x} consumer_block={} consumer_op_seq={} consumer_opcode={} relation={:?} def_successors=[{}] def_successor_count={} consumer_predecessors={} consumer_is_multiequal={} immediate_successor={} consumer_is_join={} redefined_before_consumer={}",
+            output.space_id,
+            output.offset,
+            output.size,
+            block.start_address,
+            consumer_block,
+            consumer_op_seq,
+            consumer_opcode,
+            provenance.2.relation,
+            def_successors,
+            provenance.2.def_successor_count,
+            provenance.2.consumer_predecessor_count,
+            provenance.2.consumer_is_multiequal,
+            provenance.2.immediate_successor,
+            provenance.2.consumer_is_join,
+            provenance.2.redefined_before_consumer,
+        ));
+        if let Some(proof) = self.describe_cross_block_replacement_proof(block, op_idx, output, rhs)
+        {
+            let consumer_block = provenance
+                .0
+                .map(|addr| format!("0x{addr:x}"))
+                .unwrap_or_else(|| "none".to_string());
+            let consumer_opcode = proof
+                .consumer_opcode
+                .map(|opcode| format!("{opcode:?}"))
+                .unwrap_or_else(|| "None".to_string());
+            self.emit_ready_trace(format!(
+                "cross-block-replacement-proof output=space:{} off:0x{:x} size:{} def_block=0x{:x} consumer_block={} relation={:?} def_successor_count={} consumer_predecessor_count={} dominates_consumer={} consumer_opcode={} rhs_low_cost={} preserve_materialization={} no_redefinition_before_consumer={} merge_phi={} narrow_candidate={}",
+                output.space_id,
+                output.offset,
+                output.size,
+                block.start_address,
+                consumer_block,
+                proof.relation,
+                proof.def_successor_count,
+                proof.consumer_predecessor_count,
+                proof.dominates_consumer,
+                consumer_opcode,
+                proof.rhs_low_cost,
+                proof.preserve_materialization,
+                proof.no_redefinition_before_consumer,
+                proof.merge_phi,
+                proof.narrow_candidate,
+            ));
+            if let Some(redef) =
+                self.describe_cross_block_redefinition_detail(block, op_idx, output, provenance.0)
+            {
+                {
+                    let mut summary = self.materialize_owner_repartition.borrow_mut();
+                    Self::bump_materialize_owner_histogram(
+                        &mut summary.cross_block_redefinition_relation,
+                        format!("{:?}", redef.relation),
+                    );
+                    Self::bump_materialize_owner_histogram(
+                        &mut summary.same_block_overwrite_shape_kind,
+                        format!("{:?}", redef.overwrite_shape),
+                    );
+                }
+                self.emit_ready_trace(format!(
+                    "cross-block-redefinition output=space:{} off:0x{:x} size:{} def_block=0x{:x} def_op_seq={} consumer_block={} relation={:?} redef_block=0x{:x} redef_op_seq={} redef_opcode={:?} redef_rhs_kind={:?} overwrite_shape={:?} redef_relation={:?} consumer_op_seq={} terminator_idx={} def_to_redef_gap={} redef_to_terminator_gap={}",
+                    output.space_id,
+                    output.offset,
+                    output.size,
+                    block.start_address,
+                    block.ops[op_idx].seq_num,
+                    consumer_block,
+                    proof.relation,
+                    redef.redef_block_addr,
+                    redef.redef_op_seq,
+                    redef.redef_opcode,
+                    redef.redef_rhs_kind,
+                    redef.overwrite_shape,
+                    redef.relation,
+                    consumer_op_seq,
+                    self.block_terminator_index(block)
+                        .map(|idx| idx.to_string())
+                        .unwrap_or_else(|| "none".to_string()),
+                    redef.def_to_redef_gap,
+                    redef
+                        .redef_to_terminator_gap
+                        .map(|gap| gap.to_string())
+                        .unwrap_or_else(|| "none".to_string()),
+                ));
+                if redef.overwrite_shape == SameBlockOverwriteShapeKind::OverwriteAtCopy {
+                    self.trace_copy_overwrite_restart_proof(block, op_idx, output, &redef);
+                } else if redef.overwrite_shape
+                    == SameBlockOverwriteShapeKind::OverwriteAtPredicateProducer
+                {
+                    self.trace_predicate_overwrite_refresh_proof(
+                        block,
+                        op_idx,
+                        output,
+                        &redef,
+                        proof.relation,
+                    );
+                } else if redef.overwrite_shape
+                    == SameBlockOverwriteShapeKind::OverwriteAtLoopUpdate
+                {
+                    if let (Some(consumer_block_addr), Some(consumer_op_seq), _) = provenance {
+                        self.trace_loop_carried_overwrite_provenance(
+                            block,
+                            op_idx,
+                            output,
+                            &redef,
+                            consumer_block_addr,
+                            consumer_op_seq,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

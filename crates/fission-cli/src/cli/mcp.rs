@@ -669,7 +669,8 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
 
 /// Global flags the server was started with, to pass on to every call:
 /// everything on its own command line except the `mcp` word, its own
-/// `--tools` flag, and the contract flags, which the server sets itself.
+/// `--tools` flag, and the contract flags: the server builds each call's
+/// envelope itself.
 fn forwarded_global_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut forwarded = Vec::new();
     let mut dropped_subcommand = false;
@@ -755,6 +756,44 @@ impl ToolRunner for FissionTools {
 
     fn removed_env_vars(&self) -> &'static [&'static str] {
         HOST_FILE_ENV_VARS
+    }
+
+    fn prepare_child(&self, _tool: &str, command: &mut std::process::Command) -> Option<String> {
+        let nonce = crate::cli::contract::new_record_nonce();
+        // Supervise the child directly here so each MCP tool call spawns one
+        // `fission_cli` process instead of `supervisor -> worker`.
+        command
+            .env_remove("FISSION_CONTRACT")
+            .env(crate::cli::contract::CHILD_ENV, "1")
+            .env(crate::cli::contract::RECORD_NONCE_ENV, &nonce);
+        Some(nonce)
+    }
+
+    fn wrap_child_output(
+        &self,
+        argv: &[String],
+        state: Option<&str>,
+        status: Option<std::process::ExitStatus>,
+        stdout: &str,
+        stderr: &str,
+        elapsed: Duration,
+    ) -> Option<Value> {
+        let nonce = state?;
+        let command = crate::cli::contract::command_name_from_strs(argv.iter().map(String::as_str));
+        let status_text = status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "unknown status".to_string());
+        let (envelope, _exit_code) = crate::cli::contract::build_child_envelope(
+            &command,
+            status.and_then(|s| s.code()),
+            &status_text,
+            stdout,
+            stderr,
+            nonce,
+            false,
+            elapsed,
+        );
+        Some(Value::Object(envelope))
     }
 
     /// Only `decompile` is touched, and only to drop the telemetry fields;
@@ -1125,8 +1164,7 @@ fn server_info(runner: &FissionTools) -> ServerInfo {
 
 pub fn run_mcp(args: McpArgs) -> Result<()> {
     let runner = FissionTools { set: args.tools };
-    let mut leading_args = forwarded_global_args(std::env::args_os().skip(1));
-    leading_args.extend(["--contract", "v1"].map(OsString::from));
+    let leading_args = forwarded_global_args(std::env::args_os().skip(1));
     let server = Server {
         info: server_info(&runner),
         runner,
