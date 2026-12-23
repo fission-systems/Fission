@@ -172,23 +172,25 @@ Residual conservatism/tradeoff:
 
 ## 5. Validation Matrix
 
-- [x] Targeted invariant tests:
-  - Command: `cargo nextest run -p fission-decompiler -p fission-static -p fission-cspec`
-  - Result: 627 passed, 1 skipped.
+- [x] Targeted invariant tests and CLI fixtures:
+  - Command: `cargo nextest run -p fission-decompiler -p fission-static -p fission-cspec -p fission-cli -E 'package(fission-decompiler)|package(fission-static)|package(fission-cspec)|test(/decomp_/)'`
+  - Result: 694 passed, 681 skipped.
   - `caller_returns` unit tests cover the caller walk, including the other half
     of a register pair on x86-64, x86-32, ARM32 and AArch64.
   - `caller_returns::soundness_tests` synthesizes one image per hazard: an
     address in unaligned data, a table-relative address, an `adrp`+`add`
-    address, a caller reading `RDX`, a returned global read, and a tail jump
-    that leaves a result in `XMM0`, plus a positive case.
-  - Negative control: with the first implementation's `caller_returns.rs` and the
-    same tests, the six hazard tests fail at their hazard assertion and the
-    positive case passes.
-- [x] CLI fixtures:
-  - Command: `cargo nextest run -p fission-cli --test integration -E 'test(/decomp_/)'`
-  - Result: 50 passed. Fixtures: `crates/fission-loader/fixtures/void_unobserved_return.{c,elf}`
-    and `float_forwarded_return.{c,elf}`.
-- [x] Lint/format/audits: `cargo fmt --all --check`, clippy on the four touched
+    address, a caller reading `RDX`, a returned global read, a tail jump that
+    leaves a result in `XMM0`, a later call that leaves `RAX` alone, a later
+    call that reads it (retpoline thunk), a loaded value kept across a call, a
+    loaded value leaving through `jmp`, and two functions with one call name,
+    each with a case that is still inferred.
+  - Negative control: with the first implementation's `caller_returns.rs` the
+    first six hazard tests fail; with the sources before conditions 1 and 5 were
+    tightened the last five fail. All fail at their hazard assertion.
+  - CLI fixtures: `crates/fission-loader/fixtures/void_unobserved_return.{c,elf}`
+    and `float_forwarded_return.{c,elf}`. Over those and the verify-gate
+    fixtures (506 functions) one function is inferred `void` (`latch`).
+- [x] Lint/format/audits: `cargo fmt --all --check`, clippy on the touched
   crates with `-D warnings -A clippy::style -A clippy::complexity`,
   `pass_gate_patterns.sh`, `owner_boundaries.sh`, `phase_spec_anchors.py`,
   `repo_layout.py`, `no_benchmark_fixture_refs_in_crates.py`.
