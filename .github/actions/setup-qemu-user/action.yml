@@ -1,0 +1,74 @@
+name: QEMU user mode
+description: "Install pinned static qemu-user binaries (a CI-only oracle, never a Rust dependency); outputs their directory for FISSION_QEMU_DIR"
+
+# The QEMU differential (crates/fission-emulator/tests/integration/
+# qemu_differential) runs guest programs on QEMU as a process: nothing is
+# linked into Fission or shipped with it (QEMU is GPL; it only runs here).
+#
+# Pinned like setup-decode-oracles: Ubuntu 24.04's release-pocket package,
+# which never changes once published, downloaded from Launchpad, checked
+# against the SHA-256 in noble's own package index, and unpacked with
+# dpkg-deb rather than installed (no binfmt registration). The hash is
+# checked after a cache restore too. Linux x86-64 only.
+
+inputs:
+  dir:
+    description: "Directory the binaries are unpacked into"
+    required: false
+    default: ${{ runner.temp }}/qemu-user
+
+outputs:
+  bin:
+    description: "Directory with the qemu-<arch>-static binaries"
+    value: ${{ steps.check.outputs.bin }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Refuse an unsupported runner
+      if: runner.os != 'Linux' || runner.arch != 'X64'
+      shell: bash
+      run: |
+        echo "::error::setup-qemu-user pins the Linux x86-64 package only (runner: $RUNNER_OS $RUNNER_ARCH)"
+        exit 1
+    - name: Restore the package
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.dir }}/deb
+        key: qemu-user-static-8.2.2-0ubuntu1-${{ runner.os }}-${{ runner.arch }}-83ad62bf
+    - name: Download the package
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$DIR/deb"
+        curl --fail --location --retry 3 --proto '=https' \
+          "https://launchpad.net/ubuntu/+archive/primary/+files/qemu-user-static_8.2.2+ds-0ubuntu1_amd64.deb" \
+          -o "$DIR/deb/qemu-user-static.deb"
+    - name: Check and unpack
+      id: check
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        cd "$DIR/deb"
+        sha256sum --check --strict <<'EOF'
+        83ad62bfe0e28a5645cb6a40d8b99e7a629fdac9e1a9cea9949d1c59a01322c7  qemu-user-static.deb
+        EOF
+        dpkg-deb -x qemu-user-static.deb "$DIR/root"
+        version=$("$DIR/root/usr/bin/qemu-riscv64-static" --version | head -n 1)
+        grep -F '8.2.2' <<< "$version"
+        echo "QEMU oracle: \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+        echo "bin=$DIR/root/usr/bin" >> "$GITHUB_OUTPUT"
+    # Saved only once the hash passed, and not from a merge-queue ref
+    # (deleted after the merge; nothing could restore it).
+    - name: Save the package
+      if: steps.cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.dir }}/deb
+        key: qemu-user-static-8.2.2-0ubuntu1-${{ runner.os }}-${{ runner.arch }}-83ad62bf
