@@ -483,7 +483,7 @@ the difference between runs of one build.
 - Seventeen functions discard the rebuild and keep their first lowering. In the
   four looked at, it had numbered or typed a temporary differently.
 - **A reader that is given a name other than the merge's**, the largest defect
-  left: 527 functions of the twelve binaries have a join web that is not repaired
+  left (fixed since, next section): 527 functions of the twelve binaries have a join web that is not repaired
   (`PartialWidth` 434 webs, `LoopHead` 368, `EntryValue` 365, `CfgMismatch` 108).
   Not every one is a wrong read. `0x907f3` above is one: further down it still
   reads `iVar0` where the machine reads the merged `edi`, and 32 runs of `verify`
@@ -493,6 +493,88 @@ the difference between runs of one build.
   their own (`s.b = y; g(&s)` loses `s.b`, also at `-O0`). It was there before;
   iotkit `0x163f0` now shows it because its body became small enough for the
   cleanup that does it (`cleanup_dead_binding`).
+
+### Stale reads: a variable of its own per read (2026-12-23)
+
+**Cause.** A register read is lowered to a name, and the name is taken to hold the
+register's value. It may not: another way into the block assigned the register
+under another name, or the name was assigned again before the expression was
+read. The carriers above repair the merge; its readers still had the old name.
+
+**Fix**, `builder/stale_reads.rs`. The first lowering records every register read
+that became a name, with the point it is read at. A forward analysis over the CFG
+then says, for each name, where it holds the register's value: from the function
+start for the parameter that comes in that register, after a write that reaches
+under that name, and no longer after an assignment of anything else. A read whose
+name does not have the value gets a variable of its own, assigned where the value
+is written, and the body is lowered once more. Rules it needed:
+
+- A shared `return` read counts for one way into it, not for all.
+- A parameter's variable keeps only the bytes the register read holds.
+- A name with writes of no known place is left alone.
+
+```c
+if (libusb_ctx) {                                        // before (razer_init, clang -Os)
+    profile_emu_enabled = enable_profile_emu != 0;
+    return 0;
+} else { xVar17 = libusb_init(&libusb_ctx); xVar18 = 4294967274; }
+return xVar18;                                           // success never returns 0
+
+if (libusb_ctx) { ... return 0; }                        // after
+xVar27 = libusb_init(&libusb_ctx);
+xVar28 = 4294967274;
+if (!(uint)xVar27) { ...; profile_emu_enabled = xVar15; return 0; }
+return xVar28;
+```
+
+Two defects in `fission-midend-normalize` came up on the way and are fixed there: a
+return was typed wider than the 32-bit operation it returns, and a self view
+`x = (T)x` counted as a definition of its own.
+
+**Result**, this branch against `main` (`59141c94e`) with default flags, so all of
+this branch's changes together, twelve x86-64 binaries, `verify --tier ground-truth
+--runs 32` on every function whose output differs (1,593 of 13,224):
+
+| Verdict | Functions |
+|---|---:|
+| `equivalent` -> any other | **0** |
+| `diverged` -> `equivalent` | 33 |
+| `diverged` -> `inconclusive` / `suspect` | 140 / 18 |
+| `suspect` or `inconclusive` -> `equivalent` | 5 |
+| `inconclusive` -> `diverged` | 1 |
+| still `diverged` | 217 |
+| still `equivalent` | 203 |
+| `unsupported` or `harness` on both sides (says nothing) | 568 |
+
+382 more stay `inconclusive`; the other 26 move between verdicts that say neither
+right nor wrong. An `inconclusive` that was `diverged` means no wrong run is left
+among those that can be checked, not that the function is proved. The one new
+`diverged`, fceumm clang `0xa44d0`, returns a sign-extended `(int)` in both
+versions; three runs of it can now be checked instead of one.
+
+**Shape**, the same 1,593 functions: gotos 18,108 -> 18,226, lines 454,710 ->
+464,125, `switch` 167 -> 166 (fceumm clang `0x148250`; forced FCS prints it). No
+readability claim.
+
+**Price.** User time, three binaries, two runs each, one build at a time: `main` 212 s,
+this branch before this change 249 s, after it 344 s (+38%, and +62% against
+`main`). Over all twelve binaries, run once and side by side, 1,494 s -> 2,118 s
+(+42%). This is default output, so everyone pays it.
+
+**Open.**
+
+- The body is lowered and structured again in full for each repaired function. That
+  is where the time goes; planning the repair before structuring would save it.
+- A merge one of whose writes is partial (`xor eax,eax; setcc al`) can lose its
+  assignment on that way (`0x142f00`, probably `0x105ec0`; wrong before too).
+- A merge with no write on one way in is read under the wrong name in a loop.
+- **A tested register can still be read under its raw name.** Where a branch tests a
+  copied register whose copy has no statement yet, `lower_flag_tested_value`
+  (`control/terminator.rs`) prints the register itself, and entry-parameter
+  promotion then takes it for the parameter that comes in it. razer clang -Os
+  `0xef8c` and `0xf001` test `mov (%rax),%rcx; test %rcx,%rcx` and print
+  `if (index)`, on `main` too. No read is recorded there, so this repair does not
+  see it. Not counted how often.
 
 ## 3. Stage 2: `switch`
 
@@ -523,6 +605,68 @@ swaps two targets (rejected).
 
 **Stop gate.** As stage 1, plus: no function where the control printed a
 `switch` loses it (counted on the text; the spec's forced-mode result lost two).
+
+### Stage 2 result (2026-12-23)
+
+**What was built.** `Term::Switch`, a case table and the rule SWITCH in the
+certificate. View folds a comparison tree into one dispatch as well (`dispatch.rs`):
+it divides the set of selector values down the tree, or down a resolved jump table,
+and follows copies of the selector through casts that keep the bits compared. The
+checker does not trust that division: `check_dispatch.rs` runs single selector
+values through the original blocks and compares where they arrive.
+
+Two differences from the plan above. Arms whose blocks meet are never nested as
+they are: what they share stays behind the `switch`, or the arms are gotos. And
+comparison trees are folded too, because a compiler emits those for most small
+`switch`es.
+
+**Result**, forced FCS against default flags on this branch, the twelve binaries:
+
+| | |
+|---|---:|
+| functions that differ | 2,963 |
+| `equivalent` -> any other | **0** |
+| `diverged` -> `equivalent` | 14 |
+| `inconclusive` -> `diverged` | 3 |
+| still `equivalent` | 927 |
+| `unsupported` or `harness` on both sides (says nothing) | 1,172 |
+| **functions that lose a `switch`** | **0** |
+| functions that gain one | 133 |
+
+`switch` over all 13,224 functions: 454 -> 590. The stop gate holds. Three
+functions are newly `diverged`; the default output has 0 or 1 checked runs in each:
+
+- TinyPKI `0x22150` is wrong only under FCS: a 32-bit result is held in a 64-bit
+  variable, and the return type is widened to match.
+- razer clang -Os `0xef8c` and `0xf001` have the better body under FCS (the default
+  one tests the wrong variable, see above). `verify` reports a machine call the tree
+  does not make in 1 and 2 runs; the cause was not traced.
+
+```c
+if (A == 57504) { *(uchar *)(&reg) = 0; Sync(); return; }   // default (fceumm 0x8b872)
+if (A == 60982) { *(uchar *)(&reg) = 1; Sync(); }
+return;
+
+switch (A) {                                                // forced FCS
+    case 57504: *(uchar *)(&reg) = 0; Sync(); break;
+    case 60982: *(uchar *)(&reg) = 1; Sync(); break;
+}
+return;
+```
+
+**Shape**, the 2,963 functions: lines 136,782 -> 131,558, `else` 4,683 -> 3,719,
+indentation 113,143 -> 97,952 levels, gotos 61 -> **165**. The gotos are worse: 103
+functions have more (at most 3), 25 have fewer, and 123 of the 150 added stand in
+functions without a `switch`. FCS places a shared block once where the default path
+prints it twice; which is better is P5's question. Counts, not a readability claim. FreshBench: not measured, no M2
+corpus frozen yet.
+
+**Open.**
+
+- A `switch` with two cases may read no better than two `if`s; FCS has no cost for
+  that yet (P5).
+- A `void` function can print `return f();` for a case that ends in a tail call.
+- Jump tables inside a loop wait for P3; other ISAs were not verified.
 
 ## 4. Stage 3: loops
 

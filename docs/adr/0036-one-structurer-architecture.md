@@ -2,7 +2,7 @@
 
 **Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
 removal conditions and decision 5)  
-**Last verified:** 2026-12-22, against `claude/fcs-p0b-impl` at `c5487248e`  
+**Last verified:** 2026-12-23, against `claude/fcs-p0b-impl` at `5f4039150`  
 **Related:** [ADR 0006](0006-decompiler-quality-change-gate.md),
 [ADR 0009](0009-isa-agnostic-semantic-rules.md),
 [ADR 0011](0011-hir-presentation-contract.md),
@@ -164,7 +164,7 @@ Each step stays behind `FISSION_FCS`, changes no default output, and stops on an
 |---|---|---|
 | P0 | the loop-free FCS that exists is stable | the known failures have tests; no checker refusal on the twelve binaries |
 | P1 | per-edge `return` and PHI semantics | an edge's value reaches the reader on that edge only; View is its own module |
-| P2 | `switch` and jump tables | the Case row; no `switch` recovered today is lost |
+| P2 (done 2026-12-23) | `switch` and jump tables | the Case row; no `switch` recovered today is lost |
 | P3 | loops, SCCs, irreducible CFGs | Break and Continue; irreducible edges cut in Partition, no node splitting in front |
 | P4 | hierarchical search and a sparse chart | no size limit; the dense `2^n` table is gone |
 | P5 | the cost function and output quality | whole-M1 distance, copies and gotos below the existing engine |
@@ -194,7 +194,9 @@ A similar distance alone is not a reason to replace anything: correctness, reach
 and speed have to hold together. Standing on 2026-12-22: only the budget and the
 verification rows hold. Distance is lower with FCS forced (-0.19%, with the
 existing engine still covering what FCS declines), copies and gotos are lower on
-the functions measured, reach and time are behind.
+the functions measured, reach and time are behind. On 2026-12-23, after P2,
+no `switch` of the default output is lost on the twelve binaries, but gotos are
+higher there (61 -> 165 on the functions that differ), so that row no longer holds.
 
 ## What this engine does not decide (owner, 2026-12-22)
 
@@ -208,10 +210,9 @@ Three separate questions, and FCS answers one of them:
 
 Equivalence is a constraint on every candidate, not the thing to maximise. It
 cannot pick between `(x << 3) + x`, `x * 9` and `count * sizeof(Record)`: all
-three pass. The same holds inside structuring: forced FCS turned 32 recovered
-`switch`es into nested `if`s, which `verify` cannot object to. So P2 is a loss to
-repair, not an extra, and the conditions above ask for quality and correctness
-separately.
+three pass. The same holds inside structuring: until P2, forced FCS turned 32 recovered
+`switch`es into nested `if`s, which `verify` cannot object to. So P2 repaired a
+loss, and the conditions above ask for quality and correctness separately.
 
 Choosing between correct candidates by level of abstraction belongs to a later
 layer, and it needs evidence: a form that claims more than the binary, its debug
