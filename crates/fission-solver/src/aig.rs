@@ -201,17 +201,17 @@ pub struct LoweringStats {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct LoweredDagEntry {
-    pub(super) bits: Vec<AigLit>,
-    pub(super) unsupported: Vec<String>,
+struct LoweredDagEntry {
+    bits: Vec<AigLit>,
+    unsupported: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PartialLoweredEntry {
+struct PartialLoweredEntry {
     /// `Some` only for materialized output bit positions; a partial entry is
     /// never treated as a complete lowered vector.
-    pub(super) bits: Vec<Option<AigLit>>,
-    pub(super) unsupported: Vec<String>,
+    bits: Vec<Option<AigLit>>,
+    unsupported: Vec<String>,
 }
 
 /// An ID representing a node in the AIG.
@@ -251,7 +251,7 @@ pub enum AigNode {
 
 /// Which way a shift goes, and what fills the bits it vacates.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ShiftKind {
+enum ShiftKind {
     Left,
     LogicalRight,
     ArithmeticRight,
@@ -259,7 +259,7 @@ pub(super) enum ShiftKind {
 
 /// The three signed division results, which share one unsigned divider.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SignedDivision {
+enum SignedDivision {
     Quotient,
     Remainder,
     Modulus,
@@ -268,36 +268,36 @@ pub(super) enum SignedDivision {
 /// An And-Inverter Graph manager for converting ASTs.
 #[derive(Clone)]
 pub struct AigManager {
-    pub(super) nodes: Vec<AigNode>,
+    nodes: Vec<AigNode>,
     /// Structural hashing to deduplicate AND nodes
     strash: HashMap<(AigLit, AigLit), u32>,
     /// Maps AST Node ID to its vector of AIG literals (one per bit)
-    pub(super) var_map: HashMap<u32, Vec<AigLit>>,
+    var_map: HashMap<u32, Vec<AigLit>>,
     /// Sort recorded for each AST variable ID to catch conflicting ID/sort aliasing.
-    pub(super) var_sorts: HashMap<u32, Sort>,
+    var_sorts: HashMap<u32, Sort>,
     /// Maps ArraySelect nodes to their vector of AIG literals
-    pub(super) array_select_map: HashMap<DagNodeId, Vec<AigLit>>,
+    array_select_map: HashMap<DagNodeId, Vec<AigLit>>,
     /// Query/manager-local persistent hash-consed expression DAG (never shared
     /// across solvers), canonicalized by the word-level rewrite rules.
-    pub(super) expr_dag: ExprDag,
+    expr_dag: ExprDag,
     /// Memoized fully materialized AIG bit-vectors + unsupported notes keyed by [`DagNodeId`].
-    pub(super) dag_lowered: HashMap<DagNodeId, LoweredDagEntry>,
+    dag_lowered: HashMap<DagNodeId, LoweredDagEntry>,
     /// Partial-demand lowering cache; entries may leave output bits `None`.
-    pub(super) dag_partial: HashMap<DagNodeId, PartialLoweredEntry>,
+    dag_partial: HashMap<DagNodeId, PartialLoweredEntry>,
     /// Explicit resource budgets for traversal, interning, and AIG construction.
-    pub(super) budget: LoweringBudget,
+    budget: LoweringBudget,
     /// Cumulative instrumentation metrics for pre-SAT lowering.
-    pub(super) stats: LoweringStats,
+    stats: LoweringStats,
     /// Budget exceeded during the active `lower_expr` call.
-    pub(super) call_budget_exceeded: Option<LoweringBudgetKind>,
+    call_budget_exceeded: Option<LoweringBudgetKind>,
     /// Whether width-preserving modular affine normalization is active.
-    pub(super) modular_affine_enabled: bool,
+    modular_affine_enabled: bool,
     /// Whether abstract-analysis-guided adaptive lowering is active.
-    pub(super) adaptive_lowering_enabled: bool,
+    adaptive_lowering_enabled: bool,
     pub last_cnf_node: usize,
     /// When true, [`Solver`](crate::solver::Solver) supplies `ArrayTheory` axioms for
     /// `ArraySelect` over `Var` / `ArrayStore` / `Ite` chains.
-    pub(super) array_axioms_enabled: bool,
+    array_axioms_enabled: bool,
     /// Operations met during lowering that have no circuit here. Any entry
     /// makes an answer about this problem untrustworthy, and the solver
     /// reports `Unknown` rather than a verdict.
@@ -307,16 +307,16 @@ pub struct AigManager {
     /// node that raised an already-recorded message would be cached without
     /// it, and a later cache hit would lower it to free bits silently. Per-node
     /// cache notes are cut from this log instead.
-    pub(super) note_log: Vec<String>,
+    note_log: Vec<String>,
     /// `expr_dag.len()` when the active lowering call began; the unique-node
     /// budget bounds growth since then, not the manager's lifetime total.
-    pub(super) dag_base: usize,
+    dag_base: usize,
     /// `nodes.len()` when the active lowering call began; see `dag_base`.
-    pub(super) aig_base: usize,
+    aig_base: usize,
     /// Unspecified `fp.min`/`fp.max` results for `(+0, -0)` and `(-0, +0)`,
     /// one pair of sign bits per (is_max, width): a function of the operand
     /// order alone, as in SMT-LIB (z3 keeps one per declaration).
-    pub(super) fp_minmax_zero_sign: HashMap<(bool, usize), [AigLit; 2]>,
+    fp_minmax_zero_sign: HashMap<(bool, usize), [AigLit; 2]>,
 }
 
 impl Default for AigManager {
@@ -520,7 +520,7 @@ impl AigManager {
         self.adaptive_lowering_enabled
     }
 
-    pub(super) fn record_budget_exceeded(&mut self, kind: LoweringBudgetKind) {
+    fn record_budget_exceeded(&mut self, kind: LoweringBudgetKind) {
         if self.call_budget_exceeded.is_none() {
             self.call_budget_exceeded = Some(kind);
         }
@@ -563,7 +563,7 @@ impl AigManager {
     /// be `select(store(a, i, v), i) == v`, where equality zero-extends the
     /// element, so a wide `v` would be forced below `2^element` -- the false
     /// UNSAT `tests/integration/array_sort_contract.rs` guards.
-    pub(super) fn array_axiom_gap_dag(&self, array_id: DagNodeId) -> Option<String> {
+    fn array_axiom_gap_dag(&self, array_id: DagNodeId) -> Option<String> {
         let mut visited = HashSet::new();
         let mut stack = vec![array_id];
         while let Some(id) = stack.pop() {
@@ -787,7 +787,7 @@ impl AigManager {
     }
 
     /// `n` fresh, unconstrained bits.
-    pub(super) fn fresh_bits(&mut self, n: usize) -> Vec<AigLit> {
+    fn fresh_bits(&mut self, n: usize) -> Vec<AigLit> {
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
             out.push(self.allocate_raw_var().unwrap_or(AigLit::FALSE));
