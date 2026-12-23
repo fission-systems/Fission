@@ -10,6 +10,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+/// Does this `CALLOTHER` enter the kernel?
+///
+/// Every architecture's SLEIGH spec names its own: x86 has `syscall` and
+/// `sysenter`, aarch64's `svc` lifts to `CallSupervisor`, and ARM32's to
+/// `software_interrupt`. A supervisor call reads its arguments from registers
+/// the p-code never names as inputs, so anything that asks which registers an
+/// op consumes -- the emulator's syscall router, the decompiler's parameter
+/// count -- must read this one list.
+#[must_use]
+pub fn is_supervisor_call_userop(name: &str) -> bool {
+    name == "sysenter"
+        || name == "CallSupervisor"
+        || name == "software_interrupt"
+        || name.eq_ignore_ascii_case("syscall")
+        || name.contains("syscall")
+}
+
 /// Immutable language + specification version identifying the table a `CallOther` index belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct IntrinsicScope {

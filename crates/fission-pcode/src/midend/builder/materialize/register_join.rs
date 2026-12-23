@@ -234,7 +234,11 @@ impl<'a> PreviewBuilder<'a> {
                     .and_then(|block| block.ops.get(site.op_idx))
                     .is_some_and(|op| {
                         op.output.is_none()
-                            && matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                            && (matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                                || crate::midend::builder::init::op_is_supervisor_call(
+                                    self.options,
+                                    op,
+                                ))
                     })
             })
             .map(|site| (site.block_idx, site.op_idx))
@@ -393,7 +397,8 @@ impl<'a> PreviewBuilder<'a> {
                 saw_partial_redefinition = true;
             }
             if saw_partial_redefinition
-                && matches!(prior_op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                && (matches!(prior_op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    || crate::midend::builder::init::op_is_supervisor_call(self.options, prior_op))
                 && self.call_result_bindings.contains_key(&LoweringSite {
                     block_idx,
                     op_idx: prior_idx,

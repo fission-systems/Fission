@@ -3,6 +3,7 @@
 pub(super) use super::*;
 
 mod call;
+pub(super) use call::callother_index;
 mod call_target;
 mod lower_expr;
 mod op_lowering;
