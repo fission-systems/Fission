@@ -262,6 +262,10 @@ pub struct VmEntryState {
     pub ops_inspected: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entry_registers: Vec<VmEntryRegSlot>,
+    /// Byte offset from VSP at entry to the first VM basic block of the slot
+    /// holding the caller's return address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_slot: Option<i64>,
 }
 
 /// One decoded instruction from a register-mapped VM bytecode stream.
@@ -683,12 +687,15 @@ struct ConcreteEntryEval<'a> {
     rsp_key: (u64, u64),
 }
 
+/// Native RSP at the entry stub: it points at the caller's return address.
+const ENTRY_RSP: u64 = 0x0000_7FFF_0001_0000;
+
 impl<'a> ConcreteEntryEval<'a> {
     fn new(binary: &'a LoadedBinary, index: &'a RegMapIndex) -> Option<Self> {
         let rsp_key = index.key("RSP")?;
         let mut regs = HashMap::new();
         // Start RSP at a synthetic aligned high address so pushes stay positive.
-        regs.insert(rsp_key, 0x0000_7FFF_0001_0000);
+        regs.insert(rsp_key, ENTRY_RSP);
         let mut reg_origins = HashMap::new();
         let mut rflags_tag = None;
         for (&(space_id, offset), name) in &index.parent_names {
@@ -1201,6 +1208,9 @@ pub fn extract_vm_entry(
             "entry {entry_stub:#x} did not resolve a mapped VIP (got {vip_start:#x})"
         )));
     }
+    let return_slot = (ENTRY_RSP as i64)
+        .checked_sub(vsp_final)
+        .filter(|offset| (0..=0x400).contains(offset));
     Ok(VmEntryState {
         entry_stub,
         vip_start,
@@ -1210,6 +1220,7 @@ pub fn extract_vm_entry(
         blocks_traced,
         ops_inspected,
         entry_registers,
+        return_slot,
     })
 }
 

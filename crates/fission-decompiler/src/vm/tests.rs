@@ -1651,9 +1651,9 @@ fn trace_register_vm_cfg_resolves_branchless_select_and_lowers_pcode() {
     jump.extend_from_slice(&[0x48, 0x01, 0xC6, 0x48, 0x89, 0xF3]);
     emit_jmp_rel32(&mut jump, h_jump, TAIL_VA);
 
-    // h11: Exit
+    // h11: Exit; mov rsp, rbp; add rsp, 16 (the two unused offsets); ret
     let h_exit = 0x10B00;
-    let exit_code = vec![0xC3];
+    let exit_code = vec![0x48, 0x89, 0xEC, 0x48, 0x83, 0xC4, 0x10, 0xC3];
 
     let mut entry_code = vec![0x48, 0xBE];
     entry_code.extend_from_slice(&BLOCK0_VA.to_le_bytes());
@@ -1890,6 +1890,7 @@ fn lower_lifted_cfg_emits_vreg_store_call_and_select_ops() {
             blocks_traced: 1,
             ops_inspected: 0,
             entry_registers: vec![],
+            return_slot: None,
         },
         blocks: vec![VmLiftedBlock {
             start_vip: 0x2000,
@@ -2071,6 +2072,7 @@ fn exit_handler_maps_native_registers_and_flags_def_use_propagates_to_condbranch
         0x59, // pop rcx (+0x00, overwritten below)
         0x58, // pop rax (+0x08 -> RAX)
         0x59, // pop rcx (+0x10 -> RCX)
+        0x48, 0x83, 0xC4, 0x10, // add rsp, 16 (the two unused targets)
         0xC3, // ret
     ];
     let mut entry_code = vec![0x48, 0xBE];
@@ -2520,6 +2522,7 @@ fn flags_lowering_covers_pf_af_and_shift_cf_of_and_inserts_condbranch_trampoline
         blocks_traced: 1,
         ops_inspected: 0,
         entry_registers: vec![],
+        return_slot: None,
     };
     let lhs = StackSym::EntryVreg { offset: 0, size: 8 };
     let rhs = StackSym::EntryVreg { offset: 8, size: 8 };
@@ -2750,7 +2753,9 @@ fn loop_header_fixed_point_keeps_invariant_vreg_and_drops_mutated_vreg() {
     bc_hdr.push(6); // PushVsp8
     bc_hdr.extend_from_slice(&[2, 0x10, 1]);
     bc_hdr.extend_from_slice(&8u32.to_le_bytes());
-    bc_hdr.extend_from_slice(&[4, 5, 7, 8]);
+    bc_hdr.extend_from_slice(&[4, 5, 7]);
+    // Keep the chosen target, drop both candidates, push it back and jump.
+    bc_hdr.extend_from_slice(&[3, 0x18, 3, 0x20, 3, 0x28, 2, 0x18, 8]);
 
     // Exit: LoadReg8(0x00) -> must keep 0x77!
     let bc_exit = vec![2, 0x00, 9];
@@ -3108,7 +3113,8 @@ fn robust_vm(
         0x8A, 0x06, 0x48, 0x8D, 0x76, 0x01, 0x48, 0x0F, 0xB6, 0xC0, 0x49, 0x8B, 0x14, 0xC4, 0xFF,
         0xE2,
     ];
-    let mut stubs = vec![(ROBUST_EXIT_VA, vec![0xC3])];
+    // mov rsp,rbp; ret
+    let mut stubs = vec![(ROBUST_EXIT_VA, vec![0x48, 0x89, 0xEC, 0xC3])];
     let mut entries = vec![ROBUST_EXIT_VA];
     for (index, body) in handlers.iter().enumerate() {
         let address = 0x10100 + index as u64 * 0x100;
@@ -3246,6 +3252,7 @@ fn one_block_cfg(vreg_writes: Vec<VmVregEffect>, terminator: VmBlockTerminator) 
             blocks_traced: 1,
             ops_inspected: 0,
             entry_registers: vec![],
+            return_slot: None,
         },
         blocks: vec![VmLiftedBlock {
             start_vip: 0x2000,
@@ -3404,6 +3411,33 @@ fn a_jump_that_transforms_its_target_is_not_followed_to_the_raw_slot() {
     bytecode.push(2);
     let cfg = robust_cfg(&[&PUSH4_8_STUB, jump], &bytecode);
     assert_eq!(truncation_reason(&cfg), "unmodeled_jump");
+}
+
+/// `movzx eax,[rsi]; inc rsi; mov rdx,[rbp]; add rbp,8; mov [rax+rdi],rdx`
+const POP_TO_VREG_STUB: [u8; 18] = [
+    0x0F, 0xB6, 0x06, 0x48, 0xFF, 0xC6, 0x48, 0x8B, 0x55, 0x00, 0x48, 0x83, 0xC5, 0x08, 0x48, 0x89,
+    0x14, 0x38,
+];
+
+#[test]
+fn an_exit_that_takes_the_caller_return_address_is_a_return() {
+    // Exit at once, and after a balanced push and pop.
+    for bytecode in [&[0u8][..], &[1, 7, 0, 0, 0, 2, 0x10, 0]] {
+        let cfg = robust_cfg(&[&PUSH4_8_STUB, &POP_TO_VREG_STUB], bytecode);
+        assert_eq!(cfg.blocks[0].terminator, VmBlockTerminator::Exit);
+        lower_lifted_cfg_to_pcode(&cfg).expect("a real return lowers");
+    }
+}
+
+#[test]
+fn an_exit_that_continues_elsewhere_is_not_a_return() {
+    // Push an address and exit to it (how a VM leaves to run an instruction
+    // natively), and exit with the stack one slot past the return address.
+    for bytecode in [&[1u8, 0x00, 0x31, 0x01, 0x00, 0][..], &[2, 0x10, 0]] {
+        let cfg = robust_cfg(&[&PUSH4_8_STUB, &POP_TO_VREG_STUB], bytecode);
+        assert_eq!(truncation_reason(&cfg), "vm_exit_is_not_a_return");
+        assert!(lower_lifted_cfg_to_pcode(&cfg).is_err());
+    }
 }
 
 #[test]

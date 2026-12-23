@@ -607,6 +607,32 @@ fn scan_x86_handler_sites(bytes: &[u8], base_va: u64, is_64bit: bool) -> Section
     }
 }
 
+/// The addresses that lie in any of `ranges`, sorted and unique. `ranges` is
+/// sorted by start. A crafted image can name every section, so this must not
+/// compare every address with every range.
+fn addresses_in_ranges(
+    addresses: impl Iterator<Item = u64>,
+    ranges: &[VirtualizedRange],
+) -> Vec<u64> {
+    // `reach[i]` is the furthest end among `ranges[..=i]`.
+    let reach: Vec<u64> = ranges
+        .iter()
+        .scan(0, |furthest, range| {
+            *furthest = range.end.max(*furthest);
+            Some(*furthest)
+        })
+        .collect();
+    let mut inside: Vec<u64> = addresses
+        .filter(|&address| {
+            let started = ranges.partition_point(|range| range.start <= address);
+            started > 0 && address < reach[started - 1]
+        })
+        .collect();
+    inside.sort_unstable();
+    inside.dedup();
+    inside
+}
+
 /// Recognize VM-protection families, handler-dispatch patterns and the
 /// entry point/functions that fall inside marked protector sections.
 #[must_use]
@@ -797,18 +823,10 @@ pub fn detect_vm_protection(binary: &LoadedBinary) -> VmRecognitionReport {
             ),
         });
     }
-    let mut virtualized_functions: Vec<u64> = binary
-        .functions
-        .iter()
-        .map(|function| function.address)
-        .filter(|address| {
-            ranges
-                .iter()
-                .any(|range| *address >= range.start && *address < range.end)
-        })
-        .collect();
-    virtualized_functions.sort_unstable();
-    virtualized_functions.dedup();
+    let virtualized_functions = addresses_in_ranges(
+        binary.functions.iter().map(|function| function.address),
+        &ranges,
+    );
 
     signals.sort_by(|left, right| {
         (left.kind, &left.location, &left.detail).cmp(&(right.kind, &right.location, &right.detail))
@@ -933,6 +951,22 @@ mod tests {
         assert!(report.signals.is_empty());
         assert!(report.virtualized_ranges.is_empty());
         assert!(!report.verdict_is_protected());
+    }
+
+    #[test]
+    fn an_address_past_a_nested_range_is_still_inside_the_outer_one() {
+        let range = |start, end| VirtualizedRange {
+            section: ".vmp0".to_string(),
+            family: VmFamily::VmProtect,
+            start,
+            end,
+        };
+        let ranges = [range(0x1000, 0x6000), range(0x2000, 0x2100)];
+        let addresses = [0x6000, 0x5FFF, 0x3000, 0x1000, 0x0FFF, 0x3000];
+        assert_eq!(
+            addresses_in_ranges(addresses.into_iter(), &ranges),
+            vec![0x1000, 0x3000, 0x5FFF]
+        );
     }
 
     #[test]

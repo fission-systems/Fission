@@ -188,6 +188,10 @@ executed natively):
   after a store or call, or it is the high half of a 64-bit multiply or the
   flags of a multiply. Divide, double shift, an unresolved VSP reload or store
   address, and loop states that do not converge truncate the block.
+- A VM exit is a function return only when its `ret` takes the caller's
+  untouched return address. VMProtect also exits to run an instruction natively
+  and re-enters; following that is not implemented, so such a block is
+  truncated (`vm_exit_is_not_a_return`).
 - A virtual jump is followed only when the handler takes its target unchanged
   from the top of the VM stack and its stack effect is known; a call is
   classified only when exactly the target slot is removed.
@@ -287,30 +291,18 @@ the repository and never executed natively:
   `not-packed` / `just-virtualization`, backward on `ultra` / `ultra-10-vms`).
 - On `not-packed/vmptest1.vmp.exe` entry `0x140001000`, `extract_vm_entry`
   resolves `vip=0x140007c17, key=0x140007c17, table=0x140004759,
-  tail=0x140007a74`, and `trace_register_vm_cfg` recovers a **closed 3-block
-  CFG (280 virtual instructions total)**:
-  - `0x140007c17` (95 ins, 65/65 `LoadReg8`/`StoreReg8` 8-byte aligned):
-    `CondBranch` on `(Flags & 0x40) >> 3` -> `[0x140007cdf, 0x140007d6b]`
-  - `0x140007cdf` (70 ins, key reset to `0x140007cdf`): `Exit`
-  - `0x140007d6b` (115 ins, key reset to `0x140007d6b`): `Exit`
-  `analyze_register_vm_handlers` extracts all **16 restored registers** from
-  `vm_exit` (`0x140007081`: `R15`, `RFLAGS`, `R9`, `RCX`, `RSI`, `R8`, `R10`,
-  `R11`, `RAX`, `R12`, `R13`, `RBP`, `RBX`, `RDX`, `R14`, `RDI`), ignoring the
-  overwritten dead pops and excluding `RIP`. `FlagsOf` propagates the real
-  `TF` bit test (`EntryStack[24] & 0x100`) into `0x140007c17`'s `CondBranch`.
-  `lower_lifted_cfg_to_pcode` emits a validated 3-block `PcodeFunction`
-  (**157 ops** total) with forward cross-block VM stack, virtual-register,
-  and loop-header fixed-point propagation, and `render_vm_nir` recovers a
-  structured `if/else` with distinct mapped `RAX` return expressions instead
-  of collapsing to `return 0;`.
-
-  `extract_vm_entry` recovers all **17 entry-stack register slots** (matching
-  `vm_exit`'s 16 live slots plus dead `RCX:+0x60` byte-for-byte, including
-  `RFLAGS:+0x18`), and `lower_lifted_cfg_to_pcode` maps block-0
-  `EntryStack[24]` straight to `rflags`, so `render_vm_nir` emits
-  `if (!(((uchar)((rflags & 256) == 0) << 6) / 8))`.
-  `entry_vsp_offset` propagates forward across agreeing predecessors so
-  `entry_registers` also resolve in post-entry blocks.
+  tail=0x140007a74` and all **17 entry-stack register slots** (including
+  `RFLAGS:+0x18`). `trace_register_vm_cfg` decodes three blocks (280 virtual
+  instructions); the first ends in a `CondBranch` on the trap flag
+  (`EntryStack[24] & 0x100`). **Neither successor is a function return.** Each
+  leaves the VM by `ret` to an address the VM chose: `0x140007d6b` continues at
+  native `0x140007ebe`, which runs `cpuid` and re-enters the VM, and
+  `0x140007cdf` (trap flag set) takes a pushed constant that is not a code
+  address. The unprotected original (`vmptest.exe`) computes
+  `(cpuid(1).ecx >> 28) & 1` without a branch of its own. The lifter therefore
+  truncates both blocks and `lower_lifted_cfg_to_pcode` returns an error.
+  **No protected function has been devirtualized end to end**, and no lifted
+  output is checked by execution.
 - Direct-threaded dispatch discovery (`discover_threaded_dispatch`) and
   loader recognition on the remaining samples:
   - `CodeVirtualizer/4_0_1/dolphin/00-hello_world-A.exe`: `Protected`
@@ -349,8 +341,8 @@ the repository and never executed natively:
     eliminated, while one rare residual `mod=0/1/2` hit remains per binary
     (`0x14000dcf7`, `0x140015456`, `0x14020d027`, `0x1401f2720`, `0x1401f2fcd`,
     `0x14029b347`).
-  - `not-packed/vmptest1.vmp.exe`: unchanged (`256` entries, `3` blocks,
-    `157 ops`, `add_jmp=5`, `rel_threaded=true`).
+  - `not-packed/vmptest1.vmp.exe`: `256` entries, `add_jmp=5`,
+    `rel_threaded=true`.
 
 Limits: across all 11 tested VMP 3.7.2 / 3.12.0 binaries,
 `extract_threaded_vm_entry` honestly reports `unresolved` from the PE entry

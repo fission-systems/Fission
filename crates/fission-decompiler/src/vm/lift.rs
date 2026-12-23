@@ -1680,6 +1680,7 @@ pub fn trace_register_vm_cfg(
             fetch_tail: entry.fetch_tail,
             blocks_traced: entry.blocks_traced,
             ops_inspected: entry.ops_inspected,
+            return_slot: entry.return_slot,
             entry_registers: Vec::new(),
         };
         let stream =
@@ -1831,6 +1832,25 @@ pub fn trace_register_vm_cfg(
                                     value,
                                 });
                             }
+                        }
+                        // A VM also exits to run an instruction natively and
+                        // then re-enters. Only a `ret` that takes the caller's
+                        // untouched return address is the function's return.
+                        let returns = by_addr
+                            .get(&ins.handler)
+                            .and_then(|handler| handler.return_offset)
+                            .is_some_and(|offset| {
+                                let at = machine.vsp.saturating_add(offset);
+                                let from_entry =
+                                    entry_vsp_offset.map(|base| base.saturating_add(at));
+                                let size = if binary.is_64bit { 8 } else { 4 };
+                                from_entry.is_some()
+                                    && from_entry == entry.return_slot
+                                    && machine.read_stack(at, size)
+                                        == StackSym::EntryStack { offset: at, size }
+                            });
+                        if !returns {
+                            machine.failure = Some("vm_exit_is_not_a_return");
                         }
                         terminator = VmBlockTerminator::Exit;
                         break;
@@ -3356,6 +3376,7 @@ mod tests {
                 blocks_traced: 1,
                 ops_inspected: 0,
                 entry_registers: vec![slot(0, rdx), slot(8, rax)],
+                return_slot: None,
             },
             blocks: vec![VmLiftedBlock {
                 start_vip: 0x2000,
@@ -3406,6 +3427,7 @@ mod tests {
                     size: rax.2,
                     stack_offset: 16,
                 }],
+                return_slot: None,
             },
             blocks: vec![VmLiftedBlock {
                 start_vip: 0x2000,

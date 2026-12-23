@@ -192,6 +192,10 @@ pub struct VmRegisterHandlerSemantics {
     pub jump_semantics: Option<VmJumpSemantics>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exit_registers: Vec<VmExitRegSlot>,
+    /// Byte offset from VSP, at entry to an `Exit` handler, of the slot its
+    /// `ret` takes the target from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub blocks_traced: usize,
@@ -1634,6 +1638,7 @@ fn analyze_one_handler(
             operand_transform: None,
             jump_semantics: None,
             exit_registers: Vec::new(),
+            return_offset: None,
             reason: Some(format!(
                 "missing required registers ({}, {}, {}) in language register map",
                 registers.vsp, registers.vip, registers.vreg
@@ -1667,6 +1672,7 @@ fn analyze_one_handler(
                     operand_transform: None,
                     jump_semantics: None,
                     exit_registers: Vec::new(),
+                    return_offset: None,
                     reason: Some(format!("lift failed at {cur_addr:#x}: {reason}")),
                     blocks_traced,
                     ops_inspected,
@@ -1767,12 +1773,16 @@ fn analyze_one_handler(
             } else {
                 Vec::new()
             };
+            let return_offset = (op == VmRegisterHandlerOp::Exit)
+                .then(|| extract_return_offset(&eval))
+                .flatten();
             VmRegisterHandlerSemantics {
                 entry,
                 op: Some(op),
                 operand_transform,
                 jump_semantics,
                 exit_registers,
+                return_offset,
                 reason: None,
                 blocks_traced,
                 ops_inspected,
@@ -1785,12 +1795,23 @@ fn analyze_one_handler(
             operand_transform: None,
             jump_semantics: None,
             exit_registers: Vec::new(),
+            return_offset: None,
             reason: Some(reason),
             blocks_traced,
             ops_inspected,
             hit_dispatch_tail,
         },
     }
+}
+
+fn extract_return_offset(eval: &RegEvaluator<'_>) -> Option<i64> {
+    eval.index.parent_names.iter().find_map(|(key, name)| {
+        if !matches!(name.as_str(), "RIP" | "EIP") {
+            return None;
+        }
+        let (offset, size) = is_mem_from_vsp(eval.values.get(key)?)?;
+        (offset >= 0 && matches!(size, 4 | 8)).then_some(offset)
+    })
 }
 
 fn extract_exit_registers(eval: &RegEvaluator<'_>) -> Vec<VmExitRegSlot> {
