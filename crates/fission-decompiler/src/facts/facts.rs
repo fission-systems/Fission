@@ -841,10 +841,10 @@ fn build_nir_struct_type_hints(binary: &LoadedBinary) -> HashMap<String, NirStru
             blocked_legacy.insert(name.clone());
         }
     }
-    for selected in fkb_aggregates.resolved {
+    for selected in &fkb_aggregates.resolved {
         struct_types
             .entry(selected.hints.name.clone())
-            .or_insert(selected.hints);
+            .or_insert_with(|| selected.hints.clone());
     }
     for record in crate::typedb::aggregate_records() {
         let Some(hint) = crate::typedb::aggregate_hint(record) else {
