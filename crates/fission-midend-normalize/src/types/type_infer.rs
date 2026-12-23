@@ -23,6 +23,7 @@ use super::super::analysis::defuse::{DefinitionDependencyMap, collect_expr_vars}
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
+mod reaching_returns;
 mod return_type;
 
 mod pointer_roles;
@@ -994,6 +995,47 @@ mod tests {
     }
 
     #[test]
+    fn sign_extended_int_parameter_index_stays_an_integer() {
+        // byte = *(base + (long)param_1), base an integer-typed local and
+        // param_1 an `int`: the index of `movsxd`. It is what an
+        // `*(base + (long)(int)param_1)` becomes once the `(int)` is dropped as
+        // redundant, and it must type param_1 the same way: an `int`. Turning it
+        // into a 64-bit pointer would make every existing use read the whole
+        // register instead of the 32-bit argument.
+        let i32_ty = int_ty(32, true);
+        let i64_ty = int_ty(64, true);
+        let body = vec![make_assign(
+            "byte",
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("base".into())),
+                    rhs: Box::new(PreHirExpr::Cast {
+                        ty: i64_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var("param_1".into())),
+                    }),
+                    ty: i64_ty.clone(),
+                }),
+                ty: int_ty(8, false),
+            },
+        )];
+        let mut func = make_func(
+            vec![
+                make_typed_binding("base", i64_ty, NirBindingOrigin::Temp),
+                make_binding("byte"),
+            ],
+            body,
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+        func.params = vec![make_param("param_1", i32_ty.clone())];
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.params[0].ty, i32_ty);
+    }
+
+    #[test]
     fn casted_cursor_load_keeps_parameter_pointer_despite_end_pointer_add() {
         let u8_ty = NirType::Int {
             bits: 8,
@@ -1508,6 +1550,34 @@ mod tests {
         let mut func = join_return_func(u32_ty.clone());
         super::apply_type_inference_pass(&mut func);
         assert_eq!(func.return_type, u32_ty);
+    }
+
+    /// `rax = p2 / 128; rax = (uint)(p1 | 7); rax = (ulong)rax; return rax`: an
+    /// operation cuts its operands to its own width, and widening a register
+    /// in place adds nothing to what it holds.
+    #[test]
+    fn a_32_bit_operation_on_a_wide_register_returns_32_bits() {
+        let [u32_ty, u64_ty] = [32, 64].map(|bits| NirType::Int {
+            bits,
+            signed: false,
+        });
+        let mixed = |ty: &NirType| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(7, u32_ty.clone())),
+            ty: ty.clone(),
+        };
+        let widened = PreHirExpr::Cast {
+            ty: u64_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("rax".to_owned())),
+        };
+        for ty in [&u32_ty, &u64_ty] {
+            let mut func = join_return_func(u64_ty.clone());
+            func.body[1] = make_assign("rax", mixed(ty));
+            func.body.insert(2, make_assign("rax", widened.clone()));
+            super::apply_type_inference_pass(&mut func);
+            assert_eq!(func.return_type, *ty);
+        }
     }
 
     /// A register used as scratch for a 64-bit value and then overwritten by the
@@ -3587,6 +3657,456 @@ mod tests {
             func.return_type, char_ptr,
             "return consensus must prefer pointer over NULL zero constant"
         );
+    }
+
+    /// A function with two value returns, in the given text order.
+    fn two_return_func(first: PreHirExpr, second: PreHirExpr) -> PreHirFunction {
+        let mut func = make_func(
+            vec![make_typed_binding(
+                "x",
+                NirType::Int {
+                    bits: 64,
+                    signed: true,
+                },
+                NirBindingOrigin::Temp,
+            )],
+            vec![PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("cond".into()),
+                then_body: vec![PreHirStmt::Return(Some(first), Default::default())].into(),
+                else_body: vec![PreHirStmt::Return(Some(second), Default::default())].into(),
+            }],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+        func
+    }
+
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    fn cast_to_i32_of_x() -> PreHirExpr {
+        PreHirExpr::Cast {
+            ty: int_ty(32, true),
+            expr: Box::new(PreHirExpr::Var("x".into())),
+        }
+    }
+
+    #[test]
+    fn rederive_return_type_is_independent_of_return_order_for_a_literal() {
+        // `return (int)x` against `return 4294967295`: the literal is the
+        // 64-bit register image of `mov eax, -1`. It must not outvote the cast
+        // by coming first.
+        let literal = || PreHirExpr::Const(4_294_967_295, int_ty(64, false));
+        let mut cast_first = two_return_func(cast_to_i32_of_x(), literal());
+        let mut literal_first = two_return_func(literal(), cast_to_i32_of_x());
+
+        super::apply_type_inference_pass(&mut cast_first);
+        super::apply_type_inference_pass(&mut literal_first);
+
+        assert_eq!(cast_first.return_type, int_ty(32, true));
+        assert_eq!(
+            literal_first.return_type, cast_first.return_type,
+            "the return type must not follow which return is written first"
+        );
+    }
+
+    #[test]
+    fn rederive_return_type_widens_to_hold_a_literal_it_cannot_fit() {
+        // 2^32 does not fit 32 bits in any interpretation, so the cast's width
+        // cannot be kept, in either order.
+        let literal = || PreHirExpr::Const(1 << 32, int_ty(64, false));
+        let mut cast_first = two_return_func(cast_to_i32_of_x(), literal());
+        let mut literal_first = two_return_func(literal(), cast_to_i32_of_x());
+
+        super::apply_type_inference_pass(&mut cast_first);
+        super::apply_type_inference_pass(&mut literal_first);
+
+        assert_eq!(cast_first.return_type, int_ty(64, true));
+        assert_eq!(literal_first.return_type, cast_first.return_type);
+    }
+
+    #[test]
+    fn rederive_return_type_keeps_voting_when_every_return_is_a_literal() {
+        // No non-literal return exists: nothing changes (this is the residual
+        // order dependence the proposal records, not one it fixes).
+        let mut func = two_return_func(
+            PreHirExpr::Const(5, int_ty(32, true)),
+            PreHirExpr::Const(1 << 32, int_ty(64, false)),
+        );
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    fn load_of(ty: NirType) -> PreHirExpr {
+        PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Var("p".into())),
+            ty,
+        }
+    }
+
+    /// The return type of `return first` / `return second`, which must not
+    /// depend on which of the two is written first.
+    fn return_type_in_both_orders(first: PreHirExpr, second: PreHirExpr) -> NirType {
+        let mut forward = two_return_func(first.clone(), second.clone());
+        let mut backward = two_return_func(second, first);
+        super::apply_type_inference_pass(&mut forward);
+        super::apply_type_inference_pass(&mut backward);
+        assert_eq!(forward.return_type, backward.return_type);
+        forward.return_type
+    }
+
+    /// `long long find(..)` returning an element or -1: `mov rax, -1` sets all
+    /// 64 bits, so no narrower type holds it, whereas `mov eax, -1` (the
+    /// register image 4294967295) fits 32 bits.
+    #[test]
+    fn rederive_return_type_does_not_narrow_a_negative_64_bit_literal() {
+        let minus_one = PreHirExpr::Const(-1, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(load_of(int_ty(8, false)), minus_one),
+            int_ty(64, false)
+        );
+        let eax_minus_one = PreHirExpr::Const(4_294_967_295, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(load_of(int_ty(8, false)), eax_minus_one),
+            int_ty(32, false)
+        );
+    }
+
+    #[test]
+    fn rederive_return_type_does_not_hand_back_200_as_a_signed_char() {
+        let two_hundred = PreHirExpr::Const(200, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(load_of(int_ty(8, true)), two_hundred),
+            int_ty(32, true)
+        );
+    }
+
+    #[test]
+    fn rederive_return_type_does_not_call_a_flag_or_minus_one_a_bool() {
+        let flag = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Var("a".into())),
+            rhs: Box::new(PreHirExpr::Var("b".into())),
+            ty: NirType::Bool,
+        };
+        let minus_one = PreHirExpr::Const(-1, int_ty(64, false));
+        assert_eq!(
+            return_type_in_both_orders(flag, minus_one),
+            int_ty(64, false)
+        );
+    }
+
+    /// Among returns that disagree (`uint`, `ulong`) the literal keeps its say:
+    /// dropping it would let the `uint` cut the 64-bit call result.
+    #[test]
+    fn rederive_return_type_keeps_the_literal_vote_among_returns_that_disagree() {
+        let mut func = make_func(
+            vec![],
+            vec![
+                if_c_return(PreHirExpr::Const(0, int_ty(64, false))),
+                if_c_return(PreHirExpr::Cast {
+                    ty: int_ty(32, false),
+                    expr: Box::new(PreHirExpr::Var("y".into())),
+                }),
+                return_expr(u64_call()),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
+    /// Among returns that disagree, a literal that fits 32 bits leaves the
+    /// sub-register choice to the ABI passes: an `int` function with
+    /// `return -5` must not become `uint`.
+    #[test]
+    fn rederive_return_type_leaves_a_sub_register_choice_to_the_abi_passes() {
+        let mut func = make_func(
+            vec![],
+            vec![
+                if_c_return(load_of(int_ty(8, false))),
+                if_c_return(PreHirExpr::Cast {
+                    ty: int_ty(32, false),
+                    expr: Box::new(PreHirExpr::Var("y".into())),
+                }),
+                return_expr(PreHirExpr::Const(4_294_967_291, int_ty(64, false))),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    /// `return x` where `x` is assigned a 64-bit call result on one path that
+    /// returns early and a byte load on the path that reaches this `return`,
+    /// with the early arm written first or last.
+    fn returned_var_two_assignment_func(early_arm_first: bool) -> PreHirFunction {
+        let u8_ty = int_ty(8, false);
+        let call = PreHirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: int_ty(64, false),
+        };
+        let load = PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Var("p".into())),
+            ty: u8_ty.clone(),
+        };
+        let assign = |rhs: PreHirExpr| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("x".into()),
+            rhs,
+            origin: Default::default(),
+        };
+        let ret = |e: PreHirExpr| PreHirStmt::Return(Some(e), Default::default());
+        // A byte-typed computation of x: no cast or load at the top, so it is
+        // no "genuine narrow evidence" by itself.
+        let byte_op_of_x = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: u8_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("x".into())),
+            }),
+            rhs: Box::new(PreHirExpr::Const(1, u8_ty.clone())),
+            ty: u8_ty.clone(),
+        };
+        let early = vec![assign(call), ret(byte_op_of_x)];
+        let late = vec![assign(load), ret(PreHirExpr::Var("x".into()))];
+        let (cond, then_body, rest) = if early_arm_first {
+            (PreHirExpr::Var("c".into()), early, late)
+        } else {
+            (
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Not,
+                    expr: Box::new(PreHirExpr::Var("c".into())),
+                    ty: NirType::Bool,
+                },
+                late,
+                early,
+            )
+        };
+        let mut body = vec![PreHirStmt::If {
+            origin: Default::default(),
+            cond,
+            then_body: then_body.into(),
+            else_body: vec![].into(),
+        }];
+        body.extend(rest);
+        let mut func = make_func(vec![], body, NirType::Unknown);
+        func.is_64bit = true;
+        func
+    }
+
+    #[test]
+    fn rederive_return_type_types_a_returned_var_by_the_assignment_that_reaches_it() {
+        let mut early_first = returned_var_two_assignment_func(true);
+        let mut early_last = returned_var_two_assignment_func(false);
+
+        super::apply_type_inference_pass(&mut early_first);
+        super::apply_type_inference_pass(&mut early_last);
+
+        assert_eq!(
+            early_first.return_type, early_last.return_type,
+            "the return type must not follow which assignment to x is written first"
+        );
+        assert_eq!(early_first.return_type, int_ty(8, false));
+    }
+
+    fn assign_var(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+            origin: Default::default(),
+        }
+    }
+
+    fn return_expr(expr: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Return(Some(expr), Default::default())
+    }
+
+    /// `r = (word)p; [r = last;] return r;` with `p` a pointer and an `int`
+    /// return type.
+    fn returned_pointer_alias_func(last: Option<i64>) -> PreHirFunction {
+        let pointer = NirType::Ptr(Box::new(int_ty(8, false)));
+        let word = |name: &str| make_typed_binding(name, int_ty(64, true), NirBindingOrigin::Temp);
+        let mut body = vec![assign_var(
+            "r",
+            PreHirExpr::Cast {
+                ty: int_ty(64, true),
+                expr: Box::new(PreHirExpr::Var("p".into())),
+            },
+        )];
+        body.extend(last.map(|value| assign_var("r", PreHirExpr::Const(value, int_ty(32, true)))));
+        body.push(return_expr(PreHirExpr::Var("r".into())));
+        let locals = vec![
+            make_typed_binding("p", pointer, NirBindingOrigin::Temp),
+            word("r"),
+        ];
+        let mut func = make_func(locals, body, int_ty(32, true));
+        func.is_64bit = true;
+        func
+    }
+
+    #[test]
+    fn a_pointer_overwritten_by_a_literal_is_not_the_return_type() {
+        // Two variables merged into one keep the first one's assignment, which
+        // the return no longer reads.
+        for (last, returns_pointer) in [(None, true), (Some(0), true), (Some(-1), false)] {
+            let mut func = returned_pointer_alias_func(last);
+            super::apply_type_inference_pass(&mut func);
+            assert_eq!(
+                matches!(func.return_type, NirType::Ptr(_)),
+                returns_pointer,
+                "last assignment {last:?}: {:?}",
+                func.return_type
+            );
+        }
+    }
+
+    #[test]
+    fn rederive_return_type_reads_a_variable_reached_only_by_a_literal_as_that_literal() {
+        // r = 4294967295; if (c) return r; r = f(); return (int)x;
+        // The first `return r` returns the literal (the register image of
+        // `mov eax, -1`), however `r` is typed elsewhere: it constrains the
+        // return type and does not outvote the cast by coming first.
+        let mut func = make_func(
+            vec![],
+            vec![
+                assign_var("r", PreHirExpr::Const(4_294_967_295, int_ty(64, false))),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".into()),
+                    then_body: vec![return_expr(PreHirExpr::Var("r".into()))].into(),
+                    else_body: vec![].into(),
+                },
+                assign_var(
+                    "r",
+                    PreHirExpr::Cast {
+                        ty: int_ty(32, true),
+                        expr: Box::new(PreHirExpr::Var("y".into())),
+                    },
+                ),
+                return_expr(cast_to_i32_of_x()),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    /// `rederive_return_type` alone on `func` (the later narrowing passes of
+    /// the type pass can repair a small body that a real one does not).
+    fn rederive_only(func: &mut PreHirFunction) {
+        let mut defs = HashMap::default();
+        super::scan_def_types(&func.body, &mut defs);
+        let known = super::collect_known_binding_types(func);
+        super::return_type::rederive_return_type(
+            &mut func.return_type,
+            &func.surface_return_type_name,
+            &func.body,
+            &defs,
+            &known,
+        );
+    }
+
+    fn u64_call() -> PreHirExpr {
+        PreHirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: int_ty(64, false),
+        }
+    }
+
+    fn if_c_return(expr: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var("c".into()),
+            then_body: vec![return_expr(expr)].into(),
+            else_body: vec![].into(),
+        }
+    }
+
+    #[test]
+    fn rederive_return_type_sees_through_a_zero_extending_self_view() {
+        // r = 4294967295; if (c) return r; r = f();
+        // v = (int)x - 3; v = (ulong)v; return v;
+        // The view is the zero-extension of a 32-bit register write; the value
+        // returned is the 32-bit one, and `return r` returns a literal.
+        let mut func = make_func(
+            vec![],
+            vec![
+                assign_var("r", PreHirExpr::Const(4_294_967_295, int_ty(64, false))),
+                if_c_return(PreHirExpr::Var("r".into())),
+                assign_var("r", u64_call()),
+                assign_var(
+                    "v",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Sub,
+                        lhs: Box::new(cast_to_i32_of_x()),
+                        rhs: Box::new(PreHirExpr::Const(3, int_ty(32, false))),
+                        ty: int_ty(32, true),
+                    },
+                ),
+                assign_var(
+                    "v",
+                    PreHirExpr::Cast {
+                        ty: int_ty(64, false),
+                        expr: Box::new(PreHirExpr::Var("v".into())),
+                    },
+                ),
+                return_expr(PreHirExpr::Var("v".into())),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+
+        rederive_only(&mut func);
+
+        assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    #[test]
+    fn rederive_return_type_keeps_the_first_definition_reading_where_it_agrees() {
+        // x = a != b; if (c) return x; x = f(); return x;
+        // Typed by its first assignment, every return votes `bool`: no order
+        // dependence to remove, so the reaching reading (`bool`, `ulong`) is
+        // not used and the answer stays `bool`.
+        let mut func = make_func(
+            vec![],
+            vec![
+                assign_var(
+                    "x",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Ne,
+                        lhs: Box::new(PreHirExpr::Var("a".into())),
+                        rhs: Box::new(PreHirExpr::Var("b".into())),
+                        ty: NirType::Bool,
+                    },
+                ),
+                if_c_return(PreHirExpr::Var("x".into())),
+                assign_var("x", u64_call()),
+                return_expr(PreHirExpr::Var("x".into())),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+
+        rederive_only(&mut func);
+
+        assert_eq!(func.return_type, NirType::Bool);
     }
 
     #[test]

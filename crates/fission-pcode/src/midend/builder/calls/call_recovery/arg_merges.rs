@@ -1,5 +1,6 @@
 use super::super::state::CallArgumentMergePlan;
 use super::*;
+use crate::midend::builder::merge_selects::MergeSelect;
 
 impl<'a> PreviewBuilder<'a> {
     /// Group the writes that reach an exact call's argument register
@@ -459,6 +460,10 @@ impl<'a> PreviewBuilder<'a> {
             };
             let branch_value = lower_def(self, branch_def)?;
             let arm_value = lower_def(self, arm_def)?;
+            let incoming = vec![
+                (branch_idx, branch_value.clone()),
+                (arm_idx, arm_value.clone()),
+            ];
             let (then_expr, else_expr) = if arm_on_true {
                 (arm_value, branch_value)
             } else {
@@ -472,12 +477,20 @@ impl<'a> PreviewBuilder<'a> {
                 .get(arm_def.op_idx)?
                 .output
                 .clone()?;
-            return Some(PreHirExpr::Select {
-                cond: Box::new(cond),
-                then_expr: Box::new(then_expr),
-                else_expr: Box::new(else_expr),
-                ty: type_from_size(def_out.size, false),
-            });
+            let ty = type_from_size(def_out.size, false);
+            let select = MergeSelect {
+                name: String::new(),
+                storage: def_out,
+                branch: branch_idx,
+                incoming,
+                select: PreHirExpr::Select {
+                    cond: Box::new(cond),
+                    then_expr: Box::new(then_expr),
+                    else_expr: Box::new(else_expr),
+                    ty,
+                },
+            };
+            return Some(self.inline_select_value(call_block_idx, select));
         }
         None
     }

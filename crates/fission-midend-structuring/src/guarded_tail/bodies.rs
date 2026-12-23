@@ -1339,6 +1339,25 @@ pub fn verify_guarded_tail_trial(
     }
 }
 
+/// Whether a jump still targets the join once the guard at `idx` is promoted.
+fn join_keeps_other_entries(
+    body: &[PreHirStmt],
+    idx: usize,
+    trial: &GuardedTailTrial,
+    rewritten_middle: &[PreHirStmt],
+) -> bool {
+    let join = &trial.witness.target_label;
+    let redirected = (trial.witness.external_redirects.iter())
+        .filter(|(_, to)| to == join)
+        .map(|(from, _)| from);
+    let labels: Vec<&String> = redirected.chain([join]).collect();
+    let after = body.get(trial.witness.label_idx + 1..).unwrap_or_default();
+    (body[..idx].iter().chain(after).chain(rewritten_middle)).any(|stmt| {
+        (labels.iter())
+            .any(|label| crate::guarded_tail::pure_hir::stmt_contains_goto_label(stmt, label) > 0)
+    })
+}
+
 pub fn build_guarded_tail_execution_plan(
     host: &mut impl StructuringHost,
     body: &[PreHirStmt],
@@ -1362,6 +1381,7 @@ pub fn build_guarded_tail_execution_plan(
         exported_bindings.clear();
     }
     let mut obsolete_defs = Vec::new();
+    let is_entered_elsewhere = join_keeps_other_entries(body, idx, trial, &rewritten_middle);
 
     for binding_idx in 0..exported_bindings.len() {
         let binding_name = exported_bindings[binding_idx].binding_name.clone();
@@ -1404,8 +1424,14 @@ pub fn build_guarded_tail_execution_plan(
             return Err(GuardedTailExecutionRejection::ReplacementIncomplete);
         };
 
-        let ty = expr_type(&replacement_source);
-        let replacement_target = host.alloc_temp_binding(ty, Some(NirBindingOrigin::TempPreserved));
+        // A jump that still enters at the join brings the value under the
+        // binding's own name, so the reads behind the join keep it.
+        let replacement_target = if is_entered_elsewhere {
+            binding_name.clone()
+        } else {
+            let ty = expr_type(&replacement_source);
+            host.alloc_temp_binding(ty, Some(NirBindingOrigin::TempPreserved))
+        };
         host.bump_structuring_counter(
             StructuringCounter::guarded_tail_replacement_plan_merge_created_count,
             (1) as usize,
@@ -1448,11 +1474,14 @@ pub fn execute_guarded_tail_plan(
             lhs: PreHirLValue::Var(merge.replacement_target.clone()),
             rhs: merge.then_value.clone(),
         });
-        else_body.push(PreHirStmt::Assign {
-            origin: Default::default(),
-            lhs: PreHirLValue::Var(merge.replacement_target.clone()),
-            rhs: merge.else_value.clone(),
-        });
+        // Past the guard the binding still has its value.
+        if merge.replacement_target != merge.binding_name {
+            else_body.push(PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var(merge.replacement_target.clone()),
+                rhs: merge.else_value.clone(),
+            });
+        }
     }
     let replacement = PreHirStmt::If {
         // The guard being promoted is the `if` at `idx`; its test is the same.

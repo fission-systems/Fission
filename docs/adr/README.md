@@ -41,5 +41,6 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0035](0035-ssa-analyses-crate-extraction.md) | Scalar SSA construction and the analyses over the SSA form move from `fission-pcode`'s builder to `fission-midend-ssa`, which cannot see `PreviewBuilder`; byte-identical output; the `PreviewBuilder` cluster stays (Proposed, 2026-12-21) |
 | [0036](0036-extended-pcode-operations.md) | Fission extends p-code with a small set of its own pure operations (lanes, bit reversal, carry-less product), defined once in `fission-pcode-ir`; Hexagon is the first specification on it (Proposed, 2026-12-22) |
 | [0037](0037-experimental-llvm-ir-output.md) | Experimental textual LLVM IR output target: syntax-only view of the final HIR tree, no libLLVM link, `llvm-as`/`opt -passes=verify` only as external oracles (Accepted 2026-12-21; experimental) |
+| [0038](0038-one-structurer-architecture.md) | One structurer: FCS as View, Partition, Plan, Emit, Check; every block placed once and every CFG edge realized once; regions instead of one flat plan; several search strategies over one certificate grammar and checker; no decline; roadmap P0-P7 and the conditions for removing the existing drivers (Accepted 2026-12-22) |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.

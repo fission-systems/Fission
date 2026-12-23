@@ -353,6 +353,9 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) failed_loop_subgraphs: HashSet<(usize, usize)>,
     pub(crate) lower_varnode_cache: BuilderCacheMap<(Option<LoweringSite>, VarnodeKey), PreHirExpr>,
     pub(crate) structured_body: Option<Vec<PreHirStmt>>,
+    /// Whether the cleanup after normalize may still move `structured_body`'s
+    /// blocks.
+    pub(crate) block_layout: fission_midend_structuring::cleanup::BlockLayout,
     /// `options` is fixed for the builder's lifetime, so the `RegisterNamer`
     /// it derives from (including a `sla_map` clone) only needs building
     /// once instead of on every `register_namer()` call — that call is on

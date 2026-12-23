@@ -91,7 +91,7 @@ use fission_midend_core::ir::SsaStorageKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `(block, op, space, offset, size)` of the read that took the fallback.
-type JoinReadKey = (usize, usize, u64, u64, u32);
+pub(super) type JoinReadKey = (usize, usize, u64, u64, u32);
 
 #[derive(Debug, Clone)]
 pub(super) struct JoinWebRead {
@@ -231,6 +231,31 @@ pub(super) struct JoinWebState {
     pub(super) repair: Option<JoinWebSeed>,
     /// Rebuild only: the seed this builder was created with.
     pub(super) seed: Option<std::rc::Rc<JoinWebSeed>>,
+    /// Rebuild only: the edge copies the first lowering was missing (see
+    /// `split_joins.rs`).
+    pub(super) edge_copies: std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>,
+    /// The name each temporary renamed after the lowering has now. The blocks
+    /// and the definitions were lowered under the old one.
+    pub(super) renamed_temps: BTreeMap<String, String>,
+    /// The selects emitted at the head of a merge (see `merge_selects.rs`).
+    pub(super) merge_selects: std::collections::BTreeMap<
+        super::merge_selects::MergeKey,
+        super::merge_selects::MergeSelect,
+    >,
+    /// The selects lowered into an expression (see `inline_selects.rs`).
+    pub(super) inline_selects: std::collections::BTreeMap<
+        super::merge_selects::MergeKey,
+        Vec<super::merge_selects::MergeSelect>,
+    >,
+    /// Rebuild only: what replaces those that do not hold where they are read.
+    pub(super) select_repairs: std::rc::Rc<super::merge_selects::SelectRepairs>,
+    /// The register reads that came out as a name (see `stale_reads.rs`).
+    pub(super) named_reads: super::stale_reads::NamedReads,
+    /// The p-code block whose own return value is being lowered for a `return`
+    /// that it shares.
+    pub(super) returned_from: Option<usize>,
+    /// Rebuild only: what those of them read whose name had lost the value.
+    pub(super) stale_reads: std::rc::Rc<super::stale_reads::StaleReadRepairs>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// The build is a pre-pass whose result is read for call arity and
@@ -1503,14 +1528,14 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
                     let reads = self.mask(&[cond]);
                     let head = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, head, Some(next), Some(head));
-                    self.nodes[head].succs = vec![entry, next];
+                    self.nodes[head].succs = after_test(cond, entry, next);
                     head
                 }
                 PreHirStmt::DoWhile { body, cond, .. } => {
                     let reads = self.mask(&[cond]);
                     let test = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, test, Some(next), Some(test));
-                    self.nodes[test].succs = vec![entry, next];
+                    self.nodes[test].succs = after_test(cond, entry, next);
                     entry
                 }
                 PreHirStmt::For {
@@ -1627,18 +1652,55 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
             }
         }
     }
-    let mut reached = vec![false; cfg.nodes.len()];
-    let mut stack = vec![entry];
-    while let Some(node) = stack.pop() {
-        if std::mem::replace(&mut reached[node], true) {
-            continue;
-        }
-        stack.extend(cfg.nodes[node].succs.iter().copied());
-    }
+    let reached = reached_from(entry, cfg.nodes.len(), |node| &cfg.nodes[node].succs);
     cfg.nodes
         .iter()
         .enumerate()
         .any(|(index, node)| reached[index] && node.reads & !assigned_in[index] != 0)
+}
+
+/// Where a loop goes from its test: `while (1)` is left by a jump only.
+fn after_test(cond: &PreHirExpr, body: usize, next: usize) -> Vec<usize> {
+    match cond {
+        PreHirExpr::Const(value, _) if *value != 0 => vec![body],
+        _ => vec![body, next],
+    }
+}
+
+/// Which of `count` nodes `entry` leads to.
+fn reached_from<'c>(entry: usize, count: usize, succs: impl Fn(usize) -> &'c [usize]) -> Vec<bool> {
+    let mut reached = vec![false; count];
+    let mut stack = vec![entry];
+    while let Some(node) = stack.pop() {
+        if !std::mem::replace(&mut reached[node], true) {
+            stack.extend(succs(node));
+        }
+    }
+    reached
+}
+
+/// The work a rebuild may use: what the first lowering left. The outer `None`
+/// means that a rebuild cannot fit in it and must not start, the inner one
+/// that nothing is metered.
+fn rebuild_meter(
+    meter: Option<&fission_core::work_budget::WorkMeter>,
+    used_before: u64,
+) -> Option<Option<fission_core::work_budget::WorkMeter>> {
+    let Some(meter) = meter else {
+        return Some(None);
+    };
+    let used = meter.usage().nir_build;
+    let headroom = meter.limits().nir_build.saturating_sub(used);
+    if meter.exhausted().is_some() || headroom < used.saturating_sub(used_before) {
+        return None;
+    }
+    Some(Some(fission_core::work_budget::WorkMeter::new(
+        fission_core::work_budget::StageWorkLimits {
+            nir_build: headroom,
+            normalize: u64::MAX,
+            render: u64::MAX,
+        },
+    )))
 }
 
 /// Whether two register storages share a byte.
@@ -1961,6 +2023,7 @@ thread_local! {
 ///   do depend on the names of web storage, so `prepare_join_web_emission`
 ///   declines the rebuild when such a block touches a web's storage or its
 ///   snapshot condition names a variable of one (`prepare#6`).
+#[derive(Clone)]
 pub(super) struct JoinWebCheckpoint<'a> {
     pub(super) builder: PreviewBuilder<'a>,
     pub(super) origins: HashMap<String, (u64, u32)>,
@@ -2020,6 +2083,104 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The join webs `first` found, for a rebuild that replaces it.
+    fn carry_join_web_counts(&mut self, first: &Self) {
+        let carried = &first.telemetry.materialization;
+        let join = &mut self.telemetry.materialization;
+        join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
+        join.join_web_inconsistent_function_count = carried.join_web_inconsistent_function_count;
+        join.join_web_declined_cfg_mismatch_count = carried.join_web_declined_cfg_mismatch_count;
+        join.join_web_declined_entry_value_count = carried.join_web_declined_entry_value_count;
+        join.join_web_declined_partial_width_count = carried.join_web_declined_partial_width_count;
+        join.join_web_declined_guarded_write_count = carried.join_web_declined_guarded_write_count;
+        join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
+        join.join_web_declined_excluded_register_count =
+            carried.join_web_declined_excluded_register_count;
+        join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
+        join.join_web_repaired_count = carried.join_web_repaired_count;
+        join.join_web_declined_validation_count = carried.join_web_declined_validation_count;
+        join.join_web_offsite_change_count = carried.join_web_offsite_change_count;
+        join.join_web_declined_reevaluation_count = carried.join_web_declined_reevaluation_count;
+        join.join_web_declined_budget_count = carried.join_web_declined_budget_count;
+        join.join_web_repaired_function_count = carried.join_web_repaired_function_count;
+    }
+
+    /// Build the function body, name its join webs, and then give what still
+    /// reaches a merge under no name, or under a choice that does not hold
+    /// there, its value on the edges (`split_joins.rs`).
+    pub(in crate::midend) fn build_hir(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        if self.join_web.repair_disabled {
+            return self.build_hir_pass(name, address);
+        }
+        let parent = take_register_origins();
+        let meter = fission_core::work_budget::current_work_meter();
+        let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
+        let mut checkpoint = None;
+        let built = self.build_hir_with_join_webs(name, address, &mut checkpoint);
+        let mut origins = take_register_origins();
+        let rebuilt = match &built {
+            Ok(first) if checkpoint.is_some() || !self.join_web.named_reads.is_empty() => {
+                rebuild_meter(meter.as_ref(), used_before).and_then(|scratch| {
+                    self.rebuild_split_joins_within(
+                        scratch,
+                        address,
+                        first,
+                        checkpoint,
+                        wave_before,
+                    )
+                })
+            }
+            _ => None,
+        };
+        let built = match rebuilt {
+            Some((mut fresh, second)) => {
+                origins = take_register_origins();
+                fresh.carry_join_web_counts(self);
+                *self = fresh;
+                Ok(second)
+            }
+            None => built,
+        };
+        take_register_origins();
+        for (name, origin) in parent.into_iter().chain(origins) {
+            record_register_origin(&name, origin.0, origin.1);
+        }
+        built
+    }
+
+    /// [`Self::rebuild_with_split_join_copies`] in a budget of its own. The
+    /// per-thread channels a lowering fills are as `first` left them if it is
+    /// discarded, but for the register origins.
+    fn rebuild_split_joins_within(
+        &self,
+        scratch: Option<fission_core::work_budget::WorkMeter>,
+        address: u64,
+        first: &PreHirFunction,
+        checkpoint: Option<JoinWebCheckpoint<'a>>,
+        wave_before: NirBuildStats,
+    ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
+        use fission_midend_core::{operand_metatypes, wave_stats};
+        let metatype_names = operand_metatypes::snapshot_operand_metatype_names();
+        let wave = wave_stats::snapshot_normalize_wave_stats();
+        wave_stats::set_normalize_wave_stats(wave_before);
+        let rebuild = || self.rebuild_with_split_join_copies(address, first, checkpoint);
+        let rebuilt = match &scratch {
+            Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
+                .filter(|_| scratch.exhausted().is_none()),
+            None => rebuild(),
+        };
+        if rebuilt.is_none() {
+            operand_metatypes::set_operand_metatype_names(metatype_names);
+            wave_stats::set_normalize_wave_stats(wave);
+        }
+        rebuilt
+    }
+
     /// Build the function body, then rebuild it once when a join web was found
     /// whose last writes were emitted under another name than its readers. The
     /// rebuild names each web with one fresh name and is kept only if every
@@ -2029,14 +2190,12 @@ impl<'a> PreviewBuilder<'a> {
     /// to the budget the first lowering left, and a skipped, failed or
     /// over-budget rebuild leaves the function's budget exactly as the first
     /// lowering did.
-    pub(in crate::midend) fn build_hir(
+    pub(super) fn build_hir_with_join_webs(
         &mut self,
         name: &str,
         address: u64,
+        last_checkpoint: &mut Option<JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        if self.join_web.repair_disabled {
-            return self.build_hir_pass(name, address);
-        }
         let parent = take_register_origins();
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
@@ -2074,38 +2233,24 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             None
         }) else {
+            // No web to rename.
             restore(&parent, first_origins);
+            *last_checkpoint = checkpoint;
             return first;
         };
         let webs = seed.webs.len();
-        // The work the rebuild may use: what the first lowering left. A
-        // rebuild that cannot fit in it is not started.
-        let scratch = match &meter {
-            None => None,
-            Some(meter) => {
-                let limits = meter.limits();
-                let used = meter.usage().nir_build;
-                let headroom = limits.nir_build.saturating_sub(used);
-                if meter.exhausted().is_some() || headroom < used.saturating_sub(used_before) {
-                    restore(&parent, first_origins);
-                    self.telemetry
-                        .materialization
-                        .join_web_declined_budget_count += webs;
-                    if join_web_diag_enabled() {
-                        eprintln!("[JOINWEB] join-web-skipped fn=0x{address:x} budget");
-                    }
-                    return first;
-                }
-                Some(fission_core::work_budget::WorkMeter::new(
-                    fission_core::work_budget::StageWorkLimits {
-                        nir_build: headroom,
-                        normalize: u64::MAX,
-                        render: u64::MAX,
-                    },
-                ))
+        let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
+            restore(&parent, first_origins);
+            self.telemetry
+                .materialization
+                .join_web_declined_budget_count += webs;
+            if join_web_diag_enabled() {
+                eprintln!("[JOINWEB] join-web-skipped fn=0x{address:x} budget");
             }
+            return first;
         };
         let seed = std::rc::Rc::new(seed);
+        *last_checkpoint = checkpoint.clone();
         let mut rebuild = || {
             fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before.clone());
             let (mut fresh, resumed) = match checkpoint.take() {
@@ -2219,23 +2364,12 @@ impl<'a> PreviewBuilder<'a> {
             (Ok(()), Ok(hir)) => {
                 let mut fresh = fresh;
                 restore(&parent, second_origins);
-                let carried = self.telemetry.materialization.clone();
+                if let Some(checkpoint) = last_checkpoint {
+                    checkpoint.builder.join_web.aborted = Default::default();
+                    checkpoint.builder.join_web.seed = Some(seed);
+                }
+                fresh.carry_join_web_counts(self);
                 let join = &mut fresh.telemetry.materialization;
-                join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
-                join.join_web_inconsistent_function_count =
-                    carried.join_web_inconsistent_function_count;
-                join.join_web_declined_cfg_mismatch_count =
-                    carried.join_web_declined_cfg_mismatch_count;
-                join.join_web_declined_entry_value_count =
-                    carried.join_web_declined_entry_value_count;
-                join.join_web_declined_partial_width_count =
-                    carried.join_web_declined_partial_width_count;
-                join.join_web_declined_guarded_write_count =
-                    carried.join_web_declined_guarded_write_count;
-                join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
-                join.join_web_declined_excluded_register_count =
-                    carried.join_web_declined_excluded_register_count;
-                join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
                 join.join_web_repaired_count += webs;
                 join.join_web_repaired_function_count += 1;
                 if join_web_diag_enabled() {

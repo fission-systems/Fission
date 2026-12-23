@@ -3,13 +3,7 @@ use super::utils::stmt_assigns_var;
 use crate::HashSet;
 use crate::prelude::*;
 
-/// Simplifies a series of conditionally executed statements (Ghidra's ActionConditionalExe equivalent).
-/// Merges sequential sibling Ifs with identical conditions, and uses path-sensitive propagation
-/// to fold nested redundant If statement hierarchies.
-///
-/// `address_taken` must be the set for the whole function, not for `stmts`: the
-/// cleanup driver runs this on every nested list before the top one, and a
-/// `p = &a` outside a loop is what makes `*p = 0` inside it write `a`.
+/// Whether an `if` is `stmt` or nested in it: without one, nothing folds.
 fn stmt_contains_if(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::If { .. } => true,
@@ -31,6 +25,15 @@ fn stmt_contains_if(stmt: &PreHirStmt) -> bool {
     }
 }
 
+/// Simplifies a series of conditionally executed statements (Ghidra's ActionConditionalExe equivalent).
+/// Merges sequential sibling Ifs with identical conditions, and uses path-sensitive propagation
+/// to fold nested redundant If statement hierarchies.
+///
+/// `address_taken` names what memory writes and calls may change: locals whose
+/// address is taken, and file-scope storage (`if (g) { f(); if (g) .. }` tests
+/// `g` twice). It must be the set for the whole function, not for `stmts`: the
+/// cleanup driver runs this on every nested list before the top one, and a
+/// `p = &a` outside a loop is what makes `*p = 0` inside it write `a`.
 pub fn apply_condexe_folding_pass(
     stmts: &mut Vec<PreHirStmt>,
     address_taken: &HashSet<String>,
@@ -919,9 +922,11 @@ fn invalidate_assigned_vars(
 /// Returns `true` if any transformation was applied.
 pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut changed = false;
+    // A diamond on file-scope storage writes it for the callers too.
+    let globals = crate::pipeline::global_storage_names();
 
     for _ in 0..8 {
-        let mut address_taken = HashSet::default();
+        let mut address_taken: HashSet<String> = globals.iter().cloned().collect();
         collect_address_taken_in_stmts(stmts, &mut address_taken);
         let pass_changed = iblock_phi_pass(stmts, &address_taken, true);
         if !pass_changed {

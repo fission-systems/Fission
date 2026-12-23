@@ -430,7 +430,7 @@ impl<'a> PreviewBuilder<'a> {
                 );
             }
         }
-        let b = Self {
+        let mut b = Self {
             pcode,
             options,
             binary,
@@ -551,6 +551,7 @@ impl<'a> PreviewBuilder<'a> {
             failed_loop_subgraphs: HashSet::default(),
             lower_varnode_cache: Default::default(),
             structured_body: None,
+            block_layout: Default::default(),
             // The namer built above from the same `options`; the lazy cache
             // would build an identical one on first use.
             register_namer_cache: std::cell::OnceCell::from(register_namer),
@@ -571,7 +572,6 @@ impl<'a> PreviewBuilder<'a> {
             explicit_def_sites: None,
             diamond_select_depth: 0,
         };
-        let mut b = b;
         // Before any isolated builder is forked from this one: each fork
         // allocates temps from the shared counter, so a name first handed
         // out inside a fork can be handed out again by its sibling.

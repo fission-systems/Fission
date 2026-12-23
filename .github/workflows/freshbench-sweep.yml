@@ -10,13 +10,31 @@ on:
         required: false
         type: number
         default: 56
+      structuring_arm:
+        description: "Research arm of the experimental FCS structuring driver (default: none, the shipped output)"
+        required: false
+        type: choice
+        default: default
+        options:
+          - default
+          - fcs-candidate
+          - fcs-ties
+          - oracle
+          - fcs-forced
+      compare_run:
+        description: "Compare with this sweep run's freshbench-runs instead of the last passing main sweep (a run id)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: freshbench-full-${{ github.ref }}
+  # Per arm: a second dispatch on one ref would otherwise replace the first
+  # one's pending run.
+  group: freshbench-full-${{ github.ref }}-${{ inputs.structuring_arm || 'default' }}
   cancel-in-progress: false
 
 jobs:
@@ -25,6 +43,8 @@ jobs:
     with:
       # A dispatch input reaches the call as a string; a schedule has none.
       shards: ${{ fromJSON(inputs.shards || '56') }}
+      structuring_arm: ${{ inputs.structuring_arm || 'default' }}
+      compare_run: ${{ inputs.compare_run || '' }}
       # The nightly starts every shard at once. A dispatch, usually on a branch
       # in working hours, leaves runners for pull requests: the organization
       # has 60, and dispatched sweeps held 17% of them while required Fast Gate

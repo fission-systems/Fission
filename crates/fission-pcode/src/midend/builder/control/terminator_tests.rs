@@ -3314,6 +3314,88 @@ fn compare_operand_overwritten_before_the_branch_is_read_from_the_flags() {
     );
 }
 
+/// `test dl, 1; mov dl, 1; jne`: the flag describes the old `dl`.
+fn test_then_overwrite_cond(overwrite_dl: bool) -> PreHirExpr {
+    let (dl, masked) = (reg(0x10, 1), uniq(0x81c00, 1));
+    let (zf, taken) = (reg(0x206, 1), uniq(0x25a00, 1));
+    let one = || Varnode::constant(1, 1);
+    let zero = Varnode::constant(0, 1);
+    let mask = vec![dl.clone(), one()];
+    let mut ops = vec![
+        pop(0, 0x1000, PcodeOpcode::IntAnd, Some(masked.clone()), mask),
+        pop(
+            1,
+            0x1000,
+            PcodeOpcode::IntEqual,
+            Some(zf.clone()),
+            vec![masked, zero],
+        ),
+    ];
+    if overwrite_dl {
+        ops.push(pop(2, 0x1003, PcodeOpcode::Copy, Some(dl), vec![one()]));
+    }
+    let target = Varnode::constant(0x2000, 8);
+    ops.extend([
+        pop(
+            3,
+            0x1006,
+            PcodeOpcode::BoolNegate,
+            Some(taken.clone()),
+            vec![zf],
+        ),
+        pop(4, 0x1006, PcodeOpcode::CBranch, None, vec![target, taken]),
+    ]);
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            block(0, 0x1000, vec![1, 2], ops),
+            block(1, 0x1008, Vec::new(), Vec::new()),
+            block(2, 0x2000, Vec::new(), Vec::new()),
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_cbranch_condition_for_block(0)
+        .expect("lower test-then-overwrite branch condition")
+        .1
+}
+
+#[test]
+fn tested_value_overwritten_before_the_branch_is_read_from_the_flags() {
+    let names_the_operand = |cond: &PreHirExpr| {
+        matches!(
+            cond,
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                ..
+            }
+        )
+    };
+    assert!(
+        names_the_operand(&test_then_overwrite_cond(false)),
+        "an intact test must still recover `(dl & 1) != 0`"
+    );
+    // `dl` is rewritten before the jump: the name would hold the new value.
+    let cond = test_then_overwrite_cond(true);
+    assert!(
+        !names_the_operand(&cond),
+        "the branch names `dl` after `mov dl, 1`: {cond:?}"
+    );
+}
+
 /// The x86-32 shape of the same loop (#1976): the copy of the load is the
 /// register's latest write, with no widening view after it.
 #[test]

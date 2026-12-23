@@ -5,7 +5,7 @@
 //! the parent pass's definition map and binding resolver rather than creating
 //! a second type-flow representation.
 
-use super::{DefEntry, infer_type_for_binding};
+use super::{DefEntry, infer_type_for_binding, reaching_returns};
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
@@ -33,18 +33,89 @@ pub(super) fn rederive_return_type(
         return;
     }
     // Collect ALL non-Unknown return candidates across the whole body.
-    let mut candidates: Vec<NirType> = Vec::new();
-    collect_return_types(body, defs, known_binding_types, &mut candidates);
+    let mut all: Vec<ReturnCandidate> = Vec::new();
+    let reaching = reaching_return_types(body, defs, known_binding_types);
+    collect_return_types(body, defs, known_binding_types, &reaching, &mut all);
 
-    if candidates.is_empty() {
-        return;
+    let others: Vec<NirType> = all
+        .iter()
+        .filter(|c| c.literal.is_none())
+        .map(|c| c.ty.clone())
+        .collect();
+    let literals: Vec<ReturnLiteral> = all.iter().filter_map(|c| c.literal).collect();
+    let consensus =
+        |candidates: &[NirType]| return_consensus(candidates, body, defs, known_binding_types);
+
+    // A literal constrains the return type but does not vote for it, as long
+    // as the other returns settle the type on their own: otherwise the choice
+    // among `return (int)x` and `return 4294967295` would follow which of the
+    // two happens to come first in the text. The chosen integer type must then
+    // hold every literal.
+    if settles_without_literals(&others) {
+        let chosen = consensus(&others);
+        let literals_fit_kind = match &chosen {
+            NirType::Int { .. } | NirType::Ptr(_) => true,
+            // `return flag` against `return -1`: a `bool` holds 0 and 1 only.
+            NirType::Bool => literals.iter().all(|l| matches!(l.value, 0 | 1)),
+            _ => literals.is_empty(),
+        };
+        if literals_fit_kind {
+            *return_type = widen_to_hold_literals(chosen, &literals);
+            return;
+        }
     }
 
+    // Otherwise every return votes, the literals included. Among others that
+    // disagree (`uint` and `ulong`) a literal written first still decides, and
+    // a list of literals alone keeps voting as it always did.
+    if all.is_empty() {
+        return;
+    }
+    let every: Vec<NirType> = all.iter().map(|c| c.ty.clone()).collect();
+    let chosen = consensus(&every);
+    if others.is_empty() {
+        *return_type = chosen;
+        return;
+    }
+    // Only a literal that needs more than 32 bits widens here. Raising a
+    // sub-register choice to 32 bits is the ABI passes' work, which also pick
+    // its signedness: widening `uchar` for `mov eax, -5` would make an `int`
+    // function `uint`.
+    let wide: Vec<ReturnLiteral> = literals
+        .into_iter()
+        .filter(|literal| !literal.fits(32, false))
+        .collect();
+    *return_type = widen_to_hold_literals(chosen, &wide);
+}
+
+/// Whether `candidates` name one type whatever order they come in: they all
+/// agree, one is a pointer, or the integers among them agree.
+fn settles_without_literals(candidates: &[NirType]) -> bool {
+    let Some(first) = candidates.first() else {
+        return false;
+    };
+    if candidates.iter().all(|t| t == first)
+        || candidates.iter().any(|t| matches!(t, NirType::Ptr(_)))
+    {
+        return true;
+    }
+    let mut ints = candidates
+        .iter()
+        .filter(|t| matches!(t, NirType::Int { .. }));
+    ints.next()
+        .is_some_and(|int| ints.all(|other| other == int))
+}
+
+/// The return type a non-empty candidate list names.
+fn return_consensus(
+    candidates: &[NirType],
+    body: &[PreHirStmt],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> NirType {
     // Consensus: if all agree, use that type.
     if candidates.iter().all(|t| t == &candidates[0]) {
-        *return_type =
-            widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
-        return;
+        return widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
     }
 
     // If there are pointer candidates, prefer Ptr over Int/Bool for disagreement
@@ -58,8 +129,7 @@ pub(super) fn rederive_return_type(
             .iter()
             .find(|t| !matches!(t, NirType::Ptr(inner) if **inner == NirType::Unknown))
             .unwrap_or(&ptr_candidates[0]);
-        *return_type = (*best_ptr).clone();
-        return;
+        return (*best_ptr).clone();
     }
 
     // Prefer integer types over Bool for disagreement resolution.
@@ -68,12 +138,55 @@ pub(super) fn rederive_return_type(
         .filter(|t| matches!(t, NirType::Int { .. }))
         .collect();
     if !int_candidates.is_empty() && int_candidates.iter().all(|t| *t == int_candidates[0]) {
-        *return_type = int_candidates[0].clone();
-        return;
+        return int_candidates[0].clone();
     }
 
     // Fall back: use the first non-Unknown candidate.
-    *return_type = candidates[0].clone();
+    candidates[0].clone()
+}
+
+/// A returned integer literal: its value and the width of the register image it
+/// was written as.
+#[derive(Clone, Copy)]
+struct ReturnLiteral {
+    value: i64,
+    bits: u32,
+}
+
+impl ReturnLiteral {
+    /// Whether a `width`-bit return hands back what the machine wrote.
+    ///
+    /// `mov eax, -1` is `4294967295` in a 64-bit register and fits 32 bits.
+    /// `mov rax, -1` sets all 64 and fits nothing narrower: a negative literal
+    /// is not a small one. Below 32 bits a signed type also needs the sign bit
+    /// clear, or `return 200` would hand back -56.
+    fn fits(self, width: u32, signed: bool) -> bool {
+        if self.bits <= width {
+            return true;
+        }
+        let image = (self.value as u64) & (u64::MAX >> (u64::BITS - self.bits.clamp(1, 64)));
+        let needed = u64::BITS - image.leading_zeros();
+        needed <= width.saturating_sub(u32::from(signed && width < 32))
+    }
+}
+
+/// Raise an integer return type until it can hold every literal returned.
+fn widen_to_hold_literals(chosen: NirType, literals: &[ReturnLiteral]) -> NirType {
+    let NirType::Int { bits, signed } = chosen else {
+        return chosen;
+    };
+    let mut width = bits;
+    while width < 64 && literals.iter().any(|l| !l.fits(width, signed)) {
+        width = match width {
+            0..=8 => 16,
+            9..=16 => 32,
+            _ => 64,
+        };
+    }
+    NirType::Int {
+        bits: width,
+        signed,
+    }
 }
 
 /// A returned variable's type comes from its first definition (`defs` keeps one
@@ -156,6 +269,15 @@ fn reaching_int_type(
             (None, b) => b,
         }
     }
+    // An operation's result is cut to the width it is typed at.
+    fn cut_to(ty: &NirType, value: Option<NirType>) -> Option<NirType> {
+        match (&value, ty) {
+            (Some(NirType::Int { bits, .. }), NirType::Int { bits: own, .. }) if bits > own => {
+                Some(ty.clone())
+            }
+            _ => value,
+        }
+    }
     match expr {
         PreHirExpr::Select {
             then_expr,
@@ -200,6 +322,8 @@ fn reaching_int_type(
             }
             let mut writes = Vec::new();
             collect_var_assign_rhs(body, name, &mut writes);
+            // `x = (T)x` adds nothing to what the other writes left.
+            writes.retain(|rhs| !reaching_returns::is_self_view(name, rhs));
             let result = if writes.is_empty() {
                 declared()
             } else {
@@ -225,8 +349,9 @@ fn reaching_int_type(
         }
         // Arithmetic on a register typed at register width is typed at register
         // width whether the instruction was 32 or 64 bits, so its own type says
-        // nothing; it is as wide as its operands. Multiplication and left shift
-        // grow their operand, so they keep their own width.
+        // nothing more; it is as wide as its operands, up to the type.
+        // Multiplication and left shift grow their operand, so they keep their
+        // own width.
         PreHirExpr::Binary {
             op,
             lhs,
@@ -234,19 +359,26 @@ fn reaching_int_type(
             ty: ty @ NirType::Int { .. },
         } => match op {
             PreHirBinaryOp::Mul | PreHirBinaryOp::Shl => Some(ty.clone()),
-            PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => {
-                reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo)
-            }
-            _ => wider(
+            PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => cut_to(
+                ty,
                 reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo),
-                reaching_int_type(rhs, body, defs, known_binding_types, visiting, memo),
+            ),
+            _ => cut_to(
+                ty,
+                wider(
+                    reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo),
+                    reaching_int_type(rhs, body, defs, known_binding_types, visiting, memo),
+                ),
             ),
         },
         PreHirExpr::Unary {
             expr: inner,
-            ty: NirType::Int { .. },
+            ty: ty @ NirType::Int { .. },
             ..
-        } => reaching_int_type(inner, body, defs, known_binding_types, visiting, memo),
+        } => cut_to(
+            ty,
+            reaching_int_type(inner, body, defs, known_binding_types, visiting, memo),
+        ),
         // A call's result type is the call site's placeholder (the default word
         // for a callee not yet typed), not evidence of what the callee returns.
         PreHirExpr::Call { .. } => None,
@@ -346,7 +478,7 @@ pub(super) fn promote_pointer_return_from_casts(
     let Some(candidate) = candidate else {
         return false;
     };
-    if !saw_pointer || saw_non_pointer || saw_bare_return {
+    if !saw_pointer || saw_non_pointer || saw_bare_return || returns_nonzero_literal(body) {
         return false;
     }
 
@@ -355,6 +487,15 @@ pub(super) fn promote_pointer_return_from_casts(
         *return_type = candidate;
     }
     changed
+}
+
+/// Whether a variable is returned that a non-zero literal was assigned to last,
+/// on some path. `defs` has only the first assignment of a name, which need
+/// not reach the return: `x = p; ... x = -1; return x;` returns no pointer.
+fn returns_nonzero_literal(body: &[PreHirStmt]) -> bool {
+    let reaching = reaching_returns::assignments_reaching_returns(body);
+    let mut writes = reaching.returns.values().flat_map(|(_, writes)| writes);
+    writes.any(|rhs| integer_literal(rhs).is_some_and(|literal| literal.value != 0))
 }
 
 fn collect_pointer_return_evidence(
@@ -509,64 +650,280 @@ fn is_zero_constant_return(expr: &PreHirExpr) -> bool {
 }
 
 /// Collect all non-Unknown return expression types from a statement list.
+/// One returned value's type, and its value when the returned expression is an
+/// integer literal.
+///
+/// A literal's type is the width of the register the p-code wrote, not the
+/// width of the function's value (`mov eax, -1` and a genuine 64-bit
+/// `4294967295` are the same constant), so it is evidence about what the return
+/// must be able to hold, not a vote for its width.
+struct ReturnCandidate {
+    ty: NirType,
+    literal: Option<ReturnLiteral>,
+}
+
+/// An integer or bool literal expression, `None` for anything else.
+fn integer_literal(expr: &PreHirExpr) -> Option<ReturnLiteral> {
+    let PreHirExpr::Const(value, ty) = expr else {
+        return None;
+    };
+    let bits = match ty {
+        NirType::Int { bits, .. } => *bits,
+        NirType::Bool => 1,
+        _ => return None,
+    };
+    Some(ReturnLiteral {
+        value: *value,
+        bits,
+    })
+}
+
+/// What the assignments reaching one `return x` say about it.
+#[derive(Clone)]
+struct ReachingReturn {
+    /// The type every reaching assignment gives `x`.
+    ty: NirType,
+    /// When every reaching assignment is an integer literal, those literals:
+    /// `x = 4294967295; ... return x;` returns a literal as surely as `return
+    /// 4294967295;` does, and constrains the return type the same way.
+    literals: Vec<ReturnLiteral>,
+}
+
+/// Each `return x` decided by the assignments that reach it, keyed by the
+/// address of the returned `x` expression. Only where every reaching assignment
+/// gives the same known type; anything else is left to `defs` (the first
+/// assignment).
+type ReachingReturnTypes = HashMap<*const PreHirExpr, ReachingReturn>;
+
+fn reaching_return_types(
+    body: &[PreHirStmt],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> ReachingReturnTypes {
+    let mut out = ReachingReturnTypes::default();
+    if !first_definition_reading_disagrees(body, defs, known_binding_types) {
+        return out;
+    }
+    let reaching = reaching_returns::assignments_reaching_returns(body);
+    let typing = AssignmentTyping {
+        defs,
+        known_binding_types,
+        views: &reaching.views,
+    };
+    for (stmt, (name, rhss)) in &reaching.returns {
+        let Some(ty) = typing.agreed_type(name, rhss, 0) else {
+            continue;
+        };
+        let literals: Option<Vec<ReturnLiteral>> =
+            rhss.iter().map(|rhs| integer_literal(rhs)).collect();
+        out.insert(
+            *stmt,
+            ReachingReturn {
+                ty,
+                literals: literals.unwrap_or_default(),
+            },
+        );
+    }
+    out
+}
+
+/// Whether the returns, each variable typed by its first assignment, vote for
+/// more than one type (literals do not vote when anything else does). Only
+/// then does the old reading fall back to whichever return comes first, which
+/// is the order dependence the reaching reading removes. Where the old reading
+/// agrees it is kept: a reaching type that differs there exposes what the body
+/// already gets wrong (a value the returned register no longer holds after a
+/// later call) rather than fixing an order dependence, so it is left alone.
+fn first_definition_reading_disagrees(
+    body: &[PreHirStmt],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> bool {
+    let mut all = Vec::new();
+    collect_return_types(
+        body,
+        defs,
+        known_binding_types,
+        &ReachingReturnTypes::default(),
+        &mut all,
+    );
+    let has_non_literal = all.iter().any(|c| c.literal.is_none());
+    let mut voting = all
+        .iter()
+        .filter(|c| !has_non_literal || c.literal.is_none())
+        .map(|c| &c.ty);
+    match voting.next() {
+        Some(first) => voting.any(|ty| ty != first),
+        None => false,
+    }
+}
+
+/// Types assignments the way `defs` would type each were it the first, but
+/// sees through a zero-extending self-view to the value it carries.
+struct AssignmentTyping<'a, 'b> {
+    defs: &'a HashMap<String, DefEntry>,
+    known_binding_types: &'a HashMap<String, NirType>,
+    views: &'a HashMap<*const PreHirExpr, Vec<&'b PreHirExpr>>,
+}
+
+impl AssignmentTyping<'_, '_> {
+    /// A chain of self-views longer than this is typed by its last view.
+    const MAX_VIEW_DEPTH: usize = 8;
+
+    /// The known type all of `rhss` give `name`, if they agree on one.
+    fn agreed_type(&self, name: &str, rhss: &[&PreHirExpr], depth: usize) -> Option<NirType> {
+        let mut types = rhss
+            .iter()
+            .map(|rhs| self.assignment_type(name, rhs, depth));
+        let first = types.next()?;
+        (first != NirType::Unknown && types.all(|ty| ty == first)).then_some(first)
+    }
+
+    /// The type one assignment `name = rhs` gives `name`.
+    fn assignment_type(&self, name: &str, rhs: &PreHirExpr, depth: usize) -> NirType {
+        let follow = |source: &str| {
+            let mut visited = HashSet::default();
+            visited.insert(name.to_owned());
+            infer_type_for_binding(source, self.defs, self.known_binding_types, &mut visited)
+        };
+        let declared = || {
+            self.known_binding_types
+                .get(name)
+                .cloned()
+                .unwrap_or(NirType::Unknown)
+        };
+        match rhs {
+            PreHirExpr::Var(source) => follow(source),
+            PreHirExpr::Cast { ty, expr } if matches!(expr.as_ref(), PreHirExpr::Var(_)) => {
+                match (ty, expr.as_ref()) {
+                    (NirType::Unknown, PreHirExpr::Var(source)) => follow(source),
+                    _ => self
+                        .zero_extended_value(name, rhs, ty, depth)
+                        .unwrap_or_else(|| ty.clone()),
+                }
+            }
+            other => match expr_type(other) {
+                NirType::Unknown => declared(),
+                ty => ty,
+            },
+        }
+    }
+
+    /// For a self-view `name = (T)name` that zero-extends (`T` unsigned and
+    /// wider than every value reaching it, which agree on one integer type):
+    /// that narrower type. The upper bits the view adds are zero, so the value
+    /// is the narrower one; `narrow_zero_extended_return_width` reads a
+    /// `return (T)x` the same way.
+    fn zero_extended_value(
+        &self,
+        name: &str,
+        view: &PreHirExpr,
+        view_ty: &NirType,
+        depth: usize,
+    ) -> Option<NirType> {
+        let NirType::Int {
+            bits: view_bits,
+            signed: false,
+        } = view_ty
+        else {
+            return None;
+        };
+        if depth >= Self::MAX_VIEW_DEPTH {
+            return None;
+        }
+        let earlier = self.views.get(&(view as *const PreHirExpr))?;
+        let carried = self.agreed_type(name, earlier, depth + 1)?;
+        matches!(carried, NirType::Int { bits, .. } if bits < *view_bits).then_some(carried)
+    }
+}
+
 fn collect_return_types(
     stmts: &[PreHirStmt],
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
-    out: &mut Vec<NirType>,
+    reaching: &ReachingReturnTypes,
+    out: &mut Vec<ReturnCandidate>,
 ) {
     for stmt in stmts {
-        collect_return_types_stmt(stmt, defs, known_binding_types, out);
+        collect_return_types_stmt(stmt, defs, known_binding_types, reaching, out);
     }
+}
+
+/// What one `return expr` says about the return type: nothing (`Unknown`), one
+/// typed candidate, or, for a variable only literals reach, those literals.
+fn return_candidates(
+    expr: &PreHirExpr,
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+    reaching: &ReachingReturnTypes,
+) -> Vec<ReturnCandidate> {
+    let binding_type = |name: &str| {
+        let mut visited = HashSet::default();
+        infer_type_for_binding(name, defs, known_binding_types, &mut visited)
+    };
+    let ty = match expr {
+        PreHirExpr::Var(name) => match reaching.get(&(expr as *const PreHirExpr)) {
+            Some(ReachingReturn { literals, ty }) if !literals.is_empty() => {
+                return literals
+                    .iter()
+                    .map(|&literal| ReturnCandidate {
+                        ty: ty.clone(),
+                        literal: Some(literal),
+                    })
+                    .collect();
+            }
+            Some(ReachingReturn { ty, .. }) => ty.clone(),
+            None => binding_type(name),
+        },
+        PreHirExpr::AddressOfLocal(name) => NirType::Ptr(Box::new(binding_type(name))),
+        PreHirExpr::AddressOfGlobal(_) => NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        })),
+        other => expr_type(other),
+    };
+    if ty == NirType::Unknown {
+        return Vec::new();
+    }
+    vec![ReturnCandidate {
+        ty,
+        literal: integer_literal(expr),
+    }]
 }
 
 fn collect_return_types_stmt(
     stmt: &PreHirStmt,
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
-    out: &mut Vec<NirType>,
+    reaching: &ReachingReturnTypes,
+    out: &mut Vec<ReturnCandidate>,
 ) {
     match stmt {
         PreHirStmt::Return(Some(expr), _) => {
-            let ty = match expr {
-                PreHirExpr::Var(name) => {
-                    let mut visited = HashSet::default();
-                    infer_type_for_binding(name, defs, known_binding_types, &mut visited)
-                }
-                PreHirExpr::AddressOfLocal(name) => {
-                    let mut visited = HashSet::default();
-                    let inner =
-                        infer_type_for_binding(name, defs, known_binding_types, &mut visited);
-                    NirType::Ptr(Box::new(inner))
-                }
-                PreHirExpr::AddressOfGlobal(_) => NirType::Ptr(Box::new(NirType::Int {
-                    bits: 8,
-                    signed: false,
-                })),
-                other => expr_type(other),
-            };
-            if ty != NirType::Unknown {
-                out.push(ty);
-            }
+            out.extend(return_candidates(expr, defs, known_binding_types, reaching));
         }
-        PreHirStmt::Block(stmts) => collect_return_types(stmts, defs, known_binding_types, out),
+        PreHirStmt::Block(stmts) => {
+            collect_return_types(stmts, defs, known_binding_types, reaching, out)
+        }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            collect_return_types(then_body, defs, known_binding_types, out);
-            collect_return_types(else_body, defs, known_binding_types, out);
+            collect_return_types(then_body, defs, known_binding_types, reaching, out);
+            collect_return_types(else_body, defs, known_binding_types, reaching, out);
         }
         PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-            collect_return_types(body, defs, known_binding_types, out);
+            collect_return_types(body, defs, known_binding_types, reaching, out);
         }
-        PreHirStmt::For { body, .. } => collect_return_types(body, defs, known_binding_types, out),
+        PreHirStmt::For { body, .. } => {
+            collect_return_types(body, defs, known_binding_types, reaching, out)
+        }
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases {
-                collect_return_types(&case.body, defs, known_binding_types, out);
+                collect_return_types(&case.body, defs, known_binding_types, reaching, out);
             }
-            collect_return_types(default, defs, known_binding_types, out);
+            collect_return_types(default, defs, known_binding_types, reaching, out);
         }
         _ => {}
     }
@@ -578,9 +935,16 @@ fn infer_return_type_from_body(
     known_binding_types: &HashMap<String, NirType>,
 ) -> NirType {
     let mut candidates = Vec::new();
-    collect_return_types(stmts, defs, known_binding_types, &mut candidates);
+    collect_return_types(
+        stmts,
+        defs,
+        known_binding_types,
+        &ReachingReturnTypes::default(),
+        &mut candidates,
+    );
     candidates
         .into_iter()
+        .map(|c| c.ty)
         .find(|t| *t != NirType::Unknown)
         .unwrap_or(NirType::Unknown)
 }
@@ -591,8 +955,16 @@ fn infer_return_type_stmt(
     known_binding_types: &HashMap<String, NirType>,
 ) -> Option<NirType> {
     let mut out = Vec::new();
-    collect_return_types_stmt(stmt, defs, known_binding_types, &mut out);
-    out.into_iter().find(|t| *t != NirType::Unknown)
+    collect_return_types_stmt(
+        stmt,
+        defs,
+        known_binding_types,
+        &ReachingReturnTypes::default(),
+        &mut out,
+    );
+    out.into_iter()
+        .map(|c| c.ty)
+        .find(|t| *t != NirType::Unknown)
 }
 
 fn infer_return_type_stmts(
@@ -1601,6 +1973,25 @@ fn narrow_returned_temp_bindings(func: &mut PreHirFunction, narrowed_ty: &NirTyp
     }
 }
 
+/// `has_genuine_narrow_return_evidence`, except that a returned variable whose
+/// reaching assignments agree on a type (`returned`) is judged by that type and
+/// its declared one, never by its textually first assignment.
+fn narrow_return_evidence(
+    expr: &PreHirExpr,
+    returned: Option<NirType>,
+    target_bits: u32,
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> bool {
+    let narrow = |ty: Option<&NirType>| matches!(ty, Some(NirType::Int { bits, .. }) if *bits == target_bits);
+    match (returned, expr) {
+        (Some(ty), PreHirExpr::Var(name)) => {
+            narrow(Some(&ty)) || narrow(known_binding_types.get(name))
+        }
+        _ => has_genuine_narrow_return_evidence(expr, target_bits, defs, known_binding_types),
+    }
+}
+
 fn has_genuine_narrow_return_evidence(
     expr: &PreHirExpr,
     target_bits: u32,
@@ -1703,8 +2094,18 @@ pub(super) fn promote_sub32_abi_return_width(
         return false;
     }
     let target_bits = *bits;
+    let reaching = reaching_return_types(&func.body, defs, known_binding_types);
     let mut rhss = Vec::new();
     collect_all_return_exprs(&func.body, &mut rhss);
+    // A returned variable is typed by the assignments that reach its `return`
+    // where they agree, not by the textually first one.
+    // A variable that only ever returns literals is left to the old reading.
+    let returned_type = |expr: &PreHirExpr| {
+        reaching
+            .get(&(expr as *const PreHirExpr))
+            .filter(|returned| returned.literals.is_empty())
+            .map(|returned| returned.ty.clone())
+    };
 
     // Every value returned is a truth value (a comparison, a flag, 0 or 1, or
     // `&`, `|`, `^`, `!` of those): the result is a `bool`, whatever width the
@@ -1712,9 +2113,10 @@ pub(super) fn promote_sub32_abi_return_width(
     // not write: the compiler's `mov al, 1` / `and al, cl` define the low
     // byte alone, so the high bits of the register say nothing.
     if !rhss.is_empty()
-        && rhss
-            .iter()
-            .all(|expr| is_truth_valued(expr, defs, known_binding_types, 0))
+        && rhss.iter().all(|expr| match returned_type(expr) {
+            Some(ty) => ty == NirType::Bool,
+            None => is_truth_valued(expr, defs, known_binding_types, 0),
+        })
         && rhss.iter().any(|expr| !is_truth_constant(expr))
     {
         func.return_type = NirType::Bool;
@@ -1739,9 +2141,9 @@ pub(super) fn promote_sub32_abi_return_width(
     // evidence (explicit narrow cast, narrow load, or variable with genuine narrow type),
     // preserve the narrow return type instead of flattening it to 32 bits.
     if !signed_evidence
-        && rhss
-            .iter()
-            .any(|e| has_genuine_narrow_return_evidence(e, target_bits, defs, known_binding_types))
+        && rhss.iter().any(|e| {
+            narrow_return_evidence(e, returned_type(e), target_bits, defs, known_binding_types)
+        })
     {
         return false;
     }

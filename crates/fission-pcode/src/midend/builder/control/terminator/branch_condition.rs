@@ -94,7 +94,10 @@ impl<'a> PreviewBuilder<'a> {
         let predicate = self
             .match_test_branch_predicate(&peeled)
             .or_else(|| self.match_cmp_branch_predicate(&peeled))
-            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate));
+            .filter(|predicate| {
+                !self.compare_operand_overwritten_before_branch(predicate)
+                    && !self.tested_value_overwritten_before_branch(predicate, &peeled)
+            });
         predicate
             .map(|predicate| self.lower_x86_branch_predicate(predicate))
             .transpose()
@@ -120,12 +123,9 @@ impl<'a> PreviewBuilder<'a> {
         let Some(branch) = self.current_lowering_site else {
             return false;
         };
-        if branch.block_idx != operands.site.block_idx || operands.site.op_idx >= branch.op_idx {
+        if branch.block_idx != operands.site.block_idx {
             return false;
         }
-        let Some(block) = self.pcode.blocks.get(branch.block_idx) else {
-            return false;
-        };
         // The instruction that computed the flags may write one operand
         // itself (`sub rax, rbx` -> rax): `restate_rebound_compare_inputs`
         // owns that. Only a write after it, by another instruction, counts.
@@ -135,22 +135,80 @@ impl<'a> PreviewBuilder<'a> {
             .map_or(operands.site.op_idx, |result| {
                 result.site.op_idx.max(operands.site.op_idx)
             });
+        self.is_written_before_branch(&[&operands.lhs, &operands.rhs], from, branch)
+    }
+
+    /// The same for a `test`: `test dl, 1; mov dl, 1; jne` branches on the
+    /// value `dl` had before the `mov`.
+    fn tested_value_overwritten_before_branch(
+        &self,
+        predicate: &X86BranchPredicate,
+        condition: &Varnode,
+    ) -> bool {
+        use X86BranchPredicate::{
+            EqZero, MaskEqZero, MaskNeZero, NeZero, SGeZero, SGtZero, SLeZero, SLtZero,
+        };
+        let tested = match predicate {
+            EqZero(value) | NeZero(value) | SLtZero(value) | SLeZero(value) | SGtZero(value)
+            | SGeZero(value) => vec![value],
+            MaskEqZero { value, mask } | MaskNeZero { value, mask } => vec![value, mask],
+            _ => return false,
+        };
+        let Some(branch) = self.current_lowering_site else {
+            return false;
+        };
+        self.flags_read_by_branch(condition, branch)
+            .is_some_and(|from| self.is_written_before_branch(&tested, from, branch))
+    }
+
+    /// The first operation of the branch's block, outside the jump instruction
+    /// itself, that computes a flag its `condition` reads.
+    fn flags_read_by_branch(&self, condition: &Varnode, branch: LoweringSite) -> Option<usize> {
+        let ops = &self.pcode.blocks.get(branch.block_idx)?.ops;
+        let jump = ops.get(branch.op_idx)?.address;
+        let mut pending = vec![condition.clone()];
+        let mut seen = HashSet::default();
+        let mut first: Option<usize> = None;
+        while let Some(flag) = pending.pop() {
+            let Some((site, op)) = self.lookup_def_site(&flag) else {
+                continue;
+            };
+            if site.block_idx != branch.block_idx || !seen.insert(site.op_idx) {
+                continue;
+            }
+            match op.address == jump {
+                true => pending.extend(op.inputs.iter().cloned()),
+                false => {
+                    first = Some(first.map_or(site.op_idx, |first| first.min(site.op_idx)));
+                }
+            }
+        }
+        first
+    }
+
+    /// Whether an instruction after the one of operation `from` writes one of
+    /// the registers `operands` before `branch`.
+    fn is_written_before_branch(
+        &self,
+        operands: &[&Varnode],
+        from: usize,
+        branch: LoweringSite,
+    ) -> bool {
+        let Some(block) = self.pcode.blocks.get(branch.block_idx) else {
+            return false;
+        };
         let flags_address = block.ops.get(from).map(|op| op.address);
-        let between = block
-            .ops
+        let between = (block.ops)
             .get(from + 1..branch.op_idx.min(block.ops.len()))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        between
             .iter()
-            .filter(|op| Some(op.address) != flags_address);
-        [&operands.lhs, &operands.rhs]
-            .into_iter()
-            .filter(|operand| is_register_varnode(operand))
-            .any(|operand| {
-                between.clone().any(|op| {
-                    op.output
-                        .as_ref()
-                        .is_some_and(|out| predicate_matching::varnodes_overlap(out, operand))
-                })
+            .filter(|op| Some(op.address) != flags_address)
+            .filter_map(|op| op.output.as_ref())
+            .any(|out| {
+                (operands.iter())
+                    .filter(|operand| is_register_varnode(operand))
+                    .any(|operand| predicate_matching::varnodes_overlap(out, operand))
             })
     }
 

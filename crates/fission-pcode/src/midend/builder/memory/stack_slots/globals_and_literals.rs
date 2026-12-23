@@ -16,7 +16,7 @@ impl<'a> PreviewBuilder<'a> {
         self.options.global_names.get(&addr).cloned()
     }
 
-    fn nir_type_byte_size(&self, ty: &NirType) -> Option<u64> {
+    pub(in crate::midend::builder) fn nir_type_byte_size(&self, ty: &NirType) -> Option<u64> {
         match ty {
             NirType::Bool => Some(1),
             NirType::Int { bits, .. } | NirType::Float { bits } => {

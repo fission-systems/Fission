@@ -3,6 +3,7 @@
 mod copy_aliases;
 mod copy_barriers;
 mod copy_conflicts;
+mod interference;
 mod join_copies;
 mod live_ranges;
 mod merge_eligibility;
@@ -175,6 +176,24 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
     // then changed and the other side is read, the names carry distinct live
     // values and must not be globally renamed into one storage identity.
     copy_merge_blocked_pairs.extend(collect_copy_merge_conflicts(&func.body, &direct_copies));
+    // The same question for the whole body and for every pair a merge of whole
+    // groups would put together, not only from a copy onwards.
+    let temporaries: HashSet<String> = func
+        .locals
+        .iter()
+        .filter(|local| {
+            matches!(
+                local.origin,
+                Some(NirBindingOrigin::Temp | NirBindingOrigin::TempPreserved)
+            ) && !is_hardware_register_variable(&local.name)
+        })
+        .map(|local| local.name.clone())
+        .collect();
+    copy_merge_blocked_pairs.extend(interference::collect_interfering_pairs(
+        &func.body,
+        &direct_copies,
+        &temporaries,
+    ));
     let copy_aliases = transitive_copy_aliases(
         &direct_copies,
         &local_names,
@@ -410,8 +429,14 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
         }
     }
 
-    if !extension_plan.is_empty() && apply_widening_plan(&mut func.body, &extension_plan) {
-        changed = true;
+    if !extension_plan.is_empty() {
+        let binding_types = func
+            .locals
+            .iter()
+            .chain(func.params.iter())
+            .map(|binding| (binding.name.clone(), binding.ty.clone()))
+            .collect();
+        changed |= apply_widening_plan(&mut func.body, &extension_plan, &binding_types);
     }
 
     if !disjoint_renames.is_empty() {
