@@ -103,12 +103,18 @@ fn apply_hir_presentation_passes(
     globals: &HashSet<String>,
     file_globals: &HashSet<String>,
 ) {
+    // Store targets (globals, stack-backed locals, address-taken and exposed
+    // locals) are memory: presentation folds must not delete or move their
+    // writes where that could be observed. Only a file global's write can be
+    // seen with nothing run after it, so the seed folds keep every one of
+    // those and may fold another slot's across pure expressions.
+    let protected_stores = protected_store_targets(func, globals);
     for _ in 0..16 {
         let mut changed = false;
         changed |= flatten_redundant_blocks(&mut func.body);
         changed |= propagate_pure_var_aliases(func, globals);
-        changed |= fold_self_update_after_seed(&mut func.body);
-        changed |= fold_seed_transform(&mut func.body, globals);
+        changed |= fold_self_update_after_seed(&mut func.body, file_globals, &protected_stores);
+        changed |= fold_seed_transform(&mut func.body, file_globals, &protected_stores);
         // Shared `goto L; ... L: return e` → direct returns (enables if-else recovery).
         changed |= goto_recovery::expand_goto_shared_returns(&mut func.body);
         changed |= collapse_trivial_assign_returns(&mut func.body, globals);
@@ -163,7 +169,7 @@ fn apply_hir_presentation_passes(
         // Prefer `x op k` over `k op x` in comparisons (and peel `!(eq/ne)` etc.).
         changed |= canonicalize_presentation_conditions(func, globals);
         // `x = c ? a : b; return ~c ? x : a` (null-check join) → `return x` / fold.
-        changed |= fold_redundant_select_return_join(&mut func.body, globals);
+        changed |= fold_redundant_select_return_join(&mut func.body, &protected_stores);
         let mut goto_targets = HashSet::new();
         goto_recovery::collect_goto_targets(&func.body, &mut goto_targets);
         changed |=

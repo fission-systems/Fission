@@ -796,14 +796,20 @@ impl Emulator {
         os.patch_imports(&mut state, &binary)?;
         let magic_range = os.magic_range();
 
-        let register_map = if let Some(spec) = binary.load_spec() {
+        // One lookup for both register and userop tables (avoids cloning twice
+        // and scanning the entry catalog twice per `Emulator::new`).
+        let sla_maps = if let Some(spec) = binary.load_spec() {
             // A language with no compiled form has no table; a `.sla` that
             // should exist but failed is an error, not an empty map that would
             // leave every register unnamed.
-            fission_sleigh::runtime::try_register_map_for_load_spec(spec)?.unwrap_or_default()
+            fission_sleigh::runtime::try_sla_runtime_maps_for_load_spec(spec)?
         } else {
-            std::collections::HashMap::new()
+            None
         };
+        let register_map = sla_maps
+            .as_ref()
+            .map(|maps| maps.registers().clone())
+            .unwrap_or_default();
 
         // Before the frontend is shared: the mode is a fact about this image
         // and this language, and it does not change during a run.
@@ -860,18 +866,19 @@ impl Emulator {
 
         // Prefer SLA `<userop_head>` (via packaged .sla) so CallOther names resolve
         // ("syscall", "cpuid", …). CompiledFrontend may ship without the table.
-        let mut userop_map = if let Some(spec) = binary.load_spec() {
-            fission_sleigh::runtime::try_userop_map_for_load_spec(spec)?.unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
+        let mut userop_map = sla_maps
+            .as_ref()
+            .map(|maps| maps.userops().clone())
+            .unwrap_or_default();
         if let Some(cf) = sleigh_arc.compiled_frontend() {
             for (id, name) in cf.userops.iter() {
                 userop_map.entry(*id).or_insert_with(|| name.clone());
             }
         }
-        {
-            let probe_bytes = vec![0u8; 16];
+        // Only run the zero-byte probe when neither `.sla` nor compiled frontend
+        // supplied userops; normal decoding also merges `details.userops` lazily.
+        if userop_map.is_empty() {
+            let probe_bytes = [0u8; 16];
             if let Ok((_, _, details)) = sleigh_arc.decode_and_lift_with_details(&probe_bytes, pc) {
                 for (id, name) in details.userops.iter() {
                     userop_map.entry(*id).or_insert_with(|| name.clone());
@@ -1145,11 +1152,12 @@ impl Emulator {
         self.heap_cursor = info.brk;
 
         // Seed VFS so openat/read/mmap (ld.so path) can see the main binary.
+        // Share one backing `Arc<Vec<u8>>` across all aliases instead of copying four times.
         let guest_name = info.execfn.clone();
         let host_path = self.binary.inner().path.clone();
-        let bytes = self.binary.inner().data.as_slice().to_vec();
-        self.vfs.seed_path(&guest_name, bytes.clone());
-        self.vfs.seed_path(&host_path, bytes.clone());
+        let bytes = Arc::new(self.binary.inner().data.as_slice().to_vec());
+        self.vfs.seed_path_shared(&guest_name, Arc::clone(&bytes));
+        self.vfs.seed_path_shared(&host_path, Arc::clone(&bytes));
         let execfn_path = std::path::Path::new(&info.execfn);
         let is_host_binary_path = execfn_path == std::path::Path::new(&host_path);
         let exe_link_target = if execfn_path.is_absolute() && !is_host_binary_path {
@@ -1162,7 +1170,8 @@ impl Emulator {
                 .unwrap_or("guest");
             format!("/fission-guest/{basename}")
         };
-        self.vfs.seed_path(&exe_link_target, bytes);
+        self.vfs
+            .seed_path_shared(&exe_link_target, Arc::clone(&bytes));
         self.vfs.seed_symlink("/proc/self/exe", exe_link_target);
         if !host_path.is_empty() {
             self.vfs
@@ -1175,8 +1184,7 @@ impl Emulator {
             .file_name()
             .and_then(|s| s.to_str())
         {
-            self.vfs
-                .seed_path(base, self.binary.inner().data.as_slice().to_vec());
+            self.vfs.seed_path_shared(base, bytes);
         }
 
         self.image_info = Some(info);
