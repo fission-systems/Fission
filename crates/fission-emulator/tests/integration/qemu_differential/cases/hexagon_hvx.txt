@@ -1,0 +1,574 @@
+# Hexagon HVX, V60 to V73, vectors of 128 bytes.
+# `<name> vector: <packet>`, one case per line (options: ../state.rs).
+# Inputs v0 to v5, also the memory at r8, and q0 to q2 out of v5, v3 and v1; v1:0 is compared.
+# r0 to r7 are inputs too, r9 is -1, r10 and m0 are 384.
+# Not here, because QEMU 8.2.2 does not know them: every floating-point form (qf16, qf32, hf, sf,
+# bf), `vrmpy` by a register pair and `zextract`. It fails on `if (Qs) vscatter(Rt,Mu,Vvv.w).h=Vw`.
+# `vgather` is not here either: it is a user operation, like `vscatter`.
+vwhist256_sat vector: { v31.tmp=vmem(r8+#2); vwhist256:sat }
+vwhist128_0 vector: { v31.tmp=vmem(r8+#2); vwhist128(#0) }
+vwhist128_1 vector: { v31.tmp=vmem(r8+#2); vwhist128(#1) }
+vwhist256_q1 vector: { v31.tmp=vmem(r8+#2); vwhist256(q1) }
+vwhist256_q1_sat vector: { v31.tmp=vmem(r8+#2); vwhist256(q1):sat }
+vwhist128_q1 vector: { v31.tmp=vmem(r8+#2); vwhist128(q1) }
+vwhist128_q1_0 vector: { v31.tmp=vmem(r8+#2); vwhist128(q1,#0) }
+vwhist128_q1_1 vector: { v31.tmp=vmem(r8+#2); vwhist128(q1,#1) }
+vhist vector: { v31.tmp=vmem(r8+#2); vhist }
+vhist_q1 vector: { v31.tmp=vmem(r8+#2); vhist(q1) }
+q0_and_q1_q2 vector: q0=and(q1,q2); v1 = vand(q0,r9)
+q0_and_q1_not_q2 vector: q0=and(q1,!q2); v1 = vand(q0,r9)
+q0_or_q1_q2 vector: q0=or(q1,q2); v1 = vand(q0,r9)
+q0_or_q1_not_q2 vector: q0=or(q1,!q2); v1 = vand(q0,r9)
+q0_xor_q1_q2 vector: q0=xor(q1,q2); v1 = vand(q0,r9)
+q0_b_vshuffe_q1_h_q2_h vector: q0.b=vshuffe(q1.h,q2.h); v1 = vand(q0,r9)
+q0_h_vshuffe_q1_w_q2_w vector: q0.h=vshuffe(q1.w,q2.w); v1 = vand(q0,r9)
+if_not_p1_w0_vcombine_v2_v4 vector: if (!p1) v1:0=vcombine(v2,v4)
+if_p1_w0_vcombine_v2_v4 vector: if (p1) v1:0=vcombine(v2,v4)
+w0_vcombine_v2_v4 vector: v1:0=vcombine(v2,v4)
+w0_h_vshuffoe_v2_h_v4_h vector: v1:0.h=vshuffoe(v2.h,v4.h)
+w0_b_vshuffoe_v2_b_v4_b vector: v1:0.b=vshuffoe(v2.b,v4.b)
+w0_vswap_q2_v2_v4 vector: v1:0=vswap(q2,v2,v4)
+w0_uh_vzxt_v2_ub vector: v1:0.uh=vzxt(v2.ub)
+w0_uw_vzxt_v2_uh vector: v1:0.uw=vzxt(v2.uh)
+w0_h_vsxt_v2_b vector: v1:0.h=vsxt(v2.b)
+w0_w_vsxt_v2_h vector: v1:0.w=vsxt(v2.h)
+w0_b_vadd_w2_b_w4_b vector: v1:0.b=vadd(v3:2.b,v5:4.b)
+w0_h_vadd_w2_h_w4_h vector: v1:0.h=vadd(v3:2.h,v5:4.h)
+w0_w_vadd_w2_w_w4_w vector: v1:0.w=vadd(v3:2.w,v5:4.w)
+w0_ub_vadd_w2_ub_w4_ub_sat vector: v1:0.ub=vadd(v3:2.ub,v5:4.ub):sat
+w0_uh_vadd_w2_uh_w4_uh_sat vector: v1:0.uh=vadd(v3:2.uh,v5:4.uh):sat
+w0_h_vadd_w2_h_w4_h_sat vector: v1:0.h=vadd(v3:2.h,v5:4.h):sat
+w0_w_vadd_w2_w_w4_w_sat vector: v1:0.w=vadd(v3:2.w,v5:4.w):sat
+w0_b_vsub_w2_b_w4_b vector: v1:0.b=vsub(v3:2.b,v5:4.b)
+w0_h_vsub_w2_h_w4_h vector: v1:0.h=vsub(v3:2.h,v5:4.h)
+w0_w_vsub_w2_w_w4_w vector: v1:0.w=vsub(v3:2.w,v5:4.w)
+w0_ub_vsub_w2_ub_w4_ub_sat vector: v1:0.ub=vsub(v3:2.ub,v5:4.ub):sat
+w0_uh_vsub_w2_uh_w4_uh_sat vector: v1:0.uh=vsub(v3:2.uh,v5:4.uh):sat
+w0_h_vsub_w2_h_w4_h_sat vector: v1:0.h=vsub(v3:2.h,v5:4.h):sat
+w0_w_vsub_w2_w_w4_w_sat vector: v1:0.w=vsub(v3:2.w,v5:4.w):sat
+w0_b_vadd_w2_b_w4_b_sat vector: v1:0.b=vadd(v3:2.b,v5:4.b):sat
+w0_b_vsub_w2_b_w4_b_sat vector: v1:0.b=vsub(v3:2.b,v5:4.b):sat
+w0_uw_vadd_w2_uw_w4_uw_sat vector: v1:0.uw=vadd(v3:2.uw,v5:4.uw):sat
+w0_uw_vsub_w2_uw_w4_uw_sat vector: v1:0.uw=vsub(v3:2.uw,v5:4.uw):sat
+q0_not_q1 vector: q0=not(q1); v1 = vand(q0,r9)
+v0_vand_q1_v2 vector: v0=vand(q1,v2)
+v0_vand_not_q1_v2 vector: v0=vand(!q1,v2)
+v0_ub_vmin_v2_ub_v4_ub vector: v0.ub=vmin(v2.ub,v4.ub)
+v0_uh_vmin_v2_uh_v4_uh vector: v0.uh=vmin(v2.uh,v4.uh)
+v0_h_vmin_v2_h_v4_h vector: v0.h=vmin(v2.h,v4.h)
+v0_w_vmin_v2_w_v4_w vector: v0.w=vmin(v2.w,v4.w)
+v0_ub_vmax_v2_ub_v4_ub vector: v0.ub=vmax(v2.ub,v4.ub)
+v0_uh_vmax_v2_uh_v4_uh vector: v0.uh=vmax(v2.uh,v4.uh)
+v0_h_vmax_v2_h_v4_h vector: v0.h=vmax(v2.h,v4.h)
+v0_w_vmax_v2_w_v4_w vector: v0.w=vmax(v2.w,v4.w)
+v0_b_vmin_v2_b_v4_b vector: v0.b=vmin(v2.b,v4.b)
+v0_b_vmax_v2_b_v4_b vector: v0.b=vmax(v2.b,v4.b)
+v0_h_vabs_v2_h vector: v0.h=vabs(v2.h)
+v0_h_vabs_v2_h_sat vector: v0.h=vabs(v2.h):sat
+v0_w_vabs_v2_w vector: v0.w=vabs(v2.w)
+v0_w_vabs_v2_w_sat vector: v0.w=vabs(v2.w):sat
+v0_b_vabs_v2_b vector: v0.b=vabs(v2.b)
+v0_b_vabs_v2_b_sat vector: v0.b=vabs(v2.b):sat
+v0_w_vadd_v2_w_v4_w vector: v0.w=vadd(v2.w,v4.w)
+v0_ub_vadd_v2_ub_v4_ub_sat vector: v0.ub=vadd(v2.ub,v4.ub):sat
+v0_uh_vadd_v2_uh_v4_uh_sat vector: v0.uh=vadd(v2.uh,v4.uh):sat
+v0_h_vadd_v2_h_v4_h_sat vector: v0.h=vadd(v2.h,v4.h):sat
+v0_w_vadd_v2_w_v4_w_sat vector: v0.w=vadd(v2.w,v4.w):sat
+v0_b_vsub_v2_b_v4_b vector: v0.b=vsub(v2.b,v4.b)
+v0_h_vsub_v2_h_v4_h vector: v0.h=vsub(v2.h,v4.h)
+v0_w_vsub_v2_w_v4_w vector: v0.w=vsub(v2.w,v4.w)
+v0_ub_vsub_v2_ub_v4_ub_sat vector: v0.ub=vsub(v2.ub,v4.ub):sat
+v0_uh_vsub_v2_uh_v4_uh_sat vector: v0.uh=vsub(v2.uh,v4.uh):sat
+v0_h_vsub_v2_h_v4_h_sat vector: v0.h=vsub(v2.h,v4.h):sat
+v0_w_vsub_v2_w_v4_w_sat vector: v0.w=vsub(v2.w,v4.w):sat
+v0_ub_vadd_v2_ub_v4_b_sat vector: v0.ub=vadd(v2.ub,v4.b):sat
+v0_ub_vsub_v2_ub_v4_b_sat vector: v0.ub=vsub(v2.ub,v4.b):sat
+v0_b_vadd_v2_b_v4_b_sat vector: v0.b=vadd(v2.b,v4.b):sat
+v0_b_vsub_v2_b_v4_b_sat vector: v0.b=vsub(v2.b,v4.b):sat
+v0_uw_vadd_v2_uw_v4_uw_sat vector: v0.uw=vadd(v2.uw,v4.uw):sat
+v0_b_vadd_v2_b_v4_b vector: v0.b=vadd(v2.b,v4.b)
+v0_h_vadd_v2_h_v4_h vector: v0.h=vadd(v2.h,v4.h)
+v0_uw_vsub_v2_uw_v4_uw_sat vector: v0.uw=vsub(v2.uw,v4.uw):sat
+v0_w_vadd_v2_w_v4_w_q0_carry vector: v0.w=vadd(v2.w,v4.w,q0):carry; v1 = vand(q0,r9)
+v0_w_vsub_v2_w_v4_w_q0_carry vector: v0.w=vsub(v2.w,v4.w,q0):carry; v1 = vand(q0,r9)
+v0_w_vadd_v2_w_v4_w_q1_carry_sat vector: v0.w=vadd(v2.w,v4.w,q1):carry:sat
+v0_w_q0_vadd_v2_w_v4_w_carry vector: v0.w,q0=vadd(v2.w,v4.w):carry; v1 = vand(q0,r9)
+v0_w_q0_vsub_v2_w_v4_w_carry vector: v0.w,q0=vsub(v2.w,v4.w):carry; v1 = vand(q0,r9)
+v0_vand_v2_v4 vector: v0=vand(v2,v4)
+v0_vor_v2_v4 vector: v0=vor(v2,v4)
+v0_vxor_v2_v4 vector: v0=vxor(v2,v4)
+v0_vnot_v2 vector: v0=vnot(v2)
+w0_tmp_vcombine_v2_v4 vector: v1:0.tmp=vcombine(v2,v4)
+v0_ub_vavg_v2_ub_v4_ub vector: v0.ub=vavg(v2.ub,v4.ub)
+v0_uh_vavg_v2_uh_v4_uh vector: v0.uh=vavg(v2.uh,v4.uh)
+v0_h_vavg_v2_h_v4_h vector: v0.h=vavg(v2.h,v4.h)
+v0_w_vavg_v2_w_v4_w vector: v0.w=vavg(v2.w,v4.w)
+v0_b_vnavg_v2_ub_v4_ub vector: v0.b=vnavg(v2.ub,v4.ub)
+v0_h_vnavg_v2_h_v4_h vector: v0.h=vnavg(v2.h,v4.h)
+v0_w_vnavg_v2_w_v4_w vector: v0.w=vnavg(v2.w,v4.w)
+v0_ub_vavg_v2_ub_v4_ub_rnd vector: v0.ub=vavg(v2.ub,v4.ub):rnd
+v0_uh_vavg_v2_uh_v4_uh_rnd vector: v0.uh=vavg(v2.uh,v4.uh):rnd
+v0_h_vavg_v2_h_v4_h_rnd vector: v0.h=vavg(v2.h,v4.h):rnd
+v0_w_vavg_v2_w_v4_w_rnd vector: v0.w=vavg(v2.w,v4.w):rnd
+v0_uw_vavg_v2_uw_v4_uw vector: v0.uw=vavg(v2.uw,v4.uw)
+v0_uw_vavg_v2_uw_v4_uw_rnd vector: v0.uw=vavg(v2.uw,v4.uw):rnd
+v0_b_vavg_v2_b_v4_b vector: v0.b=vavg(v2.b,v4.b)
+v0_b_vavg_v2_b_v4_b_rnd vector: v0.b=vavg(v2.b,v4.b):rnd
+v0_b_vnavg_v2_b_v4_b vector: v0.b=vnavg(v2.b,v4.b)
+q0_vcmp_eq_v2_b_v4_b vector: q0=vcmp.eq(v2.b,v4.b); v1 = vand(q0,r9)
+q0_vcmp_eq_v2_h_v4_h vector: q0=vcmp.eq(v2.h,v4.h); v1 = vand(q0,r9)
+q0_vcmp_eq_v2_w_v4_w vector: q0=vcmp.eq(v2.w,v4.w); v1 = vand(q0,r9)
+q0_vcmp_gt_v2_b_v4_b vector: q0=vcmp.gt(v2.b,v4.b); v1 = vand(q0,r9)
+q0_vcmp_gt_v2_h_v4_h vector: q0=vcmp.gt(v2.h,v4.h); v1 = vand(q0,r9)
+q0_vcmp_gt_v2_w_v4_w vector: q0=vcmp.gt(v2.w,v4.w); v1 = vand(q0,r9)
+q0_vcmp_gt_v2_ub_v4_ub vector: q0=vcmp.gt(v2.ub,v4.ub); v1 = vand(q0,r9)
+q0_vcmp_gt_v2_uh_v4_uh vector: q0=vcmp.gt(v2.uh,v4.uh); v1 = vand(q0,r9)
+q0_vcmp_gt_v2_uw_v4_uw vector: q0=vcmp.gt(v2.uw,v4.uw); v1 = vand(q0,r9)
+q0_and_vcmp_eq_v2_b_v4_b vector: q0&=vcmp.eq(v2.b,v4.b); v1 = vand(q0,r9)
+q0_and_vcmp_eq_v2_h_v4_h vector: q0&=vcmp.eq(v2.h,v4.h); v1 = vand(q0,r9)
+q0_and_vcmp_eq_v2_w_v4_w vector: q0&=vcmp.eq(v2.w,v4.w); v1 = vand(q0,r9)
+q0_and_vcmp_gt_v2_b_v4_b vector: q0&=vcmp.gt(v2.b,v4.b); v1 = vand(q0,r9)
+q0_and_vcmp_gt_v2_h_v4_h vector: q0&=vcmp.gt(v2.h,v4.h); v1 = vand(q0,r9)
+q0_and_vcmp_gt_v2_w_v4_w vector: q0&=vcmp.gt(v2.w,v4.w); v1 = vand(q0,r9)
+q0_and_vcmp_gt_v2_ub_v4_ub vector: q0&=vcmp.gt(v2.ub,v4.ub); v1 = vand(q0,r9)
+q0_and_vcmp_gt_v2_uh_v4_uh vector: q0&=vcmp.gt(v2.uh,v4.uh); v1 = vand(q0,r9)
+q0_and_vcmp_gt_v2_uw_v4_uw vector: q0&=vcmp.gt(v2.uw,v4.uw); v1 = vand(q0,r9)
+q0_or_vcmp_eq_v2_b_v4_b vector: q0|=vcmp.eq(v2.b,v4.b); v1 = vand(q0,r9)
+q0_or_vcmp_eq_v2_h_v4_h vector: q0|=vcmp.eq(v2.h,v4.h); v1 = vand(q0,r9)
+q0_or_vcmp_eq_v2_w_v4_w vector: q0|=vcmp.eq(v2.w,v4.w); v1 = vand(q0,r9)
+q0_or_vcmp_gt_v2_b_v4_b vector: q0|=vcmp.gt(v2.b,v4.b); v1 = vand(q0,r9)
+q0_or_vcmp_gt_v2_h_v4_h vector: q0|=vcmp.gt(v2.h,v4.h); v1 = vand(q0,r9)
+q0_or_vcmp_gt_v2_w_v4_w vector: q0|=vcmp.gt(v2.w,v4.w); v1 = vand(q0,r9)
+q0_or_vcmp_gt_v2_ub_v4_ub vector: q0|=vcmp.gt(v2.ub,v4.ub); v1 = vand(q0,r9)
+q0_or_vcmp_gt_v2_uh_v4_uh vector: q0|=vcmp.gt(v2.uh,v4.uh); v1 = vand(q0,r9)
+q0_or_vcmp_gt_v2_uw_v4_uw vector: q0|=vcmp.gt(v2.uw,v4.uw); v1 = vand(q0,r9)
+q0_xor_vcmp_eq_v2_b_v4_b vector: q0^=vcmp.eq(v2.b,v4.b); v1 = vand(q0,r9)
+q0_xor_vcmp_eq_v2_h_v4_h vector: q0^=vcmp.eq(v2.h,v4.h); v1 = vand(q0,r9)
+q0_xor_vcmp_eq_v2_w_v4_w vector: q0^=vcmp.eq(v2.w,v4.w); v1 = vand(q0,r9)
+q0_xor_vcmp_gt_v2_b_v4_b vector: q0^=vcmp.gt(v2.b,v4.b); v1 = vand(q0,r9)
+q0_xor_vcmp_gt_v2_h_v4_h vector: q0^=vcmp.gt(v2.h,v4.h); v1 = vand(q0,r9)
+q0_xor_vcmp_gt_v2_w_v4_w vector: q0^=vcmp.gt(v2.w,v4.w); v1 = vand(q0,r9)
+q0_xor_vcmp_gt_v2_ub_v4_ub vector: q0^=vcmp.gt(v2.ub,v4.ub); v1 = vand(q0,r9)
+q0_xor_vcmp_gt_v2_uh_v4_uh vector: q0^=vcmp.gt(v2.uh,v4.uh); v1 = vand(q0,r9)
+q0_xor_vcmp_gt_v2_uw_v4_uw vector: q0^=vcmp.gt(v2.uw,v4.uw); v1 = vand(q0,r9)
+v0_vmux_q2_v2_v4 vector: v0=vmux(q2,v2,v4)
+v0_w_vsatdw_v2_w_v4_w vector: v0.w=vsatdw(v2.w,v4.w)
+v0_uh_vsat_v2_uw_v4_uw vector: v0.uh=vsat(v2.uw,v4.uw)
+v0_ub_vsat_v2_h_v4_h vector: v0.ub=vsat(v2.h,v4.h)
+v0_h_vsat_v2_w_v4_w vector: v0.h=vsat(v2.w,v4.w)
+v0_b_vshuffe_v2_b_v4_b vector: v0.b=vshuffe(v2.b,v4.b)
+v0_b_vshuffo_v2_b_v4_b vector: v0.b=vshuffo(v2.b,v4.b)
+v0_h_vshuffe_v2_h_v4_h vector: v0.h=vshuffe(v2.h,v4.h)
+v0_h_vshuffo_v2_h_v4_h vector: v0.h=vshuffo(v2.h,v4.h)
+r0_vextract_v2_r2 vector: r0=vextract(v2,r2)
+v0_vmem_r8_1 vector: v0=vmem(r8+#1)
+v0_vmem_r8_1_nt vector: v0=vmem(r8+#1):nt
+if_p1_v0_vmem_r8_1 vector: if (p1) v0=vmem(r8+#1)
+if_not_p1_v0_vmem_r8_1 vector: if (!p1) v0=vmem(r8+#1)
+if_p1_v0_vmem_r8_1_nt vector: if (p1) v0=vmem(r8+#1):nt
+if_not_p1_v0_vmem_r8_1_nt vector: if (!p1) v0=vmem(r8+#1):nt
+v0_vmem_r8_inc_2 vector: v0=vmem(r8++#2)
+v0_vmem_r8_inc_2_nt vector: v0=vmem(r8++#2):nt
+if_p1_v0_vmem_r8_inc_2 vector: if (p1) v0=vmem(r8++#2)
+if_not_p1_v0_vmem_r8_inc_2 vector: if (!p1) v0=vmem(r8++#2)
+if_p1_v0_vmem_r8_inc_2_nt vector: if (p1) v0=vmem(r8++#2):nt
+if_not_p1_v0_vmem_r8_inc_2_nt vector: if (!p1) v0=vmem(r8++#2):nt
+v0_vmem_r8_inc_m0 vector: v0=vmem(r8++m0)
+v0_vmem_r8_inc_m0_nt vector: v0=vmem(r8++m0):nt
+if_p1_v0_vmem_r8_inc_m0 vector: if (p1) v0=vmem(r8++m0)
+if_not_p1_v0_vmem_r8_inc_m0 vector: if (!p1) v0=vmem(r8++m0)
+if_p1_v0_vmem_r8_inc_m0_nt vector: if (p1) v0=vmem(r8++m0):nt
+if_not_p1_v0_vmem_r8_inc_m0_nt vector: if (!p1) v0=vmem(r8++m0):nt
+v0_cur_vmem_r8_1 vector: v0.cur=vmem(r8+#1)
+v0_cur_vmem_r8_1_nt vector: v0.cur=vmem(r8+#1):nt
+if_p1_v0_cur_vmem_r8_1 vector: if (p1) v0.cur=vmem(r8+#1)
+if_not_p1_v0_cur_vmem_r8_1 vector: if (!p1) v0.cur=vmem(r8+#1)
+if_p1_v0_cur_vmem_r8_1_nt vector: if (p1) v0.cur=vmem(r8+#1):nt
+if_not_p1_v0_cur_vmem_r8_1_nt vector: if (!p1) v0.cur=vmem(r8+#1):nt
+v0_cur_vmem_r8_inc_2 vector: v0.cur=vmem(r8++#2)
+v0_cur_vmem_r8_inc_2_nt vector: v0.cur=vmem(r8++#2):nt
+if_p1_v0_cur_vmem_r8_inc_2 vector: if (p1) v0.cur=vmem(r8++#2)
+if_not_p1_v0_cur_vmem_r8_inc_2 vector: if (!p1) v0.cur=vmem(r8++#2)
+if_p1_v0_cur_vmem_r8_inc_2_nt vector: if (p1) v0.cur=vmem(r8++#2):nt
+if_not_p1_v0_cur_vmem_r8_inc_2_nt vector: if (!p1) v0.cur=vmem(r8++#2):nt
+v0_cur_vmem_r8_inc_m0 vector: v0.cur=vmem(r8++m0)
+v0_cur_vmem_r8_inc_m0_nt vector: v0.cur=vmem(r8++m0):nt
+if_p1_v0_cur_vmem_r8_inc_m0 vector: if (p1) v0.cur=vmem(r8++m0)
+if_not_p1_v0_cur_vmem_r8_inc_m0 vector: if (!p1) v0.cur=vmem(r8++m0)
+if_p1_v0_cur_vmem_r8_inc_m0_nt vector: if (p1) v0.cur=vmem(r8++m0):nt
+if_not_p1_v0_cur_vmem_r8_inc_m0_nt vector: if (!p1) v0.cur=vmem(r8++m0):nt
+v0_tmp_vmem_r8_1 vector: v0.tmp=vmem(r8+#1)
+v0_tmp_vmem_r8_1_nt vector: v0.tmp=vmem(r8+#1):nt
+if_p1_v0_tmp_vmem_r8_1 vector: if (p1) v0.tmp=vmem(r8+#1)
+if_not_p1_v0_tmp_vmem_r8_1 vector: if (!p1) v0.tmp=vmem(r8+#1)
+if_p1_v0_tmp_vmem_r8_1_nt vector: if (p1) v0.tmp=vmem(r8+#1):nt
+if_not_p1_v0_tmp_vmem_r8_1_nt vector: if (!p1) v0.tmp=vmem(r8+#1):nt
+v0_tmp_vmem_r8_inc_2 vector: v0.tmp=vmem(r8++#2)
+v0_tmp_vmem_r8_inc_2_nt vector: v0.tmp=vmem(r8++#2):nt
+if_p1_v0_tmp_vmem_r8_inc_2 vector: if (p1) v0.tmp=vmem(r8++#2)
+if_not_p1_v0_tmp_vmem_r8_inc_2 vector: if (!p1) v0.tmp=vmem(r8++#2)
+if_p1_v0_tmp_vmem_r8_inc_2_nt vector: if (p1) v0.tmp=vmem(r8++#2):nt
+if_not_p1_v0_tmp_vmem_r8_inc_2_nt vector: if (!p1) v0.tmp=vmem(r8++#2):nt
+v0_tmp_vmem_r8_inc_m0 vector: v0.tmp=vmem(r8++m0)
+v0_tmp_vmem_r8_inc_m0_nt vector: v0.tmp=vmem(r8++m0):nt
+if_p1_v0_tmp_vmem_r8_inc_m0 vector: if (p1) v0.tmp=vmem(r8++m0)
+if_not_p1_v0_tmp_vmem_r8_inc_m0 vector: if (!p1) v0.tmp=vmem(r8++m0)
+if_p1_v0_tmp_vmem_r8_inc_m0_nt vector: if (p1) v0.tmp=vmem(r8++m0):nt
+if_not_p1_v0_tmp_vmem_r8_inc_m0_nt vector: if (!p1) v0.tmp=vmem(r8++m0):nt
+v0_vmemu_r8_1 vector: v0=vmemu(r8+#1)
+v0_vmemu_r8_inc_2 vector: v0=vmemu(r8++#2)
+v0_vmemu_r8_inc_m0 vector: v0=vmemu(r8++m0)
+w0_w_acc_v6mpy_w2_ub_w4_b_1_v vector: v1:0.w+=v6mpy(v3:2.ub,v5:4.b,#1):v
+w0_w_acc_v6mpy_w2_ub_w4_b_2_v vector: v1:0.w+=v6mpy(v3:2.ub,v5:4.b,#2):v
+w0_w_acc_v6mpy_w2_ub_w4_b_1_h vector: v1:0.w+=v6mpy(v3:2.ub,v5:4.b,#1):h
+w0_w_acc_v6mpy_w2_ub_w4_b_2_h vector: v1:0.w+=v6mpy(v3:2.ub,v5:4.b,#2):h
+w0_w_v6mpy_w2_ub_w4_b_1_v vector: v1:0.w=v6mpy(v3:2.ub,v5:4.b,#1):v
+w0_w_v6mpy_w2_ub_w4_b_2_v vector: v1:0.w=v6mpy(v3:2.ub,v5:4.b,#2):v
+w0_w_v6mpy_w2_ub_w4_b_1_h vector: v1:0.w=v6mpy(v3:2.ub,v5:4.b,#1):h
+w0_w_v6mpy_w2_ub_w4_b_2_h vector: v1:0.w=v6mpy(v3:2.ub,v5:4.b,#2):h
+w0_w_acc_vadd_v2_h_v4_h vector: v1:0.w+=vadd(v2.h,v4.h)
+w0_w_acc_vadd_v2_uh_v4_uh vector: v1:0.w+=vadd(v2.uh,v4.uh)
+w0_h_acc_vadd_v2_ub_v4_ub vector: v1:0.h+=vadd(v2.ub,v4.ub)
+w0_h_vadd_v2_ub_v4_ub vector: v1:0.h=vadd(v2.ub,v4.ub)
+w0_w_vadd_v2_uh_v4_uh vector: v1:0.w=vadd(v2.uh,v4.uh)
+w0_w_vadd_v2_h_v4_h vector: v1:0.w=vadd(v2.h,v4.h)
+w0_h_vsub_v2_ub_v4_ub vector: v1:0.h=vsub(v2.ub,v4.ub)
+w0_w_vsub_v2_uh_v4_uh vector: v1:0.w=vsub(v2.uh,v4.uh)
+w0_w_vsub_v2_h_v4_h vector: v1:0.w=vsub(v2.h,v4.h)
+w0_h_vdmpy_w2_ub_r4_b vector: v1:0.h=vdmpy(v3:2.ub,r4.b)
+w0_h_acc_vdmpy_w2_ub_r4_b vector: v1:0.h+=vdmpy(v3:2.ub,r4.b)
+v0_w_vdmpy_w2_h_r4_uh_1_sat vector: v0.w=vdmpy(v3:2.h,r4.uh,#1):sat
+v0_w_vdmpy_w2_h_r4_h_sat vector: v0.w=vdmpy(v3:2.h,r4.h):sat
+w0_w_vdmpy_w2_h_r4_b vector: v1:0.w=vdmpy(v3:2.h,r4.b)
+v0_w_acc_vdmpy_w2_h_r4_uh_1_sat vector: v0.w+=vdmpy(v3:2.h,r4.uh,#1):sat
+v0_w_acc_vdmpy_w2_h_r4_h_sat vector: v0.w+=vdmpy(v3:2.h,r4.h):sat
+w0_w_acc_vdmpy_w2_h_r4_b vector: v1:0.w+=vdmpy(v3:2.h,r4.b)
+v0_w_acc_vdmpy_v2_h_v4_h_sat vector: v0.w+=vdmpy(v2.h,v4.h):sat
+v0_h_vlut4_v2_uh_d4_h vector: v0.h=vlut4(v2.uh,r5:4.h)
+v0_h_vmpa_v0_h_v2_h_d4_h_sat vector: v0.h=vmpa(v0.h,v2.h,r5:4.h):sat
+v0_h_vmpa_v0_h_v2_uh_d4_uh_sat vector: v0.h=vmpa(v0.h,v2.uh,r5:4.uh):sat
+v0_h_vmps_v0_h_v2_uh_d4_uh_sat vector: v0.h=vmps(v0.h,v2.uh,r5:4.uh):sat
+w0_h_vmpa_w2_ub_r4_b vector: v1:0.h=vmpa(v3:2.ub,r4.b)
+w0_w_vmpa_w2_h_r4_b vector: v1:0.w=vmpa(v3:2.h,r4.b)
+w0_h_acc_vmpa_w2_ub_r4_b vector: v1:0.h+=vmpa(v3:2.ub,r4.b)
+w0_w_acc_vmpa_w2_h_r4_b vector: v1:0.w+=vmpa(v3:2.h,r4.b)
+w0_h_vmpa_w2_ub_r4_ub vector: v1:0.h=vmpa(v3:2.ub,r4.ub)
+w0_w_vmpa_w2_uh_r4_b vector: v1:0.w=vmpa(v3:2.uh,r4.b)
+w0_w_acc_vmpa_w2_uh_r4_b vector: v1:0.w+=vmpa(v3:2.uh,r4.b)
+w0_h_acc_vmpa_w2_ub_r4_ub vector: v1:0.h+=vmpa(v3:2.ub,r4.ub)
+w0_h_vmpa_w2_ub_w4_b vector: v1:0.h=vmpa(v3:2.ub,v5:4.b)
+w0_h_vmpa_w2_ub_w4_ub vector: v1:0.h=vmpa(v3:2.ub,v5:4.ub)
+w0_h_vmpy_v2_ub_r4_b vector: v1:0.h=vmpy(v2.ub,r4.b)
+w0_h_acc_vmpy_v2_ub_r4_b vector: v1:0.h+=vmpy(v2.ub,r4.b)
+w0_w_vmpy_v2_h_r4_h vector: v1:0.w=vmpy(v2.h,r4.h)
+w0_uw_vmpy_v2_uh_r4_uh vector: v1:0.uw=vmpy(v2.uh,r4.uh)
+w0_w_acc_vmpy_v2_h_r4_h_sat vector: v1:0.w+=vmpy(v2.h,r4.h):sat
+w0_uw_acc_vmpy_v2_uh_r4_uh vector: v1:0.uw+=vmpy(v2.uh,r4.uh)
+w0_uh_acc_vmpy_v2_ub_r4_ub vector: v1:0.uh+=vmpy(v2.ub,r4.ub)
+w0_w_acc_vmpy_v2_h_r4_h vector: v1:0.w+=vmpy(v2.h,r4.h)
+w0_uh_vmpy_v2_ub_r4_ub vector: v1:0.uh=vmpy(v2.ub,r4.ub)
+w0_h_vmpy_v2_b_v4_b vector: v1:0.h=vmpy(v2.b,v4.b)
+w0_uh_vmpy_v2_ub_v4_ub vector: v1:0.uh=vmpy(v2.ub,v4.ub)
+w0_h_vmpy_v2_ub_v4_b vector: v1:0.h=vmpy(v2.ub,v4.b)
+w0_h_acc_vmpy_v2_b_v4_b vector: v1:0.h+=vmpy(v2.b,v4.b)
+w0_uh_acc_vmpy_v2_ub_v4_ub vector: v1:0.uh+=vmpy(v2.ub,v4.ub)
+w0_h_acc_vmpy_v2_ub_v4_b vector: v1:0.h+=vmpy(v2.ub,v4.b)
+w0_w_vmpy_v2_h_v4_h vector: v1:0.w=vmpy(v2.h,v4.h)
+w0_w_acc_vmpy_v2_h_v4_h vector: v1:0.w+=vmpy(v2.h,v4.h)
+w0_w_vmpy_v2_h_v4_uh vector: v1:0.w=vmpy(v2.h,v4.uh)
+w0_w_acc_vmpy_v2_h_v4_uh vector: v1:0.w+=vmpy(v2.h,v4.uh)
+v0_h_vmpy_v2_h_v4_h_x2_rnd_sat vector: v0.h=vmpy(v2.h,v4.h):<<1:rnd:sat
+w0_uw_vmpy_v2_uh_v4_uh vector: v1:0.uw=vmpy(v2.uh,v4.uh)
+w0_uw_acc_vmpy_v2_uh_v4_uh vector: v1:0.uw+=vmpy(v2.uh,v4.uh)
+v0_h_vmpyi_v2_h_v4_h vector: v0.h=vmpyi(v2.h,v4.h)
+v0_h_acc_vmpyi_v2_h_v4_h vector: v0.h+=vmpyi(v2.h,v4.h)
+v0_w_acc_vmpyie_v2_w_v4_uh vector: v0.w+=vmpyie(v2.w,v4.uh)
+v0_w_acc_vmpyie_v2_w_v4_h vector: v0.w+=vmpyie(v2.w,v4.h)
+v0_w_vmpyie_v2_w_v4_uh vector: v0.w=vmpyie(v2.w,v4.uh)
+v0_w_vmpyio_v2_w_v4_h vector: v0.w=vmpyio(v2.w,v4.h)
+v0_w_acc_vmpyi_v2_w_r4_h vector: v0.w+=vmpyi(v2.w,r4.h)
+v0_w_vmpyi_v2_w_r4_h vector: v0.w=vmpyi(v2.w,r4.h)
+w0_acc_vmpyo_v2_w_v4_h vector: v1:0+=vmpyo(v2.w,v4.h)
+v0_w_acc_vmpyo_v2_w_v4_h_x2_sat_shift vector: v0.w+=vmpyo(v2.w,v4.h):<<1:sat:shift
+v0_w_acc_vmpyo_v2_w_v4_h_x2_rnd_sat_shift vector: v0.w+=vmpyo(v2.w,v4.h):<<1:rnd:sat:shift
+w0_vmpye_v2_w_v4_uh vector: v1:0=vmpye(v2.w,v4.uh)
+v0_w_vmpyo_v2_w_v4_h_x2_rnd_sat vector: v0.w=vmpyo(v2.w,v4.h):<<1:rnd:sat
+v0_w_vmpye_v2_w_v4_uh vector: v0.w=vmpye(v2.w,v4.uh)
+v0_w_vmpyo_v2_w_v4_h_x2_sat vector: v0.w=vmpyo(v2.w,v4.h):<<1:sat
+w0_w_vrmpy_w2_ub_r4_b_0 vector: v1:0.w=vrmpy(v3:2.ub,r4.b,#0)
+w0_w_vrmpy_w2_ub_r4_b_1 vector: v1:0.w=vrmpy(v3:2.ub,r4.b,#1)
+w0_w_acc_vrmpy_w2_ub_r4_b_0 vector: v1:0.w+=vrmpy(v3:2.ub,r4.b,#0)
+w0_w_acc_vrmpy_w2_ub_r4_b_1 vector: v1:0.w+=vrmpy(v3:2.ub,r4.b,#1)
+w0_uw_acc_vrmpy_w2_ub_r4_ub_0 vector: v1:0.uw+=vrmpy(v3:2.ub,r4.ub,#0)
+w0_uw_acc_vrmpy_w2_ub_r4_ub_1 vector: v1:0.uw+=vrmpy(v3:2.ub,r4.ub,#1)
+w0_uw_vrmpy_w2_ub_r4_ub_0 vector: v1:0.uw=vrmpy(v3:2.ub,r4.ub,#0)
+w0_uw_vrmpy_w2_ub_r4_ub_1 vector: v1:0.uw=vrmpy(v3:2.ub,r4.ub,#1)
+v0_uw_acc_vrmpy_v2_ub_v4_ub vector: v0.uw+=vrmpy(v2.ub,v4.ub)
+v0_w_acc_vrmpy_v2_b_v4_b vector: v0.w+=vrmpy(v2.b,v4.b)
+v0_w_acc_vrmpy_v2_ub_v4_b vector: v0.w+=vrmpy(v2.ub,v4.b)
+w0_h_vtmpy_w2_b_r4_b vector: v1:0.h=vtmpy(v3:2.b,r4.b)
+w0_h_vtmpy_w2_ub_r4_b vector: v1:0.h=vtmpy(v3:2.ub,r4.b)
+w0_h_acc_vtmpy_w2_b_r4_b vector: v1:0.h+=vtmpy(v3:2.b,r4.b)
+w0_h_acc_vtmpy_w2_ub_r4_b vector: v1:0.h+=vtmpy(v3:2.ub,r4.b)
+w0_w_acc_vtmpy_w2_h_r4_b vector: v1:0.w+=vtmpy(v3:2.h,r4.b)
+w0_w_vtmpy_w2_h_r4_b vector: v1:0.w=vtmpy(v3:2.h,r4.b)
+w0_uw_vdsad_w2_uh_r4_uh vector: v1:0.uw=vdsad(v3:2.uh,r4.uh)
+w0_uw_acc_vdsad_w2_uh_r4_uh vector: v1:0.uw+=vdsad(v3:2.uh,r4.uh)
+w0_uw_vrsad_w2_ub_r4_ub_0 vector: v1:0.uw=vrsad(v3:2.ub,r4.ub,#0)
+w0_uw_vrsad_w2_ub_r4_ub_1 vector: v1:0.uw=vrsad(v3:2.ub,r4.ub,#1)
+w0_uw_acc_vrsad_w2_ub_r4_ub_0 vector: v1:0.uw+=vrsad(v3:2.ub,r4.ub,#0)
+w0_uw_acc_vrsad_w2_ub_r4_ub_1 vector: v1:0.uw+=vrsad(v3:2.ub,r4.ub,#1)
+v0_w_vdmpy_v2_h_r4_b vector: v0.w=vdmpy(v2.h,r4.b)
+v0_h_vdmpy_v2_ub_r4_b vector: v0.h=vdmpy(v2.ub,r4.b)
+v0_w_acc_vdmpy_v2_h_r4_b vector: v0.w+=vdmpy(v2.h,r4.b)
+v0_h_acc_vdmpy_v2_ub_r4_b vector: v0.h+=vdmpy(v2.ub,r4.b)
+v0_w_vdmpy_v2_h_r4_uh_sat vector: v0.w=vdmpy(v2.h,r4.uh):sat
+v0_w_vdmpy_v2_h_r4_h_sat vector: v0.w=vdmpy(v2.h,r4.h):sat
+v0_w_acc_vdmpy_v2_h_r4_uh_sat vector: v0.w+=vdmpy(v2.h,r4.uh):sat
+v0_w_acc_vdmpy_v2_h_r4_h_sat vector: v0.w+=vdmpy(v2.h,r4.h):sat
+v0_w_vdmpy_v2_h_v4_h_sat vector: v0.w=vdmpy(v2.h,v4.h):sat
+v0_h_vmpy_v2_h_r4_h_x2_sat vector: v0.h=vmpy(v2.h,r4.h):<<1:sat
+v0_h_vmpy_v2_h_r4_h_x2_rnd_sat vector: v0.h=vmpy(v2.h,r4.h):<<1:rnd:sat
+v0_uh_vmpy_v2_uh_v4_uh_rs16 vector: v0.uh=vmpy(v2.uh,v4.uh):>>16
+v0_w_vmpyieo_v2_h_v4_h vector: v0.w=vmpyieo(v2.h,v4.h)
+v0_w_acc_vmpyi_v2_w_r4_b vector: v0.w+=vmpyi(v2.w,r4.b)
+v0_h_vmpyi_v2_h_r4_b vector: v0.h=vmpyi(v2.h,r4.b)
+v0_h_acc_vmpyi_v2_h_r4_b vector: v0.h+=vmpyi(v2.h,r4.b)
+v0_w_vmpyi_v2_w_r4_ub vector: v0.w=vmpyi(v2.w,r4.ub)
+v0_w_acc_vmpyi_v2_w_r4_ub vector: v0.w+=vmpyi(v2.w,r4.ub)
+v0_w_vmpyi_v2_w_r4_b vector: v0.w=vmpyi(v2.w,r4.b)
+v0_uw_vmpye_v2_uh_r4_uh vector: v0.uw=vmpye(v2.uh,r4.uh)
+v0_uw_acc_vmpye_v2_uh_r4_uh vector: v0.uw+=vmpye(v2.uh,r4.uh)
+v0_uw_vrmpy_v2_ub_r4_ub vector: v0.uw=vrmpy(v2.ub,r4.ub)
+v0_w_vrmpy_v2_ub_r4_b vector: v0.w=vrmpy(v2.ub,r4.b)
+v0_uw_acc_vrmpy_v2_ub_r4_ub vector: v0.uw+=vrmpy(v2.ub,r4.ub)
+v0_w_acc_vrmpy_v2_ub_r4_b vector: v0.w+=vrmpy(v2.ub,r4.b)
+v0_uw_vrmpy_v2_ub_v4_ub vector: v0.uw=vrmpy(v2.ub,v4.ub)
+v0_w_vrmpy_v2_b_v4_b vector: v0.w=vrmpy(v2.b,v4.b)
+v0_w_vrmpy_v2_ub_v4_b vector: v0.w=vrmpy(v2.ub,v4.b)
+v0_vsplat_r4 vector: v0=vsplat(r4)
+v0_h_vsplat_r4 vector: v0.h=vsplat(r4)
+v0_b_vsplat_r4 vector: v0.b=vsplat(r4)
+q0_or_vand_v2_r4 vector: q0|=vand(v2,r4); v1 = vand(q0,r9)
+q0_vand_v2_r4 vector: q0=vand(v2,r4); v1 = vand(q0,r9)
+v0_or_vand_q1_r4 vector: v0|=vand(q1,r4)
+v0_or_vand_not_q1_r4 vector: v0|=vand(!q1,r4)
+v0_vand_q1_r4 vector: v0=vand(q1,r4)
+v0_vand_not_q1_r4 vector: v0=vand(!q1,r4)
+v0_ub_vabsdiff_v2_ub_v4_ub vector: v0.ub=vabsdiff(v2.ub,v4.ub)
+v0_uh_vabsdiff_v2_h_v4_h vector: v0.uh=vabsdiff(v2.h,v4.h)
+v0_uh_vabsdiff_v2_uh_v4_uh vector: v0.uh=vabsdiff(v2.uh,v4.uh)
+v0_uw_vabsdiff_v2_w_v4_w vector: v0.uw=vabsdiff(v2.w,v4.w)
+v0_w_vinsert_r4 vector: v0.w=vinsert(r4)
+v0_vror_v2_r4 vector: v0=vror(v2,r4)
+v0_valign_v2_v4_r4 vector: v0=valign(v2,v4,r4)
+v0_vlalign_v2_v4_r4 vector: v0=vlalign(v2,v4,r4)
+v0_valign_v2_v4_3 vector: v0=valign(v2,v4,#3)
+v0_valign_v2_v4_6 vector: v0=valign(v2,v4,#6)
+v0_vlalign_v2_v4_3 vector: v0=vlalign(v2,v4,#3)
+v0_vlalign_v2_v4_6 vector: v0=vlalign(v2,v4,#6)
+v0_vdelta_v2_v4 vector: v0=vdelta(v2,v4)
+v0_vrdelta_v2_v4 vector: v0=vrdelta(v2,v4)
+v0_h_vdeal_v2_h vector: v0.h=vdeal(v2.h)
+v0_b_vdeal_v2_b vector: v0.b=vdeal(v2.b)
+v0_h_vshuff_v2_h vector: v0.h=vshuff(v2.h)
+v0_b_vshuff_v2_b vector: v0.b=vshuff(v2.b)
+v0_b_vdeale_v2_b_v4_b vector: v0.b=vdeale(v2.b,v4.b)
+v0_b_vpacke_v2_h_v4_h vector: v0.b=vpacke(v2.h,v4.h)
+v0_h_vpacke_v2_w_v4_w vector: v0.h=vpacke(v2.w,v4.w)
+v0_ub_vpack_v2_h_v4_h_sat vector: v0.ub=vpack(v2.h,v4.h):sat
+v0_b_vpack_v2_h_v4_h_sat vector: v0.b=vpack(v2.h,v4.h):sat
+v0_uh_vpack_v2_w_v4_w_sat vector: v0.uh=vpack(v2.w,v4.w):sat
+v0_h_vpack_v2_w_v4_w_sat vector: v0.h=vpack(v2.w,v4.w):sat
+v0_b_vpacko_v2_h_v4_h vector: v0.b=vpacko(v2.h,v4.h)
+v0_h_vpacko_v2_w_v4_w vector: v0.h=vpacko(v2.w,v4.w)
+q0_vsetq_r4 vector: q0=vsetq(r4); v1 = vand(q0,r9)
+q0_vsetq2_r4 vector: q0=vsetq2(r4); v1 = vand(q0,r9)
+v0_b_vlut32_v2_b_v4_b_r4_nomatch vector: v0.b=vlut32(v2.b,v4.b,r4):nomatch
+v0_b_vlut32_v2_b_v4_b_r4 vector: v0.b=vlut32(v2.b,v4.b,r4)
+v0_b_vlut32_v2_b_v4_b_3 vector: v0.b=vlut32(v2.b,v4.b,#3)
+v0_b_vlut32_v2_b_v4_b_6 vector: v0.b=vlut32(v2.b,v4.b,#6)
+w0_w_vasrinto_v2_w_v4_w vector: v1:0.w=vasrinto(v2.w,v4.w)
+vshuff_v1_v0_r4 vector: vshuff(v1,v0,r4)
+vdeal_v1_v0_r4 vector: vdeal(v1,v0,r4)
+w0_vshuff_v2_v4_r4 vector: v1:0=vshuff(v2,v4,r4)
+w0_vdeal_v2_v4_r4 vector: v1:0=vdeal(v2,v4,r4)
+w0_h_vlut16_v2_b_v4_h_r4_nomatch vector: v1:0.h=vlut16(v2.b,v4.h,r4):nomatch
+v0_b_or_vlut32_v2_b_v4_b_r4 vector: v0.b|=vlut32(v2.b,v4.b,r4)
+w0_h_vlut16_v2_b_v4_h_r4 vector: v1:0.h=vlut16(v2.b,v4.h,r4)
+w0_h_or_vlut16_v2_b_v4_h_r4 vector: v1:0.h|=vlut16(v2.b,v4.h,r4)
+v0_b_or_vlut32_v2_b_v4_b_3 vector: v0.b|=vlut32(v2.b,v4.b,#3)
+v0_b_or_vlut32_v2_b_v4_b_6 vector: v0.b|=vlut32(v2.b,v4.b,#6)
+w0_h_or_vlut16_v2_b_v4_h_3 vector: v1:0.h|=vlut16(v2.b,v4.h,#3)
+w0_h_or_vlut16_v2_b_v4_h_6 vector: v1:0.h|=vlut16(v2.b,v4.h,#6)
+w0_h_vlut16_v2_b_v4_h_3 vector: v1:0.h=vlut16(v2.b,v4.h,#3)
+w0_h_vlut16_v2_b_v4_h_6 vector: v1:0.h=vlut16(v2.b,v4.h,#6)
+w0_uh_vunpack_v2_ub vector: v1:0.uh=vunpack(v2.ub)
+w0_uw_vunpack_v2_uh vector: v1:0.uw=vunpack(v2.uh)
+w0_h_vunpack_v2_b vector: v1:0.h=vunpack(v2.b)
+w0_w_vunpack_v2_h vector: v1:0.w=vunpack(v2.h)
+w0_h_or_vunpacko_v2_b vector: v1:0.h|=vunpacko(v2.b)
+w0_w_or_vunpacko_v2_h vector: v1:0.w|=vunpacko(v2.h)
+v0_b_vasr_v2_h_v4_h_r4_sat vector: v0.b=vasr(v2.h,v4.h,r4):sat
+v0_uh_vasr_v2_uw_v4_uw_r4_rnd_sat vector: v0.uh=vasr(v2.uw,v4.uw,r4):rnd:sat
+v0_uh_vasr_v2_w_v4_w_r4_rnd_sat vector: v0.uh=vasr(v2.w,v4.w,r4):rnd:sat
+v0_ub_vasr_v2_uh_v4_uh_r4_rnd_sat vector: v0.ub=vasr(v2.uh,v4.uh,r4):rnd:sat
+v0_uh_vasr_v2_uw_v4_uw_r4_sat vector: v0.uh=vasr(v2.uw,v4.uw,r4):sat
+v0_ub_vasr_v2_uh_v4_uh_r4_sat vector: v0.ub=vasr(v2.uh,v4.uh,r4):sat
+v0_h_vasr_v2_w_v4_w_r4 vector: v0.h=vasr(v2.w,v4.w,r4)
+v0_h_vasr_v2_w_v4_w_r4_sat vector: v0.h=vasr(v2.w,v4.w,r4):sat
+v0_h_vasr_v2_w_v4_w_r4_rnd_sat vector: v0.h=vasr(v2.w,v4.w,r4):rnd:sat
+v0_uh_vasr_v2_w_v4_w_r4_sat vector: v0.uh=vasr(v2.w,v4.w,r4):sat
+v0_ub_vasr_v2_h_v4_h_r4_sat vector: v0.ub=vasr(v2.h,v4.h,r4):sat
+v0_ub_vasr_v2_h_v4_h_r4_rnd_sat vector: v0.ub=vasr(v2.h,v4.h,r4):rnd:sat
+v0_b_vasr_v2_h_v4_h_r4_rnd_sat vector: v0.b=vasr(v2.h,v4.h,r4):rnd:sat
+v0_b_prefixsum_q1 vector: v0.b=prefixsum(q1)
+v0_h_prefixsum_q1 vector: v0.h=prefixsum(q1)
+v0_w_prefixsum_q1 vector: v0.w=prefixsum(q1)
+v0_w_acc_vasl_v2_w_r4 vector: v0.w+=vasl(v2.w,r4)
+v0_w_acc_vasr_v2_w_r4 vector: v0.w+=vasr(v2.w,r4)
+v0_h_acc_vasr_v2_h_r4 vector: v0.h+=vasr(v2.h,r4)
+v0_h_acc_vasl_v2_h_r4 vector: v0.h+=vasl(v2.h,r4)
+v0_w_vasr_v2_w_r4 vector: v0.w=vasr(v2.w,r4)
+v0_h_vasr_v2_h_r4 vector: v0.h=vasr(v2.h,r4)
+v0_w_vasl_v2_w_r4 vector: v0.w=vasl(v2.w,r4)
+v0_h_vasl_v2_h_r4 vector: v0.h=vasl(v2.h,r4)
+v0_uw_vlsr_v2_uw_r4 vector: v0.uw=vlsr(v2.uw,r4)
+v0_uh_vlsr_v2_uh_r4 vector: v0.uh=vlsr(v2.uh,r4)
+v0_ub_vlsr_v2_ub_r4 vector: v0.ub=vlsr(v2.ub,r4)
+v0_w_vasr_v2_w_v4_w vector: v0.w=vasr(v2.w,v4.w)
+v0_w_vlsr_v2_w_v4_w vector: v0.w=vlsr(v2.w,v4.w)
+v0_h_vlsr_v2_h_v4_h vector: v0.h=vlsr(v2.h,v4.h)
+v0_h_vasr_v2_h_v4_h vector: v0.h=vasr(v2.h,v4.h)
+v0_w_vasl_v2_w_v4_w vector: v0.w=vasl(v2.w,v4.w)
+v0_h_vasl_v2_h_v4_h vector: v0.h=vasl(v2.h,v4.h)
+v0_uh_vasr_w2_w_v4_uh_sat vector: v0.uh=vasr(v3:2.w,v4.uh):sat
+v0_uh_vasr_w2_w_v4_uh_rnd_sat vector: v0.uh=vasr(v3:2.w,v4.uh):rnd:sat
+v0_ub_vasr_w2_uh_v4_ub_sat vector: v0.ub=vasr(v3:2.uh,v4.ub):sat
+v0_ub_vasr_w2_uh_v4_ub_rnd_sat vector: v0.ub=vasr(v3:2.uh,v4.ub):rnd:sat
+v0_h_vround_v2_w_v4_w_sat vector: v0.h=vround(v2.w,v4.w):sat
+v0_uh_vround_v2_w_v4_w_sat vector: v0.uh=vround(v2.w,v4.w):sat
+v0_b_vround_v2_h_v4_h_sat vector: v0.b=vround(v2.h,v4.h):sat
+v0_ub_vround_v2_h_v4_h_sat vector: v0.ub=vround(v2.h,v4.h):sat
+v0_ub_vround_v2_uh_v4_uh_sat vector: v0.ub=vround(v2.uh,v4.uh):sat
+v0_uh_vround_v2_uw_v4_uw_sat vector: v0.uh=vround(v2.uw,v4.uw):sat
+v0_uw_vrotr_v2_uw_v4_uw vector: v0.uw=vrotr(v2.uw,v4.uw)
+v0_uw_vcl0_v2_uw vector: v0.uw=vcl0(v2.uw)
+v0_h_vpopcount_v2_h vector: v0.h=vpopcount(v2.h)
+v0_uh_vcl0_v2_uh vector: v0.uh=vcl0(v2.uh)
+v0_w_vnormamt_v2_w vector: v0.w=vnormamt(v2.w)
+v0_h_vnormamt_v2_h vector: v0.h=vnormamt(v2.h)
+v0_h_vadd_vclb_v2_h_v4_h vector: v0.h=vadd(vclb(v2.h),v4.h)
+v0_w_vadd_vclb_v2_w_v4_w vector: v0.w=vadd(vclb(v2.w),v4.w)
+vmem_r8_1_scatter_release vector: vmem(r8+#1):scatter_release
+vmem_r8_inc_2_scatter_release vector: vmem(r8++#2):scatter_release
+vmem_r8_inc_m0_scatter_release vector: vmem(r8++m0):scatter_release
+vmem_r8_4_v2 vector: vmem(r8+#4)=v2
+vmem_r8_4_nt_v2 vector: vmem(r8+#4):nt=v2
+if_p1_vmem_r8_4_v2 vector: if (p1) vmem(r8+#4)=v2
+if_not_p1_vmem_r8_4_v2 vector: if (!p1) vmem(r8+#4)=v2
+if_p1_vmem_r8_4_nt_v2 vector: if (p1) vmem(r8+#4):nt=v2
+if_not_p1_vmem_r8_4_nt_v2 vector: if (!p1) vmem(r8+#4):nt=v2
+if_q1_vmem_r8_4_v2 vector: if (q1) vmem(r8+#4)=v2
+if_not_q1_vmem_r8_4_v2 vector: if (!q1) vmem(r8+#4)=v2
+if_q1_vmem_r8_4_nt_v2 vector: if (q1) vmem(r8+#4):nt=v2
+if_not_q1_vmem_r8_4_nt_v2 vector: if (!q1) vmem(r8+#4):nt=v2
+vmem_r8_inc_2_v4 vector: vmem(r8++#2)=v4
+if_p1_vmem_r8_inc_2_v4 vector: if (p1) vmem(r8++#2)=v4
+if_not_p1_vmem_r8_inc_2_v4 vector: if (!p1) vmem(r8++#2)=v4
+if_q1_vmem_r8_inc_2_v4 vector: if (q1) vmem(r8++#2)=v4
+if_not_q1_vmem_r8_inc_2_v4 vector: if (!q1) vmem(r8++#2)=v4
+vmem_r8_inc_m0_v4 vector: vmem(r8++m0)=v4
+if_p1_vmem_r8_inc_m0_v4 vector: if (p1) vmem(r8++m0)=v4
+if_not_p1_vmem_r8_inc_m0_v4 vector: if (!p1) vmem(r8++m0)=v4
+if_q1_vmem_r8_inc_m0_v4 vector: if (q1) vmem(r8++m0)=v4
+if_not_q1_vmem_r8_inc_m0_v4 vector: if (!q1) vmem(r8++m0)=v4
+vmemu_r8_4_v2 vector: vmemu(r8+#4)=v2
+if_p1_vmemu_r8_4_v2 vector: if (p1) vmemu(r8+#4)=v2
+if_not_p1_vmemu_r8_4_v2 vector: if (!p1) vmemu(r8+#4)=v2
+vmemu_r8_inc_2_v4 vector: vmemu(r8++#2)=v4
+if_p1_vmemu_r8_inc_2_v4 vector: if (p1) vmemu(r8++#2)=v4
+if_not_p1_vmemu_r8_inc_2_v4 vector: if (!p1) vmemu(r8++#2)=v4
+vmemu_r8_inc_m0_v4 vector: vmemu(r8++m0)=v4
+if_p1_vmemu_r8_inc_m0_v4 vector: if (p1) vmemu(r8++m0)=v4
+if_not_p1_vmemu_r8_inc_m0_v4 vector: if (!p1) vmemu(r8++m0)=v4
+r8_add_r8_37_vmemu_r8_3_v2 vector: r8 = add(r8,#37); vmemu(r8+#3)=v2
+r8_add_r8_37_v0_vmemu_r8_3 vector: r8 = add(r8,#37); v0=vmemu(r8+#3)
+r8_add_r8_37_vmem_r8_3_v2 vector: r8 = add(r8,#37); vmem(r8+#3)=v2
+r8_add_r8_37_v0_vmem_r8_3 vector: r8 = add(r8,#37); v0=vmem(r8+#3)
+if_q1_v0_b_acc_v2_b vector: if (q1) v0.b+=v2.b
+if_not_q1_v0_b_acc_v2_b vector: if (!q1) v0.b+=v2.b
+if_q1_v0_h_acc_v2_h vector: if (q1) v0.h+=v2.h
+if_not_q1_v0_h_acc_v2_h vector: if (!q1) v0.h+=v2.h
+if_q1_v0_w_acc_v2_w vector: if (q1) v0.w+=v2.w
+if_not_q1_v0_w_acc_v2_w vector: if (!q1) v0.w+=v2.w
+if_q1_v0_b_v2_b vector: if (q1) v0.b-=v2.b
+if_not_q1_v0_b_v2_b vector: if (!q1) v0.b-=v2.b
+if_q1_v0_h_v2_h vector: if (q1) v0.h-=v2.h
+if_not_q1_v0_h_v2_h vector: if (!q1) v0.h-=v2.h
+if_q1_v0_w_v2_w vector: if (q1) v0.w-=v2.w
+if_not_q1_v0_w_v2_w vector: if (!q1) v0.w-=v2.w
+v0_v2 vector: v0=v2
+if_p1_v0_v2 vector: if (p1) v0=v2
+if_not_p1_v0_v2 vector: if (!p1) v0=v2
+w0_w2 vector: v1:0=v3:2
+v0_0 vector: v0=#0
+w0_0 vector: v1:0=#0
+q0_vcmp_eq_v2_ub_v4_ub_v0_vand_q0_r9 vector: q0=vcmp.eq(v2.ub,v4.ub); v0=vand(q0,r9)
+v0_vmem_r8_4_vmem_r8_5_v0_new vector: { v0=vmem(r8+#4); vmem(r8+#5)=v0.new }
+v0_vand_v2_v4_vmem_r8_5_v0_new vector: { v0=vand(v2,v4); vmem(r8+#5)=v0.new }
+v0_w_vadd_v2_w_v4_w_vmem_r8_inc_3_v0_new vector: { v0.w=vadd(v2.w,v4.w); vmem(r8++#3)=v0.new }
+v0_w_vadd_v2_w_v4_w_vmem_r8_inc_m0_v0_new vector: { v0.w=vadd(v2.w,v4.w); vmem(r8++m0)=v0.new }
+v0_w_vadd_v2_w_v4_w_if_p1_vmem_r8_5_v0_new vector: { v0.w=vadd(v2.w,v4.w); if (p1) vmem(r8+#5)=v0.new }
+v0_w_vadd_v2_w_v4_w_if_not_p1_vmem_r8_5_v0_new vector: { v0.w=vadd(v2.w,v4.w); if (!p1) vmem(r8+#5)=v0.new }
+v0_w_vadd_v2_w_v4_w_if_p1_vmem_r8_inc_3_v0_new vector: { v0.w=vadd(v2.w,v4.w); if (p1) vmem(r8++#3)=v0.new }
+v0_w_vadd_v2_w_v4_w_if_not_p1_vmem_r8_inc_m0_v0_new vector: { v0.w=vadd(v2.w,v4.w); if (!p1) vmem(r8++m0)=v0.new }
+v0_w_vadd_v2_w_v4_w_vmem_r8_5_nt_v0_new vector: { v0.w=vadd(v2.w,v4.w); vmem(r8+#5):nt=v0.new }
+v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { v0.tmp=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { v0.cur=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+v0_v1_v1_v0 vector: { v0=v1; v1=v0 }
+v0_w_vadd_v1_w_v2_w_v1_h_vsub_v0_h_v4_h vector: { v0.w=vadd(v1.w,v2.w); v1.h=vsub(v0.h,v4.h) }
+w0_tmp_vcombine_v2_v4_v3_w_vadd_v0_w_v1_w_v0_v3 vector: { v1:0.tmp=vcombine(v2,v4); v3.w=vadd(v0.w,v1.w) }; v0=v3
+w0_vcombine_v2_v4_v4_vmem_r8_2 vector: { v1:0=vcombine(v2,v4); v4=vmem(r8+#2) }
+if_p1_v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { if (p1) v0.cur=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+v0_w_vadd_v2_w_v4_w_if_q1_vmem_r8_5_v0 vector: { v0.w=vadd(v2.w,v4.w); if (q1) vmem(r8+#5)=v0 }
+q0_vcmp_gt_v2_w_v4_w_v0_vmux_q0_v2_v4 vector: { q0=vcmp.gt(v2.w,v4.w); v0=vmux(q0,v2,v4) }
+v0_1_vcombine_v2_v4 vector: v0:1=vcombine(v2,v4)
+v0_1_w_vadd_v2_3_w_v4_5_w vector: v0:1.w=vadd(v2:3.w,v4:5.w)
+w0_w_vadd_v2_3_w_v4_5_w vector: v1:0.w=vadd(v2:3.w,v4:5.w)
+v0_1_w_acc_vmpy_v2_h_v4_h vector: v0:1.w+=vmpy(v2.h,v4.h)
+if_p1_v0_1_vcombine_v2_v4 vector: if (p1) v0:1=vcombine(v2,v4)
+vscatter_r4_m0_v2_w_w_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); vscatter(r4,m0,v2.w).w=v4
+vscatter_r4_m0_v2_w_w_acc_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); vscatter(r4,m0,v2.w).w+=v4
+vscatter_r4_m0_v2_h_h_v4 vector: r6=#127; m0=r6; r4=##0x00ff00ff; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); vscatter(r4,m0,v2.h).h=v4
+vscatter_r4_m0_v2_h_h_acc_v4 vector: r6=#127; m0=r6; r4=##0x00ff00ff; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); vscatter(r4,m0,v2.h).h+=v4
+vscatter_r4_m0_w2_w_h_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); vscatter(r4,m0,v3:2.w).h=v4
+vscatter_r4_m0_w2_w_h_acc_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); vscatter(r4,m0,v3:2.w).h+=v4
+if_q1_vscatter_r4_m0_v2_w_w_v4 vector: r6=#127; m0=r6; r4=#255; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); if (q1) vscatter(r4,m0,v2.w).w=v4
+if_q1_vscatter_r4_m0_v2_h_h_v4 vector: r6=#127; m0=r6; r4=##0x00ff00ff; v5=vsplat(r4); v2=vand(v2,v5); v3=vand(v3,v5); r4=add(r8,#512); if (q1) vscatter(r4,m0,v2.h).h=v4
+v0_tmp_vmem_r8_4_vmem_r8_5_v0_new vector: { v0.tmp=vmem(r8+#4); vmem(r8+#5)=v0.new }
+v0_cur_vmem_r8_4_vmem_r8_5_v0_new vector: { v0.cur=vmem(r8+#4); vmem(r8+#5)=v0.new }
+v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w_vmem_r8_5_v1_new vector: { v0.tmp=vmem(r8+#4); v1.w=vadd(v0.w,v2.w); vmem(r8+#5)=v1.new }
+v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w_vmem_r8_5_v1_new vector: { v0.cur=vmem(r8+#4); v1.w=vadd(v0.w,v2.w); vmem(r8+#5)=v1.new }
+v0_tmp_vmem_r8_4_vmem_r8_5_v0 vector: { v0.tmp=vmem(r8+#4); vmem(r8+#5)=v0 }
+v0_tmp_vmem_r8_4_if_p1_vmem_r8_5_v0 vector: { v0.tmp=vmem(r8+#4); if (p1) vmem(r8+#5)=v0 }
+v0_tmp_vmem_r8_4_if_q1_vmem_r8_5_v0 vector: { v0.tmp=vmem(r8+#4); if (q1) vmem(r8+#5)=v0 }
+v0_cur_vmem_r8_inc_2_vmem_r8_5_v0 vector: { v0.cur=vmem(r8++#2); vmem(r8+#5)=v0 }
+if_p1_v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { if (p1) v0.tmp=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+if_not_p1_v0_tmp_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { if (!p1) v0.tmp=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+if_not_p1_v0_cur_vmem_r8_4_v1_w_vadd_v0_w_v2_w vector: { if (!p1) v0.cur=vmem(r8+#4); v1.w=vadd(v0.w,v2.w) }
+if_p1_v0_tmp_vmem_r8_inc_2_v1_w_vadd_v0_w_v2_w vector: { if (p1) v0.tmp=vmem(r8++#2); v1.w=vadd(v0.w,v2.w) }
+if_p1_v0_cur_vmem_r8_inc_m0_v1_w_vadd_v0_w_v2_w vector: { if (p1) v0.cur=vmem(r8++m0); v1.w=vadd(v0.w,v2.w) }
+v0_tmp_vmem_r8_inc_2_v1_w_vadd_v0_w_v2_w vector: { v0.tmp=vmem(r8++#2); v1.w=vadd(v0.w,v2.w) }
+v0_cur_vmem_r8_inc_m0_v1_w_vadd_v0_w_v2_w vector: { v0.cur=vmem(r8++m0); v1.w=vadd(v0.w,v2.w) }
+v0_tmp_vmem_r8_4_v0_w_vadd_v0_w_v2_w vector: { v0.tmp=vmem(r8+#4); v0.w=vadd(v0.w,v2.w) }
+v0_tmp_vmem_r8_4_v1_w_vmpyi_v0_w_r1_h vector: { v0.tmp=vmem(r8+#4); v1.w+=vmpyi(v0.w,r1.h) }
+v0_tmp_vmem_r8_4_if_p1_v1_v0 vector: { v0.tmp=vmem(r8+#4); if (p1) v1=v0 }
+v0_tmp_vmem_r8_4_if_p1_w2_vcombine_v0_v4 vector: { v0.tmp=vmem(r8+#4); if (p1) v3:2=vcombine(v0,v4) }; v1:0=v3:2
+v0_tmp_vmem_r8_4_q1_vcmp_gt_v0_w_v2_w vector: { v0.tmp=vmem(r8+#4); q1=vcmp.gt(v0.w,v2.w) }; v0=vand(q1,r4)
+v0_tmp_vmem_r8_4_w2_w_vadd_w0_w_w4_w vector: { v0.tmp=vmem(r8+#4); v3:2.w=vadd(v1:0.w,v5:4.w) }; v1:0=v3:2
+v0_cur_vmem_r8_4_w2_w_vadd_w0_w_w4_w vector: { v0.cur=vmem(r8+#4); v3:2.w=vadd(v1:0.w,v5:4.w) }; v1:0=v3:2
+v0_cur_vmem_r8_4_v1_valign_v3_v0_r4_w4_uh_vmpy_v2_ub_r5_ub vector: { v0.cur=vmem(r8+#4); v1=valign(v3,v0,r4); v5:4.uh=vmpy(v2.ub,r5.ub) }
+v0_tmp_vmem_r8_4_v1_w_vadd_v2_w_v3_w_v2_w_vsub_v1_w_v0_w vector: { v0.tmp=vmem(r8+#4); v1.w=vadd(v2.w,v3.w); v2.w=vsub(v1.w,v0.w) }; v0=v2
+v0_tmp_v3_v1_w_vadd_v0_w_v2_w vector: { v0.tmp=v3; v1.w=vadd(v0.w,v2.w) }
+v1_v2_v2_v1 vector: { v1=v2; v2=v1 }; v0=v2

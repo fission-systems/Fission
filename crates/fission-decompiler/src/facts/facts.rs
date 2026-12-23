@@ -28,6 +28,8 @@ use fission_static::analysis::decomp::facts::FactStore;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
+mod caller_returns;
+
 fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
     let lower = name.to_ascii_lowercase();
     if lower == "main" || lower == "wmain" || lower == "winmain" || lower == "wwinmain" {
@@ -279,6 +281,17 @@ pub(crate) fn build_nir_type_context(
             function_hints = Some(go_hints);
         }
     }
+    if function_hints
+        .as_ref()
+        .and_then(|hints| hints.return_type_name.as_deref())
+        .is_none_or(|name| name.trim().is_empty())
+        && caller_returns::internal_function_result_unobserved(binary, address)
+        && !call_name_is_shared(binary, &base, address)
+    {
+        let mut hints = function_hints.unwrap_or_default();
+        hints.return_type_name = Some("void".to_string());
+        function_hints = Some(hints);
+    }
     let mut ctx = (*base).clone();
     ctx.function_hints = function_hints;
     ctx
@@ -525,6 +538,23 @@ fn build_nir_call_result_facts(
 /// that `__mingw_setusermatherr` returns nothing -- and a call clobbers the
 /// result register, so the site materialises a receiver anyway and prints
 /// `rax = (uint *)(__mingw_setusermatherr(...))`, inventing a value.
+/// Whether the user or debug information declares a return type for the
+/// function at `address`.
+fn function_has_declared_return_type(binary: &LoadedBinary, address: u64) -> bool {
+    let declared = |name: Option<&str>| name.is_some_and(|name| !name.trim().is_empty());
+    declared(
+        binary
+            .user_signatures
+            .get(&address)
+            .and_then(|signature| signature.return_type.as_deref()),
+    ) || declared(
+        binary
+            .dwarf_functions
+            .get(&address)
+            .and_then(|debug| debug.return_type.as_deref()),
+    )
+}
+
 fn build_nir_call_prototype_summaries(
     call_target_refs: &HashMap<u64, CallTargetRef>,
     binary: &LoadedBinary,
@@ -1640,6 +1670,18 @@ fn refine_callee_summaries(
                 .call_effect_summaries
                 .insert(target_ref.symbol.clone(), effect_summary);
         }
+        let had_existing_prototype = type_context
+            .call_prototype_summaries
+            .contains_key(&target_ref.symbol);
+        // `build_nir_call_prototype_summaries` omits a non-void DWARF function
+        // that has no parameters, so a missing prototype does not mean the
+        // function has no declared return type. The definition keeps that type
+        // (`build_nir_type_context`), and a call-site summary saying `void`
+        // would contradict it.
+        let target_returns_void = !had_existing_prototype
+            && !function_has_declared_return_type(binary, target_addr)
+            && caller_returns::internal_function_result_unobserved(binary, target_addr)
+            && !call_name_is_shared(binary, type_context, target_addr);
         if let Some(prototype_summary) = prototype_summary {
             if let Some(log) = restore.as_deref_mut() {
                 log.prototypes.push((
@@ -1668,7 +1710,45 @@ fn refine_callee_summaries(
                     .insert(target_ref.symbol.clone(), prototype_summary);
             }
         }
+        if target_returns_void
+            && let Some(existing) = type_context
+                .call_prototype_summaries
+                .get_mut(&target_ref.symbol)
+        {
+            existing.returns_void = true;
+        }
     }
+}
+
+/// Call sites look a callee's prototype up by name, and names are cut at `(`:
+/// `emit(int)` and `emit(long)` are both `emit`. A fact proven about the body
+/// at `address` may be stored under its name only while no other function goes
+/// by that name, and the definition follows the same rule so both agree.
+fn call_name_is_shared(binary: &LoadedBinary, context: &NirTypeContext, address: u64) -> bool {
+    let refs = || {
+        context
+            .call_target_refs
+            .iter()
+            .chain(context.iat_target_refs.iter())
+    };
+    let functions = || {
+        binary
+            .functions
+            .iter()
+            .map(|function| (function.address, sanitize_nir_symbol_name(&function.name)))
+    };
+    let names: BTreeSet<String> = functions()
+        .filter(|&(at, _)| at == address)
+        .map(|(_, name)| name)
+        .chain(
+            refs()
+                .filter(|&(&at, _)| at == address)
+                .map(|(_, target)| target.symbol.clone()),
+        )
+        .filter(|name| !name.is_empty())
+        .collect();
+    refs().any(|(&at, target)| at != address && names.contains(&target.symbol))
+        || functions().any(|(at, name)| at != address && names.contains(&name))
 }
 
 fn collect_direct_internal_callee_targets(pcode: &PcodeFunction) -> BTreeSet<u64> {
@@ -5387,6 +5467,50 @@ mod tests {
         let summaries = super::build_nir_call_prototype_summaries(&HashMap::new(), &binary);
         assert_eq!(summaries.get("user_sig_fn").map(|s| s.min_arity), Some(2));
         assert_eq!(summaries.get("dwarf_helper").map(|s| s.min_arity), Some(1));
+    }
+
+    /// A non-void DWARF function with no parameters gets no call prototype, so
+    /// "no prototype" must not be read as "no declared return type": the
+    /// definition keeps that type and a `void` call-site summary would
+    /// contradict it.
+    #[test]
+    fn declared_return_types_come_from_user_signatures_and_debug_info() {
+        let mut binary = LoadedBinaryBuilder::new(
+            "declared.elf".to_string(),
+            DataBuffer::Heap(vec![0u8; 0x3000]),
+        )
+        .format("ELF")
+        .is_64bit(true)
+        .build()
+        .expect("build declared-return fixture");
+        let debug = |return_type: Option<&str>| DwarfFunctionInfo {
+            address: 0x2000,
+            name: "no_params".to_string(),
+            return_type: return_type.map(str::to_string),
+            params: Vec::new(),
+            variadic: false,
+            local_vars: Vec::new(),
+            frame_base: DwarfFrameBase::Unknown,
+            size: 0,
+        };
+        binary.dwarf_functions = std::sync::Arc::new(HashMap::from([
+            (0x2000, debug(Some("int"))),
+            (0x2100, debug(None)),
+            (0x2200, debug(Some("  "))),
+        ]));
+        binary.user_signatures.insert(
+            0x3000,
+            fission_loader::loader::types::UserSignature {
+                return_type: Some("char *".to_string()),
+                ..Default::default()
+            },
+        );
+
+        assert!(super::function_has_declared_return_type(&binary, 0x2000));
+        assert!(super::function_has_declared_return_type(&binary, 0x3000));
+        assert!(!super::function_has_declared_return_type(&binary, 0x2100));
+        assert!(!super::function_has_declared_return_type(&binary, 0x2200));
+        assert!(!super::function_has_declared_return_type(&binary, 0x9999));
     }
 
     /// On a 32-bit target a debug-info parameter is wider than a stack slot by

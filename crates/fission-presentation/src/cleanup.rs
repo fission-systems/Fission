@@ -233,7 +233,7 @@ pub(super) fn eliminate_pure_dead_assigns(
                         | NirBindingOrigin::HomeSlot(_)
                         | NirBindingOrigin::OutgoingArgSlot(_)
                 )
-            ) || name_is_stack_slot(&binding.name)
+            ) || fission_midend_core::ir::name_is_stack_slot(&binding.name)
         })
         .map(|binding| binding.name.as_str())
         .collect();

@@ -159,6 +159,8 @@ and logged here.
 | 2026-12-22 | `s390x/s390x` | Storage-to-storage and string instructions, the vector facility and the rounding of binary floating point compute with p-code and the extended operations instead of user operations; `VLM`/`VSTM` and `POPCNT` are fixed; control: no other digest moved | `apply_s390x_operations.py` |
 | 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
 | 2026-12-23 | `s390x/s390x` | The vector fused multiply-add and subtract take the third operand before the second, as the scalar forms do, so the right NaN is passed on; control: no other digest moved | `apply_s390x_operations.py` |
+| 2026-12-23 | `Hexagon/hexagon` | 360 of HVX's 512 user operations, every integer, move, compare, shift, multiply and predicate form, compute with the extended p-code operations; vector alignment, `if (Ps) vcombine`, the carry forms, `vlut16`, `vshuffe` and others are fixed; control: no other digest moved | `apply_hexagon_hvx_operations.py` |
+| 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -641,7 +643,7 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `tableidx*`, `packhl`, `mem{b,ub}h`, the float conversions and others are fixed (the script lists
   them). Checked against QEMU 8.2.2 only (`qemu_differential::hexagon`): the manual was not
   available. Not changed: `decbin`, `sfrecipa`, `sfinvsqrta`, `sffixup*`, the `:scale` products,
-  `dfmpy{fix,ll,lh,hh}`, circular addressing, USR.OVF of vector saturation, and HVX. Re-apply with
+  `dfmpy{fix,ll,lh,hh}`, circular addressing and USR.OVF of vector saturation. Re-apply with
   `scripts/sleigh/apply_hexagon_lane_operations.py`.
 - `PowerPC/{altivec,vsx,ppc_isa,FPRC,ppc_common,ppc_instructions}.sinc`, `ppc_64_{be,le}.slaspec` and
   the new `ppc_lanes.sinc`: AltiVec, VSX and the instructions since ISA 2.05 are p-code with Fission's
@@ -675,6 +677,21 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `EX`/`EXRL`, quad precision, hexadecimal and decimal floating point, vector packed decimal, `CVB`,
   `CVDG`, the forms new in z17, the privileged instructions, and the rounding mode of the FPC register
   in arithmetic. Re-apply with `scripts/sleigh/apply_s390x_operations.py`.
+- `Hexagon/{hexagon_hvx,hexagon_hvx2}.sinc` and the new `hexagon_hvx_lanes.sinc`: HVX computes with
+  Fission's extended p-code operations (ADR 0036). What was wrong: aligned accesses were aligned to
+  64 bytes, half a vector; `if (Ps) Vdd=vcombine(Vu,Vv)` tested the opposite; `vadd` and `vsub` with
+  `Qx4:carry` called each other's neighbour and left `Qx4` as it was; `Qd.h=vshuffe(Qs.w,Qt.w)` was
+  the byte form; two forms of `vlut16` accumulated; `valign4` did not end its packet;
+  `vwhist128(#u1)` lost its immediate; and one name stood for operations to different float formats.
+  Checked against QEMU 8.2.2 (`qemu_differential::hexagon_hvx`) and, where the two differ, against
+  the V73 HVX manual, 80-N2040-54. Not changed: every
+  floating-point form (QEMU 8.2.2 has none), histograms, scatter and gather, `vrmpy` by a register
+  pair and `zextract`. Re-apply with `scripts/sleigh/apply_hexagon_hvx_operations.py`.
+- `Hexagon/{hexagon.slaspec,hexagon.sinc,hexagon_hvx.sinc,hexagon_hvx2.sinc}`: `.cur` and `.tmp` vectors reach
+  the packet's other instructions (80-N2040-54, 5.2), whose words come before the load. The end of a
+  packet runs FORWARD (the register takes the loaded value), EXEC (the vector instructions read and
+  compute) and RESTORE (a `.tmp` register takes back what it held), then the sections it had.
+  Re-apply with `scripts/sleigh/apply_hexagon_hvx_forwarding.py`, after the script above.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

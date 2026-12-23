@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "a827c2856eb2516f71404f80410af9f954acaaec4c06408e1e1c98cb9e323d97",
-      "size": 53611,
+      "sha256": "dd787704700bfff30be161c8f1ee7708c89857f7574ec4164c7884941fc14039",
+      "size": 61905,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "53f6b3bc5b10c35adc2155058d9cfb02be953bda12bb7e641375c2fed7eca761",
+      "sha256": "3bae1d1af1954857e8f899b81c3ddd24c6740b23d9e7c4538eb146604cf92919",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -3189,32 +3189,32 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Hexagon/hexagon.sinc",
-      "sha256": "f8de9182cf0e3d4729240a88dca589d9124fa6193c29f1cbcf5a4d179d7baa19",
-      "size": 917715,
+      "sha256": "8c9e769c37079b863d726d16616b093b4a1d3613a420ed6339bcb942d3510418",
+      "size": 909745,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Hexagon/data/languages/hexagon.sinc"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Hexagon/hexagon.slaspec",
-      "sha256": "e75b1723ac06a437a5f0ef5262d4b58bd9faec18d1f27521f7ca52db0918e809",
-      "size": 40277,
+      "sha256": "ca5dad380c67f52edf06c2ffe3671b67c94c499793f5b2e535be555628dc6556",
+      "size": 40752,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Hexagon/data/languages/hexagon.slaspec"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Hexagon/hexagon_float.sinc",
-      "sha256": "22f8f2930bc901993d07188bf60063e49c51f0e5e378e274bd0d80e21ea82d74",
-      "size": 44695,
+      "sha256": "c29a5b01543084a13d8da33d2b5db5d7cfe5a129e7255a2fcf98658e2e6ad1a6",
+      "size": 48474,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Hexagon/data/languages/hexagon_float.sinc"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Hexagon/hexagon_hvx.sinc",
-      "sha256": "8bbf110b49509e4ca0bf647357f6520c758a2fbd18e42ff54b8c8ef362ff2e9b",
-      "size": 350524,
+      "sha256": "6961ac2d612da14a912e3766e4308619ba9d1e12d785e4c7fd4d121a9ac775f9",
+      "size": 348400,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Hexagon/data/languages/hexagon_hvx.sinc"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Hexagon/hexagon_hvx2.sinc",
-      "sha256": "12bbb2d70be321f6dd3ed902de9365cd204d9eb7c98d2f7f2dedf333cac19d66",
-      "size": 64697,
+      "sha256": "27149e83e404ea9b84c1f417eb08efe11e1cbd6995c1abf2f7fb3c6df8916006",
+      "size": 66242,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Hexagon/data/languages/hexagon_hvx2.sinc"
     },
     {

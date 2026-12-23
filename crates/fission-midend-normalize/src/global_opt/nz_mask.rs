@@ -301,44 +301,6 @@ fn lvalue_root_var(lhs: &PreHirLValue) -> Option<&str> {
     }
 }
 
-fn collect_address_taken_in_expr(expr: &PreHirExpr, out: &mut crate::HashSet<String>) {
-    match expr {
-        PreHirExpr::AddressOfLocal(name) => {
-            out.insert(name.clone());
-        }
-        PreHirExpr::Cast { expr, .. }
-        | PreHirExpr::Unary { expr, .. }
-        | PreHirExpr::Load { ptr: expr, .. }
-        | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. } => collect_address_taken_in_expr(expr, out),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            collect_address_taken_in_expr(lhs, out);
-            collect_address_taken_in_expr(rhs, out);
-        }
-        PreHirExpr::Index { base, index, .. } => {
-            collect_address_taken_in_expr(base, out);
-            collect_address_taken_in_expr(index, out);
-        }
-        PreHirExpr::Call { args, .. } => {
-            for arg in args {
-                collect_address_taken_in_expr(arg, out);
-            }
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            collect_address_taken_in_expr(cond, out);
-            collect_address_taken_in_expr(then_expr, out);
-            collect_address_taken_in_expr(else_expr, out);
-        }
-        PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(_, _) => {}
-    }
-}
-
 fn build_borrowed_type_map<'a>(
     params: &'a [PreHirBinding],
     locals: &'a [PreHirBinding],
@@ -361,12 +323,7 @@ fn compute_nz_masks_with_types(
     // written through its address. Those hold any value of their type, like
     // a parameter.
     let mut entry_values = crate::analysis::entry_values::names_reading_entry_values(&func.body);
-    entry_values.extend(collect_address_taken_locals(&func.body));
-    for local in &func.locals {
-        if let Some(init) = &local.initializer {
-            collect_address_taken_in_expr(init, &mut entry_values);
-        }
-    }
+    entry_values.extend(crate::analysis::exposure::exposed_locals(func));
     // A global also changes where no assignment here shows it: in a callee,
     // in another thread, before any read. There is a name per symbol of the
     // binary, so the locals are asked about rather than the names copied.

@@ -1200,8 +1200,7 @@ fn rewrite_stmts(stmts: &mut [PreHirStmt], varmap: &HashMap<String, ReplaceVar>)
 /// is blocked as well; its names are asked of `global_storage_names` where
 /// this set is read, since there is one per symbol of the binary.
 fn blocked_pull_dests(func: &PreHirFunction) -> HashSet<String> {
-    let mut blocked = HashSet::default();
-    crate::global_opt::collect_address_taken_in_func(func, &mut blocked);
+    let mut blocked = crate::analysis::exposure::exposed_locals(func);
     blocked.extend(func.params.iter().map(|binding| binding.name.clone()));
     blocked.extend(
         func.locals

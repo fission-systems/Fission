@@ -15,6 +15,7 @@ use fission_core::CallingConvention;
 
 mod build_stats;
 mod decomp_facts;
+mod frame_reach;
 mod global_names;
 mod hir;
 pub mod inference;
@@ -29,6 +30,7 @@ mod validation;
 
 pub use build_stats::*;
 pub use decomp_facts::*;
+pub use frame_reach::*;
 pub use global_names::{
     DerivedTables, FileScopeStorageNames, GlobalNameIndex, TableHandle, is_c_identifier,
 };
