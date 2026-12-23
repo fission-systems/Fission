@@ -1904,6 +1904,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#4-vm-protection-recognition-implemented" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. VM protection recognition (implemented)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-vm-handler-semantic-extraction-devirtualization-research-slice" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. VM handler semantic extraction / devirtualization (research slice)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="5. VM handler semantic extraction / devirtualization (research slice)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#real-sample-baseline-local-not-committed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Real-sample baseline (local, not committed)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2127,6 +2166,221 @@ dump the image and analyse that dump as a derived image.</p>
   to OEP. Virtualised handler lifting and stolen-OEP byte recovery remain out
   of scope.</li>
 </ul>
+<h2 id="4-vm-protection-recognition-implemented">4. VM protection recognition (implemented)<a class="headerlink" href="#4-vm-protection-recognition-implemented" title="Permanent link">&para;</a></h2>
+<p><code>packers::detect_vm_protection</code> runs statically on every load and is stored on
+<code>LoadedBinary::vm_protection</code>. It never executes or transforms code.</p>
+<p>Signals:</p>
+<table>
+<thead>
+<tr>
+<th>signal</th>
+<th>proves</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>protector_section_name</code></td>
+<td>a section named <code>VMP0</code>/<code>VMP1</code> (VMProtect), <code>.themida</code> (Themida), <code>.winlicen</code>/<code>.winlice</code> (WinLicense), or the <code>.rtcod</code> (exec) + <code>.rtdat</code> pair (CodeVirtualizer)</td>
+</tr>
+<tr>
+<td><code>handler_dispatch_pattern</code></td>
+<td>at least 6 <code>FF /4</code> indirect-jump sites in an x86 executable section with a dense handler-stub cluster (&gt;= 8 sites/KiB within 4 KiB), or a large-spread cluster in a &gt;= 64 KiB non-standard-named section (&gt;= 256 sites with a table dispatch, or &gt;= 512 direct-threaded sites without a SIB*8 table)</td>
+</tr>
+<tr>
+<td><code>handler_table_dispatch</code></td>
+<td>an indexed jump-table dispatch (<code>FF /4</code> with SIB index and scale 8; candidates reject incomplete-opcode prefixes, negative absolute <code>disp32</code>, trailing 64-bit <code>#UD</code> bytes, and bytes structurally absorbed inside the displacement/immediate payload of a preceding instruction that chains into two valid decoded instructions); in an unrecognized section it needs one of the handler clusters above</td>
+</tr>
+<tr>
+<td><code>entry_in_virtualized_range</code></td>
+<td>the image entry point lies in a recognized protector section</td>
+</tr>
+</tbody>
+</table>
+<p>Verdict: a recognized protector section name makes the image <code>protected</code> with
+that family. A handler cluster plus a table dispatcher in an unrecognized PE
+executable section is only <code>suspected</code> and has no family. The large-spread
+rule is gated on a non-standard section name so ordinary <code>.text</code> switch tables
+stay undetected. Anything else is <code>not_protected</code>.</p>
+<h2 id="5-vm-handler-semantic-extraction-devirtualization-research-slice">5. VM handler semantic extraction / devirtualization (research slice)<a class="headerlink" href="#5-vm-handler-semantic-extraction-devirtualization-research-slice" title="Permanent link">&para;</a></h2>
+<p><code>crates/fission-decompiler/src/vm/</code> is a bounded research track built on the
+§4 recognition fact (with no CLI surface yet).</p>
+<p>Limits and refusals (the image and its bytecode are untrusted, and nothing is
+executed natively):</p>
+<ul>
+<li>Table discovery reads at most 64 MiB of executable sections in total, keeps
+  at most 65,536 fetch sites and 4,096 definitions per base register, and reads
+  table pointers only when all their bytes are mapped.</li>
+<li>Symbolic values are trees. One value holds at most 1,024 nodes (the lifter
+  also caps its depth at 48); a block keeps at most 131,072 nodes and one
+  propagation round over the CFG 1,048,576. Over a limit, handler analysis
+  treats the value as unknown and the lifter truncates the block.</li>
+<li>The lifter does not guess. A value it cannot state is <code>StackSym::Unknown</code>:
+  predecessors disagree on it, a slot was only partly written, memory was read
+  after a store or call, or it is the high half of a 64-bit multiply or the
+  flags of a multiply. Divide, double shift, an unresolved VSP reload or store
+  address, and loop states that do not converge truncate the block.</li>
+<li>A VM exit is a function return only when its <code>ret</code> takes the caller's
+  untouched return address. VMProtect also exits to run an instruction natively
+  and re-enters; following that is not implemented, so such a block is
+  truncated (<code>vm_exit_is_not_a_return</code>).</li>
+<li>A virtual jump is followed only when the handler takes its target unchanged
+  from the top of the VM stack and its stack effect is known; a call is
+  classified only when exactly the target slot is removed.</li>
+<li>A read that spans written and unwritten bytes of a VM stack or scratch slot is
+  composed byte by byte from the writes and the block's inputs.</li>
+<li><code>lower_lifted_cfg_to_pcode</code> returns an error for a truncated block, a branch
+  to a block that was not lifted, or a use of an unknown or over-deep value.</li>
+</ul>
+<p>A recognized protector name or a jump table is not evidence of a VM: an ordinary
+switch gets a layout (a table and its entries) but no opcode fetch, so no
+bytecode is decoded from it.</p>
+<p>Modules:</p>
+<ul>
+<li><code>mod.rs</code>: <code>discover_handler_layout</code> (absolute SIB <code>FF 24 C5 disp32</code> and
+  register-base fallback) and <code>analyze_vm_handlers</code> (straight-line
+  context-struct stack-VM prototype).</li>
+<li><code>table.rs</code>: register-base <code>[base + index*8]</code> handler-table discovery with
+  static base-register tracing and symbolic calc-jmp transform evaluation
+  (byte-swap, rotate, subtract/add, relocation-delta register evaluated as 0).</li>
+<li><code>symbolic.rs</code>: symbolic p-code effect extraction for the context-struct
+  prototype (fixes <code>IntNegate</code> vs <code>Int2Comp</code>).</li>
+<li><code>lower.rs</code>: bytecode CFG decoding, p-code lowering, and <code>render_vm_nir</code> for
+  the context-struct prototype.</li>
+<li><code>reg_handler.rs</code>: register-mapped stack-VM handler analysis
+  (<code>analyze_register_vm_handlers</code>). Traces direct-jump chains, discovers shared
+  dispatch tails structurally by in-degree (<code>&gt;= 3</code>), tracks partial registers
+  and native-stack forwarding (<code>push</code>/<code>pop</code>/<code>pushfq</code>), preserves overlapping
+  VSP-slot <code>not</code> writes, separates <code>Call</code>/<code>Jump</code>/<code>LoadFlags</code> (requiring &gt;= 6
+  flag registers written from <code>[VSP]</code> for <code>popfq</code>), and extracts
+  <code>VmJumpSemantics</code> (<code>vip_base</code>, <code>target_width</code>, <code>resets_key_to_vip</code>),
+  <code>VmExitRegSlot</code> (<code>exit_registers</code> from final <code>[VSP + off]</code> pops, ignoring
+  overwritten dead pops and excluding <code>RIP</code>/<code>EIP</code>), and <code>VmOperandTransform</code>.</li>
+<li><code>bytecode.rs</code>: pure <code>VmExpr</code> transform compiler, <code>extract_opcode_fetch</code>
+  (forward <code>+1</code> and backward <code>-1</code> VIP streams, exact <code>CF</code> tracking for
+  <code>rol</code>/<code>ror</code>), <code>extract_vm_entry</code> (concrete entry-stub evaluator with
+  RIP-relative memory reads and <code>VmEntryRegSlot</code> origin tracking for saved
+  guest registers including <code>pushfq</code>/<code>RFLAGS</code>), and
+  <code>decode_register_vm_bytecode</code>.</li>
+<li><code>threaded.rs</code>: bounded read-only direct-threaded dispatch discovery
+  (<code>discover_threaded_dispatch</code>) that follows direct <code>call</code>/<code>jmp</code> hops from
+  the entry point via Rust-Sleigh lifting, summarizes <code>FF /4</code> jump-shape
+  counts (<code>jmp_reg</code>, <code>jmp_mem_disp</code>, <code>jmp_sib_scale8</code>), verifies
+  <code>add target_reg, delta_reg; jmp target_reg</code> relative-dispatch sites
+  (<code>VmThreadedDispatchSite</code>, <code>add_jmp_count</code>, <code>has_relative_threaded_dispatch</code>),
+  lifts preceding windows to extract <code>VmThreadedDeltaInfo</code>
+  (<code>sign_extended_32</code>, <code>updates_key_slot</code>, <code>transform_ops</code>), compiles a
+  runnable rolling-key delta decoder (<code>VmThreadedDeltaProgram</code>,
+  <code>extract_threaded_delta_program</code>, <code>decode_threaded_delta_stream</code>) that
+  tracks native-stack 4-byte slot merges, exact 1-bit <code>rol</code>/<code>ror</code> carry bits
+  (<code>IntSLess</code>/<code>IntNotEqual</code>/<code>IntEqual</code>), cross-instruction branch resets, and
+  <code>vip</code> step updates while rejecting identity-only windows and stopping cleanly
+  on unmapped <code>vip</code>, eval error, non-executable target, or step cap, and
+  provides bounded multi-path direct-threaded entry-tuple recovery
+  (<code>VmThreadedEntryState</code>, <code>extract_threaded_vm_entry</code>, folding concrete opaque
+  predicates, following <code>push addr; ret</code> / <code>pop88(RIP); return [RIP]</code>
+  trampolines, and bounding speculative <code>CBranch</code> splits) plus single-handler
+  structural tracing and coarse classification (<code>VmThreadedHandlerOp</code>,
+  <code>VmThreadedHandlerSummary</code>, <code>trace_threaded_handler_block</code>).</li>
+<li><code>lift.rs</code>: byte-addressed symbolic VM stack/scratchpad lifter
+  (<code>trace_register_vm_cfg</code>, <code>lower_lifted_cfg_to_pcode</code>) with partial-slot
+  preservation, half-width slot composition, branchless stack-select recovery
+  (<code>Select</code> distribution across constant ops), <code>FlagsOf</code> def-use propagation
+  (<code>ZF</code>/<code>SF</code>/<code>PF</code> from result/width, <code>CF</code>/<code>AF</code>/<code>OF</code> for <code>Add</code>/<code>Sub</code>, shift
+  <code>CF</code>/<code>OF</code> for <code>Shl</code>/<code>Shr</code>/<code>Sar</code>), bounded fixed-point loop-header and
+  <code>entry_vsp_offset</code> propagation across predecessors (so <code>entry_registers</code>
+  and loop-invariant <code>vregs</code> survive past block 0 and loops), <code>VmVregEffect</code>
+  and <code>VmExitRegEffect</code> tracking, live-in <code>REGISTER_SPACE_ID</code> input slots
+  (kept above native register offsets), and real <code>StackSym</code> -&gt; <code>PcodeFunction</code>
+  lowering (arithmetic/bitwise ops, <code>ZExt</code>/<code>SExt</code>/<code>SubPiece</code>, <code>Load</code>/<code>Store</code>,
+  <code>Call</code>/<code>CallInd</code>, branchless <code>Select</code> mux, single-<code>CBranch</code> <code>CondBranch</code>
+  aligned with Fission's <code>blocks[bi + 1]</code> fallthrough edge plus synthetic
+  trampoline insertion when neither arm equals <code>blocks[bi + 1]</code>, and
+  <code>DynamicJump</code> -&gt; <code>BranchInd</code>) ready for <code>render_vm_nir</code>.</li>
+</ul>
+<h3 id="real-sample-baseline-local-not-committed">Real-sample baseline (local, not committed)<a class="headerlink" href="#real-sample-baseline-local-not-committed" title="Permanent link">&para;</a></h3>
+<p>Public test binaries from VMProtect 2/3.7.2/3.12 builds, a Themida-packed
+Slickshoes sample, and an Oreans CodeVirtualizer sample were inspected outside
+the repository and never executed natively:</p>
+<ul>
+<li><code>discover_handler_layout</code> resolves all four original VMProtect 2 samples
+  (not-packed, just-virtualization, ultra, ultra-10-vms) <strong>plus 9 additional
+  VMProtect 2 samples</strong> (<code>vmptest8..13</code>, <code>packed/*/vmptest2</code>) — <strong>13 / 13</strong> —
+  to 256 handler entries. <code>analyze_register_vm_handlers</code> classifies:</li>
+<li><code>not-packed/vmptest1.vmp.exe</code>: <strong>63 / 63</strong> (<code>unresolved=0</code>)</li>
+<li><code>not-packed/vmptest8.vmp.exe</code>: <strong>71 / 72</strong> (<code>unresolved=1</code>, <code>vip_step=1</code>)</li>
+<li><code>not-packed/vmptest9.vmp.exe</code>: <strong>72 / 72</strong> (<code>unresolved=0</code>, <code>vip_step=-1</code>)</li>
+<li><code>not-packed/vmptest10.vmp.exe</code>: <strong>72 / 72</strong> (<code>unresolved=0</code>, <code>vip_step=1</code>)</li>
+<li><code>not-packed/vmptest11.vmp.exe</code>: <strong>71 / 72</strong> (<code>unresolved=1</code>)</li>
+<li><code>not-packed/vmptest12.vmp.exe</code>: <strong>72 / 72</strong> (<code>unresolved=0</code>)</li>
+<li><code>not-packed/vmptest13.vmp.exe</code>: <strong>72 / 72</strong> (<code>unresolved=0</code>)</li>
+<li><code>packed/just-virtualization</code> (<code>vmptest1</code>, <code>vmptest2</code>): <strong>72 / 77</strong></li>
+<li><code>packed/ultra</code> (<code>vmptest1</code>, <code>vmptest2</code>): <strong>72 / 77</strong> (<code>opcode_fetch</code> ok)</li>
+<li><code>packed/ultra-10-vms</code> (<code>vmptest1</code>, <code>vmptest2</code>): <strong>72 / 86</strong>, <strong>71 / 86</strong> (<code>opcode_fetch</code> ok)</li>
+<li><code>extract_opcode_fetch</code> succeeds on all four VMProtect 2 samples (forward on
+  <code>not-packed</code> / <code>just-virtualization</code>, backward on <code>ultra</code> / <code>ultra-10-vms</code>).</li>
+<li>On <code>not-packed/vmptest1.vmp.exe</code> entry <code>0x140001000</code>, <code>extract_vm_entry</code>
+  resolves <code>vip=0x140007c17, key=0x140007c17, table=0x140004759,
+  tail=0x140007a74</code> and all <strong>17 entry-stack register slots</strong> (including
+  <code>RFLAGS:+0x18</code>). <code>trace_register_vm_cfg</code> decodes three blocks (280 virtual
+  instructions); the first ends in a <code>CondBranch</code> on the trap flag
+  (<code>EntryStack[24] &amp; 0x100</code>). <strong>Neither successor is a function return.</strong> Each
+  leaves the VM by <code>ret</code> to an address the VM chose: <code>0x140007d6b</code> continues at
+  native <code>0x140007ebe</code>, which runs <code>cpuid</code> and re-enters the VM, and
+  <code>0x140007cdf</code> (trap flag set) takes a pushed constant that is not a code
+  address. The unprotected original (<code>vmptest.exe</code>) computes
+  <code>(cpuid(1).ecx &gt;&gt; 28) &amp; 1</code> without a branch of its own. The lifter therefore
+  truncates both blocks and <code>lower_lifted_cfg_to_pcode</code> returns an error.
+  <strong>No protected function has been devirtualized end to end</strong>, and no lifted
+  output is checked by execution.</li>
+<li>Direct-threaded dispatch discovery (<code>discover_threaded_dispatch</code>) and
+  loader recognition on the remaining samples:</li>
+<li><code>CodeVirtualizer/4_0_1/dolphin/00-hello_world-A.exe</code>: <code>Protected</code>
+    (<code>CodeVirtualizer</code>, <code>.rtcod</code> + <code>.rtdat</code>), <code>reached=true</code>, <code>hops=7</code>,
+    <code>jmp_reg=527</code>, <code>jmp_mem=199</code>, <code>sib8=0</code>, <code>add_jmp=0</code>, <code>rel_threaded=false</code>
+    (<code>total=726</code>).</li>
+<li><code>VMProtect/3_7_2/full/00-hello_world-A.exe</code>: <code>Suspected</code> (<code>.G+P</code>),
+    <code>HandlerTableDispatch</code> false positive eliminated (<code>signals=[HandlerDispatchPattern]</code>,
+    <code>layout: no table-dispatch site</code>), <code>reached=true</code>, <code>hops=1</code>,
+    <code>jmp_reg=1499</code>, <code>jmp_mem=1473</code>, <code>sib8=3</code>, <strong><code>add_jmp=64</code>,
+    <code>rel_threaded=true</code></strong> (<code>total=2975</code>), with runnable rolling-key delta
+    programs compiled directly from lifted p-code (e.g.
+    <code>0x1400081b7:(RSI+=R10)[sext4=true key=true ops=6]{key=Some("RDI") vip=Some("R9"):+4 upd=Some(Xor) uses_key=true}</code>,
+    matching <code>add $4,%r9; xor %edi,%r10d; rol $1,%r10d; neg %r10d; bswap %r10d; add $0x6022227a,%r10d; push %rdi; xor %r10d,(%rsp); pop %rdi; movslq %r10d,%r10</code>
+    exactly; <code>0x14000955c:(RBP+=R8)</code> recovers <code>ror $3; neg; bswap</code> + <code>key=Some("R9") upd=Some(Xor)</code>;
+    <code>0x14000b52c:(RBP+=R11)</code> recovers <code>inc; neg; inc; neg</code> + <code>key=Some("R9") upd=Some(Xor)</code>).</li>
+<li><code>VMProtect/3_12_0/full/00-hello_world-A.exe</code>: <code>Suspected</code> (<code>.PGM</code>), <strong>14 / 14</strong>
+    raw SIB*8 false positives eliminated (<code>signals=[HandlerDispatchPattern]</code>,
+    <code>layout: no table-dispatch site</code>), <code>add_jmp=63</code>, <code>rel_threaded=true</code>.</li>
+<li><code>VMProtect/3_12_0/selected/07-recursion-A.exe</code>: <code>Suspected</code> (<code>.g'@</code>),
+    <strong>24 / 24</strong> eliminated, <code>add_jmp=64</code>, <code>rel_threaded=true</code>.</li>
+<li><code>VMProtect/3_12_0/selected/15-seh-A.exe</code>: <code>Suspected</code> (<code>.FP)</code>),
+    <strong>15 / 15</strong> eliminated (<code>0x1401805e2</code> removed by <code>0x0F 0xC8..0xCF</code> <code>bswap</code>
+    decoding), <code>add_jmp=64</code>, <code>rel_threaded=true</code>.</li>
+<li><code>VMProtect/3_7_2/selected/05-loops-A.exe</code>: <code>Suspected</code> (<code>.Va1</code>),
+    <strong>3 / 3</strong> eliminated (<code>0x1401130a3</code> removed by <code>0x0F 0xBA</code> bit-test
+    decoding), <code>add_jmp=64</code>, <code>rel_threaded=true</code>.</li>
+<li><code>CodeVirtualizer/4_0_1/dolphin/00-hello_world-A.exe</code> and
+    <code>04-if_else-A.exe</code>: both <code>Protected</code> (<code>CodeVirtualizer</code>), <strong>all</strong>
+    false-positive <code>HandlerTableDispatch</code> sites eliminated (<code>0x140133d27</code>
+    removed by <code>push imm32</code> <code>0x68</code> decoding), <code>add_jmp=0</code>, <code>rel_threaded=false</code>.</li>
+<li>Remaining 6 VMP 3.7.2 / 3.12.0 binaries (<code>3_7_2/selected/01-arithmetic</code>,
+    <code>04-if_else</code>; <code>3_12_0/full/04-if_else</code>, <code>selected/01-arithmetic</code>,
+    <code>04-if_else</code>, <code>05-loops</code>): all <code>Suspected</code> with <code>add_jmp=63..64</code> and
+    <code>rel_threaded=true</code>; <code>0x14029f86b</code>, <code>0x140289754</code>, and <code>0x1400259ac</code> are
+    eliminated, while one rare residual <code>mod=0/1/2</code> hit remains per binary
+    (<code>0x14000dcf7</code>, <code>0x140015456</code>, <code>0x14020d027</code>, <code>0x1401f2720</code>, <code>0x1401f2fcd</code>,
+    <code>0x14029b347</code>).</li>
+<li><code>not-packed/vmptest1.vmp.exe</code>: <code>256</code> entries, <code>add_jmp=5</code>,
+    <code>rel_threaded=true</code>.</li>
+</ul>
+<p>Limits: across all 11 tested VMP 3.7.2 / 3.12.0 binaries,
+<code>extract_threaded_vm_entry</code> honestly reports <code>unresolved</code> from the PE entry
+point because those entry points run mutated CRT/prologue thunk chains (with
+opaque branches and stack-slot rewrites) rather than directly initializing a
+<code>(vip_start, key_start, handler_start)</code> tuple within the static slicing
+budget; full per-handler semantic lifting for direct-threaded VMs and the
+6 rare residual <code>HandlerTableDispatch</code> matches listed above remain future
+work. VMProtect 3.7.2/3.12 and Themida still do not yield handler tables.</p>
 
 
 
