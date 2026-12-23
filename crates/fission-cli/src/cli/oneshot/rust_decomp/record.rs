@@ -16,6 +16,8 @@ pub(crate) struct RenderConfig {
     pub prehir: bool,
     /// Syntax the code is printed in (`decomp --lang`).
     pub output_language: fission_decompiler::OutputLanguage,
+    /// The functions are merged into one translation unit (`decomp --project`).
+    pub shared_translation_unit: bool,
 }
 
 pub(crate) struct CliRustDecompileRecord {

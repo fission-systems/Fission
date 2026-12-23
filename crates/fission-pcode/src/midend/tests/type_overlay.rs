@@ -525,3 +525,25 @@ fn a_prototype_a_type_name_would_drop_is_kept() {
         "{printed}"
     );
 }
+
+#[test]
+fn a_function_that_shares_a_unit_follows_no_typedef() {
+    // The unit declares `gzFile` once, for functions this one's check never
+    // sees.
+    let source = function(
+        vec![param("file", "gzFile", pointer(U64))],
+        vec![
+            store(at("file", 8), U64, 5),
+            returns(HirExpr::Const(0, U64)),
+        ],
+    );
+    let (_, alone) = print_both(&source, &gz_file_context());
+    assert!(alone.contains("file->next = 5"), "{alone}");
+
+    let shared = MlilPreviewOptions {
+        shared_translation_unit: true,
+        ..options()
+    };
+    let (plain, hinted) = print_both_with(&source, &gz_file_context(), shared);
+    assert_eq!(plain, hinted);
+}

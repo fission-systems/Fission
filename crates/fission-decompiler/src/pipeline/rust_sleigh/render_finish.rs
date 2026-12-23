@@ -277,6 +277,7 @@ pub(crate) fn finish_rust_sleigh_render(
     options.conservative_irreducible_fallback = config.conservative_irreducible_fallback;
     options.resource_limits = config.resource_limits;
     options.output_language = config.output_language;
+    options.shared_translation_unit = config.shared_translation_unit;
     options.userops = userops;
     apply_spec_overrides(binary, &mut options);
 

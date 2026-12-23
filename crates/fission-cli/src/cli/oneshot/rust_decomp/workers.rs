@@ -2208,6 +2208,7 @@ mod tests {
             resource_limits: Default::default(),
             prehir: false,
             output_language: Default::default(),
+            shared_translation_unit: false,
         };
         let render_fn: RenderFn = Arc::new(|binary, _, func, config| {
             thread::sleep(Duration::from_millis(50));
@@ -2334,6 +2335,7 @@ mod tests {
             resource_limits: Default::default(),
             prehir: false,
             output_language: Default::default(),
+            shared_translation_unit: false,
         };
 
         // Zero workers: sequential fallback still returns all functions cleanly.
@@ -2394,6 +2396,7 @@ mod tests {
                 resource_limits: Default::default(),
                 prehir: false,
                 output_language: Default::default(),
+                shared_translation_unit: false,
             }
         }
 

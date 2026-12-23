@@ -210,6 +210,11 @@ pub struct NirRenderOptions {
     /// Syntax of the printed surface; see [`OutputLanguage`].
     #[serde(default)]
     pub output_language: OutputLanguage,
+    /// The printed function will share a translation unit with others, which
+    /// declares each name once (`decomp --project`). A name followed through
+    /// typedefs is checked against one function only, so it is not followed.
+    #[serde(default)]
+    pub shared_translation_unit: bool,
     /// Deterministic work limits; see [`ResourceLimits`].
     #[serde(default)]
     pub resource_limits: ResourceLimits,
@@ -1061,6 +1066,7 @@ impl NirRenderOptions {
             // per-process.
             selection_axis: SelectionAxis::from_env(),
             output_language: OutputLanguage::C,
+            shared_translation_unit: false,
             resource_limits: ResourceLimits::default(),
         };
         // SLA register map seeding lives in `fission-pcode` (cspec / register model)

@@ -584,6 +584,130 @@ fn decomp_takes_typedb_typedefs_only_where_widths_agree() {
     assert!(!code.contains("uLong_like"), "{code}");
 }
 
+/// A followed typedef name is checked against one function, and `--project`
+/// keeps one declaration per name for all of them. In
+/// `typedb_project_x86_64.so` (source beside it) `gzclose` stores through
+/// offset 8 of its parameter, which the `gzFile` struct typedef can spell,
+/// and `gzeof` indexes the same type as `long *`, which it cannot: under
+/// `gzclose`'s declaration the index would step by the size of the struct.
+#[test]
+fn decomp_project_takes_no_typedb_typedefs() {
+    let prototype = |name: &str| {
+        let id = format!("type:test:1:linux-x86_64:prototype:{name}");
+        let body = with_envelope(
+            "types/test/1/linux-x86_64-gcc-13.3.0/O2",
+            json!({
+                "type_id": id,
+                "kind": "prototype",
+                "qualified_name": name,
+                "layout": {"size": 0, "alignment": 0, "alignment_source": "none"},
+                "fields": [],
+                "enumerators": [],
+                "underlying_type": null,
+                "underlying_type_canonical": null,
+                "return_type": "int",
+                "return_type_canonical": "i32",
+                "parameters": [
+                    {"name": "file", "type": "gzFile", "canonical_type": "ptr(struct:gzFile_s)"}
+                ],
+                "variadic": false,
+                "associated_function_ids": [],
+                "source": {"file": "fixture.h", "line": 1}
+            }),
+        );
+        format!("{id}|{body}")
+    };
+    let record = |id: &str, fields: Value| {
+        let body = with_envelope("types/test/1/linux-x86_64-gcc-13.3.0/O2", fields);
+        format!("{id}|{body}")
+    };
+    let records = [
+        prototype("gzclose"),
+        prototype("gzeof"),
+        record(
+            "type:test:1:linux-x86_64:struct:gzFile_s",
+            json!({
+                "type_id": "type:test:1:linux-x86_64:struct:gzFile_s",
+                "kind": "struct",
+                "qualified_name": "gzFile_s",
+                "layout": {"size": 24, "alignment": 8, "alignment_source": "inferred"},
+                "fields": [
+                    {"name": "have", "type": "unsigned int", "canonical_type": "u32", "offset": 0, "size": 4},
+                    {"name": "next", "type": "unsigned char*", "canonical_type": "ptr(u8)", "offset": 8, "size": 8},
+                    {"name": "pos", "type": "long int", "canonical_type": "i64", "offset": 16, "size": 8}
+                ],
+                "enumerators": [],
+                "underlying_type": null,
+                "underlying_type_canonical": null,
+                "return_type": null,
+                "return_type_canonical": null,
+                "parameters": [],
+                "variadic": false,
+                "associated_function_ids": [],
+                "source": {"file": "fixture.h", "line": 1}
+            }),
+        ),
+        record(
+            "type:test:1:linux-x86_64:typedef:gzFile",
+            json!({
+                "type_id": "type:test:1:linux-x86_64:typedef:gzFile",
+                "kind": "typedef",
+                "qualified_name": "gzFile",
+                "layout": {"size": 8, "alignment": 8, "alignment_source": "inferred"},
+                "fields": [],
+                "enumerators": [],
+                "underlying_type": "struct gzFile_s *",
+                "underlying_type_canonical": "ptr(struct:gzFile_s)",
+                "return_type": null,
+                "return_type_canonical": null,
+                "parameters": [],
+                "variadic": false,
+                "associated_function_ids": [],
+                "source": {"file": "fixture.h", "line": 1}
+            }),
+        ),
+    ];
+    let resource_root = |records: &[String]| {
+        let pack = fission_signatures::fpk::pack_with(
+            records,
+            fission_signatures::typedb::TYPE_FPK_KIND,
+            fission_signatures::fpk::CODEC_ZLIB,
+            0,
+            64 * 1024,
+        );
+        let root = fission_util::tempdir::tempdir().expect("temp root");
+        let types_dir = root
+            .path()
+            .join("databases/types/test/1/linux-x86_64-gcc-13.3.0/O2");
+        std::fs::create_dir_all(&types_dir).expect("create TypeDB dir");
+        std::fs::write(types_dir.join("types.fpk"), pack).expect("write TypeDB FPK");
+        root
+    };
+    // The same database without its one typedef record.
+    let with_typedef = resource_root(&records);
+    let without_typedef = resource_root(&records[..records.len() - 1]);
+
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/typedb_project_x86_64.so");
+    let decomp = |root: &std::path::Path, selection: &[&str]| {
+        let root = root.to_string_lossy();
+        let fixture = fixture.to_string_lossy();
+        let mut args = vec!["--resource-root", &root, "--no-db", "decomp", &fixture];
+        args.extend_from_slice(selection);
+        let output = cli(&args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf-8 output")
+    };
+
+    // On its own `gzclose` does take the typedef.
+    let alone = decomp(with_typedef.path(), &["--addr", "0x12e0"]);
+    assert!(alone.contains("typedef struct s24 * gzFile;"), "{alone}");
+
+    let project = decomp(with_typedef.path(), &["--project"]);
+    assert!(project.contains("int gzeof(gzFile file)"), "{project}");
+    assert_eq!(project, decomp(without_typedef.path(), &["--project"]));
+}
+
 /// The answer for `list_len` in the ground-truth fixture, with no knowledge
 /// but the FKB that `envs` names.
 fn decomp_list_len(envs: &[(&str, &str)]) -> Output {

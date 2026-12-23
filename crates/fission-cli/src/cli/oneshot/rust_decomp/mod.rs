@@ -89,10 +89,12 @@ fn render_with_rust_sleigh(
     resource_limits: fission_decompiler::midend_core::ir::ResourceLimits,
     want_prehir: bool,
     output_language: fission_decompiler::OutputLanguage,
+    shared_translation_unit: bool,
 ) -> Result<RustSleighRender, FissionError> {
     let mut config = fission_decompiler::RustSleighDecompileConfig::cli_defaults();
     config.resource_limits = resource_limits;
     config.output_language = output_language;
+    config.shared_translation_unit = shared_translation_unit;
     // `0` means "no timeout" (the flag's help, and the worker layer, which
     // filters it out). The renderer reads `Some(0)` as a deadline that has
     // already passed, so it must not see it.
@@ -485,6 +487,7 @@ pub(crate) fn render_one_function_inner(
             config.resource_limits,
             config.prehir,
             config.output_language,
+            config.shared_translation_unit,
         )
     });
     // A budget that ran out decides the row before the watchdog does: it is
@@ -679,6 +682,7 @@ fn render_config(cli: &OneShotArgs) -> RenderConfig {
         resource_limits: workers::resolve_resource_limits(&cli.work_limits),
         prehir: cli.prehir,
         output_language: cli.output_language,
+        shared_translation_unit: cli.project,
     }
 }
 
@@ -1178,6 +1182,7 @@ mod project_call_arity_tests {
             Default::default(),
             false,
             Default::default(),
+            false,
         )
         .expect("synthetic callee decompiles with the seeded facts");
         let signature = rendered
@@ -1232,6 +1237,7 @@ mod project_call_arity_tests {
             Default::default(),
             false,
             Default::default(),
+            false,
         )
         .expect("entry decompiles with the recovered runtime prototype");
         let signature = rendered_entry
@@ -1254,6 +1260,7 @@ mod project_call_arity_tests {
             Default::default(),
             false,
             Default::default(),
+            false,
         )
         .expect("startup call site decompiles");
         assert!(

@@ -45,9 +45,12 @@ pub(super) fn apply_type_hints(
         pointer_size,
     );
     // The comparison reads C declarations, so other output languages keep the
-    // plain result. Without any of these facts, following names finds nothing
-    // more.
+    // plain result. It also reads one function: where several are merged into a
+    // unit that declares each name once, one function's followed name would
+    // redeclare another's values. Without any of these facts, following names
+    // finds nothing more.
     if options.output_language != OutputLanguage::C
+        || options.shared_translation_unit
         || (context.struct_types.is_empty()
             && context.pointer_type_aliases.is_empty()
             && context.database_typedefs.is_empty())
