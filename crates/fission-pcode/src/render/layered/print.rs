@@ -90,25 +90,14 @@ pub(crate) fn render_hir_function_with_provenance(
             && (!is_stdio_declared_symbol(name) || options.declared_signatures.contains_key(name))
     });
     let include_stdio = function_uses_file_surface(&printable) || calls_stdio;
-    if decls.is_empty()
-        && aggregate_typedefs.layouts.is_empty()
-        && called_externs.is_empty()
-        && undefined_types.is_empty()
-        && !include_stdio
-    {
-        return super::super::printer::print_hir_function_with_address_spelling(
-            &printable,
-            Some(&options.global_names),
-            Some(&address_spelling),
-            profile,
-            definitions,
-        );
-    }
+    let has_declarations = !decls.is_empty()
+        || !aggregate_typedefs.layouts.is_empty()
+        || !called_externs.is_empty()
+        || !undefined_types.is_empty();
+    // Names this output declares as functions or objects are not types here.
+    let ordinary = ordinary_names(&printable, decls.keys().chain(called_externs.keys()));
 
-    let mut rendered = String::new();
-    if include_stdio {
-        rendered.push_str("#include <stdio.h>\n");
-    }
+    let mut declarations = String::new();
     let abi = TargetCLayout::from_options(options);
     let mut emitted_agg_layouts: HashMap<(u32, u32), EmittedAggregate> = HashMap::new();
     let mut defined_undefined: HashSet<u32> = HashSet::new();
@@ -121,39 +110,33 @@ pub(crate) fn render_hir_function_with_provenance(
             &emitted_agg_layouts,
             &mut defined_undefined,
         );
-        rendered.push_str(&typedef_src);
-        rendered.push_str(&render_copied_aggregate_alias(size, layout));
+        declarations.push_str(&typedef_src);
+        declarations.push_str(&render_copied_aggregate_alias(size, layout));
         emitted_agg_layouts.insert((size, variant), emitted);
     }
     for (name, ty) in decls {
-        rendered.push_str(&format!(
+        declarations.push_str(&format!(
             "{} {};\n",
             print_global_decl_type(&ty, options),
             name
         ));
     }
     for (name, definition) in &undefined_types {
-        if let Some(function_type) = options.function_type_aliases.get(name) {
-            rendered.push_str(&format!(
-                "typedef {};\n",
-                render_function_type_definition(function_type, name)
+        declarations.push_str(&render_undefined_surface_type(name, definition, options));
+    }
+    if !called_externs.is_empty() {
+        let argument_type = call_argument_type(&printable, &options.global_names, profile);
+        for (target, call) in &called_externs {
+            let callee =
+                type_context.and_then(|context| context.call_prototype_summaries.get(target));
+            declarations.push_str(&render_called_extern(
+                target,
+                &call.return_type,
+                options.declared_signatures.get(target),
+                call.inferred_parameters(&argument_type, callee),
             ));
-        } else {
-            rendered.push_str(&format!("typedef {definition} {name};\n"));
         }
     }
-    let argument_type = call_argument_type(&printable, &options.global_names, profile);
-    for (target, call) in &called_externs {
-        let callee = type_context.and_then(|context| context.call_prototype_summaries.get(target));
-        rendered.push_str(&render_called_extern(
-            target,
-            &call.return_type,
-            options.declared_signatures.get(target),
-            call.inferred_parameters(&argument_type, callee),
-        ));
-    }
-    rendered.push('\n');
-    let prefix_lines = rendered.bytes().filter(|byte| *byte == b'\n').count();
     let (code, mut mappings) = super::super::printer::print_hir_function_with_address_spelling(
         &printable,
         Some(&options.global_names),
@@ -161,6 +144,21 @@ pub(crate) fn render_hir_function_with_provenance(
         profile,
         definitions,
     );
+    // The type names C does not define, wherever the text above or the
+    // function itself uses them (#2765). They go first: the aggregate members
+    // and prototypes in `declarations` are written in terms of them.
+    let mut prelude = TypePrelude::for_texts([declarations.as_str(), code.as_str()], &ordinary);
+    if include_stdio {
+        prelude.include("stdio.h");
+    }
+    if !has_declarations && prelude.is_empty() {
+        return (code, mappings);
+    }
+
+    let mut rendered = prelude.render();
+    rendered.push_str(&declarations);
+    rendered.push('\n');
+    let prefix_lines = rendered.bytes().filter(|byte| *byte == b'\n').count();
     for mapping in &mut mappings {
         mapping.line_number += prefix_lines;
     }

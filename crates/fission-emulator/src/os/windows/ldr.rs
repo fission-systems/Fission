@@ -173,6 +173,16 @@ const DLLS: [DllSpec; 15] = [
     },
 ];
 
+/// `name` without a trailing `suffix`, compared ASCII case-insensitively.
+///
+/// Guest names are decoded from UTF-16, so the split point can fall inside a
+/// multi-byte character; a checked split never panics on it.
+pub(super) fn strip_suffix_ignore_ascii_case<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = name.len().checked_sub(suffix.len())?;
+    let (stem, tail) = (name.get(..split)?, name.get(split..)?);
+    tail.eq_ignore_ascii_case(suffix).then_some(stem)
+}
+
 /// Return the mapped PE image base for a DLL installed by [`install`], or
 /// `None` if the module is not mapped in guest memory.
 ///
@@ -183,26 +193,10 @@ pub(super) fn module_base(name: &str, is_64bit: bool) -> Option<u64> {
     if base.is_empty() {
         return None;
     }
-    let normalized = base
-        .strip_suffix(".dll")
-        .or_else(|| base.strip_suffix(".DLL"))
-        .unwrap_or(base);
-    // Also support mixed-case `.Dll` suffixes without allocating.
-    let stem = if normalized.len() == base.len()
-        && base.len() > 4
-        && base[base.len() - 4..].eq_ignore_ascii_case(".dll")
-    {
-        &base[..base.len() - 4]
-    } else {
-        normalized
-    };
+    let stem = strip_suffix_ignore_ascii_case(base, ".dll").unwrap_or(base);
     DLLS.iter()
         .find(|spec| {
-            let spec_stem = spec
-                .name
-                .strip_suffix(".dll")
-                .or_else(|| spec.name.strip_suffix(".DLL"))
-                .unwrap_or(spec.name);
+            let spec_stem = strip_suffix_ignore_ascii_case(spec.name, ".dll").unwrap_or(spec.name);
             stem.eq_ignore_ascii_case(spec_stem)
         })
         .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
@@ -1055,6 +1049,9 @@ mod tests {
         assert_eq!(module_base("ws2_32.dll", false), Some(WS2_32_32));
         assert_eq!(module_base("nonexistent_probe.dll", true), None);
         assert_eq!(module_base("", true), None);
+        // A multi-byte name whose last four bytes split a character.
+        assert_eq!(module_base("中文", true), None);
+        assert_eq!(module_base("中文.dll", true), None);
         assert_eq!(
             module_containing(KERNEL32_64 + 0x3c, true),
             Some(KERNEL32_64)

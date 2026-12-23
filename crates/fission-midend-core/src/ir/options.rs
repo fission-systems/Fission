@@ -263,6 +263,10 @@ pub struct NirRenderOptions {
     /// here names the same parameter slot as index i in `cspec_param_offsets`.
     #[serde(default)]
     pub cspec_float_param_offsets: Option<Vec<u64>>,
+    /// `.cspec`/`.sla`-resolved register aliases and widths per float/vector
+    /// parameter slot, parallel to `cspec_float_param_offsets`.
+    #[serde(default)]
+    pub cspec_float_param_regs: Option<Vec<Vec<crate::FloatParamReg>>>,
     /// True when the prototype's `<group>` elements pair each float parameter
     /// register with an integer one, making the two offset lists alternatives
     /// for one slot (Win64) rather than independent sequences (SysV).
@@ -364,12 +368,15 @@ pub struct NirRenderOptions {
     #[serde(default, skip)]
     pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
 
-    /// Userop names whose `.cspec` `<callotherfixup>` has an empty body.
+    /// Userop names whose `.cspec` `<callotherfixup>` has no modeled effect
+    /// (empty/comment-only body, or only identity register copies).
     ///
     /// Ghidra's contract: the fixup body is what the decompiler sees in place
-    /// of the CALLOTHER, so an empty body means the op has no effect the
-    /// decompiler models. x86 declares `x87CheckPending` (delivery of a
-    /// pending unmasked x87 exception, which the emulator still executes).
+    /// of the CALLOTHER, so an empty body or `r0 = r0;` means the op has no
+    /// effect the decompiler models. x86 declares `x87CheckPending`
+    /// (delivery of a pending unmasked x87 exception) and ARM/MIPS declare
+    /// `setISAMode` (decoder-only mode switch); the emulator still executes
+    /// them.
     #[serde(default, skip)]
     pub cspec_callother_noops: std::collections::HashSet<String>,
     /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
@@ -447,22 +454,35 @@ pub struct TargetProfile {
 
 impl TargetProfile {
     pub fn from_binary(binary: &LoadedBinary, pe_format_gate_enabled: bool) -> Self {
+        let language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
         Self::from_format(
             &binary.format,
             if binary.is_64bit { 64 } else { 32 },
             pe_format_gate_enabled,
+            language.to_ascii_uppercase().starts_with("X86:"),
         )
     }
 
     pub fn from_options(options: &NirRenderOptions) -> Self {
+        // The convention, not `language_id`: every options value carries one,
+        // and options built in code (tests, workers) leave the language unset.
         Self::from_format(
             &options.format,
             options.pointer_size.saturating_mul(8),
             options.pe_x64_only,
+            options.calling_convention.is_x86(),
         )
     }
 
-    pub fn from_format(format: &str, pointer_width: u32, pe_format_gate_enabled: bool) -> Self {
+    /// The PE classes (`PeX64Auto`, `PeX86PreviewOnly`, the PE x86
+    /// structuring budget, the out-of-process worker) are x86 facts: a PE for
+    /// another processor (ARM64, ARM) is previewed like any other target.
+    pub fn from_format(
+        format: &str,
+        pointer_width: u32,
+        pe_format_gate_enabled: bool,
+        is_x86_language: bool,
+    ) -> Self {
         let format_upper = format.to_ascii_uppercase();
         let format_family = if format_upper.starts_with("PE") {
             FormatFamily::Pe
@@ -475,18 +495,17 @@ impl TargetProfile {
         };
 
         let preview_eligible = !pe_format_gate_enabled || format_family == FormatFamily::Pe;
-        let worker_eligible =
-            preview_eligible && format_family == FormatFamily::Pe && pointer_width == 64;
-        let structuring_budget_class =
-            if preview_eligible && format_family == FormatFamily::Pe && pointer_width == 32 {
-                StructuringBudgetClass::PeX86Conditional
-            } else {
-                StructuringBudgetClass::None
-            };
-        let admission_class = match (preview_eligible, format_family, pointer_width) {
+        let x86_pe = format_family == FormatFamily::Pe && is_x86_language;
+        let worker_eligible = preview_eligible && x86_pe && pointer_width == 64;
+        let structuring_budget_class = if preview_eligible && x86_pe && pointer_width == 32 {
+            StructuringBudgetClass::PeX86Conditional
+        } else {
+            StructuringBudgetClass::None
+        };
+        let admission_class = match (preview_eligible, x86_pe, pointer_width) {
             (false, _, _) => AdmissionClass::PreviewUnsupported,
-            (true, FormatFamily::Pe, 64) => AdmissionClass::PeX64Auto,
-            (true, FormatFamily::Pe, 32) => AdmissionClass::PeX86PreviewOnly,
+            (true, true, 64) => AdmissionClass::PeX64Auto,
+            (true, true, 32) => AdmissionClass::PeX86PreviewOnly,
             (true, _, _) => AdmissionClass::GenericPreviewOnly,
         };
 
@@ -909,19 +928,12 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if lang_upper.starts_with("HEXAGON:")
-            || fission_core::architecture::is_promoted_imported_language(sleigh_language)
-        {
-            // The imported processors promoted out of compile-only and
-            // Hexagon have no ABI table of their own here and rely on their
-            // `.cspec`. Every other language without a table above (SPARC, ...)
-            // keeps the format's x86-64 fallback it had before them; moving
-            // those needs a before/after `decomp`/`verify` measurement of its own.
-            CallingConvention::Generic
-        } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
-            CallingConvention::SystemVAmd64
         } else {
-            CallingConvention::WindowsX64
+            // Non-x86 architectures without a dedicated CallingConvention arm
+            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
+            // imported processors, ...) rely on their own `.cspec` and `.sla`
+            // instead of silently inheriting an x86-64 ABI table.
+            CallingConvention::Generic
         };
 
         let pointer_size = if binary.is_64bit {
@@ -957,6 +969,7 @@ impl NirRenderOptions {
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
+            cspec_float_param_regs: None,
             cspec_float_shares_int_slots: false,
             cspec_stack_arg_base: None,
             cspec_stack_pointer_offset: None,
@@ -1791,19 +1804,59 @@ mod resource_limits_tests {
             CallingConvention::RiscV32
         );
 
-        // Languages without a dedicated ABI table above (and not promoted
-        // imported processors) keep the format's fallback.
+        // Languages without a dedicated ABI table above no longer fall back to
+        // x86-64; they use `Generic` so their own `.cspec` and `.sla` govern.
         for (lang_id, is_64bit, is_be) in [
             ("sparc:BE:64:default", true, true),
-            // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
+            ("68000:BE:32:default", false, true),
+            ("pa-risc:BE:32:default", false, true),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(
                 options.calling_convention,
-                CallingConvention::SystemVAmd64,
+                CallingConvention::Generic,
                 "{lang_id}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod target_profile_tests {
+    use super::*;
+
+    /// The PE admission and budget classes are x86 facts: an ARM64 PE is a
+    /// 64-bit PE but not an x64 one, so it is previewed like any other target.
+    #[test]
+    fn arm64_pe_is_not_pe_x64_auto() {
+        let profile = TargetProfile::from_format("PE64", 64, true, false);
+        assert_eq!(profile.admission_class, AdmissionClass::GenericPreviewOnly);
+        assert!(!profile.worker_eligible);
+    }
+
+    /// An ARM32 PE has no x86 structuring budget.
+    #[test]
+    fn arm32_pe_is_not_pe_x86_preview_only() {
+        let profile = TargetProfile::from_format("PE", 32, true, false);
+        assert_eq!(profile.admission_class, AdmissionClass::GenericPreviewOnly);
+        assert_eq!(
+            profile.structuring_budget_class,
+            StructuringBudgetClass::None
+        );
+    }
+
+    /// Control: x86 PEs keep their classes.
+    #[test]
+    fn x86_64_pe_is_still_pe_x64_auto() {
+        let x64 = TargetProfile::from_format("PE64", 64, true, true);
+        assert_eq!(x64.admission_class, AdmissionClass::PeX64Auto);
+        assert!(x64.worker_eligible);
+        let x86 = TargetProfile::from_format("PE", 32, true, true);
+        assert_eq!(x86.admission_class, AdmissionClass::PeX86PreviewOnly);
+        assert_eq!(
+            x86.structuring_budget_class,
+            StructuringBudgetClass::PeX86Conditional
+        );
     }
 }

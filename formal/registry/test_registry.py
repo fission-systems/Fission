@@ -22,7 +22,7 @@ class RegistryTests(unittest.TestCase):
         cls.lock = catalog.read(check.LOCK)
 
     def test_inventory_and_lock(self):
-        self.assertEqual(len(self.targets), 200)
+        self.assertEqual(len(self.targets), 221)
         self.assertEqual(self.lock["targets"], {k: fingerprint(t) for k, t in self.targets.items()})
         self.assertEqual(set(self.lock["theorems"]),
                          {n for t in self.targets.values() for n in t["theorems"]})
@@ -46,7 +46,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_bad_references_and_cycles(self):
         targets = deepcopy(self.targets)
-        for dep, message in (("missing.rule", "dangling"), ("dag.facts", "unproved"),
+        for dep, message in (("missing.rule", "dangling"), ("dag.opaque", "unproved"),
                              ("pass.materialize", "cycle")):
             targets[PREFIX + "add.fold"]["dependencies"] = [PREFIX + dep]
             with self.assertRaisesRegex(ValueError, message):
@@ -61,12 +61,28 @@ class RegistryTests(unittest.TestCase):
     def test_scoped_promotion(self):
         results = self.levels("passed")
         metrics, missing = check.coverage(results)
-        self.assertEqual(metrics["conformance_tested"], 23)
+        self.assertEqual(metrics["conformance_tested"], 44)
         self.assertEqual(metrics["conditional_fact_consumers"], 57)
         self.assertEqual(metrics["implementation_verified"], 0)
-        self.assertEqual(missing["proven"], [PREFIX + "dag.facts", PREFIX + "dag.opaque"])
+        self.assertEqual(missing["proven"], [PREFIX + "dag.opaque"])
         self.assertEqual(results[PREFIX + "pass.intern_failure"]["verification_level"], "F2")
         self.assertIn("Conditional", " ".join(results[PREFIX + "known.add.constant"]["assumptions"]))
+
+    def test_cached_facts_need_live_transfers_and_trace(self):
+        key = PREFIX + "dag.facts"
+        row = self.levels("passed")[key]
+        self.assertEqual(row["verification_level"], "F2")
+        self.assertEqual(row["implementation_link"], "none")
+        self.assertEqual(row["test_ids"], [])
+        for name in ("DAG.trace_sound", "DAG.old_value", "DAG.pass_after",
+                     "Product.reduce_sound", "Bits.ripple_sound", "Cache.insert_sound"):
+            with self.subTest(name=name):
+                changed = deepcopy(self.lock)
+                changed["theorems"]["Fission.Solver.Word." + name]["statement_sha256"] = "changed"
+                stale = self.levels("passed", changed)
+                self.assertTrue(stale[key]["stale"])
+                self.assertEqual(stale[key]["verification_level"], "F0")
+                self.assertFalse(stale[PREFIX + "equation.scope"]["stale"])
 
     def test_known_bits_is_a_separate_model_claim(self):
         results = self.levels("passed")
@@ -117,8 +133,33 @@ class RegistryTests(unittest.TestCase):
         for suffix in ("equation.factor", "interval.pass", "pass.materialize"):
             self.assertFalse(stale[PREFIX + suffix]["stale"])
 
+    def test_circuit_encoding_and_proof_dependencies(self):
+        results = self.levels("passed")
+        rows = [v for k, v in results.items() if k.startswith(PREFIX + "circuit.")]
+        self.assertEqual(len(rows), 21)
+        untested = self.levels("not_run")
+        for row in rows:
+            key = row["id"]
+            self.assertEqual(row["kind"], "circuit")
+            self.assertEqual(row["verification_level"], "F3")
+            self.assertEqual(row["implementation_link"], "tested")
+            self.assertEqual(row["test_ids"], ["circuit-v1/" + key])
+            self.assertEqual(untested[key]["verification_level"], "F2")
+            self.assertEqual(untested[key]["implementation_link"], "none")
+        changed = deepcopy(self.lock)
+        changed["theorems"]["Fission.Solver.AIG.three_clauses"]["statement_sha256"] = "changed"
+        stale = self.levels("passed", changed)
+        for suffix in ("gate", "graph", "delta", "project", "sat", "query", "refute"):
+            self.assertTrue(stale[PREFIX + "circuit." + suffix]["stale"])
+        for suffix in ("circuit.proof", "circuit.blast", "pass.materialize", "equation.scope"):
+            self.assertFalse(stale[PREFIX + suffix]["stale"])
+
     def test_no_fallback(self):
         for status in ("not_run", "failed", "timeout", "unknown", "unsupported", "tool_error"):
+            circuit = self.levels(status)[PREFIX + "circuit.refute"]
+            self.assertEqual(circuit["verification_level"], "F2")
+            self.assertEqual(circuit["conformance_status"], status)
+            self.assertEqual(circuit["implementation_link"], "none")
             row = self.levels(status)[PREFIX + "add.fold"]
             self.assertEqual(row["conformance_status"], status)
             self.assertEqual(row["implementation_link"], "none")
@@ -128,7 +169,7 @@ class RegistryTests(unittest.TestCase):
         for field in ("source_sha256", "semantics_version", "profile", "inspector_sha256"):
             results = self.levels("passed", {**self.lock, field: "different"})
             metrics, _ = check.coverage(results)
-            self.assertEqual(metrics["stale_proofs"], 198)
+            self.assertEqual(metrics["stale_proofs"], 220)
             self.assertEqual(metrics["proven"], 0)
         with self.assertRaisesRegex(ValueError, "unknown review"):
             self.levels("passed", {**self.lock, "verification_level": "F5"})
@@ -163,8 +204,8 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rerun"):
                 check.compare_base(base, self.levels("passed"), {**fresh, **change})
         delta, history = check.compare_base(base, self.levels("passed"), fresh)
-        self.assertEqual(delta["original_denominator"], 200)
-        self.assertEqual(len(delta["changed_levels"]), 23)
+        self.assertEqual(delta["original_denominator"], 221)
+        self.assertEqual(len(delta["changed_levels"]), 44)
         self.assertEqual(history, base["failures"])
 
     def test_stale_pass_cannot_clear_failure(self):

@@ -116,3 +116,124 @@ fn debug_help_describes_each_native_backend_without_claiming_windows_only_suppor
         "stale Windows-only help remains: {help}"
     );
 }
+
+#[test]
+fn gdb_remote_capability_query_is_side_effect_free_and_rejects_kdnet() {
+    let output = cli(&[
+        "debug",
+        "--target",
+        "gdb-remote://127.0.0.1:1234",
+        "capabilities",
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "gdb-remote capability query failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = json_report(&output);
+    assert_eq!(report["backend"], "gdb_remote");
+    assert_eq!(report["availability"]["status"], "available");
+    assert_eq!(
+        operation(&report, "memory_read")["support"]["status"],
+        "supported"
+    );
+    assert_eq!(
+        operation(&report, "launch")["support"]["status"],
+        "unsupported"
+    );
+
+    let rejected = cli(&[
+        "debug",
+        "--target",
+        "kdnet://127.0.0.1:50000",
+        "capabilities",
+        "--json",
+    ]);
+    assert!(
+        !rejected.status.success(),
+        "kdnet URL should be rejected by core gdb-remote target parser"
+    );
+}
+
+#[test]
+fn gdb_remote_rejects_one_shot_and_conflicting_flags() {
+    let one_shot = cli(&["debug", "--target", "gdb-remote://127.0.0.1:1234", "regs"]);
+    assert!(!one_shot.status.success());
+    let stderr = String::from_utf8_lossy(&one_shot.stderr);
+    assert!(stderr.contains("session"), "{stderr}");
+
+    let conflict = cli(&[
+        "debug",
+        "--emulator",
+        "--target",
+        "gdb-remote://127.0.0.1:1234",
+        "capabilities",
+    ]);
+    assert!(!conflict.status.success());
+}
+
+#[test]
+fn gdb_remote_session_rejects_launch_arguments_before_connecting() {
+    // `--arg` configures a launched program; a remote session launches nothing,
+    // so the flag must be refused rather than accepted and ignored. Port 1 has
+    // no listener: a connect attempt would fail with a different message.
+    let output = cli(&[
+        "debug",
+        "session",
+        "--target",
+        "gdb-remote://127.0.0.1:1",
+        "--arg",
+        "x",
+        "-c",
+        "regs",
+        "--json",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--arg"), "{stderr}");
+    assert!(!stderr.contains("failed to connect"), "{stderr}");
+}
+
+#[test]
+fn gdb_remote_session_accepts_target_before_or_after_subcommand_without_binary() {
+    // Regression: clap's `required_unless_present_any` on `DebugSessionArgs::path`
+    // does not see a global `--target` passed before `session`. Both positions
+    // must reach the transport connect step rather than fail usage with `<BINARY>`.
+    for args in [
+        [
+            "debug",
+            "--target",
+            "gdb-remote://127.0.0.1:1",
+            "session",
+            "-c",
+            "regs",
+            "--json",
+        ],
+        [
+            "debug",
+            "session",
+            "--target",
+            "gdb-remote://127.0.0.1:1",
+            "-c",
+            "regs",
+            "--json",
+        ],
+    ] {
+        let out = cli(&args);
+        assert!(!out.status.success(), "port 1 should fail to connect");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("failed to connect to gdb-remote://127.0.0.1:1"),
+            "args={args:?} stderr={stderr}"
+        );
+    }
+
+    let missing_binary = cli(&["debug", "session", "-c", "regs", "--json"]);
+    assert!(!missing_binary.status.success());
+    let stderr = String::from_utf8_lossy(&missing_binary.stderr);
+    assert!(
+        stderr.contains("binary path is required unless --attach or --target is used"),
+        "stderr={stderr}"
+    );
+}

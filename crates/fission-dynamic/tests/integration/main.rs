@@ -19,6 +19,7 @@ mod emulator_debug_session;
 mod emulator_stdin;
 mod event_bus;
 mod forensic_memory_evidence;
+mod gdb_remote;
 mod live_acquisition_epochs;
 mod windows_pe_session;
 
