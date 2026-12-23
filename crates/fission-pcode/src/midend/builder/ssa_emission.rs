@@ -619,9 +619,10 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let tracked =
             SsaTrackedNames::new(names).with_spill_origins(self.ssa_callee_saved_spill_origins());
-        // Defined on entry: the parameters, temps with an initializer, and
-        // global memory read before any write reaches it (memory holds a
-        // value on entry).
+        // Defined on entry: the parameters, float arguments still waiting for
+        // their place among them, temps with an initializer, and global
+        // memory read before any write reaches it (memory holds a value on
+        // entry).
         let seed = tracked.state_of(
             self.params
                 .values()
@@ -629,7 +630,13 @@ impl<'a> PreviewBuilder<'a> {
                 .chain(
                     self.temps
                         .values()
-                        .filter(|binding| binding.initializer.is_some())
+                        .filter(|binding| {
+                            binding.initializer.is_some()
+                                || matches!(
+                                    binding.origin,
+                                    Some(NirBindingOrigin::EntryFloatRegister { .. })
+                                )
+                        })
                         .map(|binding| &binding.name),
                 )
                 .chain(&self.global_entry_read_names),
@@ -1144,7 +1151,15 @@ impl<'a> PreviewBuilder<'a> {
                         .and_then(|slot| {
                             self.type_context
                                 .and_then(|context| context.function_hints.as_ref())
-                                .and_then(|hints| hints.param_type_names.get(&slot))
+                                .and_then(|hints| {
+                                    let declared =
+                                        super::type_hints::declared_param_in_integer_slot(
+                                            hints,
+                                            self.options.cspec_float_shares_int_slots,
+                                            slot,
+                                        );
+                                    hints.param_type_names.get(&declared)
+                                })
                         })
                         .and_then(|name| {
                             super::type_hints::struct_base_name_for_single_pointer(name)

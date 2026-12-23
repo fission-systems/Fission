@@ -237,6 +237,13 @@ pub enum NirBindingOrigin {
     OutgoingArgSlot(i64),
     VaRegion,
     ReturnScaffold,
+    /// What a register of an independent float argument bank held on entry.
+    /// `position` counts from the start of the bank. Nothing assigns the
+    /// binding; the entry-parameter pass replaces it with a formal.
+    EntryFloatRegister {
+        position: usize,
+        bits: u32,
+    },
     DerivedFromStackOffset(i64),
     Temp,
     TempPreserved,

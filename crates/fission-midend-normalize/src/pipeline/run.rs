@@ -524,6 +524,11 @@ impl FunctionFingerprintHasher {
                     }
                     NirBindingOrigin::Temp => self.write_u8(7),
                     NirBindingOrigin::TempPreserved => self.write_u8(8),
+                    NirBindingOrigin::EntryFloatRegister { position, bits } => {
+                        self.write_u8(9);
+                        self.write_usize(position);
+                        self.write_usize(bits as usize);
+                    }
                 }
             }
             None => self.write_u8(0),

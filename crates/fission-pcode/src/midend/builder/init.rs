@@ -436,6 +436,7 @@ impl<'a> PreviewBuilder<'a> {
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
             cmov_body_spans: std::cell::RefCell::new(BuilderCacheMap::default()),
             gpr_family_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
+            entry_float_registers: std::cell::RefCell::new(BuilderCacheMap::default()),
             cfg_facts,
             dom_tree,
             irreducible_edges,

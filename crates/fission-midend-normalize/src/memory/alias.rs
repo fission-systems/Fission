@@ -497,6 +497,7 @@ impl AliasAnalysisContext {
             Some(
                 NirBindingOrigin::Temp
                 | NirBindingOrigin::TempPreserved
+                | NirBindingOrigin::EntryFloatRegister { .. }
                 | NirBindingOrigin::ParamIndex(_),
             )
             | None => {
@@ -1112,7 +1113,12 @@ impl AliasAnalysisContext {
                                 ProvenanceEvidence::BindingOrigin(origin),
                             );
                         }
-                        Some(NirBindingOrigin::Temp | NirBindingOrigin::TempPreserved) | None => {
+                        Some(
+                            NirBindingOrigin::Temp
+                            | NirBindingOrigin::TempPreserved
+                            | NirBindingOrigin::EntryFloatRegister { .. },
+                        )
+                        | None => {
                             return self.unknown_descriptor(
                                 width_bytes,
                                 OffsetPrecision::Unknown,
@@ -2169,6 +2175,11 @@ fn hash_origin(h: &mut Fnv1a64, origin: Option<NirBindingOrigin>) {
         }
         Some(NirBindingOrigin::Temp) => h.write_u8(8),
         Some(NirBindingOrigin::TempPreserved) => h.write_u8(9),
+        Some(NirBindingOrigin::EntryFloatRegister { position, bits }) => {
+            h.write_u8(10);
+            h.write_u64(position as u64);
+            h.write_u64(u64::from(bits));
+        }
     }
 }
 

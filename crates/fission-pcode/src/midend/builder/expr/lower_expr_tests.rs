@@ -4429,6 +4429,41 @@ fn float_unary_opcodes_all_lower_without_falling_back_to_unsupported() {
 }
 
 #[test]
+fn single_precision_operations_take_the_single_precision_names() {
+    for (opcode, name) in [
+        (PcodeOpcode::FloatAbs, "fabs"),
+        (PcodeOpcode::FloatSqrt, "sqrt"),
+        (PcodeOpcode::FloatCeil, "ceil"),
+        (PcodeOpcode::FloatFloor, "floor"),
+        (PcodeOpcode::FloatRound, "round"),
+    ] {
+        for (size, suffix) in [(4, "f("), (8, "(")] {
+            let sized = |offset| Varnode {
+                size,
+                ..varnode(offset)
+            };
+            let pcode = pcode_function(vec![block_at(
+                0x1000,
+                0,
+                vec![
+                    op(0, opcode, Some(sized(0x9100)), vec![sized(0x9000)]),
+                    op(
+                        1,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![constant(0), sized(0x9100)],
+                    ),
+                ],
+            )]);
+            let code = render_mlil_preview(&pcode, "float_unary", 0x1000, &test_options())
+                .expect("render");
+            let expected = format!("{name}{suffix}");
+            assert!(code.contains(&expected), "{size} bytes: {expected}\n{code}");
+        }
+    }
+}
+
+#[test]
 fn comparison_storage_view_preserves_read_width_without_narrowing_carrier() {
     let pcode = pcode_function(vec![]);
     let options = test_options();
