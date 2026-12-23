@@ -1844,15 +1844,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#3-emulated-unpacking-design-follow-up" class="md-nav__link">
+  <a href="#3-emulated-unpacking-implemented-in-fission-emulator-fission-loader" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. Emulated unpacking (design, follow-up)
+        3. Emulated unpacking (implemented in fission-emulator + fission-loader)
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="3. Emulated unpacking (design, follow-up)">
+    <nav class="md-nav" aria-label="3. Emulated unpacking (implemented in fission-emulator + fission-loader)">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1889,10 +1889,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#out-of-scope" class="md-nav__link">
+  <a href="#out-of-scope-current-limits" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Out of scope
+        Out of scope / current limits
       
     </span>
   </a>
@@ -1926,8 +1926,10 @@
 
 <h1 id="packed-binaries-detection-static-unpacking-and-emulated-unpacking-design">Packed binaries: detection, static unpacking, and emulated unpacking (design)<a class="headerlink" href="#packed-binaries-detection-static-unpacking-and-emulated-unpacking-design" title="Permanent link">&para;</a></h1>
 <p>Status: detection and static UPX unpacking are implemented
-(<code>crates/fission-loader/src/loader/packers/</code>). Emulated unpacking is a
-<strong>design only</strong>; nothing in this document beyond sections 1-2 exists yet.</p>
+(<code>crates/fission-loader/src/loader/packers/</code>). Emulated unpacking is
+implemented in <code>crates/fission-emulator/src/unpack.rs</code> with bounded
+multi-stage deferred-section tracking and <code>fission-loader</code>'s
+<code>packers::derived_from_emulated</code> builder.</p>
 <h2 id="1-detection-implemented">1. Detection (implemented)<a class="headerlink" href="#1-detection-implemented" title="Permanent link">&para;</a></h2>
 <p><code>packers::detect_packing</code> runs on every load and is stored on
 <code>LoadedBinary::packing</code>. Its canonical copy is <code>BinaryMetadata::packing</code> in
@@ -2036,7 +2038,7 @@ size.</p>
   after UPX shared libraries, but they are below x86 ELF/PE on Fission's
   priority list.</li>
 </ul>
-<h2 id="3-emulated-unpacking-design-follow-up">3. Emulated unpacking (design, follow-up)<a class="headerlink" href="#3-emulated-unpacking-design-follow-up" title="Permanent link">&para;</a></h2>
+<h2 id="3-emulated-unpacking-implemented-in-fission-emulator-fission-loader">3. Emulated unpacking (implemented in <code>fission-emulator</code> + <code>fission-loader</code>)<a class="headerlink" href="#3-emulated-unpacking-implemented-in-fission-emulator-fission-loader" title="Permanent link">&para;</a></h2>
 <p>Goal: for a packer with no static unpacker, run the stub <strong>inside
 <code>fission-emulator</code></strong> until it hands control to the original program. Then
 dump the image and analyse that dump as a derived image.</p>
@@ -2098,10 +2100,33 @@ dump the image and analyse that dump as a derived image.</p>
 <li>Measure decomp parity (functions found, per-function output) against
   the unpacked original before any claim of quality.</li>
 </ul>
-<h3 id="out-of-scope">Out of scope<a class="headerlink" href="#out-of-scope" title="Permanent link">&para;</a></h3>
-<p>Anti-emulation and anti-debug packers (VMProtect, Themida), virtualised
-code, and stolen-OEP byte recovery. These are reported as <code>suspected</code> with
-the packer family and are not unpacked.</p>
+<h3 id="out-of-scope-current-limits">Out of scope / current limits<a class="headerlink" href="#out-of-scope-current-limits" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Anti-emulation and anti-debug packers (VMProtect, Themida) are still reported
+  as <code>suspected</code> with their packer family and are never auto-unpacked by
+  default.</li>
+<li>The Windows emulator now models standard system DLL export images
+  (<code>ntdll</code>, <code>kernel32</code>, <code>KERNELBASE</code>, <code>user32</code>, <code>advapi32</code>, <code>winmm</code>, <code>gdi32</code>,
+  <code>ole32</code>, <code>shlwapi</code>, <code>gdiplus</code>, <code>ws2_32</code>, <code>shell32</code>, <code>oleaut32</code>, <code>comctl32</code>,
+  <code>version</code>) with IAT redirection to real PE export stubs, 32-bit SEH
+  exception dispatch (<code>STATUS_PRIVILEGED_INSTRUCTION</code> for <code>in</code>/<code>out</code>,
+  <code>STATUS_ILLEGAL_INSTRUCTION</code> for <code>0F 3F</code>/<code>0F 0B</code> <code>#UD</code>, <code>FissionSehReturn</code>),
+  descriptor-table userops (<code>SLDT</code>, <code>SIDT</code>, <code>SGDT</code>), and common anti-analysis
+  APIs (<code>GetVersion</code>/<code>GetVersionExA/W</code>/<code>RtlGetVersion</code>, <code>RegOpenKey*</code>,
+  <code>GetForegroundWindow</code>/<code>GetWindowText*</code>/<code>FindWindow*</code>, <code>CharLower*/Upper*</code>,
+  <code>IsBadReadPtr</code>/<code>IsBadWritePtr</code>, <code>lstrcmpiA</code>, <code>CreateToolhelp32Snapshot</code>/
+  <code>Process32*</code>/<code>Module32*</code>, <code>NtQuerySystemInformation(SystemModuleInformation)</code>,
+  <code>GetCurrentDirectory*</code>/<code>SetCurrentDirectory*</code>, <code>timeGetTime</code>).</li>
+<li>Verified against real 32-bit Themida samples inside <code>fission-emulator</code>
+  (never executed natively): both samples pass anti-debug/anti-VM/SEH checks,
+  fully decrypt <code>.text</code> (93.68% and 99.87% raw byte equality against unpacked
+  references, with the remaining bytes accounted for by ASLR base relocations
+  and Themida IAT trampolines; exact OEP bytes match 100%), patch IAT wrapper
+  pages, and reach <code>GetEnvironmentVariableA("WLNumDLLsProt")</code> followed by
+  <code>ExitProcess(0)</code> (~199M–204M instructions) without yet transferring control
+  to OEP. Virtualised handler lifting and stolen-OEP byte recovery remain out
+  of scope.</li>
+</ul>
 
 
 
