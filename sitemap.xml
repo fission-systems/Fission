@@ -801,6 +801,38 @@
          <lastmod>2026-12-23</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-32-bit-cspec-stack-arguments/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-abi-register-facts-for-normalize/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-mips-jr-computed-mode-mask/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-namer-stack-and-frame-pointers/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-normalize-abi-name-lists/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-pc-relative-tail-jump/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-plan-1-review-fixes/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-x86-gated-narrow-sites/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-22-float-entry-values-from-the-builder/</loc>
          <lastmod>2026-12-23</lastmod>
     </url>
@@ -853,6 +885,10 @@
          <lastmod>2026-12-23</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-21-multi-arch-no-x86-fallback-decompiler/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-21-verify-sample-coverage/</loc>
          <lastmod>2026-12-23</lastmod>
     </url>
@@ -874,6 +910,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-21-fvi16-pcode-conformance-design/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-21-multi-arch-x86-parity-design/</loc>
          <lastmod>2026-12-23</lastmod>
     </url>
     <url>
@@ -974,6 +1014,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/loader-support-matrix-2026-12-02/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/validation/multi-arch-parity/</loc>
          <lastmod>2026-12-23</lastmod>
     </url>
 </urlset>
