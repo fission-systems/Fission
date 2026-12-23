@@ -1162,10 +1162,12 @@ impl<'a> PreviewBuilder<'a> {
                                 })
                         })
                         .and_then(|name| {
-                            let context = self.type_context?;
-                            super::type_hints::resolve_struct_pointer_name(name, context)
+                            super::type_hints::struct_base_name_for_single_pointer(name)
                         })
-                        .is_some();
+                        .is_some_and(|name| {
+                            self.type_context
+                                .is_some_and(|context| context.struct_types.contains_key(name))
+                        });
                     if has_object_layout {
                         reject!();
                     }

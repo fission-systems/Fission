@@ -1,8 +1,6 @@
 //! Typedef stubs for undefined surface type names and stdio `FILE` surface detection.
 
 use super::*;
-use crate::render::HirBinaryOp;
-use crate::render::printer::for_each_stmt;
 
 /// Type names the declarations keep, paired with what to define each as.
 ///
@@ -29,25 +27,24 @@ pub(super) fn collect_undefined_surface_types(
     let mut valid_memo: BTreeMap<String, bool> = BTreeMap::new();
     let mut in_progress: HashSet<String> = HashSet::new();
     // Aliases still to declare, each with the recovered type it stands for
-    // where the code shows one, and whether the code reads through it.
-    let mut aliases: Vec<(String, Option<NirType>, bool)> = Vec::new();
-    let read_through = bindings_read_through(hir);
+    // where the code shows one.
+    let mut aliases: Vec<(String, Option<NirType>)> = Vec::new();
     // The return type is not a binding, and leaving it out left every name
     // that only ever appears there undefined: `BOOL __dyn_tls_dtor(...)` with
     // no `BOOL`. Debug info supplies plenty of those.
     let return_surface =
         c_surface_type_name(hir.surface_return_type_name.as_deref(), &hir.return_type)
-            .map(|name| (name, &hir.return_type, false));
+            .map(|name| (name, &hir.return_type));
     let bindings = hir
         .params
         .iter()
         .chain(hir.locals.iter())
         .filter_map(|binding| {
             c_surface_type_name(binding.surface_type_name.as_deref(), &binding.ty)
-                .map(|name| (name, &binding.ty, read_through.contains(&binding.name)))
+                .map(|name| (name, &binding.ty))
         })
         .chain(return_surface);
-    for (surface, ty, reads) in bindings {
+    for (surface, ty) in bindings {
         let surface = surface.as_ref();
         let Some(base) = surface_type_alias_name(surface) else {
             continue;
@@ -69,7 +66,7 @@ pub(super) fn collect_undefined_surface_types(
             )
         {
             let stands_for = surface_type_definition_source(surface, ty).cloned();
-            aliases.push((base.to_string(), stands_for, reads));
+            aliases.push((base.to_string(), stands_for));
             continue;
         }
         let Some(source) = surface_type_definition_source(surface, ty) else {
@@ -89,10 +86,12 @@ pub(super) fn collect_undefined_surface_types(
     // Byte, z_streamp -> z_stream, alloc_func -> voidpf/uInt), to be emitted
     // in deterministic topological order so every alias follows its target.
     // Validity rejects cycles, so this walk ends; each name is visited once per
-    // recovered type it stands for and use.
-    let mut declared: HashSet<(String, Option<String>, bool)> = HashSet::new();
-    while let Some((name, stands_for, reads)) = aliases.pop() {
-        if !declared.insert((name.clone(), stands_for.as_ref().map(print_type), reads)) {
+    // recovered type it stands for.
+    let mut declared: HashSet<(String, Option<String>)> = HashSet::new();
+    // Names whose uses recovered different layouts for the tag behind them.
+    let mut disputed: HashSet<String> = HashSet::new();
+    while let Some((name, stands_for)) = aliases.pop() {
+        if !declared.insert((name.clone(), stands_for.as_ref().map(print_type))) {
             continue;
         }
         let mut behind_target = None;
@@ -102,7 +101,7 @@ pub(super) fn collect_undefined_surface_types(
             (5, String::new())
         } else if let Some(target) = type_context.and_then(|ctx| ctx.typedef_aliases.get(&name)) {
             let stands_for = stands_for.as_ref();
-            match stands_for.and_then(|ty| define_tag_from_recovered_type(target, ty, reads)) {
+            match stands_for.and_then(|ty| define_tag_from_recovered_type(target, ty)) {
                 Some(recovered) => recovered,
                 None => {
                     let stars = target.matches('*').count();
@@ -113,11 +112,16 @@ pub(super) fn collect_undefined_surface_types(
         } else {
             continue;
         };
-        if names
-            .get(&name)
-            .is_none_or(|(current_rank, _)| rank > *current_rank)
-        {
-            names.insert(name.clone(), (rank, definition));
+        match names.get(&name) {
+            Some((current_rank, current)) if rank == 7 && *current_rank == 7 => {
+                if *current != definition {
+                    disputed.insert(name.clone());
+                }
+            }
+            Some((current_rank, _)) if rank <= *current_rank => {}
+            _ => {
+                names.insert(name.clone(), (rank, definition));
+            }
         }
         for dep in typedef_dependencies(&name, options, type_context) {
             if is_aggregate_type_name(&dep) || is_known_c_type_name(&dep) {
@@ -135,8 +139,15 @@ pub(super) fn collect_undefined_surface_types(
                     &mut in_progress,
                 )
             {
-                aliases.push((dep, behind_target.cloned(), reads));
+                aliases.push((dep, behind_target.cloned()));
             }
+        }
+    }
+    // No one layout is right for a disputed name, so it keeps its tag,
+    // whatever order the uses came in.
+    for name in disputed {
+        if let Some(target) = type_context.and_then(|ctx| ctx.typedef_aliases.get(&name)) {
+            names.insert(name, (5, target.clone()));
         }
     }
     let all_defs: BTreeMap<String, String> = names
@@ -284,17 +295,13 @@ fn pointee_after(mut ty: &NirType, levels: usize) -> Option<&NirType> {
 }
 
 /// `target` with the `struct`, `union` or `enum` tag it names spelled as the
-/// recovered type, ranked so that a recovered layout wins over a scalar.
+/// recovered type, ranked above the tag left as it is.
 ///
 /// The output never defines a tag, so `typedef struct node node_t;` leaves the
-/// name incomplete. Where the code reads fields through it, holds an enum's
-/// value or reads it as plain scalars, the name has to be declared from what
-/// was recovered; `None` keeps the tag, for a name the code only passes around.
-fn define_tag_from_recovered_type(
-    target: &str,
-    stands_for: &NirType,
-    reads: bool,
-) -> Option<(u8, String)> {
+/// name incomplete. Where the code reads fields through it or holds an enum's
+/// value, the name has to be declared from what was recovered; `None` keeps
+/// the tag.
+fn define_tag_from_recovered_type(target: &str, stands_for: &NirType) -> Option<(u8, String)> {
     let mut keyword = None;
     let mut tag = None;
     crate::render::visit_c_identifiers(target, |start, end, word| match keyword {
@@ -304,55 +311,18 @@ fn define_tag_from_recovered_type(
     });
     let (start, end, kind) = tag?;
     let pointee = pointee_after(stands_for, target.matches('*').count())?;
-    // Above the rank of a function alias or a tag left as it is.
-    let rank = match pointee {
-        NirType::Aggregate { fields, .. } if kind != "enum" && !fields.is_empty() => 7,
-        NirType::Int { .. } | NirType::Bool if kind == "enum" => 7,
-        NirType::Int { .. } | NirType::Bool | NirType::Float { .. } | NirType::Ptr(_) if reads => 6,
+    match pointee {
+        NirType::Aggregate { fields, .. } if kind != "enum" && !fields.is_empty() => {}
+        NirType::Int { .. } | NirType::Bool if kind == "enum" => {}
         _ => return None,
-    };
+    }
     let definition = format!(
         "{}{}{}",
         &target[..start],
         print_type(pointee),
         &target[end..]
     );
-    Some((rank, definition))
-}
-
-/// Names of the bindings the body reads or writes through by name (`*p`,
-/// `p[i]`, `p + n`), which C allows only where the pointee is complete.
-fn bindings_read_through(hir: &HirFunction) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut mark = |expr: &HirExpr| {
-        if let HirExpr::Var(name) = expr {
-            names.insert(name.clone());
-        }
-    };
-    crate::render::lang::for_each_expr_in_function(hir, &mut |expr| match expr {
-        HirExpr::Load { ptr, .. } => mark(ptr),
-        HirExpr::Index { base, .. } => mark(base),
-        HirExpr::Binary {
-            op: HirBinaryOp::Add | HirBinaryOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } => {
-            mark(lhs);
-            mark(rhs);
-        }
-        _ => {}
-    });
-    for_each_stmt(&hir.body, &mut |stmt| {
-        if let HirStmt::Assign { lhs, .. } = stmt {
-            match lhs {
-                HirLValue::Deref { ptr, .. } => mark(ptr),
-                HirLValue::Index { base, .. } => mark(base),
-                HirLValue::Var(_) | HirLValue::FieldAccess { .. } => {}
-            }
-        }
-    });
-    names
+    Some((7, definition))
 }
 
 /// Extract non-keyword, non-tag C type identifiers from a type expression so

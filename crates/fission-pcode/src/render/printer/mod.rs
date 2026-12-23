@@ -31,13 +31,13 @@ use types::*;
 
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
 pub(super) use calls::call_argument_type;
-pub(in crate::render) use collect::for_each_stmt;
 pub(crate) use plain::{print_expr, print_stmt};
 pub(crate) use types::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, C_TYPE_KEYWORDS,
     aggregate_shape_key, aggregate_variant_of, aggregate_variant_type_name, c_surface_type_name,
-    is_implementation_type_name, is_output_declared_type, print_type, surface_type_alias_name,
-    surface_type_definition_source, type_byte_size,
+    is_implementation_type_name, is_output_declared_type, print_binding_type, print_type,
+    surface_array_declarator, surface_type_alias_name, surface_type_definition_source,
+    type_byte_size,
 };
 pub use types::{
     OUTPUT_TYPE_DECLARATIONS, OutputTypeDeclaration, aggregate_type_name, is_aggregate_type_name,
@@ -461,23 +461,18 @@ impl<'a> PrintCtx<'a> {
     ///
     /// A binding declared through a `surface_type_name` is therefore trusted:
     /// `ty` is not the authority on what that name means, so it cannot be the
-    /// evidence that the name is wrong. The exception is a scalar access
-    /// through what `ty` says is a struct pointer, under a name that spells no
-    /// scalar pointee: the name declares the struct, so `p[i]` would step over
-    /// whole structs.
+    /// evidence that the name is wrong.
     fn direct_var_has_aggregate_access_mismatch(&self, name: &str, access_ty: &NirType) -> bool {
         let Some(NirType::Ptr(pointee)) = self.var_types.get(name).copied() else {
             return false;
         };
         let compact =
             |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
-        let declared_by_surface = self.decl_type_text.get(name).filter(|declared| {
+        let declared_by_surface = self.decl_type_text.get(name).is_some_and(|declared| {
             compact(declared) != compact(&print_type(&NirType::Ptr(pointee.clone())))
         });
-        if let Some(declared) = declared_by_surface {
-            return matches!(pointee.as_ref(), NirType::Aggregate { .. })
-                && !matches!(access_ty, NirType::Aggregate { .. })
-                && surface_pointee_byte_size(declared).is_none();
+        if declared_by_surface {
+            return false;
         }
         matches!(pointee.as_ref(), NirType::Aggregate { .. })
             != matches!(access_ty, NirType::Aggregate { .. })

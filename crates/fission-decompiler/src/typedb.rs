@@ -509,45 +509,64 @@ fn typedef_is_defined<'a>(
     defined
 }
 
-/// Turn the surviving typedef definitions into the hints the builder and the
-/// renderer read, preserving existing DWARF/user entries.
+/// Turn the surviving typedef definitions into the database hints, leaving a
+/// name the program declares to the program.
 fn apply_typedef_definitions(
     context: &mut crate::NirTypeContext,
     resolved: std::collections::HashMap<String, String>,
 ) {
-    let mut function_aliases = std::collections::HashMap::new();
     let mut seen = std::collections::HashMap::new();
     for (name, underlying) in &resolved {
-        let Some(fn_ty) = parse_function_pointer_typedef(underlying) else {
+        let Some(function_type) = parse_function_pointer_typedef(underlying) else {
             continue;
         };
-        if typedef_is_defined(name, &resolved, &mut seen) {
-            function_aliases.insert(name.clone(), fn_ty);
+        if !context.function_type_aliases.contains_key(name)
+            && typedef_is_defined(name, &resolved, &mut seen)
+        {
+            context
+                .database_typedefs
+                .function_aliases
+                .entry(name.clone())
+                .or_insert(function_type);
         }
-    }
-    for (name, fn_ty) in function_aliases {
-        context.function_type_aliases.entry(name).or_insert(fn_ty);
     }
 
-    let mut pointer_aliases = std::collections::HashMap::new();
-    for name in resolved.keys() {
-        if context.function_type_aliases.contains_key(name) {
+    for (name, underlying) in &resolved {
+        if context.function_type_aliases.contains_key(name)
+            || context
+                .database_typedefs
+                .function_aliases
+                .contains_key(name)
+        {
             continue;
         }
-        if let Some(alias) = resolve_pointer_alias_from_typedefs(name, &resolved) {
-            pointer_aliases.insert(name.clone(), alias);
+        if !context.pointer_type_aliases.contains_key(name)
+            && let Some(alias) = resolve_pointer_alias_from_typedefs(name, &resolved)
+        {
+            context
+                .database_typedefs
+                .pointer_aliases
+                .entry(name.clone())
+                .or_insert(alias);
         }
+        context
+            .database_typedefs
+            .definitions
+            .entry(name.clone())
+            .or_insert_with(|| underlying.clone());
     }
-    for (name, alias) in pointer_aliases {
-        context.pointer_type_aliases.entry(name).or_insert(alias);
-    }
+}
 
-    for (name, underlying) in resolved {
-        if context.function_type_aliases.contains_key(&name) {
-            continue;
-        }
-        context.typedef_aliases.entry(name).or_insert(underlying);
-    }
+/// Whether `binary` carries debug info that declares its types.
+fn binary_declares_types(binary: &LoadedBinary) -> bool {
+    !binary.dwarf_functions.is_empty()
+        || !binary.dwarf_function_types.is_empty()
+        || !binary.dwarf_pointer_types.is_empty()
+        || !binary.pdb_functions.is_empty()
+        || binary
+            .sections
+            .iter()
+            .any(|section| section.name.ends_with("debug_info"))
 }
 
 /// Resolve typedef, function-pointer typedef, and pointer typedef hints from
@@ -558,16 +577,33 @@ pub fn populate_typedef_hints(
     context: &mut crate::NirTypeContext,
     seed_names: &[String],
 ) {
-    let mut resolved = collect_unambiguous_legacy_typedefs();
-    if let Some(knowledge) = FissionKnowledge::from_env_cached()
-        && let Some(consumer_context) =
-            fission_static::analysis::decomp::fkb_consumer_context(binary)
-    {
-        resolved = follow_typedef_definitions(resolved, seed_names, |name| {
-            fkb_typedef_decision(&knowledge, &consumer_context, name)
-        });
+    add_database_typedefs(binary, context, || {
+        let mut resolved = collect_unambiguous_legacy_typedefs();
+        if let Some(knowledge) = FissionKnowledge::from_env_cached()
+            && let Some(consumer_context) =
+                fission_static::analysis::decomp::fkb_consumer_context(binary)
+        {
+            resolved = follow_typedef_definitions(resolved, seed_names, |name| {
+                fkb_typedef_decision(&knowledge, &consumer_context, name)
+            });
+        }
+        resolved
+    });
+}
+
+/// Add the typedefs `load` returns, unless `binary` declares its own types.
+///
+/// The database describes libraries in general. A binary that carries debug
+/// info declares its own types, including typedefs that are not recorded
+/// here, so no database typedef may stand in for one.
+fn add_database_typedefs(
+    binary: &LoadedBinary,
+    context: &mut crate::NirTypeContext,
+    load: impl FnOnce() -> std::collections::HashMap<String, String>,
+) {
+    if !binary_declares_types(binary) {
+        apply_typedef_definitions(context, load());
     }
-    apply_typedef_definitions(context, resolved);
 }
 
 fn legacy_knowledge_id(record: &TypeDbRecord) -> String {
@@ -1544,11 +1580,44 @@ mod tests {
             ]),
         );
         let mut accepted = context
-            .function_type_aliases
+            .database_typedefs
+            .function_aliases
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>();
         accepted.sort_unstable();
         assert_eq!(accepted, ["nested_cb", "size_cb"]);
+    }
+
+    #[test]
+    fn a_binary_with_debug_info_takes_no_database_typedef() {
+        use fission_loader::loader::types::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+        let hints = |sections: &[&str]| {
+            let mut builder =
+                LoadedBinaryBuilder::new("a.out".to_string(), DataBuffer::Heap(vec![]));
+            for name in sections {
+                builder = builder.add_section(SectionInfo {
+                    name: (*name).to_string(),
+                    virtual_address: 0,
+                    virtual_size: 0,
+                    file_offset: 0,
+                    file_size: 0,
+                    is_executable: false,
+                    is_readable: false,
+                    is_writable: false,
+                });
+            }
+            let binary = builder.build().expect("binary");
+            let mut context = crate::NirTypeContext::default();
+            add_database_typedefs(&binary, &mut context, || {
+                definitions(&[("uInt", "unsigned int")])
+            });
+            context.database_typedefs
+        };
+        assert!(hints(&[".text"]).definitions.contains_key("uInt"));
+        for debug in [".debug_info", "__debug_info"] {
+            assert!(hints(&[".text", debug]).is_empty(), "{debug}");
+        }
     }
 }

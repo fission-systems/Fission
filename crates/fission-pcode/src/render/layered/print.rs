@@ -58,6 +58,51 @@ pub(crate) fn with_printed_aggregate_names<R>(
     f(&names)
 }
 
+/// Each aggregate's members as its definition declares them: aggregate name
+/// (without the keyword) to offset to member name and C type. A member spelled
+/// as a byte array has no C type to read it as and is left out.
+pub(super) type AggregateMembers = BTreeMap<String, BTreeMap<u32, (String, String)>>;
+
+/// The definitions of every aggregate `aggregate_typedefs` names, and the
+/// members they declare. Names follow the caller's variant scope.
+pub(super) fn render_aggregate_declarations(
+    aggregate_typedefs: &AggregateLayouts,
+    abi: TargetCLayout,
+) -> (String, AggregateMembers) {
+    let mut declarations = String::new();
+    let mut members = AggregateMembers::new();
+    let mut emitted_agg_layouts: HashMap<(u32, u32), EmittedAggregate> = HashMap::new();
+    let mut defined_undefined: HashSet<u32> = HashSet::new();
+    for (&(size, variant), layout) in &aggregate_typedefs.layouts {
+        let (resolved, _, _) =
+            resolve_aggregate_members(size, &layout.fields, abi, &emitted_agg_layouts);
+        let declared: BTreeMap<u32, (String, String)> = resolved
+            .into_iter()
+            .filter(|member| !member.is_byte_array)
+            .map(|member| (member.offset, (member.name, member.c_type)))
+            .collect();
+        let name = aggregate_variant_type_name(size, variant);
+        let name = name.strip_prefix("struct ").unwrap_or(&name).to_string();
+        let (typedef_src, emitted) = render_aggregate_typedef_with_variant(
+            size,
+            variant,
+            &layout.fields,
+            abi,
+            &emitted_agg_layouts,
+            &mut defined_undefined,
+        );
+        declarations.push_str(&typedef_src);
+        let alias = render_copied_aggregate_alias(size, layout);
+        if !alias.is_empty() {
+            members.insert(aggregate_type_name(size, false), declared.clone());
+        }
+        declarations.push_str(&alias);
+        members.insert(name, declared);
+        emitted_agg_layouts.insert((size, variant), emitted);
+    }
+    (declarations, members)
+}
+
 pub(crate) fn render_hir_function_with_provenance(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
@@ -99,21 +144,7 @@ pub(crate) fn render_hir_function_with_provenance(
 
     let mut declarations = String::new();
     let abi = TargetCLayout::from_options(options);
-    let mut emitted_agg_layouts: HashMap<(u32, u32), EmittedAggregate> = HashMap::new();
-    let mut defined_undefined: HashSet<u32> = HashSet::new();
-    for (&(size, variant), layout) in &aggregate_typedefs.layouts {
-        let (typedef_src, emitted) = render_aggregate_typedef_with_variant(
-            size,
-            variant,
-            &layout.fields,
-            abi,
-            &emitted_agg_layouts,
-            &mut defined_undefined,
-        );
-        declarations.push_str(&typedef_src);
-        declarations.push_str(&render_copied_aggregate_alias(size, layout));
-        emitted_agg_layouts.insert((size, variant), emitted);
-    }
+    declarations.push_str(&render_aggregate_declarations(&aggregate_typedefs, abi).0);
     for (name, ty) in decls {
         declarations.push_str(&format!(
             "{} {};\n",

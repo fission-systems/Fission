@@ -347,17 +347,30 @@ pub(super) fn apply_preview_type_hints(
     register_origins: &HashMap<String, (u64, u32)>,
     debug_cfa_stack_offset_bias: Option<i64>,
     pointer_size: u32,
+    reach: HintReach,
 ) -> PreviewHintStats {
     let _hints = trace_span!("preview_type_hints", fn_name = %func.name).entered();
     let mut stats =
         apply_function_name_hints(func, context, register_origins, debug_cfa_stack_offset_bias);
     let mut alias_promoted = apply_debug_pointer_type_aliases(func, context);
-    stats.local_surface_hits += propagate_pointer_surface_aliases(func, context);
-    // A propagated name declares what it stands for, so the type follows it.
-    alias_promoted.extend(apply_debug_pointer_type_aliases(func, context));
+    stats.local_surface_hits += propagate_pointer_surface_aliases(func, context, reach);
+    if reach == HintReach::Typedefs {
+        // A propagated name declares what it stands for, so the type follows
+        // it.
+        alias_promoted.extend(apply_debug_pointer_type_aliases(func, context));
+    } else {
+        alias_promoted.clear();
+    }
     preserve_surface_pointer_byte_offsets(func);
-    apply_debug_struct_promotions(func, context, &alias_promoted, &mut stats, pointer_size);
-    apply_debug_struct_field_names(func, context, &mut stats);
+    apply_debug_struct_promotions(
+        func,
+        context,
+        &alias_promoted,
+        reach,
+        &mut stats,
+        pointer_size,
+    );
+    apply_debug_struct_field_names(func, context, reach, &mut stats);
     let alias_collector = StackAliasCollector::new(func, pointer_size);
 
     let mut pointer_hints: HashMap<String, PreviewCallParamRule> = HashMap::default();
@@ -1235,6 +1248,7 @@ fn apply_debug_struct_promotions(
     func: &mut HirFunction,
     context: &PreviewTypeContext,
     alias_promoted: &HashSet<String>,
+    reach: HintReach,
     stats: &mut PreviewHintStats,
     pointer_size: u32,
 ) {
@@ -1246,7 +1260,7 @@ fn apply_debug_struct_promotions(
         let Some(surface_name) = binding.surface_type_name.as_deref() else {
             continue;
         };
-        let Some(struct_name) = resolve_struct_pointer_name(surface_name, context) else {
+        let Some(struct_name) = struct_pointer_name_within(surface_name, context, reach) else {
             continue;
         };
         let Some(struct_hint) = context.struct_types.get(struct_name) else {
@@ -1275,8 +1289,12 @@ fn apply_debug_struct_promotions(
     for init in func.locals.iter().filter_map(|b| b.initializer.as_ref()) {
         collect_var_refs_in_expr(init, &mut uses);
     }
-    let slot_aliases =
-        collect_slot_field_aliases(&func.locals, &assign_counts, &uses.address_taken, &eligible);
+    let slot_aliases = match reach {
+        HintReach::Typedefs => {
+            collect_slot_field_aliases(&func.locals, &assign_counts, &uses.address_taken, &eligible)
+        }
+        HintReach::Declared => HashMap::default(),
+    };
 
     let mut promoted_names: HashSet<String> = HashSet::default();
     let mut used_slot_aliases: HashSet<String> = HashSet::default();
@@ -1663,6 +1681,7 @@ fn collect_assign_stats_in_stmts(
 fn propagate_pointer_surface_aliases(
     func: &mut HirFunction,
     context: &PreviewTypeContext,
+    reach: HintReach,
 ) -> usize {
     let mut assignments: HashMap<String, Vec<HirExpr>> = HashMap::default();
     collect_pointer_assignments_in_stmts(&func.body, &mut assignments);
@@ -1691,8 +1710,9 @@ fn propagate_pointer_surface_aliases(
             // A struct pointer's name stands for the struct pointer only: an
             // address inside the struct keeps its own type, or it would be
             // read as the struct itself, starting at its first field.
-            if let Some(struct_hint) = resolve_struct_pointer_name(&surface_type_name, context)
-                .and_then(|struct_name| context.struct_types.get(struct_name))
+            if reach == HintReach::Typedefs
+                && let Some(struct_hint) = resolve_struct_pointer_name(&surface_type_name, context)
+                    .and_then(|struct_name| context.struct_types.get(struct_name))
                 && !rhses
                     .iter()
                     .all(|rhs| keeps_struct_pointer(rhs, name, struct_hint.size))
@@ -2835,6 +2855,7 @@ fn base_field_at_offset<'a>(
 fn apply_debug_struct_field_names(
     func: &mut HirFunction,
     context: &PreviewTypeContext,
+    reach: HintReach,
     stats: &mut PreviewHintStats,
 ) {
     if context.struct_types.is_empty() {
@@ -2854,7 +2875,7 @@ fn apply_debug_struct_field_names(
         let Some(surface_name) = binding.surface_type_name.as_deref() else {
             continue;
         };
-        let Some(struct_name) = resolve_struct_pointer_name(surface_name, context) else {
+        let Some(struct_name) = struct_pointer_name_within(surface_name, context, reach) else {
             continue;
         };
         let Some(struct_hint) = context.struct_types.get(struct_name) else {
@@ -2900,6 +2921,29 @@ fn apply_debug_struct_field_names(
     }
 }
 
+/// How far the type hints follow a surface name to its meaning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::midend) enum HintReach {
+    /// Only what the name itself spells: `struct Foo *`.
+    Declared,
+    /// Also through typedef and pointer aliases, carrying the struct into the
+    /// values derived from such a pointer.
+    Typedefs,
+}
+
+/// The struct a surface name points to, as far as `reach` follows names.
+fn struct_pointer_name_within<'a>(
+    surface_name: &'a str,
+    context: &'a PreviewTypeContext,
+    reach: HintReach,
+) -> Option<&'a str> {
+    match reach {
+        HintReach::Declared => struct_base_name_for_single_pointer(surface_name)
+            .filter(|name| context.struct_types.contains_key(*name)),
+        HintReach::Typedefs => resolve_struct_pointer_name(surface_name, context),
+    }
+}
+
 /// Resolve a single-level pointer surface type name (either a direct pointer
 /// spelling like `const struct Foo*` or a named pointer/struct typedef chain
 /// such as `z_streamp -> z_stream * -> struct z_stream_s *`) to the target
@@ -2907,7 +2951,7 @@ fn apply_debug_struct_field_names(
 ///
 /// Multi-level pointers (`Foo**`, `z_streamp*`) are rejected because the
 /// struct layout belongs to `**binding`, not `*binding`.
-pub(super) fn resolve_struct_pointer_name<'a>(
+fn resolve_struct_pointer_name<'a>(
     surface_name: &'a str,
     context: &'a PreviewTypeContext,
 ) -> Option<&'a str> {

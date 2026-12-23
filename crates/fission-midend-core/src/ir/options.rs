@@ -591,6 +591,62 @@ pub struct NirTypeContext {
     /// underlying C type spelling.
     #[serde(default)]
     pub typedef_aliases: HashMap<String, String>,
+    /// The same kinds of names read from the type database, which describes
+    /// libraries in general rather than the program. Nothing reads them here:
+    /// they take effect only through [`Self::with_database_typedefs`].
+    #[serde(default)]
+    pub database_typedefs: NirDatabaseTypedefs,
+}
+
+/// Typedef names read from the type database.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirDatabaseTypedefs {
+    /// Name to the underlying C type spelling.
+    #[serde(default)]
+    pub definitions: HashMap<String, String>,
+    #[serde(default)]
+    pub pointer_aliases: HashMap<String, NirPointerTypeAlias>,
+    #[serde(default)]
+    pub function_aliases: HashMap<String, NirFunctionType>,
+}
+
+impl NirDatabaseTypedefs {
+    pub fn is_empty(&self) -> bool {
+        self.definitions.is_empty()
+            && self.pointer_aliases.is_empty()
+            && self.function_aliases.is_empty()
+    }
+}
+
+impl NirTypeContext {
+    /// This context with the type database's names in effect, except
+    /// `withdrawn` ones. A name the program declares keeps its own meaning.
+    pub fn with_database_typedefs(&self, withdrawn: &std::collections::BTreeSet<String>) -> Self {
+        let mut context = self.clone();
+        let database = std::mem::take(&mut context.database_typedefs);
+        for (name, definition) in database.definitions {
+            if !withdrawn.contains(&name)
+                && !self.pointer_type_aliases.contains_key(&name)
+                && !self.function_type_aliases.contains_key(&name)
+            {
+                context.typedef_aliases.entry(name).or_insert(definition);
+            }
+        }
+        for (name, alias) in database.pointer_aliases {
+            if !withdrawn.contains(&name) && !self.function_type_aliases.contains_key(&name) {
+                context.pointer_type_aliases.entry(name).or_insert(alias);
+            }
+        }
+        for (name, function_type) in database.function_aliases {
+            if !withdrawn.contains(&name) && !self.pointer_type_aliases.contains_key(&name) {
+                context
+                    .function_type_aliases
+                    .entry(name)
+                    .or_insert(function_type);
+            }
+        }
+        context
+    }
 }
 
 /// The source-level signature behind a named function-pointer typedef.

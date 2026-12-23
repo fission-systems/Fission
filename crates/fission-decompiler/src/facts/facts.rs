@@ -509,6 +509,7 @@ fn build_base_nir_type_context_uncached(
             })
             .collect(),
         typedef_aliases: HashMap::new(),
+        database_typedefs: Default::default(),
     }
 }
 
