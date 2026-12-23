@@ -5,12 +5,16 @@
 //!  32  three FP inputs          160  three FP results
 //!  56  (unused)                 184  two flag words
 //!  64  64 bytes of memory       200  (unused, to 256)
+//! 256  input vectors            256  the same after the case
 //! ```
+//!
+//! The vectors are only there where `Isa::record` is more than 256.
 
 use super::isa::{Isa, Single};
 use super::rng::Rng;
 
-pub const RECORD: usize = 256;
+/// Where the vectors of a longer record start.
+const VECTORS: usize = 256;
 pub const MEMORY: std::ops::Range<usize> = 64..128;
 
 /// What a case file says about a case's inputs.
@@ -194,8 +198,8 @@ fn vector_memory(rng: &mut Rng, options: Options) -> [u64; 8] {
 
 /// The input half of a record; the result half starts as a pattern no
 /// instruction leaves by accident.
-pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> [u8; RECORD] {
-    let mut out = [0xa5; RECORD];
+pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> Vec<u8> {
+    let mut out = vec![0xa5; isa.record];
     let mut put = |at: usize, values: &[u64]| {
         for (slot, value) in out[at..].chunks_exact_mut(8).zip(values) {
             slot.copy_from_slice(&value.to_be_bytes());
@@ -217,6 +221,9 @@ pub fn record(isa: &Isa, options: Options, rng: &mut Rng) -> [u8; RECORD] {
         false => std::array::from_fn(|_| integer(rng, Options::default())),
     };
     put(MEMORY.start, &memory);
+    for at in (VECTORS..isa.record).step_by(64) {
+        put(at, &vector_memory(rng, options));
+    }
     out
 }
 
@@ -278,10 +285,11 @@ pub fn differences(isa: &Isa, options: Options, qemu: &[u8], fission: &[u8]) -> 
     let floats = ["f0", "f1", "f2"].into_iter().zip((160..).step_by(8));
     let flags = ["flags", "flags2"].into_iter().zip((184..).step_by(8));
     let memory = MEMORY.step_by(8).map(|offset| ("mem", offset));
+    let vectors = (VECTORS..isa.record).step_by(8).map(|offset| ("v", offset));
     integers
         .filter_map(word)
         .chain(floats.filter_map(float))
-        .chain(flags.chain(memory).filter_map(word))
+        .chain(flags.chain(memory).chain(vectors).filter_map(word))
         .collect()
 }
 

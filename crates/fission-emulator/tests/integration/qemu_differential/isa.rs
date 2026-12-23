@@ -32,6 +32,9 @@ pub struct Isa {
     pub qemu: &'static str,
     pub cpu: &'static str,
     pub cases: &'static str,
+    /// Bytes of a state record: 256, and past them the input vectors a
+    /// `vector` case has where the record's memory is too small for them.
+    pub record: usize,
     /// Fission's name of `P`.
     pub record_register: &'static str,
     /// Directives before the program.
@@ -67,6 +70,7 @@ pub const RISCV64: Isa = Isa {
     qemu: "riscv64",
     cpu: "rv64",
     cases: include_str!("cases/riscv64.txt"),
+    record: 256,
     record_register: "s0",
     directives: ".option norelax\n.option norvc",
     enter: "lui s0, 0x20000",
@@ -97,6 +101,7 @@ pub const LOONGARCH64: Isa = Isa {
     qemu: "loongarch64",
     cpu: "la464",
     cases: include_str!("cases/loongarch64.txt"),
+    record: 256,
     record_register: "s0",
     directives: "",
     enter: "lu12i.w $s0, 0x20000",
@@ -146,6 +151,7 @@ pub const PPC64LE: Isa = Isa {
     qemu: "ppc64le",
     cpu: "power9",
     cases: include_str!("cases/ppc64le.txt"),
+    record: 256,
     record_register: "r14",
     directives: "",
     // VSCR.NJ, which Linux sets, would flush denormals.
@@ -190,6 +196,7 @@ pub const MIPS64: Isa = Isa {
     qemu: "mips64",
     cpu: "MIPS64R2-generic",
     cases: include_str!("cases/mips64.txt"),
+    record: 256,
     record_register: "s0",
     directives: ".set noreorder\n.set noat\n.set nomacro",
     enter: "lui $16, 0x2000",
@@ -221,6 +228,7 @@ pub const SPARC64: Isa = Isa {
     qemu: "sparc64",
     cpu: "",
     cases: include_str!("cases/sparc64.txt"),
+    record: 256,
     record_register: "l0",
     directives: "",
     enter: "sethi 0x80000, %l0",
@@ -254,6 +262,7 @@ pub const HEXAGON: Isa = Isa {
     qemu: "hexagon",
     cpu: "v68",
     cases: include_str!("cases/hexagon.txt"),
+    record: 256,
     record_register: "R16",
     directives: "",
     enter: "r16.h = #0x2000; r16.l = #0",
@@ -270,6 +279,30 @@ pub const HEXAGON: Isa = Isa {
     exit: "r0 = #1; r1.h = #0x2000; r1.l = #0; r2.h = #{len64k}; r2.l = #0; r6 = #64; trap0(#1)
            r0 = #0; r6 = #93; trap0(#1)",
     single: Single::Low,
+};
+
+/// HVX with vectors of 128 bytes. The record goes on with v0 to v5, which is
+/// also the memory at r8, and v1:0 comes back in its place. q0 to q2 are the
+/// low bits of v5's, v3's and v1's bytes.
+pub const HEXAGON_HVX: Isa = Isa {
+    name: "hexagon_hvx",
+    attributes: "+v67,+v68,+v69,+v71,+v73,+hvxv73,+hvx-length128b,+hvx-qfloat,+hvx-ieee-fp",
+    cpu: "v73",
+    cases: include_str!("cases/hexagon_hvx.txt"),
+    record: 1024,
+    load: "r1:0 = memd(r16+#0); r3:2 = memd(r16+#8)
+           r5:4 = memd(r16+#16); r7:6 = memd(r16+#24)
+           p3:0 = r6; r9 = ##0x01010101; r8 = add(r16,#256)
+           v0 = vmem(r8+#0); v1 = vmem(r8+#1); v2 = vmem(r8+#2)
+           v3 = vmem(r8+#3); v4 = vmem(r8+#4); v5 = vmem(r8+#5)
+           q0 = vand(v5,r9); q1 = vand(v3,r9); q2 = vand(v1,r9)
+           r9 = #-1; r10 = #384; m0 = r10",
+    save: "memd(r16+#128) = r1:0; memd(r16+#136) = r3:2
+           memd(r16+#144) = r5:4; r8 = sub(r8,r16); memd(r16+#152) = r9:8
+           r10 = p3:0; r11 = #0; memd(r16+#184) = r11:10
+           r8 = add(r16,#256); vmem(r8+#0) = v0; vmem(r8+#1) = v1",
+    next: "r16 = add(r16,#1024); r17 = add(r17,#-1); p0 = cmp.eq(r17,#0); if (!p0) jump {label}",
+    ..HEXAGON
 };
 
 /// The condition code of a case comes from the low bits of the fourth input.
@@ -289,6 +322,7 @@ pub const S390X: Isa = Isa {
     qemu: "s390x",
     cpu: "max",
     cases: include_str!("cases/s390x.txt"),
+    record: 256,
     record_register: "r12",
     directives: "",
     enter: "llilh %r12, 0x2000",
@@ -316,7 +350,7 @@ pub const S390X_VX: Isa = Isa {
     ..S390X
 };
 
-pub const ALL: [&Isa; 11] = [
+pub const ALL: [&Isa; 12] = [
     &RISCV64,
     &LOONGARCH64,
     &LOONGARCH64_LSX,
@@ -326,6 +360,7 @@ pub const ALL: [&Isa; 11] = [
     &MIPS64,
     &SPARC64,
     &HEXAGON,
+    &HEXAGON_HVX,
     &S390X,
     &S390X_VX,
 ];

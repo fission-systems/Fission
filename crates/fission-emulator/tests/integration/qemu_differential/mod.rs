@@ -36,9 +36,10 @@
 //!   -E 'test(/^qemu_differential::/)' --no-capture
 //! ```
 //!
-//! Knobs: `FISSION_QEMU_DIFF_STATES` (records per case, default 1500, at most
-//! 2047), `FISSION_QEMU_DIFF_SEED`, and `FISSION_QEMU_DIFF_ALL`, which prints
-//! every differing state instead of one per case.
+//! Knobs: `FISSION_QEMU_DIFF_STATES` (records per case, default 1500, or a
+//! quarter where a record is four times as long; at most 2047),
+//! `FISSION_QEMU_DIFF_SEED`, and `FISSION_QEMU_DIFF_ALL`, which prints every
+//! differing state instead of one per case.
 
 mod baseline;
 mod elf;
@@ -63,7 +64,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 use elf::{CODE_BASE, DATA_BASE};
 use isa::Isa;
 use rng::Rng;
-use state::{Options, RECORD};
+use state::Options;
 
 const DEFAULT_STATES: u64 = 1500;
 /// The loop counters are loaded with one immediate instruction.
@@ -272,7 +273,7 @@ impl<'a> Machine<'a> {
         }
         let result = emu
             .state
-            .read_space(self.ram, DATA_BASE, RECORD)
+            .read_space(self.ram, DATA_BASE, self.isa.record)
             .map_err(|e| format!("{e:#}"))?;
         record.copy_from_slice(&result);
         Ok(())
@@ -383,7 +384,10 @@ fn compare(isa: &Isa) {
     let Some(tools) = tools(isa) else {
         return;
     };
-    let states = env_u64("FISSION_QEMU_DIFF_STATES", DEFAULT_STATES);
+    let states = env_u64(
+        "FISSION_QEMU_DIFF_STATES",
+        DEFAULT_STATES * 256 / isa.record as u64,
+    );
     assert!(
         (1..=MAX_STATES).contains(&states),
         "FISSION_QEMU_DIFF_STATES={states}"
@@ -405,7 +409,7 @@ fn compare(isa: &Isa) {
     let (text, qemu) = tools.run(isa, &source, &inputs);
 
     let mut machine = Machine::new(isa, &text);
-    let per_case = states as usize * RECORD;
+    let per_case = states as usize * isa.record;
     let sides = inputs.chunks(per_case).zip(qemu.chunks(per_case));
     let findings: Vec<(&str, Finding)> = cases
         .iter()
@@ -436,7 +440,7 @@ fn compare_case(machine: &mut Machine, case: &Case, inputs: &[u8], qemu: &[u8]) 
     let isa = machine.isa;
     let name = format!("{} {}", isa.name, case.name);
     let mut finding = Finding::default();
-    for (input, qemu) in inputs.chunks(RECORD).zip(qemu.chunks(RECORD)) {
+    for (input, qemu) in inputs.chunks(isa.record).zip(qemu.chunks(isa.record)) {
         let mut record = input.to_vec();
         let found = match machine.run(case.index, &mut record) {
             Ok(()) => state::differences(isa, case.options, qemu, &record)
@@ -453,7 +457,7 @@ fn compare_case(machine: &mut Machine, case: &Case, inputs: &[u8], qemu: &[u8]) 
     }
     // A case that is refused in every state checks nothing, so it needs a
     // baseline line like a wrong result does.
-    if finding.refused == inputs.len() / RECORD {
+    if finding.refused == inputs.len() / isa.record {
         finding.states = finding.refused;
         finding.fields.insert("refused".into());
     }
@@ -549,12 +553,22 @@ fn hexagon() {
 }
 
 #[test]
+#[ignore = "needs llvm-mc and qemu-hexagon-static (FISSION_LLVM_MC, FISSION_QEMU_DIR)"]
+fn hexagon_hvx() {
+    compare(&isa::HEXAGON_HVX);
+}
+
+#[test]
 fn every_case_file_parses() {
     for isa in isa::ALL {
         let cases = parse_cases(isa.cases).unwrap_or_else(|e| panic!("{}: {e}", isa.name));
         assert!(cases.len() > 50, "{}: {} cases", isa.name, cases.len());
         let vector = cases.iter().find(|c| c.options.vector);
-        assert!(vector.is_none() || isa.vectors.is_some(), "{}", isa.name);
+        assert!(
+            vector.is_none() || isa.vectors.is_some() || isa.record > 256,
+            "{}",
+            isa.name
+        );
     }
     assert!(parse_cases("a: nop\na: nop").is_err());
     assert!(parse_cases("a sngle: nop").is_err());

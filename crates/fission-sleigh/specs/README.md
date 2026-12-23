@@ -157,6 +157,7 @@ and logged here.
 | 2026-12-22 | `PowerPC/ppc_*` (18) | The same for VSX and the ISA 2.05 to 3.0 instructions, which the two 64-bit default languages now decode; control: no other digest moved | `apply_powerpc_vsx_operations.py` |
 | 2026-12-22 | `Loongarch/*` (4) | LSX and LASX compute with the extended p-code operations instead of a user operation an instruction, and scalar `fmax`/`fmin`, `fcmp.cne`, `ldle.d`, `movcf2gr`, `fclass` and `flogb` are fixed; control: no other digest moved | `apply_loongarch_vector_operations.py` |
 | 2026-12-22 | `s390x/s390x` | Storage-to-storage and string instructions, the vector facility and the rounding of binary floating point compute with p-code and the extended operations instead of user operations; `VLM`/`VSTM` and `POPCNT` are fixed; control: no other digest moved | `apply_s390x_operations.py` |
+| 2026-12-23 | `Hexagon/hexagon` | 360 of HVX's 512 user operations, every integer, move, compare, shift, multiply and predicate form, compute with the extended p-code operations; vector alignment, `if (Ps) vcombine`, the carry forms, `vlut16`, `vshuffe` and others are fixed; control: no other digest moved | `apply_hexagon_hvx_operations.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -636,7 +637,7 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `tableidx*`, `packhl`, `mem{b,ub}h`, the float conversions and others are fixed (the script lists
   them). Checked against QEMU 8.2.2 only (`qemu_differential::hexagon`): the manual was not
   available. Not changed: `decbin`, `sfrecipa`, `sfinvsqrta`, `sffixup*`, the `:scale` products,
-  `dfmpy{fix,ll,lh,hh}`, circular addressing, USR.OVF of vector saturation, and HVX. Re-apply with
+  `dfmpy{fix,ll,lh,hh}`, circular addressing and USR.OVF of vector saturation. Re-apply with
   `scripts/sleigh/apply_hexagon_lane_operations.py`.
 - `PowerPC/{altivec,vsx,ppc_isa,FPRC,ppc_common,ppc_instructions}.sinc`, `ppc_64_{be,le}.slaspec` and
   the new `ppc_lanes.sinc`: AltiVec, VSX and the instructions since ISA 2.05 are p-code with Fission's
@@ -670,6 +671,17 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `EX`/`EXRL`, quad precision, hexadecimal and decimal floating point, vector packed decimal, `CVB`,
   `CVDG`, the forms new in z17, the privileged instructions, and the rounding mode of the FPC register
   in arithmetic. Re-apply with `scripts/sleigh/apply_s390x_operations.py`.
+- `Hexagon/{hexagon_hvx,hexagon_hvx2}.sinc` and the new `hexagon_hvx_lanes.sinc`: HVX computes with
+  Fission's extended p-code operations (ADR 0036). What was wrong: aligned accesses were aligned to
+  64 bytes, half a vector; `if (Ps) Vdd=vcombine(Vu,Vv)` tested the opposite; `vadd` and `vsub` with
+  `Qx4:carry` called each other's neighbour and left `Qx4` as it was; `Qd.h=vshuffe(Qs.w,Qt.w)` was
+  the byte form; two forms of `vlut16` accumulated; `valign4` did not end its packet;
+  `vwhist128(#u1)` lost its immediate; and one name stood for operations to different float formats.
+  Checked against QEMU 8.2.2 (`qemu_differential::hexagon_hvx`) and, where the two differ, against
+  the V73 HVX manual, 80-N2040-54. Known and not fixed: `.cur` and `.tmp` vectors do not reach the
+  packet's other instructions, which come before the load in the packet's words. Not changed: every
+  floating-point form (QEMU 8.2.2 has none), histograms, scatter and gather, `vrmpy` by a register
+  pair and `zextract`. Re-apply with `scripts/sleigh/apply_hexagon_hvx_operations.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
