@@ -20,6 +20,8 @@
 //! a *signed* op distance, so reading it as an unsigned index would send a
 //! backward branch off the end.
 
+use crate::arch::TruncOverflow;
+use crate::float_ops::float_trunc_unsigned;
 use crate::fp_environment::{FpEnvironment, FpRegisters};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
@@ -27,6 +29,10 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use crate::block::{GuestInsn, remap_relative_branches};
 use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{CpoolContext, Evaluator, StepResult};
+use crate::softfloat::Format;
+
+/// The RISC-V spec's user operation for a truncation toward an unsigned integer.
+const FLOAT_TO_UNSIGNED: &str = "float_to_unsigned";
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -1427,6 +1433,17 @@ impl Emulator {
                         let result = self.callother_result;
                         let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
                         evaluator.write_varnode_u64(&out, result)?;
+                        if self
+                            .userop_map
+                            .get(&userop_id)
+                            .is_some_and(|name| name == FLOAT_TO_UNSIGNED)
+                        {
+                            self.shadow_float_to_unsigned(
+                                &flat[idx],
+                                taint_snapshot.as_ref(),
+                                symbolic_snapshot.as_ref(),
+                            );
+                        }
                     }
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
@@ -1572,6 +1589,21 @@ impl Emulator {
             };
             return Ok(());
         }
+        // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
+        // operator for. Out of range is the architecture's rule.
+        if userop_name == FLOAT_TO_UNSIGNED {
+            let source = op.inputs.get(1).and_then(|x| Format::from_size(x.size));
+            let (Some(source), [bits]) = (source, input_vals) else {
+                bail!("float_to_unsigned takes one float");
+            };
+            anyhow::ensure!(
+                self.arch.trunc_overflow == TruncOverflow::SaturateNanMaximum,
+                "float_to_unsigned: no out-of-range rule for {}",
+                self.arch.name
+            );
+            self.callother_result = float_trunc_unsigned(source, u128::from(*bits), output_size);
+            return Ok(());
+        }
         let os = std::sync::Arc::clone(&self.os);
         let syscall_entry = self.is_syscall_entry(&userop_name, input_vals);
         let result = if syscall_entry {
@@ -1697,8 +1729,34 @@ impl Emulator {
             .and_then(|value| value.expr(self))
     }
 
+    /// The write of `float_to_unsigned`'s answer cleared the output's shadow. Give it the
+    /// operand's, as a `FLOAT_TRUNC` would.
+    fn shadow_float_to_unsigned(
+        &mut self,
+        op: &PcodeOp,
+        taint: Option<&crate::core::TaintOpSnapshot>,
+        symbolic: Option<&SymbolicOpSnapshot>,
+    ) {
+        self.apply_taint_to_op_with_snapshot(op, None, taint);
+        if let (Some(snapshot), Some(out), Some(source)) =
+            (symbolic, op.output.as_ref(), op.inputs.get(1))
+        {
+            let expr = self.snapshot_operand_expression(op, snapshot, 1);
+            crate::shadow_ops::shadow_unop_values(
+                self,
+                out.space_id,
+                out.offset,
+                u64::from(out.size),
+                expr,
+                u64::from(source.size),
+                crate::shadow_ops::SymUnOpKind::FloatTrunc as u32,
+            );
+        }
+    }
+
     /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
     /// its result to its arguments, so that dependency is gone from here on. Count only.
+    /// (`float_to_unsigned` keeps its dependency: [`Self::shadow_float_to_unsigned`].)
     ///
     /// Two sources are counted under separate keys. The operands the op names are counted under the
     /// userop's name. A supervisor call (`syscall`, `svc`, ...) names none: its arguments are
@@ -1720,7 +1778,7 @@ impl Emulator {
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("userop_{id}"));
-        if named_operands {
+        if named_operands && name != FLOAT_TO_UNSIGNED {
             self.metrics.note_shadow_dependency_dropped(&name);
         }
         if crate::os::env::is_syscall_userop(&name) && self.syscall_registers_shadowed() {
