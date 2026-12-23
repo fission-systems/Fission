@@ -3,6 +3,7 @@ use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_nor
 use crate::pcode::state::MachineState;
 use crate::softfloat::{self, Format, IntegralRound};
 use anyhow::Result;
+use fission_pcode_ir::ExtendedOp;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 /// The flat op index a resolved intra-block branch names.
@@ -222,7 +223,8 @@ impl<'a> Evaluator<'a> {
     /// 64 -- goes through `try_step_wide_bytes` one little-endian byte at a time.
     pub(crate) fn read_varnode_u128(&mut self, vn: &Varnode) -> Result<u128> {
         if vn.is_constant {
-            return Ok(truncate_u128(vn.constant_val as i128 as u128, vn.size));
+            // A p-code constant is an unsigned 64-bit offset, zero-extended when the varnode is wider.
+            return Ok(truncate_u128(u128::from(vn.constant_val as u64), vn.size));
         }
         let data = self
             .state
@@ -583,6 +585,21 @@ impl<'a> Evaluator<'a> {
         } else {
             self.write_varnode_bytes(vn, &le[..size])
         }
+    }
+
+    /// An operation of the extended set, on values of any width. The first
+    /// input of a `CALLOTHER` names the operation.
+    pub(crate) fn extended(&mut self, extended: ExtendedOp, op: &PcodeOp) -> Result<()> {
+        let operands = op.inputs.iter().skip(1);
+        let operands: Vec<Vec<u8>> = operands
+            .map(|vn| self.read_wide_le(vn))
+            .collect::<Result<_>>()?;
+        let operands: Vec<&[u8]> = operands.iter().map(Vec::as_slice).collect();
+        let Some(out) = &op.output else {
+            return Ok(()); // a value nobody asked for
+        };
+        let value = extended.evaluate(&operands, out.size as usize)?;
+        self.write_wide_le(out, &value)
     }
 
     fn read_shift_count(&mut self, vn: &Varnode) -> Result<Option<usize>> {
@@ -1501,7 +1518,8 @@ impl<'a> Evaluator<'a> {
         let res = formats
             .filter(|_| same)
             .and_then(|(src, dst)| {
-                softfloat::fused_multiply_add(src, dst, self.default_nan, inputs.map(|i| i.1))
+                let nans = (self.nan_policy, self.default_nan);
+                softfloat::fused_multiply_add(src, dst, nans, inputs.map(|i| i.1))
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -2029,6 +2047,20 @@ fn x87_arithmetic_status(
 #[cfg(test)]
 mod endian_tests {
     use super::*;
+
+    /// A constant's value is its 64 bits: a wider read adds zeros, as the byte-wise
+    /// reader does, whatever bit 63 is.
+    #[test]
+    fn a_wide_constant_read_is_zero_extended() {
+        let mut state = MachineState::new();
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+        let constant = Varnode::constant(i64::MIN | 5, 16);
+        assert_eq!(
+            eval.read_varnode_u128(&constant).unwrap(),
+            0x8000_0000_0000_0005
+        );
+    }
 
     /// A big-endian guest keeps a register's most significant byte at its
     /// lowest offset: the 4-byte varnode at the register's offset is the high

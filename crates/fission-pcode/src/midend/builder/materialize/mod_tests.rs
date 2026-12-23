@@ -9841,3 +9841,86 @@ fn vector_move_through_the_float_return_register_is_not_the_return_value() {
         "rax holds the destination at the return:\n{rendered}"
     );
 }
+
+/// `xor eax, eax` after a call is the value that path returns, not an update
+/// of what `eax` held before the call.
+#[test]
+fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let edi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 4);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let cond = register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x9000, 1);
+
+    // Block 0: if (edi == 8) -> b1 else fallthrough to b0_else (`rax = 2; -> b2`)
+    let b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![edi, Varnode::constant(8, 4)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+        ],
+    );
+    let b1 = block_at(
+        0x1010,
+        1,
+        vec![
+            op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(2)]),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
+        ],
+    );
+    // Block 2 (0x1020): EAX scratch write before call, ABI call, then `xor eax, eax; zext rax <- eax`.
+    let b2 = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                4,
+                PcodeOpcode::Copy,
+                Some(eax.clone()),
+                vec![Varnode::constant(42, 4)],
+            ),
+            op(
+                5,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 4), rdi, eax.clone()],
+            ),
+            op(6, PcodeOpcode::Call, None, vec![constant(0x3000)]),
+            op(
+                7,
+                PcodeOpcode::IntXor,
+                Some(eax.clone()),
+                vec![eax.clone(), eax.clone()],
+            ),
+            op(8, PcodeOpcode::IntZExt, Some(rax), vec![eax]),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
+        ],
+    );
+    // Epilogue join (0x1050): stack adjust + Return (implicit ABI primary return).
+    let b3 = block_at(
+        0x1050,
+        3,
+        vec![
+            op(
+                10,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(11, PcodeOpcode::Return, None, vec![constant(0)]),
+        ],
+    );
+
+    let rendered = render_sysv("post_call_xor_return", vec![b0, b1, b2, b3]);
+    assert!(
+        rendered.contains("return 0;") || rendered.contains("rax = 0;"),
+        "post-call `xor eax, eax` live-out return must update `rax` / return `0`:\n{rendered}"
+    );
+}

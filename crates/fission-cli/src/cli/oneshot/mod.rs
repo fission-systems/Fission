@@ -326,6 +326,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         flags: &args.load,
         unpack: true,
         archive_listing: false,
+        require_resources: true,
         verbose: false,
     })?
     .program()?
@@ -1529,15 +1530,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let load_spec = binary
         .load_spec()
         .with_context(|| "Binary lacks load_spec")?;
-    let frontends =
-        fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-            load_spec,
-        )
-        .with_context(|| "Failed to create Sleigh frontend candidates")?;
-    let sleigh = frontends
-        .into_iter()
-        .next()
-        .with_context(|| "No suitable Sleigh frontend found")?;
+    let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec)
+        .with_context(|| "Failed to create Sleigh frontend")?;
 
     // Derive ArchInfo from Sleigh Language ID + binary format
     let lang_id = load_spec.pair.language_id.as_str();
@@ -1891,12 +1885,14 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         eprintln!("[*] Loading binary: {}", cli.binary.display());
     }
 
+    let needs_discovery = command_needs_function_discovery(cli);
     let program = match load::load_program(&load::LoadRequest {
         path: &cli.binary,
         flags: &cli.load_flags(),
         // `patch` edits the file's own bytes, so it always sees them as they are.
         unpack: !cli.no_unpack && cli.patch.is_none(),
         archive_listing: cli.info,
+        require_resources: needs_discovery,
         verbose: cli.verbose,
     })? {
         load::Loaded::Program(program) => *program,
@@ -1931,7 +1927,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // hex, bytes/text search (without xrefs), patches, or preloaded types skip
     // discovery, and plain `disasm --addr` skips it on languages without a
     // low-bit code mode (#1724).
-    if !command_needs_function_discovery(cli) {
+    if !needs_discovery {
         if cli.verbose {
             eprintln!(
                 "[*] SLEIGH function discovery: skipped (command operates without discovered function table)"

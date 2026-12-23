@@ -1,0 +1,890 @@
+# IBM z/Architecture, the vector facility with its enhancements 1 and 2 (z13 to z15).
+# `<name> vector [single|double]: <instruction>; ...`, one case per line (options: ../state.rs).
+# Operands %v16, %v17 and %v18, result %v21 (its old value is the fourth vector of the memory);
+# inputs %r2-%r5, memory at %r6 (the integer inputs are also at %r12), scratch as in s390x.txt.
+# A bound on a mask is an immediate, a rounding method is the last operand.
+
+# Integer
+vab vector: vab %v21, %v16, %v17
+vah vector: vah %v21, %v16, %v17
+vaf vector: vaf %v21, %v16, %v17
+vag vector: vag %v21, %v16, %v17
+vsb vector: vsb %v21, %v16, %v17
+vsh vector: vsh %v21, %v16, %v17
+vsf vector: vsf %v21, %v16, %v17
+vsg vector: vsg %v21, %v16, %v17
+vaccb vector: vaccb %v21, %v16, %v17
+vacch vector: vacch %v21, %v16, %v17
+vaccf vector: vaccf %v21, %v16, %v17
+vaccg vector: vaccg %v21, %v16, %v17
+vscbib vector: vscbib %v21, %v16, %v17
+vscbih vector: vscbih %v21, %v16, %v17
+vscbif vector: vscbif %v21, %v16, %v17
+vscbig vector: vscbig %v21, %v16, %v17
+vavgb vector: vavgb %v21, %v16, %v17
+vavgh vector: vavgh %v21, %v16, %v17
+vavgf vector: vavgf %v21, %v16, %v17
+vavgg vector: vavgg %v21, %v16, %v17
+vavglb vector: vavglb %v21, %v16, %v17
+vavglh vector: vavglh %v21, %v16, %v17
+vavglf vector: vavglf %v21, %v16, %v17
+vavglg vector: vavglg %v21, %v16, %v17
+vmnb vector: vmnb %v21, %v16, %v17
+vmnh vector: vmnh %v21, %v16, %v17
+vmnf vector: vmnf %v21, %v16, %v17
+vmng vector: vmng %v21, %v16, %v17
+vmnlb vector: vmnlb %v21, %v16, %v17
+vmnlh vector: vmnlh %v21, %v16, %v17
+vmnlf vector: vmnlf %v21, %v16, %v17
+vmnlg vector: vmnlg %v21, %v16, %v17
+vmxb vector: vmxb %v21, %v16, %v17
+vmxh vector: vmxh %v21, %v16, %v17
+vmxf vector: vmxf %v21, %v16, %v17
+vmxg vector: vmxg %v21, %v16, %v17
+vmxlb vector: vmxlb %v21, %v16, %v17
+vmxlh vector: vmxlh %v21, %v16, %v17
+vmxlf vector: vmxlf %v21, %v16, %v17
+vmxlg vector: vmxlg %v21, %v16, %v17
+vceqb vector: vceqb %v21, %v16, %v17
+vceqh vector: vceqh %v21, %v16, %v17
+vceqf vector: vceqf %v21, %v16, %v17
+vceqg vector: vceqg %v21, %v16, %v17
+vchb vector: vchb %v21, %v16, %v17
+vchh vector: vchh %v21, %v16, %v17
+vchf vector: vchf %v21, %v16, %v17
+vchg vector: vchg %v21, %v16, %v17
+vchlb vector: vchlb %v21, %v16, %v17
+vchlh vector: vchlh %v21, %v16, %v17
+vchlf vector: vchlf %v21, %v16, %v17
+vchlg vector: vchlg %v21, %v16, %v17
+vmrhb vector: vmrhb %v21, %v16, %v17
+vmrhh vector: vmrhh %v21, %v16, %v17
+vmrhf vector: vmrhf %v21, %v16, %v17
+vmrhg vector: vmrhg %v21, %v16, %v17
+vmrlb vector: vmrlb %v21, %v16, %v17
+vmrlh vector: vmrlh %v21, %v16, %v17
+vmrlf vector: vmrlf %v21, %v16, %v17
+vmrlg vector: vmrlg %v21, %v16, %v17
+vceqbs vector: vceqbs %v21, %v16, %v17
+vceqhs vector: vceqhs %v21, %v16, %v17
+vceqfs vector: vceqfs %v21, %v16, %v17
+vceqgs vector: vceqgs %v21, %v16, %v17
+vchbs vector: vchbs %v21, %v16, %v17
+vchhs vector: vchhs %v21, %v16, %v17
+vchfs vector: vchfs %v21, %v16, %v17
+vchgs vector: vchgs %v21, %v16, %v17
+vchlbs vector: vchlbs %v21, %v16, %v17
+vchlhs vector: vchlhs %v21, %v16, %v17
+vchlfs vector: vchlfs %v21, %v16, %v17
+vchlgs vector: vchlgs %v21, %v16, %v17
+vaq vector: vaq %v21, %v16, %v17
+vsq vector: vsq %v21, %v16, %v17
+vaccq vector: vaccq %v21, %v16, %v17
+vscbiq vector: vscbiq %v21, %v16, %v17
+vacq vector: vacq %v21, %v16, %v17, %v18
+vacccq vector: vacccq %v21, %v16, %v17, %v18
+vsbiq vector: vsbiq %v21, %v16, %v17, %v18
+vsbcbiq vector: vsbcbiq %v21, %v16, %v17, %v18
+vmhb vector: vmhb %v21, %v16, %v17
+vmhh vector: vmhh %v21, %v16, %v17
+vmhf vector: vmhf %v21, %v16, %v17
+vmlhb vector: vmlhb %v21, %v16, %v17
+vmlhh vector: vmlhh %v21, %v16, %v17
+vmlhf vector: vmlhf %v21, %v16, %v17
+vmeb vector: vmeb %v21, %v16, %v17
+vmeh vector: vmeh %v21, %v16, %v17
+vmef vector: vmef %v21, %v16, %v17
+vmleb vector: vmleb %v21, %v16, %v17
+vmleh vector: vmleh %v21, %v16, %v17
+vmlef vector: vmlef %v21, %v16, %v17
+vmob vector: vmob %v21, %v16, %v17
+vmoh vector: vmoh %v21, %v16, %v17
+vmof vector: vmof %v21, %v16, %v17
+vmlob vector: vmlob %v21, %v16, %v17
+vmloh vector: vmloh %v21, %v16, %v17
+vmlof vector: vmlof %v21, %v16, %v17
+vmlb vector: vmlb %v21, %v16, %v17
+vmlhw vector: vmlhw %v21, %v16, %v17
+vmlf vector: vmlf %v21, %v16, %v17
+vmahb vector: vmahb %v21, %v16, %v17, %v18
+vmahh vector: vmahh %v21, %v16, %v17, %v18
+vmahf vector: vmahf %v21, %v16, %v17, %v18
+vmalhb vector: vmalhb %v21, %v16, %v17, %v18
+vmalhh vector: vmalhh %v21, %v16, %v17, %v18
+vmalhf vector: vmalhf %v21, %v16, %v17, %v18
+vmaeb vector: vmaeb %v21, %v16, %v17, %v18
+vmaeh vector: vmaeh %v21, %v16, %v17, %v18
+vmaef vector: vmaef %v21, %v16, %v17, %v18
+vmaleb vector: vmaleb %v21, %v16, %v17, %v18
+vmaleh vector: vmaleh %v21, %v16, %v17, %v18
+vmalef vector: vmalef %v21, %v16, %v17, %v18
+vmaob vector: vmaob %v21, %v16, %v17, %v18
+vmaoh vector: vmaoh %v21, %v16, %v17, %v18
+vmaof vector: vmaof %v21, %v16, %v17, %v18
+vmalob vector: vmalob %v21, %v16, %v17, %v18
+vmaloh vector: vmaloh %v21, %v16, %v17, %v18
+vmalof vector: vmalof %v21, %v16, %v17, %v18
+vmalb vector: vmalb %v21, %v16, %v17, %v18
+vmalhw vector: vmalhw %v21, %v16, %v17, %v18
+vmalf vector: vmalf %v21, %v16, %v17, %v18
+vmslg.0 vector: vmslg %v21, %v16, %v17, %v18, 0
+vmslg.4 vector: vmslg %v21, %v16, %v17, %v18, 4
+vmslg.8 vector: vmslg %v21, %v16, %v17, %v18, 8
+vmslg.12 vector: vmslg %v21, %v16, %v17, %v18, 12
+vgfmb vector: vgfmb %v21, %v16, %v17
+vgfmh vector: vgfmh %v21, %v16, %v17
+vgfmf vector: vgfmf %v21, %v16, %v17
+vgfmg vector: vgfmg %v21, %v16, %v17
+vgfmab vector: vgfmab %v21, %v16, %v17, %v18
+vgfmah vector: vgfmah %v21, %v16, %v17, %v18
+vgfmaf vector: vgfmaf %v21, %v16, %v17, %v18
+vgfmag vector: vgfmag %v21, %v16, %v17, %v18
+vlcb vector: vlcb %v21, %v16
+vlch vector: vlch %v21, %v16
+vlcf vector: vlcf %v21, %v16
+vlcg vector: vlcg %v21, %v16
+vlpb vector: vlpb %v21, %v16
+vlph vector: vlph %v21, %v16
+vlpf vector: vlpf %v21, %v16
+vlpg vector: vlpg %v21, %v16
+vclzb vector: vclzb %v21, %v16
+vclzh vector: vclzh %v21, %v16
+vclzf vector: vclzf %v21, %v16
+vclzg vector: vclzg %v21, %v16
+vctzb vector: vctzb %v21, %v16
+vctzh vector: vctzh %v21, %v16
+vctzf vector: vctzf %v21, %v16
+vctzg vector: vctzg %v21, %v16
+vpopctb vector: vpopctb %v21, %v16
+vpopcth vector: vpopcth %v21, %v16
+vpopctf vector: vpopctf %v21, %v16
+vpopctg vector: vpopctg %v21, %v16
+vecb vector: vecb %v16, %v17
+vech vector: vech %v16, %v17
+vecf vector: vecf %v16, %v17
+vecg vector: vecg %v16, %v17
+veclb vector: veclb %v16, %v17
+veclh vector: veclh %v16, %v17
+veclf vector: veclf %v16, %v17
+veclg vector: veclg %v16, %v17
+vsumb vector: vsumb %v21, %v16, %v17
+vsumh vector: vsumh %v21, %v16, %v17
+vsumgh vector: vsumgh %v21, %v16, %v17
+vsumgf vector: vsumgf %v21, %v16, %v17
+vsumqf vector: vsumqf %v21, %v16, %v17
+vsumqg vector: vsumqg %v21, %v16, %v17
+vcksm vector: vcksm %v21, %v16, %v17
+vtm vector: vtm %v16, %v17
+vtm.ones vector: vo %v16, %v16, %v17; vtm %v16, %v17
+vtm.zeros vector: vnc %v16, %v16, %v17; vtm %v16, %v17
+
+# Bitwise
+vn vector: vn %v21, %v16, %v17
+vnc vector: vnc %v21, %v16, %v17
+vo vector: vo %v21, %v16, %v17
+vno vector: vno %v21, %v16, %v17
+voc vector: voc %v21, %v16, %v17
+vx vector: vx %v21, %v16, %v17
+vnn vector: vnn %v21, %v16, %v17
+vnx vector: vnx %v21, %v16, %v17
+vsel vector: vsel %v21, %v16, %v17, %v18
+vbperm vector: vbperm %v21, %v16, %v17
+
+# Shifts and rotates
+veslvb vector: veslvb %v21, %v16, %v17
+veslvh vector: veslvh %v21, %v16, %v17
+veslvf vector: veslvf %v21, %v16, %v17
+veslvg vector: veslvg %v21, %v16, %v17
+vesravb vector: vesravb %v21, %v16, %v17
+vesravh vector: vesravh %v21, %v16, %v17
+vesravf vector: vesravf %v21, %v16, %v17
+vesravg vector: vesravg %v21, %v16, %v17
+vesrlvb vector: vesrlvb %v21, %v16, %v17
+vesrlvh vector: vesrlvh %v21, %v16, %v17
+vesrlvf vector: vesrlvf %v21, %v16, %v17
+vesrlvg vector: vesrlvg %v21, %v16, %v17
+verllvb vector: verllvb %v21, %v16, %v17
+verllvh vector: verllvh %v21, %v16, %v17
+verllvf vector: verllvf %v21, %v16, %v17
+verllvg vector: verllvg %v21, %v16, %v17
+veslb vector: veslb %v21, %v16, 0(%r3)
+veslb.5 vector: veslb %v21, %v16, 5
+veslh vector: veslh %v21, %v16, 0(%r3)
+veslh.5 vector: veslh %v21, %v16, 5
+veslf vector: veslf %v21, %v16, 0(%r3)
+veslf.5 vector: veslf %v21, %v16, 5
+veslg vector: veslg %v21, %v16, 0(%r3)
+veslg.5 vector: veslg %v21, %v16, 5
+vesrab vector: vesrab %v21, %v16, 0(%r3)
+vesrab.5 vector: vesrab %v21, %v16, 5
+vesrah vector: vesrah %v21, %v16, 0(%r3)
+vesrah.5 vector: vesrah %v21, %v16, 5
+vesraf vector: vesraf %v21, %v16, 0(%r3)
+vesraf.5 vector: vesraf %v21, %v16, 5
+vesrag vector: vesrag %v21, %v16, 0(%r3)
+vesrag.5 vector: vesrag %v21, %v16, 5
+vesrlb vector: vesrlb %v21, %v16, 0(%r3)
+vesrlb.5 vector: vesrlb %v21, %v16, 5
+vesrlh vector: vesrlh %v21, %v16, 0(%r3)
+vesrlh.5 vector: vesrlh %v21, %v16, 5
+vesrlf vector: vesrlf %v21, %v16, 0(%r3)
+vesrlf.5 vector: vesrlf %v21, %v16, 5
+vesrlg vector: vesrlg %v21, %v16, 0(%r3)
+vesrlg.5 vector: vesrlg %v21, %v16, 5
+verllb vector: verllb %v21, %v16, 0(%r3)
+verllb.5 vector: verllb %v21, %v16, 5
+verllh vector: verllh %v21, %v16, 0(%r3)
+verllh.5 vector: verllh %v21, %v16, 5
+verllf vector: verllf %v21, %v16, 0(%r3)
+verllf.5 vector: verllf %v21, %v16, 5
+verllg vector: verllg %v21, %v16, 0(%r3)
+verllg.5 vector: verllg %v21, %v16, 5
+verimb vector: verimb %v21, %v16, %v17, 5
+verimh vector: verimh %v21, %v16, %v17, 5
+verimf vector: verimf %v21, %v16, %v17, 5
+verimg vector: verimg %v21, %v16, %v17, 5
+verimf.neg vector: verimf %v21, %v16, %v17, 250
+vsl vector: vsl %v21, %v16, %v17
+vslb vector: vslb %v21, %v16, %v17
+vsra vector: vsra %v21, %v16, %v17
+vsrab vector: vsrab %v21, %v16, %v17
+vsrl vector: vsrl %v21, %v16, %v17
+vsrlb vector: vsrlb %v21, %v16, %v17
+vsldb.0 vector: vsldb %v21, %v16, %v17, 0
+vsldb.3 vector: vsldb %v21, %v16, %v17, 3
+vsldb.15 vector: vsldb %v21, %v16, %v17, 15
+vsld.0 vector: vsld %v21, %v16, %v17, 0
+vsrd.0 vector: vsrd %v21, %v16, %v17, 0
+vsld.3 vector: vsld %v21, %v16, %v17, 3
+vsrd.3 vector: vsrd %v21, %v16, %v17, 3
+vsld.7 vector: vsld %v21, %v16, %v17, 7
+vsrd.7 vector: vsrd %v21, %v16, %v17, 7
+vsl.same vector: vrepb %v17, %v17, 7; vsl %v21, %v16, %v17
+vsra.same vector: vrepb %v17, %v17, 7; vsra %v21, %v16, %v17
+vsrl.same vector: vrepb %v17, %v17, 7; vsrl %v21, %v16, %v17
+
+# Pack, unpack, permute and merge
+vpkh vector: vpkh %v21, %v16, %v17
+vpkf vector: vpkf %v21, %v16, %v17
+vpkg vector: vpkg %v21, %v16, %v17
+vpksh vector: vpksh %v21, %v16, %v17
+vpksf vector: vpksf %v21, %v16, %v17
+vpksg vector: vpksg %v21, %v16, %v17
+vpklsh vector: vpklsh %v21, %v16, %v17
+vpklsf vector: vpklsf %v21, %v16, %v17
+vpklsg vector: vpklsg %v21, %v16, %v17
+vpkshs vector: vpkshs %v21, %v16, %v17
+vpkshs.small vector: vesrah %v16, %v16, 7; vesrah %v17, %v17, 9; vpkshs %v21, %v16, %v17
+vpksfs vector: vpksfs %v21, %v16, %v17
+vpksfs.small vector: vesraf %v16, %v16, 7; vesraf %v17, %v17, 9; vpksfs %v21, %v16, %v17
+vpksgs vector: vpksgs %v21, %v16, %v17
+vpksgs.small vector: vesrag %v16, %v16, 7; vesrag %v17, %v17, 9; vpksgs %v21, %v16, %v17
+vpklshs vector: vpklshs %v21, %v16, %v17
+vpklshs.small vector: vesrah %v16, %v16, 7; vesrah %v17, %v17, 9; vpklshs %v21, %v16, %v17
+vpklsfs vector: vpklsfs %v21, %v16, %v17
+vpklsfs.small vector: vesraf %v16, %v16, 7; vesraf %v17, %v17, 9; vpklsfs %v21, %v16, %v17
+vpklsgs vector: vpklsgs %v21, %v16, %v17
+vpklsgs.small vector: vesrag %v16, %v16, 7; vesrag %v17, %v17, 9; vpklsgs %v21, %v16, %v17
+vuphb vector: vuphb %v21, %v16
+vuphh vector: vuphh %v21, %v16
+vuphf vector: vuphf %v21, %v16
+vuplhb vector: vuplhb %v21, %v16
+vuplhh vector: vuplhh %v21, %v16
+vuplhf vector: vuplhf %v21, %v16
+vupllb vector: vupllb %v21, %v16
+vupllh vector: vupllh %v21, %v16
+vupllf vector: vupllf %v21, %v16
+vuplb vector: vuplb %v21, %v16
+vuplhw vector: vuplhw %v21, %v16
+vuplf vector: vuplf %v21, %v16
+vsegb vector: vsegb %v21, %v16
+vsegh vector: vsegh %v21, %v16
+vsegf vector: vsegf %v21, %v16
+vperm vector: vperm %v21, %v16, %v17, %v18
+vpdi.0 vector: vpdi %v21, %v16, %v17, 0
+vpdi.1 vector: vpdi %v21, %v16, %v17, 1
+vpdi.4 vector: vpdi %v21, %v16, %v17, 4
+vpdi.5 vector: vpdi %v21, %v16, %v17, 5
+vrepb vector: vrepb %v21, %v16, 14
+vrepib vector: vrepib %v21, -7
+vreph vector: vreph %v21, %v16, 6
+vrepih vector: vrepih %v21, -7
+vrepf vector: vrepf %v21, %v16, 2
+vrepif vector: vrepif %v21, -7
+vrepg vector: vrepg %v21, %v16, 0
+vrepig vector: vrepig %v21, -7
+vgbm.0 vector: vgbm %v21, 0
+vgbm.ffff vector: vgbm %v21, 65535
+vgbm.8421 vector: vgbm %v21, 33825
+vgmb vector: vgmb %v21, 2, 5
+vgmb.wrap vector: vgmb %v21, 6, 1
+vgmh vector: vgmh %v21, 2, 5
+vgmh.wrap vector: vgmh %v21, 6, 1
+vgmf vector: vgmf %v21, 2, 5
+vgmf.wrap vector: vgmf %v21, 6, 1
+vgmg vector: vgmg %v21, 2, 5
+vgmg.wrap vector: vgmg %v21, 6, 1
+
+# Loads, stores and element moves
+vlr vector: vlr %v21, %v16
+vl vector: vl %v21, 3(%r6)
+vst vector: vst %v16, 35(%r6)
+vlm vector: vlm %v16, %v19, 0(%r6); vx %v21, %v16, %v19; vx %v21, %v21, %v17; vaq %v21, %v21, %v18
+vstm vector: vstm %v16, %v18, 16(%r6)
+vlm.cross vector: vlm %v15, %v16, 24(%r6); vaq %v21, %v15, %v16
+vstm.one vector: vstm %v17, %v17, 20(%r6)
+vleb.0 vector: vleb %v21, 33(%r6), 0
+vleib.0 vector: vleib %v21, -7, 0
+vsteb.0 vector: vsteb %v16, 33(%r6), 0
+vleb.15 vector: vleb %v21, 33(%r6), 15
+vleib.15 vector: vleib %v21, -7, 15
+vsteb.15 vector: vsteb %v16, 33(%r6), 15
+vllezb vector: vllezb %v21, 33(%r6)
+vlrepb vector: vlrepb %v21, 33(%r6)
+vlvgb vector: vlvgb %v21, %r2, 0(%r3)
+vlgvb vector: vlgvb %r2, %v16, 0(%r3)
+vlvgb.1 vector: vlvgb %v21, %r2, 1
+vlgvb.1 vector: vlgvb %r2, %v16, 1
+vleh.0 vector: vleh %v21, 33(%r6), 0
+vleih.0 vector: vleih %v21, -7, 0
+vsteh.0 vector: vsteh %v16, 33(%r6), 0
+vlebrh.0 vector: vlebrh %v21, 33(%r6), 0
+vstebrh.0 vector: vstebrh %v16, 33(%r6), 0
+vleh.7 vector: vleh %v21, 33(%r6), 7
+vleih.7 vector: vleih %v21, -7, 7
+vsteh.7 vector: vsteh %v16, 33(%r6), 7
+vlebrh.7 vector: vlebrh %v21, 33(%r6), 7
+vstebrh.7 vector: vstebrh %v16, 33(%r6), 7
+vllezh vector: vllezh %v21, 33(%r6)
+vlreph vector: vlreph %v21, 33(%r6)
+vlvgh vector: vlvgh %v21, %r2, 0(%r3)
+vlgvh vector: vlgvh %r2, %v16, 0(%r3)
+vlvgh.1 vector: vlvgh %v21, %r2, 1
+vlgvh.1 vector: vlgvh %r2, %v16, 1
+vllebrzh vector: vllebrzh %v21, 33(%r6)
+vlbrreph vector: vlbrreph %v21, 33(%r6)
+vlerh vector: vlerh %v21, 33(%r6)
+vlbrh vector: vlbrh %v21, 33(%r6)
+vsterh vector: vsterh %v16, 33(%r6)
+vstbrh vector: vstbrh %v16, 33(%r6)
+vlef.0 vector: vlef %v21, 33(%r6), 0
+vleif.0 vector: vleif %v21, -7, 0
+vstef.0 vector: vstef %v16, 33(%r6), 0
+vlebrf.0 vector: vlebrf %v21, 33(%r6), 0
+vstebrf.0 vector: vstebrf %v16, 33(%r6), 0
+vlef.3 vector: vlef %v21, 33(%r6), 3
+vleif.3 vector: vleif %v21, -7, 3
+vstef.3 vector: vstef %v16, 33(%r6), 3
+vlebrf.3 vector: vlebrf %v21, 33(%r6), 3
+vstebrf.3 vector: vstebrf %v16, 33(%r6), 3
+vllezf vector: vllezf %v21, 33(%r6)
+vlrepf vector: vlrepf %v21, 33(%r6)
+vlvgf vector: vlvgf %v21, %r2, 0(%r3)
+vlgvf vector: vlgvf %r2, %v16, 0(%r3)
+vlvgf.1 vector: vlvgf %v21, %r2, 1
+vlgvf.1 vector: vlgvf %r2, %v16, 1
+vllebrzf vector: vllebrzf %v21, 33(%r6)
+vlbrrepf vector: vlbrrepf %v21, 33(%r6)
+vlerf vector: vlerf %v21, 33(%r6)
+vlbrf vector: vlbrf %v21, 33(%r6)
+vsterf vector: vsterf %v16, 33(%r6)
+vstbrf vector: vstbrf %v16, 33(%r6)
+vleg.0 vector: vleg %v21, 33(%r6), 0
+vleig.0 vector: vleig %v21, -7, 0
+vsteg.0 vector: vsteg %v16, 33(%r6), 0
+vlebrg.0 vector: vlebrg %v21, 33(%r6), 0
+vstebrg.0 vector: vstebrg %v16, 33(%r6), 0
+vleg.1 vector: vleg %v21, 33(%r6), 1
+vleig.1 vector: vleig %v21, -7, 1
+vsteg.1 vector: vsteg %v16, 33(%r6), 1
+vlebrg.1 vector: vlebrg %v21, 33(%r6), 1
+vstebrg.1 vector: vstebrg %v16, 33(%r6), 1
+vllezg vector: vllezg %v21, 33(%r6)
+vlrepg vector: vlrepg %v21, 33(%r6)
+vlvgg vector: vlvgg %v21, %r2, 0(%r3)
+vlgvg vector: vlgvg %r2, %v16, 0(%r3)
+vlvgg.1 vector: vlvgg %v21, %r2, 1
+vlgvg.1 vector: vlgvg %r2, %v16, 1
+vllebrzg vector: vllebrzg %v21, 33(%r6)
+vlbrrepg vector: vlbrrepg %v21, 33(%r6)
+vlerg vector: vlerg %v21, 33(%r6)
+vlbrg vector: vlbrg %v21, 33(%r6)
+vsterg vector: vsterg %v16, 33(%r6)
+vstbrg vector: vstbrg %v16, 33(%r6)
+vllezlf vector: vllezlf %v21, 33(%r6)
+vllebrze vector: vllebrze %v21, 33(%r6)
+vlbrq vector: vlbrq %v21, 33(%r6)
+vstbrq vector: vstbrq %v16, 33(%r6)
+vlvgp vector: vlvgp %v21, %r2, %r3
+vll vector: nilf %r3, 31; vll %v21, %r3, 0(%r6)
+vstl vector: nilf %r3, 31; vstl %v16, %r3, 33(%r6)
+vgef.0 vector: vesrlf %v16, %v16, 27; vgef %v21, 3(%v16,%r6), 0
+vgef.3 vector: vesrlf %v16, %v16, 27; vgef %v21, 3(%v16,%r6), 3
+vgeg.1 vector: vesrlg %v16, %v16, 59; vgeg %v21, 3(%v16,%r6), 1
+vscef.1 vector: vesrlf %v16, %v16, 28; vscef %v17, 32(%v16,%r6), 1
+vsceg.0 vector: vesrlg %v16, %v16, 60; vsceg %v17, 32(%v16,%r6), 0
+lcbb vector: lcbb %r2, 57(%r6,%r12), 0
+lcbb.end vector: lcbb %r2, 4095, 0
+vlbb vector: vlbb %v21, 1(%r6), 6
+vlbb.end vector: nill %r6, 65472; vlbb %v21, 55(%r6), 0; la %r6, 64(%r12)
+
+# Strings
+vfeeb vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeeb %v21, %v16, %v17
+vfeeb.any vector: vfeeb %v21, %v16, %v17
+vfeebs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeebs %v21, %v16, %v17
+vfeebs.any vector: vfeebs %v21, %v16, %v17
+vfeezb vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeezb %v21, %v16, %v17
+vfeezb.any vector: vfeezb %v21, %v16, %v17
+vfeezbs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeezbs %v21, %v16, %v17
+vfeezbs.any vector: vfeezbs %v21, %v16, %v17
+vfeeh vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeeh %v21, %v16, %v17
+vfeeh.any vector: vfeeh %v21, %v16, %v17
+vfeehs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeehs %v21, %v16, %v17
+vfeehs.any vector: vfeehs %v21, %v16, %v17
+vfeezh vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeezh %v21, %v16, %v17
+vfeezh.any vector: vfeezh %v21, %v16, %v17
+vfeezhs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeezhs %v21, %v16, %v17
+vfeezhs.any vector: vfeezhs %v21, %v16, %v17
+vfeef vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeef %v21, %v16, %v17
+vfeef.any vector: vfeef %v21, %v16, %v17
+vfeefs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeefs %v21, %v16, %v17
+vfeefs.any vector: vfeefs %v21, %v16, %v17
+vfeezf vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeezf %v21, %v16, %v17
+vfeezf.any vector: vfeezf %v21, %v16, %v17
+vfeezfs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeezfs %v21, %v16, %v17
+vfeezfs.any vector: vfeezfs %v21, %v16, %v17
+vfeneb vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeneb %v21, %v16, %v17
+vfeneb.any vector: vfeneb %v21, %v16, %v17
+vfenebs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenebs %v21, %v16, %v17
+vfenebs.any vector: vfenebs %v21, %v16, %v17
+vfenezb vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenezb %v21, %v16, %v17
+vfenezb.any vector: vfenezb %v21, %v16, %v17
+vfenezbs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenezbs %v21, %v16, %v17
+vfenezbs.any vector: vfenezbs %v21, %v16, %v17
+vfeneh vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfeneh %v21, %v16, %v17
+vfeneh.any vector: vfeneh %v21, %v16, %v17
+vfenehs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenehs %v21, %v16, %v17
+vfenehs.any vector: vfenehs %v21, %v16, %v17
+vfenezh vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenezh %v21, %v16, %v17
+vfenezh.any vector: vfenezh %v21, %v16, %v17
+vfenezhs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenezhs %v21, %v16, %v17
+vfenezhs.any vector: vfenezhs %v21, %v16, %v17
+vfenef vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenef %v21, %v16, %v17
+vfenef.any vector: vfenef %v21, %v16, %v17
+vfenefs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenefs %v21, %v16, %v17
+vfenefs.any vector: vfenefs %v21, %v16, %v17
+vfenezf vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenezf %v21, %v16, %v17
+vfenezf.any vector: vfenezf %v21, %v16, %v17
+vfenezfs vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfenezfs %v21, %v16, %v17
+vfenezfs.any vector: vfenezfs %v21, %v16, %v17
+vfaeb.0 vector: vfaeb %v21, %v16, %v17, 0
+vfaeb.4 vector: vfaeb %v21, %v16, %v17, 4
+vfaeb.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaeb %v21, %v16, %v17, 8
+vfaeb.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaeb %v21, %v16, %v17, 12
+vstrcb.0 vector: vstrcb %v21, %v16, %v17, %v18, 0
+vstrcb.4 vector: vstrcb %v21, %v16, %v17, %v18, 4
+vstrcb.8 vector: vstrcb %v21, %v16, %v17, %v18, 8
+vstrcb.12 vector: vstrcb %v21, %v16, %v17, %v18, 12
+vfaebs.0 vector: vfaebs %v21, %v16, %v17, 0
+vfaebs.4 vector: vfaebs %v21, %v16, %v17, 4
+vfaebs.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaebs %v21, %v16, %v17, 8
+vfaebs.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaebs %v21, %v16, %v17, 12
+vstrcbs.0 vector: vstrcbs %v21, %v16, %v17, %v18, 0
+vstrcbs.4 vector: vstrcbs %v21, %v16, %v17, %v18, 4
+vstrcbs.8 vector: vstrcbs %v21, %v16, %v17, %v18, 8
+vstrcbs.12 vector: vstrcbs %v21, %v16, %v17, %v18, 12
+vfaezb.0 vector: vfaezb %v21, %v16, %v17, 0
+vfaezb.4 vector: vfaezb %v21, %v16, %v17, 4
+vfaezb.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezb %v21, %v16, %v17, 8
+vfaezb.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezb %v21, %v16, %v17, 12
+vstrczb.0 vector: vstrczb %v21, %v16, %v17, %v18, 0
+vstrczb.4 vector: vstrczb %v21, %v16, %v17, %v18, 4
+vstrczb.8 vector: vstrczb %v21, %v16, %v17, %v18, 8
+vstrczb.12 vector: vstrczb %v21, %v16, %v17, %v18, 12
+vfaezbs.0 vector: vfaezbs %v21, %v16, %v17, 0
+vfaezbs.4 vector: vfaezbs %v21, %v16, %v17, 4
+vfaezbs.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezbs %v21, %v16, %v17, 8
+vfaezbs.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezbs %v21, %v16, %v17, 12
+vstrczbs.0 vector: vstrczbs %v21, %v16, %v17, %v18, 0
+vstrczbs.4 vector: vstrczbs %v21, %v16, %v17, %v18, 4
+vstrczbs.8 vector: vstrczbs %v21, %v16, %v17, %v18, 8
+vstrczbs.12 vector: vstrczbs %v21, %v16, %v17, %v18, 12
+vistrb vector: vistrb %v21, %v16
+vistrbs vector: vistrbs %v21, %v16
+vistrbs.near vector: vesrlb %v16, %v16, 5; vistrbs %v21, %v16
+vstrsb vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vesrlb %v18, %v18, 4; vstrsb %v21, %v16, %v17, %v18
+vstrszb vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vesrlb %v18, %v18, 4; vstrszb %v21, %v16, %v17, %v18
+vfaeh.0 vector: vfaeh %v21, %v16, %v17, 0
+vfaeh.4 vector: vfaeh %v21, %v16, %v17, 4
+vfaeh.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaeh %v21, %v16, %v17, 8
+vfaeh.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaeh %v21, %v16, %v17, 12
+vstrch.0 vector: vstrch %v21, %v16, %v17, %v18, 0
+vstrch.4 vector: vstrch %v21, %v16, %v17, %v18, 4
+vstrch.8 vector: vstrch %v21, %v16, %v17, %v18, 8
+vstrch.12 vector: vstrch %v21, %v16, %v17, %v18, 12
+vfaehs.0 vector: vfaehs %v21, %v16, %v17, 0
+vfaehs.4 vector: vfaehs %v21, %v16, %v17, 4
+vfaehs.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaehs %v21, %v16, %v17, 8
+vfaehs.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaehs %v21, %v16, %v17, 12
+vstrchs.0 vector: vstrchs %v21, %v16, %v17, %v18, 0
+vstrchs.4 vector: vstrchs %v21, %v16, %v17, %v18, 4
+vstrchs.8 vector: vstrchs %v21, %v16, %v17, %v18, 8
+vstrchs.12 vector: vstrchs %v21, %v16, %v17, %v18, 12
+vfaezh.0 vector: vfaezh %v21, %v16, %v17, 0
+vfaezh.4 vector: vfaezh %v21, %v16, %v17, 4
+vfaezh.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezh %v21, %v16, %v17, 8
+vfaezh.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezh %v21, %v16, %v17, 12
+vstrczh.0 vector: vstrczh %v21, %v16, %v17, %v18, 0
+vstrczh.4 vector: vstrczh %v21, %v16, %v17, %v18, 4
+vstrczh.8 vector: vstrczh %v21, %v16, %v17, %v18, 8
+vstrczh.12 vector: vstrczh %v21, %v16, %v17, %v18, 12
+vfaezhs.0 vector: vfaezhs %v21, %v16, %v17, 0
+vfaezhs.4 vector: vfaezhs %v21, %v16, %v17, 4
+vfaezhs.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezhs %v21, %v16, %v17, 8
+vfaezhs.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezhs %v21, %v16, %v17, 12
+vstrczhs.0 vector: vstrczhs %v21, %v16, %v17, %v18, 0
+vstrczhs.4 vector: vstrczhs %v21, %v16, %v17, %v18, 4
+vstrczhs.8 vector: vstrczhs %v21, %v16, %v17, %v18, 8
+vstrczhs.12 vector: vstrczhs %v21, %v16, %v17, %v18, 12
+vistrh vector: vistrh %v21, %v16
+vistrhs vector: vistrhs %v21, %v16
+vistrhs.near vector: vesrlb %v16, %v16, 5; vistrhs %v21, %v16
+vstrsh vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vesrlb %v18, %v18, 5; veslb %v18, %v18, 1; vstrsh %v21, %v16, %v17, %v18
+vstrszh vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vesrlb %v18, %v18, 5; veslb %v18, %v18, 1; vstrszh %v21, %v16, %v17, %v18
+vfaef.0 vector: vfaef %v21, %v16, %v17, 0
+vfaef.4 vector: vfaef %v21, %v16, %v17, 4
+vfaef.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaef %v21, %v16, %v17, 8
+vfaef.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaef %v21, %v16, %v17, 12
+vstrcf.0 vector: vstrcf %v21, %v16, %v17, %v18, 0
+vstrcf.4 vector: vstrcf %v21, %v16, %v17, %v18, 4
+vstrcf.8 vector: vstrcf %v21, %v16, %v17, %v18, 8
+vstrcf.12 vector: vstrcf %v21, %v16, %v17, %v18, 12
+vfaefs.0 vector: vfaefs %v21, %v16, %v17, 0
+vfaefs.4 vector: vfaefs %v21, %v16, %v17, 4
+vfaefs.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaefs %v21, %v16, %v17, 8
+vfaefs.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaefs %v21, %v16, %v17, 12
+vstrcfs.0 vector: vstrcfs %v21, %v16, %v17, %v18, 0
+vstrcfs.4 vector: vstrcfs %v21, %v16, %v17, %v18, 4
+vstrcfs.8 vector: vstrcfs %v21, %v16, %v17, %v18, 8
+vstrcfs.12 vector: vstrcfs %v21, %v16, %v17, %v18, 12
+vfaezf.0 vector: vfaezf %v21, %v16, %v17, 0
+vfaezf.4 vector: vfaezf %v21, %v16, %v17, 4
+vfaezf.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezf %v21, %v16, %v17, 8
+vfaezf.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezf %v21, %v16, %v17, 12
+vstrczf.0 vector: vstrczf %v21, %v16, %v17, %v18, 0
+vstrczf.4 vector: vstrczf %v21, %v16, %v17, %v18, 4
+vstrczf.8 vector: vstrczf %v21, %v16, %v17, %v18, 8
+vstrczf.12 vector: vstrczf %v21, %v16, %v17, %v18, 12
+vfaezfs.0 vector: vfaezfs %v21, %v16, %v17, 0
+vfaezfs.4 vector: vfaezfs %v21, %v16, %v17, 4
+vfaezfs.8 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezfs %v21, %v16, %v17, 8
+vfaezfs.12 vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vfaezfs %v21, %v16, %v17, 12
+vstrczfs.0 vector: vstrczfs %v21, %v16, %v17, %v18, 0
+vstrczfs.4 vector: vstrczfs %v21, %v16, %v17, %v18, 4
+vstrczfs.8 vector: vstrczfs %v21, %v16, %v17, %v18, 8
+vstrczfs.12 vector: vstrczfs %v21, %v16, %v17, %v18, 12
+vistrf vector: vistrf %v21, %v16
+vistrfs vector: vistrfs %v21, %v16
+vistrfs.near vector: vesrlb %v16, %v16, 5; vistrfs %v21, %v16
+vstrsf vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vesrlb %v18, %v18, 6; veslb %v18, %v18, 2; vstrsf %v21, %v16, %v17, %v18
+vstrszf vector: vesrlb %v16, %v16, 6; vesrlb %v17, %v17, 6; vesrlb %v18, %v18, 6; veslb %v18, %v18, 2; vstrszf %v21, %v16, %v17, %v18
+
+# Binary floating point: an element form leaves the rest of the register open, so its result is copied over it
+vfadb vector double: vfadb %v21, %v16, %v17
+wfadb vector double: wfadb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfsdb vector double: vfsdb %v21, %v16, %v17
+wfsdb vector double: wfsdb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfmdb vector double: vfmdb %v21, %v16, %v17
+wfmdb vector double: wfmdb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfddb vector double: vfddb %v21, %v16, %v17
+wfddb vector double: wfddb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfmadb vector double: vfmadb %v21, %v16, %v17, %v18
+wfmadb vector double: wfmadb %v21, %v16, %v17, %v18; vpdi %v21, %v21, %v21, 0
+vfmsdb vector double: vfmsdb %v21, %v16, %v17, %v18
+wfmsdb vector double: wfmsdb %v21, %v16, %v17, %v18; vpdi %v21, %v21, %v21, 0
+vfnmadb vector double: vfnmadb %v21, %v16, %v17, %v18
+wfnmadb vector double: wfnmadb %v21, %v16, %v17, %v18; vpdi %v21, %v21, %v21, 0
+vfnmsdb vector double: vfnmsdb %v21, %v16, %v17, %v18
+wfnmsdb vector double: wfnmsdb %v21, %v16, %v17, %v18; vpdi %v21, %v21, %v21, 0
+vfcedb vector double: vfcedb %v21, %v16, %v17
+wfcedb vector double: wfcedb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfcedbs vector double: vfcedbs %v21, %v16, %v17
+wfcedbs vector double: wfcedbs %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfchdb vector double: vfchdb %v21, %v16, %v17
+wfchdb vector double: wfchdb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfchdbs vector double: vfchdbs %v21, %v16, %v17
+wfchdbs vector double: wfchdbs %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfchedb vector double: vfchedb %v21, %v16, %v17
+wfchedb vector double: wfchedb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfchedbs vector double: vfchedbs %v21, %v16, %v17
+wfchedbs vector double: wfchedbs %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfkedb vector double: vfkedb %v21, %v16, %v17
+wfkedb vector double: wfkedb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfkedbs vector double: vfkedbs %v21, %v16, %v17
+wfkedbs vector double: wfkedbs %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfkhdb vector double: vfkhdb %v21, %v16, %v17
+wfkhdb vector double: wfkhdb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfkhdbs vector double: vfkhdbs %v21, %v16, %v17
+wfkhdbs vector double: wfkhdbs %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfkhedb vector double: vfkhedb %v21, %v16, %v17
+wfkhedb vector double: wfkhedb %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfkhedbs vector double: vfkhedbs %v21, %v16, %v17
+wfkhedbs vector double: wfkhedbs %v21, %v16, %v17; vpdi %v21, %v21, %v21, 0
+vfsqdb vector double: vfsqdb %v21, %v16
+wfsqdb vector double: wfsqdb %v21, %v16; vpdi %v21, %v21, %v21, 0
+vflcdb vector double: vflcdb %v21, %v16
+wflcdb vector double: wflcdb %v21, %v16; vpdi %v21, %v21, %v21, 0
+vflndb vector double: vflndb %v21, %v16
+wflndb vector double: wflndb %v21, %v16; vpdi %v21, %v21, %v21, 0
+vflpdb vector double: vflpdb %v21, %v16
+wflpdb vector double: wflpdb %v21, %v16; vpdi %v21, %v21, %v21, 0
+wfcdb vector double: wfcdb %v16, %v17
+wfkdb vector double: wfkdb %v16, %v17
+vfidb.0 vector double: vfidb %v21, %v16, 0, 0
+wfidb.0 vector double: wfidb %v21, %v16, 0, 0; vpdi %v21, %v21, %v21, 0
+vfidb.1 vector double: vfidb %v21, %v16, 0, 1
+wfidb.1 vector double: wfidb %v21, %v16, 0, 1; vpdi %v21, %v21, %v21, 0
+vfidb.3 vector double: vfidb %v21, %v16, 0, 3
+wfidb.3 vector double: wfidb %v21, %v16, 0, 3; vpdi %v21, %v21, %v21, 0
+vfidb.4 vector double: vfidb %v21, %v16, 0, 4
+wfidb.4 vector double: wfidb %v21, %v16, 0, 4; vpdi %v21, %v21, %v21, 0
+vfidb.5 vector double: vfidb %v21, %v16, 0, 5
+wfidb.5 vector double: wfidb %v21, %v16, 0, 5; vpdi %v21, %v21, %v21, 0
+vfidb.6 vector double: vfidb %v21, %v16, 0, 6
+wfidb.6 vector double: wfidb %v21, %v16, 0, 6; vpdi %v21, %v21, %v21, 0
+vfidb.7 vector double: vfidb %v21, %v16, 0, 7
+wfidb.7 vector double: wfidb %v21, %v16, 0, 7; vpdi %v21, %v21, %v21, 0
+vfidb.exact vector double: vfidb %v21, %v16, 4, 0
+wfidb.exact vector double: wfidb %v21, %v16, 4, 0; vpdi %v21, %v21, %v21, 0
+vfmaxdb.0 vector double: vfmaxdb %v21, %v16, %v17, 0
+wfmaxdb.0 vector double: wfmaxdb %v21, %v16, %v17, 0; vpdi %v21, %v21, %v21, 0
+vfmindb.0 vector double: vfmindb %v21, %v16, %v17, 0
+wfmindb.0 vector double: wfmindb %v21, %v16, %v17, 0; vpdi %v21, %v21, %v21, 0
+vfmaxdb.1 vector double: vfmaxdb %v21, %v16, %v17, 1
+wfmaxdb.1 vector double: wfmaxdb %v21, %v16, %v17, 1; vpdi %v21, %v21, %v21, 0
+vfmindb.1 vector double: vfmindb %v21, %v16, %v17, 1
+wfmindb.1 vector double: wfmindb %v21, %v16, %v17, 1; vpdi %v21, %v21, %v21, 0
+vfmaxdb.2 vector double: vfmaxdb %v21, %v16, %v17, 2
+wfmaxdb.2 vector double: wfmaxdb %v21, %v16, %v17, 2; vpdi %v21, %v21, %v21, 0
+vfmindb.2 vector double: vfmindb %v21, %v16, %v17, 2
+wfmindb.2 vector double: wfmindb %v21, %v16, %v17, 2; vpdi %v21, %v21, %v21, 0
+vfmaxdb.3 vector double: vfmaxdb %v21, %v16, %v17, 3
+wfmaxdb.3 vector double: wfmaxdb %v21, %v16, %v17, 3; vpdi %v21, %v21, %v21, 0
+vfmindb.3 vector double: vfmindb %v21, %v16, %v17, 3
+wfmindb.3 vector double: wfmindb %v21, %v16, %v17, 3; vpdi %v21, %v21, %v21, 0
+vfmaxdb.4 vector double: vfmaxdb %v21, %v16, %v17, 4
+wfmaxdb.4 vector double: wfmaxdb %v21, %v16, %v17, 4; vpdi %v21, %v21, %v21, 0
+vfmindb.4 vector double: vfmindb %v21, %v16, %v17, 4
+wfmindb.4 vector double: wfmindb %v21, %v16, %v17, 4; vpdi %v21, %v21, %v21, 0
+vfmaxdb.8 vector double: vfmaxdb %v21, %v16, %v17, 8
+wfmaxdb.8 vector double: wfmaxdb %v21, %v16, %v17, 8; vpdi %v21, %v21, %v21, 0
+vfmindb.8 vector double: vfmindb %v21, %v16, %v17, 8
+wfmindb.8 vector double: wfmindb %v21, %v16, %v17, 8; vpdi %v21, %v21, %v21, 0
+vfmaxdb.9 vector double: vfmaxdb %v21, %v16, %v17, 9
+wfmaxdb.9 vector double: wfmaxdb %v21, %v16, %v17, 9; vpdi %v21, %v21, %v21, 0
+vfmindb.9 vector double: vfmindb %v21, %v16, %v17, 9
+wfmindb.9 vector double: wfmindb %v21, %v16, %v17, 9; vpdi %v21, %v21, %v21, 0
+vfmaxdb.10 vector double: vfmaxdb %v21, %v16, %v17, 10
+wfmaxdb.10 vector double: wfmaxdb %v21, %v16, %v17, 10; vpdi %v21, %v21, %v21, 0
+vfmindb.10 vector double: vfmindb %v21, %v16, %v17, 10
+wfmindb.10 vector double: wfmindb %v21, %v16, %v17, 10; vpdi %v21, %v21, %v21, 0
+vfmaxdb.11 vector double: vfmaxdb %v21, %v16, %v17, 11
+wfmaxdb.11 vector double: wfmaxdb %v21, %v16, %v17, 11; vpdi %v21, %v21, %v21, 0
+vfmindb.11 vector double: vfmindb %v21, %v16, %v17, 11
+wfmindb.11 vector double: wfmindb %v21, %v16, %v17, 11; vpdi %v21, %v21, %v21, 0
+vfmaxdb.12 vector double: vfmaxdb %v21, %v16, %v17, 12
+wfmaxdb.12 vector double: wfmaxdb %v21, %v16, %v17, 12; vpdi %v21, %v21, %v21, 0
+vfmindb.12 vector double: vfmindb %v21, %v16, %v17, 12
+wfmindb.12 vector double: wfmindb %v21, %v16, %v17, 12; vpdi %v21, %v21, %v21, 0
+vftcidb.fff vector double: vftcidb %v21, %v16, 4095
+wftcidb.fff vector double: wftcidb %v21, %v16, 4095; vpdi %v21, %v21, %v21, 0
+vftcidb.aaa vector double: vftcidb %v21, %v16, 2730
+wftcidb.aaa vector double: wftcidb %v21, %v16, 2730; vpdi %v21, %v21, %v21, 0
+vftcidb.f vector double: vftcidb %v21, %v16, 15
+wftcidb.f vector double: wftcidb %v21, %v16, 15; vpdi %v21, %v21, %v21, 0
+vftcidb.f0 vector double: vftcidb %v21, %v16, 240
+wftcidb.f0 vector double: wftcidb %v21, %v16, 240; vpdi %v21, %v21, %v21, 0
+vcdgb vector: vcdgb %v21, %v16, 0, 0
+wcdgb vector: wcdgb %v21, %v16, 0, 0; vpdi %v21, %v21, %v21, 0
+vcdlgb vector: vcdlgb %v21, %v16, 0, 0
+wcdlgb vector: wcdlgb %v21, %v16, 0, 0; vpdi %v21, %v21, %v21, 0
+vcgdb.0 vector double: vcgdb %v21, %v16, 0, 0
+wcgdb.0 vector double: wcgdb %v21, %v16, 0, 0; vpdi %v21, %v21, %v21, 0
+vcgdb.1 vector double: vcgdb %v21, %v16, 0, 1
+wcgdb.1 vector double: wcgdb %v21, %v16, 0, 1; vpdi %v21, %v21, %v21, 0
+vcgdb.3 vector double: vcgdb %v21, %v16, 0, 3
+wcgdb.3 vector double: wcgdb %v21, %v16, 0, 3; vpdi %v21, %v21, %v21, 0
+vcgdb.4 vector double: vcgdb %v21, %v16, 0, 4
+wcgdb.4 vector double: wcgdb %v21, %v16, 0, 4; vpdi %v21, %v21, %v21, 0
+vcgdb.5 vector double: vcgdb %v21, %v16, 0, 5
+wcgdb.5 vector double: wcgdb %v21, %v16, 0, 5; vpdi %v21, %v21, %v21, 0
+vcgdb.6 vector double: vcgdb %v21, %v16, 0, 6
+wcgdb.6 vector double: wcgdb %v21, %v16, 0, 6; vpdi %v21, %v21, %v21, 0
+vcgdb.7 vector double: vcgdb %v21, %v16, 0, 7
+wcgdb.7 vector double: wcgdb %v21, %v16, 0, 7; vpdi %v21, %v21, %v21, 0
+vclgdb.0 vector double: vclgdb %v21, %v16, 0, 0
+wclgdb.0 vector double: wclgdb %v21, %v16, 0, 0; vpdi %v21, %v21, %v21, 0
+vclgdb.1 vector double: vclgdb %v21, %v16, 0, 1
+wclgdb.1 vector double: wclgdb %v21, %v16, 0, 1; vpdi %v21, %v21, %v21, 0
+vclgdb.3 vector double: vclgdb %v21, %v16, 0, 3
+wclgdb.3 vector double: wclgdb %v21, %v16, 0, 3; vpdi %v21, %v21, %v21, 0
+vclgdb.4 vector double: vclgdb %v21, %v16, 0, 4
+wclgdb.4 vector double: wclgdb %v21, %v16, 0, 4; vpdi %v21, %v21, %v21, 0
+vclgdb.5 vector double: vclgdb %v21, %v16, 0, 5
+wclgdb.5 vector double: wclgdb %v21, %v16, 0, 5; vpdi %v21, %v21, %v21, 0
+vclgdb.6 vector double: vclgdb %v21, %v16, 0, 6
+wclgdb.6 vector double: wclgdb %v21, %v16, 0, 6; vpdi %v21, %v21, %v21, 0
+vclgdb.7 vector double: vclgdb %v21, %v16, 0, 7
+wclgdb.7 vector double: wclgdb %v21, %v16, 0, 7; vpdi %v21, %v21, %v21, 0
+vfasb vector single: vfasb %v21, %v16, %v17
+wfasb vector single: wfasb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfssb vector single: vfssb %v21, %v16, %v17
+wfssb vector single: wfssb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfmsb vector single: vfmsb %v21, %v16, %v17
+wfmsb vector single: wfmsb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfdsb vector single: vfdsb %v21, %v16, %v17
+wfdsb vector single: wfdsb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfmasb vector single: vfmasb %v21, %v16, %v17, %v18
+wfmasb vector single: wfmasb %v21, %v16, %v17, %v18; vrepf %v21, %v21, 0
+vfmssb vector single: vfmssb %v21, %v16, %v17, %v18
+wfmssb vector single: wfmssb %v21, %v16, %v17, %v18; vrepf %v21, %v21, 0
+vfnmasb vector single: vfnmasb %v21, %v16, %v17, %v18
+wfnmasb vector single: wfnmasb %v21, %v16, %v17, %v18; vrepf %v21, %v21, 0
+vfnmssb vector single: vfnmssb %v21, %v16, %v17, %v18
+wfnmssb vector single: wfnmssb %v21, %v16, %v17, %v18; vrepf %v21, %v21, 0
+vfcesb vector single: vfcesb %v21, %v16, %v17
+wfcesb vector single: wfcesb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfcesbs vector single: vfcesbs %v21, %v16, %v17
+wfcesbs vector single: wfcesbs %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfchsb vector single: vfchsb %v21, %v16, %v17
+wfchsb vector single: wfchsb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfchsbs vector single: vfchsbs %v21, %v16, %v17
+wfchsbs vector single: wfchsbs %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfchesb vector single: vfchesb %v21, %v16, %v17
+wfchesb vector single: wfchesb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfchesbs vector single: vfchesbs %v21, %v16, %v17
+wfchesbs vector single: wfchesbs %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfkesb vector single: vfkesb %v21, %v16, %v17
+wfkesb vector single: wfkesb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfkesbs vector single: vfkesbs %v21, %v16, %v17
+wfkesbs vector single: wfkesbs %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfkhsb vector single: vfkhsb %v21, %v16, %v17
+wfkhsb vector single: wfkhsb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfkhsbs vector single: vfkhsbs %v21, %v16, %v17
+wfkhsbs vector single: wfkhsbs %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfkhesb vector single: vfkhesb %v21, %v16, %v17
+wfkhesb vector single: wfkhesb %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfkhesbs vector single: vfkhesbs %v21, %v16, %v17
+wfkhesbs vector single: wfkhesbs %v21, %v16, %v17; vrepf %v21, %v21, 0
+vfsqsb vector single: vfsqsb %v21, %v16
+wfsqsb vector single: wfsqsb %v21, %v16; vrepf %v21, %v21, 0
+vflcsb vector single: vflcsb %v21, %v16
+wflcsb vector single: wflcsb %v21, %v16; vrepf %v21, %v21, 0
+vflnsb vector single: vflnsb %v21, %v16
+wflnsb vector single: wflnsb %v21, %v16; vrepf %v21, %v21, 0
+vflpsb vector single: vflpsb %v21, %v16
+wflpsb vector single: wflpsb %v21, %v16; vrepf %v21, %v21, 0
+wfcsb vector single: wfcsb %v16, %v17
+wfksb vector single: wfksb %v16, %v17
+vfisb.0 vector single: vfisb %v21, %v16, 0, 0
+wfisb.0 vector single: wfisb %v21, %v16, 0, 0; vrepf %v21, %v21, 0
+vfisb.1 vector single: vfisb %v21, %v16, 0, 1
+wfisb.1 vector single: wfisb %v21, %v16, 0, 1; vrepf %v21, %v21, 0
+vfisb.3 vector single: vfisb %v21, %v16, 0, 3
+wfisb.3 vector single: wfisb %v21, %v16, 0, 3; vrepf %v21, %v21, 0
+vfisb.4 vector single: vfisb %v21, %v16, 0, 4
+wfisb.4 vector single: wfisb %v21, %v16, 0, 4; vrepf %v21, %v21, 0
+vfisb.5 vector single: vfisb %v21, %v16, 0, 5
+wfisb.5 vector single: wfisb %v21, %v16, 0, 5; vrepf %v21, %v21, 0
+vfisb.6 vector single: vfisb %v21, %v16, 0, 6
+wfisb.6 vector single: wfisb %v21, %v16, 0, 6; vrepf %v21, %v21, 0
+vfisb.7 vector single: vfisb %v21, %v16, 0, 7
+wfisb.7 vector single: wfisb %v21, %v16, 0, 7; vrepf %v21, %v21, 0
+vfisb.exact vector single: vfisb %v21, %v16, 4, 0
+wfisb.exact vector single: wfisb %v21, %v16, 4, 0; vrepf %v21, %v21, 0
+vfmaxsb.0 vector single: vfmaxsb %v21, %v16, %v17, 0
+wfmaxsb.0 vector single: wfmaxsb %v21, %v16, %v17, 0; vrepf %v21, %v21, 0
+vfminsb.0 vector single: vfminsb %v21, %v16, %v17, 0
+wfminsb.0 vector single: wfminsb %v21, %v16, %v17, 0; vrepf %v21, %v21, 0
+vfmaxsb.1 vector single: vfmaxsb %v21, %v16, %v17, 1
+wfmaxsb.1 vector single: wfmaxsb %v21, %v16, %v17, 1; vrepf %v21, %v21, 0
+vfminsb.1 vector single: vfminsb %v21, %v16, %v17, 1
+wfminsb.1 vector single: wfminsb %v21, %v16, %v17, 1; vrepf %v21, %v21, 0
+vfmaxsb.2 vector single: vfmaxsb %v21, %v16, %v17, 2
+wfmaxsb.2 vector single: wfmaxsb %v21, %v16, %v17, 2; vrepf %v21, %v21, 0
+vfminsb.2 vector single: vfminsb %v21, %v16, %v17, 2
+wfminsb.2 vector single: wfminsb %v21, %v16, %v17, 2; vrepf %v21, %v21, 0
+vfmaxsb.3 vector single: vfmaxsb %v21, %v16, %v17, 3
+wfmaxsb.3 vector single: wfmaxsb %v21, %v16, %v17, 3; vrepf %v21, %v21, 0
+vfminsb.3 vector single: vfminsb %v21, %v16, %v17, 3
+wfminsb.3 vector single: wfminsb %v21, %v16, %v17, 3; vrepf %v21, %v21, 0
+vfmaxsb.4 vector single: vfmaxsb %v21, %v16, %v17, 4
+wfmaxsb.4 vector single: wfmaxsb %v21, %v16, %v17, 4; vrepf %v21, %v21, 0
+vfminsb.4 vector single: vfminsb %v21, %v16, %v17, 4
+wfminsb.4 vector single: wfminsb %v21, %v16, %v17, 4; vrepf %v21, %v21, 0
+vfmaxsb.8 vector single: vfmaxsb %v21, %v16, %v17, 8
+wfmaxsb.8 vector single: wfmaxsb %v21, %v16, %v17, 8; vrepf %v21, %v21, 0
+vfminsb.8 vector single: vfminsb %v21, %v16, %v17, 8
+wfminsb.8 vector single: wfminsb %v21, %v16, %v17, 8; vrepf %v21, %v21, 0
+vfmaxsb.9 vector single: vfmaxsb %v21, %v16, %v17, 9
+wfmaxsb.9 vector single: wfmaxsb %v21, %v16, %v17, 9; vrepf %v21, %v21, 0
+vfminsb.9 vector single: vfminsb %v21, %v16, %v17, 9
+wfminsb.9 vector single: wfminsb %v21, %v16, %v17, 9; vrepf %v21, %v21, 0
+vfmaxsb.10 vector single: vfmaxsb %v21, %v16, %v17, 10
+wfmaxsb.10 vector single: wfmaxsb %v21, %v16, %v17, 10; vrepf %v21, %v21, 0
+vfminsb.10 vector single: vfminsb %v21, %v16, %v17, 10
+wfminsb.10 vector single: wfminsb %v21, %v16, %v17, 10; vrepf %v21, %v21, 0
+vfmaxsb.11 vector single: vfmaxsb %v21, %v16, %v17, 11
+wfmaxsb.11 vector single: wfmaxsb %v21, %v16, %v17, 11; vrepf %v21, %v21, 0
+vfminsb.11 vector single: vfminsb %v21, %v16, %v17, 11
+wfminsb.11 vector single: wfminsb %v21, %v16, %v17, 11; vrepf %v21, %v21, 0
+vfmaxsb.12 vector single: vfmaxsb %v21, %v16, %v17, 12
+wfmaxsb.12 vector single: wfmaxsb %v21, %v16, %v17, 12; vrepf %v21, %v21, 0
+vfminsb.12 vector single: vfminsb %v21, %v16, %v17, 12
+wfminsb.12 vector single: wfminsb %v21, %v16, %v17, 12; vrepf %v21, %v21, 0
+vftcisb.fff vector single: vftcisb %v21, %v16, 4095
+wftcisb.fff vector single: wftcisb %v21, %v16, 4095; vrepf %v21, %v21, 0
+vftcisb.aaa vector single: vftcisb %v21, %v16, 2730
+wftcisb.aaa vector single: wftcisb %v21, %v16, 2730; vrepf %v21, %v21, 0
+vftcisb.f vector single: vftcisb %v21, %v16, 15
+wftcisb.f vector single: wftcisb %v21, %v16, 15; vrepf %v21, %v21, 0
+vftcisb.f0 vector single: vftcisb %v21, %v16, 240
+wftcisb.f0 vector single: wftcisb %v21, %v16, 240; vrepf %v21, %v21, 0
+vcefb vector: vcefb %v21, %v16, 0, 0
+wcefb vector: wcefb %v21, %v16, 0, 0; vrepf %v21, %v21, 0
+vcelfb vector: vcelfb %v21, %v16, 0, 0
+wcelfb vector: wcelfb %v21, %v16, 0, 0; vrepf %v21, %v21, 0
+vcfeb.0 vector single: vcfeb %v21, %v16, 0, 0
+wcfeb.0 vector single: wcfeb %v21, %v16, 0, 0; vrepf %v21, %v21, 0
+vcfeb.1 vector single: vcfeb %v21, %v16, 0, 1
+wcfeb.1 vector single: wcfeb %v21, %v16, 0, 1; vrepf %v21, %v21, 0
+vcfeb.3 vector single: vcfeb %v21, %v16, 0, 3
+wcfeb.3 vector single: wcfeb %v21, %v16, 0, 3; vrepf %v21, %v21, 0
+vcfeb.4 vector single: vcfeb %v21, %v16, 0, 4
+wcfeb.4 vector single: wcfeb %v21, %v16, 0, 4; vrepf %v21, %v21, 0
+vcfeb.5 vector single: vcfeb %v21, %v16, 0, 5
+wcfeb.5 vector single: wcfeb %v21, %v16, 0, 5; vrepf %v21, %v21, 0
+vcfeb.6 vector single: vcfeb %v21, %v16, 0, 6
+wcfeb.6 vector single: wcfeb %v21, %v16, 0, 6; vrepf %v21, %v21, 0
+vcfeb.7 vector single: vcfeb %v21, %v16, 0, 7
+wcfeb.7 vector single: wcfeb %v21, %v16, 0, 7; vrepf %v21, %v21, 0
+vclfeb.0 vector single: vclfeb %v21, %v16, 0, 0
+wclfeb.0 vector single: wclfeb %v21, %v16, 0, 0; vrepf %v21, %v21, 0
+vclfeb.1 vector single: vclfeb %v21, %v16, 0, 1
+wclfeb.1 vector single: wclfeb %v21, %v16, 0, 1; vrepf %v21, %v21, 0
+vclfeb.3 vector single: vclfeb %v21, %v16, 0, 3
+wclfeb.3 vector single: wclfeb %v21, %v16, 0, 3; vrepf %v21, %v21, 0
+vclfeb.4 vector single: vclfeb %v21, %v16, 0, 4
+wclfeb.4 vector single: wclfeb %v21, %v16, 0, 4; vrepf %v21, %v21, 0
+vclfeb.5 vector single: vclfeb %v21, %v16, 0, 5
+wclfeb.5 vector single: wclfeb %v21, %v16, 0, 5; vrepf %v21, %v21, 0
+vclfeb.6 vector single: vclfeb %v21, %v16, 0, 6
+wclfeb.6 vector single: wclfeb %v21, %v16, 0, 6; vrepf %v21, %v21, 0
+vclfeb.7 vector single: vclfeb %v21, %v16, 0, 7
+wclfeb.7 vector single: wclfeb %v21, %v16, 0, 7; vrepf %v21, %v21, 0
+vldeb vector single: vldeb %v21, %v16
+wldeb vector single: wldeb %v21, %v16; vpdi %v21, %v21, %v21, 0
+vledb.0 vector double: vledb %v21, %v16, 0, 0; vesrlg %v21, %v21, 32
+wledb.0 vector double: wledb %v21, %v16, 0, 0; vrepf %v21, %v21, 0
+vledb.4 vector double: vledb %v21, %v16, 0, 4; vesrlg %v21, %v21, 32
+wledb.4 vector double: wledb %v21, %v16, 0, 4; vrepf %v21, %v21, 0

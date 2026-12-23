@@ -74,6 +74,88 @@ fn test_options() -> MlilPreviewOptions {
     }
 }
 
+/// A wider varnode zero-extends a p-code constant, while the IR reads a
+/// negative constant of a wide type as sign-extended: `vinsgr2vr.d` cleared the
+/// whole register with a mask meant for one lane.
+#[test]
+fn a_wide_constant_with_bit_63_set_is_zero_extended() {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, Vec::new())]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let mut lower = |value, size| {
+        builder
+            .lower_varnode(&constant_sized(value, size), &mut HashSet::default())
+            .expect("a constant")
+    };
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let u128_ty = NirType::Int {
+        bits: 128,
+        signed: false,
+    };
+    let extended = |ty: NirType| PreHirExpr::Cast {
+        ty,
+        expr: Box::new(PreHirExpr::Const(-1, u64_ty.clone())),
+    };
+    assert_eq!(lower(-1, 16), extended(u128_ty));
+    assert_eq!(
+        lower(-1, 32),
+        extended(NirType::Aggregate {
+            size: 32,
+            fields: Vec::new(),
+        })
+    );
+    assert!(matches!(lower(5, 16), PreHirExpr::Const(5, _)));
+    assert_eq!(lower(-1, 8), PreHirExpr::Const(-1, u64_ty.clone()));
+}
+
+/// The same rule for the low half of a register that a wider constant was
+/// copied into.
+#[test]
+fn a_wide_constant_register_lane_is_zero_extended() {
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::Copy,
+            Some(register(0x1000, 32)),
+            vec![constant_sized(-1, 32)],
+        )],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let lane = builder
+        .lower_covering_passthrough_register_lane(
+            &register(0x1000, 16),
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 0,
+            },
+            &pcode.blocks[0].ops[0],
+            &mut HashSet::default(),
+        )
+        .expect("lower the lane");
+    assert_eq!(
+        lane,
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 128,
+                signed: false,
+            },
+            expr: Box::new(PreHirExpr::Const(
+                -1,
+                NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            )),
+        })
+    );
+}
+
 #[test]
 fn scalar_ssa_read_keeps_the_exact_redefinition_identity() {
     let carrier = register(0x38, 8);
@@ -8933,7 +9015,7 @@ fn a_returned_destination_survives_a_store_through_it_in_its_own_block() {
     ));
 
     assert!(
-        code.contains("return param_1;"),
+        code.contains("return ptr;"),
         "rax carries the first argument to the return:\n{code}"
     );
 }

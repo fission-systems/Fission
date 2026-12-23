@@ -1,0 +1,848 @@
+use super::*;
+
+impl<'a> PreviewBuilder<'a> {
+    pub(super) fn side_effect_consumes_primary_return_register_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> bool {
+        let ret_regs = self.register_namer().primary_return_registers();
+        if ret_regs.is_empty() {
+            return false;
+        }
+        block.ops.iter().take(term_idx).any(|op| {
+            matches!(op.opcode, PcodeOpcode::Store)
+                && op.inputs.iter().skip(1).any(|input| {
+                    ret_regs.iter().any(|ret_reg| {
+                        self.varnode_aliases_value(ret_reg, input)
+                            || self.varnode_aliases_value(input, ret_reg)
+                    })
+                })
+        })
+    }
+
+    /// A store before the terminator writes the primary return register's
+    /// *value* to memory (`mov [g], rax`): the register then holds something
+    /// the function stored, not necessarily what it returns. Using the
+    /// register as the store's address (`mov [rax], cl`) says nothing of the
+    /// kind -- `mov rax, rdi; ...; mov [rax], cl; ret` is the shape of a
+    /// `memcpy` that returns its destination.
+    fn side_effect_stores_primary_return_register_value_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> bool {
+        let ret_regs = self.register_namer().primary_return_registers();
+        if ret_regs.is_empty() {
+            return false;
+        }
+        block.ops.iter().take(term_idx).any(|op| {
+            matches!(op.opcode, PcodeOpcode::Store)
+                && op.inputs.iter().skip(2).any(|input| {
+                    ret_regs.iter().any(|ret_reg| {
+                        self.varnode_aliases_value(ret_reg, input)
+                            || self.varnode_aliases_value(input, ret_reg)
+                    })
+                })
+        })
+    }
+
+    fn side_effect_consumes_exact_primary_return_register_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> bool {
+        let ret_regs = self.register_namer().primary_return_registers();
+        if ret_regs.is_empty() {
+            return false;
+        }
+        block.ops.iter().take(term_idx).any(|op| {
+            matches!(op.opcode, PcodeOpcode::Store)
+                && op
+                    .inputs
+                    .iter()
+                    .skip(1)
+                    .any(|input| ret_regs.iter().any(|ret_reg| input == ret_reg))
+        })
+    }
+
+    fn primary_return_value_flows_to_later_store(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        ret_op_idx: usize,
+        term_idx: usize,
+        ret_vn: &Varnode,
+    ) -> bool {
+        // A store's inputs are the space, the address and the stored value. A
+        // returned destination is still returned after being stored through.
+        let first_consuming_input = if self.primary_return_def_is_first_argument(block, ret_op_idx)
+        {
+            2
+        } else {
+            1
+        };
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .skip(ret_op_idx + 1)
+            .any(|(op_idx, op)| {
+                matches!(op.opcode, PcodeOpcode::Store)
+                    && op.inputs.iter().skip(first_consuming_input).any(|input| {
+                        self.varnode_derives_from_varnode_before(block, op_idx, input, ret_vn, 0)
+                    })
+            })
+    }
+
+    /// Whether the op at `ret_op_idx` copies the incoming first argument into
+    /// the return register: the shape of a function that hands back its
+    /// destination (`memcpy`, a memory-class result), as in
+    /// `mov rax, rdi; ...; mov [rax], cl; ret`. Any other value used as a store
+    /// address (`mov rax, [g]; mov [rax], cl`) is scratch.
+    fn primary_return_def_is_first_argument(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        ret_op_idx: usize,
+    ) -> bool {
+        let Some(def) = block.ops.get(ret_op_idx) else {
+            return false;
+        };
+        let (PcodeOpcode::Copy, [source]) = (def.opcode, def.inputs.as_slice()) else {
+            return false;
+        };
+        is_register_space_id(source.space_id)
+            && self.abi_state().param_slot_for_varnode(source) == Some(0)
+            && !block.ops[..ret_op_idx].iter().any(|prior| {
+                matches!(prior.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    || prior.output.as_ref().is_some_and(|out| {
+                        self.varnode_aliases_value(out, source)
+                            || self.varnode_aliases_value(source, out)
+                    })
+            })
+    }
+
+    pub(super) fn varnode_derives_from_varnode_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        before_idx: usize,
+        value: &Varnode,
+        source: &Varnode,
+        depth: usize,
+    ) -> bool {
+        if depth > 6 {
+            return false;
+        }
+        if self.varnode_aliases_value(source, value) || self.varnode_aliases_value(value, source) {
+            return true;
+        }
+        let Some((_def_idx, def)) =
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .take(before_idx)
+                .rev()
+                .find(|(_, op)| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|output| self.varnode_aliases_value(output, value))
+                })
+        else {
+            return false;
+        };
+        if !matches!(
+            def.opcode,
+            PcodeOpcode::Copy | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) {
+            return false;
+        }
+        def.inputs.first().is_some_and(|input| {
+            self.varnode_derives_from_varnode_before(block, before_idx, input, source, depth + 1)
+        })
+    }
+
+    pub(in crate::midend) fn lower_return_join_expr_for_predecessor(
+        &mut self,
+        pred_idx: usize,
+        return_idx: usize,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        let return_pcode_idx = self.pcode_block_idx(return_idx);
+        let Some(return_block) = self.pcode.blocks.get(return_pcode_idx) else {
+            return Ok(None);
+        };
+        let Some(return_term_idx) = self.block_terminator_index(return_block) else {
+            return Ok(None);
+        };
+        // The caller may replace the entire incoming edge with a return.
+        // Recovering its value does not account for effects in the destination.
+        if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return
+            || self
+                .last_call_barrier(return_block, return_term_idx)
+                .is_some()
+            || return_block.ops[..return_term_idx].iter().any(|op| {
+                op.opcode == PcodeOpcode::Store
+                    || op
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| self.output_is_mapped_global_memory(output))
+            })
+        {
+            return Ok(None);
+        }
+        if self.options.is_64bit
+            && let Some(source_vn) = self.return_join_source_register(return_block, return_term_idx)
+        {
+            let pred_pcode_idx = self.pcode_block_idx(pred_idx);
+            let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
+                return Ok(None);
+            };
+            let pred_term_idx = self
+                .block_terminator_index(&pred_block)
+                .unwrap_or(pred_block.ops.len());
+            return self
+                .with_lowering_site(
+                    LoweringSite {
+                        block_idx: pred_pcode_idx,
+                        op_idx: pred_term_idx,
+                    },
+                    |this| this.lower_wrapped_varnode(&source_vn, &mut HashSet::default()),
+                )
+                .map(Some);
+        }
+        // Multi-pred return join: predecessors define the primary return register
+        // (EAX on x86-32 / RAX on x64) and a shared exit block ends in RET.
+        //
+        // - 64-bit: keep the pure-join requirement (existing behavior).
+        // - 32-bit: pure join OR epilogue-style join (pop/leave noise). Do not open
+        //   join recovery for arbitrary impure exits — that eats natural while
+        //   loops (count_bits) by treating the loop exit as a return diamond.
+        if !self.return_join_has_primary_return_evidence(return_idx) {
+            return Ok(None);
+        }
+        if self.options.is_64bit {
+            // A shared x64 RET may contain epilogue/return-target mechanics
+            // while leaving the primary return register untouched. Accept
+            // that non-pure join only for an edge whose predecessor itself
+            // defines the ABI return register; this preserves direct
+            // value-bearing loop exits without opening arbitrary impure loop
+            // exits as returns.
+            if !self.is_pure_return_join_block(return_idx)
+                && (!self.is_epilogue_style_return_join_block(return_idx)
+                    || !self.block_has_primary_return_def_before_terminator(pred_idx))
+            {
+                return Ok(None);
+            }
+        } else if !self.is_pure_return_join_block(return_idx)
+            && !self.is_epilogue_style_return_join_block(return_idx)
+        {
+            return Ok(None);
+        }
+        let pred_pcode_idx = self.pcode_block_idx(pred_idx);
+        let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
+            return Ok(None);
+        };
+        let pred_term_idx = self
+            .block_terminator_index(&pred_block)
+            .unwrap_or(pred_block.ops.len());
+        if let Some(expr) =
+            self.lower_primary_return_expr_from_block(pred_pcode_idx, &pred_block, pred_term_idx)?
+        {
+            return Ok(Some(expr));
+        }
+        let Some(mut ret_vn) = self
+            .register_namer()
+            .primary_return_registers()
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
+        self.with_lowering_site(
+            LoweringSite {
+                block_idx: pred_pcode_idx,
+                op_idx: pred_term_idx,
+            },
+            |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
+        )
+        .map(Some)
+    }
+
+    pub(super) fn last_def_of_varnode_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+        target: &Varnode,
+    ) -> Option<(usize, Varnode)> {
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .rev()
+            .find_map(|(op_idx, op)| {
+                op.output
+                    .as_ref()
+                    .filter(|output| *output == target)
+                    .map(|output| (op_idx, output.clone()))
+            })
+    }
+
+    pub(super) fn conditional_return_value_source(
+        &self,
+        return_block: &crate::pcode::PcodeBasicBlock,
+        return_term_idx: usize,
+        merge_vn: &Varnode,
+    ) -> Option<(usize, Varnode)> {
+        if self.register_namer().is_primary_return_register(merge_vn) {
+            return Some((return_term_idx, merge_vn.clone()));
+        }
+
+        let start = return_block
+            .ops
+            .iter()
+            .take(return_term_idx)
+            .rposition(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                        | PcodeOpcode::Store
+                )
+            })
+            .map_or(0, |idx| idx + 1);
+
+        return_block
+            .ops
+            .iter()
+            .enumerate()
+            .take(return_term_idx)
+            .skip(start)
+            .rev()
+            .find_map(|(op_idx, op)| {
+                let output = op.output.as_ref()?;
+                if !self.register_namer().is_primary_return_register(output) {
+                    return None;
+                }
+                op.inputs
+                    .iter()
+                    .any(|input| input == merge_vn)
+                    .then(|| (op_idx, merge_vn.clone()))
+            })
+    }
+
+    pub(super) fn predecessor_primary_return_expr(
+        &mut self,
+        return_idx: usize,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        let Some(preds) = self.predecessors.get(return_idx) else {
+            return Ok(None);
+        };
+        let mut recovered: Vec<PreHirExpr> = Vec::new();
+        for pred_idx in preds.clone() {
+            if pred_idx == return_idx {
+                continue;
+            }
+            let pred_pcode_idx = self.pcode_block_idx(pred_idx);
+            let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
+                continue;
+            };
+            let pred_term_idx = self
+                .block_terminator_index(&pred_block)
+                .unwrap_or(pred_block.ops.len());
+            let Some(expr) = self.lower_primary_return_expr_from_block(
+                pred_pcode_idx,
+                &pred_block,
+                pred_term_idx,
+            )?
+            else {
+                return Ok(None);
+            };
+            recovered.push(expr);
+        }
+        let Some(first) = recovered.first().cloned() else {
+            return Ok(None);
+        };
+        let canonical = strip_casts(&first);
+        if recovered.iter().all(|expr| strip_casts(expr) == canonical) {
+            Ok(Some(first))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(super) fn lower_return_terminator(
+        &mut self,
+        idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        let expr = self.lower_return_terminator_impl(idx, block, term_idx)?;
+        Ok(expr.filter(|expr| !self.expr_repeats_an_emitted_call(expr)))
+    }
+
+    /// Whether `expr` is a call instruction lowered a second time.
+    ///
+    /// Every call instruction is emitted as its own statement. When the return
+    /// register's reaching definition is a call nothing bound a result for --
+    /// the function shows no other evidence of returning a value, so the call
+    /// was not observed -- lowering that register rebuilds the call, without
+    /// its arguments: `f(x); ... return f();` runs `f` twice. Such a return
+    /// has no value the function is known to produce, and is left bare.
+    /// A tail call's origin is a jump, which is not emitted anywhere else, so
+    /// `return f(x)` built from one stays.
+    fn expr_repeats_an_emitted_call(&self, expr: &PreHirExpr) -> bool {
+        let mut expr = expr;
+        while let PreHirExpr::Cast { expr: inner, .. } = expr {
+            expr = inner;
+        }
+        let PreHirExpr::Call {
+            origin: Some(origin),
+            ..
+        } = expr
+        else {
+            return false;
+        };
+        self.pcode.blocks.iter().any(|block| {
+            block.ops.iter().any(|op| {
+                op.address == origin.instruction_address
+                    && matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+            })
+        })
+    }
+
+    fn lower_return_terminator_impl(
+        &mut self,
+        idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if self.uses_primary_return_registers()
+            && let Some(expr) =
+                self.lower_arm32_return_pair_expr_from_block(idx, block, term_idx)?
+        {
+            return Ok(Some(expr));
+        }
+        if self.uses_primary_return_registers()
+            && let Some((ret_op_idx, ret_vn)) =
+                self.last_primary_return_def_after_barrier(block, term_idx)
+        {
+            if matches!(
+                self.options.calling_convention,
+                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
+            ) && self
+                .primary_return_value_flows_to_later_store(block, ret_op_idx, term_idx, &ret_vn)
+            {
+                return Ok(None);
+            }
+            let ret_vn = self
+                .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
+                .unwrap_or(ret_vn);
+            // x86 cmov: last def of EAX may be a guarded Copy inside a same-block
+            // CBranch skip. Inlining that Copy's RHS always is wrong (it only runs
+            // on the taken path). Prefer the live register *name* so prior
+            // default + guarded overrides compose as:
+            //   eax = hi; if (le) eax = value; if (lt) eax = lo; return eax;
+            if self.primary_return_def_is_same_block_cmov_body(block, ret_op_idx)
+                && let Some(expr) =
+                    self.cmov_live_primary_return_register_var(block, &ret_vn, ret_op_idx)
+            {
+                if preview_builder_diag_enabled() {
+                    eprintln!(
+                        "[DIAG] return recovery: block={} path=cmov_live_register op_idx={} expr={:?}",
+                        idx, ret_op_idx, expr
+                    );
+                }
+                return Ok(Some(expr));
+            }
+            let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+            let expr = self.with_lowering_site(
+                LoweringSite {
+                    block_idx: idx,
+                    op_idx: term_idx,
+                },
+                |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
+            )?;
+            let expr = if scratch_wide {
+                self.truncate_wide_primary_return_expr(expr, &ret_vn)
+            } else {
+                expr
+            };
+            let expr = Some(expr);
+            if preview_builder_diag_enabled() {
+                eprintln!(
+                    "[DIAG] return recovery: block={} path=local_primary_def op_idx={} source={:?} expr={:?}",
+                    idx, ret_op_idx, ret_vn, expr
+                );
+            }
+            return Ok(expr);
+        }
+        // A declared-void call still clobbers the ABI result slot. With no
+        // definition of that slot after the call, an earlier scratch value in
+        // the same register cannot be the function's source return value.
+        if self.uses_primary_return_registers()
+            && self.final_call_result_is_proven_non_source(block, term_idx)
+        {
+            return Ok(None);
+        }
+        // The predecessors' value of the return register reaches the `ret`
+        // only if nothing in this block replaces it; a call does.
+        if self.uses_primary_return_registers()
+            && self.last_call_barrier(block, term_idx).is_none()
+            && (!self.side_effect_consumes_primary_return_register_before(block, term_idx)
+                || self.side_effect_consumes_exact_primary_return_register_before(block, term_idx))
+            && let Some(expr) = self.predecessor_primary_return_expr(idx)?
+        {
+            return Ok(Some(expr));
+        }
+        // Epilogue-style multi-pred RET (e.g. x86-32 pop/leave + ret): Return's
+        // p-code input is the return address, not the ABI return register.
+        // Predecessor arms may write *different* values into the primary return
+        // register (sum vs INT_MIN cmov). Do not require equal lowered pred
+        // exprs — emit the live primary return binding at the join.
+        if self.uses_primary_return_registers() && self.is_epilogue_style_return_join_block(idx) {
+            if let Some(expr) = self.live_primary_return_register_expr(block, term_idx)? {
+                if preview_builder_diag_enabled() {
+                    eprintln!(
+                        "[DIAG] return recovery: block={} path=epilogue_join_live_primary expr={:?}",
+                        idx, expr
+                    );
+                }
+                return Ok(Some(expr));
+            }
+        }
+        if self.uses_primary_return_registers()
+            && !self.side_effect_stores_primary_return_register_value_before(block, term_idx)
+            && self
+                .predecessors
+                .get(idx)
+                .is_some_and(|preds| !preds.is_empty())
+            && let Some(input) = block.ops[term_idx].inputs.last()
+            && self.return_input_is_control_target(input)
+        {
+            // Stack/return-address RET input is control-only. Prefer the live
+            // ABI primary return register when this function ever defines that
+            // register (loop index / found-path early RET). Only emit bare
+            // `return` when there is no function-wide primary-return evidence
+            // (void-like). Previously `!return_join_has_primary_return_evidence`
+            // alone forced bare return on match-path blocks whose predecessors
+            // end in CBranch without a local EAX/RAX def, dropping a live
+            // loop-carried return index (`linear_search`-class).
+            if self.return_input_is_stack_target(input)
+                && !self.return_join_has_primary_return_evidence(idx)
+                && !self.block_has_primary_return_def_before_terminator(idx)
+                && !self.function_has_primary_return_def()
+            {
+                return Ok(None);
+            }
+            return self.live_primary_return_register_expr(block, term_idx);
+        }
+        if self.uses_primary_return_registers()
+            && let Some(input) = block.ops[term_idx].inputs.last()
+            && !self.return_input_is_control_target(input)
+        {
+            return self
+                .lower_wrapped_varnode(input, &mut HashSet::default())
+                .map(Some);
+        }
+        // Last resort: control-target RET with no pred map still recovers the
+        // live ABI return register when the function wrote it -- but only if
+        // that write wasn't already consumed by an intervening side effect
+        // (e.g. stored to a global) before this RET, same guard the more
+        // specific branch above respects. Without this, a function that
+        // writes the primary return register for an unrelated reason (a
+        // value later stored elsewhere, not actually returned) then returns
+        // void via the link register got a return value synthesized for it
+        // that was never live (`aarch64_return_join_with_terminal_store_
+        // does_not_synthesize_live_return`-class).
+        if self.uses_primary_return_registers()
+            && self.function_has_primary_return_def()
+            && !self.side_effect_stores_primary_return_register_value_before(block, term_idx)
+            && let Some(expr) = self.live_primary_return_register_expr(block, term_idx)?
+        {
+            if preview_builder_diag_enabled() {
+                eprintln!(
+                    "[DIAG] return recovery: block={} path=function_wide_live_primary expr={:?}",
+                    idx, expr
+                );
+            }
+            return Ok(Some(expr));
+        }
+        if self.uses_primary_return_registers()
+            && self
+                .telemetry
+                .indirect_control
+                .unsupported_indirect_control_count
+                == 0
+        {
+            return Ok(None);
+        }
+
+        let op = &block.ops[term_idx];
+        op.inputs
+            .last()
+            .map(|input| self.lower_wrapped_varnode(input, &mut HashSet::default()))
+            .transpose()
+    }
+
+    pub(super) fn live_primary_return_register_expr(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        let Some(mut ret_vn) = self
+            .register_namer()
+            .primary_return_registers()
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
+        let Some(block_idx) = self.block_position(block) else {
+            return Ok(None);
+        };
+        // No path defines the register: every one ends in a call that leaves
+        // no value in it. A merge of the writes before those calls (scalar SSA
+        // places one) is not a value to return.
+        if self.return_register_left_by_calls_without_result(block_idx, term_idx) {
+            return Ok(None);
+        }
+        self.with_lowering_site(
+            LoweringSite {
+                block_idx,
+                op_idx: term_idx,
+            },
+            |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
+        )
+        .map(Some)
+    }
+
+    /// True when `ret_op_idx` is a Copy that a same-block CBranch can skip
+    /// (SLEIGH cmov body). Absolute or relative forward targets both count.
+    fn primary_return_def_is_same_block_cmov_body(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        ret_op_idx: usize,
+    ) -> bool {
+        let Some(op) = block.ops.get(ret_op_idx) else {
+            return false;
+        };
+        if op.opcode != PcodeOpcode::Copy || op.output.is_none() {
+            return false;
+        }
+        // Walk micro-ops of the same machine instruction for a guarding CBranch.
+        for i in (0..ret_op_idx).rev() {
+            let cand = &block.ops[i];
+            if cand.address != op.address {
+                break;
+            }
+            if cand.opcode != PcodeOpcode::CBranch || cand.inputs.is_empty() {
+                continue;
+            }
+            if let Some(target_op_idx) = crate::midend::cfg::same_block_forward_branch_target_op_idx(
+                block,
+                i,
+                block.ops.len(),
+                cand,
+                &cand.inputs[0],
+            ) {
+                if target_op_idx > ret_op_idx {
+                    return true;
+                }
+            }
+        }
+        // Adjacent pattern: CBranch immediately before the Copy.
+        if ret_op_idx > 0 {
+            let prev = &block.ops[ret_op_idx - 1];
+            if prev.opcode == PcodeOpcode::CBranch && !prev.inputs.is_empty() {
+                if let Some(target_op_idx) =
+                    crate::midend::cfg::same_block_forward_branch_target_op_idx(
+                        block,
+                        ret_op_idx - 1,
+                        block.ops.len(),
+                        prev,
+                        &prev.inputs[0],
+                    )
+                {
+                    return target_op_idx > ret_op_idx;
+                }
+            }
+        }
+        false
+    }
+
+    /// Prefer a stable register/temp binding for a cmov-updated return register
+    /// without inlining the last guarded Copy RHS.
+    fn cmov_live_primary_return_register_var(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        ret_vn: &Varnode,
+        ret_op_idx: usize,
+    ) -> Option<PreHirExpr> {
+        // Prefer the name chosen when the guarded Copy was materialized.
+        if let Some(op) = block.ops.get(ret_op_idx)
+            && let Some(output) = op.output.as_ref()
+        {
+            let key = MaterializedVarnodeKey::new(output, op);
+            if let Some(name) = self.materialized_vns.get(&key) {
+                return Some(PreHirExpr::Var(name.clone()));
+            }
+        }
+        // Fall back to the hardware return-register name.
+        if let Some(name) = self.sla_hw_name(ret_vn.offset, ret_vn.size) {
+            return Some(PreHirExpr::Var(name));
+        }
+        None
+    }
+
+    pub(super) fn return_input_is_control_target(&self, input: &Varnode) -> bool {
+        self.return_input_derives_from_control_target(input, 0)
+    }
+
+    fn return_input_derives_from_control_target(&self, input: &Varnode, depth: usize) -> bool {
+        if depth > 6 {
+            return false;
+        }
+        if self.return_input_is_stack_target(input) {
+            return true;
+        }
+        if self.register_namer().is_return_target_register(input) {
+            return true;
+        }
+        self.lookup_def_site(input).is_some_and(|(site, op)| {
+            op.output.as_ref().is_some_and(|output| {
+                output == input && self.op_derives_return_target(op, site, depth + 1)
+            })
+        })
+    }
+
+    fn op_derives_return_target(&self, op: &PcodeOp, site: LoweringSite, depth: usize) -> bool {
+        match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                op.inputs.first().is_some_and(|input| {
+                    self.return_input_derives_from_control_target(input, depth)
+                })
+            }
+            PcodeOpcode::IntAnd => {
+                let [lhs, rhs] = op.inputs.as_slice() else {
+                    return false;
+                };
+                // The mask is a literal (ARM) or a value the instruction
+                // computes just before (MIPS `jr`: `t = -2; t = t & ra`).
+                let is_mask = |vn: &Varnode| {
+                    self.constant_value_at(vn, site)
+                        .is_some_and(|value| is_mode_bit_mask(value as i64))
+                };
+                (is_mask(lhs) && self.return_input_derives_from_control_target(rhs, depth))
+                    || (is_mask(rhs) && self.return_input_derives_from_control_target(lhs, depth))
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::midend::builder) fn call_is_return_target_artifact(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> bool {
+        let Some(op) = block.ops.get(op_idx) else {
+            return false;
+        };
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        ) {
+            return false;
+        }
+        let Some(target) = op.inputs.first() else {
+            return false;
+        };
+        let Some(term_idx) = self.block_terminator_index(block) else {
+            return false;
+        };
+        if term_idx <= op_idx || block.ops[term_idx].opcode != PcodeOpcode::Return {
+            return false;
+        }
+        if self.uses_primary_return_registers()
+            && op.output.is_none()
+            && op.address == block.ops[term_idx].address
+        {
+            return true;
+        }
+        if self.return_input_is_control_target(target) {
+            return true;
+        }
+        block.ops[term_idx]
+            .inputs
+            .last()
+            .is_some_and(|input| input == target)
+    }
+
+    pub(in crate::midend::builder) fn call_is_terminal_branchind_artifact(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> bool {
+        let Some(op) = block.ops.get(op_idx) else {
+            return false;
+        };
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        ) || op.output.is_some()
+        {
+            return false;
+        }
+        let Some(term_idx) = self.block_terminator_index(block) else {
+            return false;
+        };
+        term_idx > op_idx
+            && block.ops[term_idx].opcode == PcodeOpcode::BranchInd
+            && block.ops[term_idx].address == op.address
+    }
+
+    pub(in crate::midend::builder) fn op_is_terminal_branchind_target_artifact(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> bool {
+        let Some(op) = block.ops.get(op_idx) else {
+            return false;
+        };
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) {
+            return false;
+        }
+        let Some(output) = op.output.as_ref() else {
+            return false;
+        };
+        let Some(term_idx) = self.block_terminator_index(block) else {
+            return false;
+        };
+        term_idx > op_idx
+            && block.ops[term_idx].opcode == PcodeOpcode::BranchInd
+            && block.ops[term_idx]
+                .inputs
+                .first()
+                .is_some_and(|input| input == output)
+    }
+
+    fn return_input_is_stack_target(&self, input: &Varnode) -> bool {
+        let Some((_, op)) = self.lookup_def_site(input) else {
+            return false;
+        };
+        if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
+            return false;
+        }
+        self.is_stack_pointer_operand(&op.inputs[1])
+    }
+}

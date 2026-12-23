@@ -32,10 +32,10 @@ pub use discovery::{
     compiled_language_entries, compiled_sla_from_source, entry_id_from_path, entry_spec_from_path,
     generated_root, generated_root_for_arch, generated_root_for_entry_spec,
     ghidra_language_manifest_path, infer_arch_from_entry_spec, packaged_sla_for_entry_spec,
-    packaged_sla_image_for_entry_spec, require_packaged_sla_for_entry_spec,
-    require_packaged_sla_image_for_entry_spec, sla_for_language, sla_image_for_language,
-    sleigh_build_cache_root, sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
-    VerifiedSla,
+    packaged_sla_image_for_entry_spec, packaged_sla_with_stream_for_entry_spec,
+    require_packaged_sla_for_entry_spec, require_packaged_sla_image_for_entry_spec,
+    sla_for_language, sla_image_for_language, sleigh_build_cache_root, sleigh_languages_root,
+    sleigh_specs_root, spec_root_for_arch, VerifiedSla,
 };
 pub use equivalence::{
     build_runtime_fixture_report, EquivalenceMismatchKind, RuntimeParityFixture,
@@ -56,8 +56,8 @@ pub use ir::{
     CompiledSemanticTemplate, CompiledSlaConstructorIdentity, CompiledSlaDecodeStatus,
     CompiledSpaceRef, CompiledSpaceTpl, CompiledSpecDefinition, CompiledSubtable,
     CompiledSubtableDefinition, CompiledTemplateSource, CompiledTokenField, CompiledVarnodeTpl,
-    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyConstructorEntry,
-    PatternConstraint,
+    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyArtifactBytes,
+    LazyConstructorEntry, PatternConstraint,
 };
 pub use preprocessor::{expand_entry_spec, ExpandedSpec, IncludeManifestEntry, PreprocessedLine};
 pub use sla::{

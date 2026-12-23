@@ -360,20 +360,42 @@ attach variables [ a_fsA a_fsB b_fsA b_fsB b_fsC b_fsD b_fsE b_fsF c_fsA c_fsB c
 attach variables [ a_aA a_aB b_aA b_aB b_aC b_aD b_aE b_aF c_aA c_aB c_aC c_aG ] [ a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 ];
 attach variables [ a_fqA a_fqB b_fqA b_fqB b_fqC b_fqD b_fqE b_fqF c_fqA c_fqB c_fqC c_fqG ] [ f2 f3 f2 f3 f6 f7 f6 f7 f10 f11 f10 f11 f14 f15 f14 f15 ];
 
-define pcodeop mvc;
-define pcodeop clc;
-define pcodeop storage_and;
-define pcodeop storage_or;
-define pcodeop storage_xor;
 define pcodeop supervisor_call;
 define pcodeop execute;
-define pcodeop popcount_bytes;
 define pcodeop round_toward_zero;
-define pcodeop search_string;
-define pcodeop compare_string;
-define pcodeop move_string;
 define pcodeop trap;
 
+define pcodeop carryless_multiply;
+define pcodeop fused_multiply_add;
+define pcodeop fused_multiply_sub;
+define pcodeop lane_add;
+define pcodeop lane_clz;
+define pcodeop lane_eq;
+define pcodeop lane_interleave;
+define pcodeop lane_lookup;
+define pcodeop lane_lt_s;
+define pcodeop lane_lt_u;
+define pcodeop lane_max_s;
+define pcodeop lane_max_u;
+define pcodeop lane_min_s;
+define pcodeop lane_min_u;
+define pcodeop lane_mul;
+define pcodeop lane_popcount;
+define pcodeop lane_sat_s;
+define pcodeop lane_sat_u;
+define pcodeop lane_sext;
+define pcodeop lane_shl;
+define pcodeop lane_shlv;
+define pcodeop lane_shr_s;
+define pcodeop lane_shr_u;
+define pcodeop lane_shrv_s;
+define pcodeop lane_shrv_u;
+define pcodeop lane_sign_mask;
+define pcodeop lane_splat;
+define pcodeop lane_sub;
+define pcodeop lane_trunc;
+define pcodeop lane_zext;
+define pcodeop round_to_integral;
 macro ccAux() { CCA = CC2 || CC3; CCB = CC1 || CC3; }
 macro ccSigned(res) { CC0 = (res == 0); CC1 = (res s< 0); CC2 = (res s> 0); CC3 = 0; CCA = CC2; CCB = CC1; }
 macro ccCmpS(x, y)  { CC0 = (x == y); CC1 = (x s< y); CC2 = (x s> y); CC3 = 0; CCA = CC2; CCB = CC1; }

@@ -195,7 +195,20 @@ fn file_digest(path: &Path) -> std::io::Result<String> {
     if let Some(found) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(found.clone());
     }
-    let computed = digest(&std::fs::read(path)?);
+    let computed = {
+        use std::io::Read as _;
+        let mut file = std::fs::File::open(path)?;
+        let mut hasher = fission_util::sha256::Sha256::new();
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        fission_util::hex::to_hex(&hasher.finalize())
+    };
     memo.lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(key, computed.clone());

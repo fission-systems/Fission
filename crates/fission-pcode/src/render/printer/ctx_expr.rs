@@ -203,7 +203,8 @@ pub(super) fn print_expr_prec_ctx(
                 // without going through a pointer-sized integer is UB/error in strict C11).
                 let expr_is_ptr = ctx.expr_is_pointer(expr);
                 let target_is_int = !matches!(ty, NirType::Ptr(_));
-                let inner = print_expr_prec_ctx(expr, 110, depth + 1, ctx);
+                let inner = widened_constant_literal(ty, expr)
+                    .unwrap_or_else(|| print_expr_prec_ctx(expr, 110, depth + 1, ctx));
                 if expr_is_ptr && target_is_int {
                     (
                         format!("({})(unsigned long long){}", print_type(ty), inner),
@@ -234,10 +235,8 @@ pub(super) fn print_expr_prec_ctx(
             let operand_ty = |operand: &HirExpr| {
                 compare_operand_type(operand, |name| ctx.var_types.get(name).copied())
             };
-            let [lhs_cast, rhs_cast] = signed_compare_operand_casts(
-                *op,
-                [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))],
-            );
+            let [lhs_cast, rhs_cast] =
+                operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
             let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
                 Some(cast) => format!(
                     "({cast}){}",

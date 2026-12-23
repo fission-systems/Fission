@@ -20,6 +20,11 @@
 base_rev = "13a2ffe460e4dea88051ecc5a737a15c104ed630"  # parent of ab68fecea, the first apply_*.py
 base_path = "utils/sleigh-specs/languages"
 
+# A language that is not from upstream Ghidra: the tree before its first patch.
+[series.imported.s390x]
+rev = "8776018f973273504368431e6362ab9f22594b51"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -241,3 +246,28 @@ id = "fused_multiply_add_and_rounding"
 script = "apply_fused_multiply_add_and_rounding.py"
 form = "in-place"
 args = ["RISCV", "Loongarch", "PowerPC", "MIPS"]
+
+[[patch]]
+id = "hexagon_lane_operations"
+form = "in-place"
+args = ["Hexagon"]
+
+[[patch]]
+id = "powerpc_altivec_operations"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "powerpc_vsx_operations"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "loongarch_vector_operations"
+form = "in-place"
+args = ["Loongarch"]
+
+[[patch]]
+id = "s390x_operations"
+form = "in-place"
+args = ["s390x"]

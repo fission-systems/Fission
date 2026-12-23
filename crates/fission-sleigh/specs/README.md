@@ -152,7 +152,13 @@ and logged here.
 | 2026-12-22 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | `lwarx`/`ldarx` reservation and `stwcx.`/`stdcx.` result, `mfxer`/`mtxer` flags, little-endian `lhbrx`/`lwbrx`, OX in CR1; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_ppc_reservation_xer_byte_reverse.py` |
 | 2026-12-22 | `MIPS/*` (6) | `clz`/`clo` count the low word, `drotrv`, FP condition codes 1-7, `c.ueq`; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_mips_word_count_and_fcc.py` |
 | 2026-12-22 | `RISCV/*` (3), `Loongarch/*` (4), `PowerPC/ppc_*` (18), `MIPS/*` (6) | Fused multiply-add rounds once, RISC-V singles are NaN-boxed, float to integral rounds by the mode the manual names; control: no digest outside these 31 moved | `apply_fused_multiply_add_and_rounding.py` |
+| 2026-12-22 | `Hexagon/hexagon` | The scalar core computes with the extended p-code operations instead of a user operation an instruction, and the wrong lifts that QEMU showed are fixed; control: no other digest moved | `apply_hexagon_lane_operations.py` |
+| 2026-12-22 | `PowerPC/ppc_*` (18) | AltiVec computes with the extended p-code operations instead of a user operation an instruction, with the wrong ones fixed; control: no other digest moved | `apply_powerpc_altivec_operations.py` |
+| 2026-12-22 | `PowerPC/ppc_*` (18) | The same for VSX and the ISA 2.05 to 3.0 instructions, which the two 64-bit default languages now decode; control: no other digest moved | `apply_powerpc_vsx_operations.py` |
+| 2026-12-22 | `Loongarch/*` (4) | LSX and LASX compute with the extended p-code operations instead of a user operation an instruction, and scalar `fmax`/`fmin`, `fcmp.cne`, `ldle.d`, `movcf2gr`, `fclass` and `flogb` are fixed; control: no other digest moved | `apply_loongarch_vector_operations.py` |
+| 2026-12-22 | `s390x/s390x` | Storage-to-storage and string instructions, the vector facility and the rounding of binary floating point compute with p-code and the extended operations instead of user operations; `VLM`/`VSTM` and `POPCNT` are fixed; control: no other digest moved | `apply_s390x_operations.py` |
 | 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
+| 2026-12-23 | `s390x/s390x` | The vector fused multiply-add and subtract take the third operand before the second, as the scalar forms do, so the right NaN is passed on; control: no other digest moved | `apply_s390x_operations.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -629,6 +635,46 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   These are checked by `risc_isa_semantics` (emulator; every group fails with the previous spec), whose
   expected values also match QEMU 8.2.2. The section numbers in the script headers were cited from
   memory and are not confirmed against the PDFs.
+- `Hexagon/{hexagon.slaspec,hexagon.sinc,hexagon_float.sinc}` and the new `hexagon_lanes.sinc`: the
+  scalar core computes with Fission's extended p-code operations (ADR 0036) instead of a user
+  operation for each instruction, and P3:0, the rounding half-word products, `extract`/`insert`,
+  `tableidx*`, `packhl`, `mem{b,ub}h`, the float conversions and others are fixed (the script lists
+  them). Checked against QEMU 8.2.2 only (`qemu_differential::hexagon`): the manual was not
+  available. Not changed: `decbin`, `sfrecipa`, `sfinvsqrta`, `sffixup*`, the `:scale` products,
+  `dfmpy{fix,ll,lh,hh}`, circular addressing, USR.OVF of vector saturation, and HVX. Re-apply with
+  `scripts/sleigh/apply_hexagon_lane_operations.py`.
+- `PowerPC/{altivec,vsx,ppc_isa,FPRC,ppc_common,ppc_instructions}.sinc`, `ppc_64_{be,le}.slaspec` and
+  the new `ppc_lanes.sinc`: AltiVec, VSX and the instructions since ISA 2.05 are p-code with Fission's
+  extended operations (ADR 0036), and the 64-bit default languages, which every ppc64 ELF file loads
+  as, decode VSX and those instructions. The scripts list what computed something else before.
+  Checked against QEMU 8.2.2 in both byte orders (`qemu_differential::ppc64le`, `ppc64`) and, where
+  the two differ, against the Power ISA 2.07 B; the ISA 3.0 instructions against QEMU only.
+  Their encodings agree with llvm-mc and objdump (`decode_differential`), except the lines in its
+  baseline: 213 `ppc64be rejects` lines are gone. Not changed: AES and decimal instructions, estimates, quad precision, `l[x]vl`/`st[x]vl`, and FPSCR and
+  VSCR. Re-apply with `scripts/sleigh/apply_powerpc_altivec_operations.py`, then
+  `apply_powerpc_vsx_operations.py`.
+- `Loongarch/{lsx,lasx,loongarch_main,loongarch_float,loongarch_double,loongarch64_instructions}.sinc`:
+  LSX and LASX are p-code with Fission's extended operations (ADR 0036) instead of a user operation
+  for each instruction, loads and stores included; `f{max,min}[a]`, `fcmp.{cne,sne}`, `ldle.d`,
+  `movcf2gr`, `fclass` and `flogb` are fixed. Checked against QEMU 8.2.2
+  (`qemu_differential::loongarch64{,_lsx,_lasx}`), the only reference for the vector extensions, whose
+  manual volume is not published; `vflogb` and mode 1 of `vldi` differ from it (`baseline.txt`). Not
+  changed: `fscaleb`, `crc*`, `dbar`, the exception flags of FCSR, and which NaN an instruction
+  passes on, which the emulator refuses to guess. Re-apply with
+  `scripts/sleigh/apply_loongarch_vector_operations.py`.
+- `s390x/s390x_{main,general,bfp,vector,hfpdec}.sinc` (not from Ghidra: see the provenance section):
+  storage-to-storage moves of every length, strings, packed and zoned digits, the vector facility and
+  the rounding and conversions of binary floating point are p-code with Fission's extended operations
+  (ADR 0036) instead of user operations. `VLM`/`VSTM` move every register, `POPCNT` reads M3 where the
+  encoding has it, base register 0 of a gather or scatter is no address, and the fused operations round
+  once. Checked against QEMU 8.2.2 (`qemu_differential::s390x{,_vx}`) and, where the two differ,
+  against SA22-7832-12. A storage move is a loop over its bytes, or for a length up to 32, and 40, 48,
+  56 and 64, moves of up to 8 bytes. Those read before they write, which is wrong only where the
+  operands overlap: it is known, and the loop taken, when both have the same base register, but not
+  when they have different ones. Interruptible instructions run to completion. Not changed:
+  `EX`/`EXRL`, quad precision, hexadecimal and decimal floating point, vector packed decimal, `CVB`,
+  `CVDG`, the forms new in z17, the privileged instructions, and the rounding mode of the FPC register
+  in arithmetic. Re-apply with `scripts/sleigh/apply_s390x_operations.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

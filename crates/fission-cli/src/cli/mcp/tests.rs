@@ -1033,6 +1033,77 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
     );
 }
 
+#[test]
+fn direct_supervision_prepares_child_and_wraps_contract_envelope() {
+    let mut command = std::process::Command::new("fission_cli");
+    command.env("FISSION_CONTRACT", "v1");
+    let nonce = ALL
+        .prepare_child("info", &mut command)
+        .expect("FissionTools supervises contract child directly");
+    assert_eq!(nonce.len(), 64);
+
+    let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("FISSION_CONTRACT")),
+        Some(&None),
+        "child must not re-enter supervisor via inherited FISSION_CONTRACT"
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new(crate::cli::contract::CHILD_ENV)),
+        Some(&Some(std::ffi::OsStr::new("1")))
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new(crate::cli::contract::RECORD_NONCE_ENV)),
+        Some(&Some(std::ffi::OsStr::new(nonce.as_str())))
+    );
+
+    let ok_status = std::process::Command::new("true").status().unwrap();
+    let argv = vec![
+        "info".to_string(),
+        "a.out".to_string(),
+        "--json".to_string(),
+    ];
+    let warning = format!(
+        "{}{nonce} {{\"code\":\"w1\",\"message\":\"heads up\"}}\n",
+        crate::cli::contract::WARNING_RECORD_PREFIX
+    );
+    let envelope = ALL
+        .wrap_child_output(
+            &argv,
+            Some(&nonce),
+            Some(ok_status),
+            r#"{"format":"ELF64"}"#,
+            &warning,
+            std::time::Duration::from_millis(12),
+        )
+        .expect("wrapped envelope");
+    assert_eq!(envelope["contract"], crate::cli::contract::CONTRACT_ID);
+    assert_eq!(envelope["command"], "info");
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["data"]["format"], "ELF64");
+    assert_eq!(envelope["warnings"][0]["code"], "w1");
+    assert_eq!(envelope["elapsed_ms"], 12);
+
+    let fail_status = std::process::Command::new("false").status().unwrap();
+    let err_line = format!(
+        "{}{nonce} {{\"code\":\"input_not_found\",\"message\":\"missing\"}}\n",
+        crate::cli::contract::ERROR_RECORD_PREFIX
+    );
+    let err_envelope = ALL
+        .wrap_child_output(
+            &argv,
+            Some(&nonce),
+            Some(fail_status),
+            "",
+            &err_line,
+            std::time::Duration::from_millis(3),
+        )
+        .expect("wrapped error envelope");
+    assert_eq!(err_envelope["ok"], false);
+    assert_eq!(err_envelope["error"]["code"], "input_not_found");
+    assert_eq!(err_envelope["error"]["message"], "missing");
+}
+
 /// The tools that run guest code, even in the emulator, or write a file:
 /// what `mcp --tools static` leaves out.
 const RUNS_OR_WRITES: [&str; 5] = ["verify", "call", "sandbox", "fuzz", "patch"];

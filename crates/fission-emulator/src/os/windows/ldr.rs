@@ -22,11 +22,13 @@
 //! unmodelled import does. A name that is not listed does not resolve, as on
 //! a Windows build that lacks it.
 
-use anyhow::Result;
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result};
 
 use crate::os::windows::imports::ImportTable;
 use crate::os::windows::peb_teb::{PEB_ADDR_32, PEB_ADDR_64};
-use crate::pcode::page_map::prot;
+use crate::pcode::page_map::{PageMap, prot};
 use crate::pcode::state::MachineState;
 
 /// Each DLL image gets this much address space; the export directory of the
@@ -44,17 +46,59 @@ struct DllSpec {
     exports: &'static [&'static str],
 }
 
+impl DllSpec {
+    fn preferred_base(&self, is_64bit: bool) -> u64 {
+        if is_64bit { self.base_64 } else { self.base_32 }
+    }
+
+    /// The export names in the order the image lists them: sorted by byte
+    /// value, without duplicates.
+    fn sorted_exports(&self) -> Vec<&'static str> {
+        let mut names = self.exports.to_vec();
+        names.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        names.dedup();
+        names
+    }
+}
+
 const NTDLL_64: u64 = 0x7FF8_A000_0000;
 const KERNEL32_64: u64 = 0x7FF8_9000_0000;
 const KERNELBASE_64: u64 = 0x7FF8_8000_0000;
+const USER32_64: u64 = 0x7FF8_7000_0000;
+const ADVAPI32_64: u64 = 0x7FF8_6000_0000;
+const WINMM_64: u64 = 0x7FF8_5000_0000;
+const GDI32_64: u64 = 0x7FF8_4000_0000;
+const OLE32_64: u64 = 0x7FF8_3000_0000;
+const SHLWAPI_64: u64 = 0x7FF8_2000_0000;
+const GDIPLUS_64: u64 = 0x7FF8_1000_0000;
+const WS2_32_64: u64 = 0x7FF8_0000_0000;
+const SHELL32_64: u64 = 0x7FF7_F000_0000;
+const OLEAUT32_64: u64 = 0x7FF7_E000_0000;
+const COMCTL32_64: u64 = 0x7FF7_D000_0000;
+const VERSION_64: u64 = 0x7FF7_C000_0000;
 const LDR_DATA_64: u64 = 0x7FF8_C000_0000;
 const NTDLL_32: u64 = 0x7700_0000;
 const KERNEL32_32: u64 = 0x7600_0000;
 const KERNELBASE_32: u64 = 0x7500_0000;
+// Programs and their own DLLs are linked low (0x0040_0000, 0x1000_0000,
+// 0x6xxx_xxxx); the synthetic system DLLs stay above that, as real ones do.
+const USER32_32: u64 = 0x74A0_0000;
+const ADVAPI32_32: u64 = 0x7490_0000;
+const WINMM_32: u64 = 0x7480_0000;
+const GDI32_32: u64 = 0x7470_0000;
+const OLE32_32: u64 = 0x7460_0000;
+const SHLWAPI_32: u64 = 0x7450_0000;
+const GDIPLUS_32: u64 = 0x7440_0000;
+const WS2_32_32: u64 = 0x7430_0000;
+const SHELL32_32: u64 = 0x7420_0000;
+const OLEAUT32_32: u64 = 0x7410_0000;
+const COMCTL32_32: u64 = 0x7400_0000;
+const VERSION_32: u64 = 0x73F0_0000;
 const LDR_DATA_32: u64 = 0x74F0_0000;
 
-/// Windows order after the executable: ntdll, kernel32, KernelBase.
-const DLLS: [DllSpec; 3] = [
+/// Windows order after the executable: ntdll, kernel32, KernelBase,
+/// followed by commonly loaded Win32 system DLLs.
+const DLLS: [DllSpec; 15] = [
     DllSpec {
         name: "ntdll.dll",
         base_64: NTDLL_64,
@@ -73,6 +117,78 @@ const DLLS: [DllSpec; 3] = [
         base_32: KERNELBASE_32,
         exports: KERNEL32_EXPORTS,
     },
+    DllSpec {
+        name: "user32.dll",
+        base_64: USER32_64,
+        base_32: USER32_32,
+        exports: USER32_EXPORTS,
+    },
+    DllSpec {
+        name: "advapi32.dll",
+        base_64: ADVAPI32_64,
+        base_32: ADVAPI32_32,
+        exports: ADVAPI32_EXPORTS,
+    },
+    DllSpec {
+        name: "winmm.dll",
+        base_64: WINMM_64,
+        base_32: WINMM_32,
+        exports: WINMM_EXPORTS,
+    },
+    DllSpec {
+        name: "gdi32.dll",
+        base_64: GDI32_64,
+        base_32: GDI32_32,
+        exports: GDI32_EXPORTS,
+    },
+    DllSpec {
+        name: "ole32.dll",
+        base_64: OLE32_64,
+        base_32: OLE32_32,
+        exports: OLE32_EXPORTS,
+    },
+    DllSpec {
+        name: "shlwapi.dll",
+        base_64: SHLWAPI_64,
+        base_32: SHLWAPI_32,
+        exports: SHLWAPI_EXPORTS,
+    },
+    DllSpec {
+        name: "gdiplus.dll",
+        base_64: GDIPLUS_64,
+        base_32: GDIPLUS_32,
+        exports: GDIPLUS_EXPORTS,
+    },
+    DllSpec {
+        name: "ws2_32.dll",
+        base_64: WS2_32_64,
+        base_32: WS2_32_32,
+        exports: WS2_32_EXPORTS,
+    },
+    DllSpec {
+        name: "shell32.dll",
+        base_64: SHELL32_64,
+        base_32: SHELL32_32,
+        exports: SHELL32_EXPORTS,
+    },
+    DllSpec {
+        name: "oleaut32.dll",
+        base_64: OLEAUT32_64,
+        base_32: OLEAUT32_32,
+        exports: OLEAUT32_EXPORTS,
+    },
+    DllSpec {
+        name: "comctl32.dll",
+        base_64: COMCTL32_64,
+        base_32: COMCTL32_32,
+        exports: COMCTL32_EXPORTS,
+    },
+    DllSpec {
+        name: "version.dll",
+        base_64: VERSION_64,
+        base_32: VERSION_32,
+        exports: VERSION_EXPORTS,
+    },
 ];
 
 /// `name` without a trailing `suffix`, compared ASCII case-insensitively.
@@ -85,30 +201,140 @@ pub(super) fn strip_suffix_ignore_ascii_case<'a>(name: &'a str, suffix: &str) ->
     tail.eq_ignore_ascii_case(suffix).then_some(stem)
 }
 
-/// Return the mapped PE image base for a DLL installed by [`install`], or
-/// `None` if the module is not mapped in guest memory.
-///
-/// Matches Windows loader lookup conventions: strips directory prefixes,
-/// compares ASCII case-insensitively, and accepts names without `.dll`.
-pub(super) fn module_base(name: &str, is_64bit: bool) -> Option<u64> {
+/// The synthetic DLL a guest names, matched the way the Windows loader does:
+/// directory prefixes stripped, ASCII case ignored, `.dll` optional.
+fn dll_named(name: &str) -> Option<&'static DllSpec> {
     let base = name.rsplit(['\\', '/']).next().unwrap_or(name).trim();
     if base.is_empty() {
         return None;
     }
     let stem = strip_suffix_ignore_ascii_case(base, ".dll").unwrap_or(base);
-    DLLS.iter()
-        .find(|spec| {
-            let spec_stem = strip_suffix_ignore_ascii_case(spec.name, ".dll").unwrap_or(spec.name);
-            stem.eq_ignore_ascii_case(spec_stem)
-        })
-        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+    DLLS.iter().find(|spec| {
+        let spec_stem = strip_suffix_ignore_ascii_case(spec.name, ".dll").unwrap_or(spec.name);
+        stem.eq_ignore_ascii_case(spec_stem)
+    })
 }
 
-/// Return the mapped module base that contains `address`, if any.
-pub(super) fn module_containing(address: u64, is_64bit: bool) -> Option<u64> {
-    DLLS.iter()
-        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
-        .find(|&base| address >= base && address < base.saturating_add(IMAGE_SPAN))
+/// The base a DLL is linked to, or `None` if it is not one of the synthetic
+/// DLLs. [`MappedDlls::base_of`] says where it was actually mapped.
+#[cfg(test)]
+pub(super) fn module_base(name: &str, is_64bit: bool) -> Option<u64> {
+    dll_named(name).map(|spec| spec.preferred_base(is_64bit))
+}
+
+/// Byte offset of `symbol`'s code stub from its DLL's base.
+fn export_stub_rva(spec: &DllSpec, symbol: &str, is_64bit: bool) -> Option<u64> {
+    let names = spec.sorted_exports();
+    let idx = names
+        .binary_search_by(|n| n.as_bytes().cmp(symbol.as_bytes()))
+        .ok()?;
+    Some(SECTION_RVA + (idx as u64) * stub_len(is_64bit))
+}
+
+fn stub_len(is_64bit: bool) -> u64 {
+    if is_64bit { 16 } else { 8 }
+}
+
+/// The first image-sized gap at or below `preferred`.
+fn free_image_slot(page_map: &PageMap, preferred: u64) -> Result<u64> {
+    std::iter::successors(Some(preferred), |base| base.checked_sub(IMAGE_SPAN))
+        .take(0x1000)
+        .find(|&base| page_map.range_is_free(base, IMAGE_SPAN))
+        .with_context(|| format!("no free address for a system DLL at or below {preferred:#x}"))
+}
+
+/// Where [`install`] put the synthetic system DLLs. A DLL whose linked base
+/// the process already occupies is mapped lower down, so lookups go through
+/// here rather than the preferred bases.
+#[derive(Debug, Clone, Default)]
+pub struct MappedDlls {
+    /// Linked base to mapped base, for the DLLs that had to move.
+    moved: BTreeMap<u64, u64>,
+    /// Export stub address to the trampoline it jumps to.
+    stubs: BTreeMap<u64, u64>,
+}
+
+impl MappedDlls {
+    fn base(&self, spec: &DllSpec, is_64bit: bool) -> u64 {
+        let preferred = spec.preferred_base(is_64bit);
+        self.moved.get(&preferred).copied().unwrap_or(preferred)
+    }
+
+    pub(super) fn base_of(&self, name: &str, is_64bit: bool) -> Option<u64> {
+        dll_named(name).map(|spec| self.base(spec, is_64bit))
+    }
+
+    /// The base of the DLL image that contains `address`, if any.
+    pub(super) fn containing(&self, address: u64, is_64bit: bool) -> Option<u64> {
+        DLLS.iter()
+            .map(|spec| self.base(spec, is_64bit))
+            .find(|&base| address >= base && address - base < IMAGE_SPAN)
+    }
+
+    /// The name of the DLL whose module handle is `base`.
+    pub(super) fn name_at(&self, base: u64, is_64bit: bool) -> Option<&'static str> {
+        DLLS.iter()
+            .find(|spec| self.base(spec, is_64bit) == base)
+            .map(|spec| spec.name)
+    }
+
+    /// The export stub address of `symbol` in the DLL called `name`.
+    pub(super) fn export_stub_address(
+        &self,
+        name: &str,
+        symbol: &str,
+        is_64bit: bool,
+    ) -> Option<u64> {
+        let spec = dll_named(name)?;
+        Some(self.base(spec, is_64bit) + export_stub_rva(spec, symbol, is_64bit)?)
+    }
+
+    pub(super) fn approx_bytes(&self) -> usize {
+        (self.moved.len() + self.stubs.len()) * 32
+    }
+
+    /// Point every IAT slot that still holds its trampoline at the matching
+    /// export stub inside the mapped DLL, and return the stubs' trampolines.
+    ///
+    /// Calling such a slot reaches the same HLE trampoline two instructions
+    /// later (`mov eax, magic; jmp eax`), while reading it as data (a packer
+    /// walking back from an API pointer to the DLL's `MZ` header) finds a PE
+    /// image. Only emulated unpacking needs this: everywhere else the extra
+    /// instructions and the clobbered `eax` would change what a run observes.
+    pub(super) fn redirect_iat(
+        &self,
+        state: &mut MachineState,
+        binary: &fission_loader::loader::LoadedBinary,
+        imports: &ImportTable,
+    ) -> Result<BTreeMap<u64, u64>> {
+        let inner = binary.inner();
+        let is_64bit = inner.is_64bit;
+        let ptr_size = if is_64bit { 8 } else { 4 };
+        let ram = state.ram_space();
+        let mut entries: Vec<_> = inner.iat_symbols.iter().collect();
+        entries.sort_by_key(|&(&addr, _)| addr);
+        for (&addr, full_name) in entries {
+            let Some(dll) = crate::os::windows::imports::import_dll(full_name) else {
+                continue;
+            };
+            let sym = crate::os::windows::imports::bare_api_name(full_name);
+            let Some(stub_va) = self.export_stub_address(dll, &sym, is_64bit) else {
+                continue;
+            };
+            let mut slot = [0u8; 8];
+            slot[..ptr_size].copy_from_slice(&state.read_space(ram, addr, ptr_size)?);
+            // A data import points into the CRT's data page, not at code.
+            if imports
+                .resolve(u64::from_le_bytes(slot))
+                .is_some_and(|held| held == sym)
+            {
+                // The loader's write, so page protection does not apply: an
+                // IAT usually sits in a read-only `.rdata`.
+                state.write_ram_unprotected(addr, &stub_va.to_le_bytes()[..ptr_size])?;
+            }
+        }
+        Ok(self.stubs.clone())
+    }
 }
 
 /// The Win32 half of what `hle.rs` models, plus the calls that anti-analysis
@@ -119,6 +345,8 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "CheckRemoteDebuggerPresent",
     "CloseHandle",
     "CreateEventA",
+    "CreateEventExA",
+    "CreateEventExW",
     "CreateEventW",
     "CreateFileA",
     "CreateFileW",
@@ -130,9 +358,11 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "CreateThread",
     "CreateToolhelp32Snapshot",
     "DebugBreak",
+    "DeleteCriticalSection",
     "DeleteFileA",
     "DeleteFileW",
     "DuplicateHandle",
+    "EnterCriticalSection",
     "ExitProcess",
     "ExitThread",
     "FindClose",
@@ -140,8 +370,14 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "FindFirstFileW",
     "FindNextFileA",
     "FindNextFileW",
+    "FlsAlloc",
+    "FlsFree",
+    "FlsGetValue",
+    "FlsSetValue",
     "FlushFileBuffers",
     "FreeConsole",
+    "FreeEnvironmentStringsA",
+    "FreeEnvironmentStringsW",
     "FreeLibrary",
     "GetACP",
     "GetCommandLineA",
@@ -156,6 +392,7 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "GetCurrentProcessId",
     "GetCurrentThread",
     "GetCurrentThreadId",
+    "GetEnvironmentStringsW",
     "GetEnvironmentVariableA",
     "GetEnvironmentVariableW",
     "GetExitCodeThread",
@@ -201,9 +438,17 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "HeapFree",
     "HeapReAlloc",
     "HeapSize",
+    "InitializeConditionVariable",
+    "InitializeCriticalSection",
+    "InitializeCriticalSectionAndSpinCount",
+    "InitializeCriticalSectionEx",
+    "InitializeSListHead",
+    "IsBadReadPtr",
+    "IsBadWritePtr",
     "IsDebuggerPresent",
     "IsProcessorFeaturePresent",
     "IsWow64Process",
+    "LeaveCriticalSection",
     "LoadLibraryA",
     "LoadLibraryExA",
     "LoadLibraryExW",
@@ -229,13 +474,17 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "ReadFile",
     "ReadProcessMemory",
     "ReleaseMutex",
+    "ResetEvent",
     "ResumeThread",
+    "SetConsoleCP",
     "SetConsoleCtrlHandler",
     "SetConsoleMode",
+    "SetConsoleOutputCP",
     "SetConsoleTextAttribute",
     "SetConsoleTitleA",
     "SetCurrentDirectoryA",
     "SetCurrentDirectoryW",
+    "SetEndOfFile",
     "SetEvent",
     "SetFilePointer",
     "SetFilePointerEx",
@@ -246,6 +495,7 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "SleepEx",
     "SuspendThread",
     "SwitchToThread",
+    "SystemTimeToFileTime",
     "TerminateProcess",
     "TlsAlloc",
     "TlsFree",
@@ -261,8 +511,11 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "VirtualQuery",
     "VirtualQueryEx",
     "WaitForMultipleObjects",
+    "WaitForMultipleObjectsEx",
     "WaitForSingleObject",
     "WaitForSingleObjectEx",
+    "WakeAllConditionVariable",
+    "WakeConditionVariable",
     "WideCharToMultiByte",
     "WriteConsoleA",
     "WriteConsoleW",
@@ -271,12 +524,64 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "lstrcatA",
     "lstrcmpA",
     "lstrcmpW",
+    "lstrcmpiA",
     "lstrcmpiW",
+    "lstrcpy",
     "lstrcpyA",
     "lstrcpynA",
     "lstrlenA",
     "lstrlenW",
 ];
+
+const USER32_EXPORTS: &[&str] = &[
+    "CharLowerA",
+    "CharLowerBuffA",
+    "CharUpperA",
+    "CharUpperBuffA",
+    "FindWindowA",
+    "FindWindowExA",
+    "FindWindowExW",
+    "FindWindowW",
+    "GetClassNameA",
+    "GetClassNameW",
+    "GetForegroundWindow",
+    "GetWindowTextA",
+    "GetWindowTextW",
+    "MessageBoxA",
+    "MessageBoxW",
+    "wsprintfA",
+    "wsprintfW",
+];
+
+const ADVAPI32_EXPORTS: &[&str] = &[
+    "RegCloseKey",
+    "RegOpenKeyA",
+    "RegOpenKeyExA",
+    "RegOpenKeyExW",
+    "RegOpenKeyW",
+    "RegQueryValueExA",
+    "RegQueryValueExW",
+];
+
+const WINMM_EXPORTS: &[&str] = &["timeGetTime"];
+
+const GDI32_EXPORTS: &[&str] = &["GetStockObject", "SelectObject", "DeleteObject"];
+
+const OLE32_EXPORTS: &[&str] = &["CoInitialize", "CoInitializeEx", "CoUninitialize"];
+
+const SHLWAPI_EXPORTS: &[&str] = &["PathFileExistsA", "PathFileExistsW", "PathRemoveFileSpecA"];
+
+const GDIPLUS_EXPORTS: &[&str] = &["GdiplusStartup", "GdiplusShutdown"];
+
+const WS2_32_EXPORTS: &[&str] = &["WSAStartup", "WSACleanup", "WSAGetLastError"];
+
+const SHELL32_EXPORTS: &[&str] = &["CommandLineToArgvW", "ShellExecuteA", "ShellExecuteW"];
+
+const OLEAUT32_EXPORTS: &[&str] = &["SysAllocString", "SysFreeString", "VariantInit"];
+
+const COMCTL32_EXPORTS: &[&str] = &["InitCommonControls", "InitCommonControlsEx"];
+
+const VERSION_EXPORTS: &[&str] = &["GetFileVersionInfoA", "GetFileVersionInfoSizeA"];
 
 const NTDLL_EXPORTS: &[&str] = &[
     "DbgBreakPoint",
@@ -395,7 +700,7 @@ fn build_dll_image(
     names.dedup_by(|a, b| a.0 == b.0);
     let count = names.len();
 
-    let stub_len = if is_64bit { 16 } else { 8 };
+    let stub_len = stub_len(is_64bit) as usize;
     let code_at = SECTION_RVA as usize;
     let dir_at = align(code_at + count * stub_len, 16);
     let funcs_at = dir_at + 40;
@@ -491,7 +796,8 @@ fn utf16le(text: &str) -> Vec<u8> {
 
 /// Install `PEB.Ldr` and the DLL images it lists. Call after the PEB exists
 /// and after the import table is patched: the export stubs take their
-/// trampolines from `imports`.
+/// trampolines from `imports`. Memory that is already mapped is never
+/// overwritten by a DLL image.
 pub fn install(
     state: &mut MachineState,
     is_64bit: bool,
@@ -500,7 +806,8 @@ pub fn install(
     entry_point: u64,
     exe_name: &str,
     imports: &mut ImportTable,
-) -> Result<()> {
+) -> Result<MappedDlls> {
+    let mut mapped = MappedDlls::default();
     let (ldr_at, peb_at) = if is_64bit {
         (LDR_DATA_64, PEB_ADDR_64)
     } else {
@@ -515,13 +822,22 @@ pub fn install(
     }];
 
     for spec in &DLLS {
-        let base = if is_64bit { spec.base_64 } else { spec.base_32 };
+        let preferred = spec.preferred_base(is_64bit);
+        let base = free_image_slot(&state.page_map, preferred)?;
+        if base != preferred {
+            mapped.moved.insert(preferred, base);
+        }
         let targets: Vec<u64> = spec
             .exports
             .iter()
             .map(|name| imports.alloc_stub(&format!("{}!{name}", spec.name)))
             .collect();
         let (image, _) = build_dll_image(spec, base, is_64bit, &targets);
+        for (name, &magic) in spec.exports.iter().zip(&targets) {
+            if let Some(rva) = export_stub_rva(spec, name, is_64bit) {
+                mapped.stubs.insert(base + rva, magic);
+            }
+        }
         state.page_map.map_region(
             base,
             IMAGE_SPAN,
@@ -562,7 +878,7 @@ pub fn install(
     };
     let entry_stride = 0x100u64;
     let entries_at = ldr_at + 0x100;
-    let strings_at = ldr_at + 0x1000;
+    let strings_at = entries_at + modules.len() as u64 * entry_stride;
 
     state.write_ram_unwatched(ldr_at, &ldr_len.to_le_bytes())?;
     state.write_ram_unwatched(ldr_at + 4, &[1])?; // Initialized
@@ -616,7 +932,11 @@ pub fn install(
     link_list(state, ldr_at + load_head, &load)?;
     link_list(state, ldr_at + mem_head, &memory)?;
     link_list(state, ldr_at + init_head, &init)?;
-    Ok(())
+    anyhow::ensure!(
+        string_cursor <= ldr_at + LDR_DATA_SPAN,
+        "module names outgrew the loader data"
+    );
+    Ok(mapped)
 }
 
 #[cfg(test)]
@@ -771,27 +1091,31 @@ mod tests {
 
     #[test]
     fn export_names_are_sorted_for_binary_search() {
-        for list in [KERNEL32_EXPORTS, NTDLL_EXPORTS] {
+        for spec in &DLLS {
             let mut seen = std::collections::HashSet::new();
-            for name in list {
-                assert!(seen.insert(*name), "duplicate export {name}");
+            for name in spec.exports {
+                assert!(
+                    seen.insert(*name),
+                    "duplicate export {name} in {}",
+                    spec.name
+                );
             }
-        }
-        let spec = &DLLS[1];
-        let targets = vec![0u64; spec.exports.len()];
-        let (image, (dir, _)) = build_dll_image(spec, KERNEL32_64, true, &targets);
-        let at = |off: usize| u32::from_le_bytes(image[off..off + 4].try_into().unwrap()) as usize;
-        let count = at(dir as usize + 24);
-        let names = at(dir as usize + 32);
-        let mut previous: Option<&[u8]> = None;
-        for i in 0..count {
-            let start = at(names + i * 4);
-            let end = start + image[start..].iter().position(|&b| b == 0).unwrap();
-            let name = &image[start..end];
-            if let Some(prev) = previous {
-                assert!(prev < name, "{:?} before {:?}", prev, name);
+            let targets = vec![0u64; spec.exports.len()];
+            let (image, (dir, _)) = build_dll_image(spec, spec.base_64, true, &targets);
+            let at =
+                |off: usize| u32::from_le_bytes(image[off..off + 4].try_into().unwrap()) as usize;
+            let count = at(dir as usize + 24);
+            let names = at(dir as usize + 32);
+            let mut previous: Option<&[u8]> = None;
+            for i in 0..count {
+                let start = at(names + i * 4);
+                let end = start + image[start..].iter().position(|&b| b == 0).unwrap();
+                let name = &image[start..end];
+                if let Some(prev) = previous {
+                    assert!(prev < name, "{}: {:?} before {:?}", spec.name, prev, name);
+                }
+                previous = Some(name);
             }
-            previous = Some(name);
         }
     }
 
@@ -807,15 +1131,118 @@ mod tests {
             module_base("c:/windows/syswow64/kernelbase.dll", false),
             Some(KERNELBASE_32)
         );
-        assert_eq!(module_base("user32.dll", true), None);
+        assert_eq!(module_base("user32.dll", true), Some(USER32_64));
+        assert_eq!(module_base("advapi32.dll", false), Some(ADVAPI32_32));
+        assert_eq!(module_base("gdi32.dll", false), Some(GDI32_32));
+        assert_eq!(module_base("ole32.dll", false), Some(OLE32_32));
+        assert_eq!(module_base("shlwapi.dll", false), Some(SHLWAPI_32));
+        assert_eq!(module_base("gdiplus.dll", false), Some(GDIPLUS_32));
+        assert_eq!(module_base("ws2_32.dll", false), Some(WS2_32_32));
+        assert_eq!(module_base("nonexistent_probe.dll", true), None);
         assert_eq!(module_base("", true), None);
         // A multi-byte name whose last four bytes split a character.
         assert_eq!(module_base("中文", true), None);
         assert_eq!(module_base("中文.dll", true), None);
+        let mapped = MappedDlls::default();
         assert_eq!(
-            module_containing(KERNEL32_64 + 0x3c, true),
+            mapped.containing(KERNEL32_64 + 0x3c, true),
             Some(KERNEL32_64)
         );
-        assert_eq!(module_containing(0x1000_0000, true), None);
+        assert_eq!(mapped.containing(0x1000_0000, true), None);
+    }
+
+    #[test]
+    fn export_stub_address_points_inside_mapped_pe_image() {
+        let (mut state, _) = installed(false);
+        let mapped = MappedDlls::default();
+        let stub = mapped
+            .export_stub_address("kernel32.dll", "lstrcpy", false)
+            .expect("lstrcpy stub");
+        assert!(stub >= KERNEL32_32 + SECTION_RVA && stub < KERNEL32_32 + IMAGE_SPAN);
+        let mz = read(&mut state, KERNEL32_32, 2);
+        assert_eq!(&mz, b"MZ");
+        let code = read(&mut state, stub, 7);
+        assert_eq!(code[0], 0xB8); // mov eax, imm32
+        assert_eq!(&code[5..7], &[0xFF, 0xE0]); // jmp eax
+        assert_eq!(
+            mapped.containing(stub, false),
+            Some(KERNEL32_32),
+            "stub belongs to kernel32"
+        );
+        assert_eq!(
+            mapped.export_stub_address("kernel32.dll", "NoSuchApi", false),
+            None
+        );
+    }
+
+    /// `(BaseDllName, DllBase)` for every record on the load-order list.
+    fn loaded_modules(state: &mut MachineState, is_64bit: bool) -> Vec<(String, u64)> {
+        let peb = if is_64bit { PEB_ADDR_64 } else { PEB_ADDR_32 };
+        let ldr = word(state, peb + if is_64bit { 0x18 } else { 0x0C }, is_64bit);
+        let head = ldr + if is_64bit { 0x10 } else { 0x0C };
+        let (dll_base, base_name, ptr) = if is_64bit {
+            (0x30, 0x58, 8)
+        } else {
+            (0x18, 0x2C, 4)
+        };
+        let mut link = word(state, head, is_64bit);
+        let mut modules = Vec::new();
+        while link != head && modules.len() < 64 {
+            let len = u16::from_le_bytes(read(state, link + base_name, 2).try_into().unwrap());
+            let buf = word(state, link + base_name + ptr, is_64bit);
+            let raw = read(state, buf, usize::from(len));
+            let name = String::from_utf16_lossy(
+                &raw.chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect::<Vec<_>>(),
+            );
+            modules.push((name, word(state, link + dll_base, is_64bit)));
+            link = word(state, link, is_64bit);
+        }
+        modules
+    }
+
+    #[test]
+    fn every_module_record_keeps_its_name() {
+        for is_64bit in [true, false] {
+            let (mut state, _) = installed(is_64bit);
+            let names: Vec<String> = loaded_modules(&mut state, is_64bit)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            let expected: Vec<&str> = std::iter::once("crackme.exe")
+                .chain(DLLS.iter().map(|spec| spec.name))
+                .collect();
+            assert_eq!(names, expected, "64-bit: {is_64bit}");
+        }
+    }
+
+    #[test]
+    fn a_dll_image_never_overwrites_memory_that_is_already_mapped() {
+        let mut state = MachineState::new();
+        initialize_peb_teb(&mut state, false).unwrap();
+        let taken = module_base("user32.dll", false).unwrap();
+        state
+            .page_map
+            .map_region(taken, 0x1000, prot::RW | prot::ANON, true);
+        state.write_ram_unwatched(taken, b"guest data").unwrap();
+        let mut imports = ImportTable::for_process(false);
+        install(
+            &mut state,
+            false,
+            0x40_0000,
+            0x6000,
+            0x40_1000,
+            "crackme.exe",
+            &mut imports,
+        )
+        .unwrap();
+        assert_eq!(read(&mut state, taken, 10), b"guest data");
+        let (_, moved) = loaded_modules(&mut state, false)
+            .into_iter()
+            .find(|(name, _)| name == "user32.dll")
+            .expect("user32 is still listed");
+        assert_ne!(moved, taken);
+        assert_eq!(read(&mut state, moved, 2), b"MZ");
     }
 }
