@@ -1247,11 +1247,21 @@ fn synthetic_linux_elf(code: &[u8], name: &str) -> LoadedBinary {
     binary
 }
 
+/// The function in the mini FKB generation with `operand` in its relocation
+/// slot. It is long enough outside that slot for its bytes to identify it.
+fn mini_function(operand: [u8; 4]) -> Vec<u8> {
+    [
+        &[0x55, 0x48, 0x89, 0xE5, 0xB8][..],
+        &operand,
+        &[0x83, 0xC0, 0x01].repeat(9),
+        &[0x5D, 0xC3],
+    ]
+    .concat()
+}
+
 #[test]
 fn fkb_knowledge_restores_an_unnamed_function() {
-    let code: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
     let binary = synthetic_linux_elf(&code, "fkb.bin");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-knowledge/tests/fixtures/mini-generation");
@@ -1302,9 +1312,7 @@ fn fkb_knowledge_restores_an_unnamed_function() {
 
 #[test]
 fn fkb_duplicate_function_address_uses_first_entry() {
-    let code: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
     let mut binary = synthetic_linux_elf(&code, "fkb-duplicate-address.bin");
     binary.functions = vec![
         FunctionInfo {
@@ -1331,9 +1339,7 @@ fn fkb_duplicate_function_address_uses_first_entry() {
 
 #[test]
 fn fkb_duplicate_address_first_entry_import_is_excluded_consistently() {
-    let code: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
     let mut binary = synthetic_linux_elf(&code, "fkb-import-first.bin");
     binary.functions = vec![
         FunctionInfo {
@@ -1362,9 +1368,7 @@ fn fkb_duplicate_address_first_entry_import_is_excluded_consistently() {
 
 #[test]
 fn fkb_knowledge_restores_linked_function_using_relocations() {
-    let linked: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x3C, 0x12, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let linked = mini_function([0x3C, 0x12, 0x00, 0x00]);
     let binary = synthetic_linux_elf(&linked, "fkb-linked.bin");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-knowledge/tests/fixtures/mini-generation");
@@ -1376,9 +1380,7 @@ fn fkb_knowledge_restores_linked_function_using_relocations() {
 
 #[test]
 fn fkb_and_legacy_functiondb_name_conflict_is_not_restored() {
-    let code: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
     let binary = synthetic_linux_elf(&code, "fkb-conflict.bin");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-knowledge/tests/fixtures/mini-generation");
