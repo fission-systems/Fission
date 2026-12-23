@@ -3822,6 +3822,14 @@ reason naming the unsupported format; <code>inconclusive</code> means the emulat
 but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the <code>unsupported</code> count alongside the <code>diverged</code> count.</p>
+<p>Every row also carries <code>undefined_reads</code>: the locals the pseudocode reads
+before anything assigns them, each with its <code>name</code>, the <code>address</code> of the first
+such read and its <code>reach</code> (<code>every_path</code>, or <code>some_paths</code> when only some paths
+into the read leave it unassigned). An empty array means none; <code>null</code> means
+the check gave no answer. It is a finding of its own and changes no tier
+outcome: such a function can still be <code>inconclusive</code> or <code>unsupported</code> in every
+tier. Address-taken locals and aggregates are not checked. A batch adds the
+totals to the stderr summary.</p>
 <p>The <code>concrete</code> tier compares the pre-structuring tree with the printed one on
 boundary inputs, and <code>symbolic</code> asks the solver to prove them equivalent for
 loop-free bodies; neither consults the machine code.</p>
