@@ -600,12 +600,11 @@ fn render_mlil_preview_with_binary_and_context_output(
     // Layout cleanup copies a join's tail into each arm of the branch above
     // it; a value the join merged per path is a select on that branch, which
     // every copy now sits under. Fold it to the arm's own value.
-    let mut body = body;
-    fission_midend_normalize::fold_branch_decided_selects(&mut body);
+    hir.body = body;
+    fission_midend_normalize::fold_branch_decided_selects(&mut hir);
     // Last, once every guard sits with its comparison and no rule that moves
     // a `!` into a comparison runs again: restate float predicates without
     // `__isnan` where an operator has the same NaN behaviour.
-    hir.body = body;
     fission_midend_normalize::fold_unordered_predicates(&mut hir);
     // Normalize states each widening cast's extension against the binding
     // types it ends with. The copy propagation and call-site typing above run
