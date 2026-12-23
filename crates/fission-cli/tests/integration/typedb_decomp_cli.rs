@@ -7,10 +7,19 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn cli(args: &[&str]) -> Output {
+    cli_with_env(args, &[])
+}
+
+fn cli_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(args)
         .env_remove("FISSION_CONTRACT")
         .env_remove("FISSION_SIGNATURE_PATH")
+        .env_remove("FISSION_FKB_GENERATION")
+        .env_remove("FISSION_FKB_IMAGE_ROOT")
+        .env_remove("FISSION_KNOWLEDGE_PROVENANCE")
+        .env_remove("FISSION_KNOWLEDGE_PROVENANCE_LEGACY")
+        .envs(envs.iter().copied())
         .output()
         .expect("run fission_cli")
 }
@@ -205,5 +214,278 @@ fn decomp_uses_typedb_prototypes_and_struct_field_hints() {
     assert!(
         code.contains("head->next") && code.contains("next;") && code.contains("value;"),
         "TypeDB struct field hints not applied:\n{code}"
+    );
+    assert!(
+        body[0].get("knowledge_provenance").is_none(),
+        "legacy-only run must keep the existing JSON shape"
+    );
+
+    // FreshBench's legacy/FKB ablation opts in to legacy provenance records
+    // without changing the decompiled code or the default JSON shape.
+    let opt_in = cli_with_env(
+        &[
+            "--resource-root",
+            &root_arg,
+            "--no-db",
+            "decomp",
+            &fixture_arg,
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        &[("FISSION_KNOWLEDGE_PROVENANCE_LEGACY", "1")],
+    );
+    assert_eq!(opt_in.status.code(), Some(0), "{opt_in:?}");
+    let opt_in_body = json(&opt_in);
+    assert_eq!(opt_in_body[0]["code"], body[0]["code"]);
+    let records = opt_in_body[0]["knowledge_provenance"]
+        .as_array()
+        .expect("legacy provenance opt-in emits knowledge_provenance");
+    let find = |kind: &str, status: &str, name: &str, source: &str| {
+        records
+            .iter()
+            .find(|record| {
+                record["kind"] == kind
+                    && record["status"] == status
+                    && record["name"] == name
+                    && record["source"] == source
+            })
+            .unwrap_or_else(|| panic!("missing {kind}/{status}/{name}/{source}: {records:?}"))
+    };
+    let name = find("function_name", "applied", "list_len", "legacy_functiondb");
+    assert_eq!(name["location"], "function_name");
+    let prototype = find("prototype", "applied", "list_len", "legacy_typedb");
+    assert!(
+        prototype["applications"]
+            .as_array()
+            .is_some_and(|sites| !sites.is_empty()),
+        "legacy prototype application sites missing: {prototype}"
+    );
+    let fields = find("struct_fields", "applied", "node", "legacy_typedb");
+    assert!(
+        fields["applications"]
+            .as_array()
+            .is_some_and(|sites| !sites.is_empty()),
+        "legacy struct application sites missing: {fields}"
+    );
+    assert!(prototype.get("provenance").is_none());
+}
+
+/// Same `list_len` fixture and expected reconstruction as the legacy TypeDB
+/// test, but sourced from an FKB generation directory via
+/// `FISSION_FKB_GENERATION` with no legacy databases installed.
+#[test]
+fn decomp_uses_fkb_prototypes_and_struct_field_hints() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ground_truth_fixture_linux.elf");
+    let generation =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fkb-list-len-generation");
+    assert!(generation.join("generation.json").is_file());
+    let root = fission_util::tempdir::tempdir().expect("temp root");
+    let root_arg = root.path().to_string_lossy().into_owned();
+    let fixture_arg = fixture.to_string_lossy().into_owned();
+    let generation_arg = generation.to_string_lossy().into_owned();
+
+    let output = cli_with_env(
+        &[
+            "--resource-root",
+            &root_arg,
+            "--no-db",
+            "decomp",
+            &fixture_arg,
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        &[("FISSION_FKB_GENERATION", &generation_arg)],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let body = json(&output);
+    let code = body[0]["code"].as_str().expect("decompiled code");
+    assert!(
+        code.contains("int list_len(const struct node* head)"),
+        "FKB prototype not applied:\n{code}"
+    );
+    assert!(
+        code.contains("head->next") && code.contains("next;") && code.contains("value;"),
+        "FKB struct field hints not applied:\n{code}"
+    );
+
+    let records = body[0]["knowledge_provenance"]
+        .as_array()
+        .expect("FKB run emits knowledge_provenance");
+    let find = |kind: &str, status: &str, name: &str| {
+        records
+            .iter()
+            .find(|record| {
+                record["kind"] == kind && record["status"] == status && record["name"] == name
+            })
+            .unwrap_or_else(|| panic!("missing {kind}/{status}/{name} record: {records:?}"))
+    };
+    for (kind, name) in [
+        ("function_name", "list_len"),
+        ("prototype", "list_len"),
+        ("struct_fields", "node"),
+    ] {
+        let candidate = find(kind, "candidate", name);
+        assert_eq!(candidate["source"], "fkb");
+        assert!(candidate.get("provenance").is_some());
+    }
+    let prototype = find("prototype", "applied", "list_len");
+    assert_eq!(prototype["location"], "function_signature");
+    let provenance = &prototype["provenance"];
+    assert!(
+        provenance["generation_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("phase1/mini/"))
+    );
+    assert_eq!(
+        provenance["generation_manifest_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(
+        provenance["entity_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("typelayout:")
+    );
+    assert_eq!(provenance["claims"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        provenance["claims"][0]["claim_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(
+        provenance["claims"][0]["record_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(!provenance["evidence_refs"].as_array().unwrap().is_empty());
+    assert!(
+        !provenance["attestation_refs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!provenance["target_context"].as_array().unwrap().is_empty());
+    assert_eq!(provenance["trust"]["verification"], "tested");
+    assert_eq!(provenance["trust"]["consumer_policy"], "strong_hint");
+    assert!(
+        prototype["structural_provenance"]["entity_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("typedef:"))
+    );
+
+    let struct_fields = find("struct_fields", "applied", "node");
+    assert_eq!(struct_fields["location"], "struct_fields:node");
+    assert!(
+        struct_fields["provenance"]["claims"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    );
+    assert!(
+        struct_fields["structural_provenance"]["claims"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    );
+
+    // Provenance collection is observational: disabling it must not change
+    // the decompiled code, and must omit the new JSON field.
+    let disabled = cli_with_env(
+        &[
+            "--resource-root",
+            &root_arg,
+            "--no-db",
+            "decomp",
+            &fixture_arg,
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        &[
+            ("FISSION_FKB_GENERATION", &generation_arg),
+            ("FISSION_KNOWLEDGE_PROVENANCE", "0"),
+        ],
+    );
+    assert_eq!(disabled.status.code(), Some(0), "{disabled:?}");
+    let disabled_body = json(&disabled);
+    assert_eq!(disabled_body[0]["code"], body[0]["code"]);
+    assert!(disabled_body[0].get("knowledge_provenance").is_none());
+}
+
+/// The answer for `list_len` in the ground-truth fixture, with no knowledge
+/// but the FKB that `envs` names.
+fn decomp_list_len(envs: &[(&str, &str)]) -> Output {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ground_truth_fixture_linux.elf");
+    let root = fission_util::tempdir::tempdir().expect("temp root");
+    cli_with_env(
+        &[
+            "--resource-root",
+            &root.path().to_string_lossy(),
+            "--no-db",
+            "decomp",
+            &fixture.to_string_lossy(),
+            "--addr",
+            "0x2014b0",
+            "--json",
+        ],
+        envs,
+    )
+}
+
+#[test]
+fn decomp_answers_the_same_from_an_fpk3_image() {
+    let generation =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fkb-list-len-generation");
+    let image = fission_kb::fpk3::writer::write_generation(&generation, &Default::default())
+        .expect("image of the test generation");
+    let directory = fission_util::tempdir::tempdir().expect("temp image");
+    let path = directory.path().join("list-len.fpk3");
+    std::fs::write(&path, &image.bytes).expect("write the image");
+    let (path, root) = (path.to_string_lossy(), hex(&image.root_sha256));
+    let answer = |envs: &[(&str, &str)]| {
+        let output = decomp_list_len(envs);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let answer = json(&output)[0].clone();
+        (
+            answer["code"].clone(),
+            answer["knowledge_provenance"].clone(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+
+    let expected = answer(&[("FISSION_FKB_GENERATION", &generation.to_string_lossy())]);
+    assert!(expected.0.as_str().unwrap().contains("struct node* head"));
+    assert!(!expected.1.as_array().unwrap().is_empty());
+    let pinned = answer(&[
+        ("FISSION_FKB_GENERATION", &path),
+        ("FISSION_FKB_IMAGE_ROOT", &root),
+    ]);
+    assert_eq!((&pinned.0, &pinned.1), (&expected.0, &expected.1));
+    let unpinned = answer(&[("FISSION_FKB_GENERATION", &path)]);
+    assert_eq!((&unpinned.0, &unpinned.1), (&expected.0, &expected.1));
+
+    // An image with another root gives no knowledge, and the user hears why.
+    let refused = answer(&[
+        ("FISSION_FKB_GENERATION", &path),
+        ("FISSION_FKB_IMAGE_ROOT", &"0".repeat(64)),
+    ]);
+    assert!(!refused.0.as_str().unwrap().contains("struct node* head"));
+    assert!(
+        refused.2.contains("Ignoring the knowledge base"),
+        "{}",
+        refused.2
     );
 }

@@ -52,8 +52,8 @@ pub fn absent(what: &str) {
 /// absent ([`absent`]).
 ///
 /// FID is an external input since it left the repository (ADR 0022): it is
-/// installed by `scripts/install-resources.sh` / `.ps1`, which CI runs in
-/// `setup-utils` before setting [`REQUIRE_ENV`].
+/// an optional resource installed by `scripts/install-resources.sh fid` /
+/// `.ps1 fid`, which CI runs in `setup-utils` before setting [`REQUIRE_ENV`].
 #[must_use]
 pub fn installed_fid_dir() -> Option<std::path::PathBuf> {
     let found = crate::PATHS.fid_dir.clone().filter(|dir| {
@@ -64,7 +64,7 @@ pub fn installed_fid_dir() -> Option<std::path::PathBuf> {
         })
     });
     if found.is_none() {
-        absent("the FID databases (install them with scripts/install-resources.sh)");
+        absent("the FID databases (install them with scripts/install-resources.sh fid)");
     }
     found
 }

@@ -24,16 +24,16 @@ slow-timeout = { period = "120s", terminate-after = 2 }
 filter = "package(fission-sleigh) & test(=decode_differential::decoders_agree)"
 slow-timeout = { period = "300s", terminate-after = 4 }
 
-# Start the longest tests first. A part of the CI run finished its 2,217
-# tests in 242 s, with a 98 s test scheduled 2,216th: its tail was the
-# part's tail. Started first, a long test overlaps the short tests instead.
-# (Durations from run 47136457905: 66 s and 68 s for the two below.)
+# The fission-solver proofs of the signed division and remainder rules
+# (fission-midend-normalize, tests/integration/invariants.rs) take 31 s and
+# 30 s locally as single tests, 79 s on a pull-request runner, and passed
+# 120 s twice in the merge queue. They are split by width; start them first
+# (started last, a long test is the tail of the whole run) and give each part
+# 240 s.
 [[profile.default.overrides]]
-filter = """
-(package(fission-cli) & test(=quotient_cli::a_declared_region_is_reported_with_its_slots))
-| (package(fission-quotient) & test(=a_table_behind_a_context_pointer_is_a_region_read_by_index))
-"""
+filter = "package(fission-midend-normalize) & test(/^invariants::div_mod_signed_/)"
 priority = 100
+slow-timeout = { period = "120s", terminate-after = 2 }
 
 # CI runs select this profile (NEXTEST_PROFILE=ci in reusable-run-tests.yml):
 # the default profile plus a JUnit report at target/nextest/ci/junit.xml.

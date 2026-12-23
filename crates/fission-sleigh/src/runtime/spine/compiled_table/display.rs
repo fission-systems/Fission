@@ -137,6 +137,9 @@ struct TemplateFlowFacts {
     /// Some branch targets `inst_next`: the instruction can skip the rest of
     /// its own semantics and fall through.
     branches_to_fall_through: bool,
+    /// Some constructor in the tree emits a `CALL`/`CALLIND` op, even if a
+    /// guarded `RETURN` also makes `Return` the stronger flow op.
+    has_call: bool,
 }
 
 fn template_flow(state: &RuntimeConstructState) -> TemplateFlow {
@@ -146,6 +149,14 @@ fn template_flow(state: &RuntimeConstructState) -> TemplateFlow {
         // through: ARM `addls pc, pc, r0, lsl #2` / `ldrls pc, [...]` switch
         // dispatch, a predicated `b`, x86 `rep movs` re-running itself.
         TemplateFlow::Jump if facts.branches_to_fall_through => TemplateFlow::ConditionalJump,
+        // SPARC spells a call as `call target; if (didrestore == 0) goto
+        // inst_next; return [o7]`: a normal call falls through to the next
+        // instruction after its delay slot, and only a delay slot that
+        // overwrote o7 turns it into a call/return. It is still a call
+        // instruction, not an unconditional return.
+        TemplateFlow::Return if facts.has_call && facts.branches_to_fall_through => {
+            TemplateFlow::Call
+        }
         flow => flow,
     }
 }
@@ -189,6 +200,7 @@ fn template_flow_facts(state: &RuntimeConstructState) -> TemplateFlowFacts {
     let mut facts = TemplateFlowFacts {
         flow: TemplateFlow::None,
         branches_to_fall_through: false,
+        has_call: false,
     };
     for op in &state.constructor_template.ops {
         if branches_to_fall_through(op) {
@@ -205,6 +217,9 @@ fn template_flow_facts(state: &RuntimeConstructState) -> TemplateFlowFacts {
             CompiledOpTplOpcode::Branch | CompiledOpTplOpcode::BranchInd => TemplateFlow::Jump,
             _ => continue,
         };
+        if candidate == TemplateFlow::Call {
+            facts.has_call = true;
+        }
         facts.flow = facts.flow.max(candidate);
     }
     for child in state
@@ -215,6 +230,7 @@ fn template_flow_facts(state: &RuntimeConstructState) -> TemplateFlowFacts {
         let child = template_flow_facts(child);
         facts.flow = facts.flow.max(child.flow);
         facts.branches_to_fall_through |= child.branches_to_fall_through;
+        facts.has_call |= child.has_call;
     }
     facts
 }
@@ -1466,6 +1482,7 @@ mod tests {
             exported_handle: None,
             context_register: Default::default(),
             context_known_mask: Default::default(),
+            context_commit_values: Vec::new(),
             absolute_offset: 0,
             relative_length: 0,
             length: 0,

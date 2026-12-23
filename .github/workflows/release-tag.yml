@@ -48,9 +48,9 @@ jobs:
             const target = manual ? (process.env.INPUT_REF.trim() || "main") : context.ref;
             const { data: commit } = await github.rest.repos.getCommit({ ...repo, ref: target });
             const sha = commit.sha;
-            const readAtSha = async (path) => {
+            const readAtSha = async (path, ref = sha) => {
               try {
-                const { data } = await github.rest.repos.getContent({ ...repo, path, ref: sha });
+                const { data } = await github.rest.repos.getContent({ ...repo, path, ref });
                 return Buffer.from(data.content, data.encoding).toString("utf8");
               } catch (error) {
                 if (error.status === 404) return null;
@@ -114,7 +114,21 @@ jobs:
               (membersList ? [...membersList[1].matchAll(/"([^"]+)"/g)] : [])
                 .map(m => `${m[1].replace(/\/+$/, "")}/Cargo.toml`),
             );
+            // Only the reviewed scalar source digest can change with the
+            // version bump. Keep all statements, targets and policy bytes.
+            const lock = "formal/registry/review.json";
+            if (drift.files?.some(f => f.filename === lock)) {
+              const before = await readAtSha(lock, record.candidate_sha);
+              const after = await readAtSha(lock);
+              const digest = JSON.parse(after)?.source_sha256;
+              const field = /"source_sha256": "[a-f0-9]{64}"/;
+              if (!before || !/^[a-f0-9]{64}$/.test(digest) ||
+                  before.replace(field, `"source_sha256": "${digest}"`) !== after) {
+                throw Error("The release changed the formal review beyond its source digest.");
+              }
+            }
             const releaseFile = f =>
+              f === lock ||
               ["Cargo.lock", "mkdocs.yml", ".github/release-candidate.json"].includes(f) ||
               memberManifests.has(f) ||
               /^docs\/changelog\/[^/]+\.md$/.test(f);
@@ -177,6 +191,16 @@ jobs:
       source_sha: ${{ needs.verify-gates.outputs.sha }}
       version: ${{ needs.verify-gates.outputs.tag }}
 
+  # Observational until qualification criteria are reviewed. No publication credentials.
+  formal-observation:
+    needs: [verify-gates, package]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/formal.yml
+    with:
+      source_sha: ${{ needs.verify-gates.outputs.sha }}
+      release_tag: ${{ needs.verify-gates.outputs.tag }}
+
   publish:
     name: Attest and publish verified artifacts
     needs: [verify-gates, release-e2e, package]
@@ -218,9 +242,21 @@ jobs:
             "$work/fission-x86_64-unknown-linux-gnu/bin/fission_cli" resources status --json) \
             | python3 scripts/release/check_identity.py status --tag "$TAG" --sha "$SHA" --version "$version"
       - name: Attest the verified archives, CLI and manifests
+        id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: "dist/*"
+      # The same attestation, as a release asset: `gh attestation verify
+      # <asset> --bundle fission-<tag>.sigstore.json` then works offline, and
+      # tools that read release assets (OpenSSF Scorecard) see the provenance.
+      # It is not in SHA256SUMS: it attests the files SHA256SUMS lists.
+      - name: Attach the attestation bundle
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE"
+          cp "$BUNDLE" "dist/fission-${TAG}.sigstore.json"
       - name: Create or verify tag and populate draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -258,7 +294,7 @@ jobs:
       # (the attached release.json) to hand the release to the other
       # repositories. It never gates or reorders the release.
       - name: Release identity for downstream targets
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-identity
           path: dist/release.json

@@ -14,16 +14,15 @@
 mod case;
 mod corpus;
 mod csource;
-mod json;
 mod mutate;
 mod pipeline;
-mod process;
+pub(crate) mod process;
 mod report;
 mod sandbox;
 mod tools;
 
+use crate::json::{self, Json};
 use case::{Arch, CaseSpec, Compiler, Opt, Profile, Verdict};
-use json::Json;
 use pipeline::{CaseResult, Settings, Source};
 use sandbox::{Limits, Sandbox};
 use std::collections::{BTreeMap, BTreeSet};

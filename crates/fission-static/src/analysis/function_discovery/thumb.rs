@@ -85,15 +85,19 @@ mod tests {
     use fission_sleigh::runtime::RuntimeSleighFrontend;
 
     fn arm32_image(entry_point: u64) -> LoadedBinary {
+        arm32_image_with_variant(entry_point, "v8")
+    }
+
+    fn arm32_image_with_variant(entry_point: u64, variant: &str) -> LoadedBinary {
         LoadedBinaryBuilder::new("unit.bin".to_string(), DataBuffer::Heap(vec![0; 0x100]))
             .format("ELF")
             .entry_point(entry_point)
-            .arch_spec("ARM:LE:32:v8")
+            .arch_spec(&format!("ARM:LE:32:{variant}"))
             .architecture(ArchitectureDescriptor {
                 processor: "ARM".to_string(),
                 endian: "little".to_string(),
                 bitness: 32,
-                variant: "v8".to_string(),
+                variant: variant.to_string(),
                 abi: None,
                 raw_machine: "EM_ARM".to_string(),
             })
@@ -105,13 +109,13 @@ mod tests {
     fn an_even_address_in_a_thumb_image_still_lifts_as_thumb() {
         let frontend = RuntimeSleighFrontend::new_for_language("ARM8_le").expect("ARM8 runtime");
 
-        // A stripped Cortex-M image: the entry keeps the ABI's bit-0 marker,
-        // every other address lost it with the symbols. Passing `None` is
+        // An explicitly selected M-profile image: every address is Thumb
+        // even without a symbol's mode bit. Passing `None` is
         // what every even address produces, and the answer must still be
         // Thumb -- `raw-pcode`, `similar`, and the decomp fact cache each
         // stopped here and lifted ARM over Thumb bytes, failing to decode the
         // very addresses `list` had just printed.
-        let thumb = arm32_image(0x4429);
+        let thumb = arm32_image_with_variant(0x4429, "v8-m");
         assert!(thumb.executes_thumb());
         assert!(decode_context_for_address(&thumb, &frontend, 0, None).is_some());
 
@@ -134,8 +138,19 @@ mod tests {
         );
         assert_eq!(decided_low_bit_mode(&arm, &frontend, 0x4802, None), None);
 
-        // A Thumb image decides Thumb everywhere.
-        let thumb = arm32_image(0x4429);
+        // An odd entry is only evidence for that entry.
+        let mixed_entry = arm32_image(0x4429);
+        assert_eq!(
+            decided_low_bit_mode(&mixed_entry, &frontend, 0x4428, None),
+            Some(true)
+        );
+        assert_eq!(
+            decided_low_bit_mode(&mixed_entry, &frontend, 0x4800, None),
+            None
+        );
+
+        // An explicitly selected M-profile image decides Thumb everywhere.
+        let thumb = arm32_image_with_variant(0x4429, "v8-m");
         assert_eq!(
             decided_low_bit_mode(&thumb, &frontend, 0x4800, None),
             Some(true)

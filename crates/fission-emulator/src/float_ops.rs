@@ -185,8 +185,18 @@ pub fn float_unop_bits(
 ) -> Option<u128> {
     if op == FloatUnOp::Int2Float {
         let fo = Format::from_size(out_size)?;
-        let i = sign_extend_u64(a as u64, in_size);
-        return Some(softfloat::int_to_float(fo, i));
+        if in_size <= 8 {
+            let i = sign_extend_u64(a as u64, in_size);
+            return Some(softfloat::int_to_float(fo, i));
+        }
+        let bits = in_size.saturating_mul(8).min(128);
+        let value = if bits >= 128 {
+            a as i128
+        } else {
+            let shift = 128 - bits;
+            ((a << shift) as i128) >> shift
+        };
+        return Some(softfloat::int128_to_float(fo, value));
     }
     let fi = Format::from_size(in_size)?;
     Some(match op {

@@ -760,6 +760,9 @@ fn replay_costs_on_the_optimizer_corpus() {
     let cache = ReplayCache {
         dir: cache_dir.path().to_path_buf(),
     };
+    for (kernel, identity) in &ids {
+        eprintln!("FVI kernel {kernel:?} {}", identity.sha256);
+    }
     let profiles = [
         ReplayProfile::lean(),
         ReplayProfile::independent(),
@@ -778,6 +781,10 @@ fn replay_costs_on_the_optimizer_corpus() {
                 &solution,
                 &policy(profile.clone()),
                 None,
+            );
+            eprintln!(
+                "FVI replay {} {} {:?}",
+                profile.name, manifest.statement_digest, report.assurance
             );
             times
                 .entry(profile.name)

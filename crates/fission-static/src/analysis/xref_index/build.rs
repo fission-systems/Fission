@@ -150,6 +150,7 @@ fn xref_layer_snake(layer: XrefSourceLayer) -> &'static str {
         XrefSourceLayer::SymbolTable => "symbol_table",
         XrefSourceLayer::Disassembly => "disassembly",
         XrefSourceLayer::Pcode => "pcode",
+        XrefSourceLayer::JumpTable => "jump_table",
         XrefSourceLayer::StaticAnalyzer => "static_analyzer",
         XrefSourceLayer::DebugInfo => "debug_info",
         XrefSourceLayer::Manual => "manual",
@@ -210,7 +211,7 @@ impl XrefIndex {
         };
 
         let mut kind_counts = [0usize; 11];
-        let mut layer_counts = [0usize; 8];
+        let mut layer_counts = [0usize; 9];
 
         for r in &self.refs {
             let kind_idx = match r.kind {
@@ -267,6 +268,7 @@ impl XrefIndex {
                 XrefSourceLayer::StaticAnalyzer => 5,
                 XrefSourceLayer::DebugInfo => 6,
                 XrefSourceLayer::Manual => 7,
+                XrefSourceLayer::JumpTable => 8,
             };
             layer_counts[layer_idx] += 1;
         }
@@ -284,7 +286,7 @@ impl XrefIndex {
             "relocation",
             "unknown",
         ];
-        const LAYER_NAMES: [&str; 8] = [
+        const LAYER_NAMES: [&str; 9] = [
             "loader",
             "relocation",
             "symbol_table",
@@ -293,6 +295,7 @@ impl XrefIndex {
             "static_analyzer",
             "debug_info",
             "manual",
+            "jump_table",
         ];
         for (name, count) in KIND_NAMES.into_iter().zip(kind_counts) {
             if count > 0 {
@@ -432,6 +435,39 @@ pub(crate) fn sorted_function_ranges(functions: &[FunctionInfo]) -> Vec<(u64, u6
     let mut ranges: Vec<(u64, u64)> = functions.iter().map(|f| (f.address, f.size)).collect();
     ranges.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
     ranges.dedup_by(|a, b| a.0 == b.0);
+    ranges
+}
+
+/// Like [`sorted_function_ranges`], but a function whose size is unknown (0)
+/// gets an explicit extent that stops at the next function entry **and** at
+/// the end of the section holding its entry. Without the section bound a
+/// size-0 symbol such as `_init` swallows the following `.plt` stubs and every
+/// call to one is attributed to it.
+pub(crate) fn sorted_function_ranges_in_sections(binary: &LoadedBinary) -> Vec<(u64, u64)> {
+    let mut ranges = sorted_function_ranges(&binary.functions);
+    for i in 0..ranges.len() {
+        let (addr, size) = ranges[i];
+        if size != 0 {
+            continue;
+        }
+        let Some(section_end) = binary
+            .sections
+            .iter()
+            .filter(|s| addr >= s.virtual_address)
+            .filter_map(|s| {
+                let end = s.virtual_address.saturating_add(s.virtual_size);
+                (addr < end).then_some(end)
+            })
+            .min()
+        else {
+            continue;
+        };
+        let mut end = section_end;
+        if let Some(&(next, _)) = ranges.get(i + 1) {
+            end = end.min(next);
+        }
+        ranges[i].1 = end.saturating_sub(addr);
+    }
     ranges
 }
 
@@ -893,7 +929,14 @@ pub fn build_xref_index_with_options(
         push_disassembly_layer(&mut b, binary, &db);
         coverage.records_emitted = b.pending_layer_count(XrefSourceLayer::Disassembly);
         b.push_layer_coverage(coverage);
+        let jump_table_coverage = super::jump_table::push_jump_table_layer(&mut b, binary);
+        b.push_layer_coverage(jump_table_coverage);
     } else {
+        b.push_layer_coverage(XrefLayerCoverage::not_requested(
+            XrefAnalysisLayer::JumpTable,
+            "case targets of table-driven dispatches in discovered non-import functions",
+            XrefCoverageUnit::DiscoveredFunction,
+        ));
         b.push_layer_coverage(XrefLayerCoverage::not_requested(
             XrefAnalysisLayer::Disassembly,
             "file-backed executable sections and pointer-sized slots in readable non-executable sections",

@@ -218,12 +218,12 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(super) fn infer_branch_target_address_one_step(&self, vn: &Varnode) -> Option<u64> {
-        if let Some(addr) = branch_target_address(vn) {
+        if let Some(addr) = self.branch_target_address(vn) {
             return Some(addr);
         }
 
         let peeled = self.peel_passthrough_varnode(vn);
-        if let Some(addr) = branch_target_address(&peeled) {
+        if let Some(addr) = self.branch_target_address(&peeled) {
             return Some(addr);
         }
 
@@ -234,6 +234,78 @@ impl<'a> PreviewBuilder<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The value `vn` holds where `use_site` reads it, when the operations
+    /// that compute it start from constants alone. RISC-V's `tail f` is
+    /// `auipc t1, hi; jr lo(t1)`, which lifts to `((hi << 12) + pc + lo) & ~1`:
+    /// an indirect branch only in form. MIPS `jr ra` builds the mask that
+    /// clears its ISA-mode bit as `t = -2` before `t & ra`. Each step reads
+    /// the one definition that reaches its use and writes exactly that
+    /// varnode; a load, a value with several reaching writes, any other
+    /// operation, or a chain deeper than eight steps is unknown.
+    pub(in crate::midend::builder) fn constant_value_at(
+        &self,
+        vn: &Varnode,
+        use_site: LoweringSite,
+    ) -> Option<u64> {
+        self.fold_constant_value(vn, use_site, 8)
+    }
+
+    fn fold_constant_value(
+        &self,
+        vn: &Varnode,
+        use_site: LoweringSite,
+        depth: usize,
+    ) -> Option<u64> {
+        fn width_mask(size: u32) -> u64 {
+            match size.checked_mul(8) {
+                Some(bits @ 1..=63) => (1_u64 << bits) - 1,
+                _ => u64::MAX,
+            }
+        }
+        if let Some(value) = fission_pcode_ir::block_cfg::const_offset(vn) {
+            return Some(value as u64 & width_mask(vn.size));
+        }
+        let depth = depth.checked_sub(1)?;
+        let (site, op) = self.lookup_def_site_at(vn, Some(use_site))?;
+        let output = op.output.as_ref()?;
+        if output.space_id != vn.space_id || output.offset != vn.offset || output.size != vn.size {
+            return None;
+        }
+        let input = |index: usize| {
+            op.inputs
+                .get(index)
+                .and_then(|input| self.fold_constant_value(input, site, depth))
+        };
+        let shift = |value: u64, amount: u64, left: bool| match (amount < 64, left) {
+            (false, _) => 0,
+            (true, true) => value << amount,
+            (true, false) => value >> amount,
+        };
+        let value = match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::IntZExt => input(0)?,
+            PcodeOpcode::IntSExt => {
+                let source = width_mask(op.inputs.first()?.size);
+                let value = input(0)?;
+                if value & (source ^ (source >> 1)) == 0 {
+                    value
+                } else {
+                    value | !source
+                }
+            }
+            PcodeOpcode::IntNegate => !input(0)?,
+            PcodeOpcode::Int2Comp => input(0)?.wrapping_neg(),
+            PcodeOpcode::IntAdd => input(0)?.wrapping_add(input(1)?),
+            PcodeOpcode::IntSub => input(0)?.wrapping_sub(input(1)?),
+            PcodeOpcode::IntAnd => input(0)? & input(1)?,
+            PcodeOpcode::IntOr => input(0)? | input(1)?,
+            PcodeOpcode::IntXor => input(0)? ^ input(1)?,
+            PcodeOpcode::IntLeft => shift(input(0)?, input(1)?, true),
+            PcodeOpcode::IntRight => shift(input(0)?, input(1)?, false),
+            _ => return None,
+        };
+        Some(value & width_mask(output.size))
     }
 
     pub(super) fn eval_one_step_address_expr(
@@ -250,7 +322,7 @@ impl<'a> PreviewBuilder<'a> {
             _ => return None,
         };
 
-        let base_addr = branch_target_address(&self.peel_passthrough_varnode(base_vn))?;
+        let base_addr = self.branch_target_address(&self.peel_passthrough_varnode(base_vn))?;
         let base = i128::from(base_addr);
         let delta = i128::from(delta);
         let value = match opcode {
@@ -2150,7 +2222,9 @@ mod tests {
         let options = crate::midend::builder::MlilPreviewOptions::default();
         let builder = PreviewBuilder::new(&pcode, &options, None);
         let base = Varnode {
-            space_id: 1,
+            // A code/data address space, not a register: branch-target
+            // classification rejects register varnodes explicitly.
+            space_id: 0,
             offset: 0x0040_1000,
             size: 4,
             is_constant: false,

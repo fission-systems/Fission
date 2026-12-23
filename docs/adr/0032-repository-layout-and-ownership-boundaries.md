@@ -37,7 +37,11 @@ Some of what a quick count suggests does not hold once references are read:
 - The skill is not duplicated by accident. `skills/fission/SKILL.md` is the
   source `fission_cli` compiles in (`crates/fission-cli/src/cli/skill.rs`) and
   two tests read; `packaging/claude-plugin/skills/fission-cli/SKILL.md` is a
-  hand-kept copy of it with nothing checking that the two agree.
+  byte copy (a plugin is copied whole into the client's cache, so it cannot
+  link out), written by `scripts/release/sync_claude_plugin_skill.sh` and
+  checked by the `skill_cli` test `the_claude_plugin_skill_is_what_the_binary_prints`.
+  (The first version of this ADR said nothing checked the copy; that was
+  wrong, corrected when the skill moved.)
 - `benchmark/patch_validation_pool/` must not become a crate fixture:
   `scripts/test/no_benchmark_fixture_refs_in_crates.py` exists to keep crates
   away from it. Neither file under `benchmark/` has a reader in this
@@ -106,13 +110,13 @@ out of scope here; their clean-up is a follow-up.
 |---|---|---|
 | `nix/package.nix` | `packaging/nix/` | `flake.nix` stays at the root (the install interface); only its path changes |
 | `image/` | `docs/assets/branding/` | check README and external raw URLs first |
-| `skills/fission/` | `crates/fission-cli/` | the CLI is the owner; the plugin copy gets a CI equality check (Decision 6) |
+| `skills/fission/` | `crates/fission-cli/` | the CLI is the owner; the plugin copy keeps its existing byte-for-byte test (Decision 6) |
 | `tools/winsnap/` | `crates/fission-fuzz/` | the `fuzz --snapshot` help text names the path and changes with it |
 | `bench/` | `crates/fission-emulator/benches/differential/` | not Cargo bench targets; a subdirectory without `main.rs` is not auto-discovered |
 | `benchmark/` | removed, or moved with the tool that reads it | the pull request re-confirms that nothing reads it; removal needs the owner's yes and updates `AGENTS.md` |
 | `utils/` | `MANIFEST.md` → `docs/RESOURCES.md`; regeneration inputs and packers → `fission-data` | the path contract (`PathConfig`, CI actions, change classification) moves in the same pull request |
-| completed research in `docs/` (`proposals/`, `re-needs/`, finished `validation/`) | `fission-research` | links from ADRs and current docs are rewritten to stable URLs in the same pull request |
-| `scripts/repipe/` | `fission-research` | a research tool, not a product component; its tests move with it and run there |
+| completed research in `docs/` (`proposals/`, `re-needs/`, finished `validation/`) | `fission-research` | links from ADRs and current docs are rewritten to stable URLs in the same pull request. Rule applied (owner, 2026-12-17): proposals dated before 2026-12-01 that no product source cites, and validation records no current file cites |
+| `scripts/repipe/` | `fission-research` | a research tool, not a product component; its tests move with it and run there. `docs/re-needs/` (the records it writes, and which its sandbox denies by path) and its runbook `docs/RE_FRICTION_LOOP.md` move with it in the same pull request |
 
 Resource generation belongs to `fission-data`: that repository already
 publishes the FID packs `resources.lock` pins, and owning the packers too
@@ -137,9 +141,10 @@ keeps one producer for each packed file.
 
 ### 6. One source for the agent skill
 
-`skills/fission/SKILL.md` (after the move, its place in `fission-cli`) is the
-source. Every distributed copy is either generated from it or checked byte for
-byte against it in CI. `AGENTS.md` stays the source of the repository's
+`crates/fission-cli/SKILL.md` (moved from `skills/fission/`) is the source.
+Every distributed copy is either generated from it or checked byte for byte
+against it in CI; the Claude Code plugin's copy already is, and a new copy
+comes with the same kind of check. `AGENTS.md` stays the source of the repository's
 development rules; tool-specific guides carry only what that tool needs on
 top.
 

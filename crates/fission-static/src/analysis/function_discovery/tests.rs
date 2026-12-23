@@ -66,7 +66,7 @@ fn pe64_symbol_seed_shell() -> fission_loader::LoadedBinary {
             .add_iat_symbol(0x401300, "example.dll!target".to_string())
             .build()
             .expect("synthetic binary");
-    binary.function_candidates = vec![
+    binary.function_candidates = std::sync::Arc::new(vec![
         FunctionCandidateInfo {
             address: 0x401100,
             name: "return_seed".to_string(),
@@ -85,7 +85,7 @@ fn pe64_symbol_seed_shell() -> fission_loader::LoadedBinary {
             origin: "synthetic-symbol".to_string(),
             source_section: Some(".text".to_string()),
         },
-    ];
+    ]);
     binary
 }
 
@@ -107,6 +107,7 @@ fn call_with_rip_reference() -> DecodedInstruction {
             operand_index: 0,
         }],
         pending_context_commits: Vec::new(),
+        deferred_call_prefix: false,
     }
 }
 
@@ -126,6 +127,7 @@ fn jmp_with_rip_reference_flow_none() -> DecodedInstruction {
             operand_index: 0,
         }],
         pending_context_commits: Vec::new(),
+        deferred_call_prefix: false,
     }
 }
 
@@ -457,14 +459,16 @@ fn pe64_aif_gap_shell() -> (fission_loader::LoadedBinary, u64) {
         .build()
         .expect("synthetic binary");
 
-    binary.function_candidates = (0..KNOWN_COUNT)
-        .map(|slot| FunctionCandidateInfo {
-            address: BASE + (slot as u64) * STRIDE,
-            name: format!("known_{slot}"),
-            origin: "synthetic-symbol".to_string(),
-            source_section: Some(".text".to_string()),
-        })
-        .collect();
+    binary.function_candidates = std::sync::Arc::new(
+        (0..KNOWN_COUNT)
+            .map(|slot| FunctionCandidateInfo {
+                address: BASE + (slot as u64) * STRIDE,
+                name: format!("known_{slot}"),
+                origin: "synthetic-symbol".to_string(),
+                source_section: Some(".text".to_string()),
+            })
+            .collect(),
+    );
 
     (binary, hidden_address)
 }
@@ -1016,13 +1020,13 @@ fn the_executable_sweep_finds_the_same_targets_at_every_rayon_pool_size() {
         .collect();
     let binary = LoadedBinaryBuilder::new("thumb-sweep.bin".to_string(), DataBuffer::Heap(bytes))
         .format("ELF")
-        .entry_point(TEXT | 1) // the ABI's Thumb bit: a Thumb image
-        .arch_spec("ARM:LE:32:v8")
+        .entry_point(TEXT | 1) // Thumb entry in an explicit M-profile image
+        .arch_spec("ARM:LE:32:v8-m")
         .architecture(ArchitectureDescriptor {
             processor: "ARM".to_string(),
             endian: "little".to_string(),
             bitness: 32,
-            variant: "v8".to_string(),
+            variant: "v8-m".to_string(),
             abi: None,
             raw_machine: "EM_ARM".to_string(),
         })
@@ -1425,13 +1429,14 @@ fn a_jump_through_a_slot_without_an_import_relocation_is_not_an_import_thunk() {
     assert_eq!(import_thunk_slot_at(&binary, 0x10030), None);
 }
 
-/// An odd entry point makes the whole image decode as Thumb, but the PLT is
-/// ARM code that a Thumb `blx` enters. The stub is still found, in ARM mode.
+/// An odd entry point carries Thumb evidence, but the PLT can contain ARM
+/// code that a Thumb `blx` enters. The stub is still found in ARM mode.
 #[test]
 fn an_arm_plt_stub_in_a_thumb_image_is_found_in_arm_mode() {
     let _guard = sleigh_runtime_discovery_lock();
     let binary = arm_plt_shell(0x10001);
-    assert!(binary.executes_thumb());
+    assert!(!binary.executes_thumb());
+    assert!(binary.holds_low_bit_mode_code());
     assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
     assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
 }

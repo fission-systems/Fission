@@ -73,27 +73,38 @@ Fission 分析 ELF、PE 和 Mach-O 二进制:机器码通过 Ghidra 的 Sleigh
 以及 `verify` 的判定。文件只留在标签页中:不会上传任何内容,运行它的只有
 Fission 自己的模拟器。
 
+> **不受信任的二进制文件。** Fission 将输入文件视为数据:`call`、`sandbox`、
+> `fuzz` 和 `verify` 只在 Fission 自己的模拟器中按指令预算执行客户代码,而不会在
+> 主机上原生执行;`patch` 写出新文件,不会覆盖原文件。样本处理规则见
+> [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md),
+> 漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。
+
 ## 安装
 
-**Homebrew**(macOS、Linux):
+所有安装选项及按平台推荐的方式见
+<https://fission-systems.dev/install/>。
 
-```bash
-brew install fission-systems/tap/fission-cli
-```
+- **Homebrew**(macOS、Linux):`brew install fission-systems/tap/fission-cli`
+- **安装脚本**(macOS、Linux、Android/Termux):`curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh`。安装到 `~/.local` 并校验下载文件的 SHA-256;`FISSION_PREFIX` 可更改安装前缀,`FISSION_VERSION` 可固定发布标签。
+- **发布归档**(下表中的 6 个目标):解压到任意位置后运行 `bin/fission_cli`。
+- **Linux 软件包**(x86-64、arm64):来自[最新发布](https://github.com/fission-systems/Fission/releases/latest)的 `.deb` 和 `.rpm`;见下文。
+- **Cargo**(源码):`cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli`。
+- **Nix**(flakes、源码):`nix run github:fission-systems/Fission -- --version` 或 `nix profile install github:fission-systems/Fission`。
 
-**安装脚本**(macOS、Linux、Android/Termux)。安装到 `~/.local`,并校验下载文件的
-SHA-256。`FISSION_PREFIX` 可更改安装前缀,`FISSION_VERSION` 可固定发布标签。
+[发布页面](https://github.com/fission-systems/Fission/releases/latest)上的**发布目标**:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
-```
+| 目标 | 归档 / 软件包 |
+|---|---|
+| Linux x86-64 | `.tar.gz`;`fission-cli_amd64.deb`、`fission-cli.x86_64.rpm` |
+| Linux arm64 | `.tar.gz`;`fission-cli_arm64.deb`、`fission-cli.aarch64.rpm` |
+| Android arm64(Termux) | `.tar.gz` 或安装脚本 |
+| macOS Apple silicon | `.tar.gz`;Homebrew 或安装脚本 |
+| macOS Intel | `.tar.gz`;Homebrew 或安装脚本 |
+| Windows x64 | `.zip` |
 
-**发布归档** 提供 6 个目标平台,位于
-[发布页面](https://github.com/fission-systems/Fission/releases/latest):
-Linux x86-64 与 arm64、Android arm64(Termux)、macOS Apple silicon 与 Intel、
-Windows x64。解压到任意位置后运行 `bin/fission_cli` 即可。从 v0.8.0 起,
-二进制文件自带所需资源。更早的发布会自动找到同级的 `share/fission/`;在 Android
-上无法自动找到,请传入 `--resource-root <prefix>/share/fission`。
+从 v0.8.0 起二进制文件自带所需资源;v0.8.0 之前的发布说明见
+[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#releases-before-v080)。
+`fission_cli resources status` 会显示程序在哪里找到了资源。
 
 **Linux 软件包**:v0.5.0 之后的发布会附带 x86-64 与 arm64 的 `.deb` 和 `.rpm`,
 安装到 `/usr` 下(需要 glibc 2.35 或更新:Debian 12、Ubuntu 22.04、Fedora 36、
@@ -107,9 +118,18 @@ sudo apt install ./fission-cli_amd64.deb
 sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
 ```
 
+**验证下载。** 每个发布都会在 `SHA256SUMS` 中列出各资产的 SHA-256,并由发布工作流
+为每个资产附加签名的构建来源证明(提交与工作流运行)。手动下载归档或软件包后、
+安装前请检查两者:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+gh attestation verify fission-x86_64-unknown-linux-gnu.tar.gz --repo fission-systems/Fission
+```
+
 其他分发渠道及其状态:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 
-**Cargo** 从源码构建。从 v0.8.0 起资源已编译进二进制文件,标签用于选择发布版本:
+**Cargo** 从源码构建;`TAG` 选择发布版本:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
@@ -117,29 +137,11 @@ TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/l
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
 ```
 
-v0.8.0 之前的标签还需要该发布的资源:
-
-```bash
-mkdir -p ~/.cargo/share/fission
-curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
-  | tar -xz -C ~/.cargo/share/fission
-```
-
-**cargo binstall** 直接下载发布归档而不编译。v0.8.0 之前,资源仍按上面的
-`fission-resources.tar.gz` 步骤获取:
+**cargo binstall** 直接下载发布归档而不编译:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
-
-**Nix**(flakes)从源码构建:
-
-```bash
-nix run github:fission-systems/Fission -- --version
-nix profile install github:fission-systems/Fission
-```
-
-`fission_cli resources status` 会显示程序在哪里找到了资源。
 
 ## 快速上手
 
@@ -168,10 +170,18 @@ zig 0.15.2;任何编译器都可以,地址会有所不同):
 
 ```text
 $ fission_cli info hello
-║ Format:     ELF64                                          ║
-║ Arch:       x86 64-bit (default)                           ║
-║ Language:   x86:LE:64:default  /  gcc                      ║
-║ Entry:      0x10014b0                                      ║
+Binary information
+  Path:        hello
+  Format:      ELF64
+  Arch:        x86 64-bit (default)
+  Language:    x86:LE:64:default  /  gcc
+  Entry:       0x10014b0
+  Image Base:  0x1000000
+  Sections:    32
+  Functions:   5
+  IAT:         3
+  Imports:     5
+  Exports:     5
 
 $ fission_cli list hello
 Functions (5):
@@ -187,7 +197,7 @@ $ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
-        return (uint)((n - 1) * n >> 1) + n;
+        return (uint)((int)(n - 1) * (unsigned long long)(uint)n >> 1) + n;
     } else {
         return 0;
     }
@@ -196,6 +206,13 @@ int sum_to(int n)
 
 编译器把循环替换成了闭式公式,输出反映的是二进制实际做的事,而不是源码的写法。
 `decomp hello --all` 反编译所有函数,`disasm` 显示指令。
+
+`verify` 在 Fission 的模拟器中用相同输入运行反编译出的 C 与原始机器码并比较结果:
+
+```text
+$ fission_cli verify hello --addr 0x10014e0 --tier ground-truth
+ground_truth: Equivalent { checked: 256 } (256/256 checked)
+```
 
 交叉引用、调用图、补丁、脚本、模拟器沙箱、调试,以及将反编译结果与模拟执行的
 机器码进行比对的 `verify` 等全部命令,见 [`docs/CLI.md`](docs/CLI.md)。
@@ -208,6 +225,29 @@ int sum_to(int n)
 
 ```bash
 fission_cli --contract v1 decomp hello --name sum_to --json
+```
+
+命令的完整响应是一个信封;用 `jq` 只投影稳定字段如下:
+
+```bash
+$ fission_cli --contract v1 info hello --json | jq '{contract, command, ok, data}'
+{
+  "contract": "fission-cli/1",
+  "command": "info",
+  "ok": true,
+  "data": {
+    "arch": "x86_64",
+    "bits": 64,
+    "entry": "0x10014b0",
+    "exports": 5,
+    "format": "ELF64",
+    "functions": 5,
+    "image_base": "0x1000000",
+    "imports": 5,
+    "path": "hello",
+    "sections": 32
+  }
+}
 ```
 
 `fission_cli schema` 输出信封的 JSON Schema,`fission_cli schema --error-codes`
@@ -289,10 +329,27 @@ SDK 直接调用 Fission 的 Rust 库，而不是解析 CLI 输出。安装选�
 
 ## 支持的格式
 
-ELF、PE、Mach-O,以及通过 `--language` 和 `--base` 读取的原始映像(固件、
-shellcode)。ELF x86-64、x86-32、ARM32 以及 PE x64、x86 经过测试;AArch64 也在 FreshBench
-语料库中。Sleigh 描述的其他架构以尽力而为(best-effort)的方式加载和反编译。实测的支持矩阵见
+Fission 可加载 ELF、PE、Mach-O 二进制,以及通过 `--language` 和 `--base` 读取的原始映像
+(固件、shellcode);`fission_cli languages` 列出 `--language` 接受的 SLEIGH 语言 ID。实测的
+支持矩阵及方法见
 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)。
+
+| 容器 | 支持 |
+|---|---|
+| ELF | 加载并分析 |
+| PE | 加载并分析 |
+| Mach-O | 加载并分析 |
+| 原始映像 | 固件和 shellcode (`--language`, `--base`) |
+
+| 架构支持 | 目标 |
+|---|---|
+| 已测试(1.0 承诺) | ELF x86-64、x86-32、ARM32/Thumb;PE x64、x86 |
+| FreshBench 语料库 | ELF x86-64、x86-32、ARM32/Thumb、AArch64 |
+| 已实测评尽力而为 | ELF MIPS32 (BE/LE)、PPC32、PPC64 LE、RISC-V 64;PE ARM64;Mach-O x86-64、arm64 |
+| 其他 SLEIGH 架构 | 尽力而为地加载和反编译 |
+
+“尽力而为”仅表示在实测探针中能够加载和反编译,并不保证正确性。正确性与模拟器证据
+单独记录在 [`docs/EVALUATION.md`](docs/EVALUATION.md)中。
 
 ## 工作原理与评测
 
@@ -326,12 +383,6 @@ cargo fmt --all --check
 确认后你的名字会进入 Hall of Fame。
 如果 Fission 对你有用，可以在 [Patreon](https://www.patreon.com/c/Fissionsystem) 上支持它；无论是否支持，
 所有功能都免费并保持开源。
-
-感谢 [@cingxcong](https://github.com/cingxcong) 贡献 Android arm64(Termux)构建([#1458](https://github.com/fission-systems/Fission/pull/1458))。
-
-Fission 会读取不受信任的二进制文件。样本处理规则见
-[`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md),
-漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。
 
 ## 许可证
 

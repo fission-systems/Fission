@@ -270,13 +270,34 @@ impl BvTheorySolver {
                 return (0, false);
             }
         };
-        let bits = self.aig.lower_expr(expr);
+        // Model evaluation is read-only for the backend. Lower on a scratch
+        // copy, then evaluate the resulting AIG structurally from the SAT
+        // assignment: gates materialized after the SAT call have no CNF
+        // variable of their own, but their inputs do.
+        let mut scratch = self.aig.clone();
+        let bits = scratch.lower_expr(expr);
         if bits.len() != width as usize {
             self.aig
                 .note_unsupported("model bit width differs from scalar sort".into());
             return (0, false);
         }
-        read_bits_in_model(&self.cnf, sat, &bits, width)
+        let (bit_values, exact) = scratch.evaluate_literals_in_model(&self.cnf, sat, &bits);
+        let new_notes: Vec<String> = scratch
+            .unsupported()
+            .iter()
+            .filter(|message| !self.aig.unsupported().contains(message))
+            .cloned()
+            .collect();
+        for message in new_notes {
+            self.aig.note_unsupported(message);
+        }
+        let mut value = 0u64;
+        for (index, bit) in bit_values.iter().enumerate() {
+            if *bit {
+                value |= 1u64 << index;
+            }
+        }
+        (value & crate::ast::bitvector_mask(width), exact)
     }
 
     /// Returns a scalar payload. The caller must check `unsupported()` before

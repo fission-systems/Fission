@@ -123,7 +123,9 @@ fn read_value(emu: &mut Emulator, space: u64, offset: u64, size: usize) -> u64 {
 fn fallthrough_pc(exit: InterpExit) -> u64 {
     match exit {
         InterpExit::FallThrough(pc) | InterpExit::Branch(pc) => pc,
-        InterpExit::Halt => panic!("unexpected halt in reference case"),
+        InterpExit::Halt | InterpExit::PrefixCall(_) => {
+            panic!("unexpected halt in reference case")
+        }
     }
 }
 

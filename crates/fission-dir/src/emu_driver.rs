@@ -545,7 +545,7 @@ const FRAME_BELOW: u64 = 1 << 20;
 
 /// The guest-visible state a run can change that lives on the [`Emulator`]
 /// rather than in its [`MachineState`], as it stood when the harness was
-/// built. [`fission_emulator::sym::state::ConcolicPathState`] is the complete
+/// built. [`fission_emulator::ConcolicPathState`] is the complete
 /// checkpoint; the harness keeps its own machine-state baseline (it re-bases
 /// it for scratch buffers and register blocks) and its own block-cache
 /// policy, so it restores only these alongside.
@@ -632,6 +632,9 @@ pub struct EmulatorHarness {
     /// The state whose bytes the current run put into `zero_init`, when it
     /// did. See [`EmulatorHarness::begin_run`].
     seeded: Option<crate::initial_state::InitialState>,
+    /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
+    /// ELFv1/ELFv2 entry conventions.
+    ppc64_toc: Option<u64>,
 }
 
 /// The most zero-initialized image bytes one run seeds. Bounds the per-run
@@ -954,6 +957,11 @@ impl EmulatorHarness {
     /// same way.
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
         let zero_init = zero_init_ranges(&binary);
+        let ppc64_toc = binary
+            .inner()
+            .global_symbols
+            .iter()
+            .find_map(|(&addr, name)| (name == ".TOC.").then_some(addr));
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
@@ -1004,6 +1012,11 @@ impl EmulatorHarness {
         };
 
         let mut emu = Emulator::new(state, binary, sleigh, arch, os)?.with_max_inst(max_inst);
+        // The harness does its own accounting of everything nothing answered
+        // (`unanswered_counts`): it must run on past the first miss to say
+        // which calls came before it (`calls_before_unanswered`) and to refuse
+        // a verdict after it. Stopping there would lose that attribution.
+        emu.set_unanswered_userop_policy(fission_emulator::UnansweredUseropPolicy::ContinueAsZero);
         // A verification harness reports through its caller: guest console
         // writes must not land on this process's stdout, where a `--json`
         // report is the only thing that may be.
@@ -1040,6 +1053,7 @@ impl EmulatorHarness {
             last_calls_before_unanswered: 0,
             zero_init,
             seeded: None,
+            ppc64_toc,
         })
     }
 
@@ -1157,34 +1171,6 @@ impl EmulatorHarness {
         self.baseline_state
             .write_space(ram, addr, bytes)
             .context("failed to write the baseline")
-    }
-
-    /// Map a readable/writable block holding `contents`, point `register`
-    /// at it, and make both part of the restored baseline. Returns the
-    /// block's address.
-    ///
-    /// For a register the caller sets up and a function only reads memory
-    /// through -- the thread pointer, whose block holds thread-local storage
-    /// such as the stack protector's canary. Without it that register is 0
-    /// at every call and the first such read faults.
-    pub fn install_register_block(&mut self, register: &str, contents: &[u8]) -> Result<u64> {
-        self.emu.state = self.baseline_state.clone();
-        let len = contents.len().max(1) as u64;
-        let addr = self
-            .emu
-            .state
-            .page_map
-            .mmap_anon(len, prot::READ | prot::WRITE);
-        let ram = self.emu.state.ram_space();
-        self.emu
-            .state
-            .write_space(ram, addr, contents)
-            .context("failed to fill the register's block")?;
-        self.emu
-            .write_register_u64(register, addr)
-            .with_context(|| format!("failed to point {register} at its block"))?;
-        self.baseline_state = self.emu.state.clone();
-        Ok(addr)
     }
 
     /// Read the machine registers a decompiled body might name, as they
@@ -1331,6 +1317,7 @@ impl EmulatorHarness {
     }
 
     fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
+        let address = self.emu.normalize_low_bit_code_entry(address);
         // The typed harness constructs an ordinary ABI caller. Seed saved
         // SIMD slices so a callee clearing a previously zero register cannot
         // accidentally pass the preservation check.
@@ -1885,6 +1872,13 @@ impl EmulatorHarness {
 
         let below_entry = frame_spec.private_below.clone();
         let instructions_arc = Arc::new(flow.instructions.clone());
+        let mut allowed_code_pcs = flow.instructions.clone();
+        for &(start, end) in flow.delay_slots.values() {
+            for addr in start..end {
+                allowed_code_pcs.insert(addr);
+            }
+        }
+        let allowed_code_pcs = Arc::new(allowed_code_pcs);
         {
             self.harness_observer().run = Some(ActiveRunObservers {
                 below_entry: below_entry.clone(),
@@ -1903,8 +1897,9 @@ impl EmulatorHarness {
             });
         }
         self.emu.set_allowed_code_pcs(
-            (!instructions_arc.is_empty()).then(|| Arc::clone(&instructions_arc)),
+            (!allowed_code_pcs.is_empty()).then(|| Arc::clone(&allowed_code_pcs)),
         );
+        self.emu.set_prefix_call_sites(flow.prefix_calls.clone());
 
         let desired_breakpoints: BTreeSet<u64> =
             flow.calls.keys().chain(&flow.tail_jumps).copied().collect();
@@ -1933,8 +1928,32 @@ impl EmulatorHarness {
             }
             let is_call = flow.calls.contains_key(&pc);
             if is_call || flow.tail_jumps.contains(&pc) {
+                // A conditional jump out of the function is a tail call only
+                // on the runs where it is taken. Execute it and see where it
+                // went: untaken, execution goes on in this function.
+                if let Some(&target) = flow.conditional_exits.get(&pc) {
+                    let outcome = match self.emu.step_instruction() {
+                        Ok(outcome) => outcome,
+                        Err(err) => {
+                            self.release_run();
+                            return Err(err);
+                        }
+                    };
+                    if self.emu.pc != target {
+                        match outcome {
+                            RunOutcome::Stepped => {}
+                            other => break StubbedEnd::Other(self.finish_outcome(other)?),
+                        }
+                        continue;
+                    }
+                }
                 if calls.len() >= MAX_STUBBED_CALLS {
                     break StubbedEnd::Other(CallOutcome::HitBudget);
+                }
+                if let Some(&slot) = flow.delay_slots.get(&pc)
+                    && let Some(outcome) = self.execute_delay_slot(slot)?
+                {
+                    break StubbedEnd::Other(self.finish_outcome(outcome)?);
                 }
                 let args = arg_regs
                     .iter()
@@ -2219,6 +2238,43 @@ impl EmulatorHarness {
             .expect("EmulatorHarness::build installs a HarnessObserver")
     }
 
+    /// Execute the delay-slot instruction(s) of a stubbed call or tail jump
+    /// through the emulator's normal single-step path, so argument setup and
+    /// memory/register side effects in the slot happen before the stub reads
+    /// arguments. Returns the non-`Stepped` outcome if execution did not finish
+    /// the slot cleanly.
+    fn execute_delay_slot(&mut self, (start, end): (u64, u64)) -> Result<Option<RunOutcome>> {
+        if start >= end {
+            return Ok(None);
+        }
+        let mut pc = start;
+        let mut steps = 0u32;
+        while pc < end {
+            if steps >= 16 {
+                bail!(
+                    "delay slot at 0x{start:x}..0x{end:x} did not reach its end (stopped at 0x{pc:x})"
+                );
+            }
+            self.emu.pc = pc;
+            let outcome = self
+                .emu
+                .step_instruction()
+                .with_context(|| format!("delay-slot instruction at 0x{pc:x} failed"))?;
+            if !matches!(outcome, RunOutcome::Stepped) {
+                return Ok(Some(outcome));
+            }
+            let next = self.emu.pc;
+            if next <= pc || next > end {
+                bail!(
+                    "delay-slot instruction at 0x{pc:x} left its range 0x{start:x}..0x{end:x} (pc=0x{next:x})"
+                );
+            }
+            pc = next;
+            steps += 1;
+        }
+        Ok(None)
+    }
+
     fn finish_outcome(&mut self, outcome: RunOutcome) -> Result<CallOutcome> {
         match outcome {
             RunOutcome::Returned => {
@@ -2268,6 +2324,7 @@ impl EmulatorHarness {
     /// Set up a call of `address` with `args` on the current state, stopped
     /// at its first instruction.
     fn setup_call(&mut self, address: u64, args: &[u64]) -> Result<()> {
+        let address = self.emu.normalize_low_bit_code_entry(address);
         self.last_call_args = args.to_vec();
         // Set up the call like a real `call`/`bl`: write the sentinel
         // return address to the link register (ARM/MIPS/PPC) or push it on
@@ -2282,6 +2339,16 @@ impl EmulatorHarness {
         let stack_args = (args.len().saturating_sub(arg_regs.len())) as u64;
 
         self.emu.pc = address;
+        // ELFv2 PowerPC64 global entry points expect r12 to hold the entry
+        // address so they can materialize the TOC pointer from it.
+        if let Some(toc) = self.ppc64_toc {
+            if self.emu.arch.name.starts_with("PowerPC:") {
+                self.emu.write_register_u64("r2", toc)?;
+                if self.emu.arch.endian == fission_emulator::arch::Endianness::Little {
+                    self.emu.write_register_u64("r12", address)?;
+                }
+            }
+        }
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
             // The callee returns to the link plus the ABI's offset
             // (MicroBlaze `rtsd r15, 8`).

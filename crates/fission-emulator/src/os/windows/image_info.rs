@@ -10,7 +10,7 @@ use fission_loader::loader::LoadedBinary;
 use serde::{Deserialize, Serialize};
 
 /// Process image facts after PE load (user-mode).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PeImageInfo {
     pub image_base: u64,
     pub entry: u64,

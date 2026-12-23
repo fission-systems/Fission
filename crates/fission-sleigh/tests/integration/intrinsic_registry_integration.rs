@@ -1,7 +1,7 @@
 use fission_core::architecture::BinaryLoadSpec;
 use fission_pcode_ir::{
     BackendIntrinsicCapabilities, CheckedIntrinsicOutcome, ContractViolation,
-    ImplementationAvailability, IntrinsicScope, PcodeOp, PcodeOpcode, Varnode,
+    ImplementationAvailability, IntrinsicScope, PcodeOp, PcodeOpcode, SemanticBackend, Varnode,
 };
 use fission_sleigh::runtime::{
     intrinsic_registry_for_load_spec, sla_spec_version_for_load_spec, userop_map_for_load_spec,
@@ -43,25 +43,31 @@ fn sleigh_lifter_provides_version_scoped_intrinsic_contracts_for_x86_and_aarch64
     );
 
     let mut backend = BackendIntrinsicCapabilities::new();
-    backend.register(
-        "x86",
-        "crc32",
-        ImplementationAvailability::Verified {
-            backend: "sleigh-test".to_string(),
-        },
-    );
-    backend.register(
-        "AARCH64",
-        "crc32b",
-        ImplementationAvailability::Verified {
-            backend: "sleigh-test".to_string(),
-        },
-    );
+    backend
+        .register(
+            SemanticBackend::Concrete,
+            "x86",
+            "crc32",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
+    backend
+        .register(
+            SemanticBackend::Concrete,
+            "AARCH64",
+            "crc32b",
+            ImplementationAvailability::Verified {
+                backend: SemanticBackend::Concrete,
+            },
+        )
+        .unwrap();
 
-    let x86_reg =
-        intrinsic_registry_for_load_spec(&x86_spec, &backend).expect("x86-64 intrinsic registry");
-    let arm_reg =
-        intrinsic_registry_for_load_spec(&arm_spec, &backend).expect("aarch64 intrinsic registry");
+    let x86_reg = intrinsic_registry_for_load_spec(&x86_spec, SemanticBackend::Concrete, &backend)
+        .expect("x86-64 intrinsic registry");
+    let arm_reg = intrinsic_registry_for_load_spec(&arm_spec, SemanticBackend::Concrete, &backend)
+        .expect("aarch64 intrinsic registry");
 
     let x86_userops = userop_map_for_load_spec(&x86_spec).expect("x86-64 userops");
     let arm_userops = userop_map_for_load_spec(&arm_spec).expect("aarch64 userops");

@@ -1630,6 +1630,56 @@ fn has_genuine_narrow_return_evidence(
     }
 }
 
+fn is_truth_constant(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Const(value, _) => matches!(*value, 0 | 1),
+        PreHirExpr::Cast { expr, .. } => is_truth_constant(expr),
+        _ => false,
+    }
+}
+
+/// Whether `expr` can only be 0 or 1 because of how it is built: a constant 0
+/// or 1, a comparison, a `Bool` binding, or `&`, `|`, `^`, `!` of such values.
+fn is_truth_valued(
+    expr: &PreHirExpr,
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+    depth: usize,
+) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match expr {
+        PreHirExpr::Const(..) => is_truth_constant(expr),
+        PreHirExpr::Cast { expr, .. } => {
+            is_truth_valued(expr, defs, known_binding_types, depth + 1)
+        }
+        PreHirExpr::Var(name) => {
+            let mut visited = HashSet::default();
+            infer_type_for_binding(name, defs, known_binding_types, &mut visited) == NirType::Bool
+        }
+        PreHirExpr::Unary { op, expr, ty } => {
+            *ty == NirType::Bool
+                || (matches!(op, PreHirUnaryOp::Not)
+                    && is_truth_valued(expr, defs, known_binding_types, depth + 1))
+        }
+        PreHirExpr::Binary { op, lhs, rhs, ty } => {
+            use PreHirBinaryOp::*;
+            *ty == NirType::Bool
+                || match op {
+                    Eq | Ne | Lt | Le | Gt | Ge | SLt | SLe | SGt | SGe | LogicalAnd
+                    | LogicalOr => true,
+                    And | Or | Xor => {
+                        is_truth_valued(lhs, defs, known_binding_types, depth + 1)
+                            && is_truth_valued(rhs, defs, known_binding_types, depth + 1)
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
 /// Lift sub-32 integer return types to ABI-width 32-bit integers.
 ///
 /// setcc/movzx evidence can leave `return_type = uchar`, which makes `return -1`
@@ -1655,6 +1705,21 @@ pub(super) fn promote_sub32_abi_return_width(
     let target_bits = *bits;
     let mut rhss = Vec::new();
     collect_all_return_exprs(&func.body, &mut rhss);
+
+    // Every value returned is a truth value (a comparison, a flag, 0 or 1, or
+    // `&`, `|`, `^`, `!` of those): the result is a `bool`, whatever width the
+    // setcc left it in. Lifting it to `int` claims a register the machine did
+    // not write: the compiler's `mov al, 1` / `and al, cl` define the low
+    // byte alone, so the high bits of the register say nothing.
+    if !rhss.is_empty()
+        && rhss
+            .iter()
+            .all(|expr| is_truth_valued(expr, defs, known_binding_types, 0))
+        && rhss.iter().any(|expr| !is_truth_constant(expr))
+    {
+        func.return_type = NirType::Bool;
+        return true;
+    }
 
     let signed_evidence = rhss.iter().any(|e| rhs_has_i32_sign_bit_evidence(e))
         || rhss.iter().any(|e| match e {

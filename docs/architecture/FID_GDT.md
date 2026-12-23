@@ -16,7 +16,7 @@ It hasn't been checked against any other version.*
 The core design split: FID gets a full native reader + hasher because it's matched at decompile time
 against those 57 databases depending on detected compiler/language — that needs to be fast and robust.
 GDT doesn't need any of that: it's a small, fixed, known-ahead-of-time set of archives, so it's extracted
-**offline once** by a Python script into plain JSON/packed tables, and there is no runtime `.gdt` parser
+**offline once** by `repack_signatures` into plain JSON/packed tables, and there is no runtime `.gdt` parser
 in Fission at all. Different problems, different amount of investment.
 
 ## FID — three layers
@@ -135,7 +135,7 @@ Much less interesting by comparison, which is sort of the point. The struct/enum
 records live in the exact same `LocalBufferFile` B-tree format as FID (composite/component/pointer/
 array/enum, keyed by a 64-bit Data-Type-ID whose top byte is `DataTypeManagerDB`'s kind tag), so it's the
 same format knowledge, but there's no reason to carry a runtime reader for ~10 archives that never change
-per-run. A one-shot Python script (`gdt_extract_structs.py` / `_signatures.py` / `_enums.py`) walks the
+per-run. A one-shot tool (`repack_signatures gdt-structs` / `gdt-enums`, in `fission-signatures`) walks the
 tree once and emits `structures.json` / `base_types.json` / packed `.fpk` signature tables; Rust just
 loads those. **36MB** of source `.gdt` (windows_vs12 32/64, mac_osx, rust-common, generic_clib 32/64,
 golang 1.15–1.25) compresses to about **8.5MB** of derived data, and that's what feeds type/prototype

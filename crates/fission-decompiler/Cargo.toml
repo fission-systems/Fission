@@ -27,6 +27,7 @@ fission-midend-core = { path = "../fission-midend-core" }
 fission-midend-normalize = { path = "../fission-midend-normalize" }
 fission-midend-structuring = { path = "../fission-midend-structuring" }
 fission-signatures = { path = "../fission-signatures" }
+fission-knowledge = { path = "../fission-knowledge" }
 fission-static = { path = "../fission-static" }
 fission-sleigh = { path = "../fission-sleigh" }
 rayon = "1.10"

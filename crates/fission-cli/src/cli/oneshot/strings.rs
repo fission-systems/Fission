@@ -53,6 +53,7 @@ pub(super) fn print_strings(
     let mut stdout = io::stdout().lock();
     let mut strings = scan(data, min_len);
     locate(binary, &mut strings);
+    strings.retain(|found| !is_code_noise(found));
     if !view.sections.is_empty() {
         strings.retain(|found| {
             found
@@ -218,7 +219,7 @@ fn print_context(
     use fission_static::analysis::string_xrefs::string_reference_context;
     use fission_static::analysis::{CallGraph, build_xref_index};
     let index = build_xref_index(binary, true);
-    let graph = CallGraph::build_from_xref_index(&binary.functions, &index, 0x40);
+    let graph = CallGraph::build_from_binary_index(binary, &index, 0x40);
     let mut contexts: Vec<_> = strings
         .iter()
         .map(|found| {
@@ -389,6 +390,16 @@ fn scan(data: &[u8], min_len: usize) -> Vec<FoundString> {
         });
     }
     strings
+}
+
+/// Multi-byte text inside an executable section.
+///
+/// Plain printable runs in code are kept in the listing (see
+/// `StringAddressIndex::build`), but a run that also holds multi-byte UTF-8 is
+/// machine code reading as text (`E1 C9 B9 22` is `ɹ"`): real non-ASCII text
+/// lives in data sections, so there is nothing to keep it for.
+fn is_code_noise(found: &FoundString) -> bool {
+    found.executable && !found.text.is_ascii()
 }
 
 fn section_contains_file_offset(section: &SectionInfo, offset: u64) -> bool {
@@ -587,6 +598,23 @@ mod tests {
         let out = String::from_utf8(out).expect("utf8");
         assert!(out.contains("unmapped  \"hello\\n\""), "{out}");
         assert!(!out.contains("\\\\n"), "{out}");
+    }
+
+    #[test]
+    fn multi_byte_text_is_noise_only_inside_executable_sections() {
+        let found = |text: &str, executable| FoundString {
+            file_offset: 0,
+            byte_length: text.len(),
+            text: text.to_string(),
+            address: None,
+            section: None,
+            executable,
+            referrers: Vec::new(),
+        };
+        assert!(is_code_noise(&found("E1\u{249}\"", true)));
+        assert!(!is_code_noise(&found("안녕하세요", false)));
+        // Plain ASCII in code stays in the listing, as before.
+        assert!(!is_code_noise(&found("AWAVAUATUWVSH", true)));
     }
 
     #[test]

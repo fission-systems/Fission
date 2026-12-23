@@ -61,11 +61,12 @@ pub struct DecompArgs {
     #[arg(long)]
     pub include_nonuser_functions: bool,
 
-    /// Language to print the code in: c (default), go or rust. Every
+    /// Language to print the code in: c (default), go, rust or python. Every
     /// language prints the same structured tree, so statements and their
     /// order are the same; only the syntax differs. JSON rows in a language
-    /// other than C carry `code_language`.
-    #[arg(long = "lang", value_name = "LANG", value_parser = ["c", "go", "rust"], default_value = "c")]
+    /// other than C carry `code_language`. Python imports `fission_rt`
+    /// (`fission_cli runtime python`).
+    #[arg(long = "lang", value_name = "LANG", value_parser = ["c", "go", "rust", "python"], default_value = "c")]
     pub lang: String,
 
     /// Also emit the mutable PreHIR body captured before structuring.
@@ -100,7 +101,7 @@ pub struct DecompArgs {
     #[arg(short, long)]
     pub verbose: bool,
 
-    /// Suppress the '// ===...=== Function: ...' header comment in output
+    /// Suppress the '===...=== Function: ...' header comment in output
     #[arg(long)]
     pub no_header: bool,
 
@@ -117,6 +118,11 @@ pub struct DecompArgs {
     /// Ghidra-compatible output mode
     #[arg(long)]
     pub ghidra_compat: bool,
+
+    /// Omit preview_build_stats and preview_hint_stats from JSON output (alias: --brief).
+    /// Reduces output size for scripts and agents. Conflicts with --benchmark.
+    #[arg(long, visible_alias = "brief", conflicts_with = "benchmark")]
+    pub no_stats: bool,
 
     /// Benchmark mode: record per-function timing in JSON output
     #[arg(long)]

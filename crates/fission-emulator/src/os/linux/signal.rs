@@ -96,7 +96,7 @@ pub struct SignalFrame {
 }
 
 /// Per-process signal bookkeeping.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignalState {
     /// Thread-private pending signals. Bit i set ⇒ signal (i+1).
     pub pending: u64,

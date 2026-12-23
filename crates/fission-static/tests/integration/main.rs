@@ -11,6 +11,7 @@
 
 mod bench_harness;
 mod fact_coverage_fixtures;
+mod jump_table_facts;
 mod program_fact_join;
 mod vsa_fact_accumulation;
 mod vsa_scc_scheduling;

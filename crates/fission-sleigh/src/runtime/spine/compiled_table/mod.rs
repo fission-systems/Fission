@@ -169,6 +169,40 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
     u64,
     RuntimeExecutionDetails,
 )> {
+    decode_instruction_and_lift_in_window_tracked(
+        compiled,
+        bytes,
+        address,
+        bytes,
+        address,
+        context_override,
+        reads,
+        None,
+    )
+}
+
+/// Decode `instruction_bytes` at `address`, but let crossbuild/delay-slot
+/// p-code emission read a larger contiguous memory window rooted at
+/// `window_base`. Whole-function lifters pass the function bytes from its
+/// entry so an instruction can crossbuild an earlier instruction in the same
+/// packet; the decoder context still starts at byte 0 of `instruction_bytes`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
+    compiled: &'a CompiledFrontend,
+    instruction_bytes: &'a [u8],
+    address: u64,
+    window_bytes: &'a [u8],
+    window_base: u64,
+    context_override: Option<PackedContextOverride>,
+    reads: Option<&'a LiftReads>,
+    crossbuild_contexts: Option<&'a std::collections::BTreeMap<u64, PackedContextOverride>>,
+) -> Result<(
+    DecodedInstruction,
+    Vec<PcodeOp>,
+    u64,
+    RuntimeExecutionDetails,
+)> {
+    let bytes = instruction_bytes;
     clear_bind_cache();
     let mut ctx = CompiledInstructionContext::parse(bytes, address)?;
     ctx.track_reads(reads.map(|reads| &reads.end));
@@ -205,8 +239,8 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
     let (ops, mut details) = emit_pcode_for_state_with_bytes_tracked(
         compiled,
         address,
-        bytes,
-        address,
+        window_bytes,
+        window_base,
         &decoded,
         FlowEmitOptions {
             instruction_length: Some(decoded_length),
@@ -215,11 +249,13 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
             ..Default::default()
         },
         reads.map(|reads| &reads.window),
+        crossbuild_contexts,
     )?;
     details.pending_context_commits = pending_context_commits;
     details.userops = compiled.userops.clone();
-    let instruction =
+    let mut instruction =
         decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, true)?;
+    refine_flow_from_emitted_ops(compiled, &mut instruction, &ops);
     Ok((instruction, ops, decoded_length, details))
 }
 
@@ -259,7 +295,9 @@ fn lift_existing_bound_instruction_with_details(
     )?;
     details.pending_context_commits = pending_context_commits;
     details.userops = compiled.userops.clone();
-    let instruction = decoded_instruction_from_state(compiled, address, bytes, &ctx, state, true)?;
+    let mut instruction =
+        decoded_instruction_from_state(compiled, address, bytes, &ctx, state, true)?;
+    refine_flow_from_emitted_ops(compiled, &mut instruction, &ops);
     Ok((instruction, ops, decoded_length, details))
 }
 
@@ -694,7 +732,7 @@ fn collect_context_commits(
     current_context: ContextWords,
     results: &mut Vec<ResolvedContextCommit>,
 ) -> Result<()> {
-    for commit in &node.context_commits {
+    for (commit_index, commit) in node.context_commits.iter().enumerate() {
         let target_addr = match commit.target {
             CompiledContextCommitTarget::InstStart => instruction_address,
             CompiledContextCommitTarget::InstNext => instruction_address
@@ -730,8 +768,14 @@ fn collect_context_commits(
                 }
             }
         };
-        // Read final post-decode context bits at (word_index, mask) to get the value to commit.
-        let value = packed_context_word(current_context, commit.word_index)? & commit.mask;
+        // Ghidra ParserContext::addCommit snapshots the committed bits when the
+        // commit is applied, before later context ops in the same constructor
+        // may restore temporary fields. Manual test states without captured
+        // values fall back to the final context bits.
+        let value = match node.context_commit_values.get(commit_index) {
+            Some(value) => *value,
+            None => packed_context_word(current_context, commit.word_index)? & commit.mask,
+        };
         results.push((target_addr, commit.word_index, commit.mask, value));
     }
     for handle in &node.handles {
@@ -764,6 +808,104 @@ pub(crate) fn apply_pending_commits_to_context(
         }
     }
     Ok(())
+}
+
+/// Refine a decoded instruction's flow description from the p-code it
+/// actually emitted. Some languages (Hexagon) place every flow op in a named
+/// `<<FLOW>>` section that is emitted through CROSSBUILD at the packet tail;
+/// the matched constructor tree alone then reports no flow even though the
+/// instruction's p-code contains the CALL/RETURN/branch. The emitted p-code is
+/// the authority for what executing this instruction does.
+fn refine_flow_from_emitted_ops(
+    compiled: &CompiledFrontend,
+    instruction: &mut DecodedInstruction,
+    ops: &[PcodeOp],
+) {
+    if instruction.flow_kind != DecodedFlowKind::None {
+        return;
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Rank {
+        None,
+        Jump,
+        ConditionalJump,
+        Call,
+        Return,
+    }
+    let mut flow = Rank::None;
+    let mut direct_target = None;
+    for op in ops {
+        let candidate = match op.opcode {
+            PcodeOpcode::Call | PcodeOpcode::CallInd => Rank::Call,
+            PcodeOpcode::Return => Rank::Return,
+            PcodeOpcode::BranchInd => Rank::Jump,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch => {
+                let Some(target) = op.inputs.first() else {
+                    continue;
+                };
+                // Relative p-code branches inside an instruction carry a
+                // constant delta; an inter-instruction target is an address
+                // varnode (or a constant code address). A predication guard
+                // that jumps to `inst_next` is not control flow either.
+                if target.is_constant || op.inputs.is_empty() {
+                    continue;
+                }
+                if direct_op_target(compiled, target)
+                    == Some(instruction.address.wrapping_add(instruction.length as u64))
+                {
+                    continue;
+                }
+                if op.opcode == PcodeOpcode::CBranch {
+                    Rank::ConditionalJump
+                } else {
+                    Rank::Jump
+                }
+            }
+            _ => continue,
+        };
+        if candidate >= Rank::Call && direct_target.is_none() {
+            direct_target = op
+                .inputs
+                .first()
+                .and_then(|target| direct_op_target(compiled, target));
+        }
+        if candidate > flow {
+            flow = candidate;
+        }
+    }
+    let flow_kind = match flow {
+        Rank::None => return,
+        Rank::Jump => DecodedFlowKind::Jump,
+        Rank::ConditionalJump => DecodedFlowKind::ConditionalJump,
+        Rank::Call => DecodedFlowKind::Call,
+        Rank::Return => DecodedFlowKind::Return,
+    };
+    instruction.flow_kind = flow_kind;
+    if instruction.direct_target.is_none() {
+        instruction.direct_target = direct_target;
+    }
+    if flow_kind == DecodedFlowKind::Call {
+        instruction.deferred_call_prefix = true;
+    }
+}
+
+fn direct_op_target(compiled: &CompiledFrontend, target: &Varnode) -> Option<u64> {
+    if target.is_constant {
+        if target.offset != 0 {
+            Some(target.offset)
+        } else if target.constant_val >= 0 {
+            Some(target.constant_val as u64)
+        } else {
+            None
+        }
+    } else if target.space_id == 0
+        || target.space_id == compiled.sla_register_space_index
+        || target.space_id == compiled.sla_unique_space_index
+    {
+        None
+    } else {
+        Some(target.offset)
+    }
 }
 
 fn decoded_instruction_from_state(
@@ -810,6 +952,7 @@ fn decoded_instruction_from_state(
         direct_target,
         references,
         pending_context_commits,
+        deferred_call_prefix: false,
     })
 }
 

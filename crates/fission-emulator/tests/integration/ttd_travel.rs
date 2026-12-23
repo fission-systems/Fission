@@ -14,11 +14,11 @@
 
 use std::path::PathBuf;
 
+use fission_emulator::ConcolicPathState;
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 use fission_emulator::os::{LinuxEnv, WindowsEnv};
-use fission_emulator::sym::ConcolicPathState;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 

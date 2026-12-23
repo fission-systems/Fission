@@ -506,6 +506,28 @@ impl<'a> PreviewBuilder<'a> {
         op_idx: usize,
         output: &Varnode,
     ) -> Option<SameBlockRegisterJoinProof> {
+        self.prove_same_block_register_join_inner(block, op_idx, output, true)
+    }
+
+    /// The same proof, for a read that arrives before the default has a name
+    /// (a terminator is lowered ahead of its block's statements): the proof
+    /// then names the default's op and leaves `binding_name` empty.
+    pub(in crate::midend::builder) fn prove_same_block_register_join_unnamed(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<SameBlockRegisterJoinProof> {
+        self.prove_same_block_register_join_inner(block, op_idx, output, false)
+    }
+
+    fn prove_same_block_register_join_inner(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        require_name: bool,
+    ) -> Option<SameBlockRegisterJoinProof> {
         if output.is_constant || !is_register_space_id(output.space_id) {
             return None;
         }
@@ -638,10 +660,15 @@ impl<'a> PreviewBuilder<'a> {
             {
                 continue;
             }
-            let name = self
+            let name = match self
                 .materialized_vns
                 .get(&MaterializedVarnodeKey::new(prior_out, prior_op))
-                .cloned()?;
+                .cloned()
+            {
+                Some(name) => name,
+                None if !require_name => String::new(),
+                None => return None,
+            };
             let mut widen_to_bytes = None;
             if require_same_width {
                 // The width that matters is the one the variable is declared

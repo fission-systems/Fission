@@ -284,13 +284,17 @@ impl ControlFlowFacts {
         max_bytes: usize,
     ) -> FunctionControlFlowFacts {
         let ctx = self.decode_context_for(binary, entry_address, max_bytes);
-        FunctionControlFlowFacts {
+        let mut facts = FunctionControlFlowFacts {
             function_address: entry_address,
             labels: ctx.block_entry_hints,
             flow_edges: ctx.flow_edges,
             indirect_targets: ctx.jump_table_targets,
             noreturn_callsites: ctx.noreturn_callsites,
-        }
+        };
+        let limit = function_limit_addr(binary, entry_address, max_bytes);
+        let scan = crate::analysis::jump_tables::jump_table_scan_for(binary);
+        decode_context::merge_jump_table_targets(&mut facts, &scan.edges, entry_address, limit);
+        facts
     }
 }
 
@@ -645,7 +649,7 @@ static READONLY_WINDOWS_CACHE: OnceLock<Mutex<LruCache<String, CachedReadOnlyWin
 /// the function's own window, and offering them twice would let a run of
 /// instructions be read as a table. Cached and `Arc`-shared because a decode
 /// context is built per function and these are whole sections.
-fn readonly_windows_for(binary: &LoadedBinary) -> Vec<(u64, std::sync::Arc<[u8]>)> {
+pub(crate) fn readonly_windows_for(binary: &LoadedBinary) -> Vec<(u64, std::sync::Arc<[u8]>)> {
     let cache = READONLY_WINDOWS_CACHE.get_or_init(|| {
         Mutex::new(LruCache::new(
             NonZeroUsize::new(FACTS_CACHE_CAPACITY).expect("non-zero cache capacity"),
@@ -761,7 +765,7 @@ fn collect_relocation_targets_in_range(binary: &LoadedBinary, start: u64, end: u
     targets
 }
 
-fn relative_address_bases(binary: &LoadedBinary, entry_address: u64) -> Vec<u64> {
+pub(crate) fn relative_address_bases(binary: &LoadedBinary, entry_address: u64) -> Vec<u64> {
     let inner = binary.inner();
     let mut relative_address_bases = Vec::new();
     for section in &inner.sections {
@@ -1391,7 +1395,7 @@ mod tests {
                 })
                 .build()
                 .expect("build");
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             fission_loader::loader::gcc_lsda::LsdaInfo {
                 lp_start: 0x1000,

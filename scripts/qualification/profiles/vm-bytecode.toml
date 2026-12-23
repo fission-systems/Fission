@@ -1,0 +1,37 @@
+name = "vm-bytecode"
+description = "Bytecode and virtual-machine targets."
+fallback = false
+processors = [
+  "Wasm",
+  "EVM",
+  "CIL",
+  "CPython",
+  "Lua",
+  "JavaCard",
+  "MULTOS",
+  "V8Ignition",
+  "eBPF",
+  "sBPF",
+  "CHIP8",
+  "EBC",
+]
+
+required_axes = [
+  "profile",
+  "language",
+  "entry",
+  "abi",
+  "endian",
+  "address_bits",
+  "compiler",
+  "format",
+  "opt_level",
+  "provenance",
+  "loader",
+]
+
+oracle_expectations = """
+Reference interpreter/VM or normative bytecode semantics for L5. Name host
+interactions and unsupported runtime services; do not fold VM results into
+the CPU profile totals.
+"""

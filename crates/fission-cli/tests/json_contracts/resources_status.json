@@ -74,6 +74,7 @@
           "object": {
             "exists": "bool",
             "fid_databases": "number",
+            "flirt_signatures": "number",
             "path": "string"
           }
         }

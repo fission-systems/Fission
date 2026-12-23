@@ -849,8 +849,18 @@ fn preview_recovers_win64_printf_stack_args_with_reused_addr_temp() {
                     inputs: vec![cst(10, 8)],
                     asm_mnemonic: Some("MOV R8,0xa".to_string()),
                 },
+                // The fourth argument: `[rsp+0x20]` and `[rsp+0x28]` are the
+                // fifth and sixth, never the fourth and fifth.
                 PcodeOp {
                     seq_num: 8,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x140002d1a,
+                    output: Some(reg(0x88, 8)),
+                    inputs: vec![cst(55, 8)],
+                    asm_mnemonic: Some("MOV R9,0x37".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 9,
                     opcode: PcodeOpcode::Copy,
                     address: 0x140002d21,
                     output: Some(reg(0x8, 8)),
@@ -858,7 +868,7 @@ fn preview_recovers_win64_printf_stack_args_with_reused_addr_temp() {
                     asm_mnemonic: Some("LEA RCX,[fmt]".to_string()),
                 },
                 PcodeOp {
-                    seq_num: 9,
+                    seq_num: 10,
                     opcode: PcodeOpcode::Call,
                     address: 0x140002d28,
                     output: None,
@@ -866,7 +876,7 @@ fn preview_recovers_win64_printf_stack_args_with_reused_addr_temp() {
                     asm_mnemonic: Some("CALL printf".to_string()),
                 },
                 PcodeOp {
-                    seq_num: 10,
+                    seq_num: 11,
                     opcode: PcodeOpcode::Return,
                     address: 0x140002d33,
                     output: None,
@@ -907,8 +917,7 @@ fn preview_recovers_win64_printf_stack_args_with_reused_addr_temp() {
     )
     .expect("preview render");
     assert!(
-        code.contains("printf(5368725504, 15, 10, 15, 20);")
-            || code.contains("printf(5368725504, 15, 10, 15, 20,"),
+        code.contains("printf(5368725504, 15, 10, 55, 15, 20);"),
         "{code}"
     );
 }

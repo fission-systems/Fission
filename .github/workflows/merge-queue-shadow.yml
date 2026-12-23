@@ -1,0 +1,42 @@
+name: Merge queue evidence shadow
+
+# Independent observation only: no workflow_run trigger, no PR checkout,
+# no checks API writes, no dependency from Fast Gate.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: merge-queue-evidence-shadow
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/report
+      - name: Collect and compare observed run metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p shadow-results
+          python3 scripts/report/merge_queue_shadow.py --repo "$GH_REPO" --days 7 \
+            --raw-out shadow-results/raw.json --json-out shadow-results/report.json \
+            >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep replayable shadow observations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merge-queue-shadow-${{ github.run_attempt }}
+          path: shadow-results/
+          retention-days: 14
+          if-no-files-found: error

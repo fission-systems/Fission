@@ -42,6 +42,35 @@ const ROWS_JSON: &str = include_str!("../../fixtures/unlace_processors/rows.json
 const SHARDS: u64 = 8;
 const INSTRUCTION_LIMIT: usize = 4096;
 
+/// Emit structured row results for the CAQP runner when requested. The
+/// repository test still asserts as before; this side channel lets CAQP map
+/// one failing row to its own row, not to every row in the shard.
+fn write_caqp_row_results(check: &str, shard: Option<u64>, rows: &[(String, &str, String)]) {
+    let Some(dir) = std::env::var_os("FISSION_CAQP_ROW_RESULTS_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let shard_part = shard
+        .map(|value| format!("_shard_{value}"))
+        .unwrap_or_default();
+    let name = format!("{check}{shard_part}_{}.jsonl", std::process::id());
+    let mut out = String::new();
+    for (row_id, outcome, detail) in rows {
+        let record = serde_json::json!({
+            "check": check,
+            "row_id": row_id,
+            "outcome": outcome,
+            "detail": detail,
+        });
+        out.push_str(&serde_json::to_string(&record).expect("serialize CAQP row result"));
+        out.push('\n');
+    }
+    let _ = std::fs::write(dir.join(name), out);
+}
+
 fn testdata_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/unlace_processors")
 }
@@ -305,6 +334,7 @@ fn run_shard(shard: u64) {
     let mut problems = Vec::new();
     let (mut passed, mut xfailed) = (0usize, 0usize);
     let mut sources = HashMap::new();
+    let mut row_results: Vec<(String, &str, String)> = Vec::new();
     for (entry, rows) in by_entry {
         let built = entry_spec(entry).and_then(|spec| {
             let frontend = smoke_frontend(&spec)?;
@@ -328,8 +358,8 @@ fn run_shard(shard: u64) {
             match (outcome, xfail) {
                 (Ok(lifted), None) => {
                     passed += 1;
-                    eprintln!(
-                        "pass  {id} [{entry}]: {} instructions{}",
+                    let detail = format!(
+                        "{} instructions{}",
                         lifted.instructions,
                         if lifted.trace_misses > 0 {
                             format!(", {} not traced", lifted.trace_misses)
@@ -337,18 +367,29 @@ fn run_shard(shard: u64) {
                             String::new()
                         }
                     );
+                    eprintln!("pass  {id} [{entry}]: {detail}");
+                    row_results.push((id.to_string(), "pass", detail));
                 }
                 (Err(err), Some(why)) => {
                     xfailed += 1;
-                    eprintln!("xfail {id} [{entry}]: {why} (now: {err:#})");
+                    let detail = format!("{why} (now: {err:#})");
+                    eprintln!("xfail {id} [{entry}]: {detail}");
+                    row_results.push((id.to_string(), "xfail", detail));
                 }
-                (Ok(_), Some(why)) => problems.push(format!(
-                    "{id} [{entry}]: passes now; drop its decode xfail ({why})"
-                )),
-                (Err(err), None) => problems.push(format!("{id} [{entry}]: {err:#}")),
+                (Ok(_), Some(why)) => {
+                    let detail = format!("passes now; drop its decode xfail ({why})");
+                    problems.push(format!("{id} [{entry}]: {detail}"));
+                    row_results.push((id.to_string(), "fail", detail));
+                }
+                (Err(err), None) => {
+                    let detail = format!("{err:#}");
+                    problems.push(format!("{id} [{entry}]: {detail}"));
+                    row_results.push((id.to_string(), "fail", detail));
+                }
             }
         }
     }
+    write_caqp_row_results("check_a", Some(shard), &row_results);
     eprintln!("shard {shard}: {passed} passed, {xfailed} xfail");
     assert!(
         problems.is_empty(),

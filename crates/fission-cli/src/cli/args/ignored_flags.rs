@@ -81,13 +81,15 @@ const RAW_LOAD_ONLY: &[IgnoredFlag] = &[LIBRARY_PATH, BASE, ENTRY];
 /// here honors all the global flags.
 pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
     match command {
-        "script" | "quotient" | "evidence" | "fid" => NON_ONESHOT_WITH_DB,
+        "script" | "evidence" | "fid" => NON_ONESHOT_WITH_DB,
         "sandbox" | "call" => LOADS_WITHOUT_DB,
         // Loads through `oneshot::load` and applies the database as `decomp` does.
         "verify" => &[],
         "db" => DB,
         "debug" => DEBUG,
-        "debug session" | "resources" | "schema" | "skill" | "languages" | "api" => RAW_LOAD_ONLY,
+        "debug session" | "resources" | "schema" | "skill" | "runtime" | "languages" | "api" => {
+            RAW_LOAD_ONLY
+        }
         _ => &[],
     }
 }

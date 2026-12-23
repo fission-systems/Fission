@@ -27,7 +27,7 @@ render/
 | `layer` | Print profiles + line-mapping type |
 | `printer` | C text emission (`PrintProfile::Nir` is the mechanical print used by tests; `Hir` is the output) |
 | `presentation_tests` | Tests of `fission-presentation`'s polish that assert on printed C (the polish itself is that crate, ADR 0028) |
-| `lang` | `render_final_surface`: prints the presented tree in `options.output_language`. C is the existing printer and must stay byte-identical; other languages share `walk.rs` (explicit break/continue scopes, case fall-through) and may not reorder or duplicate an evaluation |
+| `lang` | `render_final_surface`: prints the presented tree in `options.output_language`. C is the existing printer and must stay byte-identical; other languages share `walk.rs` (explicit break/continue scopes, case fall-through) and may not reorder or duplicate an evaluation. Python (`python.rs`) spells exactness through the `fission_rt` runtime (`python_rt.py`, compiled in; `fission_cli runtime python` writes it) and refuses a function CPython would reject (`RenderSurfaceError::PythonLimit`) |
 | `layered` | `render_pseudocode_with_provenance` (the one output surface) + print-time decls/stubs |
 | `globals` | `recover_global_symbol_accesses` (address→name rewrites; an unsymbolized load/store base becomes `DAT_<hex>`) and `address_constants` (constants used as addresses print in hex) |
 | `pipeline` | Facade only — prefer importing from `crate::render` |

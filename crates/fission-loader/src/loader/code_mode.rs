@@ -31,12 +31,17 @@ impl LoadedBinary {
     /// Whether code at `address` decodes in the low-bit alternate mode
     /// (Thumb), when the address itself does not say so.
     ///
-    /// True for a function the loader or discovery recorded as Thumb, and
-    /// for every address of a Thumb image ([`Self::executes_thumb`]): a
+    /// True for a function the loader or discovery recorded as Thumb, a
+    /// Thumb-marked ARM entry point, and every address of a Thumb-only image
+    /// ([`Self::executes_thumb`]): a
     /// stripped Cortex-M image's functions are all even-addressed once the
     /// ABI's bit-0 marker is gone with the symbols, and all Thumb.
     pub fn decodes_in_low_bit_mode(&self, address: u64) -> bool {
-        self.runs_in_low_bit_mode(address) || self.executes_thumb()
+        self.runs_in_low_bit_mode(address)
+            || (is_arm32(self)
+                && self.entry_point & 1 == 1
+                && address & !1 == self.entry_point & !1)
+            || self.executes_thumb()
     }
 
     /// Whether anything says this image holds low-bit-mode (Thumb) code at
@@ -47,26 +52,19 @@ impl LoadedBinary {
         self.entry_point & 1 == 1 || !self.low_bit_mode_starts.is_empty() || self.executes_thumb()
     }
 
-    /// Whether this binary's code is Thumb.
+    /// Whether there is image-wide Thumb-only evidence.
     ///
-    /// Two independent signals, either of which is decisive:
-    ///
-    /// 1. The entry point carries the ABI's bit-0 Thumb marker. Toolchains
-    ///    normally emit it, but not always -- crazyflie's images enter at an
-    ///    even `0x8004_1c0` while being Cortex-M throughout.
-    /// 2. The image opens with a Cortex-M vector table: initial stack pointer
-    ///    into SRAM, followed by exception handlers that all carry the Thumb
-    ///    bit. This is what separates a Cortex-M image from a Cortex-A one --
-    ///    u-boot's ARM-mode image opens with a branch instruction
-    ///    (`0xea0000b8`) and no Thumb-marked words follow it.
+    /// A Thumb-marked entry point says nothing about other functions in an
+    /// interworking image. An explicitly selected M-profile architecture or
+    /// a Cortex-M vector table supports the image-wide default.
     pub fn executes_thumb(&self) -> bool {
         if !is_arm32(self) {
             return false;
         }
-        if self.entry_point & 1 == 1 {
-            return true;
-        }
-        has_cortex_m_vector_table(self)
+        self.architecture
+            .as_ref()
+            .is_some_and(|arch| arch.variant == "v8-m")
+            || has_cortex_m_vector_table(self)
     }
 }
 
@@ -153,13 +151,13 @@ mod tests {
     }
 
     #[test]
-    fn a_thumb_marked_entry_makes_every_address_thumb() {
-        // A stripped Cortex-M image: the entry keeps the ABI's bit-0 marker,
-        // every other address lost it with the symbols.
+    fn a_thumb_marked_entry_does_not_decide_other_addresses() {
         let thumb = arm32_image(0x4429);
-        assert!(thumb.executes_thumb());
+        assert!(!thumb.executes_thumb());
         assert!(thumb.holds_low_bit_mode_code());
-        assert!(thumb.decodes_in_low_bit_mode(0x4800));
+        assert!(thumb.decodes_in_low_bit_mode(0x4428));
+        assert!(thumb.decodes_in_low_bit_mode(0x4429));
+        assert!(!thumb.decodes_in_low_bit_mode(0x4800));
 
         let arm = arm32_image(0x4428);
         assert!(!arm.executes_thumb());

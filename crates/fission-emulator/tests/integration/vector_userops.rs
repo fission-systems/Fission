@@ -784,3 +784,75 @@ fn evex_integer_compare_writes_mask_bits_and_clears_inactive_bits() {
         !(1u64 << 8)
     );
 }
+
+/// VEX.128 scalar FP arithmetic writes the scalar result and preserves the
+/// other low-128 lanes from SRC1, zeroing only above 128 bits (#1807).
+#[test]
+fn x64_vex_scalar_fp_preserves_src1_upper_lanes() {
+    let ops = [
+        (0x58u8, 0x43e0, 0x4000, 0x40a0, 0x3f40), // add: 6,2 -> 8 (double); 3,0.25 -> 3.25 (single)
+        (0x59, 0x43e0, 0x4000, 0x40a0, 0x3f40),   // mul: 6,2 -> 12; 3*.25 -> .75
+        (0x5c, 0x43e0, 0x4000, 0x40a0, 0x3f40),   // sub: 6-2 -> 4; 3-.25 -> 2.75
+    ];
+    let make_pair = |lo: u64, hi: u64| {
+        let mut out = [0u8; 16];
+        out[..8].copy_from_slice(&lo.to_le_bytes());
+        out[8..].copy_from_slice(&hi.to_le_bytes());
+        out
+    };
+    let make_single = |lo: u32, lane1: u32, lane2: u32, lane3: u32| {
+        let mut out = [0u8; 16];
+        out[0..4].copy_from_slice(&lo.to_le_bytes());
+        out[4..8].copy_from_slice(&lane1.to_le_bytes());
+        out[8..12].copy_from_slice(&lane2.to_le_bytes());
+        out[12..16].copy_from_slice(&lane3.to_le_bytes());
+        out
+    };
+    let double_src1_hi = 0x1122_3344_5566_7788u64;
+    let single_tail = [0xa1b2_c3d4u32, 0x5566_7788, 0x99aa_bbcc];
+    let d1 = 6.0f64.to_bits();
+    let d2 = 2.0f64.to_bits();
+    let f1 = 3.0f32.to_bits();
+    let f2 = 0.25f32.to_bits();
+    let d_expected = [8.0f64, 12.0, 4.0];
+    let f_expected = [3.25f32, 0.75, 2.75];
+
+    for (i, (op, _, _, _, _)) in ops.into_iter().enumerate() {
+        // vaddsd/ vsubsd / vmulsd xmm0, xmm1, xmm2
+        let code = [0xc5, 0xf3, op, 0xc2];
+        let mut emu = x64_machine(&code, 1);
+        write_reg_bytes(&mut emu, "XMM0", &[0xAA; 16]);
+        write_reg_bytes(&mut emu, "XMM1", &make_pair(d1, double_src1_hi));
+        write_reg_bytes(&mut emu, "XMM2", &make_pair(d2, 0));
+        let _ = emu.run();
+        let out = read_reg_bytes(&mut emu, "XMM0", 16);
+        assert_eq!(
+            out,
+            make_pair(d_expected[i].to_bits(), double_src1_hi),
+            "double op {op:02x}"
+        );
+
+        // vaddss / vsubss / vmulss xmm3, xmm4, xmm5
+        let code = [0xc5, 0xda, op, 0xdd];
+        let mut emu = x64_machine(&code, 1);
+        write_reg_bytes(&mut emu, "XMM3", &[0xBB; 16]);
+        write_reg_bytes(
+            &mut emu,
+            "XMM4",
+            &make_single(f1, single_tail[0], single_tail[1], single_tail[2]),
+        );
+        write_reg_bytes(&mut emu, "XMM5", &make_single(f2, 0, 0, 0));
+        let _ = emu.run();
+        let out = read_reg_bytes(&mut emu, "XMM3", 16);
+        assert_eq!(
+            out,
+            make_single(
+                f_expected[i].to_bits(),
+                single_tail[0],
+                single_tail[1],
+                single_tail[2]
+            ),
+            "single op {op:02x}"
+        );
+    }
+}

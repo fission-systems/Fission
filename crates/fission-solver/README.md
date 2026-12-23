@@ -19,14 +19,27 @@ operation without a circuit makes the answer `Unknown`, widths are bits.
 - sort and variable-identity checks shared by every entry point
   (`validate`).
 
-Lower layers are public modules: `aig` (`AigManager`), `cnf`, `sat`
-(`SatSolver`), `theory` (bit-vector and array), `simd`, `oracle` (memory-oracle
-identity and scope), `preprocess` (opt-in BV pin substitution), `smtlib`
-(printer, `parse_script`) and `record` (`FISSION_SOLVER_RECORD=<dir>` writes
-every query a process asks as SMT-LIB).
+Lower layers are public modules: `aig` (`AigManager`, including default-on
+adaptive lowering for pure 1..=64-bit bitvectors with effective-width
+arithmetic, range-aware multiplication, constant-division specialization and
+demand-driven partial-bit caches, toggled with
+`set_adaptive_lowering_enabled`), `equations` (word-level modular linear
+equation normalization, odd inverses, gcd solvability and scoped
+substitution), `known_bits` (context-independent
+known-zero/known-one analysis through 512 bits), `range` (context-independent
+modular ranges for 1..=64-bit bitvectors), `cnf`, `sat` (`SatSolver`), `theory`
+(bit-vector and array), `simd`, `oracle` (memory-oracle identity and scope),
+`preprocess` (opt-in BV pin substitution), `smtlib` (printer, `parse_script`)
+and `record` (`FISSION_SOLVER_RECORD=<dir>` writes every query a process asks
+as SMT-LIB). `Solver::with_adaptive_lowering_enabled` constructs directly in
+either mode and `Solver::set_adaptive_lowering_enabled` rebuilds the backend;
+`AigManager::set_adaptive_lowering_enabled` accepts a change only while
+pristine. `Solver::with_equation_solving_enabled` /
+`set_equation_solving_enabled` configure the default-on equation pass and
+`equation_stats` reports normalization/solution/contradiction counters.
 
 Used by `fission-emulator` (symbolic execution), `fission-dir` (`verify`
-equivalence queries), `fission-quotient` and `fission-causal`.
+equivalence queries), `fission-sym` and `fission-causal`.
 
 ## Testing
 

@@ -341,7 +341,7 @@ impl<'a> FidIdentifier<'a> {
         let mut guard = self.lazy_call_graph.lock().unwrap();
         if guard.is_none() {
             let xrefs = XrefDatabase::build_from_binary(self.binary);
-            let cg = CallGraph::build_from_xrefs(&self.binary.functions, &xrefs, 0x40);
+            let cg = CallGraph::build_from_binary_xrefs(self.binary, &xrefs, 0x40);
             *guard = Some(cg);
         }
         f(guard.as_ref().unwrap())

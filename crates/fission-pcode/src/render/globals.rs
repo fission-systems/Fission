@@ -1204,7 +1204,7 @@ mod tests {
             "{printed}"
         );
         assert!(
-            printed.starts_with("uint DAT_401380;\n"),
+            printed.starts_with("typedef unsigned int uint;\nuint DAT_401380;\n"),
             "the name needs a file-scope declaration of the access width:\n{printed}"
         );
         assert!(!printed.contains("4199296"), "{printed}");

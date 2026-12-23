@@ -391,6 +391,32 @@ pub fn generic_syscall_name(number: u64) -> Option<&'static str> {
     })
 }
 
+/// Resolve a syscall name from the guest's explicit ABI table without falling
+/// back to x86-64 numbering for unrelated tables.
+pub fn syscall_name_for_abi(
+    abi: &super::syscall_conv::SyscallAbi,
+    raw_number: u64,
+) -> Option<&'static str> {
+    if let Some(canonical) = abi.canonical_number(raw_number)
+        && let Some(s) = spec(canonical)
+    {
+        return Some(s.name);
+    }
+    if abi.generic_numbers {
+        return generic_syscall_name(raw_number);
+    }
+    None
+}
+
+/// Look up the argument/flag specification for a syscall using its guest ABI
+/// table and raw guest number.
+pub fn spec_for_abi(
+    abi: &super::syscall_conv::SyscallAbi,
+    raw_number: u64,
+) -> Option<&'static SyscallSpec> {
+    abi.canonical_number(raw_number).and_then(spec)
+}
+
 /// Render a flag argument. Bitmask sets list the bits that are set and keep
 /// any remainder in hex, so an unknown bit is visible rather than dropped;
 /// enumerated sets name the value or fall back to hex.
@@ -543,6 +569,23 @@ mod tests {
         assert_eq!(generic_syscall_name(293), Some("rseq"));
         assert_eq!(generic_syscall_name(61), Some("getdents64"));
         assert_eq!(generic_syscall_name(179), Some("sysinfo"));
+    }
+
+    #[test]
+    fn syscall_name_for_abi_uses_guest_table_without_x86_64_bleed() {
+        use crate::arch::ArchInfo;
+        use crate::os::linux::syscall_conv::SyscallAbi;
+
+        let aarch64 = SyscallAbi::try_for_arch(&ArchInfo::aarch64()).unwrap();
+        assert_eq!(syscall_name_for_abi(&aarch64, 64), Some("write"));
+        assert_eq!(syscall_name_for_abi(&aarch64, 99), Some("set_robust_list"));
+        assert_eq!(syscall_name_for_abi(&aarch64, 293), Some("rseq"));
+
+        // ARM32 EABI must not read asm-generic names (e.g. 99/293).
+        let arm32 = SyscallAbi::try_for_arch(&ArchInfo::arm32()).unwrap();
+        assert_eq!(syscall_name_for_abi(&arm32, 4), Some("write"));
+        assert_eq!(syscall_name_for_abi(&arm32, 293), None);
+        assert_eq!(spec_for_abi(&arm32, 64).map(|s| s.name), Some("getppid"));
     }
 
     #[test]

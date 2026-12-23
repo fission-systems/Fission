@@ -360,7 +360,7 @@ fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
                 "binary": "a.out", "args": ["-x", "password"], "stdin": "hello",
                 "max_inst": 100000, "timeout_ms": 5000, "taint": true, "coverage": true,
                 "sym_explore": true, "find": "0x401200", "avoid": ["0x401300"],
-                "sym_max_steps": 16
+                "sym_max_steps": 16, "sym_argv": true, "sym_ranges": ["0x600000:16"]
             })),
         ),
         (
@@ -645,7 +645,6 @@ fn the_host_writing_and_unsafe_arguments_are_not_accepted() {
         "mcp",
         "schema",
         "skill",
-        "quotient",
         "fid_build",
         "evidence_import",
         "function_facts",
@@ -995,10 +994,18 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
         .unwrap(),
         ["decomp", "a.out", "--name=f", "--lang=go", "--json"]
     );
-    assert!(
+    assert_eq!(
         tool_argv(
             "decompile",
             &arguments(json!({"binary": "a.out", "name": "f", "lang": "python"}))
+        )
+        .unwrap(),
+        ["decomp", "a.out", "--name=f", "--lang=python", "--json"]
+    );
+    assert!(
+        tool_argv(
+            "decompile",
+            &arguments(json!({"binary": "a.out", "name": "f", "lang": "cobol"}))
         )
         .is_err()
     );

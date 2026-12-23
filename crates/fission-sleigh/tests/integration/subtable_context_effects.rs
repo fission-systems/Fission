@@ -8,11 +8,9 @@
 //!    (`Uimm32_1627_0013_6`, `EndPacket`, and `immext`), and PA-RISC
 //!    (`ShiftCondNullify`).
 //!
-//! Note on commit timing (from #1589): Fission currently reads `globalset`
-//! commit values from the context after the whole instruction finishes
-//! decoding, rather than at the moment each `globalset` directive is
-//! evaluated as Ghidra does. Any spec sensitive to transient context overwrites
-//! after `globalset` will reflect the post-decode value.
+//! Commit timing follows Ghidra `ParserContext::addCommit`: each `globalset`
+//! snapshots the committed context bits when it is evaluated, before later
+//! context ops in the same constructor restore temporary fields.
 
 use fission_pcode_ir::PcodeOpcode;
 use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
@@ -305,14 +303,13 @@ fn hexagon_subtable_globalset_propagates_packet_context() {
     // First two packet words:
     //   0x1000: immext(#0x123440)         = [0xd1, 0x48, 0x01, 0x00]
     //   0x1004: r5 = add(r1, ##0x123456)  = [0xc5, 0x42, 0x01, 0xb0]
-    // Note on commit timing (#1589): `hexagon.sinc:1702-1707` sets
+    // `hexagon.sinc:1702-1707` sets
     // `tmpCtx2 = packetOffset; packetOffset = packetOffset + 1;
     // globalset(inst_next, packetOffset); packetOffset = tmpCtx2;` inside a
-    // `replace_current` phase-0 `:^instruction` wrapper, so `packetOffset` is
-    // both dropped by `replace_current` and sensitive to post-decode
-    // commit-value evaluation; slot-2 `.new` (`memw(r2+#0) = r5.new`) is thus
-    // omitted here while verifying subtable `Uimm32_1627_0013_6` and
-    // `EndPacket` `globalset` commits across words 0 and 1.
+    // phase-0 `:^instruction` wrapper. The wrapper must stay in the parse tree
+    // and the commit must capture `packetOffset + 1` at the globalset, not the
+    // restored final context; this test covers the subtable `EndPacket` commits
+    // across words 0 and 1.
     let packet_prefix = [
         0xd1u8, 0x48, 0x01, 0x00, // word 0: immext
         0xc5, 0x42, 0x01, 0xb0, // word 1: add
@@ -370,6 +367,184 @@ fn hexagon_subtable_globalset_propagates_packet_context() {
         has_word2_subtable_commit,
         "Hexagon word 1 EndPacket subtable must commit packetBits at 0x1008; commits={:?}",
         decoded[1].pending_context_commits
+    );
+}
+
+#[test]
+fn hexagon_packet_decodes_conditional_add_and_crossbuild_flow() {
+    let frontend = RuntimeSleighFrontend::new_for_language("hexagon").expect("hexagon runtime");
+
+    // Six words of one Hexagon execute packet (the closed-form sum loop):
+    //   0x200f0 add R1,R0,#-1
+    //   0x200f4 cmp.gt P0,R0,#-1
+    //   0x200f8 mpyu R3R2,R0,R1
+    //   0x200fc lsr R3R2,R3R2,#1
+    //   0x20100 add.if(p0) R0,R0,R2
+    //   0x20104 assign.if(!p0) R0,#0 ; jumpr LR
+    // The last word crossbuilds the packet start at 0x200f0, earlier than its
+    // own decode address; p-code emission needs the packet bytes as its window
+    // and the earlier words' commit snapshot (`packetOffset`/`packetBits`).
+    let packet = [
+        0xe1u8, 0x7f, 0xe0, 0xbf, // 0x200f0
+        0xe0, 0xff, 0x60, 0x75, // 0x200f4
+        0x02, 0xc1, 0x40, 0xe5, // 0x200f8
+        0x22, 0xc1, 0x02, 0x80, // 0x200fc
+        0x00, 0x42, 0x00, 0xfb, // 0x20100
+        0xc0, 0x3f, 0x70, 0x5a, // 0x20104
+    ];
+
+    let decoded = frontend
+        .decode_window(&packet, 0x200f0, 6)
+        .expect("decode Hexagon sum-loop packet");
+    assert_eq!(decoded.len(), 6, "all six packet words must decode");
+    let add_cond = decoded[4].instruction_text().to_ascii_lowercase();
+    assert!(
+        add_cond.contains("add.if"),
+        "expected conditional add at 0x20100, got `{}`",
+        decoded[4].instruction_text()
+    );
+    let tail = decoded[5].instruction_text().to_ascii_lowercase();
+    assert!(
+        tail.contains("assign.if") && tail.contains("jumpr"),
+        "expected duplex tail at 0x20104, got `{}`",
+        decoded[5].instruction_text()
+    );
+
+    let lifted = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            &packet,
+            0x200f0,
+            fission_sleigh::runtime::DecodeContract::decomp_function(64),
+            &Default::default(),
+            None,
+        )
+        .expect("lift Hexagon sum-loop packet p-code");
+    let ops: Vec<_> = lifted
+        .function
+        .blocks
+        .iter()
+        .flat_map(|block| block.ops.iter())
+        .collect();
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "conditional add packet must emit CBranch p-code; ops={ops:#?}"
+    );
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::Return),
+        "packet tail must emit Return p-code; ops={ops:#?}"
+    );
+    // Cross-built FLOW executes as the packet tail, not as a separate earlier
+    // word: every control op must carry the tail instruction address so the
+    // CFG groups the whole packet instead of splitting it.
+    for op in ops.iter().filter(|op| {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::BranchInd | PcodeOpcode::Call
+        )
+    }) {
+        assert_eq!(
+            op.address, 0x20104,
+            "cross-built control op must belong to packet tail 0x20104; op={op:#?}"
+        );
+    }
+}
+
+#[test]
+fn hexagon_crossbuild_relative_call_uses_its_target_words_context() {
+    let frontend = RuntimeSleighFrontend::new_for_language("hexagon").expect("hexagon runtime");
+
+    // Hexagon execute packet at 0x20190:
+    //   0x20190 call 0x200f0
+    //   0x20194 r16 = r0
+    //   0x20198 memd(r29+#-0x10) = r17:16; allocframe(#0x8)
+    // The call's relative target is `encoded_offset + packet_start`, where the
+    // packet start is `inst_start - 4 * packetOffset` at the call word. The
+    // last word crossbuilds the call: binding it with the last word's
+    // context (packetOffset=2, later immext state) would shift the target.
+    let packet = [
+        0xb0u8, 0x7f, 0xff, 0x5b, // 0x20190 call 0x200f0
+        0x10, 0x40, 0x60, 0x70, // 0x20194 r16 = r0
+        0x10, 0x1c, 0xf4, 0xeb, // 0x20198 memd/allocframe, packet tail
+    ];
+    let lifted = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            &packet,
+            0x20190,
+            fission_sleigh::runtime::DecodeContract::decomp_function(32),
+            &Default::default(),
+            None,
+        )
+        .expect("lift Hexagon packet with relative call");
+    let call_target = lifted
+        .function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .find(|op| op.opcode == PcodeOpcode::Call)
+        .and_then(|op| op.inputs.first())
+        .map(|vn| vn.offset);
+    assert_eq!(
+        call_target,
+        Some(0x200f0),
+        "cross-built call target must use the call word's packet context"
+    );
+}
+
+#[test]
+fn hexagon_hardware_loop_latch_resolves_constant_loop_start() {
+    let frontend = RuntimeSleighFrontend::new_for_language("hexagon").expect("hexagon runtime");
+
+    // `dot` from the cross-arch sample: the loop0 setup writes SA0 = 0x20170
+    // through a copy chain, and the endloop latch branches indirectly through
+    // SA0. The latch must resolve to a CFG edge back to the loop header block.
+    let code = [
+        0x00u8, 0x40, 0x42, 0x75, // 0x20160 p0 = cmp.gt(r2,#0); r3 = r0
+        0x03, 0x40, 0x60, 0x70, // 0x20164
+        0xc7, 0x3f, 0x00, 0x48, // 0x20168 r0 = #0; if (!p0.new) jumpr r31
+        0x08, 0xc0, 0x02, 0x60, // 0x2016c
+        0x22, 0x40, 0x83, 0x9b, // 0x20170 loop body
+        0x24, 0xc0, 0x81, 0x9b, // 0x20174
+        0x00, 0x82, 0x04, 0xef, // 0x20178
+        0x00, 0xc0, 0x00, 0x7f, // 0x2017c loop tail (endloop0 + nop?)
+        0x00, 0xc0, 0x9f, 0x52, // 0x20180 return
+    ];
+    let lifted = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            &code,
+            0x20160,
+            fission_sleigh::runtime::DecodeContract::decomp_function(64),
+            &Default::default(),
+            None,
+        )
+        .expect("lift Hexagon hardware-loop function");
+    let header = lifted
+        .function
+        .blocks
+        .iter()
+        .find(|block| block.start_address == 0x20170)
+        .expect("constant BranchInd target must become a loop-header block");
+    let latch = lifted
+        .function
+        .blocks
+        .iter()
+        .find(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::BranchInd && op.address == 0x2017c)
+        })
+        .expect("loop latch block with BranchInd");
+    assert!(
+        latch.successors.contains(&header.index),
+        "loop latch successors {:?} must include loop header block {}; blocks={:#?}",
+        latch.successors,
+        header.index,
+        lifted
+            .function
+            .blocks
+            .iter()
+            .map(|b| (b.index, b.start_address, &b.successors))
+            .collect::<Vec<_>>()
     );
 }
 

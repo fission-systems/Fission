@@ -109,7 +109,9 @@ impl<'a> PreviewBuilder<'a> {
                 .gpr_family_index_at(key.offset, key.size);
         }
         if is_unique_space_id(key.space_id) {
-            let name = crate::arch::x86::unique_x86_register_name(key.offset, key.size)?;
+            let name = self
+                .register_namer()
+                .x86_unique_register_name(key.offset, key.size)?;
             return crate::arch::x86::x86_gpr_family_index(name);
         }
         None
@@ -433,6 +435,8 @@ impl<'a> PreviewBuilder<'a> {
         let mut materialized_name = None;
         let mut materialized_expr = None;
         let mut zero_incoming = false;
+        let mut entry_param_incoming = false;
+        let mut bypass_preds = Vec::new();
         for pred_idx in predecessor_idxs {
             let pred_block = self.pcode.blocks.get(pred_idx)?;
             if self.predecessor_edge_forces_register_zero(pred_idx, site.block_idx, vn) {
@@ -442,9 +446,14 @@ impl<'a> PreviewBuilder<'a> {
             let term_idx = self
                 .block_terminator_index(pred_block)
                 .unwrap_or(pred_block.ops.len());
-            let Some((_, pred_op)) =
-                self.last_register_redefinition_before(pred_block, term_idx, vn)
-            else {
+            let redef = self
+                .last_register_redefinition_before(pred_block, term_idx, vn)
+                .map(|(op_idx, op)| (pred_block, op_idx, op))
+                .or_else(|| {
+                    self.reaching_register_redefinition(pred_idx, site.block_idx, vn)
+                        .map(|(_, blk, op_idx, op)| (blk, op_idx, op))
+                });
+            let Some((def_block, pred_op_idx, pred_op)) = redef else {
                 let mut visiting = HashSet::default();
                 if self.predecessor_path_has_zero_register_seed(
                     pred_idx,
@@ -456,24 +465,33 @@ impl<'a> PreviewBuilder<'a> {
                     zero_incoming = true;
                     continue;
                 }
+                if self.predecessor_path_is_register_untouched_from_entry(
+                    pred_idx,
+                    site.block_idx,
+                    vn,
+                ) {
+                    entry_param_incoming = true;
+                    bypass_preds.push(pred_idx);
+                    continue;
+                }
                 return None;
             };
-            if self.register_redefinition_is_zero(pred_block, term_idx, pred_op) {
+            let def_term_idx = self
+                .block_terminator_index(def_block)
+                .unwrap_or(def_block.ops.len());
+            if self.register_redefinition_is_zero(def_block, def_term_idx, pred_op) {
                 zero_incoming = true;
                 continue;
             }
-            if let Some(name) = pred_op.output.as_ref().and_then(|output| {
-                self.materialized_vns
-                    .get(&MaterializedVarnodeKey::new(output, pred_op))
-                    .filter(|_| self.varnode_aliases_value(output, vn))
-                    .cloned()
-            }) {
+            if let Some((name, resolved_op)) =
+                self.materialized_carrier_for_redefinition(def_block, pred_op_idx, pred_op, vn)
+            {
                 match &materialized_name {
                     Some(existing) if existing != &name => return None,
                     None => {
                         materialized_expr = Some(self.project_alias_def_expr(
                             vn,
-                            pred_op,
+                            resolved_op,
                             PreHirExpr::Var(name.clone()),
                         ));
                         materialized_name = Some(name);
@@ -486,15 +504,316 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         let name = materialized_name?;
-        if !zero_incoming {
+        if zero_incoming && !entry_param_incoming {
+            if let Some(binding) = self.temps.get_mut(&name)
+                && binding.initializer.is_none()
+            {
+                binding.initializer = Some(PreHirExpr::Const(0, type_from_size(vn.size, false)));
+            }
+            return materialized_expr;
+        }
+        if entry_param_incoming && !zero_incoming {
+            if self.loop_bodies.iter().any(|lb| {
+                lb.body.contains(&site.block_idx)
+                    || bypass_preds.iter().any(|p| lb.body.contains(p))
+            }) {
+                return None;
+            }
+            if bypass_preds
+                .iter()
+                .any(|&p| self.binding_assigned_on_entry_path(p, &name))
+            {
+                return None;
+            }
+            let param_name = self.register_param_covering(vn)?;
+            if param_name == name {
+                return materialized_expr;
+            }
+            if self.used_param_local_names.contains(&name) {
+                return None;
+            }
+            if !self.temps.contains_key(&name) {
+                self.ensure_live_register_binding(&name, vn.size);
+            }
+            let param_ty = self
+                .params
+                .values()
+                .find(|p| p.name == param_name)
+                .map(|p| p.ty.clone())
+                .unwrap_or_else(|| type_from_size(vn.size, false));
+            let Some(binding) = self.temps.get_mut(&name) else {
+                return None;
+            };
+            let param_expr = PreHirExpr::Var(param_name.clone());
+            let expected_init = if binding.ty == param_ty {
+                param_expr
+            } else {
+                PreHirExpr::Cast {
+                    ty: binding.ty.clone(),
+                    expr: Box::new(param_expr),
+                }
+            };
+            match &binding.initializer {
+                None => {
+                    binding.initializer = Some(expected_init);
+                }
+                Some(existing) if *existing == expected_init => {}
+                Some(_) => return None,
+            }
+            return materialized_expr;
+        }
+        None
+    }
+
+    pub(in crate::midend::builder) fn pcode_register_space_id_for_offset(
+        &self,
+        offset: u64,
+    ) -> Option<u64> {
+        let mut fallback: Option<u64> = None;
+        for block in &self.pcode.blocks {
+            for op in &block.ops {
+                for vn in op.output.iter().chain(op.inputs.iter()) {
+                    if !vn.is_constant && is_register_space_id(vn.space_id) {
+                        if vn.offset == offset {
+                            return Some(vn.space_id);
+                        }
+                        if fallback.is_none() {
+                            fallback = Some(vn.space_id);
+                        }
+                    }
+                }
+            }
+        }
+        fallback
+    }
+
+    /// A read of a sub-register lane covered by an entry parameter's slot
+    /// (for example SPARC64 `%o0`'s low 32-bit half at offset +4 in a
+    /// big-endian 8-byte register). The lane keeps the parameter as its
+    /// source instead of becoming an uninitialized hardware-named local.
+    pub(in crate::midend::builder) fn partial_register_param_expr(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<PreHirExpr> {
+        if vn.is_constant || !is_register_space_id(vn.space_id) {
             return None;
         }
-        if let Some(binding) = self.temps.get_mut(&name)
-            && binding.initializer.is_none()
-        {
-            binding.initializer = Some(PreHirExpr::Const(0, type_from_size(vn.size, false)));
+        let slot_size = self.register_namer().param_slot_size().max(vn.size);
+        let entry_arity = self.named_entry_param_arity();
+        let vn_end = vn.offset.checked_add(u64::from(vn.size))?;
+        let slot_offset = self
+            .abi_state()
+            .effective_param_offsets()
+            .iter()
+            .take(entry_arity)
+            .copied()
+            .find(|&slot_off| {
+                slot_off
+                    .checked_add(u64::from(slot_size))
+                    .is_some_and(|slot_end| slot_off <= vn.offset && vn_end <= slot_end)
+            })?;
+        if vn.offset == slot_offset && vn.size == slot_size {
+            return None;
         }
-        materialized_expr
+        let full_vn = Varnode {
+            space_id: vn.space_id,
+            offset: slot_offset,
+            size: slot_size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let name = self.register_param(&full_vn)?;
+        let full = PreHirExpr::Var(name);
+        let offset_in_slot = vn.offset.checked_sub(slot_offset)?;
+        let shift_bytes = if self.options.is_big_endian {
+            u64::from(slot_size)
+                .checked_sub(offset_in_slot)?
+                .checked_sub(u64::from(vn.size))?
+        } else {
+            offset_in_slot
+        };
+        let lane = if shift_bytes == 0 {
+            full
+        } else {
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(full),
+                rhs: Box::new(PreHirExpr::Const(
+                    i64::try_from(shift_bytes.checked_mul(8)?).ok()?,
+                    NirType::Int {
+                        bits: slot_size.saturating_mul(8),
+                        signed: false,
+                    },
+                )),
+                ty: type_from_size(slot_size, false),
+            }
+        };
+        Some(PreHirExpr::Cast {
+            ty: type_from_size(vn.size, false),
+            expr: Box::new(lane),
+        })
+    }
+
+    fn register_param_covering(&mut self, vn: &Varnode) -> Option<String> {
+        if let Some(name) = self.register_param(vn) {
+            return Some(name);
+        }
+        if vn.is_constant || !is_register_space_id(vn.space_id) {
+            return None;
+        }
+        let slot_size = self.register_namer().param_slot_size().max(vn.size);
+        let entry_arity = self.named_entry_param_arity();
+        let vn_end = vn.offset.checked_add(u64::from(vn.size))?;
+        let slot_offset = self
+            .abi_state()
+            .effective_param_offsets()
+            .iter()
+            .take(entry_arity)
+            .copied()
+            .find(|&slot_off| {
+                slot_off
+                    .checked_add(u64::from(slot_size))
+                    .is_some_and(|slot_end| slot_off <= vn.offset && vn_end <= slot_end)
+            })?;
+        let full_vn = Varnode {
+            space_id: vn.space_id,
+            offset: slot_offset,
+            size: slot_size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        self.register_param(&full_vn)
+    }
+
+    fn materialized_carrier_for_redefinition<'b>(
+        &self,
+        pred_block: &'b crate::pcode::PcodeBasicBlock,
+        pred_op_idx: usize,
+        pred_op: &'b PcodeOp,
+        vn: &Varnode,
+    ) -> Option<(String, &'b PcodeOp)> {
+        if let Some(output) = pred_op.output.as_ref()
+            && self.varnode_aliases_value(output, vn)
+            && let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, pred_op))
+        {
+            return Some((name.clone(), pred_op));
+        }
+        // A widening op (`IntSExt`/`IntZExt`/`Copy`/`Cast`) on the same storage
+        // (e.g. MIPS64 `IntSExt a0(8) <- a0(4)`) is often inlined while its
+        // narrow producer holds the materialized carrier binding.
+        if matches!(
+            pred_op.opcode,
+            PcodeOpcode::IntSExt | PcodeOpcode::IntZExt | PcodeOpcode::Copy | PcodeOpcode::Cast
+        ) && let Some(output) = pred_op.output.as_ref()
+            && let Some(inp) = pred_op.inputs.first()
+            && !inp.is_constant
+            && inp.space_id == output.space_id
+            && inp.offset == output.offset
+            && inp.size <= output.size
+            && self.varnode_aliases_value(inp, vn)
+        {
+            let inp_key = VarnodeKey::from(inp);
+            if let Some((_, narrow_op)) = pred_block.ops[..pred_op_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, cand)| {
+                    cand.output
+                        .as_ref()
+                        .is_some_and(|out| VarnodeKey::from(out) == inp_key)
+                })
+                && let Some(narrow_out) = narrow_op.output.as_ref()
+                && let Some(name) = self
+                    .materialized_vns
+                    .get(&MaterializedVarnodeKey::new(narrow_out, narrow_op))
+            {
+                return Some((name.clone(), narrow_op));
+            }
+        }
+        None
+    }
+
+    fn predecessor_path_is_register_untouched_from_entry(
+        &self,
+        pred_idx: usize,
+        stop_block_idx: usize,
+        vn: &Varnode,
+    ) -> bool {
+        if vn.is_constant || !is_register_space_id(vn.space_id) {
+            return false;
+        }
+        let requested = VarnodeKey::from(vn);
+        let mut visited = HashSet::default();
+        let mut queue = std::collections::VecDeque::from([pred_idx]);
+        let mut saw_entry = false;
+        while let Some(block_idx) = queue.pop_front() {
+            if block_idx == stop_block_idx || !visited.insert(block_idx) {
+                continue;
+            }
+            let pcode_idx = self.pcode_block_idx(block_idx);
+            let Some(block) = self.pcode.blocks.get(pcode_idx) else {
+                return false;
+            };
+            let term_idx = self
+                .block_terminator_index(block)
+                .unwrap_or(block.ops.len());
+            let touched = block.ops[..term_idx].iter().any(|op| {
+                op.opcode == PcodeOpcode::CallOther
+                    || self.call_clobbers_register_varnode(vn, op)
+                    || op.output.as_ref().is_some_and(|out| {
+                        let cand = VarnodeKey::from(out);
+                        !cand.is_constant
+                            && is_register_space_id(cand.space_id)
+                            && Self::register_key_ranges_overlap_for_lookup(&cand, &requested)
+                    })
+            });
+            if touched {
+                return false;
+            }
+            let preds = self
+                .predecessors
+                .get(block_idx)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if preds.is_empty() {
+                if block_idx == 0 {
+                    saw_entry = true;
+                } else {
+                    return false;
+                }
+            } else {
+                queue.extend(preds.iter().copied());
+            }
+        }
+        saw_entry
+    }
+
+    fn binding_assigned_on_entry_path(&self, pred_idx: usize, name: &str) -> bool {
+        let mut visited = HashSet::default();
+        let mut queue = std::collections::VecDeque::from([pred_idx]);
+        while let Some(block_idx) = queue.pop_front() {
+            if !visited.insert(block_idx) {
+                continue;
+            }
+            let pcode_idx = self.pcode_block_idx(block_idx);
+            if let Some(block) = self.pcode.blocks.get(pcode_idx)
+                && block.ops.iter().any(|op| {
+                    op.output.as_ref().is_some_and(|out| {
+                        self.materialized_vns
+                            .get(&MaterializedVarnodeKey::new(out, op))
+                            .is_some_and(|bound| bound == name)
+                    })
+                })
+            {
+                return true;
+            }
+            if let Some(preds) = self.predecessors.get(block_idx) {
+                queue.extend(preds.iter().copied());
+            }
+        }
+        false
     }
 
     fn is_known_carrier_binding(&self, name: &str) -> bool {

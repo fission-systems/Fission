@@ -42,8 +42,8 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         for p in &snap.signature_paths {
             let state = if p.exists { "exists" } else { "MISSING" };
             println!(
-                "  {} ({}, {} FID databases)",
-                p.path, state, p.fid_databases
+                "  {} ({}, {} FID databases, {} FLIRT signature files)",
+                p.path, state, p.fid_databases, p.flirt_signatures
             );
         }
     }

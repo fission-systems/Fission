@@ -121,6 +121,40 @@ gcc -nostdlib -nostartfiles -pie -fPIE -Wl,-e,_start -Wl,--build-id=none \
   x64_data_import.S /lib/x86_64-linux-gnu/libc.so.6
 ```
 
+
+## Dynamic ELF32 fixtures (x86-32 and ARM32/Thumb)
+
+`elf32_dyn.c` is a small position-independent guest that imports `puts` from
+libc through a PLT/GOT slot. The checked-in binaries exercise the ELF32 HLE
+dynamic-link path:
+- `x86_32_dyn_pie.elf` / `x86_32_dyn_nopie.elf` are clang/lld i386 builds
+  (`R_386_JUMP_SLOT` and `R_386_RELATIVE`/PIC fixups).
+- `arm32_dyn_arm.elf` / `arm32_dyn_thumb.elf` are ARMv7/Thumb musl-cross
+  builds (`R_ARM_RELATIVE`, `R_ARM_GLOB_DAT`, `R_ARM_JUMP_SLOT`).
+
+The x86-32 link uses a tiny link-time stub library so lld records a
+`DT_NEEDED: libc.so.6` and a `puts` PLT slot without needing a 32-bit libc:
+
+```sh
+clang --target=i386-linux-gnu -O2 -fPIC -c -o /tmp/elf32_dyn_stub.o src/elf32_dyn_stub.c
+ld.lld -m elf_i386 -shared -soname libc.so.6 -o /tmp/libc_stub.so /tmp/elf32_dyn_stub.o
+clang --target=i386-linux-gnu -O2 -fno-inline -fno-stack-protector -fPIC -c \
+  -o /tmp/elf32_dyn_i386.o src/elf32_dyn.c
+ld.lld -m elf_i386 -pie --dynamic-linker /lib/ld-linux.so.2 -e main --build-id=none \
+  -o ../x86_32_dyn_pie.elf /tmp/elf32_dyn_i386.o -L/tmp -lc_stub
+clang --target=i386-linux-gnu -O2 -fno-inline -fno-stack-protector -fno-pic -c \
+  -o /tmp/elf32_dyn_i386_nopie.o src/elf32_dyn.c
+ld.lld -m elf_i386 -no-pie --dynamic-linker /lib/ld-linux.so.2 -e main --build-id=none \
+  -o ../x86_32_dyn_nopie.elf /tmp/elf32_dyn_i386_nopie.o -L/tmp -lc_stub
+arm-linux-musleabihf-gcc -O2 -fno-inline -fno-stack-protector -marm -fPIE -pie \
+  -Wl,--build-id=none -o ../arm32_dyn_arm.elf src/elf32_dyn.c
+arm-linux-musleabihf-gcc -O2 -fno-inline -fno-stack-protector -mthumb -march=armv7-a+fp -fPIE -pie \
+  -Wl,--build-id=none -o ../arm32_dyn_thumb.elf src/elf32_dyn.c
+```
+
+Run these only inside Fission's emulator; the x86-32 executables reference a
+link-time-only stub soname and are not host programs.
+
 ## Golden-path fixtures
 
 `aarch64_control_flow.elf` and `x86_control_flow.exe` are run in

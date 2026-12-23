@@ -202,6 +202,7 @@ pub fn build_sese_tree(mut regions: Vec<SeseRegion>, total_nodes: usize) -> Sese
     // cross each other (and never happened to both fit under some other
     // enclosing candidate) would slip through unfiltered.
     let (root_children, _unclaimed) = select_disjoint_subset(nested_regions, &global_members);
+    let root_children = splice_lexically_inverted_regions(root_children);
     let global_root = SeseRegion {
         entry: 0,
         exit: total_nodes,
@@ -210,6 +211,32 @@ pub fn build_sese_tree(mut regions: Vec<SeseRegion>, total_nodes: usize) -> Sese
     };
 
     SeseRegionTree { root: global_root }
+}
+
+/// Replaces every region whose exit block is laid out at or before its entry
+/// block with that region's own children, recursively.
+///
+/// The region body builder scans the lexical block range `[entry, exit)`, so a
+/// region such as a rotated loop's header-to-latch span (entry 4, exit 3) is an
+/// empty range to it: it builds an empty body, yet reports the achieved exit of
+/// a child that already structured past it. The parent then composes that
+/// empty body as the owner of the blocks, and every statement the child had
+/// recovered is lost. Such a region is still a valid single-entry/single-exit
+/// subgraph, just not one this builder can express, so its children are handed
+/// to its parent, which builds them in a lexical range that does contain them.
+fn splice_lexically_inverted_regions(children: Vec<SeseRegion>) -> Vec<SeseRegion> {
+    let mut spliced = Vec::with_capacity(children.len());
+    for mut child in children {
+        let grandchildren = std::mem::take(&mut child.children);
+        let grandchildren = splice_lexically_inverted_regions(grandchildren);
+        if child.exit <= child.entry {
+            spliced.extend(grandchildren);
+        } else {
+            child.children = grandchildren;
+            spliced.push(child);
+        }
+    }
+    spliced
 }
 
 /// Recursively structures the SESE tree bottom-up.
@@ -263,6 +290,25 @@ pub fn sese_structure_region(
             }
             child_map.insert(child.entry, (body, effective_exit, proof));
         }
+    }
+    // Drop any children whose owned member sets overlap each other: when an
+    // earlier child's collapse spills over its tree boundary into a sibling,
+    // the prebuilt sibling answers no longer compose, so let this region
+    // restructure the overlapped blocks itself.
+    let starts: Vec<usize> = child_map.keys().copied().collect();
+    let mut overlap_remove = HashSet::default();
+    for i in 0..starts.len() {
+        for j in (i + 1)..starts.len() {
+            let a = &child_map[&starts[i]].2;
+            let b = &child_map[&starts[j]].2;
+            if a.members.iter().any(|m| b.members.contains(m)) {
+                overlap_remove.insert(starts[i]);
+                overlap_remove.insert(starts[j]);
+            }
+        }
+    }
+    for start in overlap_remove {
+        child_map.remove(&start);
     }
     prune_children_overlapping_non_contiguous_owner(&mut child_map);
 
@@ -435,6 +481,46 @@ mod tests {
         let crossing_b = region(0, 3, &[0, 1, 2]);
         let tree = build_sese_tree(vec![crossing_a, crossing_b], 6);
         assert_no_crossing_siblings(std::slice::from_ref(&tree.root));
+    }
+
+    #[test]
+    fn build_sese_tree_splices_out_lexically_inverted_regions() {
+        // A rotated loop: preheader 2 jumps to header 4, latch 3 sits above
+        // the header and exits to 8. The header-to-latch span (4, 3) and the
+        // inner span (6, 3) are SESE but their exits precede their entries.
+        let inner_inverted = region(6, 3, &[6, 7]);
+        let header_if = region(4, 6, &[4, 5]);
+        let inverted = region(4, 3, &[4, 5, 6, 7]);
+        let loop_region = region(4, 8, &[3, 4, 5, 6, 7]);
+        let tree = build_sese_tree(vec![inner_inverted, header_if, inverted, loop_region], 9);
+
+        fn collect(region: &SeseRegion, out: &mut Vec<(usize, usize)>) {
+            out.push((region.entry, region.exit));
+            for child in &region.children {
+                collect(child, out);
+            }
+        }
+        let mut spans = Vec::new();
+        collect(&tree.root, &mut spans);
+        assert!(
+            spans.iter().all(|&(entry, exit)| entry < exit),
+            "inverted spans survived: {spans:?}"
+        );
+        let loop_node = tree
+            .root
+            .children
+            .iter()
+            .find(|child| (child.entry, child.exit) == (4, 8))
+            .expect("loop region kept");
+        assert_eq!(
+            loop_node
+                .children
+                .iter()
+                .map(|child| (child.entry, child.exit))
+                .collect::<Vec<_>>(),
+            vec![(4, 6)],
+            "the inverted span's own child moves up to the loop region"
+        );
     }
 
     #[test]

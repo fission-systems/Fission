@@ -10,7 +10,7 @@ most of its commands as MCP tools (`info`, `list_functions`, `decompile`, `xrefs
 `verify`, `disassemble`, `strings`, `search`, `call`, `sandbox`, `fuzz`, `patch` and
 more; `tools/list` has the full set), each returning the same `--contract v1`
 envelope. `call`, `sandbox` and `fuzz` run guest code only in the emulator, under an
-instruction budget. `debug`, `script`, `quotient`, `fid build` and the editing
+instruction budget. `debug`, `script`, `fid build` and the editing
 `db`/`evidence` commands are not tools. This guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to
@@ -144,10 +144,13 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
 - Each item has `code`, `variables` (name, type, size, stack offset), `line_mappings`
   (printed line to instruction addresses, only where provable), `globals` (name, C
   type, address), `frame` (stack slots by frame offset), `declared_callees`,
+  `return_type` (the signature's return type, as printed),
   `engine_used`, `fell_back` and `fallback_reason`. A failed item carries an `error` string and
   `fell_back: true`; do not read its `code` as a result.
 - `--timeout-ms` sets a per-call time limit. A function that hits it is reported as
   a timeout; retry that address alone with a larger value.
+- For scripted or agent use, add `--no-stats` (alias `--brief`) to omit the large
+  `preview_build_stats` and `preview_hint_stats` telemetry objects from JSON rows.
 
 ### Treat the C as an estimate
 

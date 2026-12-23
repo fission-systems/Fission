@@ -36,15 +36,39 @@ The crate root re-exports the types most callers need:
 - `metrics`: `EmulatorMetrics` and the sandbox report types the CLI prints.
 - `taint`, `snapshot`, `srd`: taint sources and hits, emulator snapshots,
   and semantic replay deltas.
-- `sym`: concolic exploration (`SimulationManager`, also exported as
-  `SymbolicExecutor`; `SimState`, `ConcolicPathState`).
+- `concolic`: the full guest-state checkpoint primitive (`ConcolicPathState`,
+  `GuestRuntimeState`). Concolic path exploration itself lives in the
+  `fission-sym` crate.
+- Symbolic-execution hooks: `Emulator::symbolize_range` (mark any guest range
+  symbolic), `Emulator::set_symbolic_address_policy`
+  (`SymbolicAddressPolicy`, default `Concretize { max_targets: 16 }`),
+  `Emulator::write_return_val_symbolic` (symbolic HLE return values), and
+  `Emulator::set_symbolic_input_overrides` (replay-time read values).
 - `softfloat`, `float_ops`: IEEE 754 on raw bits; no guest value goes through
   the host FPU.
 
 Used by `fission-cli` (`sandbox`, `debug` and the dynamic commands),
 `fission-dir` (`verify`'s ground-truth tier), `fission-dynamic` (the emulator
-debug backend), `fission-fuzz`, `fission-causal`, `fission-quotient` and
-`fission-analysis-kernel`.
+debug backend), `fission-fuzz`, `fission-causal`, `fission-sym`
+and `fission-analysis-kernel`.
+
+## Migrating from `fission_emulator::sym`
+
+Concolic exploration moved out of this crate into `fission-sym`; the
+checkpoint primitive stays here. Downstream Rust callers should update their
+imports as follows:
+
+| Old path | New path |
+|---|---|
+| `fission_emulator::sym::SimulationManager` / `SymbolicExecutor` | `fission_sym::SimulationManager` / `SymbolicExecutor` |
+| `fission_emulator::sym::SimState`, `SimStateHistory` | `fission_sym::SimState`, `SimStateHistory` (`fission_sym::state`) |
+| `fission_emulator::sym::PathFeasibility`, `SolvedInput` | `fission_sym::PathFeasibility`, `SolvedInput` |
+| `fission_emulator::sym::exploration::{ExplorationTechnique, DFS, DirectedSearch}` | `fission_sym::exploration::{...}` |
+| `fission_emulator::sym::{ConcolicPathState, GuestRuntimeState, CONCOLIC_PATH_STATE_VERSION}` | `fission_emulator::{ConcolicPathState, GuestRuntimeState, CONCOLIC_PATH_STATE_VERSION}` (also `fission_emulator::concolic::...`; re-exported by `fission_sym`) |
+
+The sandbox report DTOs (`SymbolicExploreReport`, `ExploredStateReport`,
+`SolvedInputReport`) remain in `fission_emulator::metrics` (and at the crate
+root) because they are part of the emulator's metrics contract.
 
 ## Features
 
@@ -65,7 +89,8 @@ cargo bench --profile quick-release -p fission-emulator --bench emulator_bench
 - `tests/integration/` is one binary (`main.rs`) with a module per concern:
   interpreter golden values, taint and shadow propagation, TTD, OS HLE
   (Linux syscalls and signals, Windows CRT, threads, TLS and legacy APIs),
-  concolic state isolation, guest faults and budgets.
+  guest faults and budgets. Concolic exploration and state-isolation tests
+  live in `fission-sym`.
   `every_file_is_a_module` fails when a file there is not declared in
   `main.rs`. The `#[ignore]`d tests run on request (`--run-ignored only`);
   each says why in its `ignore` reason. They are measurements

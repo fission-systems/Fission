@@ -10,6 +10,7 @@ pub mod decomp;
 pub mod external_symbol;
 pub mod function_discovery;
 pub mod function_provenance;
+pub mod jump_tables;
 pub mod noreturn;
 pub mod patch;
 pub mod prototype_hint;

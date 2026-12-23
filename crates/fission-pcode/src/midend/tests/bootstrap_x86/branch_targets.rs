@@ -186,7 +186,8 @@ fn preview_branch_target_intadd_wrapper_recovers_direct_target() {
         constant_val: 0,
     };
     let base_target = Varnode {
-        space_id: 1,
+        // Legacy numbering: address space, not register space 1.
+        space_id: 0,
         offset: 0x406300,
         size: 8,
         is_constant: false,
@@ -255,7 +256,8 @@ fn preview_cbranch_target_intadd_wrapper_recovers_direct_target() {
         constant_val: 0,
     };
     let base_target = Varnode {
-        space_id: 1,
+        // Legacy numbering: address space, not register space 1.
+        space_id: 0,
         offset: 0x407300,
         size: 8,
         is_constant: false,
@@ -344,7 +346,8 @@ fn preview_branchind_single_target_degrades_to_dispatcher_surface() {
         constant_val: 0,
     };
     let target_addr = Varnode {
-        space_id: 1,
+        // Legacy numbering: address space, not register space 1.
+        space_id: 0,
         offset: 0x405220,
         size: 8,
         is_constant: false,

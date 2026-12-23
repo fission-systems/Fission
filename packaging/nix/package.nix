@@ -33,7 +33,6 @@ rustPlatform.buildRustPackage {
       ../../.cargo/config.toml
       ../../crates
       ../../xtask
-      ../../skills
       ../../docs/schemas
       ../../docs/CLI.md
       ../../docs/CRACKME_WORKFLOW.md

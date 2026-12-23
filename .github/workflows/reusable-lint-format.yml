@@ -21,6 +21,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ${{ inputs.os }}

@@ -389,6 +389,7 @@ mod tests {
         let binary = LoadedBinaryBuilder::new("sample.exe".to_string(), DataBuffer::Heap(vec![]))
             .format("PE")
             .is_64bit(true)
+            .arch_spec("x86:LE:64:default")
             .build()
             .expect("build test binary");
 
@@ -400,6 +401,7 @@ mod tests {
         let binary = LoadedBinaryBuilder::new("sample.exe".to_string(), DataBuffer::Heap(vec![]))
             .format("PE")
             .is_64bit(false)
+            .arch_spec("x86:LE:32:default")
             .build()
             .expect("build test binary");
 

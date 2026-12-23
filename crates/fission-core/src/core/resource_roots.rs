@@ -586,6 +586,9 @@ pub struct SignaturePathStatus {
     pub exists: bool,
     /// FID databases the loaders would open from it.
     pub fid_databases: usize,
+    /// IDA FLIRT `.sig` files in it. Counted by extension; whether each one
+    /// parses and applies to a program is decided when a program is analysed.
+    pub flirt_signatures: usize,
 }
 
 #[must_use]
@@ -697,6 +700,7 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
             path: path_display(&dir),
             exists: dir.is_dir(),
             fid_databases: PathConfig::fid_databases_in_dir(&dir).len(),
+            flirt_signatures: PathConfig::flirt_signatures_in_dir(&dir).len(),
         })
         .collect();
     let resource_manifest = manifest_status(resolved_bundle_root().as_deref(), &build);
@@ -869,6 +873,22 @@ mod resource_bundle_tests {
         for name in names {
             fs::write(dir.join(name), b"x").unwrap();
         }
+    }
+
+    #[test]
+    fn a_directory_lists_flirt_signature_files_by_extension_in_order() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        touch(
+            dir.path(),
+            &["z.sig", "a.sig", "M.SIG", "notes.sig.txt", "sig", "b.fidbf"],
+        );
+        fs::create_dir(dir.path().join("dir.sig")).unwrap();
+        let names: Vec<String> = PathConfig::flirt_signatures_in_dir(dir.path())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Case-insensitive extension; a directory or a longer suffix is not a `.sig`.
+        assert_eq!(names, ["M.SIG", "a.sig", "z.sig"]);
     }
 
     #[test]

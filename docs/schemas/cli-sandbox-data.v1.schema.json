@@ -431,6 +431,7 @@
             "memory_faults",
             "reg_cache_hits",
             "reg_cache_misses",
+            "shadow_dependencies_dropped",
             "shadow_width_truncations",
             "soft_chains",
             "stop_pc",
@@ -480,6 +481,13 @@
             },
             "reg_cache_misses": {
               "type": "integer"
+            },
+            "shadow_dependencies_dropped": {
+              "description": "CALLOTHERs that ran with a symbolic or tainted argument while a shadow mode was on, by userop name (a supervisor call whose ABI registers carried a shadow is keyed `<name> [registers] nr=<number>`, an upper bound): no shadow model relates the userop's result to its arguments, so that dependency is dropped. Count only.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
             },
             "shadow_width_truncations": {
               "type": "integer"
@@ -602,6 +610,29 @@
               "type": "integer"
             },
             "omitted": {
+              "type": "integer"
+            },
+            "unverified": {
+              "description": "Forced-PC forks parked because solver-model replay could not verify them.",
+              "type": "array",
+              "items": {
+                "description": "Same shape as `found` elements.",
+                "type": "object"
+              }
+            },
+            "reasons": {
+              "description": "Outcome/failure reason counters observed by the exploration manager.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "replay_successes": {
+              "description": "Forks whose solver model was replayed from the pre-step checkpoint.",
+              "type": "integer"
+            },
+            "replay_fallbacks": {
+              "description": "Forks that used the forced-PC fallback instead of a successful replay.",
               "type": "integer"
             },
             "stashes": {

@@ -129,6 +129,7 @@ pub(crate) fn probe_wrapper_contraction(
         fallback_reason: None,
         build_stats: Some(build_stats),
         hint_stats: None,
+        knowledge_provenance: Vec::new(),
         evidence: RustSleighPipelineEvidence::default(),
         learned_facts: None,
     }))

@@ -10,6 +10,7 @@ use fission_midend_core::wave_stats;
 pub fn collapse_trivial_assign_returns(
     stmts: &mut Vec<PreHirStmt>,
     preserved_temps: &HashSet<&str>,
+    return_values: &[String],
 ) -> bool {
     let mut changed = false;
     let mut blocked = 0usize;
@@ -31,7 +32,7 @@ pub fn collapse_trivial_assign_returns(
                 // - any local with pure RHS, especially const (`w8 = 3; return w8`)
                 let pure_rhs = is_pure_return_collapse_rhs(rhs);
                 let is_temp = is_trivial_temp_name(name);
-                let is_abi = is_abi_return_register_name(name);
+                let is_abi = is_abi_return_register_name(name, return_values);
                 if is_abi {
                     if pure_rhs { Some(rhs.clone()) } else { None }
                 } else if is_temp || pure_rhs {
@@ -71,6 +72,7 @@ pub fn collapse_trivial_assign_returns(
                 if collapse_trivial_assign_returns(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     preserved_temps,
+                    return_values,
                 ) {
                     changed = true;
                 }
@@ -83,12 +85,14 @@ pub fn collapse_trivial_assign_returns(
                 if collapse_trivial_assign_returns(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     preserved_temps,
+                    return_values,
                 ) {
                     changed = true;
                 }
                 if collapse_trivial_assign_returns(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     preserved_temps,
+                    return_values,
                 ) {
                     changed = true;
                 }
@@ -98,6 +102,7 @@ pub fn collapse_trivial_assign_returns(
                     if collapse_trivial_assign_returns(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         preserved_temps,
+                        return_values,
                     ) {
                         changed = true;
                     }
@@ -105,6 +110,7 @@ pub fn collapse_trivial_assign_returns(
                 if collapse_trivial_assign_returns(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     preserved_temps,
+                    return_values,
                 ) {
                     changed = true;
                 }

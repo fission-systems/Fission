@@ -5,7 +5,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 pub enum CallingConvention {
     /// Windows x64 fastcall: first four integer args in RCX, RDX, R8, R9.
-    #[default]
     WindowsX64,
     /// System V AMD64 ABI (Linux / macOS): first six integer args in RDI, RSI, RDX, RCX, R8, R9.
     SystemVAmd64,
@@ -32,10 +31,24 @@ pub enum CallingConvention {
     /// RISC-V 64-bit ELF ABI (LP64/LP64D): integer args in a0-a7, return in a0-a1.
     RiscV64,
     /// Non-x86 target without a dedicated hardcoded ABI table (relies on `.cspec` + `.sla`).
+    /// Also the default: a convention nobody chose has no ABI table.
+    #[default]
     Generic,
 }
 
 impl CallingConvention {
+    /// Whether this is one of the x86 conventions, the only ones whose
+    /// register names and lifter conventions (`X86_REG_BASE` UNIQUE-space
+    /// registers, `eax` probe sizes, CodeView numbering) apply.
+    pub fn is_x86(self) -> bool {
+        matches!(
+            self,
+            CallingConvention::WindowsX64
+                | CallingConvention::SystemVAmd64
+                | CallingConvention::X86_32
+        )
+    }
+
     /// The register-space `(space_id-relative) offset` of this convention's
     /// native stack-pointer register (RSP/ESP or architectural equivalent),
     /// independent of any per-function cspec/prototype data. Mirrors the
@@ -114,17 +127,107 @@ impl CallingConvention {
             CallingConvention::Arm32 => {
                 &["r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "fp", "sp"]
             }
-            CallingConvention::PowerPc32
-            | CallingConvention::PowerPc64
-            | CallingConvention::LoongArch32
-            | CallingConvention::LoongArch64
-            | CallingConvention::Mips32
-            | CallingConvention::Mips64
-            | CallingConvention::Generic => &[],
+            CallingConvention::PowerPc32 => &[
+                "r1", "r2", "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22",
+                "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31", "f14", "f15", "f16",
+                "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26", "f27", "f28",
+                "f29", "f30", "f31", "cr2", "cr3", "cr4",
+            ],
+            CallingConvention::PowerPc64 => &[
+                "r1", "r2", "r2save", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21",
+                "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31", "f14", "f15",
+                "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26", "f27",
+                "f28", "f29", "f30", "f31", "cr2", "cr3", "cr4",
+            ],
+            CallingConvention::LoongArch32 | CallingConvention::LoongArch64 => &[
+                "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "sp", "fp", "fs0", "fs1",
+                "fs2", "fs3", "fs4", "fs5", "fs6", "fs7",
+            ],
+            CallingConvention::Mips32 => &[
+                "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "sp", "gp", "f20", "f21",
+                "f22", "f23", "f24", "f25", "f26", "f27", "f28", "f29", "f30",
+            ],
+            CallingConvention::Mips64 => &[
+                "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "sp", "gp", "f24", "f25",
+                "f26", "f27", "f28", "f29", "f30", "f31",
+            ],
+            CallingConvention::Generic => &[],
             CallingConvention::RiscV32 | CallingConvention::RiscV64 => &[
                 "sp", "gp", "tp", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9",
                 "s10", "s11",
             ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CallingConvention;
+
+    #[test]
+    fn callee_saved_tables_match_cspec_for_loongarch_mips_and_powerpc() {
+        let loong = CallingConvention::LoongArch64.callee_saved_register_names();
+        assert_eq!(
+            loong,
+            CallingConvention::LoongArch32.callee_saved_register_names()
+        );
+        for reg in ["s0", "s8", "sp", "fp", "fs0", "fs7"] {
+            assert!(loong.contains(&reg), "LoongArch missing {reg}");
+        }
+        assert!(!loong.contains(&"a0"));
+
+        let mips32 = CallingConvention::Mips32.callee_saved_register_names();
+        let mips64 = CallingConvention::Mips64.callee_saved_register_names();
+        for reg in ["s0", "s8", "sp", "gp", "f20", "f30"] {
+            assert!(mips32.contains(&reg), "MIPS32 missing {reg}");
+        }
+        for reg in ["s0", "s8", "sp", "gp", "f24", "f31"] {
+            assert!(mips64.contains(&reg), "MIPS64 missing {reg}");
+        }
+        assert!(!mips64.contains(&"f20"), "MIPS64 f20 is caller-saved");
+        assert!(!mips32.contains(&"a0"));
+
+        let ppc32 = CallingConvention::PowerPc32.callee_saved_register_names();
+        let ppc64 = CallingConvention::PowerPc64.callee_saved_register_names();
+        for reg in ["r1", "r2", "r14", "r31", "f14", "f31", "cr2", "cr4"] {
+            assert!(ppc32.contains(&reg), "PPC32 missing {reg}");
+            assert!(ppc64.contains(&reg), "PPC64 missing {reg}");
+        }
+        assert!(ppc32.contains(&"r13"));
+        assert!(!ppc64.contains(&"r13"));
+        assert!(ppc64.contains(&"r2save"));
+        assert!(!ppc32.contains(&"r3"));
+        assert!(!ppc64.contains(&"r3"));
+
+        assert!(
+            CallingConvention::Generic
+                .callee_saved_register_names()
+                .is_empty()
+        );
+    }
+
+    /// A convention nobody chose is "no ABI table", not Windows x64.
+    #[test]
+    fn the_default_convention_is_generic() {
+        assert_eq!(CallingConvention::default(), CallingConvention::Generic);
+    }
+
+    #[test]
+    fn only_the_three_x86_conventions_are_x86() {
+        for cc in [
+            CallingConvention::WindowsX64,
+            CallingConvention::SystemVAmd64,
+            CallingConvention::X86_32,
+        ] {
+            assert!(cc.is_x86(), "{cc:?}");
+        }
+        for cc in [
+            CallingConvention::AArch64,
+            CallingConvention::Arm32,
+            CallingConvention::Mips32,
+            CallingConvention::Generic,
+        ] {
+            assert!(!cc.is_x86(), "{cc:?}");
         }
     }
 }

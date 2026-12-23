@@ -867,9 +867,10 @@ pub fn enumerate_processes() -> Vec<ProcessInfo> {
         .filter_map(|pid| {
             let mut name = [0u8; 1024];
             let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-            // SAFETY: each pointer refers to a writable buffer of the supplied size.
+            // SAFETY: name is writable for the full supplied buffer length.
             let name_len =
                 unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+            // SAFETY: path is writable for the full supplied buffer length.
             let path_len =
                 unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
             let name = libproc_string(&name, name_len);

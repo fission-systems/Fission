@@ -72,7 +72,7 @@ impl crate::loader::LoadedBinary {
     /// in `unpacked_from`, so no surface mistakes them for the file.
     pub fn from_derived_image(derived: DerivedImage, path: String) -> crate::prelude::Result<Self> {
         let mut binary = Self::from_bytes(derived.bytes, path)?;
-        binary.unpacked_from = Some(derived.provenance);
+        binary.unpacked_from = Some(std::sync::Arc::new(derived.provenance));
         Ok(binary)
     }
 }

@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-Install the Fission resources that are not compiled into fission_cli (today:
-the FID databases) into the per-user bundle, as pinned in resources.lock.
-ADR 0022. Windows counterpart of scripts/install-resources.sh.
+Install the Fission resources that are not compiled into fission_cli into the
+per-user bundle, as pinned in resources.lock. ADR 0022. Windows counterpart of
+scripts/install-resources.sh.
 
 .PARAMETER Dest
 Bundle root to install into. Default: %LOCALAPPDATA%\fission\resources, the
@@ -15,9 +15,12 @@ An already downloaded archive (still hash-checked); only with a single name.
 Reinstall even if the pinned version is already there.
 
 .PARAMETER Names
-Resources to install (default: every line of the lock).
+Resources to install (default: every lock line not marked optional; name an
+optional resource, e.g. fid, to install it).
 #>
-[CmdletBinding()]
+# Options bind by name only, so bare words are resource names (Names), never a
+# positional -Dest or -Archive.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Dest,
     [string]$Archive,
@@ -38,12 +41,23 @@ if (-not $lock) {
 if (-not $lock -or -not (Test-Path -LiteralPath $lock -PathType Leaf)) { Fail 'resources.lock not found (set FISSION_RESOURCES_LOCK)' }
 if (-not $Dest) { $Dest = Join-Path $env:LOCALAPPDATA 'fission\resources' }
 
-$entries = Get-Content -LiteralPath $lock | Where-Object { $_ -notmatch '^\s*(#|$)' } | ForEach-Object {
+# A fifth field "optional" keeps a resource out of the default install.
+$entries = @(Get-Content -LiteralPath $lock | Where-Object { $_ -notmatch '^\s*(#|$)' } | ForEach-Object {
     $f = -split $_
-    if ($f.Count -ne 4) { Fail "malformed line in ${lock}: $_" }
-    [pscustomobject]@{ Name = $f[0]; Version = $f[1]; Sha = $f[2].ToLowerInvariant(); Url = $f[3] }
+    if ($f.Count -ne 4 -and $f.Count -ne 5) { Fail "malformed line in ${lock}: $_" }
+    $policy = if ($f.Count -eq 5) { $f[4] } else { '' }
+    if ($policy -ne '' -and $policy -ne 'optional') { Fail "$($f[0]): unknown policy '$policy' in $lock (expected optional or nothing)" }
+    [pscustomobject]@{ Name = $f[0]; Version = $f[1]; Sha = $f[2].ToLowerInvariant(); Url = $f[3]; Optional = ($policy -eq 'optional') }
+})
+if (-not $entries) { Fail "$lock lists nothing" }
+$optionalNames = @($entries | Where-Object { $_.Optional } | ForEach-Object { $_.Name })
+if ($Names) {
+    foreach ($n in $Names) { if (-not ($entries.Name -contains $n)) { Fail "$n is not listed in $lock" } }
+    $entries = @($entries | Where-Object { $Names -contains $_.Name })
 }
-if ($Names) { $entries = $entries | Where-Object { $Names -contains $_.Name } }
+else {
+    $entries = @($entries | Where-Object { -not $_.Optional })
+}
 if ($Archive -and @($entries).Count -ne 1) { Fail '-Archive installs exactly one name' }
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ("fission-resources-" + [guid]::NewGuid())
@@ -113,4 +127,9 @@ try {
 }
 finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+}
+if (-not $Names) {
+    foreach ($n in $optionalNames) {
+        Write-Host "optional: $n is not installed by default; install it with: $(Split-Path -Leaf $MyInvocation.MyCommand.Path) $n"
+    }
 }
