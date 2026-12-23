@@ -4305,6 +4305,45 @@ fn wave22_kvx_match_oracle() {
 }
 
 #[test]
+fn kvx_scalar_word_count_instructions() {
+    // Single-syllable ALU encodings from the pinned KV3-1/KV3-2 specs:
+    // clzw / ctzw / cbsw r0 = r1; ret via ra. Upper source bits must be ignored.
+    for language in ["KVX:LE:64:kv3-1", "KVX:LE:64:kv3-2"] {
+        for (opcode, source, expected) in [
+            (0x7002_3001u32, 0xFFFF_FFFF_0000_0080u64, 24u64),
+            (0x7002_3001, 0xFFFF_FFFF_0000_0000, 32),
+            (0x7302_3001, 0xFFFF_FFFF_0000_0080, 7),
+            (0x7302_3001, 0x0000_0000_8000_0000, 31),
+            (0x7202_3001, 0xFFFF_FFFF_0000_0000, 0),
+            (0x7202_3001, 0xFFFF_FFFF_AAAA_5555, 16),
+            (0x7202_3001, 0x0000_0000_FFFF_FFFF, 32),
+            // Existing ordinary P-code paths for CLZD, CTZD and CBSD.
+            (0x7002_2001, 0, 64),
+            (0x7002_2001, 0x0000_0001_0000_0000, 31),
+            (0x7302_2001, 0x0000_0001_0000_0000, 32),
+            (0x7302_2001, 0x8000_0000_0000_0000, 63),
+            (0x7202_2001, 0xFFFF_FFFF_0000_0000, 32),
+            (0x7202_2001, u64::MAX, 64),
+        ] {
+            let mut code = [0u8; 8];
+            code[..4].copy_from_slice(&opcode.to_le_bytes());
+            code[4..].copy_from_slice(&[0x00, 0x00, 0xd0, 0x0f]);
+            let mut emu = build_raw_emulator_at(&code, language, 0x100, 64);
+            emu.write_register_u64("r0", u64::MAX).unwrap();
+            emu.write_register_u64("r1", source).unwrap();
+            emu.write_register_u64("ra", 0x108).unwrap();
+            let outcome = emu.run_until_pc(0x108).expect("KVX word count");
+            assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+            assert_eq!(
+                emu.read_register_u64("r0").unwrap(),
+                expected,
+                "{language}, opcode {opcode:#x}, source {source:#x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn wave22_frv_match_oracle() {
     // FRV: setlos 10,gr8; addi gr8,32,gr8; setlos 0x1010,gr9; jmpl @(gr9,gr0).
     let code: [u8; 16] = [

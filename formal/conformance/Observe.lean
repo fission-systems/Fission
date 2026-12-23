@@ -1,4 +1,5 @@
 import FissionFormal.Solver.Soundness
+import Tests.CircuitObserve
 
 /-! Execute only the Lean model. No expected value or rule label is supplied. -/
 
@@ -51,6 +52,11 @@ private def treeResult {w : Nat} (op : String) (e : Expr w) : IO String := do
   return s!"{op}.fold const {w} {k.toNat}"
 
 private def observe (op : String) (wa wb : Nat) (a b : String) : IO String := do
+  if op.startsWith "circuit." then
+    let some x := a.toNat? | throw (IO.userError "invalid circuit input")
+    let some y := b.toNat? | throw (IO.userError "invalid circuit selector")
+    let (width, val) ← Tests.CircuitObserve.observe (op.drop 8).toString wa wb x y
+    return s!"{op} observation {width} {val}"
   let localOp : Option Op := match op with
     | "add" => some .add
     | "sub" => some .sub

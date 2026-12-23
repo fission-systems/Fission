@@ -56,13 +56,14 @@ pub(super) fn lsda_extra_edges(
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;
 
-/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body is
-/// empty (`options.cspec_callother_noops`), or `None` when it has none.
+/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body has
+/// no modeled effect (`options.cspec_callother_noops`: empty, comments, or
+/// identity register copies), or `None` when it has none.
 ///
 /// Ghidra reads such a fixup as the decompiler's view of the userop: nothing.
 /// Left in, the op is an opaque call to the builder, so it ends argument and
 /// return-value recovery exactly as a real call would. Only an op with no
-/// output is dropped; an empty body cannot define one.
+/// output is dropped; a no-effect body cannot define one.
 pub(super) fn without_callother_noops(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
@@ -1190,7 +1191,7 @@ mod lsda_extra_edges_tests {
         let address_to_index = build_address_to_index_map(&pcode);
 
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -1354,7 +1355,7 @@ mod lsda_extra_edges_tests {
             ],
         };
         let mut binary = test_binary();
-        binary.eh_lsda.insert(
+        std::sync::Arc::make_mut(&mut binary.eh_lsda).insert(
             0x1000,
             LsdaInfo {
                 lp_start: 0x1000,
@@ -1406,7 +1407,7 @@ mod lsda_extra_edges_tests {
         let (pcode, binary) = function_with_landing_pad();
         assert!(with_landing_pad_entry_definitions(&pcode, None, &eh_options()).is_none());
         let mut no_lsda = binary.clone();
-        no_lsda.eh_lsda.clear();
+        std::sync::Arc::make_mut(&mut no_lsda.eh_lsda).clear();
         assert!(
             with_landing_pad_entry_definitions(&pcode, Some(&no_lsda), &eh_options()).is_none()
         );

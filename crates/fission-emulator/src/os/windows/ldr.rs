@@ -75,6 +75,42 @@ const DLLS: [DllSpec; 3] = [
     },
 ];
 
+/// `name` without a trailing `suffix`, compared ASCII case-insensitively.
+///
+/// Guest names are decoded from UTF-16, so the split point can fall inside a
+/// multi-byte character; a checked split never panics on it.
+pub(super) fn strip_suffix_ignore_ascii_case<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = name.len().checked_sub(suffix.len())?;
+    let (stem, tail) = (name.get(..split)?, name.get(split..)?);
+    tail.eq_ignore_ascii_case(suffix).then_some(stem)
+}
+
+/// Return the mapped PE image base for a DLL installed by [`install`], or
+/// `None` if the module is not mapped in guest memory.
+///
+/// Matches Windows loader lookup conventions: strips directory prefixes,
+/// compares ASCII case-insensitively, and accepts names without `.dll`.
+pub(super) fn module_base(name: &str, is_64bit: bool) -> Option<u64> {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name).trim();
+    if base.is_empty() {
+        return None;
+    }
+    let stem = strip_suffix_ignore_ascii_case(base, ".dll").unwrap_or(base);
+    DLLS.iter()
+        .find(|spec| {
+            let spec_stem = strip_suffix_ignore_ascii_case(spec.name, ".dll").unwrap_or(spec.name);
+            stem.eq_ignore_ascii_case(spec_stem)
+        })
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+}
+
+/// Return the mapped module base that contains `address`, if any.
+pub(super) fn module_containing(address: u64, is_64bit: bool) -> Option<u64> {
+    DLLS.iter()
+        .map(|spec| if is_64bit { spec.base_64 } else { spec.base_32 })
+        .find(|&base| address >= base && address < base.saturating_add(IMAGE_SPAN))
+}
+
 /// The Win32 half of what `hle.rs` models, plus the calls that anti-analysis
 /// and loader code look up by name.
 const KERNEL32_EXPORTS: &[&str] = &[
@@ -757,5 +793,29 @@ mod tests {
             }
             previous = Some(name);
         }
+    }
+
+    #[test]
+    fn module_base_resolves_mapped_dlls_case_insensitively_and_rejects_unknown() {
+        assert_eq!(module_base("kernel32.dll", true), Some(KERNEL32_64));
+        assert_eq!(module_base("KERNEL32", true), Some(KERNEL32_64));
+        assert_eq!(
+            module_base("C:\\Windows\\System32\\NtDll.Dll", true),
+            Some(NTDLL_64)
+        );
+        assert_eq!(
+            module_base("c:/windows/syswow64/kernelbase.dll", false),
+            Some(KERNELBASE_32)
+        );
+        assert_eq!(module_base("user32.dll", true), None);
+        assert_eq!(module_base("", true), None);
+        // A multi-byte name whose last four bytes split a character.
+        assert_eq!(module_base("中文", true), None);
+        assert_eq!(module_base("中文.dll", true), None);
+        assert_eq!(
+            module_containing(KERNEL32_64 + 0x3c, true),
+            Some(KERNEL32_64)
+        );
+        assert_eq!(module_containing(0x1000_0000, true), None);
     }
 }

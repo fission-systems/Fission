@@ -207,12 +207,8 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
                 if chunk.is_empty() {
                     break;
                 }
-                for (i, byte) in chunk.iter_mut().enumerate() {
-                    if let Some(override_byte) =
-                        emu.symbolic_input_override(dst.wrapping_add(i as u64))
-                    {
-                        *byte = override_byte;
-                    }
+                if fd == 0 {
+                    emu.override_symbolic_stdin(committed, &mut chunk);
                 }
                 let chunk_len = chunk.len();
                 if emu.hle_write(dst, &chunk).is_err() {
@@ -253,13 +249,7 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
                 else {
                     break;
                 };
-                for (i, byte) in chunk.iter_mut().enumerate() {
-                    if let Some(override_byte) =
-                        emu.symbolic_input_override(dst.wrapping_add(i as u64))
-                    {
-                        *byte = override_byte;
-                    }
-                }
+                emu.override_symbolic_stdin(committed, &mut chunk);
                 if emu.hle_write(dst, &chunk).is_err() {
                     break;
                 }
@@ -287,12 +277,7 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
             if n == 0 {
                 return 0;
             }
-            for (i, byte) in tmp[..n].iter_mut().enumerate() {
-                if let Some(override_byte) = emu.symbolic_input_override(buf.wrapping_add(i as u64))
-                {
-                    *byte = override_byte;
-                }
-            }
+            emu.override_symbolic_stdin(0, &mut tmp[..n]);
             if emu.hle_write(buf, &tmp[..n]).is_err() {
                 // Unreachable while `writable_len` holds, but the host has
                 // already given these bytes up: keep them for the next read
@@ -305,7 +290,7 @@ pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -
     }
 
     if committed > 0 && fd == 0 {
-        emu.mark_symbolic_stdin_range(buf, committed);
+        emu.mark_symbolic_stdin_range(buf, committed, "stdin");
     }
 
     committed as i64
@@ -825,11 +810,22 @@ impl SimProcedure for SysMmap {
         let addr = emu.syscall_arg(0);
         let length = emu.syscall_arg(1);
         let prot = emu.syscall_arg(2);
-        let flags = emu.syscall_arg(3);
+        let raw_flags = emu.syscall_arg(3);
         let fd = emu.syscall_arg(4) as i64;
         let raw_offset = emu.syscall_arg(5);
-        // 32-bit `mmap2` (syscall 192) passes page-shifted offsets.
-        let offset_bytes = if emu.arch.pointer_size == 4 && emu.raw_syscall_number() == 192 {
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&emu.arch);
+        // The guest's flag numbering is not always the generic one (MIPS).
+        let Some(flags) = abi
+            .map(|abi| abi.mmap_flags_to_generic(raw_flags))
+            .unwrap_or(Some(raw_flags))
+        else {
+            emu.set_syscall_return((-MmapError::Unsupported.linux_errno()) as u64)?;
+            return Ok(HleResult::Continue);
+        };
+        // `mmap2` passes page-shifted offsets, and which syscall number that is
+        // depends on the architecture.
+        let raw_number = emu.raw_syscall_number();
+        let offset_bytes = if abi.is_some_and(|abi| abi.is_mmap2(raw_number)) {
             match raw_offset.checked_mul(PAGE_SIZE) {
                 Some(v) => v,
                 None => {

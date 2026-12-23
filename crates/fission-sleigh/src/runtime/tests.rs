@@ -1453,6 +1453,77 @@ fn cfg_blocks_preserve_terminal_return_delay_slot_and_internal_cbranch() {
 }
 
 #[test]
+fn cfg_blocks_with_hosts_preserve_delay_slot_emitted_before_branch_and_at_block_start() {
+    // Models MIPS `j` / SPARC `ba` where the delay-slot op (at host + 4) is
+    // emitted BEFORE any op carrying the host PC:
+    //   block 0 (0x200): CBranch -> 0x218
+    //   block 1 (0x208): [0x20c delay slot] Copy r2 <- 7; [0x208 host] Branch -> 0x218
+    //   block 2 (0x210): [0x214 delay slot] Copy r2 <- 9; [0x210 host] Branch -> 0x218
+    //   block 3 (0x218): Return
+    // Without host addresses, both delay-slot ops are dropped (and at block
+    // start, 0x214 would even follow block 1's 0x208 terminator).
+    let ram = |offset: u64| Varnode {
+        space_id: 3,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ops = vec![
+        op(
+            0,
+            0x200,
+            PcodeOpcode::CBranch,
+            None,
+            vec![ram(0x210), var(0x20, 1)],
+        ),
+        op(
+            1,
+            0x20c,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![Varnode::constant(7, 4)],
+        ),
+        op(2, 0x208, PcodeOpcode::Branch, None, vec![ram(0x218)]),
+        op(
+            3,
+            0x214,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![Varnode::constant(9, 4)],
+        ),
+        op(4, 0x210, PcodeOpcode::Branch, None, vec![ram(0x218)]),
+        op(5, 0x218, PcodeOpcode::Return, None, vec![var(0x08, 4)]),
+    ];
+    let host_addresses = vec![0x200, 0x208, 0x208, 0x210, 0x210, 0x218];
+    let reachable = vec![0x200, 0x208, 0x210, 0x218];
+    let lengths = BTreeMap::from([(0x200, 8u64), (0x208, 8u64), (0x210, 8u64), (0x218, 4u64)]);
+    let blocks = build_cfg_blocks_with_hosts(
+        0x200,
+        &reachable,
+        &lengths,
+        ops,
+        &host_addresses,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &InstructionCfgHints::default(),
+    );
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert_eq!(blocks[1].start_address, 0x208);
+    assert_eq!(
+        blocks[1].ops.iter().map(|o| o.address).collect::<Vec<_>>(),
+        vec![0x20c, 0x208],
+        "delay slot before unconditional branch must stay in block 1"
+    );
+    assert_eq!(blocks[2].start_address, 0x210);
+    assert_eq!(
+        blocks[2].ops.iter().map(|o| o.address).collect::<Vec<_>>(),
+        vec![0x214, 0x210],
+        "delay slot at block entry must stay in block 2, not leak into block 1"
+    );
+}
+
+#[test]
 fn cfg_blocks_split_instruction_local_relative_unconditional_target() {
     let ops = vec![
         op(

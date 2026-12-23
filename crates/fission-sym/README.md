@@ -39,9 +39,9 @@ manager.explore()?;
 let report = manager.report(64); // includes reasons/replay_successes/replay_fallbacks
 ```
 
-Each feasible fork is solved and then replayed from the pre-step checkpoint
-with the model bytes installed (preserving symbolic shadow). If replay does
-not reproduce the expected branch side/target, the forced-PC state is marked
+Each feasible fork is solved and then replayed from the start of the
+exploration on the model's input. If the replay does not take every branch of
+the path in order, the forced-PC state is marked
 `replay_verified = false` and parked in the `unverified` stash — it is never
 explored or reported as `found` (fail-closed). The event is counted in
 `replay_fallbacks` / `reasons`, and `report.unverified` lists parked states.
@@ -81,6 +81,8 @@ cargo run -p fission-sym --example explore
 - Unit tests in `src/` cover exploration techniques and report shapes.
 - `tests/integration/` is one binary (`main.rs`) with a module per concern:
   concolic exploration over the tiny `x64_concolic_branch_sys.elf` fixture,
+  small programs whose reported paths are compared with every input run
+  concretely (`exhaustive_inputs`),
   path-SAT pruning (`Sat`/`Unsat`/`Undecided`), and full concolic state
   isolation. Fixtures are owned by `fission-emulator` and referenced from
   there.

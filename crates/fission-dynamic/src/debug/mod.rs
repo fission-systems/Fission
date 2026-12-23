@@ -24,6 +24,7 @@
 // Core modules
 pub mod capabilities;
 pub mod forensics;
+pub mod gdb_remote;
 pub(crate) mod isa;
 pub mod memory;
 pub mod platform;
@@ -372,3 +373,4 @@ mod tests {
 }
 pub mod emulator_backend;
 pub use emulator_backend::EmulatorBackend;
+pub use gdb_remote::{GdbRemoteBackend, GdbRemoteTarget};

@@ -181,10 +181,14 @@ fn describe(
 ) -> RecoveredVariable {
     RecoveredVariable {
         name: binding.name.clone(),
-        type_name: binding
-            .surface_type_name
-            .clone()
-            .unwrap_or_else(|| super::printer::print_type(&binding.ty)),
+        type_name: super::printer::c_surface_type_name(
+            binding.surface_type_name.as_deref(),
+            &binding.ty,
+        )
+        .map_or_else(
+            || super::printer::print_type(&binding.ty),
+            std::borrow::Cow::into_owned,
+        ),
         stack_offset: frame_offset(binding.origin),
         size: byte_size(&binding.ty, pointer_size),
         kind,

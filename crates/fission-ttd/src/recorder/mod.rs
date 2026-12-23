@@ -228,6 +228,17 @@ impl TTDRecorder {
         self.snapshots.get(idx)
     }
 
+    /// The first step after `after` and up to `upto` whose snapshot holds a
+    /// change ([`ExecutionSnapshot::changed`]).
+    pub fn first_change_between(&self, after: u64, upto: u64) -> Option<u64> {
+        let from = self.snapshots.partition_point(|s| s.step_index <= after);
+        self.snapshots
+            .range(from..)
+            .take_while(|s| s.step_index <= upto)
+            .find(|s| s.changed)
+            .map(|s| s.step_index)
+    }
+
     /// Get the latest snapshot
     pub fn latest_snapshot(&self) -> Option<&ExecutionSnapshot> {
         self.snapshots.back()
@@ -347,23 +358,21 @@ impl TTDRecorder {
             return None;
         }
         self.truncate_after(step);
-        if let Some(snapshot) = self
-            .snapshots
-            .back_mut()
-            .filter(|snapshot| snapshot.step_index == step)
-        {
-            snapshot.registers = registers.clone();
-            snapshot.thread_id = thread_id;
-            for delta in memory_deltas {
-                snapshot.add_memory_delta(delta);
-            }
-            for delta in shadow_deltas {
-                snapshot.add_shadow_delta(delta);
-            }
-            self.prev_registers = Some(registers);
-            return Some(step);
+        if self.get_snapshot(step).is_none() {
+            self.record_step(step, registers.clone(), thread_id)?;
         }
-        self.record_step_with_memory(step, registers, thread_id, memory_deltas, shadow_deltas)
+        let snapshot = self.snapshots.back_mut()?;
+        snapshot.registers = registers.clone();
+        snapshot.thread_id = thread_id;
+        snapshot.changed = true;
+        for delta in memory_deltas {
+            snapshot.add_memory_delta(delta);
+        }
+        for delta in shadow_deltas {
+            snapshot.add_shadow_delta(delta);
+        }
+        self.prev_registers = Some(registers);
+        Some(step)
     }
 
     /// Clear all recorded snapshots and reset the recorder to its idle state.
