@@ -1552,6 +1552,34 @@ mod tests {
         assert_eq!(func.return_type, u32_ty);
     }
 
+    /// `rax = p2 / 128; rax = (uint)(p1 | 7); rax = (ulong)rax; return rax`: an
+    /// operation cuts its operands to its own width, and widening a register
+    /// in place adds nothing to what it holds.
+    #[test]
+    fn a_32_bit_operation_on_a_wide_register_returns_32_bits() {
+        let [u32_ty, u64_ty] = [32, 64].map(|bits| NirType::Int {
+            bits,
+            signed: false,
+        });
+        let mixed = |ty: &NirType| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(7, u32_ty.clone())),
+            ty: ty.clone(),
+        };
+        let widened = PreHirExpr::Cast {
+            ty: u64_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("rax".to_owned())),
+        };
+        for ty in [&u32_ty, &u64_ty] {
+            let mut func = join_return_func(u64_ty.clone());
+            func.body[1] = make_assign("rax", mixed(ty));
+            func.body.insert(2, make_assign("rax", widened.clone()));
+            super::apply_type_inference_pass(&mut func);
+            assert_eq!(func.return_type, *ty);
+        }
+    }
+
     /// A register used as scratch for a 64-bit value and then overwritten by the
     /// 32-bit result before the return: the wide write cannot reach the return.
     #[test]

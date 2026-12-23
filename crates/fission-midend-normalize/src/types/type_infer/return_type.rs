@@ -203,6 +203,15 @@ fn reaching_int_type(
             (None, b) => b,
         }
     }
+    // An operation's result is cut to the width it is typed at.
+    fn cut_to(ty: &NirType, value: Option<NirType>) -> Option<NirType> {
+        match (&value, ty) {
+            (Some(NirType::Int { bits, .. }), NirType::Int { bits: own, .. }) if bits > own => {
+                Some(ty.clone())
+            }
+            _ => value,
+        }
+    }
     match expr {
         PreHirExpr::Select {
             then_expr,
@@ -247,6 +256,8 @@ fn reaching_int_type(
             }
             let mut writes = Vec::new();
             collect_var_assign_rhs(body, name, &mut writes);
+            // `x = (T)x` adds nothing to what the other writes left.
+            writes.retain(|rhs| !reaching_returns::is_self_view(name, rhs));
             let result = if writes.is_empty() {
                 declared()
             } else {
@@ -272,8 +283,9 @@ fn reaching_int_type(
         }
         // Arithmetic on a register typed at register width is typed at register
         // width whether the instruction was 32 or 64 bits, so its own type says
-        // nothing; it is as wide as its operands. Multiplication and left shift
-        // grow their operand, so they keep their own width.
+        // nothing more; it is as wide as its operands, up to the type.
+        // Multiplication and left shift grow their operand, so they keep their
+        // own width.
         PreHirExpr::Binary {
             op,
             lhs,
@@ -281,19 +293,26 @@ fn reaching_int_type(
             ty: ty @ NirType::Int { .. },
         } => match op {
             PreHirBinaryOp::Mul | PreHirBinaryOp::Shl => Some(ty.clone()),
-            PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => {
-                reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo)
-            }
-            _ => wider(
+            PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => cut_to(
+                ty,
                 reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo),
-                reaching_int_type(rhs, body, defs, known_binding_types, visiting, memo),
+            ),
+            _ => cut_to(
+                ty,
+                wider(
+                    reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo),
+                    reaching_int_type(rhs, body, defs, known_binding_types, visiting, memo),
+                ),
             ),
         },
         PreHirExpr::Unary {
             expr: inner,
-            ty: NirType::Int { .. },
+            ty: ty @ NirType::Int { .. },
             ..
-        } => reaching_int_type(inner, body, defs, known_binding_types, visiting, memo),
+        } => cut_to(
+            ty,
+            reaching_int_type(inner, body, defs, known_binding_types, visiting, memo),
+        ),
         // A call's result type is the call site's placeholder (the default word
         // for a callee not yet typed), not evidence of what the callee returns.
         PreHirExpr::Call { .. } => None,

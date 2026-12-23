@@ -97,7 +97,7 @@ pub(super) fn assignments_reaching_returns(body: &[PreHirStmt]) -> ReachingRetur
 }
 
 /// `rhs` is `(T)name`, a re-view of the value `name` already holds.
-fn is_self_view(name: &str, rhs: &PreHirExpr) -> bool {
+pub(super) fn is_self_view(name: &str, rhs: &PreHirExpr) -> bool {
     matches!(rhs, PreHirExpr::Cast { expr, .. } if matches!(expr.as_ref(), PreHirExpr::Var(source) if source == name))
 }
 
