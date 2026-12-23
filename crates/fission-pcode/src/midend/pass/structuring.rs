@@ -228,7 +228,7 @@ impl NirPass for IrreducibleReductionPass {
 
 /// Whether FCS gets irreducible functions as they are, in front of node
 /// splitting: research runs that force it only. FCS cuts the edges it cannot
-/// nest itself and copies no block (ADR 0036, stage 3).
+/// nest itself and copies no block (ADR 0038, stage 3).
 pub(crate) fn fcs_takes_whole_graphs() -> bool {
     forced_driver().is_some_and(|want| want.eq_ignore_ascii_case("FCS"))
         && fission_midend_structuring::fcs::host::fcs_driver_enabled()

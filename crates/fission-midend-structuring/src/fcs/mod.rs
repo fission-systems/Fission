@@ -9,7 +9,7 @@
 //!
 //! - [`cfg`]: admission over an abstract CFG (§2);
 //! - [`partition`]: the region tree, a loop being one node of the region
-//!   around it (ADR 0036, P3);
+//!   around it (ADR 0038, P3);
 //! - [`assemble`]: the regions planned, and one certificate from them;
 //! - [`cert`]: the grammar as a certificate, and the cost vector (§3, §6);
 //! - [`rules`]: interface algebra and inference rules (§4);

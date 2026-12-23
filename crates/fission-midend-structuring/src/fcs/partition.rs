@@ -1,4 +1,4 @@
-//! Partition: the region tree of a function (ADR 0036, stage 2).
+//! Partition: the region tree of a function (ADR 0038, stage 2).
 //!
 //! A region is planned by itself and is one node of the region around it. Here
 //! the regions are the loops: a loop and what belongs to it only becomes a

@@ -1,5 +1,5 @@
 //! FCS on graphs with cycles: the region tree, `break`, `continue` and `goto`,
-//! and the checker's rule for each (ADR 0036, P3).
+//! and the checker's rule for each (ADR 0038, P3).
 //!
 //! The judge here is a run, not the checker: an interpreter of the emitted
 //! statements that knows C's `while`, `switch`, `break`, `continue` and `goto`

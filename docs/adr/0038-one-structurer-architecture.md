@@ -204,6 +204,10 @@ existing engine still covering what FCS declines), copies and gotos are lower on
 the functions measured, reach and time are behind. On 2026-12-23, after P2,
 no `switch` of the default output is lost on the twelve binaries, but gotos are
 higher there (61 -> 165 on the functions that differ), so that row no longer holds.
+After P3, the same day, gotos are lower again (475 -> 227 on the functions that
+differ), no `equivalent` verdict is lost, and irreducible functions are in where
+their regions fit the size limit. Reach (P4) and time (+16% user CPU with FCS
+forced, since the function is lowered twice) are still behind.
 
 ## What this engine does not decide (owner, 2026-12-22)
 

@@ -739,23 +739,82 @@ saves of `r12`, `rbp` and `rbx` after an early `return`. They read registers the
 function has not set yet. `remove_unread_entry_saves` now removes such saves. It
 changes default output as well (below).
 
-**Verdicts**, RESULTSCOPE:
+**Verdicts**, `verify --tier ground-truth`, 32 runs a function, the twelve x86-64
+binaries, every function whose output differs:
 
-VERDICTS
+| | Default before P3 -> default now | Default now -> forced FCS |
+|---|---:|---:|
+| Functions that differ | 543 | 3,361 |
+| `equivalent` -> `equivalent` | 93 | 992 |
+| `equivalent` -> anything else (stop gate) | **0** | **0** |
+| `diverged` -> `equivalent` | 3 | 15 |
+| `diverged` -> `inconclusive` | 9 | 23 |
+| `inconclusive`, `unsupported` or `suspect` -> `equivalent` | 0 | 8 |
+| Newly `diverged` | 0 | 7 |
+| Newly `suspect` | 1 | 1 |
+| `diverged` in both | 74 | 195 |
+
+`harness` (832), `inconclusive` (833) and `unsupported` (405) in both arms of the
+second column say nothing about those functions.
+
+Two normalize defects came out of the first run, and both change default output:
+the unread saves above, and `variable_merge`. It read a widening cast by the
+declared type of its operand, while in this IR the cast's destination names the
+extension. A zero-extended index became a sign-extended one (libretro `0xe9c3b`,
+30 checked runs).
 
 **Shape**, the functions that differ:
 
-SHAPE
+| | Default | Forced FCS |
+|---|---:|---:|
+| Lines | 163,573 | 156,051 |
+| `goto` | 475 | 227 |
+| Labels | 390 | 281 |
+| `if` | 6,466 | 5,804 |
+| `switch` | 56 | 207 |
+| `while`, tested | 29 | 33 |
+| `while (1)` | 83 | 105 |
+| `do` | 215 | 285 |
+| `for` | 56 | 38 |
+| `break` | 175 | 525 |
+| `continue` | 72 | 36 |
+| `return` | 9,638 | 8,457 |
+
+Before P3 the gotos went the other way, 61 -> 165. They still rise in 113
+functions and fall in 162. One function has a `switch` less, libretro clang -O3
+`0xb1820` (7 -> 6): its machine code has six indirect jumps, and the default
+output wrote one of them twice.
 
 **Open.**
 
 - `for` is lower: the old drivers copy a loop's test to its end, and FCS copies
   nothing. Which reads better is P5's question.
-- IRRED
+- One shape of the gotos that rise is `if (!a) { if (b) goto x; } body; x:`, which one
+  condition would say (`trapLatchWrite`). How common it is was not counted.
+  Short-circuit conditions are a later
+  stage.
+- Irreducible functions were looked at one by one in conserver only. `0x403db0` is written whole
+  (17 checked runs agree, 0 diverge; the default output has lost its loop test and
+  is `diverged`). `0x41bce0`, `0x428150`, `0x40bc00`, `0x40b100` and `0x404f30`
+  have a region above the size limit (P4). `0x426850` ends in a block with no
+  successor.
+- libretro gcc -O1 `0x8f622`, `0xc1560` and `0xcb8de` go to `diverged` with the
+  statements of the default output: they read a register part or a parameter
+  register after it was reused. The default output enters its loops by a `goto`
+  that `verify` cannot follow, so it was not checked there.
+- `switch` cases that no table entry stands behind. When a jump table does not
+  decode, the builder numbers the block's successors in order, and the value
+  printed is then sometimes the jump target and not the index. Four functions of
+  the default output have the second fault; with FCS `0xb1820` has it as well.
+  Correcting only the value makes such a `switch` take a made-up case, so both
+  belong in one change to switch recovery.
 - Razer `0xef8c` and `0xf001` and TinyPKI `0x22150` are the three known from
   stage 2. aliyun `0x1a510` (sha256) goes from `unsupported` to `diverged`: the
   statements are those of the default output, which `verify` does not run.
-- Time: TIME
+- Time: user CPU over the twelve binaries is 1,893 s by default and 2,203 s with FCS
+  forced (+16%; +10% in the run before). A forced run lowers a function twice.
+- All counts are from before `main` was merged in (89 commits); after it, the
+  tests and the verify gate were run again, the twelve binaries were not.
 - Counts, not a readability claim. FreshBench: not measured, no M2 corpus frozen
   yet.
 
