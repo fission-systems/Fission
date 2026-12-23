@@ -90,10 +90,11 @@ pub enum SelectionAxis {
 impl SelectionAxis {
     /// `FISSION_SELECT_BY_NODE_ESTIMATE=0` restores the pre-2026-09-06 rule.
     pub fn from_env() -> Self {
-        match std::env::var("FISSION_SELECT_BY_NODE_ESTIMATE") {
+        static AXIS: std::sync::OnceLock<SelectionAxis> = std::sync::OnceLock::new();
+        *AXIS.get_or_init(|| match std::env::var("FISSION_SELECT_BY_NODE_ESTIMATE") {
             Ok(v) if matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "NO") => Self::Jumps,
             _ => Self::NodeEstimate,
-        }
+        })
     }
 }
 
