@@ -61,19 +61,20 @@
 
 
 # fcvt.w.d d,S,m c2000053 fff0007f SIMPLE (0, 0) 
-:fcvt.w.d rd,frs1D,FRM is frs1D & FRM & rd & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct7=0x61 & op2024=0x0
+:fcvt.w.d rd,frs1D,FRM is frs1D & frs1Drm & FRM & rd & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct7=0x61 & op2024=0x0
 {
-	local tmp:4 = trunc(frs1D);
+	# Fission: round; an out-of-range value is the emulator's rule
+	local tmp:4 = trunc(frs1Drm);
 	rd = sext(tmp);
 }
 
 
 # fcvt.wu.d d,S,m c2100053 fff0007f SIMPLE (0, 0) 
-:fcvt.wu.d rd,frs1D,FRM is frs1D & FRM & rd & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct7=0x61 & op2024=0x1
+:fcvt.wu.d rd,frs1D,FRM is frs1D & frs1Drm & FRM & rd & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct7=0x61 & op2024=0x1
 {
-	local cond = (frs1D s<0);
-	local tmp:4 = (zext(cond) * 0) + (zext(!cond) * trunc(frs1D));
-	rd = sext(tmp); # x[rd] = sext(f32->u32(f[rs1]))
+	# Fission: round; an out-of-range value is the emulator's rule
+	local tmp:4 = float_to_unsigned(frs1Drm);
+	rd = sext(tmp);
 }
 
 

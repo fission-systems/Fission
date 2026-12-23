@@ -70,6 +70,7 @@ mod observe_indirect;
 mod rdtsc_userop;
 mod reference_conformance;
 mod reverse_continue;
+mod risc_isa_semantics;
 mod riscv_oracles;
 mod self_loop_fast_path;
 mod shadow_prop_unit;

@@ -738,6 +738,89 @@ FRM: "rmm" is op1214=4 { local tmp:1 = 4; export tmp; }
 # 6  Invalid.  Reserved for future use
 FRM: "dyn" is op1214=7 { local tmp:1 = 7; export tmp; }
 
+# Fission: FLOAT_TRUNC toward an unsigned integer, which p-code has no operator for
+define pcodeop float_to_unsigned;
+
+# Fission: frs1S rounded to an integral value in the mode of the rm field
+frs1Srm: frs1S is op1214=0 & frs1S
+{
+	local e_f:4 = floor(frs1S);
+	local e_d:4 = frs1S f- e_f;
+	local e_h:4 = e_f f* 0x3f000000:4;
+	local e_u:1 = (e_d f> 0x3f000000:4) || ((e_d f== 0x3f000000:4) && ((e_h f- floor(e_h)) f!= 0:4));
+	local r_e:4 = (e_f f+ (zext(e_u) * 0x3f800000:4)) | (frs1S & 0x80000000:4);
+	export r_e;
+}
+frs1Srm: frs1S is op1214=1 & frs1S { export frs1S; } # trunc rounds toward zero itself
+frs1Srm: frs1S is op1214=2 & frs1S { local r_m:4 = floor(frs1S); export r_m; }
+frs1Srm: frs1S is op1214=3 & frs1S { local r_p:4 = ceil(frs1S); export r_p; }
+frs1Srm: frs1S is op1214=4 & frs1S
+{
+	local a_x:4 = frs1S & 0x7fffffff:4;
+	local a_f:4 = floor(a_x);
+	local a_u:1 = (a_x f- a_f) f>= 0x3f000000:4;
+	local r_a:4 = (a_f f+ (zext(a_u) * 0x3f800000:4)) | (frs1S & 0x80000000:4);
+	export r_a;
+}
+frs1Srm: frs1S is op1214=7 & frs1S
+{
+	local rm:1 = frm[0,3];
+	local e_f:4 = floor(frs1S);
+	local e_d:4 = frs1S f- e_f;
+	local e_h:4 = e_f f* 0x3f000000:4;
+	local e_u:1 = (e_d f> 0x3f000000:4) || ((e_d f== 0x3f000000:4) && ((e_h f- floor(e_h)) f!= 0:4));
+	local r_e:4 = (e_f f+ (zext(e_u) * 0x3f800000:4)) | (frs1S & 0x80000000:4);
+	local a_x:4 = frs1S & 0x7fffffff:4;
+	local a_f:4 = floor(a_x);
+	local a_u:1 = (a_x f- a_f) f>= 0x3f000000:4;
+	local r_a:4 = (a_f f+ (zext(a_u) * 0x3f800000:4)) | (frs1S & 0x80000000:4);
+	local r_m:4 = floor(frs1S);
+	local r_p:4 = ceil(frs1S);
+	local r_y:4 = (r_e * zext(rm == 0)) | (frs1S * zext(rm == 1)) | (r_m * zext(rm == 2)) | (r_p * zext(rm == 3)) | (r_a * zext(rm == 4));
+	export r_y;
+}
+@if ((FPSIZE == "64") || (FPSIZE == "128"))
+
+# Fission: frs1D rounded to an integral value in the mode of the rm field
+frs1Drm: frs1D is op1214=0 & frs1D
+{
+	local e_f:8 = floor(frs1D);
+	local e_d:8 = frs1D f- e_f;
+	local e_h:8 = e_f f* 0x3fe0000000000000:8;
+	local e_u:1 = (e_d f> 0x3fe0000000000000:8) || ((e_d f== 0x3fe0000000000000:8) && ((e_h f- floor(e_h)) f!= 0:8));
+	local r_e:8 = (e_f f+ (zext(e_u) * 0x3ff0000000000000:8)) | (frs1D & 0x8000000000000000:8);
+	export r_e;
+}
+frs1Drm: frs1D is op1214=1 & frs1D { export frs1D; } # trunc rounds toward zero itself
+frs1Drm: frs1D is op1214=2 & frs1D { local r_m:8 = floor(frs1D); export r_m; }
+frs1Drm: frs1D is op1214=3 & frs1D { local r_p:8 = ceil(frs1D); export r_p; }
+frs1Drm: frs1D is op1214=4 & frs1D
+{
+	local a_x:8 = frs1D & 0x7fffffffffffffff:8;
+	local a_f:8 = floor(a_x);
+	local a_u:1 = (a_x f- a_f) f>= 0x3fe0000000000000:8;
+	local r_a:8 = (a_f f+ (zext(a_u) * 0x3ff0000000000000:8)) | (frs1D & 0x8000000000000000:8);
+	export r_a;
+}
+frs1Drm: frs1D is op1214=7 & frs1D
+{
+	local rm:1 = frm[0,3];
+	local e_f:8 = floor(frs1D);
+	local e_d:8 = frs1D f- e_f;
+	local e_h:8 = e_f f* 0x3fe0000000000000:8;
+	local e_u:1 = (e_d f> 0x3fe0000000000000:8) || ((e_d f== 0x3fe0000000000000:8) && ((e_h f- floor(e_h)) f!= 0:8));
+	local r_e:8 = (e_f f+ (zext(e_u) * 0x3ff0000000000000:8)) | (frs1D & 0x8000000000000000:8);
+	local a_x:8 = frs1D & 0x7fffffffffffffff:8;
+	local a_f:8 = floor(a_x);
+	local a_u:1 = (a_x f- a_f) f>= 0x3fe0000000000000:8;
+	local r_a:8 = (a_f f+ (zext(a_u) * 0x3ff0000000000000:8)) | (frs1D & 0x8000000000000000:8);
+	local r_m:8 = floor(frs1D);
+	local r_p:8 = ceil(frs1D);
+	local r_y:8 = (r_e * zext(rm == 0)) | (frs1D * zext(rm == 1)) | (r_m * zext(rm == 2)) | (r_p * zext(rm == 3)) | (r_a * zext(rm == 4));
+	export r_y;
+}
+@endif
+
 # used to specify additional memory ordering constraints
 aqrl: ""      is op2526=0 { export 0:$(XLEN); }
 aqrl: ".rl"   is op2526=1 { export 1:$(XLEN); }
