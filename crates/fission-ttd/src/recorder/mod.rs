@@ -29,7 +29,7 @@ pub struct TTDRecorder {
     snapshot_steps: HashMap<u64, ()>,
     current_step: u64,
     start_time: Option<Instant>,
-    max_snapshots: usize,
+    max_snapshots: Option<usize>,
     prev_registers: Option<RegisterState>,
     evicted_snapshots: u64,
 }
@@ -43,7 +43,8 @@ impl TTDRecorder {
             snapshot_steps: HashMap::new(),
             current_step: 0,
             start_time: None,
-            max_snapshots: CONFIG.debug.max_snapshots,
+            // Resolved lazily on first snapshot so idle recorders do not touch `CONFIG`.
+            max_snapshots: None,
             prev_registers: None,
             evicted_snapshots: 0,
         }
@@ -52,9 +53,14 @@ impl TTDRecorder {
     /// Create a new recorder with custom max snapshots
     pub fn with_max_snapshots(max_snapshots: usize) -> Self {
         Self {
-            max_snapshots,
+            max_snapshots: Some(max_snapshots),
             ..Self::new()
         }
+    }
+
+    fn effective_max_snapshots(&self) -> usize {
+        self.max_snapshots
+            .unwrap_or_else(|| CONFIG.debug.max_snapshots)
     }
 
     /// Start recording
@@ -88,7 +94,8 @@ impl TTDRecorder {
     }
 
     fn enforce_max_snapshots(&mut self) {
-        if self.snapshots.len() >= self.max_snapshots
+        let limit = self.effective_max_snapshots();
+        if self.snapshots.len() >= limit
             && let Some(oldest) = self.snapshots.pop_front()
         {
             self.snapshot_steps.remove(&oldest.step_index);
@@ -120,7 +127,7 @@ impl TTDRecorder {
     /// `snapshot_steps` from losing a step that a newer snapshot still holds
     /// when an older duplicate is evicted.
     fn prepare_slot(&mut self, step_index: u64) -> bool {
-        if self.max_snapshots == 0 {
+        if self.effective_max_snapshots() == 0 {
             return false;
         }
         let mut popped = 0u64;
