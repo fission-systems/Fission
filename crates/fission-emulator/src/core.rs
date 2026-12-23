@@ -195,7 +195,7 @@ pub struct Emulator {
     pub register_map: std::collections::HashMap<String, (u64, u64, u32)>,
     /// The registers a TTD snapshot records, derived once from
     /// [`Self::register_map`]. See [`Self::snapshot_register_names`].
-    snapshot_registers: Vec<String>,
+    snapshot_registers: Option<Vec<String>>,
     /// Architecture metadata: PC/SP register names, pointer size, CC, …
     pub arch: ArchInfo,
     /// OS execution environment: import patching, HLE dispatch, …
@@ -916,7 +916,9 @@ impl Emulator {
             );
         }
 
-        let snapshot_registers = Self::snapshot_register_names(&register_map);
+        // Computed lazily on first `register_state()` call so non-TTD
+        // emulators skip the quadratic register containment filter.
+        let snapshot_registers = None;
 
         let mut emu = Self {
             state,
@@ -1104,11 +1106,8 @@ impl Emulator {
         let load_spec = binary
             .load_spec()
             .ok_or_else(|| anyhow::anyhow!("no load spec for `{language_id}`"))?;
-        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec)
-            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("no Sleigh frontend for `{language_id}`"))?;
+        let sleigh = RuntimeSleighFrontend::new_for_load_spec(load_spec)
+            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?;
         let arch = ArchInfo::from_language_id(language_id, Some(&binary))?;
         Self::new(state, binary, sleigh, arch, os)
     }
@@ -3632,7 +3631,10 @@ impl Emulator {
     /// recorder and a debugger front end cannot disagree about which
     /// registers a machine has.
     pub fn register_state(&mut self) -> RegisterState {
-        let names = std::mem::take(&mut self.snapshot_registers);
+        let names = self
+            .snapshot_registers
+            .take()
+            .unwrap_or_else(|| Self::snapshot_register_names(&self.register_map));
         let mut state = RegisterState::from_register_storage(self.pc);
         for name in &names {
             let Ok((space, offset, size)) = self.register_location(name) else {
@@ -3651,7 +3653,7 @@ impl Emulator {
                 state.set_bytes(name, &bytes);
             }
         }
-        self.snapshot_registers = names;
+        self.snapshot_registers = Some(names);
         // Deliberately *not* overwriting the architecture's program-counter
         // register with `self.pc`. The program counter lives in `self.pc` and
         // not in the register space, so the space's own `RIP`/`PC` is stale --

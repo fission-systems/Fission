@@ -988,15 +988,8 @@ impl EmulatorHarness {
         let load_spec = binary
             .load_spec()
             .context("binary lacks a load_spec (can't select a Sleigh frontend)")?;
-        let frontends =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                load_spec,
-            )
-            .context("failed to create Sleigh frontend candidates")?;
-        let sleigh = frontends
-            .into_iter()
-            .next()
-            .context("no suitable Sleigh frontend found")?;
+        let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec)
+            .context("failed to create Sleigh frontend")?;
 
         let lang_id = load_spec.pair.language_id.as_str();
         let arch = ArchInfo::from_language_id(lang_id, Some(&binary))

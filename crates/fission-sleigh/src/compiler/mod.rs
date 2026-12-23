@@ -56,8 +56,8 @@ pub use ir::{
     CompiledSemanticTemplate, CompiledSlaConstructorIdentity, CompiledSlaDecodeStatus,
     CompiledSpaceRef, CompiledSpaceTpl, CompiledSpecDefinition, CompiledSubtable,
     CompiledSubtableDefinition, CompiledTemplateSource, CompiledTokenField, CompiledVarnodeTpl,
-    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyConstructorEntry,
-    PatternConstraint,
+    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyArtifactBytes,
+    LazyConstructorEntry, PatternConstraint,
 };
 pub use preprocessor::{expand_entry_spec, ExpandedSpec, IncludeManifestEntry, PreprocessedLine};
 pub use sla::{

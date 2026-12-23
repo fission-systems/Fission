@@ -1529,15 +1529,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let load_spec = binary
         .load_spec()
         .with_context(|| "Binary lacks load_spec")?;
-    let frontends =
-        fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-            load_spec,
-        )
-        .with_context(|| "Failed to create Sleigh frontend candidates")?;
-    let sleigh = frontends
-        .into_iter()
-        .next()
-        .with_context(|| "No suitable Sleigh frontend found")?;
+    let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec)
+        .with_context(|| "Failed to create Sleigh frontend")?;
 
     // Derive ArchInfo from Sleigh Language ID + binary format
     let lang_id = load_spec.pair.language_id.as_str();
