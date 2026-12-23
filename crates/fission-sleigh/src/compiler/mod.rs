@@ -56,8 +56,8 @@ pub use ir::{
     CompiledSemanticTemplate, CompiledSlaConstructorIdentity, CompiledSlaDecodeStatus,
     CompiledSpaceRef, CompiledSpaceTpl, CompiledSpecDefinition, CompiledSubtable,
     CompiledSubtableDefinition, CompiledTemplateSource, CompiledTokenField, CompiledVarnodeTpl,
-    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyConstructorEntry,
-    PatternConstraint,
+    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyArtifactBytes,
+    LazyConstructorEntry, PatternConstraint,
 };
 pub use preprocessor::{expand_entry_spec, ExpandedSpec, IncludeManifestEntry, PreprocessedLine};
 pub use sla::{
@@ -735,6 +735,17 @@ pub fn frontend_source_fingerprint(
     include_manifest: &[String],
     sla_key: u64,
 ) -> Option<u64> {
+    // An embedded spec tree verified in this process by `materialize` is fixed
+    // by `fission_sleigh_specs::ID`, so warm artifact hits do not need to
+    // re-read every included spec file, the language manifest, and `.ldefs`.
+    let root = sleigh_specs_root();
+    if fission_sleigh_specs::is_embedded_tree(&root) && entry_spec.starts_with(&root) {
+        return Some(content_fingerprint(&[
+            b"embedded-tree",
+            fission_sleigh_specs::ID.as_bytes(),
+            &sla_key.to_le_bytes(),
+        ]));
+    }
     frontend_source_key(entry_spec, include_manifest, sla_key)
 }
 
@@ -769,63 +780,79 @@ fn frontend_source_key_with(
     processor_spec: Option<&Path>,
 ) -> Option<u64> {
     let spec_dir = entry_spec.parent()?;
-    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 4);
-    parts.push(sla_key.to_le_bytes().to_vec());
-    parts.push(rfs::read(entry_spec).ok()?);
+    let mut hasher = ContentHasher::new();
+    hasher.update(&sla_key.to_le_bytes());
+    hasher.update(&rfs::read(entry_spec).ok()?);
     for include_file in include_manifest {
         let path_part = match include_file.rsplit_once('@') {
             Some((path, _depth)) => path,
             None => include_file.as_str(),
         };
-        parts.push(include_file.as_bytes().to_vec());
-        parts.push(rfs::read(spec_dir.join(path_part)).ok()?);
+        hasher.update(include_file.as_bytes());
+        hasher.update(&rfs::read(spec_dir.join(path_part)).ok()?);
     }
     match processor_spec {
         Some(pspec) => {
             // Relative to the entry's directory, as the includes are, so the
             // same sources in another checkout share the key.
             let path = pspec.strip_prefix(spec_dir).unwrap_or(pspec);
-            parts.push(b"pspec".to_vec());
-            parts.push(path.as_os_str().as_encoded_bytes().to_vec());
-            parts.push(rfs::read(pspec).ok()?);
+            hasher.update(b"pspec");
+            hasher.update(path.as_os_str().as_encoded_bytes());
+            hasher.update(&rfs::read(pspec).ok()?);
         }
-        None => parts.push(b"no pspec".to_vec()),
+        None => hasher.update(b"no pspec"),
     }
-    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-    Some(content_fingerprint(&parts))
+    Some(hasher.finish())
 }
 
-/// A 64-bit fingerprint of a sequence of byte strings, for telling whether
-/// cache inputs changed (not a defence against crafted collisions: the cache
-/// is the user's own). Eight bytes per step and each part's length folded
-/// in, so a part boundary that moves changes the result; every step is a
-/// bijection of the state, so changing any one word always changes it.
-/// A 64-bit content fingerprint (not cryptographic): every byte and every
-/// part boundary changes it.
-pub fn content_fingerprint(parts: &[&[u8]]) -> u64 {
+struct ContentHasher {
+    state: u64,
+}
+
+impl ContentHasher {
     const K: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut state: u64 = 0x5149_5f53_4c45_4947; // "QI_SLEIG"
-    let mut mix = |word: u64| {
-        state = (state.rotate_left(23) ^ word).wrapping_mul(K);
-    };
-    for part in parts {
-        mix(part.len() as u64);
+
+    fn new() -> Self {
+        Self {
+            state: 0x5149_5f53_4c45_4947, // "QI_SLEIG"
+        }
+    }
+
+    fn mix(&mut self, word: u64) {
+        self.state = (self.state.rotate_left(23) ^ word).wrapping_mul(Self::K);
+    }
+
+    fn update(&mut self, part: &[u8]) {
+        self.mix(part.len() as u64);
         let mut words = part.chunks_exact(8);
         for word in &mut words {
-            mix(u64::from_le_bytes(word.try_into().expect("8-byte chunk")));
+            self.mix(u64::from_le_bytes(word.try_into().expect("8-byte chunk")));
         }
         let mut tail = [0u8; 8];
         let rest = words.remainder();
         tail[..rest.len()].copy_from_slice(rest);
-        mix(u64::from_le_bytes(tail));
+        self.mix(u64::from_le_bytes(tail));
     }
-    // Final avalanche (murmur3 fmix64).
-    let mut h = state;
-    h ^= h >> 33;
-    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    h ^= h >> 33;
-    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-    h ^ (h >> 33)
+
+    fn finish(self) -> u64 {
+        // Final avalanche (murmur3 fmix64).
+        let mut h = self.state;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ (h >> 33)
+    }
+}
+
+/// A 64-bit content fingerprint (not cryptographic): every byte and every
+/// part boundary changes it.
+pub fn content_fingerprint(parts: &[&[u8]]) -> u64 {
+    let mut hasher = ContentHasher::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finish()
 }
 
 /// The `.pspec` an entry spec uses, resolved through the `.ldefs` metadata.

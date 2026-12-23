@@ -92,7 +92,23 @@ use std::io;
 /// with no indication why. Low-confidence hits are suppressed here (kept
 /// for `info --detections`'s more exhaustive listing) since a single weak
 /// indicator isn't worth interrupting every run for.
-fn warn_if_packed_or_protected(binary: &LoadedBinary) {
+fn command_needs_packer_warning(cli: &OneShotArgs) -> bool {
+    if cli.info || cli.info_detections {
+        return true;
+    }
+    if cli.sections
+        || cli.patch.is_some()
+        || cli.hex_addr.is_some()
+        || cli.strings.is_some()
+        || cli.search.is_some()
+        || matches!(&cli.lookup, Some(LookupQuery::Types { .. }))
+    {
+        return false;
+    }
+    true
+}
+
+fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::DetectionResult {
     let detection = fission_loader::detect(binary);
     let hits: Vec<&fission_loader::Detection> = detection
         .detections
@@ -107,7 +123,7 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
         })
         .collect();
     if hits.is_empty() {
-        return;
+        return detection;
     }
     let names: Vec<String> = hits
         .iter()
@@ -132,6 +148,7 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
             "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program."
         );
     }
+    detection
 }
 
 /// Entry point for one-shot CLI mode
@@ -160,8 +177,10 @@ pub fn main() -> Result<()> {
 
 fn run() -> Result<()> {
     let parsed = parse_oneshot_args();
-    fission_core::resource_roots::validate_user_signature_dirs()
-        .map_err(|message| anyhow::anyhow!(message))?;
+    if !matches!(parsed, ParsedInvocation::ResourcesNotices { .. }) {
+        fission_core::resource_roots::validate_user_signature_dirs()
+            .map_err(|message| anyhow::anyhow!(message))?;
+    }
     match parsed {
         ParsedInvocation::ResourcesNotices { json } => {
             match crate::cli::resources::print_resources_notices(json) {
@@ -176,11 +195,14 @@ fn run() -> Result<()> {
             }
         }
         ParsedInvocation::ResourcesStatus { json, verbose } => {
-            let mut logging_options =
-                fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
-            logging_options.level = if verbose { "info" } else { "warn" }.to_string();
-            logging_options.include_span_events = verbose;
-            fission_core::logging::init_with_options(logging_options);
+            if verbose || std::env::var_os("RUST_LOG").is_some() {
+                let mut logging_options = fission_core::logging::LoggingOptions::from_config(
+                    &fission_core::CONFIG.logging,
+                );
+                logging_options.level = if verbose { "info" } else { "warn" }.to_string();
+                logging_options.include_span_events = verbose;
+                fission_core::logging::init_with_options(logging_options);
+            }
 
             if let Err(error) = crate::cli::resources::print_resources_status(json) {
                 if error
@@ -1507,15 +1529,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let load_spec = binary
         .load_spec()
         .with_context(|| "Binary lacks load_spec")?;
-    let frontends =
-        fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-            load_spec,
-        )
-        .with_context(|| "Failed to create Sleigh frontend candidates")?;
-    let sleigh = frontends
-        .into_iter()
-        .next()
-        .with_context(|| "No suitable Sleigh frontend found")?;
+    let sleigh = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec)
+        .with_context(|| "Failed to create Sleigh frontend")?;
 
     // Derive ArchInfo from Sleigh Language ID + binary format
     let lang_id = load_spec.pair.language_id.as_str();
@@ -1869,12 +1884,6 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         eprintln!("[*] Loading binary: {}", cli.binary.display());
     }
 
-    anyhow::ensure!(
-        cli.binary.exists(),
-        "binary path does not exist: {}",
-        cli.binary.display()
-    );
-
     let program = match load::load_program(&load::LoadRequest {
         path: &cli.binary,
         flags: &cli.load_flags(),
@@ -1957,7 +1966,8 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // name reaches all of them from here and nowhere else.
     load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
 
-    warn_if_packed_or_protected(&binary);
+    let cached_detection =
+        command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary));
 
     if cli.info {
         return Ok(print_binary_info(
@@ -1968,6 +1978,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             cli.info_detections,
             cli.info_identity,
             cli.info_xrefs,
+            cached_detection.as_ref(),
         )?);
     }
 

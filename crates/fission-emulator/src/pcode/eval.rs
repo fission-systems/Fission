@@ -3,6 +3,7 @@ use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_nor
 use crate::pcode::state::MachineState;
 use crate::softfloat::{self, Format, IntegralRound};
 use anyhow::Result;
+use fission_pcode_ir::ExtendedOp;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 /// The flat op index a resolved intra-block branch names.
@@ -583,6 +584,21 @@ impl<'a> Evaluator<'a> {
         } else {
             self.write_varnode_bytes(vn, &le[..size])
         }
+    }
+
+    /// An operation of the extended set, on values of any width. The first
+    /// input of a `CALLOTHER` names the operation.
+    pub(crate) fn extended(&mut self, extended: ExtendedOp, op: &PcodeOp) -> Result<()> {
+        let operands = op.inputs.iter().skip(1);
+        let operands: Vec<Vec<u8>> = operands
+            .map(|vn| self.read_wide_le(vn))
+            .collect::<Result<_>>()?;
+        let operands: Vec<&[u8]> = operands.iter().map(Vec::as_slice).collect();
+        let Some(out) = &op.output else {
+            return Ok(()); // a value nobody asked for
+        };
+        let value = extended.evaluate(&operands, out.size as usize)?;
+        self.write_wide_le(out, &value)
     }
 
     fn read_shift_count(&mut self, vn: &Varnode) -> Result<Option<usize>> {

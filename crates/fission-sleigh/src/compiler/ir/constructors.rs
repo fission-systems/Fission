@@ -41,6 +41,120 @@ impl fmt::Display for ConstructorDecodeError {
 
 impl std::error::Error for ConstructorDecodeError {}
 
+/// Shared read-only byte backing for lazily decoded runtime constructors.
+///
+/// Host disk artifacts keep only the open read-only `File` handle and read
+/// individual constructor ranges with positional `pread` (`read_exact_at`),
+/// avoiding `unsafe` mmap (`forbid(unsafe_code)`), `SIGBUS` on truncation,
+/// and loading/hashing tens of megabytes of untouched constructors.
+/// In-memory/WASM artifacts keep an `Arc<[u8]>`.
+#[derive(Clone)]
+pub struct LazyArtifactBytes(LazyArtifactBytesInner);
+
+#[derive(Clone)]
+enum LazyArtifactBytesInner {
+    Shared(Arc<[u8]>),
+    #[cfg(unix)]
+    File {
+        file: Arc<std::fs::File>,
+        len: usize,
+    },
+    #[cfg(all(not(unix), not(target_arch = "wasm32")))]
+    File {
+        file: Arc<std::sync::Mutex<std::fs::File>>,
+        len: usize,
+    },
+}
+
+impl From<Arc<[u8]>> for LazyArtifactBytes {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        Self(LazyArtifactBytesInner::Shared(bytes))
+    }
+}
+
+impl LazyArtifactBytes {
+    /// Wrap a read-only file handle for safe, demand-paged positional reads.
+    #[cfg(unix)]
+    pub fn from_file(file: std::fs::File, len: usize) -> Self {
+        Self(LazyArtifactBytesInner::File {
+            file: Arc::new(file),
+            len,
+        })
+    }
+
+    /// Wrap a read-only file handle for safe, demand-paged positional reads.
+    #[cfg(all(not(unix), not(target_arch = "wasm32")))]
+    pub fn from_file(file: std::fs::File, len: usize) -> Self {
+        Self(LazyArtifactBytesInner::File {
+            file: Arc::new(std::sync::Mutex::new(file)),
+            len,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            LazyArtifactBytesInner::Shared(bytes) => bytes.len(),
+            #[cfg(not(target_arch = "wasm32"))]
+            LazyArtifactBytesInner::File { len, .. } => *len,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn read_range(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
+        let end = start.checked_add(len).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "range overflow")
+        })?;
+        match &self.0 {
+            LazyArtifactBytesInner::Shared(bytes) => bytes
+                .get(start..end)
+                .map(std::borrow::Cow::Borrowed)
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("range {start}+{len} outside a {}-byte buffer", bytes.len()),
+                    )
+                }),
+            #[cfg(unix)]
+            LazyArtifactBytesInner::File { file, len: total } => {
+                use std::os::unix::fs::FileExt as _;
+                if end > *total {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("range {start}+{len} outside a {total}-byte file"),
+                    ));
+                }
+                let mut buf = vec![0u8; len];
+                file.read_exact_at(&mut buf, start as u64)?;
+                Ok(std::borrow::Cow::Owned(buf))
+            }
+            #[cfg(all(not(unix), not(target_arch = "wasm32")))]
+            LazyArtifactBytesInner::File { file, len: total } => {
+                use std::io::{Read as _, Seek as _, SeekFrom};
+                if end > *total {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("range {start}+{len} outside a {total}-byte file"),
+                    ));
+                }
+                let mut buf = vec![0u8; len];
+                let mut guard = file
+                    .lock()
+                    .map_err(|_| std::io::Error::other("artifact file lock poisoned"))?;
+                guard.seek(SeekFrom::Start(start as u64))?;
+                guard.read_exact(&mut buf)?;
+                Ok(std::borrow::Cow::Owned(buf))
+            }
+        }
+    }
+}
+
 /// Where one lazily held constructor's bytes are, and the facts about it the
 /// artifact recorded so they need no decode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +163,9 @@ pub struct LazyConstructorEntry {
     pub start: usize,
     pub len: usize,
     pub constructor_id: u32,
+    /// Optional content fingerprint of the serialized constructor bytes,
+    /// verified lazily on first decode.
+    pub digest: Option<u64>,
     /// `CompiledExecutableConstructor::consumes_sequential_operand_bytes`,
     /// when the artifact's writer had computed it.
     pub consumes_sequential_operand_bytes: Option<bool>,
@@ -56,7 +173,7 @@ pub struct LazyConstructorEntry {
 
 #[derive(Clone)]
 struct Lazy {
-    bytes: Arc<[u8]>,
+    bytes: LazyArtifactBytes,
     entries: Arc<[LazyConstructorEntry]>,
     cells: Box<[OnceLock<Arc<CompiledExecutableConstructor>>]>,
 }
@@ -86,10 +203,10 @@ impl From<Vec<Arc<CompiledExecutableConstructor>>> for ExecutableConstructors {
 impl ExecutableConstructors {
     /// A table over `bytes`, one constructor per entry. The caller has
     /// checked every range against `bytes`.
-    pub fn lazy(bytes: Arc<[u8]>, entries: Vec<LazyConstructorEntry>) -> Self {
+    pub fn lazy(bytes: impl Into<LazyArtifactBytes>, entries: Vec<LazyConstructorEntry>) -> Self {
         let cells = (0..entries.len()).map(|_| OnceLock::new()).collect();
         Self(Repr::Lazy(Lazy {
-            bytes,
+            bytes: bytes.into(),
             entries: entries.into(),
             cells,
         }))
@@ -122,19 +239,23 @@ impl ExecutableConstructors {
                 if let Some(constructor) = cell.get() {
                     return Ok(Some(constructor));
                 }
-                let bytes = entry
-                    .start
-                    .checked_add(entry.len)
-                    .and_then(|end| lazy.bytes.get(entry.start..end))
-                    .ok_or_else(|| ConstructorDecodeError {
+                let bytes = lazy.bytes.read_range(entry.start, entry.len).map_err(|e| {
+                    ConstructorDecodeError {
                         index,
-                        reason: format!(
-                            "range {}+{} outside a {}-byte buffer",
-                            entry.start,
-                            entry.len,
-                            lazy.bytes.len()
-                        ),
-                    })?;
+                        reason: e.to_string(),
+                    }
+                })?;
+                if let Some(expected) = entry.digest {
+                    let actual = crate::compiler::content_fingerprint(&[&bytes]);
+                    if actual != expected {
+                        return Err(ConstructorDecodeError {
+                            index,
+                            reason: format!(
+                                "digest mismatch (got {actual:016x}, expected {expected:016x})"
+                            ),
+                        });
+                    }
+                }
                 // `bincode::serialize`'s encoding, bounded by the range: a
                 // misread length prefix is an error here, not an allocation
                 // that aborts the process.
@@ -143,7 +264,7 @@ impl ExecutableConstructors {
                     bincode::DefaultOptions::new()
                         .with_fixint_encoding()
                         .with_limit(bytes.len() as u64)
-                        .deserialize(bytes)
+                        .deserialize(&bytes)
                 }
                 .map_err(|e| ConstructorDecodeError {
                     index,
