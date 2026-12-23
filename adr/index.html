@@ -1984,6 +1984,10 @@
 <td>Scalar SSA construction and the analyses over the SSA form move from <code>fission-pcode</code>'s builder to <code>fission-midend-ssa</code>, which cannot see <code>PreviewBuilder</code>; byte-identical output; the <code>PreviewBuilder</code> cluster stays (Proposed, 2026-12-21)</td>
 </tr>
 <tr>
+<td><a href="0036-extended-pcode-operations/">0036</a></td>
+<td>Fission extends p-code with a small set of its own pure operations (lanes, bit reversal, carry-less product), defined once in <code>fission-pcode-ir</code>; Hexagon is the first specification on it (Proposed, 2026-12-22)</td>
+</tr>
+<tr>
 <td><a href="0037-experimental-llvm-ir-output/">0037</a></td>
 <td>Experimental textual LLVM IR output target: syntax-only view of the final HIR tree, no libLLVM link, <code>llvm-as</code>/<code>opt -passes=verify</code> only as external oracles (Accepted 2026-12-21; experimental)</td>
 </tr>

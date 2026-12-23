@@ -293,6 +293,10 @@
          <lastmod>2026-12-23</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0036-extended-pcode-operations/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/adr/0037-experimental-llvm-ir-output/</loc>
          <lastmod>2026-12-23</lastmod>
     </url>
