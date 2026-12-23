@@ -6,6 +6,7 @@ fn switch_norm_func(body: Vec<PreHirStmt>) -> PreHirFunction {
         name: "test_switch_norm".to_string(),
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
         body,
         params: Vec::new(),

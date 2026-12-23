@@ -1259,6 +1259,10 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
 
+        if let Some(argument) = self.entry_float_register_read(vn) {
+            return Ok(argument);
+        }
+
         let key = VarnodeKey::from(vn);
         // A passthrough register definition can be read from a successor before
         // the defining block has been materialized.  Seed the same binding that

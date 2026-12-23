@@ -14,24 +14,19 @@ use state::RegisterParamWidthUndo;
 mod calls;
 mod control;
 mod debug;
-mod dynamic_guards;
 mod entry_analysis;
+mod entry_float_reads;
 mod expr;
 mod init;
 mod join_web;
 mod materialize;
 mod memory;
-mod pointee_layout;
-mod scalar_ssa;
 mod ssa_dead_pieces;
 mod ssa_emission;
 mod ssa_lane_webs;
-mod ssa_live_ranges;
-mod ssa_recurrences;
-#[cfg(test)]
-mod ssa_test_support;
-mod ssa_value_facts;
-mod ssa_value_numbering;
+// SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
+// their historical module names.
+use fission_midend_ssa::{scalar_ssa, ssa_live_ranges};
 pub(in crate::midend) use scalar_ssa::resolve_lifted_direct_call_target;
 mod stats;
 pub(super) mod switch_table;
@@ -715,6 +710,11 @@ impl<'a> PreviewBuilder<'a> {
                 .cspec_float_param_offsets
                 .clone()
                 .unwrap_or_default(),
+            float_param_regs: self
+                .options
+                .cspec_float_param_regs
+                .clone()
+                .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,
             is_64bit: self.options.is_64bit,
             is_big_endian: self.options.is_big_endian,
@@ -1084,6 +1084,11 @@ impl<'a> PreviewBuilder<'a> {
             float_param_offsets: self
                 .options
                 .cspec_float_param_offsets
+                .clone()
+                .unwrap_or_default(),
+            float_param_regs: self
+                .options
+                .cspec_float_param_regs
                 .clone()
                 .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,

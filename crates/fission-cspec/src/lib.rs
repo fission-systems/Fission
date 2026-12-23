@@ -243,6 +243,9 @@ pub struct ResolvedPrototype {
     /// the two offset lists are alternatives for one slot rather than two
     /// independent sequences.
     pub float_shares_int_slots: bool,
+    /// `.cspec`/`.sla`-resolved register aliases and bit widths per float/vector
+    /// parameter slot, parallel to `float_param_offsets`.
+    pub float_param_regs: Vec<Vec<fission_midend_core::FloatParamReg>>,
     /// Integer return register offset in REGISTER space (primary slot).
     pub return_offset: Option<u64>,
     /// Float/double return register offset in REGISTER space (e.g. x86's
@@ -368,6 +371,40 @@ fn resolve_reg_storage(name: &str, reg_map: &SlaRegisterMap) -> Option<(u64, u32
         .copied()
 }
 
+fn resolve_float_param_aliases(
+    primary_name: &str,
+    offset: u64,
+    primary_size: u32,
+    reg_map: &SlaRegisterMap,
+) -> Vec<fission_midend_core::FloatParamReg> {
+    let mut out = vec![fission_midend_core::FloatParamReg {
+        name: primary_name.to_string(),
+        bits: primary_size.saturating_mul(8),
+    }];
+    let mut seen_lower = std::collections::HashSet::new();
+    seen_lower.insert(primary_name.to_ascii_lowercase());
+    let mut extras: Vec<fission_midend_core::FloatParamReg> = reg_map
+        .iter()
+        .filter(|&(name, &(off, size))| {
+            off == offset
+                && (matches!(size, 4 | 8 | 16) || size == primary_size)
+                && !seen_lower.contains(&name.to_ascii_lowercase())
+        })
+        .map(|(name, &(_, size))| fission_midend_core::FloatParamReg {
+            name: name.clone(),
+            bits: size.saturating_mul(8),
+        })
+        .collect();
+    // Deterministic ordering: widest aliases first, then lexical name.
+    extras.sort_by(|a, b| b.bits.cmp(&a.bits).then_with(|| a.name.cmp(&b.name)));
+    for extra in extras {
+        if seen_lower.insert(extra.name.to_ascii_lowercase()) {
+            out.push(extra);
+        }
+    }
+    out
+}
+
 fn resolve_prototype(
     proto: &CspecPrototype,
     sp_offset: Option<u64>,
@@ -401,31 +438,39 @@ fn resolve_prototype(
     // Float alternatives, dropped from `int_param_offsets` above. When the
     // prototype uses `<group>`, order them by group index so slot i lines up
     // with `int_param_offsets[i]`; otherwise keep document order.
-    let mut grouped_floats: Vec<(Option<usize>, u64)> = proto
-        .input
-        .iter()
-        .filter_map(|pentry| {
-            let CspecPentry::Register {
-                name,
-                metatype,
-                storage,
-                group,
-            } = pentry
-            else {
-                return None;
-            };
-            if metatype.as_deref() != Some("float") && storage.as_deref() != Some("float") {
-                return None;
-            }
-            resolve_reg_offset(name, reg_map).map(|off| (*group, off))
-        })
-        .collect();
+    let mut grouped_floats: Vec<(Option<usize>, u64, Vec<fission_midend_core::FloatParamReg>)> =
+        proto
+            .input
+            .iter()
+            .filter_map(|pentry| {
+                let CspecPentry::Register {
+                    name,
+                    metatype,
+                    storage,
+                    group,
+                } = pentry
+                else {
+                    return None;
+                };
+                if metatype.as_deref() != Some("float") && storage.as_deref() != Some("float") {
+                    return None;
+                }
+                let (off, size) = resolve_reg_storage(name, reg_map)?;
+                let aliases = resolve_float_param_aliases(name, off, size, reg_map);
+                Some((*group, off, aliases))
+            })
+            .collect();
     let float_shares_int_slots =
-        !grouped_floats.is_empty() && grouped_floats.iter().all(|(g, _)| g.is_some());
+        !grouped_floats.is_empty() && grouped_floats.iter().all(|(g, _, _)| g.is_some());
     if float_shares_int_slots {
-        grouped_floats.sort_by_key(|(g, _)| g.unwrap_or(usize::MAX));
+        grouped_floats.sort_by_key(|(g, _, _)| g.unwrap_or(usize::MAX));
     }
-    let float_param_offsets: Vec<u64> = grouped_floats.into_iter().map(|(_, off)| off).collect();
+    let mut float_param_offsets = Vec::with_capacity(grouped_floats.len());
+    let mut float_param_regs = Vec::with_capacity(grouped_floats.len());
+    for (_, off, aliases) in grouped_floats {
+        float_param_offsets.push(off);
+        float_param_regs.push(aliases);
+    }
 
     let stack_arg_base = proto.input.iter().find_map(|pentry| {
         if let CspecPentry::Stack { offset } = pentry {
@@ -510,6 +555,7 @@ fn resolve_prototype(
         int_param_offsets,
         float_param_offsets,
         float_shares_int_slots,
+        float_param_regs,
         return_offset,
         float_return_offset,
         return_live_outs,
@@ -1876,5 +1922,72 @@ mod seeded_options_tests {
                 "{lang_id} leaked x86 registers into sla_register_map: {sla_map:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_prototype_populates_float_param_regs_for_grouped_non_x86_abis() {
+        use crate::{CspecPentry, CspecPrototype, SlaRegisterMap, resolve_prototype};
+
+        let mut reg_map = SlaRegisterMap::default();
+        reg_map.insert("a0".to_string(), (0x20, 8));
+        reg_map.insert("a1".to_string(), (0x28, 8));
+        reg_map.insert("f12".to_string(), (0x1060, 8));
+        reg_map.insert("f12_s".to_string(), (0x1060, 4));
+        reg_map.insert("f13".to_string(), (0x1068, 8));
+        reg_map.insert("q12".to_string(), (0x1060, 16));
+        reg_map.insert("r29".to_string(), (0xe8, 8));
+
+        let proto = CspecPrototype {
+            name: "__stdcall".to_string(),
+            extrapop: Some(0),
+            input: vec![
+                CspecPentry::Register {
+                    name: "f12".to_string(),
+                    metatype: Some("float".to_string()),
+                    storage: None,
+                    group: Some(0),
+                },
+                CspecPentry::Register {
+                    name: "a0".to_string(),
+                    metatype: None,
+                    storage: None,
+                    group: Some(0),
+                },
+                CspecPentry::Register {
+                    name: "f13".to_string(),
+                    metatype: Some("float".to_string()),
+                    storage: None,
+                    group: Some(1),
+                },
+                CspecPentry::Register {
+                    name: "a1".to_string(),
+                    metatype: None,
+                    storage: None,
+                    group: Some(1),
+                },
+            ],
+            output: Vec::new(),
+            unaffected: Vec::new(),
+            killedbycall: Vec::new(),
+        };
+
+        let resolved = resolve_prototype(&proto, Some(0xe8), Some("r29"), &reg_map);
+        assert!(resolved.float_shares_int_slots);
+        assert_eq!(resolved.float_param_offsets, vec![0x1060, 0x1068]);
+        assert_eq!(resolved.float_param_regs.len(), 2);
+        // Primary cspec name comes first, then same-offset aliases sorted deterministically.
+        assert_eq!(resolved.float_param_regs[0][0].name, "f12");
+        assert_eq!(resolved.float_param_regs[0][0].bits, 64);
+        assert!(
+            resolved.float_param_regs[0]
+                .iter()
+                .any(|r| r.name == "f12_s" && r.bits == 32)
+        );
+        assert!(
+            resolved.float_param_regs[0]
+                .iter()
+                .any(|r| r.name == "q12" && r.bits == 128)
+        );
+        assert_eq!(resolved.float_param_regs[1][0].name, "f13");
     }
 }

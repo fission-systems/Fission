@@ -17,10 +17,11 @@ mod packed_relocs;
 mod plt;
 mod relocation_patches;
 use relocation_patches::{
-    ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
-    arm_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
-    riscv_relocation_patches_64, x86_64_relocation_patches_64,
+    ExternalSlots, aarch64_relocation_patches_64, apply_u32_relocation_patches,
+    apply_u64_relocation_patches, arm_relocation_patches_32, loongarch_relocation_patches_32,
+    loongarch_relocation_patches_64, ppc64_function_descriptor_map_64,
+    ppc64_linked_function_descriptor_map_64, riscv_relocation_patches_64,
+    x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -67,13 +68,15 @@ const STT_FUNC: u8 = 2;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
+const EM_MIPS: u16 = 8;
+const EM_PPC: u16 = 20;
 const EM_PPC64: u16 = 21;
+const EM_S390: u16 = 22;
 const EM_ARM: u16 = 40;
 const EM_RISCV: u16 = 243;
 const EM_LOONGARCH: u16 = 258;
 const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
-const EM_PPC: u16 = 20;
 const EM_AARCH64: u16 = 183;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
@@ -86,6 +89,18 @@ const R_X86_64_32: u32 = 10;
 const R_X86_64_32S: u32 = 11;
 // i386 uses the same type ids as x86_64 for GLOB_DAT/JMP_SLOT (6/7).
 // AArch64 dynamic import slots
+const R_AARCH64_ABS64: u32 = 257;
+const R_AARCH64_ABS32: u32 = 258;
+const R_AARCH64_PREL32: u32 = 261;
+const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
+const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
+const R_AARCH64_LDST8_ABS_LO12_NC: u32 = 278;
+const R_AARCH64_JUMP26: u32 = 282;
+const R_AARCH64_CALL26: u32 = 283;
+const R_AARCH64_LDST16_ABS_LO12_NC: u32 = 284;
+const R_AARCH64_LDST32_ABS_LO12_NC: u32 = 285;
+const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
+const R_AARCH64_LDST128_ABS_LO12_NC: u32 = 299;
 const R_AARCH64_GLOB_DAT: u32 = 1025;
 const R_AARCH64_JUMP_SLOT: u32 = 1026;
 const R_386_GLOB_DAT: u32 = 6;
@@ -96,6 +111,13 @@ const R_PPC_GLOB_DAT: u32 = 20;
 const R_PPC_JMP_SLOT: u32 = 21;
 const R_RISCV_JUMP_SLOT: u32 = 5;
 const R_LARCH_JUMP_SLOT: u32 = 5;
+const R_MIPS_GLOB_DAT: u32 = 51;
+const R_MIPS_JUMP_SLOT: u32 = 127;
+const R_390_GLOB_DAT: u32 = 10;
+const R_390_JMP_SLOT: u32 = 11;
+/// `e_flags` bit of an ARM image whose instructions are little-endian although
+/// its data (`EI_DATA`) is big-endian (BE8).
+const EF_ARM_BE8: u32 = 0x0080_0000;
 const R_ARM_PC24: u32 = 1;
 const R_ARM_ABS32: u32 = 2;
 const R_ARM_CALL: u32 = 28;
@@ -458,8 +480,13 @@ impl ElfLoader {
                 header.machine,
                 &mut iat_symbols,
             );
-            let plt_stubs =
-                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            let plt_stubs = resolve_elf_plt_stub_imports(
+                bytes,
+                &sections_info,
+                header.machine,
+                plt_instruction_endian(header.machine, header.flags, endian),
+                &iat_symbols,
+            );
             functions_info.extend(link_plt_stubs_to_local_definitions(
                 plt_stubs,
                 &functions_info,
@@ -486,6 +513,17 @@ impl ElfLoader {
             } else {
                 None
             };
+            let patches_aarch64 = if is_relocatable && header.machine == EM_AARCH64 {
+                Some(aarch64_relocation_patches_64(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    &external_slots,
+                )?)
+            } else {
+                None
+            };
             let patches_x86 = if is_relocatable && header.machine == EM_X86_64 {
                 Some(x86_64_relocation_patches_64(
                     bytes,
@@ -503,6 +541,10 @@ impl ElfLoader {
             }
             if let Some(patches) = patches_loong {
                 apply_u32_relocation_patches(&mut data, patches, endian);
+            }
+            if let Some((patches_64, patches_32)) = patches_aarch64 {
+                apply_u64_relocation_patches(&mut data, patches_64, endian);
+                apply_u32_relocation_patches(&mut data, patches_32, endian);
             }
             if let Some((patches_64, patches_32)) = patches_x86 {
                 apply_u64_relocation_patches(&mut data, patches_64, endian);
@@ -796,8 +838,13 @@ impl ElfLoader {
                 header.machine,
                 &mut iat_symbols,
             );
-            let plt_stubs =
-                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            let plt_stubs = resolve_elf_plt_stub_imports(
+                bytes,
+                &sections_info,
+                header.machine,
+                plt_instruction_endian(header.machine, header.flags, endian),
+                &iat_symbols,
+            );
             functions_info.extend(link_plt_stubs_to_local_definitions(
                 plt_stubs,
                 &functions_info,
@@ -1422,6 +1469,8 @@ fn is_elf_import_reloc_type(machine: u16, r_type: u32) -> bool {
         EM_PPC | EM_PPC64 => matches!(r_type, R_PPC_GLOB_DAT | R_PPC_JMP_SLOT),
         EM_RISCV => r_type == R_RISCV_JUMP_SLOT,
         EM_LOONGARCH => r_type == R_LARCH_JUMP_SLOT,
+        EM_MIPS => matches!(r_type, R_MIPS_GLOB_DAT | R_MIPS_JUMP_SLOT),
+        EM_S390 => matches!(r_type, R_390_GLOB_DAT | R_390_JMP_SLOT),
         _ => false,
     }
 }
@@ -1608,12 +1657,23 @@ fn decode_plt_stub_got_slot(stub_addr: u64, stub_bytes: &[u8], rip_relative: boo
 /// `close`, `pause` all called through `.plt.sec` stubs, none resolved to a
 /// name; every one of the 106 dynamic imports fell back to `sub_<addr>`.
 ///
-/// Decoded for x86, x86-64, AArch64, ARM and RISC-V (`plt.rs`); other machines'
+/// Decoded for x86, x86-64, AArch64, ARM/Thumb-2, RISC-V, LoongArch, MIPS and s390x (`plt.rs`); other machines'
 /// PLT encodings are not decoded and keep their unnamed stubs.
+/// Byte order of the instructions in `.plt`, which is the image's data order
+/// except for ARM BE8, where code stays little-endian under big-endian data.
+fn plt_instruction_endian(machine: u16, e_flags: u32, data_endian: Endian) -> Endian {
+    if machine == EM_ARM && e_flags & EF_ARM_BE8 != 0 {
+        Endian::Little
+    } else {
+        data_endian
+    }
+}
+
 fn resolve_elf_plt_stub_imports(
     full_data: &[u8],
     sections: &[SectionInfo],
     machine: u16,
+    endian: Endian,
     iat_symbols: &HashMap<u64, String>,
 ) -> Vec<FunctionInfo> {
     let mut out = Vec::new();
@@ -1630,7 +1690,13 @@ fn resolve_elf_plt_stub_imports(
         let Some(section_bytes) = full_data.get(start..end) else {
             continue;
         };
-        for entry in plt::decode_entries(machine, section.virtual_address, section_bytes, got_plt) {
+        for entry in plt::decode_entries(
+            machine,
+            section.virtual_address,
+            section_bytes,
+            got_plt,
+            endian,
+        ) {
             let Some(name) = iat_symbols.get(&entry.got_slot) else {
                 continue;
             };
@@ -4189,6 +4255,74 @@ mod tests {
         }
     }
 
+    /// `fixtures/s390x_dyn_plt.elf` (`readelf -r`: `R_390_JMP_SLOT` slots at
+    /// 0x1002840/48/50): the s390 import slot types are 10 and 11, so every
+    /// PLT stub the s390x decoder finds can be named, and a call through it
+    /// resolves to the import instead of a generic `sub_<addr>`.
+    #[test]
+    fn s390x_jump_slot_relocations_name_plt_stubs() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/s390x_dyn_plt.elf");
+        let bin = LoadedBinary::from_file(&path).expect("load s390x dynamic ELF");
+        for (slot, name) in [(0x1002848, "puts"), (0x1002850, "system")] {
+            let named = bin.inner().iat_symbols.get(&slot).map(String::as_str);
+            assert!(
+                named.is_some_and(|n| n.starts_with(name)),
+                "slot {slot:#x}: {named:?} in {:?}",
+                bin.inner().iat_symbols
+            );
+        }
+        for name in ["puts", "system"] {
+            let stub = bin
+                .inner()
+                .functions
+                .iter()
+                .find(|f| {
+                    f.is_import
+                        && f.name.starts_with(name)
+                        && f.origin.as_deref() == Some("elf-plt-stub")
+                })
+                .unwrap_or_else(|| panic!("no PLT stub named {name}"));
+            // `.plt` is 0x1001670..0x16f0; PLT0 is the resolver, not an import.
+            assert!((0x1001670..0x10016f0).contains(&stub.address), "{stub:?}");
+        }
+    }
+
+    /// An ARM BE8 image stores its data big-endian but its instructions
+    /// little-endian, so its `.plt` must be decoded little-endian even though
+    /// `EI_DATA` says big-endian.
+    #[test]
+    fn arm_be8_plt_stubs_are_decoded_in_instruction_byte_order() {
+        let code: Vec<u8> = [0xe28f_c600u32, 0xe28c_ca01, 0xe28c_ca02, 0xe53c_f010]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let plt = SectionInfo {
+            name: ".plt".to_string(),
+            virtual_address: 0x4000,
+            virtual_size: code.len() as u64,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        };
+        let slots = HashMap::from([(0x6ff8u64, "puts".to_string())]);
+        let stubs = |e_flags: u32| {
+            resolve_elf_plt_stub_imports(
+                &code,
+                std::slice::from_ref(&plt),
+                EM_ARM,
+                plt_instruction_endian(EM_ARM, e_flags, Endian::Big),
+                &slots,
+            )
+        };
+        let be8 = stubs(EF_ARM_BE8);
+        assert_eq!(be8.len(), 1, "{be8:?}");
+        assert_eq!((be8[0].name.as_str(), be8[0].address), ("puts", 0x4000));
+        // Plain big-endian ARM (BE32) reads the same bytes big-endian: no stub.
+        assert!(stubs(0).is_empty());
+    }
+
     /// Relocation type numbers belong to their machine: x86's `JUMP_SLOT` (7)
     /// is RISC-V's `TLS_DTPMOD64`, and ARM's `JUMP_SLOT` (22) means nothing
     /// to x86.
@@ -4204,6 +4338,13 @@ mod tests {
         assert!(!is_elf_import_reloc_type(EM_ARM, 7));
         assert!(!is_elf_import_reloc_type(EM_X86_64, R_ARM_JUMP_SLOT));
         assert!(!is_elf_import_reloc_type(0xffff, R_X86_64_JUMP_SLOT));
+        // `elf.h`: these two machines' slots; each is its own machine's number.
+        assert!(is_elf_import_reloc_type(EM_S390, R_390_JMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_S390, R_390_GLOB_DAT));
+        assert!(is_elf_import_reloc_type(EM_MIPS, R_MIPS_JUMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_MIPS, R_MIPS_GLOB_DAT));
+        assert!(!is_elf_import_reloc_type(EM_S390, R_MIPS_JUMP_SLOT));
+        assert!(!is_elf_import_reloc_type(EM_MIPS, R_390_JMP_SLOT));
     }
 
     /// `fixtures/self_plt.c`: the library calls its own export through the

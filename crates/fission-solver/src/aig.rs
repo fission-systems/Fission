@@ -186,6 +186,10 @@ pub struct LoweringStats {
     pub aig_nodes_created: u64,
     /// Structural-hashing hits inside `add_and`.
     pub strash_hits: u64,
+    /// Constant-time Boolean rewrites applied during AIG construction.
+    pub aig_local_rewrites: u64,
+    /// XOR and ITE calls normalized to a shared circuit phase.
+    pub aig_phase_normalizations: u64,
     /// Number of nodes lowered via modular affine normalization.
     pub modular_affine_rewrites: u64,
     /// First lowering budget exhausted, if any.
@@ -933,6 +937,36 @@ impl AigManager {
         }
     }
 
+    /// Inspect only the immediate children of a gate. The existing graph
+    /// remains immutable, including nodes already emitted to CNF.
+    fn and_children(&self, literal: AigLit) -> Option<(AigLit, AigLit)> {
+        let index = literal.index().checked_sub(1)? as usize;
+        match *self.nodes.get(index)? {
+            AigNode::And(left, right) => Some((left, right)),
+            AigNode::Var(_) => None,
+        }
+    }
+
+    /// Constant-time local absorption and restriction. A replacement pair is
+    /// interned without a recursive rewrite, so circuit construction remains
+    /// bounded even when its operands are deep, shared AIGs.
+    fn restrict_and(&self, a: AigLit, b: AigLit) -> Option<Result<AigLit, (AigLit, AigLit)>> {
+        let (left, right) = self.and_children(b)?;
+        for (matched, other) in [(left, right), (right, left)] {
+            if a == matched {
+                return Some(if b.is_inverted() {
+                    Err((a, other.not()))
+                } else {
+                    Ok(b)
+                });
+            }
+            if a == matched.not() {
+                return Some(Ok(if b.is_inverted() { a } else { AigLit::FALSE }));
+            }
+        }
+        None
+    }
+
     /// Add an AND gate, returning the literal. Applies structural hashing.
     pub fn add_and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         if a == AigLit::FALSE || b == AigLit::FALSE {
@@ -954,12 +988,34 @@ impl AigManager {
             return AigLit::FALSE;
         }
 
+        // Reuse an exact structural match before inspecting its children.
+        let key = (a.min(b), a.max(b));
+        if let Some(&idx) = self.strash.get(&key) {
+            self.stats.strash_hits += 1;
+            return AigLit::new(idx, false);
+        }
+        if let Some(rewrite) = self.restrict_and(a, b).or_else(|| self.restrict_and(b, a)) {
+            self.stats.aig_local_rewrites += 1;
+            return match rewrite {
+                Ok(literal) => literal,
+                Err((left, right)) => self.intern_and(left, right),
+            };
+        }
+        self.allocate_and(key)
+    }
+
+    /// Intern a normalized pair without invoking the local rewrite again.
+    fn intern_and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         // One key per unordered pair: `a & b` and `b & a` are one gate.
         let key = (a.min(b), a.max(b));
         if let Some(&idx) = self.strash.get(&key) {
             self.stats.strash_hits += 1;
             return AigLit::new(idx, false);
         }
+        self.allocate_and(key)
+    }
+
+    fn allocate_and(&mut self, key: (AigLit, AigLit)) -> AigLit {
         if self.aig_budget_reached() {
             self.record_budget_exceeded(LoweringBudgetKind::AigNodes {
                 limit: self.budget.max_aig_nodes,
@@ -974,13 +1030,25 @@ impl AigManager {
         AigLit::new(idx, false)
     }
 
-    /// Add an XOR gate using AND and NOT.
+    /// Add an XOR gate using AND and NOT. Normalize input phases so all
+    /// complemented and commuted variants share the same structural keys.
     pub fn add_xor(&mut self, a: AigLit, b: AigLit) -> AigLit {
+        let inverted = a.is_inverted() ^ b.is_inverted();
+        if a.is_inverted() || b.is_inverted() {
+            self.stats.aig_phase_normalizations += 1;
+        }
+        let a = AigLit::new(a.index(), false);
+        let b = AigLit::new(b.index(), false);
+        let (a, b) = (a.min(b), a.max(b));
         // a XOR b = (a AND !b) OR (!a AND b)
-        // = !(!(a AND !b) AND !(!a AND b))
         let t1 = self.add_and(a, b.not());
         let t2 = self.add_and(a.not(), b);
-        self.add_and(t1.not(), t2.not()).not()
+        let result = self.add_and(t1.not(), t2.not()).not();
+        if inverted {
+            result.not()
+        } else {
+            result
+        }
     }
 
     pub fn add_or(&mut self, a: AigLit, b: AigLit) -> AigLit {
@@ -1044,11 +1112,50 @@ impl AigManager {
         out
     }
 
-    /// `c ? t : e` for one bit.
-    pub fn add_ite(&mut self, c: AigLit, t: AigLit, e: AigLit) -> AigLit {
+    /// `c ? t : e` for one bit. Normalize the selector and output phases
+    /// before interning the circuit, without changing existing nodes.
+    pub fn add_ite(&mut self, mut c: AigLit, mut t: AigLit, mut e: AigLit) -> AigLit {
+        if c == AigLit::TRUE || t == e {
+            return t;
+        }
+        if c == AigLit::FALSE {
+            return e;
+        }
+        // A constant arm is already a one-gate function. Do not
+        // complement both arms and materialize a redundant intermediate.
+        if t == AigLit::FALSE {
+            return self.add_and(c.not(), e);
+        }
+        if t == AigLit::TRUE {
+            return self.add_or(c, e);
+        }
+        if e == AigLit::FALSE {
+            return self.add_and(c, t);
+        }
+        if e == AigLit::TRUE {
+            return self.add_or(c.not(), t);
+        }
+        let swapped = c.is_inverted();
+        if swapped {
+            c = c.not();
+            std::mem::swap(&mut t, &mut e);
+        }
+        let inverted = t.is_inverted();
+        if inverted {
+            t = t.not();
+            e = e.not();
+        }
+        if swapped || inverted {
+            self.stats.aig_phase_normalizations += 1;
+        }
         let then_side = self.add_and(c, t);
         let else_side = self.add_and(c.not(), e);
-        self.add_or(then_side, else_side)
+        let result = self.add_or(then_side, else_side);
+        if inverted {
+            result.not()
+        } else {
+            result
+        }
     }
 
     /// `a - b` and whether it did *not* borrow -- that is, whether `a >= b`.
@@ -5146,7 +5253,7 @@ fn dag_bin_op(expr: &SymExpr, a: DagNodeId, b: DagNodeId) -> DagOp {
 mod tests {
     use super::*;
     use crate::ast::SymExpr;
-    use crate::cnf::CnfBuilder;
+    use crate::cnf::{CnfBuilder, Lit};
     use crate::sat::SatSolver;
     use crate::solver::{SatResult, Solver};
 
@@ -5435,6 +5542,181 @@ mod tests {
         let literal = |count: usize| ((count as u64 + 1) << 1) | 1;
         assert!(literal(MAX_ADDRESSABLE_AIG_NODES) < u64::from(u32::MAX));
         assert!(literal(MAX_ADDRESSABLE_AIG_NODES + 2) > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn local_and_rewrites_reuse_existing_literals() {
+        let mut aig = AigManager::new();
+        let x = aig.add_var(1, 1)[0];
+        let y = aig.add_var(2, 1)[0];
+        for a in [x, x.not()] {
+            for b in [y, y.not()] {
+                let inner = aig.add_and(a, b);
+                let other = aig.add_and(a, b.not());
+                let before = aig.node_count();
+                assert_eq!(aig.add_and(a, inner), inner);
+                assert_eq!(aig.add_and(inner, a), inner);
+                assert_eq!(aig.add_and(a.not(), inner), AigLit::FALSE);
+                assert_eq!(aig.add_and(a, inner.not()), other);
+                assert_eq!(aig.add_and(a.not(), inner.not()), a.not());
+                assert_eq!(aig.node_count(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn local_and_rewrites_preserve_published_cnf_and_models() {
+        let mut aig = AigManager::new();
+        let x = aig.add_var(1, 1)[0];
+        let y = aig.add_var(2, 1)[0];
+        let inner = aig.add_and(x, y);
+        let mut cnf = CnfBuilder::new();
+        aig.to_cnf(&mut cnf);
+        let x_cnf = cnf.get_cnf_lit(x);
+        let y_cnf = cnf.get_cnf_lit(y);
+        let mut sat = SatSolver::new();
+        for clause in cnf.clauses.drain(..) {
+            assert!(sat.add_clause(clause.0));
+        }
+        assert!(sat.solve_with_assumptions(None, &[x_cnf, y_cnf.not()]));
+
+        let old_nodes = aig.nodes.clone();
+        let restricted = aig.add_and(x, inner.not());
+        assert_eq!(&aig.nodes[..old_nodes.len()], old_nodes.as_slice());
+        assert_eq!(aig.node_count(), old_nodes.len() + 1);
+        assert_eq!(aig.lowering_stats().aig_local_rewrites, 1);
+        aig.to_cnf(&mut cnf);
+        let restricted_cnf = cnf.get_cnf_lit(restricted);
+        assert_eq!(cnf.clauses.len(), 3);
+        for clause in cnf.clauses.drain(..) {
+            assert!(sat.add_clause(clause.0));
+        }
+        for xv in [false, true] {
+            for yv in [false, true] {
+                let x_assumption = if xv { x_cnf } else { x_cnf.not() };
+                let y_assumption = if yv { y_cnf } else { y_cnf.not() };
+                let expected = xv && !yv;
+                let result = if expected {
+                    restricted_cnf
+                } else {
+                    restricted_cnf.not()
+                };
+                assert!(sat.solve_with_assumptions(None, &[x_assumption, y_assumption, result]));
+                assert!(
+                    !sat.solve_with_assumptions(None, &[x_assumption, y_assumption, result.not()])
+                );
+            }
+        }
+    }
+
+    fn with_sign(lit: AigLit, inverted: bool) -> AigLit {
+        if inverted {
+            lit.not()
+        } else {
+            lit
+        }
+    }
+
+    /// `x ^ y` and `x ? y : z` over fresh variables, already encoded to CNF.
+    fn encoded_xor_and_mux() -> (AigManager, CnfBuilder, [AigLit; 3], [AigLit; 2]) {
+        let mut aig = AigManager::new();
+        let [x, y, z] = [1, 2, 3].map(|id| aig.add_var(id, 1)[0]);
+        let outputs = [aig.add_xor(x, y), aig.add_ite(x, y, z)];
+        let mut cnf = CnfBuilder::new();
+        aig.to_cnf(&mut cnf);
+        (aig, cnf, [x, y, z], outputs)
+    }
+
+    #[test]
+    fn phase_strash_reuses_complemented_xor_and_mux_after_cnf() {
+        let (mut aig, mut cnf, [x, y, z], [xor, mux]) = encoded_xor_and_mux();
+        let old_nodes = aig.nodes.clone();
+        let old_clauses = cnf.clauses.len();
+        for (a_inverted, b_inverted) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (a, b) = (with_sign(x, a_inverted), with_sign(y, b_inverted));
+            let expected = with_sign(xor, a_inverted ^ b_inverted);
+            assert_eq!(aig.add_xor(a, b), expected);
+            assert_eq!(aig.add_xor(b, a), expected);
+        }
+        for (condition, t, e) in [(x, y, z), (x.not(), z, y)] {
+            assert_eq!(aig.add_ite(condition, t, e), mux);
+            assert_eq!(aig.add_ite(condition, t.not(), e.not()), mux.not());
+        }
+        assert_eq!(aig.nodes, old_nodes);
+        aig.to_cnf(&mut cnf);
+        assert_eq!(cnf.clauses.len(), old_clauses);
+    }
+
+    #[test]
+    fn phase_strash_cnf_matches_the_xor_and_mux_truth_tables() {
+        let (_, mut cnf, inputs, outputs) = encoded_xor_and_mux();
+        let inputs = inputs.map(|lit| cnf.get_cnf_lit(lit));
+        let [xor, mux] = outputs.map(|lit| cnf.get_cnf_lit(lit));
+        let mut sat = SatSolver::new();
+        for clause in cnf.clauses.drain(..) {
+            assert!(sat.add_clause(clause.0));
+        }
+        for assignment in 0u8..8 {
+            let values = [0, 1, 2].map(|bit| assignment & (1 << bit) != 0);
+            let [a, b, c] = values;
+            let mut fixes = |output: Lit, value: bool| {
+                let correct = if value { output } else { output.not() };
+                let mut probe: Vec<_> = inputs
+                    .into_iter()
+                    .zip(values)
+                    .map(|(lit, value)| if value { lit } else { lit.not() })
+                    .collect();
+                probe.push(correct);
+                let possible = sat.solve_with_assumptions(None, &probe);
+                probe[inputs.len()] = correct.not();
+                possible && !sat.solve_with_assumptions(None, &probe)
+            };
+            assert!(fixes(xor, a ^ b), "xor {values:?}");
+            assert!(fixes(mux, if a { b } else { c }), "mux {values:?}");
+        }
+    }
+
+    #[test]
+    fn phase_strash_handles_constants_and_identical_inputs() {
+        let mut aig = AigManager::new();
+        let x = aig.add_var(1, 1)[0];
+        let y = aig.add_var(2, 1)[0];
+        let before = aig.node_count();
+        for a in [x, x.not(), AigLit::FALSE, AigLit::TRUE] {
+            assert_eq!(aig.add_xor(a, AigLit::FALSE), a);
+            assert_eq!(aig.add_xor(a, AigLit::TRUE), a.not());
+            assert_eq!(aig.add_xor(a, a), AigLit::FALSE);
+            assert_eq!(aig.add_xor(a, a.not()), AigLit::TRUE);
+            assert_eq!(aig.add_ite(AigLit::TRUE, a, y), a);
+            assert_eq!(aig.add_ite(AigLit::FALSE, y, a), a);
+            assert_eq!(aig.add_ite(y, a, a), a);
+        }
+        assert_eq!(aig.node_count(), before);
+    }
+
+    #[test]
+    fn phase_strash_constant_mux_arms_need_at_most_one_gate() {
+        // Each bit of `case` picks one of the four independent choices.
+        for case in 0u8..16 {
+            let [data_inverted, select_inverted, constant_true, constant_then] =
+                [0, 1, 2, 3].map(|bit| case & (1 << bit) != 0);
+            let mut aig = AigManager::new();
+            let c = with_sign(aig.add_var(1, 1)[0], select_inverted);
+            let d = with_sign(aig.add_var(2, 1)[0], data_inverted);
+            let constant = with_sign(AigLit::FALSE, constant_true);
+            let (t, e) = if constant_then {
+                (constant, d)
+            } else {
+                (d, constant)
+            };
+            let before = aig.node_count();
+            let out = aig.add_ite(c, t, e);
+            assert_eq!(aig.node_count(), before + 1);
+            assert_eq!(aig.add_ite(c, t.not(), e.not()), out.not());
+            assert_eq!(aig.add_ite(c.not(), e, t), out);
+            assert_eq!(aig.node_count(), before + 1);
+        }
     }
 
     #[test]

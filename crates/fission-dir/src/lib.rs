@@ -23,6 +23,9 @@
 //!   to either prove PreHIR and HIR equivalent (`Unsat`) or produce a genuine
 //!   counterexample (`Sat`), for loop-free functions.
 //!
+//! Beside the tiers, [`undefined_reads`] lists the locals the printed text
+//! reads before anything defines them. It is a defect report, not a verdict.
+//!
 //! This is a heavy, opt-in "deep verify" tier -- `scripts/quality/
 //! prehir_hir_check.py` stays the fast, cheap, no-solver/no-emulator structural
 //! heuristic that runs routinely across the full corpus. See
@@ -48,6 +51,7 @@ pub mod report;
 pub(crate) mod scalar_semantics;
 pub mod symbolic;
 pub mod typed_scalar;
+pub mod undefined_reads;
 pub mod vector_tree;
 pub mod vector_value;
 
@@ -84,3 +88,4 @@ pub use initial_state::{
 pub use product::*;
 pub use report::{Divergence, UnsupportedReason, VerifyOutcome};
 pub use symbolic::check_symbolic_equivalence;
+pub use undefined_reads::{UndefinedReach, UndefinedRead, undefined_reads};

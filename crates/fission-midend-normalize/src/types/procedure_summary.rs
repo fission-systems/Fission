@@ -127,6 +127,7 @@ mod tests {
             name: "wrapper".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             params: vec![empty_binding("param_1")],
             locals: vec![],

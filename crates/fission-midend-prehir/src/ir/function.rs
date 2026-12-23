@@ -51,6 +51,9 @@ pub struct PreHirFunction {
     pub calling_convention: CallingConvention,
     pub int_param_offsets: Vec<u64>,
     pub float_param_offsets: Vec<u64>,
+    /// `.cspec`/`.sla`-resolved register aliases and bit widths per float/vector
+    /// parameter slot, parallel to `float_param_offsets`.
+    pub float_param_regs: Vec<Vec<fission_midend_core::FloatParamReg>>,
     pub float_shares_int_slots: bool,
     pub is_64bit: bool,
     /// Byte order of the target's memory; word-order-sensitive rewrites need it.
@@ -75,6 +78,7 @@ impl Default for PreHirFunction {
             calling_convention: CallingConvention::default(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),
+            float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             is_64bit: true,
             is_big_endian: false,

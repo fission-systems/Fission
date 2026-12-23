@@ -944,6 +944,7 @@ fn apply_function_name_hints(
         return stats;
     };
 
+    number_params_as_declared(func, hints);
     ensure_missing_hinted_params(func, hints, &mut stats);
 
     let mut renames = Vec::new();
@@ -3044,6 +3045,108 @@ fn return_cast_needs_elision_for_surface_integer(expr: &HirExpr, return_bits: u3
     }
 }
 
+/// The format of a parameter declared as a floating-point scalar.
+fn declared_float_bits(hints: &PreviewFunctionHints, index: usize) -> Option<u32> {
+    match surface_scalar_type(hints.param_type_names.get(&index)?)? {
+        NirType::Float { bits } => Some(bits),
+        _ => None,
+    }
+}
+
+/// The declared parameter that arrives in integer slot `slot`. Where the ABI
+/// counts float registers separately, the declaration's floating-point
+/// parameters take no integer slot.
+pub(super) fn declared_param_in_integer_slot(
+    hints: &PreviewFunctionHints,
+    float_shares_int_slots: bool,
+    slot: usize,
+) -> usize {
+    if float_shares_int_slots {
+        return slot;
+    }
+    (0..hints.param_names.len())
+        .filter(|&index| declared_float_bits(hints, index).is_none())
+        .nth(slot)
+        .unwrap_or(slot)
+}
+
+/// Number the formals the way the declaration does.
+///
+/// An ABI that counts float and integer registers separately says nothing of
+/// how the source interleaved the two kinds, so the recovered formals are the
+/// integer ones followed by the floating-point ones. The declaration's
+/// indices are source positions: for `f(int n, double x, double *w)` the
+/// second recovered formal is `w`, not `x`. The declared types give the order
+/// back; from here on `ParamIndex` is the position in the signature.
+///
+/// Left alone when the formals contradict the declaration, which means some
+/// type's register class is not known here (a `typedef` of `double`, an
+/// aggregate passed in registers).
+fn number_params_as_declared(func: &mut HirFunction, hints: &PreviewFunctionHints) {
+    let declared = hints.param_names.len();
+    if func.float_param_offsets.is_empty()
+        || func.float_shares_int_slots
+        || hints.param_names.iter().any(|name| name.trim().is_empty())
+    {
+        return;
+    }
+    let (floats, integers): (Vec<usize>, Vec<usize>) =
+        (0..declared).partition(|&index| declared_float_bits(hints, index).is_some());
+    // What does not fit in registers is passed on the stack, in one list.
+    if floats.is_empty()
+        || integers.is_empty()
+        || floats.len() > func.float_param_offsets.len()
+        || integers.len() > func.int_param_offsets.len()
+    {
+        return;
+    }
+    let abi = fission_midend_core::AbiState::new(
+        func.calling_convention,
+        func.is_64bit,
+        if func.is_64bit { 8 } else { 4 },
+        0,
+    );
+    // A bank counted in halves of a double fills the gaps alignment leaves
+    // with later parameters, so its order is the declared one only if every
+    // parameter has the same width.
+    if abi.independent_float_bank_span(64) != 1
+        && floats.iter().any(|&index| {
+            declared_float_bits(hints, index) != declared_float_bits(hints, floats[0])
+        })
+    {
+        return;
+    }
+
+    let mut recovered: Vec<(usize, usize, bool)> = Vec::new();
+    for (position, param) in func.params.iter().enumerate() {
+        let Some(NirBindingOrigin::ParamIndex(formal)) = param.origin else {
+            return;
+        };
+        recovered.push((formal, position, matches!(param.ty, NirType::Float { .. })));
+    }
+    recovered.sort_unstable();
+    let mut next_float = floats.iter();
+    let mut numbered = Vec::with_capacity(recovered.len());
+    for (formal, position, is_float) in recovered {
+        let index = if is_float {
+            next_float.next()
+        } else {
+            integers.get(formal)
+        };
+        let Some(&index) = index else {
+            return;
+        };
+        numbered.push((position, index));
+    }
+    for (position, index) in numbered {
+        func.params[position].origin = Some(NirBindingOrigin::ParamIndex(index));
+    }
+    func.params.sort_by_key(|param| match param.origin {
+        Some(NirBindingOrigin::ParamIndex(index)) => index,
+        _ => usize::MAX,
+    });
+}
+
 fn ensure_missing_hinted_params(
     func: &mut HirFunction,
     hints: &PreviewFunctionHints,
@@ -3106,9 +3209,13 @@ fn ensure_missing_hinted_params(
                 });
             }
         }
+        // A floating-point parameter is not in the integer slot its place in
+        // the list suggests, so the binding has to say which kind it is.
+        let ty = declared_float_bits(hints, index)
+            .map_or(NirType::Unknown, |bits| NirType::Float { bits });
         func.params.push(NirBinding {
             name,
-            ty: NirType::Unknown,
+            ty,
             surface_type_name,
             origin: Some(NirBindingOrigin::ParamIndex(index)),
             initializer: None,
@@ -3586,5 +3693,27 @@ mod struct_base_name_tests {
         assert_eq!(base("const Foo"), None);
         assert_eq!(base("*"), None);
         assert_eq!(base(""), None);
+    }
+}
+
+#[cfg(test)]
+mod declared_order_tests {
+    use super::*;
+
+    /// The integer slot of `w` in `f(int n, double x, double *w)` is the
+    /// second where floats have registers of their own, the third otherwise.
+    #[test]
+    fn a_declared_float_takes_no_integer_slot_of_a_separate_bank() {
+        let hints = PreviewFunctionHints {
+            param_names: vec!["n".into(), "x".into(), "w".into()],
+            param_type_names: [(0, "int"), (1, "const double"), (2, "double *")]
+                .into_iter()
+                .map(|(index, ty)| (index, ty.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(declared_param_in_integer_slot(&hints, false, 0), 0);
+        assert_eq!(declared_param_in_integer_slot(&hints, false, 1), 2);
+        assert_eq!(declared_param_in_integer_slot(&hints, true, 1), 1);
     }
 }

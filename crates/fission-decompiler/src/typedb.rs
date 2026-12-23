@@ -5,13 +5,13 @@
 
 use fission_core::resources::ResourceProvider;
 use fission_knowledge::{
-    FKB_SOURCE, FissionKnowledge, KnowledgeProvenance, LEGACY_TYPEDB_SOURCE, ResolvedLayout,
-    TypeResolution, legacy_knowledge_provenance_enabled,
+    ConsumerContext, FKB_SOURCE, FissionKnowledge, KnowledgeProvenance, LEGACY_TYPEDB_SOURCE,
+    ResolvedLayout, TypeResolution, legacy_knowledge_provenance_enabled,
 };
 use fission_loader::loader::LoadedBinary;
 use fission_signatures::typedb::{TypeDatabase, TypeDbRecord, discover_type_databases};
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 static TYPE_DATABASES: LazyLock<Vec<TypeDatabase>> = LazyLock::new(|| {
     let paths = ResourceProvider::global().paths().all_type_database_paths();
@@ -884,15 +884,57 @@ pub struct FkbAggregateHintSet {
     pub rejected: Vec<FkbAggregateIssue>,
 }
 
-pub fn fkb_aggregate_hint_set(binary: &LoadedBinary) -> FkbAggregateHintSet {
-    let mut set = FkbAggregateHintSet::default();
+/// The FKB aggregates for the target of `binary`.
+///
+/// The set covers the whole knowledge base, and every function of a binary asks
+/// for it, so it is built once per knowledge base and target.
+pub fn fkb_aggregate_hint_set(binary: &LoadedBinary) -> Arc<FkbAggregateHintSet> {
     let Some(knowledge) = FissionKnowledge::from_env_cached() else {
-        return set;
+        return Arc::default();
     };
     let Some(context) = fission_static::analysis::decomp::fkb_consumer_context(binary) else {
-        return set;
+        return Arc::default();
     };
-    let Ok(resolutions) = knowledge.resolve_aggregates_unfiltered(&context) else {
+    shared_aggregate_hint_set(&knowledge, &context)
+}
+
+struct SharedAggregates {
+    /// Kept alive, so that another knowledge base cannot get its address.
+    knowledge: Arc<FissionKnowledge>,
+    context: String,
+    hints: Arc<FkbAggregateHintSet>,
+}
+
+fn shared_aggregate_hint_set(
+    knowledge: &Arc<FissionKnowledge>,
+    context: &ConsumerContext,
+) -> Arc<FkbAggregateHintSet> {
+    static SHARED: Mutex<Vec<SharedAggregates>> = Mutex::new(Vec::new());
+    let key = format!("{context:?}");
+    // Held while the set is built: threads that arrive meanwhile wait for it
+    // instead of each building their own.
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = shared
+        .iter()
+        .find(|known| Arc::ptr_eq(&known.knowledge, knowledge) && known.context == key)
+    {
+        return Arc::clone(&known.hints);
+    }
+    let hints = Arc::new(build_aggregate_hint_set(knowledge, context));
+    shared.push(SharedAggregates {
+        knowledge: Arc::clone(knowledge),
+        context: key,
+        hints: Arc::clone(&hints),
+    });
+    hints
+}
+
+fn build_aggregate_hint_set(
+    knowledge: &FissionKnowledge,
+    context: &ConsumerContext,
+) -> FkbAggregateHintSet {
+    let mut set = FkbAggregateHintSet::default();
+    let Ok(resolutions) = knowledge.resolve_aggregates_unfiltered(context) else {
         return set;
     };
     for resolution in resolutions {
@@ -932,8 +974,8 @@ pub fn fkb_aggregate_hint_set(binary: &LoadedBinary) -> FkbAggregateHintSet {
 pub fn fkb_aggregate_hints(binary: &LoadedBinary) -> Vec<crate::NirStructTypeHint> {
     fkb_aggregate_hint_set(binary)
         .resolved
-        .into_iter()
-        .map(|selected| selected.hints)
+        .iter()
+        .map(|selected| selected.hints.clone())
         .collect()
 }
 
@@ -1064,6 +1106,28 @@ mod tests {
         );
         assert_eq!(hints.return_type_name.as_deref(), Some("int"));
         assert_eq!(hints.variadic_fixed_arity, None);
+    }
+
+    #[test]
+    fn aggregate_hints_are_built_once_per_knowledge_base_and_target() {
+        let generation = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-knowledge/tests/fixtures/mini-generation");
+        let open = || Arc::new(FissionKnowledge::open(&generation).unwrap());
+        let (knowledge, other_knowledge) = (open(), open());
+        let context = fission_knowledge::c_consumer_context();
+        let mut other_context = context.clone();
+        other_context.targets[0].os = "freebsd".to_owned();
+
+        let hints = shared_aggregate_hint_set(&knowledge, &context);
+        assert_eq!(hints.resolved.len(), 1);
+        assert_eq!(hints.resolved[0].hints.name, "mini_struct");
+        let again = shared_aggregate_hint_set(&knowledge, &context);
+        assert!(Arc::ptr_eq(&hints, &again));
+
+        let other_target = shared_aggregate_hint_set(&knowledge, &other_context);
+        assert!(other_target.resolved.is_empty());
+        let other_base = shared_aggregate_hint_set(&other_knowledge, &context);
+        assert!(!Arc::ptr_eq(&hints, &other_base));
     }
 
     #[test]

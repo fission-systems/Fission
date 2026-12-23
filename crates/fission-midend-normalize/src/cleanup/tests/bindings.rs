@@ -28,6 +28,7 @@ fn constant_ptr_recovery_recovers_symbolic_addresses() {
         name: "test_constant_ptr".to_string(),
         int_param_offsets: Vec::new(),
         float_param_offsets: Vec::new(),
+        float_param_regs: Vec::new(),
         float_shares_int_slots: false,
         body: vec![
             // Exact match
