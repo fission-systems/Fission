@@ -1898,7 +1898,7 @@ operation be added only where p-code cannot express it.</p>
 <h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
 <ol>
 <li>The extended set is <code>ExtendedOp</code> in <code>crates/fission-pcode-ir</code>
-   (<code>src/pcode/ir/extended.rs</code>): 34 operations, of which 33 work on lanes. That
+   (<code>src/pcode/ir/extended.rs</code>): 36 operations, of which 35 work on lanes. That
    file is their definition. <code>ExtendedOp::evaluate</code> gives the value, or an
    error when the operand sizes do not fit.</li>
 <li>An operation belongs to the set when it is pure and total, is parameterized
@@ -1913,7 +1913,8 @@ operation be added only where p-code cannot express it.</p>
    barrier or clobber rule sees one. A consumer that knows none sees a
    <code>CALLOTHER</code>, as before, and an operation outside the set is still refused.</li>
 <li>A specification moves to the set with a script of <code>scripts/sleigh/</code> and a
-   comparison with QEMU or a manual (Hexagon is the first, PowerPC the second).</li>
+   comparison with QEMU or a manual (Hexagon is the first, PowerPC the second,
+   LoongArch the third).</li>
 </ol>
 <p>Not decided here: operations that touch memory or status, floating-point lanes
 and estimates. They need their own contracts. <code>fused_multiply_add</code>,
@@ -1933,8 +1934,9 @@ and estimates. They need their own contracts. <code>fused_multiply_add</code>,
 <li>PowerPC AltiVec and VSX followed, with six more operations: shifts by a count
   in each lane, population count, leading zeros and table lookup. Floating-point
   lanes needed none: they are written lane by lane.</li>
-<li>Hexagon HVX (about 500 user operations), LoongArch LSX/LASX and s390x are the
-  next candidates.</li>
+<li>LoongArch LSX and LASX (1,442 instructions) followed with two more: signed and
+  unsigned quotients, where a zero divisor gives 0.</li>
+<li>Hexagon HVX (about 500 user operations) and s390x are the next candidates.</li>
 </ul>
 
 
