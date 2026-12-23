@@ -259,7 +259,8 @@ def load(path=HERE / "rules.tsv"):
 
 def rust_binding(key, row):
     module, _, symbol = row["rust"].replace("{op}", key.split(".")[0]).rpartition(".")
-    require(module in ("", "aig", "expr_dag", "known_bits", "range", "equations", "cnf", "sat") and symbol.isidentifier(), f"bad source {key}")
+    require(module in ("", "aig", "aig/circuits", "aig/dag", "aig/eval", "expr_dag", "known_bits",
+                       "range", "equations", "cnf", "sat") and symbol.isidentifier(), f"bad source {key}")
     source = Path("crates/fission-solver/src") / ((module or "simplify") + ".rs")
     require(re.search(rf"\bfn {symbol}\b", (ROOT / source).read_text()), f"missing {symbol}")
     return source, symbol

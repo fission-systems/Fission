@@ -72,7 +72,7 @@ Z3 Theorem Prover
 Copyright (c) Microsoft Corporation
 Licensed under the MIT License.
 
-  The restoring-division circuit in crates/fission-solver/src/aig.rs
+  The restoring-division circuit in crates/fission-solver/src/aig/circuits.rs
   (add_udiv_urem) is ported from Z3's mk_udiv_urem in
   bit_blaster_tpl_def.h.
 
