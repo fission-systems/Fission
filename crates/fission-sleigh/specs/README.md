@@ -160,6 +160,7 @@ and logged here.
 | 2026-12-23 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5`, `PowerPC/ppc_64_isa_*` (6) | `fcvt.{w,wu,l,lu}.{s,d}` no longer spell saturation in p-code, so C casts decompile as casts; the 2026-12-22 `ldarx` no longer overrides the ISA variants' own; control: CI on the unchanged source passed with all 381 digests, and no other digest moved | `apply_riscv_float_moves_rounding_bitmanip.py`, `apply_ppc_reservation_xer_byte_reverse.py` |
 | 2026-12-23 | `s390x/s390x` | The vector fused multiply-add and subtract take the third operand before the second, as the scalar forms do, so the right NaN is passed on; control: no other digest moved | `apply_s390x_operations.py` |
 | 2026-12-23 | `Hexagon/hexagon` | 360 of HVX's 512 user operations, every integer, move, compare, shift, multiply and predicate form, compute with the extended p-code operations; vector alignment, `if (Ps) vcombine`, the carry forms, `vlut16`, `vshuffe` and others are fixed; control: no other digest moved | `apply_hexagon_hvx_operations.py` |
+| 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
 
@@ -706,10 +707,14 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   the byte form; two forms of `vlut16` accumulated; `valign4` did not end its packet;
   `vwhist128(#u1)` lost its immediate; and one name stood for operations to different float formats.
   Checked against QEMU 8.2.2 (`qemu_differential::hexagon_hvx`) and, where the two differ, against
-  the V73 HVX manual, 80-N2040-54. Known and not fixed: `.cur` and `.tmp` vectors do not reach the
-  packet's other instructions, which come before the load in the packet's words. Not changed: every
+  the V73 HVX manual, 80-N2040-54. Not changed: every
   floating-point form (QEMU 8.2.2 has none), histograms, scatter and gather, `vrmpy` by a register
   pair and `zextract`. Re-apply with `scripts/sleigh/apply_hexagon_hvx_operations.py`.
+- `Hexagon/{hexagon.slaspec,hexagon.sinc,hexagon_hvx.sinc,hexagon_hvx2.sinc}`: `.cur` and `.tmp` vectors reach
+  the packet's other instructions (80-N2040-54, 5.2), whose words come before the load. The end of a
+  packet runs FORWARD (the register takes the loaded value), EXEC (the vector instructions read and
+  compute) and RESTORE (a `.tmp` register takes back what it held), then the sections it had.
+  Re-apply with `scripts/sleigh/apply_hexagon_hvx_forwarding.py`, after the script above.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

@@ -19,6 +19,7 @@ The decompilation orchestration layer over the canonical IR in `fission-pcode`: 
 | `fid` | `src/fid/` | Function ID matching of a function's decoded bytes |
 | `similarity` | `src/similarity*` | Fuzzy function similarity (a Fission-native analog of Ghidra's BSim) |
 | `disasm` | `src/disasm.rs` | Whole-function raw disassembly, one shared primitive |
+| `vm` | `src/vm/` | Experimental VM handler semantic extraction and CFG-bytecode devirtualization slice (no CLI surface) |
 
 ## Key Invariants
 

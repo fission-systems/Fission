@@ -278,6 +278,11 @@ form = "in-place"
 args = ["Hexagon"]
 
 [[patch]]
+id = "hexagon_hvx_forwarding"
+form = "in-place"
+args = ["Hexagon"]
+
+[[patch]]
 id = "x86_decode_gaps"
 form = "in-place"
 args = ["x86"]
