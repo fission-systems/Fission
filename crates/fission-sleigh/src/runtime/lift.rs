@@ -2996,13 +2996,15 @@ impl RuntimeSleighFrontend {
 
         let instruction_count = decoded.len();
         let mut ops = Vec::new();
-        let mut global_seq = 0u32;
-        for mut ins_ops in decoded.into_values() {
+        let mut op_hosts = Vec::new();
+        let mut global_seq: u32 = 0;
+        for (host_addr, mut ins_ops) in decoded {
             for op in &mut ins_ops {
                 op.seq_num = global_seq;
                 global_seq = global_seq
                     .checked_add(1)
                     .ok_or_else(|| anyhow!("p-code seq_num overflowed"))?;
+                op_hosts.push(host_addr);
             }
             ops.extend(ins_ops);
         }
@@ -3040,11 +3042,12 @@ impl RuntimeSleighFrontend {
         let cfg_hints = InstructionCfgHints::from_memory_context(memory_context);
 
         let mut function = PcodeFunction {
-            blocks: build_cfg_blocks_with_hints(
+            blocks: build_cfg_blocks_with_hosts(
                 entry_address,
                 &reachable_instruction_addresses,
                 &reachable_instruction_lengths,
                 ops,
+                &op_hosts,
                 &indirect_targets,
                 &retained_inferred_indirect_edges,
                 &cfg_hints,

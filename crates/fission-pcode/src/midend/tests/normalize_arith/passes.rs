@@ -621,6 +621,7 @@ fn subfloat_flow_narrowing_elides_redundant_casts() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         params: vec![
             PreHirBinding {
                 name: "x".to_string(),
@@ -668,7 +669,7 @@ fn subfloat_flow_narrowing_elides_redundant_casts() {
         ],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        calling_convention: Default::default(),
+        calling_convention: crate::midend::support::CallingConvention::WindowsX64,
         is_64bit: true,
         is_big_endian: false,
         suppress_entry_register_params: false,
@@ -714,6 +715,7 @@ fn normalize_or_compare_simplifies_zero_comparisons() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         params: vec![],
         locals: vec![
             PreHirBinding {
@@ -816,7 +818,7 @@ fn normalize_or_compare_simplifies_zero_comparisons() {
         ],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        calling_convention: Default::default(),
+        calling_convention: crate::midend::support::CallingConvention::WindowsX64,
         is_64bit: true,
         suppress_entry_register_params: false,
         callee_observed_max_arity: Default::default(),

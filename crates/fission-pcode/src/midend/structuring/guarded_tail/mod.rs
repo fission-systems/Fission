@@ -54,7 +54,7 @@ mod tests {
             global_names: Default::default(),
             global_sizes: Default::default(),
             relocation_names: Default::default(),
-            calling_convention: Default::default(),
+            calling_convention: crate::midend::support::CallingConvention::WindowsX64,
             ..Default::default()
         }
     }

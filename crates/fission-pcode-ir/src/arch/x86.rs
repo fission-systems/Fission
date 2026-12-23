@@ -51,6 +51,22 @@ pub fn x86_gpr_family_index(name: &str) -> Option<usize> {
         .position(|aliases| aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name)))
 }
 
+/// Whether a UNIQUE-space x86 register varnode is the stack pointer.
+pub fn unique_x86_is_stack_pointer(offset: u64, size: u32) -> bool {
+    matches!(
+        unique_x86_register_name(offset, size),
+        Some("rsp" | "esp" | "sp")
+    )
+}
+
+/// Whether a UNIQUE-space x86 register varnode is the frame pointer.
+pub fn unique_x86_is_frame_pointer(offset: u64, size: u32) -> bool {
+    matches!(
+        unique_x86_register_name(offset, size),
+        Some("rbp" | "ebp" | "bp")
+    )
+}
+
 /// Returns a human-readable name for a UNIQUE-space x86 architectural register varnode.
 ///
 /// Returns `None` for any offset that does not fall on a valid stride boundary

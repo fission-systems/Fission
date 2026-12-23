@@ -16,12 +16,12 @@ use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PointerRange {
-    pub(crate) region: SsaMemoryRegion,
+pub struct PointerRange {
+    pub region: SsaMemoryRegion,
     pub(crate) minimum: i128,
-    pub(crate) maximum: i128,
+    pub maximum: i128,
     pub(crate) step: u64,
-    pub(crate) exact: bool,
+    pub exact: bool,
 }
 
 impl PointerRange {
@@ -399,7 +399,7 @@ struct ResolvedPointer {
 /// operands once per path that reaches it, which doubles at every join. A
 /// range that did not depend on where the walk came from is therefore kept
 /// and reused for as long as this resolver lives.
-pub(crate) struct PointerResolver<'a> {
+pub struct PointerResolver<'a> {
     pcode: &'a PcodeFunction,
     ssa: &'a NirScalarSsa,
     options: &'a MlilPreviewOptions,
@@ -415,7 +415,7 @@ pub(crate) struct PointerResolver<'a> {
 }
 
 impl<'a> PointerResolver<'a> {
-    pub(crate) fn new(
+    pub fn new(
         pcode: &'a PcodeFunction,
         ssa: &'a NirScalarSsa,
         options: &'a MlilPreviewOptions,
@@ -443,7 +443,7 @@ impl<'a> PointerResolver<'a> {
     }
 
     /// The range of the pointer held by `value_id`.
-    pub(crate) fn value(&mut self, value_id: SsaValueId) -> Option<PointerRange> {
+    pub fn value(&mut self, value_id: SsaValueId) -> Option<PointerRange> {
         self.begin_query();
         self.resolve_value(value_id, POINTER_RESOLUTION_BUDGET)
     }
@@ -639,6 +639,11 @@ impl<'a> PointerResolver<'a> {
                             }
                         }
                     }
+                    // A register move: MIPS `move fp, sp` lowers as
+                    // `fp = sp | 0`, PowerPC `mr r31, r1` as `r31 = r1 | r1`.
+                    PcodeOpcode::IntOr => op
+                        .identity_copy_input()
+                        .and_then(|input| self.resolve_input(site, input, budget - 1)),
                     PcodeOpcode::IntSub if op.inputs.len() == 2 => {
                         let base = self.resolve_input(site, 0, budget - 1)?;
                         if is_call_return_address_scaffold_sub(pcode, options, site, op) {
@@ -1655,7 +1660,10 @@ mod tests {
     /// else: every query a builder makes must answer as a fresh walk does.
     #[test]
     fn kept_ranges_answer_as_a_fresh_walk_does() {
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         let mut some = 0usize;
         let mut clipped_by_budget = 0usize;
@@ -1756,7 +1764,10 @@ mod tests {
     #[test]
     fn a_stack_pointer_chain_through_joins_is_walked_once() {
         const JOINS: usize = 14;
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let sp = stack_pointer(&options);
         let mut blocks = vec![Vec::new()];
         let mut successors = vec![vec![1, 2]];
@@ -1828,7 +1839,10 @@ mod tests {
     /// that memory SSA then rejected, and the whole function lost its output.
     #[test]
     fn a_write_behind_a_same_block_skip_proves_no_later_address() {
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let r0 = register(0);
         let condition = unique(0x100, 1);
         let address = unique(0x108, 8);
@@ -1891,7 +1905,10 @@ mod tests {
     /// and whose target is the next block.
     #[test]
     fn a_write_behind_a_same_block_skip_proves_nothing_through_a_join() {
-        let options = MlilPreviewOptions::default();
+        let options = MlilPreviewOptions {
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
+            ..MlilPreviewOptions::default()
+        };
         let r0 = register(0);
         let condition = unique(0x100, 1);
         let address = unique(0x108, 8);

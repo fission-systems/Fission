@@ -25,6 +25,7 @@ mod callee_saved_home_spill;
 mod calling_convention;
 mod clamp_dump;
 mod cross_pass_validation;
+mod cspec_stack_args;
 mod declared_width;
 mod entry_param_promotion;
 mod guarded_loop_update;

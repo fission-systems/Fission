@@ -405,9 +405,7 @@ impl<'a> PreviewBuilder<'a> {
                     self.stack_frame_size.checked_add(pointer_size)
                 }
             }
-            CallingConvention::Arm32 | CallingConvention::AArch64
-                if !self.entry_frame_pointer_established =>
-            {
+            CallingConvention::Arm32 | CallingConvention::AArch64 => {
                 // ARM-family calls keep the return address in a link
                 // register, so CFA is entry SP rather than entry SP plus a
                 // pushed return address.
@@ -716,6 +714,7 @@ impl<'a> PreviewBuilder<'a> {
                 .clone()
                 .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,
+            abi_register_names: abi_register_names(self.register_namer(), self.options),
             is_64bit: self.options.is_64bit,
             is_big_endian: self.options.is_big_endian,
             suppress_entry_register_params: self.suppress_entry_register_params,
@@ -1092,6 +1091,7 @@ impl<'a> PreviewBuilder<'a> {
                 .clone()
                 .unwrap_or_default(),
             float_shares_int_slots: self.options.cspec_float_shares_int_slots,
+            abi_register_names: abi_register_names(self.register_namer(), self.options),
             is_64bit: self.options.is_64bit,
             is_big_endian: self.options.is_big_endian,
             suppress_entry_register_params: self.suppress_entry_register_params,
@@ -1765,9 +1765,120 @@ impl<'a> PreviewBuilder<'a> {
     }
 }
 
+/// The convention's register roles by name, as normalize reads them
+/// (`PreHirFunction::abi_register_names`): the convention table, the cspec
+/// and the register model, lower case, sorted and deduplicated. The preserved
+/// set names whole registers only; the pointer lists keep every view. A
+/// convention with none of those facts gets empty lists, which normalize
+/// reads as "unknown".
+pub(crate) fn abi_register_names(
+    namer: &crate::midend::cspec::RegisterNamer,
+    options: &MlilPreviewOptions,
+) -> fission_midend_core::AbiRegisterNames {
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+    fn finish(mut list: Vec<String>) -> Vec<String> {
+        for name in &mut list {
+            name.make_ascii_lowercase();
+        }
+        list.sort();
+        list.dedup();
+        list
+    }
+    let frame_pointer = names(namer.frame_pointer_names());
+    let mut stack_pointer = names(namer.stack_pointer_names());
+    stack_pointer.extend(
+        options
+            .cspec_stack_pointer_offset
+            .and_then(|offset| namer.hw_name_at(offset, options.pointer_size)),
+    );
+    let mut preserved = names(options.calling_convention.callee_saved_register_names());
+    preserved.extend(
+        options
+            .cspec_unaffected_offsets
+            .iter()
+            .filter_map(|&offset| namer.hw_name_at(offset, options.pointer_size)),
+    );
+    preserved.extend(namer.return_target_name());
+    preserved.extend(frame_pointer.iter().cloned());
+    // A prologue saves whole registers: a listed view of another listed
+    // register (i386 `bh` of `ebx`, AArch64 `w19` of `x19`) is no save.
+    let span = |name: &str| {
+        namer
+            .model
+            .as_ref()
+            .and_then(|model| model.lookup_name(name))
+    };
+    let spans: Vec<(u64, u32)> = preserved.iter().filter_map(|name| span(name)).collect();
+    preserved.retain(|name| {
+        span(name).is_none_or(|(offset, size)| {
+            !spans.iter().any(|&(outer, outer_size)| {
+                outer_size > size
+                    && outer <= offset
+                    && offset + u64::from(size) <= outer + u64::from(outer_size)
+            })
+        })
+    });
+    // A body names a return register by the width it writes: x86-64 `rax`
+    // also returns through `eax`, `ax` and `al`, its low parts.
+    let mut return_values = Vec::new();
+    for register in namer.return_registers() {
+        return_values.extend(namer.hw_name(&register));
+        let Some(model) = namer.model.as_ref() else {
+            continue;
+        };
+        let mut width = register.size / 2;
+        while width > 0 {
+            let offset = if options.is_big_endian {
+                register.offset + u64::from(register.size - width)
+            } else {
+                register.offset
+            };
+            return_values.extend(model.exact_name_for(offset, width).map(str::to_owned));
+            width /= 2;
+        }
+    }
+    fission_midend_core::AbiRegisterNames {
+        preserved: finish(preserved),
+        stack_pointer: finish(stack_pointer),
+        frame_pointer: finish(frame_pointer),
+        return_values: finish(return_values),
+    }
+}
+
 fn is_compiler_runtime_param_suppressed_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("crtstartup") || lower.contains("__dyn_tls_")
+}
+
+#[cfg(test)]
+mod debug_cfa_bias_tests {
+    use super::PreviewBuilder;
+    use crate::midend::MlilPreviewOptions;
+    use crate::midend::support::CallingConvention;
+    use crate::pcode::PcodeFunction;
+
+    /// GCC's AArch64 `-g` frame base is `DW_OP_call_frame_cfa`, and its
+    /// `stp x29, x30, [sp, #-N]!; mov x29, sp` prologue sets the frame
+    /// pointer. Slots are still named in steady-state stack-pointer
+    /// coordinates, so the CFA is the frame size above them whether or not
+    /// the frame pointer is set; without a bias every DWARF local lost its
+    /// name.
+    #[test]
+    fn aarch64_cfa_bias_holds_with_a_frame_pointer() {
+        let pcode = PcodeFunction { blocks: Vec::new() };
+        let options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::AArch64,
+            ..Default::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.stack_frame_size = 0x40;
+        builder.entry_frame_pointer_established = true;
+        assert_eq!(builder.debug_cfa_stack_offset_bias(), Some(0x40));
+    }
 }
 
 #[cfg(test)]

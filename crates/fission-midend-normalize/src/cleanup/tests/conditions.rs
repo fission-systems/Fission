@@ -348,6 +348,7 @@ fn condexe_folding_merges_sequential_siblings() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![
             PreHirStmt::If {
                 origin: Default::default(),
@@ -409,6 +410,7 @@ fn condexe_folding_merges_nested_ifs() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![PreHirStmt::If {
             origin: Default::default(),
             cond: PreHirExpr::Var("a".to_string()),
@@ -468,6 +470,7 @@ fn condexe_folding_preserves_safety_on_assignment() {
         float_param_offsets: Vec::new(),
         float_param_regs: Vec::new(),
         float_shares_int_slots: false,
+        abi_register_names: Default::default(),
         body: vec![
             PreHirStmt::If {
                 origin: Default::default(),

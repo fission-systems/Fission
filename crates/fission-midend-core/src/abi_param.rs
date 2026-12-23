@@ -13,6 +13,38 @@ pub struct FloatParamReg {
     pub bits: u32,
 }
 
+/// Register names (lower case, as the register namer prints them) that
+/// normalize may treat as ABI roles. Empty means "unknown": passes keep the
+/// statement rather than guess.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct AbiRegisterNames {
+    /// Callee-saved set: the convention table and the cspec `<unaffected>`
+    /// registers, plus the frame pointer and the return-address register a
+    /// prologue saves.
+    pub preserved: Vec<String>,
+    pub stack_pointer: Vec<String>,
+    pub frame_pointer: Vec<String>,
+    pub return_values: Vec<String>,
+}
+
+impl AbiRegisterNames {
+    /// Whether `name` is in the preserved set, compared without case.
+    pub fn is_preserved(&self, name: &str) -> bool {
+        contains_name(&self.preserved, name)
+    }
+
+    /// Whether `name` is the stack pointer or the frame pointer, compared
+    /// without case.
+    pub fn is_stack_or_frame_pointer(&self, name: &str) -> bool {
+        contains_name(&self.stack_pointer, name) || contains_name(&self.frame_pointer, name)
+    }
+}
+
+/// Whether `list` holds `name`, compared without case.
+pub fn contains_name(list: &[String], name: &str) -> bool {
+    list.iter().any(|listed| listed.eq_ignore_ascii_case(name))
+}
+
 /// A scalar float parameter carrier in an independent-bank ABI.
 ///
 /// `offset` is the REGISTER-space low-address byte of the carrier's byte range

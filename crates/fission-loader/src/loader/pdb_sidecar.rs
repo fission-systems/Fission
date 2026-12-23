@@ -34,6 +34,10 @@ pub fn ingest_pdb_function_facts(binary: &mut LoadedBinary) -> Result<usize> {
     }
 
     let address_map = pdb.address_map().context("build PDB address map")?;
+    let registers = pdb_registers::CodeViewRegisters::for_language(
+        binary.sleigh_language_id().unwrap_or(&binary.arch_spec),
+        binary.is_64bit,
+    );
     let type_information = pdb
         .type_information()
         .context("read PDB type information")?;
@@ -108,6 +112,7 @@ pub fn ingest_pdb_function_facts(binary: &mut LoadedBinary) -> Result<usize> {
                     if let Some(pending) = PendingFunction::from_symbol(
                         binary.image_base,
                         binary.is_64bit,
+                        registers,
                         &address_map,
                         &symbol,
                         &symbol_data,
@@ -260,7 +265,10 @@ struct FrameProcInfo {
     local_fp_reg: Option<&'static str>,
 }
 
-fn parse_frame_proc(raw_bytes: &[u8], is_64bit: bool) -> Option<FrameProcInfo> {
+fn parse_frame_proc(
+    raw_bytes: &[u8],
+    registers: Option<pdb_registers::CodeViewRegisters>,
+) -> Option<FrameProcInfo> {
     if raw_bytes.len() < 28 {
         return None;
     }
@@ -270,8 +278,10 @@ fn parse_frame_proc(raw_bytes: &[u8], is_64bit: bool) -> Option<FrameProcInfo> {
     let param_encoded = ((flags >> 16) & 0x3) as u8;
     Some(FrameProcInfo {
         total_frame_bytes,
-        local_fp_reg: pdb_registers::frame_ptr_register_name(is_64bit, local_encoded),
-        param_fp_reg: pdb_registers::frame_ptr_register_name(is_64bit, param_encoded),
+        local_fp_reg: registers
+            .and_then(|registers| pdb_registers::frame_ptr_register_name(registers, local_encoded)),
+        param_fp_reg: registers
+            .and_then(|registers| pdb_registers::frame_ptr_register_name(registers, param_encoded)),
     })
 }
 
@@ -366,6 +376,10 @@ struct PendingFunction {
     info: PdbFunctionInfo,
     pending_param_names: Vec<String>,
     is_64bit: bool,
+    /// The image machine's CodeView register numbering; `None` for a machine
+    /// whose numbering is not carried, whose register-located symbols then
+    /// get no register.
+    registers: Option<pdb_registers::CodeViewRegisters>,
     /// Set once an `S_FRAMEPROC` symbol is observed for this function
     /// (real PDBs emit it once, immediately after the opening
     /// `S_GPROC32`/`S_LPROC32`, before any locals -- so this is populated
@@ -377,6 +391,7 @@ impl PendingFunction {
     fn from_symbol(
         image_base: u64,
         is_64bit: bool,
+        registers: Option<pdb_registers::CodeViewRegisters>,
         address_map: &pdb::AddressMap<'_>,
         symbol: &pdb::Symbol<'_>,
         symbol_data: &SymbolData<'_>,
@@ -424,12 +439,13 @@ impl PendingFunction {
             },
             pending_param_names: Vec::new(),
             is_64bit,
+            registers,
             frame_info: None,
         })
     }
 
     fn observe_frame_proc(&mut self, raw_bytes: &[u8]) {
-        if let Some(info) = parse_frame_proc(raw_bytes, self.is_64bit) {
+        if let Some(info) = parse_frame_proc(raw_bytes, self.registers) {
             self.frame_info = Some(info);
         }
     }
@@ -507,7 +523,10 @@ impl PendingFunction {
                 )
                 .unwrap_or_default();
                 let location = DwarfLocation::StackOffset(i64::from(rr.offset));
-                let role = match pdb_registers::register_name(self.is_64bit, rr.register.0) {
+                let register = self
+                    .registers
+                    .and_then(|registers| pdb_registers::register_name(registers, rr.register.0));
+                let role = match register {
                     Some(reg_name) => classify_register_relative(
                         self.frame_info.as_ref(),
                         self.is_64bit,
@@ -560,7 +579,9 @@ impl PendingFunction {
                     id_finder,
                 )
                 .unwrap_or_default();
-                let location = pdb_registers::register_name(self.is_64bit, rv.register.0)
+                let location = self
+                    .registers
+                    .and_then(|registers| pdb_registers::register_name(registers, rv.register.0))
                     .map(|n| DwarfLocation::Register(n.to_string()))
                     .unwrap_or(DwarfLocation::Unknown);
                 self.info.local_vars.push(DwarfLocalVar {
@@ -1130,7 +1151,8 @@ mod tests {
             0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x42, 0x11, 0x10,
             0x00, 0x00,
         ];
-        let info = parse_frame_proc(&raw_bytes, true).expect("parse real S_FRAMEPROC bytes");
+        let info = parse_frame_proc(&raw_bytes, Some(pdb_registers::CodeViewRegisters::Amd64))
+            .expect("parse real S_FRAMEPROC bytes");
         assert_eq!(info.total_frame_bytes, 80);
         assert_eq!(info.local_fp_reg, Some("rsp"));
         assert_eq!(info.param_fp_reg, Some("rsp"));
