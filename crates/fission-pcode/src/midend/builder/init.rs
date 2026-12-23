@@ -210,8 +210,13 @@ impl<'a> PreviewBuilder<'a> {
         let mut successors =
             build_successor_index_map(pcode, &address_to_index, &layout_fallthrough);
         prune_proven_noreturn_successors(pcode, &mut successors, options, type_context);
-        for edge in lsda_extra_edges(pcode, &address_to_index, binary) {
-            add_edge(&mut successors, edge);
+        for (from, to) in lsda_extra_edges(pcode, &address_to_index, binary) {
+            if let Some(succs) = successors.get_mut(from) {
+                if !succs.contains(&to) {
+                    succs.push(to);
+                    succs.sort_unstable();
+                }
+            }
         }
         let mut predecessors = build_predecessor_index_map(&successors);
         let heritage_successors = successors.clone();
@@ -240,8 +245,13 @@ impl<'a> PreviewBuilder<'a> {
         );
 
         // Remove irreducible edges from downstream structuring passes.
-        for &edge in &irreducible_edges {
-            remove_edge(&mut successors, &mut predecessors, edge);
+        for &(src, dst) in &irreducible_edges {
+            if let Some(succs) = successors.get_mut(src) {
+                succs.retain(|&s| s != dst);
+            }
+            if let Some(preds) = predecessors.get_mut(dst) {
+                preds.retain(|&p| p != src);
+            }
         }
         // Downstream structuring uses the pruned CFG. Keep cached CFG facts
         // aligned with this final successor/predecessor topology.

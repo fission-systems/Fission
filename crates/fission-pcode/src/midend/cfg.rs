@@ -52,30 +52,6 @@ pub(super) fn lsda_extra_edges(
         .collect()
 }
 
-/// Add an edge to a successor map, in order and once.
-pub(super) fn add_edge(successors: &mut [Vec<usize>], (from, to): (usize, usize)) {
-    if let Some(succs) = successors.get_mut(from)
-        && !succs.contains(&to)
-    {
-        succs.push(to);
-        succs.sort_unstable();
-    }
-}
-
-/// Take an edge out of both maps.
-pub(super) fn remove_edge(
-    successors: &mut [Vec<usize>],
-    predecessors: &mut [Vec<usize>],
-    (from, to): (usize, usize),
-) {
-    if let Some(succs) = successors.get_mut(from) {
-        succs.retain(|&s| s != to);
-    }
-    if let Some(preds) = predecessors.get_mut(to) {
-        preds.retain(|&p| p != from);
-    }
-}
-
 /// Userop indices for the values the unwinder hands a landing pad.
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;

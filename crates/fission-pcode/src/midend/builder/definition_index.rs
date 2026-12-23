@@ -38,7 +38,7 @@ impl DefinitionIndex<'_> {
         // lowered to `if (__buf < 0)` and `unlink(p) < 0` to `if (__name <
         // 0)`, while an argument-less `getpid() < 0` was right -- there being
         // no earlier definition to find.
-        let (primary, float) = call_result_definition_varnodes(pcode, options);
+        let results = call_result_definition_varnodes(pcode, options);
         let mut index = Self {
             defs: HashMap::default(),
             def_sites: HashMap::default(),
@@ -46,21 +46,40 @@ impl DefinitionIndex<'_> {
         };
         for (block_idx, block) in pcode.blocks.iter().enumerate() {
             for (op_idx, op) in block.ops.iter().enumerate() {
-                if let Some(output) = &op.output {
-                    index.record(output, block_idx, op_idx);
-                } else if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                    && !op_is_lifted_return(block, op_idx)
-                {
-                    let reads_float =
-                        call_result_read_as_float(pcode, block_idx, op_idx, &float, &primary);
-                    let float = if reads_float { float.as_slice() } else { &[] };
-                    for vn in primary.iter().chain(float) {
-                        index.record(vn, block_idx, op_idx);
-                    }
+                match &op.output {
+                    Some(output) => index.record(output, block_idx, op_idx),
+                    None => index.record_call(pcode, &results, block_idx, op_idx),
                 }
             }
         }
         index
+    }
+
+    /// The registers the op defines if it is a call. `results` are the integer
+    /// and the floating-point ones a call can define.
+    fn record_call(
+        &mut self,
+        pcode: &PcodeFunction,
+        (primary, float): &(Vec<Varnode>, Vec<Varnode>),
+        block_idx: usize,
+        op_idx: usize,
+    ) {
+        let block = &pcode.blocks[block_idx];
+        let is_call = matches!(
+            block.ops[op_idx].opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd
+        );
+        if !is_call || op_is_lifted_return(block, op_idx) {
+            return;
+        }
+        for vn in primary {
+            self.record(vn, block_idx, op_idx);
+        }
+        if call_result_read_as_float(pcode, block_idx, op_idx, float, primary) {
+            for vn in float {
+                self.record(vn, block_idx, op_idx);
+            }
+        }
     }
 
     fn record(&mut self, vn: &Varnode, block_idx: usize, op_idx: usize) {
