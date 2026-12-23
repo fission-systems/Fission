@@ -20,7 +20,7 @@
 // Forbidding it makes that guarantee a compile error instead of a nightly job.
 #![forbid(unsafe_code)]
 
-pub use fission_pcode_ir::{arch, cfg};
+pub use fission_pcode_ir::{arch, cfg, space};
 pub(crate) mod fast_hash;
 /// Post-lift midend (structured IR, normalize, structuring, orchestration).
 pub mod midend;
