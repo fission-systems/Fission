@@ -98,12 +98,14 @@ fn rank(c: &Cand) -> ((u32, u32, u32, u32), String) {
     (cost, c.expr.canon())
 }
 
-/// Same `(entry, cont, ext)`, offers at least `y`'s labels, and costs no more.
+/// Same `(entry, cont, ext)`, offers at least `y`'s labels, and costs no more,
+/// now or inside a `switch`.
 fn weakly_dominates(x: &Cand, y: &Cand) -> bool {
     x.entry == y.entry
         && x.cont == y.cont
         && x.ext == y.ext
         && x.top & y.top == y.top
+        && x.breaks <= y.breaks
         && x.cost.le(&y.cost)
 }
 
@@ -302,7 +304,11 @@ impl Chart<'_> {
         let list = self.table[set as usize].iter().enumerate();
         let fits = |c: &Cand| c.entry == target && (c.cont.is_none() || c.cont == cont);
         list.filter(|(_, c)| fits(c))
-            .map(|(i, c)| one(ArmChoice::Nested(i), c.ext, c.cost))
+            .map(|(i, c)| {
+                let mut cost = c.cost;
+                cost.g += c.breaks;
+                one(ArmChoice::Nested(i), c.ext, cost)
+            })
             .collect()
     }
 

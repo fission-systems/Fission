@@ -7,7 +7,10 @@
 //! `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`; section numbers in the
 //! module docs refer to it. No quality, speed or novelty claim is made.
 //!
-//! - [`cfg`]: admission over an abstract acyclic CFG (§2);
+//! - [`cfg`]: admission over an abstract CFG (§2);
+//! - [`partition`]: the region tree, a loop being one node of the region
+//!   around it (ADR 0036, P3);
+//! - [`assemble`]: the regions planned, and one certificate from them;
 //! - [`cert`]: the grammar as a certificate, and the cost vector (§3, §6);
 //! - [`rules`]: interface algebra and inference rules (§4);
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
@@ -20,6 +23,7 @@
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
+pub mod assemble;
 pub mod census;
 pub mod cert;
 pub mod cfg;
@@ -30,11 +34,13 @@ pub mod dispatch;
 pub mod emit;
 pub mod host;
 pub mod oracle;
+pub mod partition;
 pub mod rules;
 pub mod view;
 
-pub use cert::{Arm, Cost, Edge, Exit, Region};
-pub use cfg::{Cfg, Decline, Term};
+pub use assemble::structure;
+pub use cert::{After, Arm, Cost, Edge, Exit, Region};
+pub use cfg::{Cfg, Decline, Sink, Term};
 pub use chart::{Config, Family, Label, Mode, Outcome, Plan, plan};
 pub use check::{CheckError, Clause, check};
 pub use emit::{Case, CaseTable, Stmt, Tables, materialize};
@@ -66,7 +72,7 @@ pub fn run<B: Clone + PartialEq, T: Clone + PartialEq>(
     tables: &Tables<B, T>,
     config: &Config,
 ) -> Run<B, T> {
-    let plan = match chart::plan(cfg, config) {
+    let plan = match structure(cfg, config) {
         Outcome::Declined(d) => return Run::Declined(d),
         Outcome::Inconclusive { work } => return Run::Inconclusive { work },
         Outcome::Closed(p) => p,

@@ -747,7 +747,7 @@ fn t12_an_fcs_attempt_does_not_change_the_baseline_output() {
     assert_eq!(baseline(&mut exhausted), want, "after an exhausted attempt");
 }
 
-/// T-12, declined by admission: a loop.
+/// T-12, declined by admission: more blocks than the mode takes.
 #[test]
 fn t12_a_declined_attempt_does_not_change_the_baseline_output() {
     let carrier = register(PARAM_REG);
@@ -775,9 +775,16 @@ fn t12_a_declined_attempt_does_not_change_the_baseline_output() {
     let options = test_options();
     let want = baseline(&mut prepared_any(&pcode, &options));
     let mut builder = prepared_any(&pcode, &options);
-    match structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap() {
+    let none_fits = HostConfig {
+        fcs: Config {
+            max_n: 0,
+            ..Config::default()
+        },
+        ..HostConfig::default()
+    };
+    match structure_by_fcs_detailed(&mut builder, &none_fits).unwrap() {
         HostOutcome::Declined(HostDecline::Admission(_)) => {}
-        other => panic!("a loop must be declined, got {other:?}"),
+        other => panic!("the function must be declined, got {other:?}"),
     }
     assert_eq!(baseline(&mut builder), want);
 }

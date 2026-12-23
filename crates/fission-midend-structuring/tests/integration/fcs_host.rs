@@ -262,12 +262,41 @@ fn a_switch_terminator_is_declined() {
     );
 }
 
+/// A loop is a `while (1)` left by `break`.
 #[test]
-fn a_cyclic_cfg_is_declined_by_admission() {
+fn a_loop_is_emitted() {
     let mut host = host_of(&[T::Cond(1, 2), T::Br(0), T::Ret]);
-    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(Decline::Cyclic)) => {}
-        other => panic!("expected a cyclic decline, got {other:?}"),
+    let body = structure_by_fcs(&mut host, &config()).unwrap();
+    let body = body.expect("a loop is planned");
+    let PreHirStmt::While {
+        cond, body: round, ..
+    } = &body[0]
+    else {
+        panic!("expected a loop first: {body:?}");
+    };
+    assert!(matches!(cond, PreHirExpr::Const(1, _)), "{cond:?}");
+    let leaves = |s: &PreHirStmt| matches!(s, PreHirStmt::If { then_body, .. } if then_body.as_slice() == [PreHirStmt::Break]);
+    assert_eq!(round.iter().filter(|s| leaves(s)).count(), 1, "{round:?}");
+    assert!(!has_goto(&body), "{body:?}");
+}
+
+/// The planner's limit is on a region, and a loop is one node of the region
+/// around it.
+#[test]
+fn a_function_larger_than_the_limit_is_planned_when_its_regions_fit() {
+    let loops = (0..21).step_by(3);
+    let loops = loops.flat_map(|b| [T::Cond(b + 1, b + 3), T::Cond(b + 2, b), T::Br(b)]);
+    let terms: Vec<T> = loops.chain([T::Ret]).collect();
+    assert!(terms.len() > config().fcs.max_n);
+    let body = structure_by_fcs(&mut host_of(&terms), &config()).unwrap();
+    let body = body.expect("every region fits");
+    let is_loop = |s: &&PreHirStmt| matches!(s, PreHirStmt::While { .. });
+    assert_eq!(body.iter().filter(is_loop).count(), 7);
+
+    let straight: Vec<T> = (1..14).map(T::Br).chain([T::Ret]).collect();
+    match structure_by_fcs_detailed(&mut host_of(&straight), &config()).unwrap() {
+        HostOutcome::Declined(HostDecline::Admission(Decline::TooLargeForMode { .. })) => {}
+        other => panic!("fourteen blocks in one region: {other:?}"),
     }
 }
 
@@ -418,7 +447,8 @@ fn emitted_bodies_follow_the_cfg_on_every_valuation() {
 /// The outcome names the first failed check; the census names every one.
 #[test]
 fn the_census_reports_every_reason_not_only_the_first() {
-    // 0 -> {1, 2}; 1 -> 1 (loop); 2: switch; 3: unreachable return.
+    // 0 -> {1, 2}; 1 -> 1 (a loop, which is no reason); 2: a switch without a
+    // table; 3: unreachable return.
     let mut host = host_of(&[T::Cond(1, 2), T::Br(1), T::Ret, T::Ret]);
     host.replace_terminator(
         2,
@@ -434,7 +464,7 @@ fn the_census_reports_every_reason_not_only_the_first() {
     let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
     assert_eq!(outcome.reason(), "unsupported-terminator");
     let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
-    assert_eq!(reasons, ["cyclic", "switch", "unreachable"]);
+    assert_eq!(reasons, ["switch", "unreachable"]);
 }
 
 /// Admission declines all of these as an unsupported terminator.

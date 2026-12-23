@@ -3,12 +3,12 @@
 //! Generic over the opaque host-lowered pieces so the planner and checker can
 //! be tested without a host: `B` is a block body, `T` a lowered terminator
 //! (the snapshot condition of a `Cond`, the selector of a `Switch`, the value of
-//! a `Ret`). FCS adds only `Label`, `Goto`, `If`, `Switch` and `Return` around
-//! them and never re-lowers either.
+//! a `Ret`). FCS adds only labels, jumps, `If`, `Switch`, `Loop` and `Return`
+//! around them and never re-lowers either.
 
 use std::collections::BTreeSet;
 
-use super::cert::{Arm, Edge, Exit, Region};
+use super::cert::{After, Arm, Edge, Exit, Region};
 use super::cfg::{Cfg, Term};
 
 /// Which block a `switch` goes to for each value of its selector: the listed
@@ -63,7 +63,13 @@ pub enum Stmt<B, T> {
         selector: T,
         cases: Vec<Case<B, T>>,
     },
+    /// `while (1) { .. }`
+    Loop(Vec<Stmt<B, T>>),
     Goto(usize),
+    /// Both belong to the innermost `Loop`. No `Break` stands inside a `Switch`
+    /// of that loop, where C would take it for the `switch`'s own.
+    Break,
+    Continue,
     Return(T),
 }
 
@@ -120,6 +126,12 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
             goto_targets(cfg, a, out)?;
             goto_targets(cfg, b, out)
         }
+        Region::Loop { body, after } => {
+            if let After::Goto(to) = after {
+                out.insert(*to);
+            }
+            goto_targets(cfg, body, out)
+        }
     }
 }
 
@@ -174,10 +186,39 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             .ok_or(EmitError::MissingTerm(b))
     }
 
-    fn goto(&self, e: Edge) -> Result<Stmt<B, T>, EmitError> {
-        Ok(Stmt::Goto(
-            self.cfg.edge_target(e).ok_or(EmitError::BadEdge(e))?,
-        ))
+    /// The statement an exit takes, if it takes one.
+    fn exit(&self, exit: &Exit) -> Result<Option<Stmt<B, T>>, EmitError> {
+        Ok(match exit {
+            Exit::Fallthrough(_) => None,
+            Exit::Goto(e) => {
+                let target = self.cfg.edge_target(*e).ok_or(EmitError::BadEdge(*e))?;
+                Some(Stmt::Goto(target))
+            }
+            Exit::Break(_) => Some(Stmt::Break),
+            Exit::Continue(_) => Some(Stmt::Continue),
+        })
+    }
+
+    /// `body` repeated, its label in front: jumping there starts a round, from
+    /// inside the loop as from outside.
+    fn repeated(
+        &self,
+        (body, after): (&Region, &After),
+        out: &mut Vec<Stmt<B, T>>,
+    ) -> Result<(), EmitError> {
+        let mut inside = Vec::new();
+        self.region(body, &mut inside)?;
+        if let Some(Stmt::Label(_)) = inside.first() {
+            out.push(inside.remove(0));
+        }
+        out.push(Stmt::Loop(inside));
+        out.extend(match after {
+            After::Flow => None,
+            After::Goto(to) => Some(Stmt::Goto(*to)),
+            After::Break => Some(Stmt::Break),
+            After::Continue => Some(Stmt::Continue),
+        });
+        Ok(())
     }
 
     fn basic(&self, block: usize, exit: &Exit, out: &mut Vec<Stmt<B, T>>) -> Result<(), EmitError> {
@@ -185,9 +226,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             return Err(EmitError::BadBlock(block));
         }
         self.head(block, out);
-        if let Exit::Goto(e) = exit {
-            out.push(self.goto(*e)?);
-        }
+        out.extend(self.exit(exit)?);
         Ok(())
     }
 
@@ -205,8 +244,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         let mut v = Vec::new();
         match a {
             Arm::Nested(r) => self.region(r, &mut v)?,
-            Arm::Transfer(Exit::Goto(e)) => v.push(self.goto(*e)?),
-            Arm::Transfer(Exit::Fallthrough(_)) => {}
+            Arm::Transfer(exit) => v.extend(self.exit(exit)?),
         }
         Ok(v)
     }
@@ -287,6 +325,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
                 self.region(a, out)?;
                 self.region(b, out)
             }
+            Region::Loop { body, after } => self.repeated((body, after), out),
         }
     }
 }

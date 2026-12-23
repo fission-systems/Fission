@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use super::cert::{Arm, Cost, Edge, Exit, Region};
-use super::cfg::{Cfg, Term, bits};
+use super::cfg::{Cfg, Sink, Term, Way, bits};
 
 /// Label scope policy (RFC §4.3). `E` is the P0 policy. `F` (function-wide
 /// labels) exists only so the Oracle can measure whether it would ever help
@@ -38,6 +38,9 @@ pub struct Cand {
     pub cont: Option<usize>,
     /// Pending explicit gotos, as an edge set.
     pub ext: u128,
+    /// How many `break`s it holds. Around them a `switch` would take them for
+    /// its own, so they become `goto`s there.
+    pub breaks: u32,
     pub cost: Cost,
     pub expr: Rc<Region>,
 }
@@ -50,6 +53,7 @@ pub struct Key {
     pub top: u64,
     pub cont: Option<usize>,
     pub ext: u128,
+    pub breaks: u32,
 }
 
 impl Cand {
@@ -60,12 +64,17 @@ impl Cand {
             top: self.top,
             cont: self.cont,
             ext: self.ext,
+            breaks: self.breaks,
         }
     }
 
-    /// CLOSE: a closed derivation is the only kind that may be emitted.
+    /// CLOSE: a closed derivation is the only kind that may be emitted. The end
+    /// of a loop's body leads to its next round.
     pub fn is_closed(&self, cfg: &Cfg) -> bool {
-        self.own == cfg.all() && self.entry == 0 && self.cont.is_none() && self.ext == 0
+        self.own == cfg.all()
+            && self.entry == 0
+            && self.cont.is_none_or(|k| cfg.is_next_round(k))
+            && self.ext == 0
     }
 }
 
@@ -81,62 +90,79 @@ fn bit(b: usize) -> u64 {
     1 << b
 }
 
-/// BASIC-FALL, BASIC-GOTO and RET for a block that decides nothing.
+/// What taking an edge by an explicit jump adds: its cost, what it leaves
+/// pending, and whether it is a `break`.
+#[derive(Clone, Copy, Default)]
+struct Jump {
+    cost: Cost,
+    ext: u128,
+    breaks: u32,
+}
+
+/// The jump along `e`: `goto`, `continue` or `break`. Only a `goto` is what `G`
+/// counts. A `continue` costs a level of depth, so that it is worth taking only
+/// if it keeps more than one block from being nested; a `break` has no
+/// alternative. Any of them is one statement.
+fn jump(ctx: &Ctx, e: Edge) -> Jump {
+    let cost = |g, d| Cost { g, d, a: 1, h: 0 };
+    let (cost, ext, breaks) = match ctx.cfg.way(e) {
+        Way::Inside | Way::Jump => (cost(1, 0), ctx.cfg.edge_bit(e), 0),
+        Way::To(Sink::Outside) => (cost(1, 0), 0, 0),
+        Way::To(Sink::Continue) => (cost(0, 1), 0, 0),
+        Way::To(Sink::Break) => (cost(0, 0), 0, 1),
+    };
+    Jump { cost, ext, breaks }
+}
+
+/// Whether control can run along `e` without a statement that says so.
+fn may_fall(ctx: &Ctx, e: Edge) -> bool {
+    matches!(ctx.cfg.way(e), Way::Inside | Way::To(Sink::Continue))
+}
+
+/// BASIC-FALL, BASIC-GOTO and RET for a block that decides nothing, and the
+/// same for a loop, which is one node here: what follows it is what a block
+/// falls into, and it brings the `goto`s inside it along.
 pub fn leaves(ctx: &Ctx, b: usize) -> Vec<Cand> {
-    let edge = Edge { src: b, slot: 0 };
-    match ctx.cfg.term(b) {
-        Term::Br(v) => vec![
-            Cand {
-                own: bit(b),
-                entry: b,
-                top: bit(b),
-                cont: Some(v),
-                ext: 0,
-                cost: Cost {
-                    g: 0,
-                    d: 0,
-                    a: 1,
-                    h: 0,
-                },
-                expr: Rc::new(Region::Basic {
-                    block: b,
-                    exit: Exit::Fallthrough(edge),
-                }),
-            },
-            Cand {
-                own: bit(b),
-                entry: b,
-                top: bit(b),
-                cont: None,
-                ext: ctx.cfg.edge_bit(edge),
-                cost: Cost {
-                    g: 1,
-                    d: 0,
-                    a: 2,
-                    h: 0,
-                },
-                expr: Rc::new(Region::Basic {
-                    block: b,
-                    exit: Exit::Goto(edge),
-                }),
-            },
-        ],
-        Term::Ret => vec![Cand {
+    let (follow, inner) = match ctx.cfg.term(b) {
+        Term::Br(_) => (true, 0),
+        Term::Ret => (false, 0),
+        Term::Loop { follow, .. } => {
+            let edges = ctx.cfg.edges_of(b).into_iter();
+            let jumps = edges.skip(follow.iter().count());
+            let inner = jumps.fold(0, |set, e| set | ctx.cfg.edge_bit(e));
+            (follow.is_some(), inner)
+        }
+        Term::Cond(..) | Term::Switch(_) => return vec![],
+    };
+    let made = |cont, jump: Jump, expr| {
+        let own = Cost {
+            a: 1,
+            ..Cost::default()
+        };
+        Some(Cand {
             own: bit(b),
             entry: b,
             top: bit(b),
-            cont: None,
-            ext: 0,
-            cost: Cost {
-                g: 0,
-                d: 0,
-                a: 1,
-                h: 0,
-            },
-            expr: Rc::new(Region::Return(b)),
-        }],
-        Term::Cond(..) | Term::Switch(_) => vec![],
+            cont,
+            ext: settle_pending(ctx, bit(b), b, jump.ext | inner)?,
+            breaks: jump.breaks,
+            cost: own.add(&jump.cost),
+            expr: Rc::new(expr),
+        })
+    };
+    if !follow {
+        return Vec::from_iter(made(None, Jump::default(), Region::Return(b)));
     }
+    let edge = Edge { src: b, slot: 0 };
+    let ends = |exit| Region::Basic { block: b, exit };
+    let falls = may_fall(ctx, edge)
+        .then(|| {
+            let cont = ctx.cfg.edge_target(edge);
+            made(cont, Jump::default(), ends(Exit::Fallthrough(edge)))
+        })
+        .flatten();
+    let jumps = made(None, jump(ctx, edge), ends(Exit::Goto(edge)));
+    falls.into_iter().chain(jumps).collect()
 }
 
 /// The set-level side conditions of COND (C2, C3 and the E-scope corollary
@@ -206,13 +232,14 @@ fn entering_edges_target_offered(ctx: &Ctx, own: u64, top: u64) -> bool {
     super::cfg::bits(own & !top).all(|v| ctx.cfg.pred(v) & !own == 0)
 }
 
-/// The pending explicit gotos and the cost of a COND or SWITCH over these arms.
-fn arms_cost_and_ext<'a>(
+/// The cost, the pending explicit gotos and the `break`s of a COND or SWITCH
+/// over these arms.
+fn arms_together<'a>(
     ctx: &Ctx,
     arms: impl IntoIterator<Item = (&'a ArmIn<'a>, Edge)>,
-) -> (Cost, u128) {
+) -> (Cost, u128, u32) {
     let mut ext = 0u128;
-    let mut goto_arms = 0u32;
+    let mut breaks = 0u32;
     let mut cost = Cost {
         a: 2,
         ..Cost::default()
@@ -221,6 +248,7 @@ fn arms_cost_and_ext<'a>(
         match arm {
             ArmIn::Nested(h) => {
                 ext |= h.ext;
+                breaks += h.breaks;
                 cost.g += h.cost.g;
                 cost.d += h.cost.d + h.own.count_ones();
                 cost.a += h.cost.a;
@@ -228,15 +256,15 @@ fn arms_cost_and_ext<'a>(
             }
             ArmIn::Fall => {}
             ArmIn::Goto => {
-                ext |= ctx.cfg.edge_bit(e);
-                goto_arms += 1;
+                let jump = jump(ctx, e);
+                ext |= jump.ext;
+                breaks += jump.breaks;
+                cost = cost.add(&jump.cost);
             }
         }
     }
-    cost.g += goto_arms;
-    cost.a += goto_arms;
     cost.h = cost.h.max(1);
-    (cost, ext)
+    (cost, ext, breaks)
 }
 
 /// The pending edges of `ext` whose target lies inside `own`.
@@ -257,13 +285,19 @@ fn edges_landing_inside<'a>(
 /// resolves edges across operands, so no closed derivation contains it.
 /// Rejecting it removes dead candidates and no closed derivation. Under F
 /// every label of the function is visible, so such an edge resolves here.
-fn settle_pending(ctx: &Ctx, own: u64, ext: u128) -> Option<u128> {
-    let mut inside = edges_landing_inside(ctx, ext, own).peekable();
-    match ctx.scope {
-        Scope::E if inside.peek().is_some() => None,
-        Scope::E => Some(ext),
-        Scope::F => Some(inside.fold(ext, |left, e| left & !ctx.cfg.edge_bit(e))),
-    }
+///
+/// The label of the first block, `head`, stands in front of everything nested
+/// under it, so a jump back to it resolves either way. Only an edge that closes
+/// a cycle no loop stands for can be one.
+fn settle_pending(ctx: &Ctx, own: u64, head: usize, ext: u128) -> Option<u128> {
+    let settled = match ctx.scope {
+        Scope::E => bit(head),
+        Scope::F => own,
+    };
+    edges_landing_inside(ctx, ext, own).try_fold(ext, |left, e| {
+        let seen = settled & bit(ctx.cfg.edge_target(e)?) != 0;
+        seen.then_some(left & !ctx.cfg.edge_bit(e))
+    })
 }
 
 fn arm_region(a: &ArmIn, e: Edge) -> Arm {
@@ -271,6 +305,16 @@ fn arm_region(a: &ArmIn, e: Edge) -> Arm {
         ArmIn::Nested(h) => Arm::Nested(Rc::clone(&h.expr)),
         ArmIn::Fall => Arm::Transfer(Exit::Fallthrough(e)),
         ArmIn::Goto => Arm::Transfer(Exit::Goto(e)),
+    }
+}
+
+/// An edge that can only be jumped along, or leaves the region, is not nested
+/// under or fallen along.
+fn arm_goes_along(ctx: &Ctx, arm: &ArmIn, e: Edge) -> bool {
+    match arm {
+        ArmIn::Nested(_) => ctx.cfg.way(e) == Way::Inside,
+        ArmIn::Fall => may_fall(ctx, e),
+        ArmIn::Goto => true,
     }
 }
 
@@ -282,7 +326,10 @@ fn arms_admissible(
     (at, af): (&ArmIn, &ArmIn),
     (st, sf): (usize, usize),
 ) -> bool {
+    let edge = |slot| Edge { src: b, slot };
     !matches!((at, af), (ArmIn::Fall, ArmIn::Fall))
+        && arm_goes_along(ctx, at, edge(0))
+        && arm_goes_along(ctx, af, edge(1))
         && arms_enter_at_targets(at, af, st, sf)
         && cond_sets_ok(ctx, b, nested_own(at), nested_own(af))
 }
@@ -310,17 +357,18 @@ pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
         return None;
     }
     let edges2 = [Edge { src: b, slot: 0 }, Edge { src: b, slot: 1 }];
-    let (cost, ext) = arms_cost_and_ext(ctx, [(&at, edges2[0]), (&af, edges2[1])]);
+    let (cost, ext, breaks) = arms_together(ctx, [(&at, edges2[0]), (&af, edges2[1])]);
     if cost.h > ctx.h_max {
         return None;
     }
-    let ext = settle_pending(ctx, own, ext)?;
+    let ext = settle_pending(ctx, own, b, ext)?;
     Some(Cand {
         own,
         entry: b,
         top,
         cont,
         ext,
+        breaks,
         cost,
         expr: Rc::new(Region::Conditional {
             block: b,
@@ -342,8 +390,11 @@ pub fn switch_sets(ctx: &Ctx, b: usize, rest: u64) -> Option<Vec<(usize, u64)>> 
     };
     let mut held = 0u64;
     let mut sets = Vec::new();
-    for target in bits(targets) {
-        let set = reached_within(ctx.cfg, target, rest);
+    for (e, target) in ctx.cfg.edges_of(b).into_iter().zip(bits(targets)) {
+        let set = match ctx.cfg.way(e) {
+            Way::Inside => reached_within(ctx.cfg, target, rest),
+            Way::Jump | Way::To(_) => 0,
+        };
         if held & set != 0 {
             return None;
         }
@@ -356,7 +407,7 @@ pub fn switch_sets(ctx: &Ctx, b: usize, rest: u64) -> Option<Vec<(usize, u64)>> 
 fn reached_within(cfg: &Cfg, start: usize, within: u64) -> u64 {
     let mut seen = bit(start) & within;
     loop {
-        let next = seen | (cfg.succ_of(seen) & within);
+        let next = seen | (cfg.flow_of(seen) & within);
         if next == seen {
             return seen;
         }
@@ -401,11 +452,16 @@ pub fn switch(ctx: &Ctx, b: usize, arms: &[ArmIn]) -> Option<Cand> {
         return None;
     }
     let edges = ctx.cfg.edges_of(b);
-    let (cost, ext) = arms_cost_and_ext(ctx, arms.iter().zip(edges.iter().copied()));
+    let arms_with_edges = || arms.iter().zip(edges.iter().copied());
+    if !arms_with_edges().all(|(arm, e)| arm_goes_along(ctx, arm, e)) {
+        return None;
+    }
+    let (mut cost, ext, breaks) = arms_together(ctx, arms_with_edges());
+    cost.g += breaks;
     if cost.h > ctx.h_max {
         return None;
     }
-    let ext = settle_pending(ctx, own, ext)?;
+    let ext = settle_pending(ctx, own, b, ext)?;
     let arms = arms.iter().zip(edges).map(|(arm, e)| arm_region(arm, e));
     Some(Cand {
         own,
@@ -413,6 +469,7 @@ pub fn switch(ctx: &Ctx, b: usize, arms: &[ArmIn]) -> Option<Cand> {
         top,
         cont,
         ext,
+        breaks: 0,
         cost,
         expr: Rc::new(Region::Switch {
             block: b,
@@ -459,6 +516,7 @@ pub fn seq(ctx: &Ctx, h1: &Cand, h2: &Cand) -> Option<Cand> {
         top: h1.top | h2.top,
         cont: h2.cont,
         ext: (h1.ext & !res1) | (h2.ext & !res2),
+        breaks: h1.breaks + h2.breaks,
         cost: h1.cost.add(&h2.cost),
         expr: Rc::new(Region::Sequence(Rc::clone(&h1.expr), Rc::clone(&h2.expr))),
     })
@@ -470,8 +528,9 @@ pub fn seed(ctx: &Ctx) -> Option<Cand> {
     let n = ctx.cfg.n();
     let leaf = |b: usize| -> Option<Cand> {
         match ctx.cfg.term(b) {
-            Term::Br(_) => leaves(ctx, b).into_iter().find(|c| c.cont.is_none()),
-            Term::Ret => leaves(ctx, b).into_iter().next(),
+            Term::Br(_) | Term::Ret | Term::Loop { .. } => {
+                leaves(ctx, b).into_iter().find(|c| c.cont.is_none())
+            }
             Term::Cond(..) => cond(ctx, b, ArmIn::Goto, ArmIn::Goto),
             Term::Switch(targets) => {
                 switch(ctx, b, &vec![ArmIn::Goto; targets.count_ones() as usize])

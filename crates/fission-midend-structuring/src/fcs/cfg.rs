@@ -4,6 +4,12 @@
 //! block (`Br`, `Cond`, `Switch`, `Ret`) and nothing else; the host-lowered
 //! bodies, conditions and case values are carried opaquely by
 //! [`super::emit::Tables`].
+//!
+//! One type stands for two graphs. A *whole* function may have cycles; nothing
+//! plans it directly. A *region* of it ([`super::partition`]) has none: a loop
+//! inside is one node ([`Term::Loop`]), the ways out of the region are
+//! [`Sink`]s, and an edge that would close a cycle anyway can only be jumped
+//! along.
 
 use super::cert::Edge;
 
@@ -22,17 +28,24 @@ pub enum Term {
     Cond(usize, usize),
     Switch(u64),
     Ret,
+    /// A whole loop, planned by itself. It is left to `follow` by `break`, if
+    /// it is left that way at all, and to each of `jumps` by a `goto` inside.
+    Loop {
+        follow: Option<usize>,
+        jumps: u64,
+    },
 }
 
 impl Term {
     /// The successor blocks in slot order: true edge first, `switch` targets
-    /// ascending.
+    /// ascending, a loop's `follow` before its `jumps`.
     pub fn targets(&self) -> Vec<usize> {
         match *self {
             Term::Br(x) => vec![x],
             Term::Cond(t, f) => vec![t, f],
             Term::Switch(targets) => bits(targets).collect(),
             Term::Ret => vec![],
+            Term::Loop { follow, jumps } => follow.into_iter().chain(bits(jumps)).collect(),
         }
     }
 
@@ -40,6 +53,29 @@ impl Term {
     pub fn is_decision(&self) -> bool {
         matches!(self, Term::Cond(..) | Term::Switch(_))
     }
+}
+
+/// A target outside the region, and how control gets there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sink {
+    /// The next round of the loop whose body the region is: the end of the
+    /// body, or `continue`.
+    Continue,
+    /// What follows that loop: `break`.
+    Break,
+    /// Anything further out: `goto`.
+    Outside,
+}
+
+/// How an edge of a region may be realized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Way {
+    /// By falling through, nesting or jumping.
+    Inside,
+    /// By jumping only: it closes a cycle no loop stands for, or a loop has
+    /// already jumped along it.
+    Jump,
+    To(Sink),
 }
 
 /// Why FCS declines a function. The caller then runs the existing path
@@ -67,56 +103,47 @@ pub enum Decline {
     TooLargeForMode { n: usize, max: usize },
 }
 
-/// An admitted acyclic CFG with entry block 0.
+/// An admitted CFG with entry block 0.
 #[derive(Clone, Debug)]
 pub struct Cfg {
     terms: Vec<Term>,
+    /// The targets numbered from `terms.len()` on.
+    sinks: Vec<Sink>,
     succ: Vec<u64>,
+    /// `succ` without the edges that can only be jumped along.
+    flow: Vec<u64>,
     pred: Vec<u64>,
     /// Every edge, by source then slot; an edge set is a set of positions here.
     edges: Vec<Edge>,
+    /// The edges that can only be jumped along.
+    jumps: u128,
 }
 
-/// Why block `b`'s terminator (one of `n` blocks) is not admissible.
-fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
+/// Why block `b`'s terminator is not admissible among `n` targets.
+fn terminator_defect(n: usize, t: &Term) -> Option<Decline> {
     let one_way = match *t {
         Term::Cond(x, y) => x == y,
         Term::Switch(targets) => targets.count_ones() < 2,
-        Term::Br(_) | Term::Ret => false,
+        Term::Br(_) | Term::Ret | Term::Loop { .. } => false,
     };
     if one_way {
         return Some(Decline::DegenerateCond);
     }
-    t.targets().into_iter().find_map(|x| {
-        if x >= n {
-            Some(Decline::BadTarget)
-        } else if x == b {
-            Some(Decline::Cyclic)
-        } else {
-            None
-        }
-    })
+    let out_of_range = t.targets().into_iter().any(|x| x >= n);
+    out_of_range.then_some(Decline::BadTarget)
 }
 
-/// Successor and predecessor sets of `terms`, or why the targets are bad.
-fn adjacency(terms: &[Term]) -> Result<(Vec<u64>, Vec<u64>), Decline> {
-    let n = terms.len();
-    for (b, t) in terms.iter().enumerate() {
-        if let Some(d) = terminator_defect(n, b, t) {
-            return Err(d);
-        }
-    }
+/// Successor and predecessor sets among the first `n` targets, from edges.
+fn adjacency(n: usize, edges: impl Iterator<Item = (usize, usize)>) -> (Vec<u64>, Vec<u64>) {
     let mut succ = vec![0u64; n];
     let mut pred = vec![0u64; n];
-    let edges = terms
-        .iter()
-        .enumerate()
-        .flat_map(|(b, t)| t.targets().into_iter().map(move |x| (b, x)));
     for (b, x) in edges {
         succ[b] |= 1 << x;
-        pred[x] |= 1 << b;
+        if let Some(into) = pred.get_mut(x) {
+            *into |= 1 << b;
+        }
     }
-    Ok((succ, pred))
+    (succ, pred)
 }
 
 /// Kahn's algorithm: acyclic iff every block is removed.
@@ -126,7 +153,7 @@ fn is_acyclic(succ: &[u64], pred: &[u64]) -> bool {
     let mut removed = 0;
     while let Some(b) = stack.pop() {
         removed += 1;
-        for x in bits(succ[b]) {
+        for x in bits(succ[b]).filter(|&x| x < pred.len()) {
             indeg[x] -= 1;
             if indeg[x] == 0 {
                 stack.push(x);
@@ -141,7 +168,7 @@ fn reachable_from_entry(succ: &[u64]) -> u64 {
     let mut seen = 1u64;
     let mut work = vec![0usize];
     while let Some(b) = work.pop() {
-        let fresh = succ[b] & !seen;
+        let fresh = succ[b] & !seen & Cfg::mask_of(succ.len());
         seen |= fresh;
         work.extend(bits(fresh));
     }
@@ -149,35 +176,96 @@ fn reachable_from_entry(succ: &[u64]) -> u64 {
 }
 
 impl Cfg {
-    /// Admit `terms` (block 0 is the entry) or say why not.
+    /// Admit `terms` (block 0 is the entry) as a graph without cycles, or say
+    /// why not.
     pub fn new(terms: Vec<Term>) -> Result<Cfg, Decline> {
+        let cfg = Cfg::region(terms, Vec::new(), &[])?;
+        match cfg.pred[0] {
+            0 => Ok(cfg),
+            _ => Err(Decline::EntryHasPredecessor),
+        }
+    }
+
+    /// Admit the graph of a whole function, cycles and all.
+    pub fn whole(terms: Vec<Term>) -> Result<Cfg, Decline> {
+        Cfg::admit(terms, Vec::new(), &[])
+    }
+
+    /// Admit a region to plan. Targets from `terms.len()` on are `sinks`, the
+    /// edges `(source, target)` in `jumps` can only be jumped along, and
+    /// without those and the jumps of its loops it has no cycle.
+    pub fn region(
+        terms: Vec<Term>,
+        sinks: Vec<Sink>,
+        jumps: &[(usize, usize)],
+    ) -> Result<Cfg, Decline> {
+        let cfg = Cfg::admit(terms, sinks, jumps)?;
+        let (_, into) = adjacency(
+            cfg.n(),
+            (0..cfg.n()).flat_map(|b| bits(cfg.flow[b]).map(move |x| (b, x))),
+        );
+        match is_acyclic(&cfg.flow, &into) {
+            true => Ok(cfg),
+            false => Err(Decline::Cyclic),
+        }
+    }
+
+    fn admit(terms: Vec<Term>, sinks: Vec<Sink>, jumps: &[(usize, usize)]) -> Result<Cfg, Decline> {
         let n = terms.len();
         if n == 0 {
             return Err(Decline::Empty);
         }
-        if n > MAX_BLOCKS {
+        if n + sinks.len() > MAX_BLOCKS {
             return Err(Decline::TooManyBlocks);
         }
-        let (succ, pred) = adjacency(&terms)?;
-        if !is_acyclic(&succ, &pred) {
-            return Err(Decline::Cyclic);
-        }
-        if pred[0] != 0 {
-            return Err(Decline::EntryHasPredecessor);
-        }
-        if reachable_from_entry(&succ) != Self::mask_of(n) {
-            return Err(Decline::Unreachable);
+        if let Some(d) = (terms.iter()).find_map(|t| terminator_defect(n + sinks.len(), t)) {
+            return Err(d);
         }
         let edges: Vec<Edge> = (0..n).flat_map(|b| edges_leaving(&terms, b)).collect();
         if edges.len() > MAX_EDGES {
             return Err(Decline::TooManyBlocks);
         }
+        let ends = |e: &Edge| (e.src, terms[e.src].targets()[e.slot as usize]);
+        let (succ, pred) = adjacency(n, edges.iter().map(ends));
+        if reachable_from_entry(&succ) != Self::mask_of(n) {
+            return Err(Decline::Unreachable);
+        }
+        let only_jumped = |e: &Edge| {
+            let of_a_loop = match terms[e.src] {
+                Term::Loop { follow, .. } => usize::from(e.slot) >= follow.iter().count(),
+                _ => false,
+            };
+            of_a_loop || jumps.contains(&ends(e))
+        };
+        let along = |(at, e): (usize, &Edge)| only_jumped(e).then_some(1u128 << at);
+        let jumps = (edges.iter().enumerate()).filter_map(along).sum();
+        let flowing = edges.iter().filter(|e| !only_jumped(e)).map(ends);
+        let (flow, _) = adjacency(n, flowing);
         Ok(Cfg {
             terms,
+            sinks,
             succ,
+            flow,
             pred,
             edges,
+            jumps,
         })
+    }
+
+    /// How `e`, an edge of this CFG, may be realized.
+    pub fn way(&self, e: Edge) -> Way {
+        let target = self.edge_target(e).expect("an edge of this CFG");
+        match target.checked_sub(self.n()) {
+            Some(sink) => Way::To(self.sinks[sink]),
+            None if self.jumps & self.edge_bit(e) != 0 => Way::Jump,
+            None => Way::Inside,
+        }
+    }
+
+    /// Whether `target` is the next round of the loop.
+    pub fn is_next_round(&self, target: usize) -> bool {
+        let sink = target.checked_sub(self.n());
+        sink.is_some_and(|at| self.sinks[at] == Sink::Continue)
     }
 
     fn mask_of(n: usize) -> u64 {
@@ -205,6 +293,7 @@ impl Cfg {
             (Term::Cond(t, _), 0) => Some(*t),
             (Term::Cond(_, f), 1) => Some(*f),
             (Term::Switch(targets), slot) => bits(*targets).nth(slot as usize),
+            (term @ Term::Loop { .. }, slot) => term.targets().get(slot as usize).copied(),
             _ => None,
         }
     }
@@ -230,7 +319,14 @@ impl Cfg {
         ones(set).map(|at| self.edges[at])
     }
 
-    /// Successor set of one block.
+    /// The edge from `src` to `target`.
+    pub fn edge_to(&self, src: usize, target: usize) -> Option<Edge> {
+        let mut slots = self.terms[src].targets().into_iter();
+        let slot = slots.position(|x| x == target)? as u8;
+        Some(Edge { src, slot })
+    }
+
+    /// Successor set of one block, sinks included.
     pub fn succ(&self, b: usize) -> u64 {
         self.succ[b]
     }
@@ -245,13 +341,19 @@ impl Cfg {
         bits(set).fold(0, |acc, b| acc | self.succ[b])
     }
 
+    /// Union of the successor sets of a block set, without the edges that can
+    /// only be jumped along.
+    pub fn flow_of(&self, set: u64) -> u64 {
+        bits(set).fold(0, |acc, b| acc | self.flow[b])
+    }
+
     /// Reverse postorder, visiting a block's successors true-edge first.
-    /// Deterministic; one valid topological order.
+    /// Deterministic; a topological order when there is no cycle.
     pub fn rpo(&self) -> Vec<usize> {
         fn dfs(cfg: &Cfg, b: usize, seen: &mut u64, post: &mut Vec<usize>) {
             *seen |= 1 << b;
             for x in cfg.terms[b].targets() {
-                if *seen & (1 << x) == 0 {
+                if x < cfg.n() && *seen & (1 << x) == 0 {
                     dfs(cfg, x, seen, post);
                 }
             }
