@@ -595,28 +595,32 @@ impl Rng {
 /// Forward-only terminators on `n` blocks: block `i` targets blocks after it.
 /// With `switches`, one in three decisions with three blocks to go to is one.
 fn random_forward_terms(rng: &mut Rng, n: usize, switches: bool) -> Vec<Term> {
-    (0..n)
-        .map(|i| {
-            let later = n - 1 - i;
-            let k = rng.below(100);
-            if later == 0 || k < 15 {
-                return Term::Ret;
-            }
-            if later == 1 || k < 50 {
-                return Term::Br(i + 1 + rng.below(later));
-            }
-            let a = i + 1 + rng.below(later);
-            let mut b = i + 1 + rng.below(later);
-            while b == a {
-                b = i + 1 + rng.below(later);
-            }
-            if switches && later >= 3 && rng.below(3) == 0 {
-                let more = (i + 1..n).filter(|_| rng.below(2) == 0);
-                return Term::Switch(more.fold(1 << a | 1 << b, |set, x| set | 1 << x));
-            }
-            Term::Cond(a, b)
-        })
-        .collect()
+    let mut term = |i: usize| {
+        let later = n - 1 - i;
+        let k = rng.below(100);
+        match later {
+            0 => Term::Ret,
+            _ if k < 15 => Term::Ret,
+            1 => Term::Br(i + 1),
+            _ if k < 50 => Term::Br(i + 1 + rng.below(later)),
+            _ => random_decision(rng, (i, n), switches && later >= 3),
+        }
+    };
+    (0..n).map(&mut term).collect()
+}
+
+fn random_decision(rng: &mut Rng, (i, n): (usize, usize), may_switch: bool) -> Term {
+    let later = n - 1 - i;
+    let a = i + 1 + rng.below(later);
+    let mut b = i + 1 + rng.below(later);
+    while b == a {
+        b = i + 1 + rng.below(later);
+    }
+    if may_switch && rng.below(3) == 0 {
+        let more = (i + 1..n).filter(|_| rng.below(2) == 0);
+        return Term::Switch(more.fold(1 << a | 1 << b, |set, x| set | 1 << x));
+    }
+    Term::Cond(a, b)
 }
 
 /// Relabel blocks `1..n` by a random permutation (block 0 stays the entry).

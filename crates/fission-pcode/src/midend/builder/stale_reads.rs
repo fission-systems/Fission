@@ -601,11 +601,14 @@ impl<'a> PreviewBuilder<'a> {
             return points.range(from..to).next().is_some();
         }
         let between = self.blocks_between(from.0, to.0);
-        points.iter().any(|&(block, at)| match block {
-            _ if block == from.0 => at >= from.1,
-            _ if block == to.0 && at < to.1 => true,
-            _ => between.contains(&block),
-        })
+        let runs = |&(block, at): &Point| {
+            let is_before_the_end = block == to.0 && at < to.1;
+            match block == from.0 {
+                true => at >= from.1,
+                false => is_before_the_end || between.contains(&block),
+            }
+        };
+        points.iter().any(runs)
     }
 
     /// Plan the variable for `stale`, and the one it takes its value from.

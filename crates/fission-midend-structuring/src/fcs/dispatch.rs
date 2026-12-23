@@ -484,45 +484,91 @@ fn unfolded(cond: &PreHirExpr, body: &[PreHirStmt]) -> PreHirExpr {
     cond.clone()
 }
 
+/// Where a name got its value from: the first name that had it, and whether a
+/// cast was on the way.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    name: &'a str,
+    is_cast: bool,
+}
+
+/// The variable `expr` has the low `bits` of, if it is one under casts that
+/// keep them.
+fn copied(expr: &PreHirExpr, bits: u32) -> Option<Source<'_>> {
+    match expr {
+        PreHirExpr::Var(name) => Some(Source {
+            name,
+            is_cast: false,
+        }),
+        PreHirExpr::Cast { ty, expr } if int_bits(ty).is_some_and(|wide| wide >= bits) => {
+            let inner = copied(expr, bits)?;
+            Some(Source {
+                is_cast: true,
+                ..inner
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Where each name of the dispatching block got its value from, when all it did
 /// was copy: comparisons of `x` and of a copy of `x` test one value.
-struct Copies<'a>(HashMap<&'a str, &'a str>);
+struct Copies<'a> {
+    bits: u32,
+    source: HashMap<&'a str, Source<'a>>,
+}
 
 impl<'a> Copies<'a> {
-    fn at_the_end_of(body: &'a [PreHirStmt]) -> Copies<'a> {
-        let mut source: HashMap<&str, &str> = HashMap::new();
+    /// The copies that agree in the low `bits`.
+    fn at_the_end_of(body: &'a [PreHirStmt], bits: u32) -> Copies<'a> {
+        let mut copies = Copies {
+            bits,
+            source: HashMap::new(),
+        };
         for stmt in body {
-            let Some((name, value)) = computed(stmt) else {
+            match computed(stmt) {
+                Some((name, value)) => copies.assign(name, value),
                 // It may write anything.
-                source.clear();
-                continue;
-            };
-            source.remove(name);
-            source.retain(|_, from| *from != name);
-            if let PreHirExpr::Var(from) = value
-                && from != name
-            {
-                let first = source.get(from.as_str()).copied().unwrap_or(from);
-                source.insert(name, first);
+                None => copies.source.clear(),
             }
         }
-        Copies(source)
+        copies
+    }
+
+    fn assign(&mut self, name: &'a str, value: &'a PreHirExpr) {
+        self.source.remove(name);
+        self.source.retain(|_, from| from.name != name);
+        let Some(from) = copied(value, self.bits).filter(|from| from.name != name) else {
+            return;
+        };
+        let first = self.source.get(from.name).copied().unwrap_or(Source {
+            is_cast: false,
+            ..from
+        });
+        let is_cast = first.is_cast || from.is_cast;
+        self.source.insert(name, Source { is_cast, ..first });
     }
 
     /// `base` by the first name that had its value.
     fn resolve(&self, base: PreHirExpr) -> PreHirExpr {
-        match base {
-            PreHirExpr::Var(name) => {
-                let from = self.0.get(name.as_str()).map(|from| from.to_string());
-                PreHirExpr::Var(from.unwrap_or(name))
-            }
-            PreHirExpr::Cast { ty, expr } if matches!(*expr, PreHirExpr::Var(_)) => {
-                PreHirExpr::Cast {
-                    ty,
-                    expr: Box::new(self.resolve(*expr)),
-                }
-            }
-            other => other,
+        let (PreHirExpr::Var(name), spelled) = (bare(&base), &base) else {
+            return base;
+        };
+        let Some(from) = self.source.get(name.as_str()) else {
+            return base;
+        };
+        let var = PreHirExpr::Var(from.name.to_string());
+        let ty = match spelled {
+            PreHirExpr::Cast { ty, .. } => ty.clone(),
+            _ if from.is_cast => NirType::Int {
+                bits: self.bits,
+                signed: false,
+            },
+            _ => return var,
+        };
+        PreHirExpr::Cast {
+            ty,
+            expr: Box::new(var),
         }
     }
 }
@@ -580,12 +626,9 @@ impl<'a> Tree<'a> {
         sent.iter().all(|(_, set)| !set.is_empty()).then_some(sent)
     }
 
-    fn sent_by_table(
-        &self,
-        b: usize,
-        selector: &PreHirExpr,
-        reach: &Values,
-    ) -> Option<Vec<(usize, Values)>> {
+    /// What is added to the compared value to give a table's `selector`, if it
+    /// is computed from that value.
+    fn table_offset(&self, selector: &PreHirExpr) -> Option<u64> {
         // An index is widened before it is scaled; a zero extension keeps the
         // value the comparison saw.
         let mut selector = selector;
@@ -596,18 +639,25 @@ impl<'a> Tree<'a> {
             selector = expr;
         }
         let (base, offset) = affine(selector, self.bits);
-        if *bare(&self.copies.resolve(base)) != *bare(&self.base) {
-            return None;
-        }
+        (*bare(&self.copies.resolve(base)) == *bare(&self.base)).then_some(offset)
+    }
+
+    fn sent_by_table(
+        &self,
+        b: usize,
+        selector: &PreHirExpr,
+        reach: &Values,
+    ) -> Option<Vec<(usize, Values)>> {
+        let offset = self.table_offset(selector)?;
         let table = self.from.tables.cases[b].as_ref()?;
         let mut left = reach.clone();
         let mut sent = Vec::new();
         for target in bits(table.targets()).filter(|&t| Some(t) != table.default) {
-            let mut set = Values::none(self.bits);
-            for (value, _) in table.values.iter().filter(|(_, to)| *to == target) {
+            let listed = table.values.iter().filter(|(_, to)| *to == target);
+            let set = listed.fold(Values::none(self.bits), |set, (value, _)| {
                 let one = (*value as u64).wrapping_sub(offset);
-                set = set.or(&Values::round(self.bits, one, 1));
-            }
+                set.or(&Values::round(self.bits, one, 1))
+            });
             left = left.and(&set.complement());
             sent.push((target, set.and(reach)));
         }
@@ -688,23 +738,17 @@ fn is_worth_a_switch(tree: &Tree, others: &[&(Way, Values)]) -> bool {
 }
 
 /// The tree of comparisons that starts at `b`.
-fn compared<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
+fn grown<'a>(from: Original<'a>, b: usize, cond: &PreHirExpr) -> Option<Tree<'a>> {
     let Term::Cond(t, f) = from.cfg.term(b) else {
-        return None;
-    };
-    let Some(HostTerm::Cond(cond, origin)) = &from.tables.terms[b] else {
         return None;
     };
     let body = &from.tables.bodies[b];
     let test = test_of(&unfolded(cond, body), from.widths)?;
-    if !only_computes(&test.base) {
-        return None;
-    }
     let sent = split(&Values::all(test.bits), &test.holds, (t, f));
-    if sent.iter().any(|(_, set)| set.is_empty()) {
+    if !only_computes(&test.base) || sent.iter().any(|(_, set)| set.is_empty()) {
         return None;
     }
-    let copies = Copies::at_the_end_of(body);
+    let copies = Copies::at_the_end_of(body, test.bits);
     let mut tree = Tree {
         from,
         base: copies.resolve(test.base),
@@ -716,31 +760,34 @@ fn compared<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
         listed: 0,
     };
     tree.grow(b, sent);
+    Some(tree)
+}
+
+/// The `switch` the comparisons from block `b` on make.
+fn compared<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
+    let Some(HostTerm::Cond(cond, origin)) = &from.tables.terms[b] else {
+        return None;
+    };
+    let tree = grown(from, b, cond)?;
     let groups = tree.grouped();
     let default = (0..groups.len()).max_by_key(|&i| (groups[i].1.len(), std::cmp::Reverse(i)))?;
     let others: Vec<_> = (0..groups.len()).filter(|&i| i != default).collect();
-    if !is_worth_a_switch(
-        &tree,
-        &others.iter().map(|&i| &groups[i]).collect::<Vec<_>>(),
-    ) {
+    let listed: Vec<_> = others.iter().map(|&i| &groups[i]).collect();
+    if !is_worth_a_switch(&tree, &listed) {
         return None;
     }
-    let mut choices = Vec::new();
-    for (i, (way, set)) in groups.iter().enumerate() {
+    let choices = groups.iter().enumerate().map(|(i, (way, set))| {
         let values = match i == default {
             true => Some(Vec::new()),
             false => set.iter().map(|v| tree.printed(v)).collect(),
         };
-        choices.push(Choice {
-            way: *way,
-            values: values?,
-        });
-    }
+        values.map(|values| Choice { way: *way, values })
+    });
     Some(Dispatch {
+        choices: choices.collect::<Option<_>>()?,
         folded: tree.folded,
         selector: tree.base,
         origin: *origin,
-        choices,
         default: Some(default),
     })
 }
@@ -943,7 +990,7 @@ mod tests {
             rhs,
             origin: StmtOrigin::NONE,
         };
-        let copied = |body: &[PreHirStmt], name| Copies::at_the_end_of(body).resolve(var(name));
+        let copied = |body: &[PreHirStmt], name| Copies::at_the_end_of(body, 32).resolve(var(name));
         let mut body = vec![assign("a", var("x")), assign("b", var("a"))];
         assert_eq!(copied(&body, "b"), var("x"));
         body.push(assign("a", PreHirExpr::Const(1, u32_ty())));

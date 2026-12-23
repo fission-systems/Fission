@@ -63,6 +63,31 @@ fn compared(op: Op, (a, b): (u64, u64), bits: u32) -> Option<bool> {
     })
 }
 
+/// A value of which only the low `known` bits are.
+#[derive(Clone, Copy)]
+struct Part {
+    value: u64,
+    known: u32,
+}
+
+impl Part {
+    fn whole(value: u64) -> Part {
+        Part { value, known: 64 }
+    }
+
+    /// The value, when its low `bits` say it all.
+    fn low(self, bits: u32) -> Option<u64> {
+        (self.known >= bits).then_some(self.value)
+    }
+
+    fn cast(self, (bits, signed): (u32, bool)) -> Part {
+        match self.low(bits) {
+            Some(value) => Part::whole(extended(value, (bits, signed))),
+            None => self,
+        }
+    }
+}
+
 /// An evaluation with the selector fixed.
 struct Machine<'a> {
     widths: &'a Widths,
@@ -71,60 +96,75 @@ struct Machine<'a> {
     /// The selector was assigned on the way: reading it gives what it holds now.
     is_past: bool,
     /// What each variable assigned on the way holds, if that is known.
-    known: HashMap<&'a str, Option<u64>>,
+    known: HashMap<&'a str, Option<Part>>,
 }
 
 impl<'a> Machine<'a> {
-    /// `expr` is the selector, up to the sign of the cast around it.
-    fn is_selector(&self, expr: &PreHirExpr) -> bool {
-        if expr == self.selector {
-            return true;
+    /// What reading `expr` gives because the selector is fixed: `expr` is the
+    /// selector up to the sign of the cast around it, or the `x` of `(uint)x`,
+    /// of which that cast says the low bits only.
+    fn fixed(&self, expr: &PreHirExpr) -> Option<Part> {
+        if self.is_past {
+            return None;
         }
-        let PreHirExpr::Cast { ty, expr: inner } = expr else {
-            return false;
+        let same_width = |a: &NirType, b: &NirType| {
+            width(a).map(|(bits, _)| bits) == width(b).map(|(bits, _)| bits)
         };
-        let bits = width(ty).map(|(bits, _)| bits);
-        match self.selector {
-            PreHirExpr::Cast { ty, expr: same } => {
-                width(ty).map(|(bits, _)| bits) == bits && inner == same
+        let is_selector = match (expr, self.selector) {
+            _ if expr == self.selector => true,
+            (PreHirExpr::Var(_), PreHirExpr::Cast { ty, expr: same }) if **same == *expr => {
+                let (known, _) = width(ty)?;
+                return Some(Part {
+                    value: self.value,
+                    known,
+                });
             }
-            other => inner.as_ref() == other && width(&expr_type(other)).map(|(b, _)| b) == bits,
-        }
+            (
+                PreHirExpr::Cast { ty, expr },
+                PreHirExpr::Cast {
+                    ty: own,
+                    expr: same,
+                },
+            ) => same_width(ty, own) && expr == same,
+            (PreHirExpr::Cast { ty, expr }, other) => {
+                **expr == *other && same_width(ty, &expr_type(other))
+            }
+            _ => false,
+        };
+        let value = || match width(&expr_type(expr)) {
+            Some(as_type) => extended(self.value, as_type),
+            None => self.value,
+        };
+        is_selector.then(|| Part::whole(value()))
     }
 
-    /// `expr` as an operand `bits` wide. A name has no width of its own here:
-    /// next to something as wide as the selector `(uint)x`, `x` is that value.
-    fn operand(&self, expr: &PreHirExpr, bits: Option<u32>) -> Option<u64> {
-        if let (PreHirExpr::Var(_), PreHirExpr::Cast { ty, expr: same }) = (expr, self.selector)
-            && let Some((selected, _)) = width(ty)
-            && **same == *expr
-            && bits == Some(selected)
-            && !self.is_past
-        {
-            return Some(extended(self.value, (selected, false)));
-        }
-        self.eval(expr)
-    }
-
-    fn eval(&self, expr: &PreHirExpr) -> Option<u64> {
-        if !self.is_past && self.is_selector(expr) {
-            return Some(match width(&expr_type(expr)) {
-                Some(as_type) => extended(self.value, as_type),
-                None => self.value,
-            });
+    fn eval(&self, expr: &PreHirExpr) -> Option<Part> {
+        if let Some(fixed) = self.fixed(expr) {
+            return Some(fixed);
         }
         match expr {
-            PreHirExpr::Const(value, _) => Some(*value as u64),
+            PreHirExpr::Const(value, _) => Some(Part::whole(*value as u64)),
             PreHirExpr::Var(name) => *self.known.get(name.as_str())?,
-            PreHirExpr::Cast { ty, expr } => Some(extended(self.eval(expr)?, width(ty)?)),
+            PreHirExpr::Cast { ty, expr } => Some(self.eval(expr)?.cast(width(ty)?)),
             PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr,
                 ..
-            } => Some(u64::from(self.eval(expr)? == 0)),
-            PreHirExpr::Binary { op, lhs, rhs, ty } => self.binary(*op, lhs, rhs, ty),
+            } => Some(Part::whole(u64::from(!self.holds(expr)?))),
+            PreHirExpr::Binary { op, lhs, rhs, ty } => match op {
+                Op::Add | Op::Sub | Op::And | Op::Or => {
+                    let value = self.arithmetic(*op, lhs, rhs)?;
+                    Some(width(ty).map_or(value, |as_type| value.cast(as_type)))
+                }
+                _ => Some(Part::whole(u64::from(self.test(*op, lhs, rhs)?))),
+            },
             _ => None,
         }
+    }
+
+    /// Whether `cond` is not zero.
+    fn holds(&self, cond: &PreHirExpr) -> Option<bool> {
+        Some(self.eval(cond)?.low(64)? != 0)
     }
 
     /// The bits of what a comparison compares, when it says them.
@@ -139,33 +179,29 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn binary(&self, op: Op, lhs: &PreHirExpr, rhs: &PreHirExpr, ty: &NirType) -> Option<u64> {
-        let as_type = width(ty);
-        if let Op::Add | Op::Sub | Op::And | Op::Or = op {
-            let bits = as_type.map(|(bits, _)| bits);
-            let (a, b) = (self.operand(lhs, bits)?, self.operand(rhs, bits)?);
-            let value = match op {
-                Op::Add => a.wrapping_add(b),
-                Op::Sub => a.wrapping_sub(b),
-                Op::And => a & b,
-                _ => a | b,
-            };
-            return Some(as_type.map_or(value, |as_type| extended(value, as_type)));
-        }
+    /// The low bits of a result need no more than those of the operands.
+    fn arithmetic(&self, op: Op, lhs: &PreHirExpr, rhs: &PreHirExpr) -> Option<Part> {
+        let (a, b) = (self.eval(lhs)?, self.eval(rhs)?);
+        let value = match op {
+            Op::Add => a.value.wrapping_add(b.value),
+            Op::Sub => a.value.wrapping_sub(b.value),
+            Op::And => a.value & b.value,
+            _ => a.value | b.value,
+        };
+        Some(Part {
+            value,
+            known: a.known.min(b.known),
+        })
+    }
+
+    fn test(&self, op: Op, lhs: &PreHirExpr, rhs: &PreHirExpr) -> Option<bool> {
         if let Op::LogicalAnd | Op::LogicalOr = op {
-            let (a, b) = (self.eval(lhs)? != 0, self.eval(rhs)? != 0);
-            return Some(u64::from(if op == Op::LogicalAnd {
-                a && b
-            } else {
-                a || b
-            }));
+            let (a, b) = (self.holds(lhs)?, self.holds(rhs)?);
+            return Some(if op == Op::LogicalAnd { a && b } else { a || b });
         }
         let bits = self.bits_compared(lhs, rhs)?;
-        let (a, b) = (
-            self.operand(lhs, Some(bits))?,
-            self.operand(rhs, Some(bits))?,
-        );
-        compared(op, (a, b), bits).map(u64::from)
+        let sides = (self.eval(lhs)?.low(bits)?, self.eval(rhs)?.low(bits)?);
+        compared(op, sides, bits)
     }
 
     /// Run one statement. `None` when it is not an assignment to a variable.
@@ -185,7 +221,7 @@ impl<'a> Machine<'a> {
     }
 }
 
-/// Where a value leaves the dispatch.
+/// Where a value leaves a block, and in the end the dispatch.
 #[derive(Debug, PartialEq, Eq)]
 enum Exit {
     By(usize, usize),
@@ -227,9 +263,9 @@ impl<'a> DispatchCheck<'a> {
         Ok(region.split_off(1))
     }
 
-    /// Follow `value` until it leaves.
-    fn exit_of(&self, selector: &'a PreHirExpr, value: u64) -> Option<Exit> {
-        let tables = self.from.tables;
+    /// The machine at the end of the dispatching block: `value` is what the
+    /// selector holds there.
+    fn dispatching(&self, selector: &'a PreHirExpr, value: u64) -> Machine<'a> {
         let mut machine = Machine {
             widths: self.from.widths,
             selector,
@@ -237,34 +273,42 @@ impl<'a> DispatchCheck<'a> {
             is_past: false,
             known: HashMap::new(),
         };
-        let mut b = self.root;
-        for stmt in &tables.bodies[b] {
-            // The value is what the selector holds at the end of this block.
+        for stmt in &self.from.tables.bodies[self.root] {
             if machine.step(stmt).is_none() || machine.is_past {
                 machine.is_past = false;
                 machine.known.clear();
             }
         }
-        loop {
-            let to = match (self.from.cfg.term(b), tables.terms[b].as_ref()?) {
-                (Term::Cond(t, f), HostTerm::Cond(cond, _)) => match machine.eval(cond)? {
-                    0 => f,
-                    _ => t,
-                },
-                (Term::Switch(_), HostTerm::Switch(expr, _)) => {
-                    let index = machine.eval(expr)?;
-                    match looked_up(tables.cases[b].as_ref()?, index as i64) {
-                        Some(to) => to,
-                        None => return Some(Exit::Never),
-                    }
-                }
-                _ => return None,
-            };
-            if !self.is_folded((b, to)) {
-                return Some(Exit::By(b, to));
+        machine
+    }
+
+    /// Where control leaves block `b`, or `None` when that cannot be told.
+    fn exit_of_block(&self, b: usize, machine: &Machine) -> Option<Exit> {
+        let tables = self.from.tables;
+        match (self.from.cfg.term(b), tables.terms[b].as_ref()?) {
+            (Term::Cond(t, f), HostTerm::Cond(cond, _)) => {
+                Some(Exit::By(b, if machine.holds(cond)? { t } else { f }))
             }
-            b = to;
-            for stmt in &tables.bodies[b] {
+            (Term::Switch(_), HostTerm::Switch(expr, _)) => {
+                let index = machine.eval(expr)?.low(64)?;
+                let to = looked_up(tables.cases[b].as_ref()?, index as i64);
+                Some(to.map_or(Exit::Never, |to| Exit::By(b, to)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Follow `value` until it leaves.
+    fn exit_of(&self, selector: &'a PreHirExpr, value: u64) -> Option<Exit> {
+        let mut machine = self.dispatching(selector, value);
+        let mut b = self.root;
+        loop {
+            let exit = self.exit_of_block(b, &machine)?;
+            match exit {
+                Exit::By(_, to) if self.is_folded((b, to)) => b = to,
+                _ => return Some(exit),
+            }
+            for stmt in &self.from.tables.bodies[b] {
                 machine.step(stmt)?;
             }
         }

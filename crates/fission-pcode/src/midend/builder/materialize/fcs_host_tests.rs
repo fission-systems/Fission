@@ -237,86 +237,90 @@ fn loaded(address: u64) -> u64 {
 /// What every call returns, in the p-code and in the emitted body.
 pub(super) const CALL_RESULT: u64 = 0x1234_5678;
 
-/// What the original p-code returns in `rax` for `rcx = arg`.
-fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
-    let mut regs: BTreeMap<u64, u64> = BTreeMap::from([(carrier, arg)]);
-    let mut uniq: BTreeMap<u64, u64> = BTreeMap::new();
-    let value = |v: &Varnode, regs: &BTreeMap<u64, u64>, uniq: &BTreeMap<u64, u64>| {
-        let whole = if v.is_constant {
-            v.constant_val as u64
-        } else if v.space_id == RUST_SLEIGH_REGISTER_SPACE_ID {
-            regs[&v.offset]
+/// The state of a run of the original p-code.
+struct PcodeRun {
+    registers: BTreeMap<u64, u64>,
+    temporaries: BTreeMap<u64, u64>,
+}
+
+impl PcodeRun {
+    fn read(&self, from: &Varnode) -> u64 {
+        let whole = if from.is_constant {
+            from.constant_val as u64
+        } else if is_register_space_id(from.space_id) {
+            self.registers[&from.offset]
         } else {
-            uniq[&v.offset]
+            self.temporaries[&from.offset]
         };
-        whole & low_bytes(v.size)
-    };
-    let write = |to: &Varnode, r: u64, regs: &mut BTreeMap<u64, u64>| {
+        whole & low_bytes(from.size)
+    }
+
+    fn write(&mut self, to: &Varnode, value: u64) {
         let written = low_bytes(to.size);
-        let kept = regs.get(&to.offset).copied().unwrap_or(0) & !written;
-        regs.insert(to.offset, kept | (r & written));
-    };
-    let mut at = 0usize;
-    loop {
-        let blk = &pcode.blocks[at];
-        let mut next = blk.successors.first().map(|s| *s as usize);
-        for o in &blk.ops {
-            match o.opcode {
-                PcodeOpcode::IntEqual | PcodeOpcode::IntNotEqual | PcodeOpcode::IntSLess => {
-                    let [l, r] = [0, 1].map(|input| value(&o.inputs[input], &regs, &uniq));
-                    let r = u64::from(match o.opcode {
-                        PcodeOpcode::IntEqual => l == r,
-                        PcodeOpcode::IntNotEqual => l != r,
-                        _ => signed(l, o.inputs[0].size) < signed(r, o.inputs[0].size),
-                    });
-                    let to = o.output.as_ref().unwrap();
-                    match is_register_space_id(to.space_id) {
-                        true => write(to, r, &mut regs),
-                        false => drop(uniq.insert(to.offset, r)),
-                    }
+        let space = match is_register_space_id(to.space_id) {
+            true => &mut self.registers,
+            false => &mut self.temporaries,
+        };
+        let kept = space.get(&to.offset).copied().unwrap_or(0) & !written;
+        space.insert(to.offset, kept | (value & written));
+    }
+
+    /// The value an operation gives its output.
+    fn computed(&self, op: &PcodeOp) -> u64 {
+        let input = |index: usize| self.read(&op.inputs[index]);
+        let ordered = |index: usize| signed(input(index), op.inputs[index].size);
+        match op.opcode {
+            PcodeOpcode::IntEqual => u64::from(input(0) == input(1)),
+            PcodeOpcode::IntNotEqual => u64::from(input(0) != input(1)),
+            PcodeOpcode::IntSLess => u64::from(ordered(0) < ordered(1)),
+            PcodeOpcode::IntAnd => input(0) & input(1),
+            PcodeOpcode::IntAdd => input(0).wrapping_add(input(1)),
+            PcodeOpcode::Copy | PcodeOpcode::IntZExt => input(0),
+            PcodeOpcode::Load => loaded(input(1)),
+            other => panic!("fixture uses no {other:?}"),
+        }
+    }
+
+    /// Run a block: the address it jumps to, if it does.
+    fn run(&mut self, block: &crate::PcodeBasicBlock) -> Option<u64> {
+        for op in &block.ops {
+            match op.opcode {
+                PcodeOpcode::Return => return None,
+                PcodeOpcode::Call => drop(self.registers.insert(0, CALL_RESULT)),
+                PcodeOpcode::CBranch if self.read(&op.inputs[1]) == 0 => {}
+                PcodeOpcode::CBranch | PcodeOpcode::Branch => {
+                    return Some(op.inputs[0].constant_val as u64);
                 }
-                PcodeOpcode::IntAnd => {
-                    let [l, r] = [0, 1].map(|input| value(&o.inputs[input], &regs, &uniq));
-                    uniq.insert(o.output.as_ref().unwrap().offset, l & r);
+                _ => {
+                    let value = self.computed(op);
+                    self.write(op.output.as_ref().unwrap(), value);
                 }
-                PcodeOpcode::IntAdd => {
-                    let r = value(&o.inputs[0], &regs, &uniq).wrapping_add(value(
-                        &o.inputs[1],
-                        &regs,
-                        &uniq,
-                    ));
-                    write(o.output.as_ref().unwrap(), r, &mut regs);
-                }
-                PcodeOpcode::Copy | PcodeOpcode::IntZExt => {
-                    let r = value(&o.inputs[0], &regs, &uniq);
-                    write(o.output.as_ref().unwrap(), r, &mut regs);
-                }
-                PcodeOpcode::Load => {
-                    let to = o.output.as_ref().unwrap();
-                    let r = loaded(value(&o.inputs[1], &regs, &uniq)) & low_bytes(to.size);
-                    match is_register_space_id(to.space_id) {
-                        true => write(to, r, &mut regs),
-                        false => drop(uniq.insert(to.offset, r)),
-                    }
-                }
-                PcodeOpcode::Call => {
-                    regs.insert(0, CALL_RESULT);
-                }
-                PcodeOpcode::CBranch => {
-                    let taken = value(&o.inputs[1], &regs, &uniq) != 0;
-                    let target = o.inputs[0].constant_val as u64;
-                    let to = pcode.blocks.iter().position(|b| b.start_address == target);
-                    next = if taken { to } else { Some(at + 1) };
-                }
-                PcodeOpcode::Branch => {
-                    let target = o.inputs[0].constant_val as u64;
-                    next = pcode.blocks.iter().position(|b| b.start_address == target);
-                }
-                PcodeOpcode::Return => return regs[&0],
-                other => panic!("fixture uses no {other:?}"),
             }
         }
-        at = next.expect("a block that does not return has a successor");
+        None
+    }
+}
+
+/// What the original p-code returns in `rax` for `rcx = arg`.
+fn pcode_result(pcode: &PcodeFunction, carrier: u64, arg: u64) -> u64 {
+    let mut run = PcodeRun {
+        registers: BTreeMap::from([(carrier, arg)]),
+        temporaries: BTreeMap::new(),
+    };
+    let returns = |op: &PcodeOp| op.opcode == PcodeOpcode::Return;
+    let mut at = 0usize;
+    loop {
+        let block = &pcode.blocks[at];
+        let target = run.run(block);
+        if target.is_none() && block.ops.iter().any(returns) {
+            return run.registers[&0];
+        }
+        at = match target {
+            Some(target) => (pcode.blocks.iter())
+                .position(|block| block.start_address == target)
+                .expect("a jump goes to a block"),
+            None => at + 1,
+        };
     }
 }
 
@@ -344,28 +348,6 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
             expr,
             ..
         } => u64::from(eval(expr, vars) == 0),
-        PreHirExpr::Binary {
-            op: PreHirBinaryOp::Eq,
-            lhs,
-            rhs,
-            ..
-        } => u64::from(eval(lhs, vars) == eval(rhs, vars)),
-        PreHirExpr::Binary {
-            op: PreHirBinaryOp::Ne,
-            lhs,
-            rhs,
-            ..
-        } => u64::from(eval(lhs, vars) != eval(rhs, vars)),
-        PreHirExpr::Binary {
-            op: op @ (PreHirBinaryOp::SLt | PreHirBinaryOp::SLe),
-            lhs,
-            rhs,
-            ..
-        } => {
-            // The fixtures order 32-bit values only.
-            let [l, r] = [lhs, rhs].map(|side| signed(eval(side, vars) & 0xffff_ffff, 4));
-            u64::from(l < r || (l == r && *op == PreHirBinaryOp::SLe))
-        }
         PreHirExpr::Call { .. } => CALL_RESULT,
         PreHirExpr::Load {
             ptr,
@@ -373,37 +355,44 @@ fn eval(e: &PreHirExpr, vars: &BTreeMap<String, u64>) -> u64 {
         } => loaded(eval(ptr, vars)) & low_bytes(bits / 8),
         PreHirExpr::PtrOffset { base, offset } => eval(base, vars).wrapping_add_signed(*offset),
         PreHirExpr::Binary { op, lhs, rhs, ty } => {
-            let (l, r) = (eval(lhs, vars), eval(rhs, vars));
-            match op {
-                PreHirBinaryOp::Add => {
-                    let bits = match ty {
-                        NirType::Int { bits, .. } => *bits,
-                        other => panic!("fixture sum of type {other:?}"),
-                    };
-                    l.wrapping_add(r) & low_bytes(bits / 8)
-                }
-                PreHirBinaryOp::LogicalOr => u64::from(l != 0 || r != 0),
-                PreHirBinaryOp::LogicalAnd => u64::from(l != 0 && r != 0),
-                PreHirBinaryOp::Or => l | r,
-                PreHirBinaryOp::And => l & r,
-                PreHirBinaryOp::Shl => l << r,
-                PreHirBinaryOp::Shr => l >> r,
-                other => panic!("fixture operator {other:?}"),
-            }
+            binary((*op, ty), eval(lhs, vars), eval(rhs, vars))
         }
         PreHirExpr::Select {
             cond,
             then_expr,
             else_expr,
             ..
-        } => {
-            if eval(cond, vars) != 0 {
-                eval(then_expr, vars)
-            } else {
-                eval(else_expr, vars)
-            }
-        }
+        } => match eval(cond, vars) {
+            0 => eval(else_expr, vars),
+            _ => eval(then_expr, vars),
+        },
         other => panic!("fixture expression {other:?}"),
+    }
+}
+
+fn binary((op, ty): (PreHirBinaryOp, &NirType), l: u64, r: u64) -> u64 {
+    // The fixtures order 32-bit values only.
+    let ordered = || (signed(l, 4), signed(r, 4));
+    let holds = match op {
+        PreHirBinaryOp::Eq => l == r,
+        PreHirBinaryOp::Ne => l != r,
+        PreHirBinaryOp::SLt => ordered().0 < ordered().1,
+        PreHirBinaryOp::SLe => ordered().0 <= ordered().1,
+        PreHirBinaryOp::LogicalOr => l != 0 || r != 0,
+        PreHirBinaryOp::LogicalAnd => l != 0 && r != 0,
+        _ => return arithmetic((op, ty), l, r),
+    };
+    u64::from(holds)
+}
+
+fn arithmetic((op, ty): (PreHirBinaryOp, &NirType), l: u64, r: u64) -> u64 {
+    match (op, ty) {
+        (PreHirBinaryOp::Add, NirType::Int { bits, .. }) => l.wrapping_add(r) & low_bytes(bits / 8),
+        (PreHirBinaryOp::Or, _) => l | r,
+        (PreHirBinaryOp::And, _) => l & r,
+        (PreHirBinaryOp::Shl, _) => l << r,
+        (PreHirBinaryOp::Shr, _) => l >> r,
+        other => panic!("fixture operator {other:?}"),
     }
 }
 
@@ -425,19 +414,32 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
             Flow::Done
         }
         PreHirStmt::Block(inner) => exec(inner, vars, fuel),
+        PreHirStmt::If { .. } | PreHirStmt::Switch { .. } => exec(taken(stmt, vars), vars, fuel),
+        PreHirStmt::While { cond, body, .. } => match eval(cond, vars) {
+            0 => Flow::Done,
+            _ => repeat(cond, body, (vars, fuel)),
+        },
+        PreHirStmt::DoWhile { cond, body, .. } => repeat(cond, body, (vars, fuel)),
+        PreHirStmt::Break => Flow::Break,
+        PreHirStmt::Continue => Flow::Continue,
+        PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
+        PreHirStmt::Return(Some(e), _) => Flow::Ret(eval(e, vars)),
+        other => panic!("fixture statement {other:?}"),
+    }
+}
+
+/// The statements an `if` or a `switch` chooses.
+fn taken<'s>(stmt: &'s PreHirStmt, vars: &BTreeMap<String, u64>) -> &'s [PreHirStmt] {
+    match stmt {
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
             ..
-        } => {
-            let body = if eval(cond, vars) != 0 {
-                then_body
-            } else {
-                else_body
-            };
-            exec(body, vars, fuel)
-        }
+        } => match eval(cond, vars) {
+            0 => else_body,
+            _ => then_body,
+        },
         PreHirStmt::Switch {
             expr,
             cases,
@@ -445,32 +447,26 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
             ..
         } => {
             // The fixtures switch on 32-bit values only.
-            let value = signed(eval(expr, vars) & 0xffff_ffff, 4);
+            let value = signed(eval(expr, vars), 4);
             let taken = cases.iter().find(|case| case.values.contains(&value));
-            exec(taken.map_or(default, |case| &case.body), vars, fuel)
+            taken.map_or(default, |case| &case.body)
         }
-        PreHirStmt::While { cond, body, .. } => {
-            while eval(cond, vars) != 0 {
-                match exec(body, vars, fuel) {
-                    Flow::Done | Flow::Continue => {}
-                    Flow::Break => break,
-                    leaves => return leaves,
-                }
-            }
-            Flow::Done
+        other => panic!("{other:?} chooses nothing"),
+    }
+}
+
+/// `do body while (cond);`.
+fn repeat(
+    cond: &PreHirExpr,
+    body: &[PreHirStmt],
+    (vars, fuel): (&mut BTreeMap<String, u64>, &mut u32),
+) -> Flow {
+    loop {
+        match exec(body, vars, fuel) {
+            Flow::Done | Flow::Continue if eval(cond, vars) != 0 => {}
+            Flow::Done | Flow::Continue | Flow::Break => return Flow::Done,
+            leaves => return leaves,
         }
-        PreHirStmt::DoWhile { cond, body, .. } => loop {
-            match exec(body, vars, fuel) {
-                Flow::Done | Flow::Continue if eval(cond, vars) != 0 => {}
-                Flow::Done | Flow::Continue | Flow::Break => return Flow::Done,
-                leaves => return leaves,
-            }
-        },
-        PreHirStmt::Break => Flow::Break,
-        PreHirStmt::Continue => Flow::Continue,
-        PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
-        PreHirStmt::Return(Some(e), _) => Flow::Ret(eval(e, vars)),
-        other => panic!("fixture statement {other:?}"),
     }
 }
 

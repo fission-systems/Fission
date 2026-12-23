@@ -568,49 +568,63 @@ fn next(rng: &mut u64) -> u64 {
     *rng >> 33
 }
 
-/// Random forward-only blocks, most of them comparisons of `x`; with `chain`,
-/// one of them is what every comparison is tried in front of.
-fn random_blocks(rng: &mut u64, n: usize, chain: bool) -> Vec<B> {
-    const OPS: [Op; 10] = [
-        Op::Eq,
-        Op::Eq,
-        Op::Ne,
-        Op::Eq,
-        Op::Lt,
-        Op::Le,
-        Op::Gt,
-        Op::SLt,
-        Op::SGt,
-        Op::SGe,
-    ];
+const OPS: [Op; 10] = [
+    Op::Eq,
+    Op::Eq,
+    Op::Ne,
+    Op::Eq,
+    Op::Lt,
+    Op::Le,
+    Op::Gt,
+    Op::SLt,
+    Op::SGt,
+    Op::SGe,
+];
+
+fn pick<T: Copy>(rng: &mut u64, from: &[T]) -> T {
+    from[next(rng) as usize % from.len()]
+}
+
+/// A random comparison: operator, addend and constant.
+fn random_test(rng: &mut u64) -> (Op, i64, i64) {
+    let k = pick(rng, &[0, 1, 2, 3, 5, 8, -1, -2]);
+    (pick(rng, &OPS), pick(rng, &[0, 0, 0, -2, 3]), k)
+}
+
+/// Random forward-only blocks, most of them comparisons of `x`.
+fn random_blocks(rng: &mut u64, n: usize) -> Vec<B> {
     let mut one = |b: usize| {
-        let mut pick = |from: usize| from + next(rng) as usize % (n - from);
-        if b + 1 == n {
+        let later: Vec<usize> = (b + 1..n).collect();
+        if later.is_empty() {
             return B::Ret;
         }
-        let (t, f) = (pick(b + 1), pick(b + 1));
-        let k = [0, 1, 2, 3, 5, 8, -1, -2][pick(0) * 5 % 8] + pick(0) as i64;
-        let op = OPS[(pick(0) * 7 + pick(0)) % 10];
-        let add = [0, 0, 0, -2, 3][pick(0) % 5];
-        match pick(0) * 3 % 10 {
-            // Two arms and the exit close a chain, most of whose tests are of
-            // single values.
-            _ if chain && b + 3 < n => {
-                let one = if pick(0) == 0 { op } else { Op::Eq };
-                let arm = if b + 4 == n {
-                    n - 2
-                } else {
-                    n - 3 + pick(0) % 2
-                };
-                B::Test(one, 0, k + b as i64, arm, b + 1)
-            }
-            _ if chain => B::Do(n - 1),
+        let (t, f) = (pick(rng, &later), pick(rng, &later));
+        let (op, add, k) = random_test(rng);
+        match next(rng) % 10 {
             0 | 1 => B::Do(t),
             _ if t == f => B::Do(t),
             2 => B::Busy(op, k, t, f),
-            3 if b + 3 < n => B::Table(k, vec![t, f, pick(b + 1)], Some(f)),
+            3 if later.len() > 2 => B::Table(k, vec![t, f, pick(rng, &later)], Some(f)),
             4 | 5 => B::Named(op, add, k, t, f),
             _ => B::Test(op, add, k, t, f),
+        }
+    };
+    (0..n).map(&mut one).collect()
+}
+
+/// A random chain, most of whose tests are of single values. Two arms and the
+/// exit close it.
+fn random_chain(rng: &mut u64, n: usize) -> Vec<B> {
+    let arms = [n - 3, n - 2];
+    let mut one = |b: usize| match n - b {
+        1 => B::Ret,
+        2 | 3 => B::Do(n - 1),
+        left => {
+            let (op, _, k) = random_test(rng);
+            let op = pick(rng, &[Op::Eq, Op::Eq, Op::Eq, Op::Eq, op]);
+            // The last test goes on to the first arm.
+            let arm = if left == 4 { n - 2 } else { pick(rng, &arms) };
+            B::Test(op, 0, k + b as i64, arm, b + 1)
         }
     };
     (0..n).map(&mut one).collect()
@@ -635,7 +649,10 @@ fn random_dispatches_go_where_the_blocks_do() {
     let mut rng = 0x7b1d_33c0_5e2f_9a41u64;
     let (mut graphs, mut with_switch, mut labels, mut declined) = (0, 0, 0, 0);
     while graphs < 600 {
-        let blocks = random_blocks(&mut rng, 7, graphs % 6 == 0);
+        let blocks = match graphs % 6 {
+            0 => random_chain(&mut rng, 7),
+            _ => random_blocks(&mut rng, 7),
+        };
         if !is_admitted(&blocks) {
             continue;
         }
@@ -788,5 +805,70 @@ fn a_selector_written_on_the_way_is_not_the_same_selector() {
     let good = rewrite(self::fixture().original()).unwrap();
     assert!(check_view(fixture.original(), &good).is_err());
     let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+}
+
+fn cast(bits: u32, expr: PreHirExpr) -> PreHirExpr {
+    let signed = false;
+    PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed },
+        expr: Box::new(expr),
+    }
+}
+
+/// `x == 1`, `x == 2`, `x == 5`, each block comparing a copy of its own as the
+/// builder makes them: `w = (ulong)x; t = (uint)(uint)w;`.
+fn copying_fixture() -> Fixture {
+    let mut fixture = fixture();
+    let copy = |name: &str| assign(name, cast(32, cast(32, var("w"))));
+    let compared = |name: &str, k| {
+        Some(HostTerm::Cond(
+            test_name(name, (Op::Eq, 0, k)),
+            StmtOrigin::NONE,
+        ))
+    };
+    fixture.tables.bodies[0] = vec![assign("w", cast(64, var("x"))), copy("t0")];
+    fixture.tables.bodies[1] = vec![copy("t1")];
+    fixture.tables.bodies[2] = vec![copy("t2")];
+    for (b, k) in [1, 2, 5].into_iter().enumerate() {
+        fixture.tables.terms[b] = compared(&format!("t{b}"), k);
+    }
+    fixture
+}
+
+#[test]
+fn copies_of_one_value_at_the_width_compared_are_one_selector() {
+    let fixture = copying_fixture();
+    let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(view.blocks, [0, 3, 4, 5]);
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+}
+
+/// The third block compares all 64 bits of `w`, which the first two do not
+/// look at.
+#[test]
+fn a_comparison_of_more_bits_is_not_of_the_same_value() {
+    let mut good = rewrite(copying_fixture().original()).unwrap();
+    let mut fixture = copying_fixture();
+    fixture.tables.bodies[0][0] = assign("w", var("x"));
+    good.tables.bodies[0].clone_from(&fixture.tables.bodies[0]);
+    let five = PreHirExpr::Const(
+        5,
+        NirType::Int {
+            bits: 64,
+            signed: false,
+        },
+    );
+    let wide = PreHirExpr::Binary {
+        op: Op::Eq,
+        lhs: Box::new(var("w")),
+        rhs: Box::new(five),
+        ty: NirType::Bool,
+    };
+    fixture.tables.terms[2] = Some(HostTerm::Cond(wide, StmtOrigin::NONE));
+    let e = check_view(fixture.original(), &good).expect_err("64 bits");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+    let view = rewrite(fixture.original()).unwrap();
+    assert!(view.blocks.contains(&2));
     assert_eq!(check_view(fixture.original(), &view), Ok(()));
 }

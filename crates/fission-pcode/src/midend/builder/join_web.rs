@@ -1444,13 +1444,6 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
         labels: HashMap<String, usize>,
         names: &'n [String],
     }
-    /// Where a loop goes from its test: `while (1)` is left by a jump only.
-    fn after_test(cond: &PreHirExpr, body: usize, next: usize) -> Vec<usize> {
-        match cond {
-            PreHirExpr::Const(value, _) if *value != 0 => vec![body],
-            _ => vec![body, next],
-        }
-    }
     impl Cfg<'_> {
         fn mask(&self, exprs: &[&PreHirExpr]) -> u64 {
             let mut vars = HashSet::default();
@@ -1659,18 +1652,31 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
             }
         }
     }
-    let mut reached = vec![false; cfg.nodes.len()];
-    let mut stack = vec![entry];
-    while let Some(node) = stack.pop() {
-        if std::mem::replace(&mut reached[node], true) {
-            continue;
-        }
-        stack.extend(cfg.nodes[node].succs.iter().copied());
-    }
+    let reached = reached_from(entry, cfg.nodes.len(), |node| &cfg.nodes[node].succs);
     cfg.nodes
         .iter()
         .enumerate()
         .any(|(index, node)| reached[index] && node.reads & !assigned_in[index] != 0)
+}
+
+/// Where a loop goes from its test: `while (1)` is left by a jump only.
+fn after_test(cond: &PreHirExpr, body: usize, next: usize) -> Vec<usize> {
+    match cond {
+        PreHirExpr::Const(value, _) if *value != 0 => vec![body],
+        _ => vec![body, next],
+    }
+}
+
+/// Which of `count` nodes `entry` leads to.
+fn reached_from<'c>(entry: usize, count: usize, succs: impl Fn(usize) -> &'c [usize]) -> Vec<bool> {
+    let mut reached = vec![false; count];
+    let mut stack = vec![entry];
+    while let Some(node) = stack.pop() {
+        if !std::mem::replace(&mut reached[node], true) {
+            stack.extend(succs(node));
+        }
+    }
+    reached
 }
 
 /// The work a rebuild may use: what the first lowering left. The outer `None`

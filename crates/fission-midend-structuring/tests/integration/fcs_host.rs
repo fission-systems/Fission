@@ -22,7 +22,7 @@ use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs, structure_by_fcs_detailed,
 };
-use fission_midend_structuring::fcs::view::{EdgeReturns, HostTerm, View, rewrite};
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
 use fission_midend_structuring::fcs::{Cfg, Clause, Tables, Term};
 use fission_midend_structuring::linear_types::LoweredTerminator;
 
@@ -688,26 +688,73 @@ fn values_on_random_edges_reach_the_reader_on_those_edges_only() {
     assert!(split >= 100 && with_goto >= 1);
 }
 
-/// The checker compares the graph to plan with the original edge by edge; each
-/// of these says something the host did not.
-#[test]
-fn the_checker_rejects_a_view_that_changes_the_function() {
-    // 0 -> {1, 2}; 1 -> {4, 3}; 2 -> 4; 3 -> 4; 4 returns.
-    let cfg = Cfg::new(vec![
+fn returning(v: &str) -> HostTerm {
+    HostTerm::Ret(Some(PreHirExpr::Var(v.into())), StmtOrigin::NONE)
+}
+
+/// 0 -> {1, 2}; 1 -> {4, 3}; 2 -> 4; 3 -> 4; 4 returns.
+fn joined_return() -> (Cfg, HostTables) {
+    let terms = vec![
         Term::Cond(1, 2),
         Term::Cond(4, 3),
         Term::Br(4),
         Term::Br(4),
         Term::Ret,
-    ])
-    .unwrap();
-    let ret = |v: &str| HostTerm::Ret(Some(PreHirExpr::Var(v.into())), StmtOrigin::NONE);
+    ];
     let test = |b| Some(HostTerm::Cond(cond_var(b), StmtOrigin::NONE));
     let tables = Tables {
         bodies: (0..5).map(|b| vec![assign_const("b", b)]).collect(),
-        terms: vec![test(0), test(1), None, None, Some(ret("r"))],
+        terms: vec![test(0), test(1), None, None, Some(returning("r"))],
         cases: vec![None; 5],
     };
+    (Cfg::new(terms).unwrap(), tables)
+}
+
+/// `if (cond) return value;` in place of the one the view's block 1 ends with.
+fn guard(view: &mut View, cond: PreHirExpr, value: &str) {
+    let leaf = PreHirStmt::Return(Some(PreHirExpr::Var(value.into())), StmtOrigin::NONE);
+    *view.tables.bodies[1].last_mut().unwrap() = PreHirStmt::If {
+        cond,
+        then_body: vec![leaf].into(),
+        else_body: vec![].into(),
+        origin: StmtOrigin::NONE,
+    };
+}
+
+/// What each says of [`joined_return`] that the host did not.
+const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 8] = [
+    ("one edge's value on another", Clause::Edge, |v| {
+        guard(v, cond_var(1), "v2")
+    }),
+    ("the wrong arm leaves", Clause::Edge, |v| {
+        guard(v, negate_expr(cond_var(1)), "v1")
+    }),
+    ("another block's test", Clause::Edge, |v| {
+        guard(v, cond_var(0), "v1")
+    }),
+    ("a guard that is gone", Clause::Edge, |v| {
+        v.tables.bodies[1].pop();
+    }),
+    ("the join's value on an edge", Clause::Edge, |v| {
+        v.tables.terms[2] = Some(returning("r"))
+    }),
+    ("a changed body", Clause::Edge, |v| {
+        v.tables.bodies[3].clear()
+    }),
+    ("swapped arms", Clause::Edge, |v| {
+        let mut terms: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();
+        terms[0] = Term::Cond(2, 1);
+        v.cfg = Cfg::new(terms).unwrap();
+    }),
+    ("a block that stands twice", Clause::Own, |v| {
+        v.blocks[3] = 0
+    }),
+];
+
+/// The checker compares the graph to plan with the original edge by edge.
+#[test]
+fn the_checker_rejects_a_view_that_changes_the_function() {
+    let (cfg, tables) = joined_return();
     let widths = Default::default();
     let original = |own| Original {
         cfg: &cfg,
@@ -716,55 +763,18 @@ fn the_checker_rejects_a_view_that_changes_the_function() {
         computes_only: &[false; 5],
         widths: &widths,
     };
-    let own = EdgeReturns::from([((1, 4), ret("v1")), ((2, 4), ret("v2"))]);
+    let own = EdgeReturns::from([((1, 4), returning("v1")), ((2, 4), returning("v2"))]);
+    let clause_of = |view: &View| check_view(original(&own), view).map_err(|e| e.clause);
     let good = rewrite(original(&own)).unwrap();
-    assert_eq!(check_view(original(&own), &good), Ok(()));
-    fn clause_of(from: Original, view: &View) -> Result<(), Clause> {
-        check_view(from, view).map_err(|e| e.clause)
-    }
-    let rejects = |what: &str, clause: Clause, change: &dyn Fn(&mut View)| {
+    assert_eq!(clause_of(&good), Ok(()));
+    for (what, clause, change) in WRONG_VIEWS {
         let mut view = good.clone();
         change(&mut view);
-        assert_eq!(clause_of(original(&own), &view), Err(clause), "{what}");
-    };
-    let swap_guard = |view: &mut View, cond: PreHirExpr, value: &str| {
-        let leaf = PreHirStmt::Return(Some(PreHirExpr::Var(value.into())), StmtOrigin::NONE);
-        *view.tables.bodies[1].last_mut().unwrap() = PreHirStmt::If {
-            cond,
-            then_body: vec![leaf].into(),
-            else_body: vec![].into(),
-            origin: StmtOrigin::NONE,
-        };
-    };
-    rejects("one edge's value on another", Clause::Edge, &|v| {
-        swap_guard(v, cond_var(1), "v2")
-    });
-    rejects("the wrong arm leaves", Clause::Edge, &|v| {
-        swap_guard(v, negate_expr(cond_var(1)), "v1")
-    });
-    rejects("another block's test", Clause::Edge, &|v| {
-        swap_guard(v, cond_var(0), "v1")
-    });
-    rejects("a guard that is gone", Clause::Edge, &|v| {
-        v.tables.bodies[1].pop();
-    });
-    rejects("the join's value on an edge", Clause::Edge, &|v| {
-        v.tables.terms[2] = Some(ret("r"))
-    });
-    rejects("a changed body", Clause::Edge, &|v| {
-        v.tables.bodies[3].clear()
-    });
-    rejects("swapped arms", Clause::Edge, &|v| {
-        let mut t: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();
-        t[0] = Term::Cond(2, 1);
-        v.cfg = Cfg::new(t).unwrap();
-    });
-    rejects("a block that stands twice", Clause::Own, &|v| {
-        v.blocks[3] = 0
-    });
+        assert_eq!(clause_of(&view), Err(clause), "{what}");
+    }
     // An edge that returns on its own although the host gave it no value.
     let mut more = own.clone();
-    more.insert((3, 4), ret("r"));
+    more.insert((3, 4), returning("r"));
     let view = rewrite(original(&more)).unwrap();
-    assert_eq!(clause_of(original(&own), &view), Err(Clause::Edge));
+    assert_eq!(clause_of(&view), Err(Clause::Edge));
 }

@@ -2,7 +2,7 @@
 //! blocks come out as one `switch` where that is what they do, and either way
 //! the emitted body returns what the original p-code returns.
 use super::fcs_host_tests::{PARAM_REG, assert_body_matches_pcode, prepared_any, register};
-use super::split_join_tests::{function, goto, low_half, rax};
+use super::split_join_tests::{Block, function, goto, low_half, rax};
 use super::*;
 use crate::midend::builder::materialize::test_support::{constant, op, test_options, varnode};
 use fission_midend_structuring::fcs::host::{HostConfig, HostOutcome, structure_by_fcs_detailed};
@@ -79,11 +79,10 @@ fn labels_in(list: &[PreHirStmt], found: &mut Vec<Vec<Vec<i64>>>) {
     }
 }
 
-/// `if (x == 1) 5; else if (x == 2) 6; else if (x == 4) 7; else 8`, the arms
-/// meeting in front of the `return`.
-#[test]
-fn a_chain_of_comparisons_is_one_switch() {
-    let blocks = vec![
+/// `if (x == 1) 5; else if (x == 2) 6; else if (x == 4) 7; else 8`, and `end`
+/// where the arms meet, at `0x8000`.
+fn chain(end: Vec<Block>) -> PcodeFunction {
+    let mut blocks = vec![
         (0x1000, vec![1, 4], vec![jump_on(1, 0x5000)]),
         (0x2000, vec![2, 5], vec![jump_on(2, 0x6000)]),
         (0x3000, vec![3, 6], vec![jump_on(4, 0x7000)]),
@@ -91,11 +90,15 @@ fn a_chain_of_comparisons_is_one_switch() {
         (0x5000, vec![7], vec![set_result(5), goto(0x8000)]),
         (0x6000, vec![7], vec![set_result(6), goto(0x8000)]),
         (0x7000, vec![7], vec![set_result(7)]),
-        (0x8000, vec![8], vec![]),
-        (0x9000, vec![], vec![ret()]),
     ];
-    let found = labels(&function(blocks));
-    assert_eq!(found, [vec![vec![1], vec![2], vec![4]]]);
+    blocks.extend(end);
+    function(blocks)
+}
+
+#[test]
+fn a_chain_of_comparisons_is_one_switch() {
+    let end = vec![(0x8000, vec![8], vec![]), (0x9000, vec![], vec![ret()])];
+    assert_eq!(labels(&chain(end)), [vec![vec![1], vec![2], vec![4]]]);
 }
 
 /// `x == 2`, then `x < 2` in front of the last two comparisons, one of which
@@ -152,16 +155,6 @@ fn a_block_whose_value_is_read_stays() {
 /// The arms go straight to one shared `return`: each returns its own value.
 #[test]
 fn each_case_into_a_shared_return_returns_its_own_value() {
-    let blocks = vec![
-        (0x1000, vec![1, 4], vec![jump_on(1, 0x5000)]),
-        (0x2000, vec![2, 5], vec![jump_on(2, 0x6000)]),
-        (0x3000, vec![3, 6], vec![jump_on(4, 0x7000)]),
-        (0x4000, vec![7], vec![set_result(8), goto(0x8000)]),
-        (0x5000, vec![7], vec![set_result(5), goto(0x8000)]),
-        (0x6000, vec![7], vec![set_result(6), goto(0x8000)]),
-        (0x7000, vec![7], vec![set_result(7)]),
-        (0x8000, vec![], vec![ret()]),
-    ];
-    let found = labels(&function(blocks));
-    assert_eq!(found, [vec![vec![1], vec![2], vec![4]]]);
+    let end = vec![(0x8000, vec![], vec![ret()])];
+    assert_eq!(labels(&chain(end)), [vec![vec![1], vec![2], vec![4]]]);
 }
