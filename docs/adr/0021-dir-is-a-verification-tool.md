@@ -139,7 +139,8 @@ check is broken on purpose.
   Remove that code (the product types in `product.rs` and the `native` region
   reconstructor) in a separate PR after confirming it has no user; until then
   it is not extended. `PcodeFoundation` and `FoundationIdentity` stay: they
-  identify the oracle a check ran against (used by `fission-quotient`).
+  identify the oracle a check ran against (used by `fission-quotient`, until
+  that crate was removed after v1.2.0).
 - The name stays `fission-dir` for now. A rename to `fission-verify` is
   mechanical and can follow once the retired code is gone.
 

@@ -326,8 +326,11 @@ impl<'a> PreviewBuilder<'a> {
                     self.lower_varnode(&op.inputs[0], visiting)?,
                     &op.inputs[0],
                 );
+                // `cfg::with_unsigned_float_truncs` labels the unsigned ones.
+                let signed = op.asm_mnemonic.as_deref()
+                    != Some(crate::midend::cfg::UNSIGNED_FLOAT_TRUNC_LABEL);
                 Ok(PreHirExpr::Cast {
-                    ty: type_from_size(output.size, true),
+                    ty: type_from_size(output.size, signed),
                     expr: Box::new(expr),
                 })
             }
@@ -364,12 +367,20 @@ impl<'a> PreviewBuilder<'a> {
                     .as_ref()
                     .map(|out| float_type_from_size(out.size))
                     .unwrap_or(NirType::Unknown);
-                let name = match op.opcode {
-                    PcodeOpcode::FloatAbs => "fabs",
-                    PcodeOpcode::FloatSqrt => "sqrt",
-                    PcodeOpcode::FloatCeil => "ceil",
-                    PcodeOpcode::FloatFloor => "floor",
-                    PcodeOpcode::FloatRound => "round",
+                // libm names the single-precision operation apart; spelling
+                // it as the `double` one says the operand was converted.
+                let single = op.output.as_ref().is_some_and(|out| out.size <= 4);
+                let name = match (op.opcode, single) {
+                    (PcodeOpcode::FloatAbs, false) => "fabs",
+                    (PcodeOpcode::FloatAbs, true) => "fabsf",
+                    (PcodeOpcode::FloatSqrt, false) => "sqrt",
+                    (PcodeOpcode::FloatSqrt, true) => "sqrtf",
+                    (PcodeOpcode::FloatCeil, false) => "ceil",
+                    (PcodeOpcode::FloatCeil, true) => "ceilf",
+                    (PcodeOpcode::FloatFloor, false) => "floor",
+                    (PcodeOpcode::FloatFloor, true) => "floorf",
+                    (PcodeOpcode::FloatRound, false) => "round",
+                    (PcodeOpcode::FloatRound, true) => "roundf",
                     _ => unreachable!(),
                 };
                 self.lower_intrinsic_call(op, visiting, name, ty)

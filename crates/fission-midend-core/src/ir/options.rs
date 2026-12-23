@@ -454,22 +454,35 @@ pub struct TargetProfile {
 
 impl TargetProfile {
     pub fn from_binary(binary: &LoadedBinary, pe_format_gate_enabled: bool) -> Self {
+        let language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
         Self::from_format(
             &binary.format,
             if binary.is_64bit { 64 } else { 32 },
             pe_format_gate_enabled,
+            language.to_ascii_uppercase().starts_with("X86:"),
         )
     }
 
     pub fn from_options(options: &NirRenderOptions) -> Self {
+        // The convention, not `language_id`: every options value carries one,
+        // and options built in code (tests, workers) leave the language unset.
         Self::from_format(
             &options.format,
             options.pointer_size.saturating_mul(8),
             options.pe_x64_only,
+            options.calling_convention.is_x86(),
         )
     }
 
-    pub fn from_format(format: &str, pointer_width: u32, pe_format_gate_enabled: bool) -> Self {
+    /// The PE classes (`PeX64Auto`, `PeX86PreviewOnly`, the PE x86
+    /// structuring budget, the out-of-process worker) are x86 facts: a PE for
+    /// another processor (ARM64, ARM) is previewed like any other target.
+    pub fn from_format(
+        format: &str,
+        pointer_width: u32,
+        pe_format_gate_enabled: bool,
+        is_x86_language: bool,
+    ) -> Self {
         let format_upper = format.to_ascii_uppercase();
         let format_family = if format_upper.starts_with("PE") {
             FormatFamily::Pe
@@ -482,18 +495,17 @@ impl TargetProfile {
         };
 
         let preview_eligible = !pe_format_gate_enabled || format_family == FormatFamily::Pe;
-        let worker_eligible =
-            preview_eligible && format_family == FormatFamily::Pe && pointer_width == 64;
-        let structuring_budget_class =
-            if preview_eligible && format_family == FormatFamily::Pe && pointer_width == 32 {
-                StructuringBudgetClass::PeX86Conditional
-            } else {
-                StructuringBudgetClass::None
-            };
-        let admission_class = match (preview_eligible, format_family, pointer_width) {
+        let x86_pe = format_family == FormatFamily::Pe && is_x86_language;
+        let worker_eligible = preview_eligible && x86_pe && pointer_width == 64;
+        let structuring_budget_class = if preview_eligible && x86_pe && pointer_width == 32 {
+            StructuringBudgetClass::PeX86Conditional
+        } else {
+            StructuringBudgetClass::None
+        };
+        let admission_class = match (preview_eligible, x86_pe, pointer_width) {
             (false, _, _) => AdmissionClass::PreviewUnsupported,
-            (true, FormatFamily::Pe, 64) => AdmissionClass::PeX64Auto,
-            (true, FormatFamily::Pe, 32) => AdmissionClass::PeX86PreviewOnly,
+            (true, true, 64) => AdmissionClass::PeX64Auto,
+            (true, true, 32) => AdmissionClass::PeX86PreviewOnly,
             (true, _, _) => AdmissionClass::GenericPreviewOnly,
         };
 
@@ -1807,5 +1819,44 @@ mod resource_limits_tests {
                 "{lang_id}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod target_profile_tests {
+    use super::*;
+
+    /// The PE admission and budget classes are x86 facts: an ARM64 PE is a
+    /// 64-bit PE but not an x64 one, so it is previewed like any other target.
+    #[test]
+    fn arm64_pe_is_not_pe_x64_auto() {
+        let profile = TargetProfile::from_format("PE64", 64, true, false);
+        assert_eq!(profile.admission_class, AdmissionClass::GenericPreviewOnly);
+        assert!(!profile.worker_eligible);
+    }
+
+    /// An ARM32 PE has no x86 structuring budget.
+    #[test]
+    fn arm32_pe_is_not_pe_x86_preview_only() {
+        let profile = TargetProfile::from_format("PE", 32, true, false);
+        assert_eq!(profile.admission_class, AdmissionClass::GenericPreviewOnly);
+        assert_eq!(
+            profile.structuring_budget_class,
+            StructuringBudgetClass::None
+        );
+    }
+
+    /// Control: x86 PEs keep their classes.
+    #[test]
+    fn x86_64_pe_is_still_pe_x64_auto() {
+        let x64 = TargetProfile::from_format("PE64", 64, true, true);
+        assert_eq!(x64.admission_class, AdmissionClass::PeX64Auto);
+        assert!(x64.worker_eligible);
+        let x86 = TargetProfile::from_format("PE", 32, true, true);
+        assert_eq!(x86.admission_class, AdmissionClass::PeX86PreviewOnly);
+        assert_eq!(
+            x86.structuring_budget_class,
+            StructuringBudgetClass::PeX86Conditional
+        );
     }
 }

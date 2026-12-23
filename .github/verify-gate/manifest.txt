@@ -83,3 +83,48 @@ crates/fission-dir/fixtures/unrolled_remainder_clang18_x86_o2.elf x86 tier=groun
 # nested_loop_clang18.c (the x86-64 build adds -fno-vectorize).
 crates/fission-dir/fixtures/nested_loop_clang18_x64_o2.elf x86_64 tier=ground-truth
 crates/fission-dir/fixtures/nested_loop_clang18_x86_o2.elf x86 tier=ground-truth
+
+# Multi-architecture ground-truth regression guards (source: multi_arch_core.c,
+# built with zig cc 0.15.2). The 12 cross-compiled targets below have no
+# divergence.
+crates/fission-dir/fixtures/multi_arch_core_arm32_o2.elf arm32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_thumbv7_o2.elf thumbv7 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_riscv32_o2.elf riscv32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_loongarch64_o2.elf loongarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_s390x_o2.elf s390x tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc64le_o2.elf ppc64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc64_o2.elf ppc64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_ppc32_o2.elf ppc32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_mips32be_o2.elf mips32be tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_mips32le_o2.elf mips32le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_mips64le_o2.elf mips64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_sparc64_o2.elf sparc64 tier=ground-truth runs=64
+# The same source built for the x86 and 64-bit reference targets, so each
+# row of docs/validation/multi-arch-parity.md has an x86-64 counterpart
+# (scripts/test/build_multi_arch_fixtures.sh).
+crates/fission-dir/fixtures/multi_arch_core_x86_64_o2.elf x86_64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_i686_o2.elf x86 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_aarch64_o2.elf aarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_core_riscv64_o2.elf riscv64 tier=ground-truth runs=64
+
+# Call shapes that pass arguments on the stack on 32-bit ABIs (source:
+# multi_arch_calls.c, built by scripts/test/build_multi_arch_fixtures.sh with
+# zig cc 0.15.2). The zero-x86-fallback plan
+# (docs/superpowers/plans/2026-12-21-multi-arch-no-x86-fallback-decompiler.md)
+# measures against them; their divergences are in baseline.txt.
+crates/fission-dir/fixtures/multi_arch_calls_x86_64_o2.elf x86_64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_i686_o2.elf x86 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_aarch64_o2.elf aarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_arm32_o2.elf arm32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_thumbv7_o2.elf thumbv7 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_riscv32_o2.elf riscv32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_riscv64_o2.elf riscv64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_loongarch64_o2.elf loongarch64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_s390x_o2.elf s390x tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_ppc32_o2.elf ppc32 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_ppc64_o2.elf ppc64 tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_ppc64le_o2.elf ppc64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_mips32be_o2.elf mips32be tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_mips32le_o2.elf mips32le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_mips64le_o2.elf mips64le tier=ground-truth runs=64
+crates/fission-dir/fixtures/multi_arch_calls_sparc64_o2.elf sparc64 tier=ground-truth runs=64

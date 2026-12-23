@@ -20,6 +20,8 @@
 //! a *signed* op distance, so reading it as an unsigned index would send a
 //! backward branch off the end.
 
+use crate::arch::TruncOverflow;
+use crate::float_ops::float_trunc_unsigned;
 use crate::fp_environment::{FpEnvironment, FpRegisters};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
@@ -27,6 +29,10 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use crate::block::{GuestInsn, remap_relative_branches};
 use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{CpoolContext, Evaluator, StepResult};
+use crate::softfloat::Format;
+
+/// The RISC-V spec's user operation for a truncation toward an unsigned integer.
+const FLOAT_TO_UNSIGNED: &str = "float_to_unsigned";
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -519,10 +525,10 @@ impl PreparedBlock {
         // op indices.
         let mut flat: Vec<PcodeOp> = Vec::new();
         let mut starts_at: Vec<Vec<(u64, u32)>> = Vec::new();
-        // Flat indices where an instruction that holds a userop ends: the
-        // block can exit there (a signal made deliverable), so no op before
-        // it may be dropped for a write after it.
-        let mut userop_insn_ends: Vec<usize> = Vec::new();
+        // Flat indices where an instruction the block can exit after ends (a
+        // userop made a signal deliverable, a symbolic branch asked for a
+        // stop), so no op before it may be dropped for a write after it.
+        let mut exit_insn_ends: Vec<usize> = Vec::new();
         for insn in &insns {
             let base = flat.len();
             while starts_at.len() <= base {
@@ -537,15 +543,15 @@ impl PreparedBlock {
             if insn
                 .ops
                 .iter()
-                .any(|op| op.opcode == PcodeOpcode::CallOther)
+                .any(|op| matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::CBranch))
             {
-                userop_insn_ends.push(flat.len());
+                exit_insn_ends.push(flat.len());
             }
         }
         while starts_at.len() <= flat.len() {
             starts_at.push(Vec::new());
         }
-        let dead = dead_value_ops(&flat, register, unique, &userop_insn_ends);
+        let dead = dead_value_ops(&flat, register, unique, &exit_insn_ends);
         let memory = |vn: &Varnode| {
             !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
         };
@@ -606,6 +612,18 @@ impl PreparedBlock {
         let index = self.insns.iter().position(|insn| insn.pc == pc)?;
         self.flowing_after.get(index).copied()
     }
+
+    /// The address of the instruction control enters at op `idx`, coming from
+    /// the one at `pc`: the first that starts there, or what follows the
+    /// block. `None` while `idx` is still in the instruction at `pc`, or is
+    /// its start (a zero-op instruction can be listed ahead of it there).
+    fn entered_at(&self, pc: u64, idx: usize) -> Option<u64> {
+        let idx = idx.min(self.flat.len());
+        match self.starts_at[idx].as_slice() {
+            [] => (idx == self.flat.len()).then_some(self.fallthrough),
+            starts => (starts.iter().all(|&(at, _)| at != pc)).then_some(starts[0].0),
+        }
+    }
 }
 
 /// Which ops in a block compute a value nothing can read before it is
@@ -629,11 +647,12 @@ impl PreparedBlock {
 ///   pending `EAX` write.
 /// - **Only pure value ops are ever dropped**: never a barrier, and never
 ///   one whose output is memory.
-/// - **The end of an instruction that holds a userop is a barrier** (the flat
-///   indices in `userop_insn_ends`). A userop can leave a signal deliverable,
-///   and the block then exits at that instruction boundary, before the next
-///   instruction overwrites what this one computed after the userop. The
-///   write the exit leaves behind has to have been made.
+/// - **The end of an instruction that holds a userop or a conditional branch
+///   is a barrier** (the flat indices in `exit_insn_ends`). A userop can leave
+///   a signal deliverable and a symbolic branch can ask the run to stop, and
+///   the block then exits at that instruction boundary, before the next
+///   instruction overwrites what this one computed after the userop or the
+///   branch. The write the exit leaves behind has to have been made.
 ///
 /// A block is also cut short by the instruction budget, but only the budget's
 /// last few instructions run as a block slice, which this never sees whole.
@@ -641,7 +660,7 @@ pub(crate) fn dead_value_ops(
     flat: &[PcodeOp],
     register: u64,
     unique: u64,
-    userop_insn_ends: &[usize],
+    exit_insn_ends: &[usize],
 ) -> Vec<bool> {
     use std::collections::HashSet;
 
@@ -680,7 +699,7 @@ pub(crate) fn dead_value_ops(
         // The boundary right after this op: a block exit there sees the
         // registers as they are, so nothing later may kill what is written
         // up to it.
-        if userop_insn_ends.contains(&(index + 1)) {
+        if exit_insn_ends.contains(&(index + 1)) {
             pending.clear();
         }
         if barrier(op) {
@@ -894,17 +913,15 @@ impl Emulator {
         let mut ops_run: u64 = 0;
         let op_ceiling = self.max_inst.map(pcode_budget).unwrap_or(u64::MAX);
 
-        // The instruction whose execution left a signal deliverable: the block
-        // ends at the boundary right after it. See the CALLOTHER arm.
-        let mut signal_after: Option<u64> = None;
+        // The instruction to stop after: its execution left a signal
+        // deliverable (the CALLOTHER arm) or decided a symbolic branch the run
+        // is to stop at (the CBRANCH arm). The block ends at the boundary
+        // right after it, once the rest of its own p-code has run.
+        let mut leave_after: Option<u64> = None;
 
         while idx < flat.len() {
-            // Exit at the first instruction that starts here unless the raising
-            // instruction itself starts here (a relative branch back into it,
-            // where a zero-op instruction can be listed ahead of it).
-            if let Some(raised_at) = signal_after
-                && let Some(&(next_pc, _)) = starts_at[idx].first()
-                && starts_at[idx].iter().all(|&(pc, _)| pc != raised_at)
+            if let Some(left) = leave_after
+                && let Some(next_pc) = block.entered_at(left, idx)
             {
                 self.pc = next_pc;
                 return Ok(InterpExit::FallThrough(next_pc));
@@ -1314,66 +1331,60 @@ impl Emulator {
                 }
                 StepResult::CBranch {
                     condition_val,
-                    condition_node,
+                    condition_node: _,
                     true_rel_idx,
                     true_addr,
                 } => {
-                    let mut stopped_at_fallthrough = None;
-                    let cond_node = condition_node.or_else(|| {
-                        let cond_vn = &op.inputs[1];
-                        if cond_vn.is_constant {
-                            None
-                        } else {
-                            self.state
-                                .get_shadow_memory(cond_vn.space_id, cond_vn.offset)
-                        }
-                    });
-
-                    if let Some(taken_pc) = true_addr {
-                        let branch_pc = self.pc;
-                        if let Some(fallthrough_pc) = instruction_fallthroughs.get(&branch_pc) {
-                            let condition = &op.inputs[1];
-                            self.note_tainted_conditional_branch(
-                                branch_pc,
-                                condition.space_id,
-                                condition.offset,
-                                taken_pc,
-                                *fallthrough_pc,
-                            );
-
-                            if let Some(node) = cond_node {
-                                let alt_addr = if condition_val {
-                                    *fallthrough_pc
-                                } else {
-                                    taken_pc
-                                };
-                                self.sym_events.push(crate::core::SymBranch {
-                                    step_index: self.inst_count,
-                                    pc: branch_pc,
-                                    condition_val_taken: condition_val,
-                                    condition_node: Some(node),
-                                    alt_rel_idx: None,
-                                    alt_addr: Some(alt_addr),
-                                    indirect_targets: Vec::new(),
-                                    target_node: None,
-                                });
-                                if self.concolic_stop_on_branch {
-                                    self.sym_stop_requested = true;
-                                    tracing::debug!(
-                                        "Interpreter concolic gate STOP: node={} taken={} pc=0x{:X}",
-                                        node,
-                                        condition_val,
-                                        branch_pc
-                                    );
-                                    if !condition_val {
-                                        stopped_at_fallthrough = Some(*fallthrough_pc);
-                                    }
-                                }
-                            }
-                        }
+                    let branch_pc = self.pc;
+                    if let Some(taken_pc) = true_addr
+                        && let Some(&fallthrough_pc) = instruction_fallthroughs.get(&branch_pc)
+                    {
+                        let condition = &op.inputs[1];
+                        self.note_tainted_conditional_branch(
+                            branch_pc,
+                            condition.space_id,
+                            condition.offset,
+                            taken_pc,
+                            fallthrough_pc,
+                        );
                     }
-                    if let Some(ft) = stopped_at_fallthrough {
-                        return Ok(InterpExit::FallThrough(ft));
+                    // A taint run records where the program branched, so a
+                    // branch inside an instruction is not one of those.
+                    let recorded = true_addr.is_some() || symbolic_snapshot.is_some();
+                    if recorded
+                        && let Some(node) =
+                            self.branch_condition_node(op, symbolic_snapshot.as_ref())
+                    {
+                        // Where the way not taken leads: an address when it
+                        // leaves the instruction, else an op of it.
+                        let other_op = match (condition_val, true_rel_idx) {
+                            (true, _) => Some(idx + 1),
+                            (false, rel) => rel,
+                        };
+                        let alt_addr = match other_op {
+                            Some(other) => block.entered_at(branch_pc, other),
+                            None => true_addr,
+                        };
+                        self.sym_events.push(crate::core::SymBranch {
+                            step_index: self.inst_count,
+                            pc: branch_pc,
+                            condition_val_taken: condition_val,
+                            condition_node: Some(node),
+                            alt_rel_idx: other_op.filter(|_| alt_addr.is_none()),
+                            alt_addr,
+                            indirect_targets: Vec::new(),
+                            target_node: None,
+                        });
+                        if self.concolic_stop_on_branch {
+                            self.sym_stop_requested = true;
+                            leave_after = Some(branch_pc);
+                            tracing::debug!(
+                                "Interpreter concolic gate STOP: node={} taken={} pc=0x{:X}",
+                                node,
+                                condition_val,
+                                branch_pc
+                            );
+                        }
                     }
                     if !condition_val {
                         idx += 1;
@@ -1422,6 +1433,17 @@ impl Emulator {
                         let result = self.callother_result;
                         let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
                         evaluator.write_varnode_u64(&out, result)?;
+                        if self
+                            .userop_map
+                            .get(&userop_id)
+                            .is_some_and(|name| name == FLOAT_TO_UNSIGNED)
+                        {
+                            self.shadow_float_to_unsigned(
+                                &flat[idx],
+                                taint_snapshot.as_ref(),
+                                symbolic_snapshot.as_ref(),
+                            );
+                        }
                     }
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
@@ -1440,8 +1462,8 @@ impl Emulator {
                     // instruction boundary instead and the run loop delivers
                     // there on every path. The rest of this instruction's own
                     // p-code still runs.
-                    if signal_after.is_none() && self.signals.peek_deliverable().is_some() {
-                        signal_after = Some(site);
+                    if leave_after.is_none() && self.signals.peek_deliverable().is_some() {
+                        leave_after = Some(site);
                     }
                     idx += 1;
                 }
@@ -1449,11 +1471,10 @@ impl Emulator {
         }
 
         // Trailing instructions that lifted to nothing: reached only by
-        // falling out of the block. Past an instruction that left a signal
-        // deliverable they are the next block's.
-        if let Some(raised_at) = signal_after
-            && let Some(&(next_pc, _)) = starts_at[flat.len()].first()
-            && starts_at[flat.len()].iter().all(|&(pc, _)| pc != raised_at)
+        // falling out of the block. Past an instruction to stop after they
+        // are the next block's.
+        if let Some(left) = leave_after
+            && let Some(next_pc) = block.entered_at(left, flat.len())
         {
             self.pc = next_pc;
             return Ok(InterpExit::FallThrough(next_pc));
@@ -1584,6 +1605,21 @@ impl Emulator {
             };
             return Ok(());
         }
+        // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
+        // operator for. Out of range is the architecture's rule.
+        if userop_name == FLOAT_TO_UNSIGNED {
+            let source = op.inputs.get(1).and_then(|x| Format::from_size(x.size));
+            let (Some(source), [bits]) = (source, input_vals) else {
+                bail!("float_to_unsigned takes one float");
+            };
+            anyhow::ensure!(
+                self.arch.trunc_overflow == TruncOverflow::SaturateNanMaximum,
+                "float_to_unsigned: no out-of-range rule for {}",
+                self.arch.name
+            );
+            self.callother_result = float_trunc_unsigned(source, u128::from(*bits), output_size);
+            return Ok(());
+        }
         let os = std::sync::Arc::clone(&self.os);
         let syscall_entry = self.is_syscall_entry(&userop_name, input_vals);
         let result = if syscall_entry {
@@ -1709,8 +1745,34 @@ impl Emulator {
             .and_then(|value| value.expr(self))
     }
 
+    /// The write of `float_to_unsigned`'s answer cleared the output's shadow. Give it the
+    /// operand's, as a `FLOAT_TRUNC` would.
+    fn shadow_float_to_unsigned(
+        &mut self,
+        op: &PcodeOp,
+        taint: Option<&crate::core::TaintOpSnapshot>,
+        symbolic: Option<&SymbolicOpSnapshot>,
+    ) {
+        self.apply_taint_to_op_with_snapshot(op, None, taint);
+        if let (Some(snapshot), Some(out), Some(source)) =
+            (symbolic, op.output.as_ref(), op.inputs.get(1))
+        {
+            let expr = self.snapshot_operand_expression(op, snapshot, 1);
+            crate::shadow_ops::shadow_unop_values(
+                self,
+                out.space_id,
+                out.offset,
+                u64::from(out.size),
+                expr,
+                u64::from(source.size),
+                crate::shadow_ops::SymUnOpKind::FloatTrunc as u32,
+            );
+        }
+    }
+
     /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
     /// its result to its arguments, so that dependency is gone from here on. Count only.
+    /// (`float_to_unsigned` keeps its dependency: [`Self::shadow_float_to_unsigned`].)
     ///
     /// Two sources are counted under separate keys. The operands the op names are counted under the
     /// userop's name. A supervisor call (`syscall`, `svc`, ...) names none: its arguments are
@@ -1732,7 +1794,7 @@ impl Emulator {
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("userop_{id}"));
-        if named_operands {
+        if named_operands && name != FLOAT_TO_UNSIGNED {
             self.metrics.note_shadow_dependency_dropped(&name);
         }
         if crate::os::env::is_syscall_userop(&name) && self.syscall_registers_shadowed() {
@@ -1757,6 +1819,27 @@ impl Emulator {
                     })
                     .unwrap_or(false)
             })
+    }
+
+    /// The condition of the CBRANCH `op` as a node, when it carries a shadow.
+    ///
+    /// Symbolic: one bit, true when any byte of the condition is nonzero, as
+    /// the branch itself reads it. Taint (no `snapshot`): the label set on its
+    /// first byte.
+    fn branch_condition_node(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+        snapshot: Option<&SymbolicOpSnapshot>,
+    ) -> Option<u32> {
+        let condition = op.inputs.get(1).filter(|vn| !vn.is_constant)?;
+        let Some(snapshot) = snapshot else {
+            return self
+                .state
+                .get_shadow_memory(condition.space_id, condition.offset);
+        };
+        let value = self.snapshot_operand_expression(op, snapshot, 1)?;
+        let holds = crate::shadow_ops::is_nonzero(value);
+        Some(self.solver.register_node(holds))
     }
 
     /// Whether any byte of the inputs `ks` was symbolic before the op.
@@ -1801,9 +1884,9 @@ impl Emulator {
         SymExpr::new_bv_from_le_bytes(&bytes, bits)
     }
 
-    /// The output expression of a SubPiece or Piece, or `None` when it is
-    /// concrete.
-    fn piece_expression(
+    /// The output expression of an op built whole from its operands' (a slice,
+    /// a join, a carry or borrow, `PTRADD`), or `None` when it is concrete.
+    fn composed_expression(
         &mut self,
         op: &fission_pcode_ir::ir::PcodeOp,
         snapshot: &SymbolicOpSnapshot,
@@ -1847,6 +1930,31 @@ impl Emulator {
                     size: out_bits,
                 })
             }
+            PcodeOpcode::IntCarry
+            | PcodeOpcode::IntSCarry
+            | PcodeOpcode::IntSBorrow
+            | PcodeOpcode::BoolAnd
+            | PcodeOpcode::BoolOr
+            | PcodeOpcode::BoolXor => {
+                if !self.snapshot_any_symbolic(snapshot, &[0, 1]) {
+                    return None;
+                }
+                let a = self.snapshot_operand_value(op, snapshot, 0)?;
+                let b = self.snapshot_operand_value(op, snapshot, 1)?;
+                Some(crate::shadow_ops::one_bit_expression(op.opcode, a, b))
+            }
+            PcodeOpcode::PtrAdd => {
+                if !self.snapshot_any_symbolic(snapshot, &[0, 1, 2]) {
+                    return None;
+                }
+                let mut operand = |k| {
+                    let value = self.snapshot_operand_value(op, snapshot, k)?;
+                    Some(crate::shadow_ops::resize_expression(value, out_bits))
+                };
+                let (base, index, element) = (operand(0)?, operand(1)?, operand(2)?);
+                let offset = SymExpr::Mul(Box::new(index), Box::new(element));
+                Some(SymExpr::new_add(base, offset))
+            }
             PcodeOpcode::Piece => {
                 let high = self.snapshot_operand_expression(op, snapshot, 0);
                 let low = self.snapshot_operand_expression(op, snapshot, 1);
@@ -1879,8 +1987,11 @@ impl Emulator {
                 if vn.is_constant {
                     return Vec::new();
                 }
+                // A branch's destination is an operand too, and it can be
+                // one of the last addresses.
                 (0..u64::from(vn.size).min(64))
-                    .map(|i| self.state.get_shadow_memory(vn.space_id, vn.offset + i))
+                    .map(|i| vn.offset.wrapping_add(i))
+                    .map(|at| self.state.get_shadow_memory(vn.space_id, at))
                     .collect()
             })
             .collect();
@@ -2155,13 +2266,25 @@ impl Emulator {
         // output's expression is that slice (`Extract`) or that join
         // (`Concat`) of the inputs' expressions: a byte of the input's shadow
         // can be its whole value, so moving shadow bytes across would give
-        // the output the wrong value.
-        if matches!(op.opcode, PcodeOpcode::SubPiece | PcodeOpcode::Piece) {
+        // the output the wrong value. The carries, borrows, booleans and
+        // `PTRADD` are built whole the same way.
+        if matches!(
+            op.opcode,
+            PcodeOpcode::SubPiece
+                | PcodeOpcode::Piece
+                | PcodeOpcode::IntCarry
+                | PcodeOpcode::IntSCarry
+                | PcodeOpcode::IntSBorrow
+                | PcodeOpcode::BoolAnd
+                | PcodeOpcode::BoolOr
+                | PcodeOpcode::BoolXor
+                | PcodeOpcode::PtrAdd
+        ) {
             let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) else {
                 return;
             };
             let out_size = (out.size as usize).min(crate::shadow_ops::MAX_SHADOW_BYTES);
-            let expr = self.piece_expression(op, snapshot);
+            let expr = self.composed_expression(op, snapshot);
             match expr.map(|expr| self.solver.register_node(expr)) {
                 Some(node) => {
                     for i in 0..out_size {
@@ -2253,9 +2376,6 @@ impl Emulator {
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
             | PcodeOpcode::FloatLessEqual
-            | PcodeOpcode::BoolAnd
-            | PcodeOpcode::BoolOr
-            | PcodeOpcode::BoolXor
             | PcodeOpcode::PtrSub => {
                 if let Some(out) = &op.output {
                     if !out.is_constant && op.inputs.len() >= 2 {
@@ -2291,11 +2411,6 @@ impl Emulator {
                             PcodeOpcode::FloatNotEqual => SymBinOpKind::FloatNeq as u32,
                             PcodeOpcode::FloatLess => SymBinOpKind::FloatLt as u32,
                             PcodeOpcode::FloatLessEqual => SymBinOpKind::FloatLe as u32,
-                            // A boolean's operands are 0 or 1, so the bitwise
-                            // expression is the boolean one.
-                            PcodeOpcode::BoolAnd => SymBinOpKind::And as u32,
-                            PcodeOpcode::BoolOr => SymBinOpKind::Or as u32,
-                            PcodeOpcode::BoolXor => SymBinOpKind::Xor as u32,
                             // A field offset into a structure: an addition.
                             PcodeOpcode::PtrSub => SymBinOpKind::Add as u32,
                             _ => unreachable!(),
@@ -2383,9 +2498,17 @@ impl Emulator {
             // output. Its concrete write cleared that shadow, but the restore
             // above may have put an input's back on bytes the op overwrote
             // (`EAX = INT_LEFT EAX, 1` would keep the old `EAX`'s
-            // expression), so clear it again.
+            // expression), so clear it again. A dependency that ends here is
+            // counted (a CALLOTHER's by `note_callother_shadow_dependency`).
             _ => {
                 if let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) {
+                    let inputs: Vec<usize> = (0..op.inputs.len()).collect();
+                    if op.opcode != PcodeOpcode::CallOther
+                        && self.snapshot_any_symbolic(snapshot, &inputs)
+                    {
+                        let name = format!("{:?}", op.opcode);
+                        self.metrics.note_shadow_dependency_dropped(&name);
+                    }
                     for i in 0..u64::from(out.size).min(64) {
                         self.state.clear_shadow_memory(out.space_id, out.offset + i);
                     }
