@@ -305,7 +305,8 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             {
                 (format!("({})0x{:x}", print_type(ty), *value as u64), 110)
             } else {
-                let inner = print_expr_prec(expr, 110, depth + 1);
+                let inner = widened_constant_literal(ty, expr)
+                    .unwrap_or_else(|| print_expr_prec(expr, 110, depth + 1));
                 (format!("({}){}", print_type(ty), inner), 110)
             }
         }

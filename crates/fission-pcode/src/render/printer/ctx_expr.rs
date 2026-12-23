@@ -203,7 +203,8 @@ pub(super) fn print_expr_prec_ctx(
                 // without going through a pointer-sized integer is UB/error in strict C11).
                 let expr_is_ptr = ctx.expr_is_pointer(expr);
                 let target_is_int = !matches!(ty, NirType::Ptr(_));
-                let inner = print_expr_prec_ctx(expr, 110, depth + 1, ctx);
+                let inner = widened_constant_literal(ty, expr)
+                    .unwrap_or_else(|| print_expr_prec_ctx(expr, 110, depth + 1, ctx));
                 if expr_is_ptr && target_is_int {
                     (
                         format!("({})(unsigned long long){}", print_type(ty), inner),

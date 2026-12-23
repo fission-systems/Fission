@@ -1471,6 +1471,12 @@ pub(crate) fn is_wide(ty: &NirType) -> bool {
     int_or_bool_bits(ty).is_some_and(|bits| bits > 64)
 }
 
+/// Whether a value of `ty` has bits an `i64` constant does not hold, so that a
+/// negative constant of it reads as their sign extension.
+pub(crate) fn is_wider_than_constant(ty: &NirType) -> bool {
+    is_wide(ty) || matches!(ty, NirType::Aggregate { size, .. } if *size > 8)
+}
+
 /// Whether an operand decides that the result of a wide type is zero.
 pub(crate) fn wide_fold_is_zero(op: PreHirBinaryOp, a: i64, b: i64) -> bool {
     match op {

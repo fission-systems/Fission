@@ -1,4 +1,5 @@
 use crate::HashMap;
+use crate::analysis::defuse::is_wider_than_constant;
 use crate::prelude::*;
 
 /// Optimizes redundant bit-widths, casts, and bitmasks in HIR expressions.
@@ -367,8 +368,12 @@ fn optimize_expr_with_context(
 
     // 2. Apply current-level optimizations
     // (A) Constant folding of Cast: (T)0x1234 -> 0x1234 (with T)
+    // A negative constant of a type wider than the `i64` that holds it would read
+    // as sign-extended; such a cast stays, and `analysis::defuse` folds what it can.
     if let PreHirExpr::Cast { ty, expr: inner } = expr {
-        if let PreHirExpr::Const(val, _) = &**inner {
+        if let PreHirExpr::Const(val, _) = &**inner
+            && (*val >= 0 || !is_wider_than_constant(ty))
+        {
             let mask = type_mask(ty);
             let raw_val = *val & (mask as i64);
             let folded_val = match ty {
@@ -402,7 +407,13 @@ fn optimize_expr_with_context(
                 (scalar_bit_width(outer_ty), scalar_bit_width(inner_ty))
             {
                 let val_ty = get_expr_type(val, type_map);
-                let val_bits = scalar_bit_width(&val_ty).unwrap_or(64);
+                // An unknown width is taken for a register's. An aggregate
+                // states its own, which can be wider: `(int256)(u64)x` with a
+                // 256-bit `x` truncates it.
+                let val_bits = match &val_ty {
+                    NirType::Aggregate { size, .. } => size.saturating_mul(8).max(64),
+                    _ => scalar_bit_width(&val_ty).unwrap_or(64),
+                };
                 let signedness_preserved = match (&val_ty, &*inner_ty) {
                     (
                         NirType::Int {
@@ -827,5 +838,61 @@ mod tests {
         };
         assert!(optimize_expr(&mut expr, &type_map, &nz_masks));
         assert_eq!(expr, PreHirExpr::Var("x".to_string()));
+    }
+
+    /// A 256-bit value is wider than the cast to 64 bits, so that cast is the
+    /// lane `xvpickve.d` takes, not a redundant step of the widening.
+    #[test]
+    fn keeps_the_truncation_of_a_wide_aggregate_before_widening() {
+        let mut type_map = HashMap::default();
+        type_map.insert(
+            "x".to_string(),
+            NirType::Aggregate {
+                size: 32,
+                fields: Vec::new(),
+            },
+        );
+        let lane = PreHirExpr::Cast {
+            ty: u64_ty(),
+            expr: Box::new(PreHirExpr::Var("x".to_string())),
+        };
+        let widened = PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 256,
+                signed: true,
+            },
+            expr: Box::new(lane),
+        };
+
+        let mut expr = widened.clone();
+        assert!(!optimize_expr(&mut expr, &type_map, &HashMap::default()));
+        assert_eq!(expr, widened);
+    }
+
+    /// Folding the widening of the 64-bit constant `0xffff_ffff_ffff_ffff` gave a
+    /// 128-bit `-1`, which is all ones.
+    #[test]
+    fn a_negative_constant_is_not_folded_into_a_wider_type() {
+        let u128_ty = NirType::Int {
+            bits: 128,
+            signed: false,
+        };
+        let yword = NirType::Aggregate {
+            size: 32,
+            fields: Vec::new(),
+        };
+        for wide in [u128_ty, yword] {
+            let cast = |value| PreHirExpr::Cast {
+                ty: wide.clone(),
+                expr: Box::new(PreHirExpr::Const(value, u64_ty())),
+            };
+            let (type_map, nz_masks) = (HashMap::default(), HashMap::default());
+            let mut expr = cast(-1);
+            assert!(!optimize_expr(&mut expr, &type_map, &nz_masks));
+            assert_eq!(expr, cast(-1));
+            let mut expr = cast(5);
+            assert!(optimize_expr(&mut expr, &type_map, &nz_masks));
+            assert_eq!(expr, PreHirExpr::Const(5, wide));
+        }
     }
 }
