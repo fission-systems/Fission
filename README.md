@@ -304,8 +304,11 @@ The MCP server is `fission_cli mcp`. Its tools are the CLI's production commands
 returns that envelope, so an agent gets the same answer the command line gives.
 `call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, under
 an instruction budget; `patch` writes a new file and never overwrites one. `debug`,
-`script` and the commands that edit the analysis database stay on the
-command line. To add only the server:
+`script` and the commands that edit the analysis database stay on the command
+line. `fission_cli mcp --tools static` serves only static inspection and
+decompilation, leaving out `verify`, `call`, `sandbox`, `fuzz` and `patch`, so no
+tool runs code from the binary, not even in the emulator, and none writes a file.
+To add only the server:
 
 ```bash
 claude mcp add fission -- fission_cli mcp
