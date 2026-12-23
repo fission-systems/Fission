@@ -52,7 +52,7 @@ cargo bench --profile quick-release -p fission-static
   `main.rs`.
 - `fixtures/` holds `armv7m_thumb_leaf.elf`, a Cortex-M image with one leaf
   function and no `push` prologue. The FID decode-cache test in
-  `src/analysis/decomp/facts.rs` reads it (it returns early when no FID packs
+  `src/analysis/decomp/facts/tests.rs` reads it (it returns early when no FID packs
   are installed), and so does a Thumb decode test in `fission-decompiler`
   (`src/pipeline/rust_sleigh/decode.rs`).
 - `fixtures/x64_cfg_facts.elf` is assembled from `x64_cfg_facts.S` beside it
