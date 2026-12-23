@@ -81,6 +81,7 @@ struct StateIdentity {
     pdb_functions: Weak<HashMap<u64, super::PdbFunctionInfo>>,
     identity_report: Option<Weak<crate::loader::identity::BinaryIdentityReport>>,
     packing: Option<Weak<crate::loader::packers::PackingReport>>,
+    vm_protection: Option<Weak<crate::loader::packers::VmRecognitionReport>>,
     unpacked_from: Option<Weak<crate::loader::packers::UnpackProvenance>>,
     go_version: Option<Weak<str>>,
     function_candidates: Weak<Vec<FunctionCandidateInfo>>,
@@ -111,6 +112,7 @@ impl StateIdentity {
             pdb_functions,
             identity_report,
             packing,
+            vm_protection,
             unpacked_from,
             go_version,
             function_candidates,
@@ -126,6 +128,7 @@ impl StateIdentity {
             pdb_functions: Arc::downgrade(pdb_functions),
             identity_report: identity_report.as_ref().map(Arc::downgrade),
             packing: packing.as_ref().map(Arc::downgrade),
+            vm_protection: vm_protection.as_ref().map(Arc::downgrade),
             unpacked_from: unpacked_from.as_ref().map(Arc::downgrade),
             go_version: go_version.as_ref().map(Arc::downgrade),
             function_candidates: Arc::downgrade(function_candidates),
@@ -143,6 +146,7 @@ impl StateIdentity {
             && same(&self.pdb_functions, &binary.pdb_functions)
             && same_opt(&self.identity_report, &binary.identity_report)
             && same_opt(&self.packing, &binary.packing)
+            && same_opt(&self.vm_protection, &binary.vm_protection)
             && same_opt(&self.unpacked_from, &binary.unpacked_from)
             && same_opt(&self.go_version, &binary.go_version)
             && same(&self.function_candidates, &binary.function_candidates)
@@ -350,6 +354,7 @@ impl LoadedBinary {
             pdb_functions,
             identity_report,
             packing,
+            vm_protection,
             unpacked_from,
             go_version,
             function_candidates,
@@ -461,6 +466,7 @@ impl LoadedBinary {
         });
         out.debug(identity_report)
             .debug(packing)
+            .debug(vm_protection)
             .debug(unpacked_from)
             .opt_str(go_version.as_deref());
         list(out, function_candidates, candidate);
@@ -687,6 +693,13 @@ mod tests {
                 Box::new(|b| {
                     let report = crate::loader::packers::detect_packing(b);
                     b.packing = Some(Arc::new(report));
+                }),
+            ),
+            (
+                "vm_protection",
+                Box::new(|b| {
+                    let report = crate::loader::packers::detect_vm_protection(b);
+                    b.vm_protection = Some(Arc::new(report));
                 }),
             ),
             (
