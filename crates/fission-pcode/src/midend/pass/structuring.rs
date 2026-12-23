@@ -169,11 +169,12 @@ impl NirPass for IrreducibleReductionPass {
         let force_linear = !matches!(admission, StructuringAdmissionReason::GraphCollapse);
 
         if ir.builder.whole_graph == WholeGraph::Wanted {
-            commit_unsplit_by_fcs(ir)?;
+            let taken = commit_unsplit_by_fcs(ir);
             if diag {
-                eprintln!("[DIAG] FCS committed in front of node splitting");
+                let taken = taken.as_ref().map_or_else(String::as_str, |()| "committed");
+                eprintln!("[DIAG] FCS on the whole graph: {taken}");
             }
-            return Ok(PassResult::Changed);
+            return taken.map(|()| PassResult::Changed);
         }
 
         let mut changed = false;
@@ -236,10 +237,14 @@ pub(crate) fn fcs_takes_whole_graphs() -> bool {
 /// Structure the whole graph by FCS. The other drivers need a reducible one,
 /// so there is nothing to go on with when FCS declines.
 fn commit_unsplit_by_fcs(ir: &mut NirFunc<'_, '_>) -> Result<(), String> {
-    let config = fission_midend_structuring::fcs::host::HostConfig::default();
-    let body = fission_midend_structuring::fcs::host::structure_by_fcs(ir.builder, &config)
-        .map_err(|error| error.to_string())?
-        .ok_or("FCS declined the whole graph")?;
+    use fission_midend_structuring::fcs::host::{
+        HostConfig, HostOutcome, structure_by_fcs_detailed,
+    };
+    let config = HostConfig::default();
+    let outcome = structure_by_fcs_detailed(ir.builder, &config).map_err(|e| e.to_string())?;
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        return Err(outcome.reason().to_owned());
+    };
     let protected = ir.builder.lsda_landing_pad_labels();
     let body = crate::midend::structuring::finalize_structured_body(&protected, body);
     ir.set_structured_body(body);
