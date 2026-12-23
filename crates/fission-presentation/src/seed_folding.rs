@@ -17,7 +17,14 @@ use super::*;
 ///
 /// Requires exactly one mention of `x` in `f`: substituting into two would
 /// duplicate the seed rather than compress it.
-pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>, globals: &HashSet<String>) -> bool {
+///
+/// `protected` names the storage a pointer or callee may reach (see
+/// [`protected_store_targets`]); it includes `globals`.
+pub(super) fn fold_seed_transform(
+    stmts: &mut Vec<HirStmt>,
+    globals: &HashSet<String>,
+    protected: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     let mut i = 0;
     while i + 1 < stmts.len() {
@@ -25,7 +32,7 @@ pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>, globals: &HashSet<St
         // `iVar6 = ptr[1]; uVar8 = ..; iVar6 = *(iVar6 + ..)` is the common
         // shape. Scan forward to it, and only across a span that neither
         // reads `x`, redefines what the seed depends on, nor writes memory.
-        let Some(j) = next_redefinition_of_seed(stmts, i, globals) else {
+        let Some(j) = next_redefinition_of_seed(stmts, i, protected) else {
             i += 1;
             continue;
         };
@@ -42,10 +49,15 @@ pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>, globals: &HashSet<St
                     origin,
                 },
             ) if x1 == x2
-                // A write to memory (global, address-exposed local, or stack
-                // slot) is an observable store, not a temp redefinition; do
-                // not erase the seed store by moving it into the update.
-                && !globals.contains(x1)
+                && seed_store_is_unobservable(
+                    x1,
+                    stmts[i + 1..j]
+                        .iter()
+                        .filter_map(assigned_rhs)
+                        .chain([transform]),
+                    globals,
+                    protected,
+                )
                 && (expr_is_presentation_pure(seed) || expr_is_movable_read(seed))
                 && !expr_mentions_var(seed, x1)
                 && count_var_mentions(transform, x1) == 1
@@ -70,7 +82,7 @@ pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>, globals: &HashSet<St
         i += 1;
     }
     for stmt in stmts.iter_mut() {
-        changed |= fold_seed_transform_in_children(stmt, globals);
+        changed |= fold_seed_transform_in_children(stmt, globals, protected);
     }
     changed
 }
@@ -126,32 +138,66 @@ fn next_redefinition_of_seed(
     None
 }
 
-fn fold_seed_transform_in_children(stmt: &mut HirStmt, globals: &HashSet<String>) -> bool {
+fn fold_seed_transform_in_children(
+    stmt: &mut HirStmt,
+    globals: &HashSet<String>,
+    protected: &HashSet<String>,
+) -> bool {
     match stmt {
         HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-            fold_seed_transform(body, globals)
+            fold_seed_transform(body, globals, protected)
         }
         HirStmt::If {
             then_body,
             else_body,
             ..
-        } => fold_seed_transform(then_body, globals) | fold_seed_transform(else_body, globals),
-        HirStmt::For { body, .. } => fold_seed_transform(body, globals),
+        } => {
+            fold_seed_transform(then_body, globals, protected)
+                | fold_seed_transform(else_body, globals, protected)
+        }
+        HirStmt::For { body, .. } => fold_seed_transform(body, globals, protected),
         HirStmt::Switch { cases, default, .. } => {
             let mut changed = false;
             for case in cases.iter_mut() {
-                changed |= fold_seed_transform(&mut case.body, globals);
+                changed |= fold_seed_transform(&mut case.body, globals, protected);
             }
-            changed | fold_seed_transform(default, globals)
+            changed | fold_seed_transform(default, globals, protected)
         }
         _ => false,
     }
+}
+
+fn assigned_rhs(stmt: &HirStmt) -> Option<&HirExpr> {
+    match stmt {
+        HirStmt::Assign { rhs, .. } => Some(rhs),
+        _ => None,
+    }
+}
+
+/// Whether the store `name = seed` can be folded into a later redefinition of
+/// `name` without anything seeing it missing. `evaluated_between` is every
+/// expression that runs after that store and before the next one.
+///
+/// A global is visible outside the function, so all its stores stay. A stack
+/// slot or address-taken local is visible only through memory, so its seed
+/// store may go only when nothing in between loads or calls. Any other local
+/// cannot be seen at all except by name, which the callers check.
+fn seed_store_is_unobservable<'a>(
+    name: &str,
+    evaluated_between: impl IntoIterator<Item = &'a HirExpr>,
+    globals: &HashSet<String>,
+    protected: &HashSet<String>,
+) -> bool {
+    !globals.contains(name)
+        && (!protected.contains(name)
+            || evaluated_between.into_iter().all(expr_is_presentation_pure))
 }
 
 /// Fold `x = seed; x = x ⊕ rhs` into `x = seed ⊕ rhs` when pure.
 pub(super) fn fold_self_update_after_seed(
     stmts: &mut Vec<HirStmt>,
     globals: &HashSet<String>,
+    protected: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
     let mut i = 0;
@@ -175,9 +221,7 @@ pub(super) fn fold_self_update_after_seed(
                     origin,
                 },
             ) if x1 == x2
-                // A write to memory is an observable store, not a temp
-                // redefinition; leave the seed assignment in place.
-                && !globals.contains(x1)
+                && seed_store_is_unobservable(x1, [bin_rhs.as_ref()], globals, protected)
                 // The seed is folded into the very next statement, so no
                 // span exists for a store to intervene -- a movable read is
                 // as safe here as a pure expression.
@@ -213,36 +257,36 @@ pub(super) fn fold_self_update_after_seed(
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                changed |= fold_self_update_after_seed(body, globals);
+                changed |= fold_self_update_after_seed(body, globals, protected);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= fold_self_update_after_seed(then_body, globals);
-                changed |= fold_self_update_after_seed(else_body, globals);
+                changed |= fold_self_update_after_seed(then_body, globals, protected);
+                changed |= fold_self_update_after_seed(else_body, globals, protected);
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init_stmt) = init {
                     if let HirStmt::Block(b) = init_stmt.as_mut() {
-                        changed |= fold_self_update_after_seed(b, globals);
+                        changed |= fold_self_update_after_seed(b, globals, protected);
                     }
                 }
                 if let Some(upd) = update {
                     if let HirStmt::Block(b) = upd.as_mut() {
-                        changed |= fold_self_update_after_seed(b, globals);
+                        changed |= fold_self_update_after_seed(b, globals, protected);
                     }
                 }
-                changed |= fold_self_update_after_seed(body, globals);
+                changed |= fold_self_update_after_seed(body, globals, protected);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= fold_self_update_after_seed(&mut case.body, globals);
+                    changed |= fold_self_update_after_seed(&mut case.body, globals, protected);
                 }
-                changed |= fold_self_update_after_seed(default, globals);
+                changed |= fold_self_update_after_seed(default, globals, protected);
             }
             _ => {}
         }

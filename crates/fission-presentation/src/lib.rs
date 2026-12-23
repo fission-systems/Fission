@@ -86,14 +86,15 @@ pub fn apply_hir_presentation_with_globals(func: &mut HirFunction, globals: &Has
 
 fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<String>) {
     // Store targets (globals, stack-backed locals, address-taken locals) are
-    // memory: presentation folds must not delete or move their writes/reads.
+    // memory: presentation folds must not delete or move their writes where
+    // that could be observed.
     let protected_stores = protected_store_targets(func, globals);
     for _ in 0..16 {
         let mut changed = false;
         changed |= flatten_redundant_blocks(&mut func.body);
         changed |= propagate_pure_var_aliases(func, globals);
-        changed |= fold_self_update_after_seed(&mut func.body, &protected_stores);
-        changed |= fold_seed_transform(&mut func.body, &protected_stores);
+        changed |= fold_self_update_after_seed(&mut func.body, globals, &protected_stores);
+        changed |= fold_seed_transform(&mut func.body, globals, &protected_stores);
         // Shared `goto L; ... L: return e` → direct returns (enables if-else recovery).
         changed |= goto_recovery::expand_goto_shared_returns(&mut func.body);
         changed |= collapse_trivial_assign_returns(&mut func.body, globals);
