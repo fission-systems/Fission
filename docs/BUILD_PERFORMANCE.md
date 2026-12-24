@@ -307,11 +307,36 @@ dependencies), **not on Fission**, with a private `SCCACHE_DIR` and server, and
 | 0.23.0, `SCCACHE_BASEDIRS_GIT_ROOT` | linked worktree at another path | 8 of 8 |
 | 0.23.0, `SCCACHE_BASEDIRS_GIT_ROOT` | same sources, new `CARGO_TARGET_DIR` | 8 of 8 |
 
-The time saved on a Fission build is not measured. Test harnesses, binaries,
-build scripts and (by default) proc macros are never cached, and neither is an
-incremental compile, which is what a `dev` or `test` build of a workspace crate
-is. The gain is in registry dependencies and, under `quick-release` and
-`release`, in the workspace libraries.
+Test harnesses, binaries, build scripts and (by default) proc macros are never
+cached, and neither is an incremental compile, which is what a `dev` or `test`
+build of a workspace crate is. The gain is in registry dependencies and, under
+`quick-release` and `release`, in the workspace libraries.
+
+### On Fission
+
+Measured 2026-12-25 on GitHub `macos-15` runners (3-core M1, 7 GiB, rustc
+1.101.0), not on the development machine. A linked worktree is built after
+another one has filled an empty cache. Values are wall seconds; a pair is two
+samples.
+
+| What was timed in the second worktree | No sccache | 0.12.0 | 0.23.0, git root | and `SCCACHE_ALLOW_INCREMENTAL` |
+|---|---|---|---|---|
+| `quick-release` build of `fission-cli` (two runs) | 439, 379 | 435, 396 | 136, 127 | 117, 113, 132 |
+| test build of `fission-pcode` | 388, 318 | 292, 315 | 301, 293 | 133, 136 |
+| then the first edit of `fission-pcode-ir` | 15, 15 | 12, 13 | 12, 15 | 159, 165 |
+| then a second edit | 12, 11 | 9, 11 | 9, 9 | 15, 15 |
+
+- **`quick-release`:** the upgrade makes a new worktree's build about three times
+  faster. With 0.12.0 it is no faster than without a cache.
+- **`dev` and `test`:** the upgrade changes nothing measurable.
+- **`SCCACHE_ALLOW_INCREMENTAL`: do not set it.** The first build halves and the
+  first edit after it then costs about 160 s instead of 13 s. The test binaries
+  also named the other worktree's sources.
+- **A cold cache costs time:** the first worktree's `quick-release` build took
+  410 and 404 s without sccache, 488 and 528 s with 0.12.0, and 451 and 477 s
+  with 0.23.0.
+- **`SCCACHE_CACHE_PROC_MACROS`:** the last column also sets it; under
+  `quick-release`, where only that setting differs, it showed no consistent gain.
 
 `.cargo/config.toml` sets `SCCACHE_BASEDIRS_GIT_ROOT=true` in `[env]`. In
 sccache v0.23.0 the client reads its environment (`src/cmdline.rs`) and sends
@@ -319,12 +344,17 @@ it with every compile (`request_compile`, `src/commands.rs`); the server
 decides from that copy (`compile_uses_git_root`, `src/compiler/basedirs.rs`,
 called by `generate_hash_key` in `src/compiler/rust.rs`). The server's own
 environment is not consulted, so the setting needs no restart. 0.12.0 here and
-the 0.10.0 that CI installs ignore it.
+the 0.10.0 that CI installs ignore it. Checked with 0.23.0 on a scratch
+workspace: with the variable only in `[env]` and a server started without it, a
+linked worktree hit 3 of 3 path crates; without `[env]`, 0 of 3.
 
-A library shared this way keeps the debug-info paths of the checkout that
-compiled it, so a debugger or profiler can show another checkout's sources. For
-the same reason library code may not bake `env!("CARGO_MANIFEST_DIR")` in
-(`scripts/check/ci_hygiene.py`, `manifest-dir`).
+A library shared this way keeps the paths of the checkout that compiled it, so
+a debugger or profiler can show another checkout's sources, above all under
+`profiling`. In the runs above neither the `dev` test binaries nor the
+`quick-release` `fission_cli` named the first worktree with the git-root setting
+alone. For the same reason library code may not bake
+`env!("CARGO_MANIFEST_DIR")` in (`scripts/check/ci_hygiene.py`,
+`manifest-dir`).
 
 ### Upgrading the machine
 
@@ -339,8 +369,8 @@ Machine-wide, so not part of any branch:
    through the old sccache and leaves its server running.
 3. `sccache --stop-server`, so that the next build starts the new server, and
    check `sccache --version`.
-4. No setting has to change. `SCCACHE_CACHE_PROC_MACROS = "1"` in the `[env]`
-   of `~/.cargo/config.toml` also caches proc macros.
+4. No setting has to change. Leave `SCCACHE_ALLOW_INCREMENTAL` unset (see
+   above).
 5. After ordinary builds in two worktrees, `sccache --show-stats` should count
    Rust hits.
 
