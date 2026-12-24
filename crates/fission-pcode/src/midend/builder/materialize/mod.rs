@@ -1713,14 +1713,11 @@ impl<'a> PreviewBuilder<'a> {
             );
             name
         } else {
-            self.unclaimed_output_binding_name(
-                block_idx_for_rhs,
-                op_idx,
-                op,
-                output,
-                preserve_materialization,
-                &mut lhs_name_is_proven_loop_carried,
-            )
+            let site = block_idx_for_rhs.map(|block_idx| LoweringSite { block_idx, op_idx });
+            let (name, feeds_loop) =
+                self.unclaimed_output_binding_name(site, (op, output), preserve_materialization);
+            lhs_name_is_proven_loop_carried = feeds_loop;
+            name
         };
         // A name proven loop-carried (`prove_loop_carried_register_update`)
         // already established that THIS definition is the update feeding the
@@ -1817,7 +1814,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             _ => rhs,
         };
-        let assign = self.assignment_to(op, output, &lhs_name, rhs);
+        let assign = self.assignment_to(MaterializedVarnodeKey::new(output, op), &lhs_name, rhs);
         let lane_assigns = self.wide_register_lane_assignments(output, &lhs_name);
         let mut stmts = vec![assign];
         if let Some(copy) = merge_copy {
