@@ -82,7 +82,7 @@ A command that asks what an earlier run already answered, about the same program
 
 ## Runtime resources
 
-Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
+Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries and ordinals are compiled into the binary (`resources status` reports them as `embedded:signatures/...`). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
 
 The SLEIGH specs are compiled into the binary as well, together with the SHA-256 that `compiled.sha256` pins for each language's compiled `.sla` (its decode tables and p-code semantics).
 
@@ -125,7 +125,7 @@ They name functions in whole-program runs (`decomp --all`, `inventory`), not in 
 - **A file that cannot be read is reported**, as a `warn` log line naming the file and the reason; it is not skipped silently.
 - **`identify` reports FLIRT in its own block.** With at least one readable `.sig` for the binary, `identify --json` adds `flirt: {signature_files, functions_matched, matches: [{address, fission_name, name, library, module_length, module_offset}]}` and `identify --function ADDR --json` adds `flirt: {matched, name, library, module_length, module_offset}` (`{matched: false}` when no `.sig` names it); the text output gains matching `flirt:` lines. It is what the `.sig` files name, only for functions neither a symbol nor a FunctionDB match has named, and it is counted apart from the `functiondb_*` fields. A `module_offset` other than 0 is a module's inner public name, at that many bytes from the function start. `fission_name` is the name Fission shows (`sub_<addr>` for an unnamed function). Without a readable `.sig` there is no `flirt` key.
 
-After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
+After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because type corpora are absent.
 
 Two resources are **required**: the SLEIGH specs (a `sleigh-specs/` tree with `languages/` and either `compiled.sha256` or, in a bundle built before [ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2, `compiled/`; only the source is used, and the digests come from the binary) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). Both are compiled in, so one is missing only when an explicit override names an incomplete tree or the embedded Ghidra data fails its digest check. Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched.
 
@@ -148,7 +148,7 @@ fission_cli resources notices
 fission_cli resources notices --json
 ```
 
-Prints Fission's `LICENSE` and `NOTICE`, then the licence, notice and disclaimer files of every third-party data set compiled into the binary (Ghidra's for `ghidra-data/`; RetDec's, angr's, phnt's and win32metadata's under `licenses/` for the ordinal and type data taken from them; Detect It Easy's for `signatures/die/`), each headed by its source (`embedded:<path>`). A `fission_cli` distributed on its own carries its attribution with it. `--json` emits `{"notices": [{"source", "text"}]}`.
+Prints Fission's `LICENSE` and `NOTICE`, then the licence, notice and disclaimer files of every third-party data set compiled into the binary (Ghidra's for `ghidra-data/`; RetDec's, angr's, phnt's and win32metadata's under `licenses/` for the ordinal and type data taken from them), each headed by its source (`embedded:<path>`). A `fission_cli` distributed on its own carries its attribution with it. `--json` emits `{"notices": [{"source", "text"}]}`.
 
 `build` is the release this binary was built from: `version`, and `tag` and
 `sha` for a release build (`null` otherwise; `fission_cli --version` prints
@@ -1789,7 +1789,7 @@ fission_cli --library-path ./libs --library-path ./other decomp app.exe --addr 0
 
 ### Detection (`--detections`)
 
-Add `--detections` on the base metadata path (without `--sections`, `--imports`, or `--exports`) to run integrated binary identification: the loader rules. Human output appends a **Detections** block; with `--json`, the payload gains a `detections` array (`detection_type`, `name`, `version`, `details`, `confidence`).
+Add `--detections` on the base metadata path (without `--sections`, `--imports`, or `--exports`) to run integrated binary identification: the loader's section, import, string, entry-point and symbol rules, plus the packer its packing analysis identifies, listed once. Human output appends a **Detections** block; with `--json`, the payload gains a `detections` array (`detection_type`, `name`, `version`, `details`, `confidence`).
 
 ```bash
 fission_cli info app.exe --detections
@@ -2361,6 +2361,26 @@ is no replacement; `decomp` and `verify` are the commands for reading and
 checking such a function. `fission_cli quotient` is now a usage error (exit
 2), and `fission_cli schema quotient` no longer exists. Experimental commands
 can be removed in a minor release ([`VERSIONING.md`](VERSIONING.md#deprecation-policy)).
+
+Detect It Easy was removed after v1.2.0: Fission no longer ships or runs its
+signature rules ([ADR 0004](adr/0004-die-as-detector-resource.md)). There is no
+replacement for them, so `info --detections` lists what Fission's own rules and
+packing analysis find, and `resources notices` no longer prints its licence.
+These JSON fields went with it, without a deprecation period
+([`VERSIONING.md`](VERSIONING.md#deprecation-policy)):
+
+- `info --identity --json`: `identity.die_raw_matches`,
+  `identity.suppressed_detections`, `identity.die_compat`, and
+  `die_corpus_present`, `die_corpus_root`, `die_sg_file_count` and
+  `die_pe_json_present` under `identity.resources`. `DieRule` is no longer a
+  `source` value, and `identity.schema_version` is 4 (was 3).
+- `resources status --json`: `die_dir`, `die_corpus_present`,
+  `die_pe_signatures_json` and `die_pe_json_present` under `resources`.
+- `schema --capabilities`: `die_corpus` and `die_pe_json` under
+  `resource_status.availability`.
+
+The `die_dir` setting under `[paths]` in `fission.toml` is gone too. A file
+that still sets it loads as before and the key is ignored.
 
 ---
 

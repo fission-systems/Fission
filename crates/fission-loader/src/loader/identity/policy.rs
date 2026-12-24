@@ -1,4 +1,4 @@
-//! Negative evidence, DIE promotion gates, summary thresholds, compiler conflicts.
+//! Negative evidence, summary thresholds, compiler conflicts.
 
 use fission_core::PAGE_SIZE;
 use fission_core::evidence_policy::EvidencePolicy;

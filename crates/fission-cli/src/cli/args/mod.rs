@@ -1182,7 +1182,7 @@ struct InfoArgs {
     /// Path to the binary file to analyze
     binary: PathBuf,
 
-    /// Run integrated detection (section/import/string rules plus Detect It Easy signatures)
+    /// Run integrated detection (section/import/string/entry-point/symbol rules and packing analysis)
     #[arg(long)]
     detections: bool,
 
