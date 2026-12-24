@@ -544,10 +544,6 @@ impl PathConfig {
             })
     }
 
-    /// Detect It Easy `.sg` mirror root (`detect-it-easy/`), if present.
-    ///
-    /// Resolution uses resolved DIE paths and workspace layout only — no cwd upward walks.
-    #[must_use]
     /// The IDA FLIRT signature files (`*.sig`) in the user's own signature
     /// directories (`--signature-path`, `FISSION_SIGNATURE_PATH`). There is no
     /// bundle copy: Fission ships none, so a `.sig` is only ever the user's.
