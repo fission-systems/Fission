@@ -19,6 +19,7 @@ updates:
   - package-ecosystem: docker
     directories:
       - "/packaging/container"
+      - "/scripts/orca-vm/docker"
     schedule:
       interval: "monthly"
 
