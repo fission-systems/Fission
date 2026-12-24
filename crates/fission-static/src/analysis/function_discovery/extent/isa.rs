@@ -32,6 +32,29 @@ const MSVC_I386_NOPS: &[&[u8]] = &[
 /// `mov r8, r8` in Thumb state, `mov r0, r0` in ARM state.
 const ARM_NOPS: &[&[u8]] = &[&[0xc0, 0x46], &[0x00, 0x00, 0xa0, 0xe1]];
 
+/// Which jumps go where their decoded target says. The others' p-code is read:
+/// a jump through memory reports the slot it loads from as its target.
+#[derive(Clone, Copy)]
+pub(super) enum DirectJumps {
+    /// None can be told apart without it (`ldr pc, [pc]`).
+    Unknown,
+    /// Every one with a target: an indirect branch names none (AArch64).
+    All,
+    /// Those whose first byte is one of these (x86's `jmp rel`, not
+    /// `jmp [rip+x]`).
+    StartingWith(&'static [u8]),
+}
+
+impl DirectJumps {
+    pub(super) fn includes(self, first_byte: u8) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::All => true,
+            Self::StartingWith(opcodes) => opcodes.contains(&first_byte),
+        }
+    }
+}
+
 /// What the walk needs to know about an instruction set.
 #[derive(Clone, Copy)]
 pub(super) struct Isa {
@@ -54,6 +77,10 @@ pub(super) struct Isa {
     pub(super) nops: &'static [&'static [u8]],
     /// More of them that only a gap between blocks is read past.
     pub(super) gap_nops: &'static [&'static [u8]],
+    /// Sizes read from walks are published: only for the instruction sets the
+    /// walk is measured on.
+    pub(super) publishes_sizes: bool,
+    pub(super) direct_jumps: DirectJumps,
 }
 
 impl Isa {
@@ -79,6 +106,15 @@ impl Isa {
                 _ => &[],
             },
             gap_nops: if i386 { MSVC_I386_NOPS } else { &[] },
+            publishes_sizes: matches!(
+                (processor, size),
+                ("x86", Some("32" | "64")) | ("AARCH64" | "ARM", _)
+            ),
+            direct_jumps: match processor {
+                "x86" => DirectJumps::StartingWith(&[0xe9, 0xeb]),
+                "AARCH64" => DirectJumps::All,
+                _ => DirectJumps::Unknown,
+            },
         }
     }
 }

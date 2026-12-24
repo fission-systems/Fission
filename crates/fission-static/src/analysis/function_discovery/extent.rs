@@ -8,14 +8,15 @@
 //! when no indexed load computes its target, leaves like a tail call.
 //!
 //! [`compute_extents`] walks a whole image's functions and learns from the walks
-//! which of them never return.
+//! which of them never return; [`publish_extents`] writes the proven ends as
+//! function sizes.
 
 mod isa;
 mod propagate;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fission_loader::LoadedBinary;
+use fission_loader::{FunctionInfo, LoadedBinary};
 use fission_pcode_ir::{PcodeOp, PcodeOpcode};
 use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedReferenceKind, PackedContextOverride, RuntimeSleighFrontend,
@@ -92,6 +93,69 @@ fn first_after(starts: &[u64], address: u64) -> Option<u64> {
     starts
         .get(starts.partition_point(|&start| start <= address))
         .copied()
+}
+
+/// Whether sizes read from walks are published for `binary`'s instruction set.
+pub(super) fn publishes_sizes(binary: &LoadedBinary) -> bool {
+    Isa::of(binary).publishes_sizes
+}
+
+/// Whether a walk's end may become `function`'s size: the file states none,
+/// and its start is more than a scan's guess.
+pub(super) fn may_take_size(function: &FunctionInfo) -> bool {
+    function.size == 0 && !function.is_import && !function.is_scan_inferred()
+}
+
+/// Give each function that [`may_take_size`] the size its walk proves, unless
+/// another function's stated extent already covers its start. Returns how many
+/// of the walks closed and how many stayed open.
+///
+/// A closed extent holds no other start, so no published size covers one.
+pub(super) fn publish_extents(
+    functions: &mut [FunctionInfo],
+    walks: &BTreeMap<u64, Walk>,
+    isa_verified: bool,
+) -> (usize, usize) {
+    let closed = walks
+        .values()
+        .filter(|walk| matches!(walk.extent, Extent::Closed { .. }))
+        .count();
+    let counts = (closed, walks.len() - closed);
+    if !isa_verified {
+        return counts;
+    }
+    // Stated extents by start, each with the furthest end at or before it.
+    let mut stated: Vec<(u64, u64)> = functions
+        .iter()
+        .filter(|function| function.size > 0)
+        .map(|function| {
+            (
+                function.address,
+                function.address.saturating_add(function.size),
+            )
+        })
+        .collect();
+    stated.sort_unstable();
+    let mut reach = 0;
+    for (_, end) in &mut stated {
+        reach = reach.max(*end);
+        *end = reach;
+    }
+    for function in functions.iter_mut().filter(|f| may_take_size(f)) {
+        let Some(&Walk {
+            extent: Extent::Closed { end },
+            ..
+        }) = walks.get(&function.address)
+        else {
+            continue;
+        };
+        let before = stated.partition_point(|&(start, _)| start <= function.address);
+        if before > 0 && function.address < stated[before - 1].1 {
+            continue;
+        }
+        function.size = end.saturating_sub(function.address);
+    }
+    counts
 }
 
 /// Why an extent is open. With more than one reason, the first listed is kept.
@@ -567,11 +631,15 @@ impl<'a> Walker<'a> {
         let conditional = instruction.flow_kind == DecodedFlowKind::ConditionalJump || in_it_block;
         // A jump through memory reports its slot as the decoded target
         // (`jmp [rip+x]`, `ldr pc, [pc]`), so the p-code says where a jump
-        // goes -- except a conditional one that cannot load its destination.
+        // goes -- except a conditional one that cannot load its destination,
+        // and one the encoding says is direct.
+        let direct = (conditional && !self.isa.predication)
+            || self
+                .window(at)
+                .and_then(<[u8]>::first)
+                .is_some_and(|&byte| self.isa.direct_jumps.includes(byte));
         let targets: Vec<u64> = match instruction.direct_target {
-            Some(target) if conditional && !self.isa.predication => {
-                vec![normalize_target(self.cx.binary, target)]
-            }
+            Some(target) if direct => vec![normalize_target(self.cx.binary, target)],
             _ => {
                 let Some(ops) = self.lift(at) else {
                     self.open(OpenReason::DecodeFailure);

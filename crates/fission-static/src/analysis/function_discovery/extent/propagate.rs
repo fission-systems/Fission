@@ -3,6 +3,7 @@
 //! dispatches resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use fission_cspec::RegisterNamer;
 use fission_loader::LoadedBinary;
@@ -29,8 +30,8 @@ pub(in super::super) fn compute_extents(
     // Who calls each target. A new key is a target not yet asked about.
     let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     // The names the cspec and calling convention give the stack and frame
-    // registers.
-    let registers = RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary));
+    // registers, read only when a walk meets an indirect jump.
+    let registers = OnceLock::new();
     // Resolved once, for the entries whose walk met an indirect jump.
     let mut dispatches: BTreeMap<u64, Option<FunctionDispatches>> = BTreeMap::new();
     let mut pending = entries.to_vec();
@@ -48,7 +49,10 @@ pub(in super::super) fn compute_extents(
                 if !walk.indirect {
                     return (entry, walk, None);
                 }
-                let known = dispatches_of(cx, &registers, entry);
+                let registers = registers.get_or_init(|| {
+                    RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary))
+                });
+                let known = dispatches_of(cx, registers, entry);
                 let walk = walk_extent(cx, entry, &no_return, known.as_ref());
                 (entry, walk, Some(known))
             })

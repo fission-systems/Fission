@@ -5,11 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fission_core::architecture::ArchitectureDescriptor;
-use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
+use fission_loader::loader::{
+    DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo,
+};
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 use super::control_flow_scan::scan_executable_sections;
-use super::extent::{Extent, OpenReason, Walk, WalkContext, Walls, compute_extents, walk_extent};
+use super::discover_functions_with_runtime;
+use super::extent::{
+    Extent, OpenReason, Walk, WalkContext, Walls, compute_extents, publish_extents,
+    publishes_sizes, walk_extent,
+};
 use super::ranges::executable_ranges;
 use super::targets::ThunkAbi;
 use super::tests::{pe64_executable_shell, sleigh_runtime_discovery_lock};
@@ -1484,4 +1490,178 @@ fn a_predicated_table_jump_falls_through() {
         rebased(walk, text)
     });
     assert_eq!(walk.extent, closed(20));
+}
+
+/// One row for each condition a published size has to meet.
+#[test]
+fn publish_writes_only_proven_sizes() {
+    let function = |address, size| FunctionInfo {
+        address,
+        size,
+        ..Default::default()
+    };
+    let functions = vec![
+        function(0x100, 0),
+        function(0x200, 0), // open
+        function(0x300, 3), // stated
+        FunctionInfo {
+            origin: Some(FunctionInfo::SCAN_INFERRED_ORIGIN.to_string()),
+            ..function(0x400, 0)
+        },
+        FunctionInfo {
+            is_import: true,
+            ..function(0x500, 0)
+        },
+        function(0x600, 0x20), // stated, and covers the next two
+        function(0x608, 0),
+        function(0x620, 0), // starts where that extent ends
+        function(0x700, 8), // one start, stated in this row
+        function(0x700, 0), // and not in this one
+    ];
+    let walk = |extent| Walk {
+        blocks: Vec::new(),
+        calls: Vec::new(),
+        may_return: true,
+        indirect: false,
+        extent,
+    };
+    let walks: BTreeMap<u64, Walk> = functions
+        .iter()
+        .map(|function| {
+            let extent = if function.address == 0x200 {
+                Extent::Open(OpenReason::DecodeFailure)
+            } else {
+                closed(function.address + 0x10)
+            };
+            (function.address, walk(extent))
+        })
+        .collect();
+    let sizes = |functions: &[FunctionInfo]| -> Vec<u64> {
+        functions.iter().map(|function| function.size).collect()
+    };
+
+    let mut unverified = functions.clone();
+    assert_eq!(publish_extents(&mut unverified, &walks, false), (8, 1));
+    assert_eq!(sizes(&unverified), sizes(&functions));
+
+    let mut published = functions;
+    assert_eq!(publish_extents(&mut published, &walks, true), (8, 1));
+    assert_eq!(sizes(&published), [0x10, 0, 3, 0, 0, 0x20, 0, 0x10, 8, 0]);
+}
+
+#[test]
+fn only_measured_isas_publish() {
+    let publishes = |language: &str| {
+        let binary =
+            LoadedBinaryBuilder::new("unit.bin".to_string(), DataBuffer::Heap(vec![0; 16]))
+                .format("ELF")
+                .arch_spec(language)
+                .build()
+                .expect("synthetic binary");
+        publishes_sizes(&binary)
+    };
+    for language in [
+        "x86:LE:32:default",
+        "x86:LE:64:default",
+        "AARCH64:LE:64:v8A",
+        "ARM:LE:32:v8",
+    ] {
+        assert!(publishes(language), "{language}");
+    }
+    for language in [
+        "MIPS:BE:32:default",
+        "sparc:BE:32:default",
+        "x86:LE:16:Real Mode",
+    ] {
+        assert!(!publishes(language), "{language}");
+    }
+}
+
+/// `call 16; ret` -- 16: `xor eax, eax; xor ecx, ecx; ret`. Discovery keeps a
+/// call target only when it has three instructions.
+fn x86_caller_and_callee() -> LoadedBinary {
+    x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0x31, 0xc0, 0x31, 0xc9, 0xc3]),
+    ])
+}
+
+#[test]
+fn discovery_gives_a_called_function_its_size() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = x86_caller_and_callee();
+    let report = discover_functions_with_runtime(&mut binary);
+
+    let callee = binary
+        .function_at_exact(0x40_1010)
+        .expect("called function");
+    assert_eq!(callee.size, 5);
+    assert!(report.extent_closed_count > 0, "{report:?}");
+}
+
+#[test]
+fn published_sizes_cover_no_other_start() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = x86_caller_and_callee();
+    discover_functions_with_runtime(&mut binary);
+
+    assert!(binary.functions.iter().any(|function| function.size > 0));
+    for function in &binary.functions {
+        let inside = binary.functions.iter().find(|other| {
+            other.address > function.address && other.address < function.address + function.size
+        });
+        assert!(inside.is_none(), "{inside:?} inside {function:?}");
+    }
+}
+
+/// Nothing says whether an address of an interworking image is ARM or Thumb,
+/// and the decompiler may still read it as Thumb: an ARM reading's end would
+/// cut that short.
+#[test]
+fn an_arm_start_of_unsettled_mode_gets_no_size() {
+    const TEXT: u64 = 0x1_0000;
+    // bl 16; bx lr; nop; nop -- 16: mov r0, #0; mov r1, #0; bx lr
+    let code = arm_words(&[
+        0xeb00_0002,
+        0xe12f_ff1e,
+        0xe1a0_0000,
+        0xe1a0_0000,
+        0xe3a0_0000,
+        0xe3a0_1000,
+        0xe12f_ff1e,
+    ]);
+    let callee_size = |thumb_elsewhere: bool| {
+        let mut binary = arm_binary(&code, false);
+        if thumb_elsewhere {
+            binary.mark_low_bit_mode_start(TEXT + 0x100);
+        }
+        discover_functions_with_runtime(&mut binary);
+        binary
+            .function_at_exact(TEXT + 16)
+            .expect("called function")
+            .size
+    };
+    let _guard = sleigh_runtime_discovery_lock();
+    assert_eq!(callee_size(false), 12);
+    assert_eq!(callee_size(true), 0);
+}
+
+/// The loader's row for a Thumb entry point keeps the mode bit, and no
+/// instruction starts at that address.
+#[test]
+fn an_address_carrying_the_mode_bit_gets_no_size() {
+    const TEXT: u64 = 0x1_0000;
+    let _guard = sleigh_runtime_discovery_lock();
+    // From offset 1 these bytes read as `bx lr`.
+    let mut binary = arm_binary(&[0x00, 0x70, 0x47, 0x00], true);
+    binary.functions.push(FunctionInfo {
+        name: "_start".to_string(),
+        address: TEXT | 1,
+        ..Default::default()
+    });
+    binary.rebuild_function_indices();
+    discover_functions_with_runtime(&mut binary);
+
+    let entry = binary.function_at_exact(TEXT | 1).expect("entry row");
+    assert_eq!(entry.size, 0);
 }

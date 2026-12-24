@@ -81,6 +81,23 @@ pub fn decided_low_bit_mode(
     (!binary.holds_low_bit_mode_code()).then_some(false)
 }
 
+/// Whether every reader of the function at `address` starts it in the same
+/// mode. An address nothing is known about defaults to ARM, while the
+/// decompiler may still prefer Thumb there. And an ARM or Thumb function does
+/// not start on an odd address: that bit names the mode, not a byte.
+pub(super) fn has_settled_mode(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    address: u64,
+) -> bool {
+    if frontend.low_bit_code_mode_override().is_none() {
+        return true;
+    }
+    address & 1 == 0
+        && (decode_context_for_address(binary, frontend, address, None).is_some()
+            || decided_low_bit_mode(binary, frontend, address, None) == Some(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decided_low_bit_mode, decode_context_for_address};
