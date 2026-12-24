@@ -1570,6 +1570,14 @@ impl Emulator {
         if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
             return self.settle_unanswered_userop();
         }
+        if crate::arch::riscv::answer_vector_configuration(
+            self,
+            &userop_name,
+            input_vals,
+            output_size,
+        )? {
+            return Ok(());
+        }
         // Float operations SLEIGH has no operator for, on every ISA alike.
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()

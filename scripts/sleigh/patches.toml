@@ -291,3 +291,8 @@ args = ["x86"]
 id = "x86_xop"
 form = "in-place"
 args = ["x86"]
+
+[[patch]]
+id = "riscv_fclass_and_vector_config"
+form = "in-place"
+args = ["RISCV"]

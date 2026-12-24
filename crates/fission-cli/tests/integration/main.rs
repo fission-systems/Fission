@@ -63,6 +63,7 @@ mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
 mod resource_manifest_cli;
 mod riscv_float_cast_cli;
+mod riscv_vector_config_cli;
 mod runtime_cli;
 mod sandbox_dynamic_cli;
 mod sandbox_output_cli;

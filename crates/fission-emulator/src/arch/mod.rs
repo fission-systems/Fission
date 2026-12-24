@@ -7,6 +7,7 @@ pub(crate) mod kvx;
 mod mcu_embedded;
 mod mcu_legacy;
 mod primary_isas;
+pub(crate) mod riscv;
 mod selected_conventions;
 mod systems_and_vm;
 #[cfg(test)]

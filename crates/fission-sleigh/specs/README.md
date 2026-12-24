@@ -163,6 +163,7 @@ and logged here.
 | 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
+| 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -715,6 +716,19 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   packet runs FORWARD (the register takes the loaded value), EXEC (the vector instructions read and
   compute) and RESTORE (a `.tmp` register takes back what it held), then the sections it had.
   Re-apply with `scripts/sleigh/apply_hexagon_hvx_forwarding.py`, after the script above.
+- `RISCV/riscv.{reg,table,rv32f,rv32d,rv32q,rvv}.sinc`: `fclass.{s,d,q}` write the one-bit class
+  mask as p-code (a single that is not NaN-boxed is the canonical NaN) and `fcvt.d.q` writes a
+  double; `vsetvli` and `vsetvl`, which were `unimpl`, and `vsetivli`, which had no constructor,
+  write `rd`, `vl`, `vtype` and `vstart`. The granted length is implementation-defined, so it comes
+  from the user operation `vsetvl(avl, vtype)`, and what `vtype` reads back (`vill` for an
+  unsupported setting) from `vsetvl_vtype(vtype)`; the emulator answers as QEMU does
+  (`vl = min(AVL, VLMAX)`, VLEN of the 256-bit vector registers, ELEN 64). The CSRs `vstart`, `vl`,
+  `vtype` and `vlenb` are named. Checked against the ISA manuals and QEMU 8.2.2
+  (`risc_isa_semantics`, `qemu_differential::riscv64`). Not changed: every other vector instruction
+  is still `unimpl`; `riscv.rv32q.sinc` belongs to no language (every entry has `FPSIZE` 64) and
+  does not compile with `FPSIZE` 128, so the two Q constructors are unchecked in context; only
+  `fclass.s` among the single-precision instructions reads NaN boxing. Re-apply with
+  `scripts/sleigh/apply_riscv_fclass_and_vector_config.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
