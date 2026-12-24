@@ -88,7 +88,7 @@ fn fwritex_keeps_its_three_declared_arguments() {
     assert!(!calls.is_empty(), "{code}");
     for args in &calls {
         assert_eq!(args.len(), 3, "__fwritex({}):\n{code}", args.join(", "));
-        assert_ne!(args[0], "param_1", "rdi's entry value:\n{code}");
+        assert_ne!(args[0], "a1", "rdi's entry value:\n{code}");
     }
 }
 

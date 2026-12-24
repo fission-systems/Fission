@@ -129,6 +129,30 @@ Dead pure-assign elimination must use **whole-function** use counts. Nested
 subtree-local use maps are forbidden (they treat `if { x = e; } return x;` as
 dead `x`).
 
+### 8. Positional variable names
+
+A parameter or local that no symbol, debug record, signature or user named is
+printed by position: parameters `a1`, `a2`, ... and locals `v1`, `v2`, ... in
+declaration order. Readers pay for `param_1` and `uVar3` by the token and learn
+nothing from them that the declaration does not say.
+
+- **Where.** Last, on the printed tree, after every pass that reads a name
+  (`fission-presentation/src/positional_names.rs`). Passes in normalize,
+  structuring and presentation branch on spellings such as `param_` and `uVar`,
+  so none of them sees the new names. The tree `verify` evaluates keeps the
+  builder's names; its reports are translated to the printed ones.
+- **What it may change.** A relabelling: declarations, reads, writes, `&name`
+  and variables spelled inside a call target change together, all at once, and
+  nothing else does. No new name is one the function already spells for a kept
+  variable, a global, a call target, a member, a label or a type, and none is a
+  symbol of the binary.
+- **What stays.** Names from debug information, signatures and the user, globals,
+  functions, types, members and labels. Locals that presentation named after
+  their use (`i`, `len`, `ptr`) stay; a parameter named that way does not, so
+  that a parameter's name always says its position.
+- **What reads the names.** `code`, `variables`, `line_mappings`, `frame` and
+  `verify` reports use one spelling. `--prehir` output keeps the builder's.
+
 ### 6. Metrics
 
 - Optional readability proxies may track HIR (`goto` count, `while (1)`, residual

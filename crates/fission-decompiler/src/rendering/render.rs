@@ -902,8 +902,9 @@ mod tests {
                 code.contains(" a1") && code.contains(" a2"),
                 "{name} must read its register arguments as parameters:\n{code}"
             );
+            // An argument register read as a local would be declared as one.
             assert!(
-                !code.contains("rdi") && !code.contains("rsi"),
+                !code.contains(" v1"),
                 "{name} must not read an argument register as a local:\n{code}"
             );
         }

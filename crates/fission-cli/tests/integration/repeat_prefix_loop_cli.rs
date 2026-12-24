@@ -89,7 +89,7 @@ fn count_step_then_store(code: &str) -> usize {
     lines
         .windows(2)
         .filter(|pair| {
-            pair[0].starts_with("xVar") && pair[0].ends_with(" += 8;") && pair[1].starts_with('*')
+            pair[0].starts_with('v') && pair[0].ends_with(" += 8;") && pair[1].starts_with('*')
         })
         .count()
 }

@@ -1708,6 +1708,12 @@ fission_cli decomp app.exe --addr 0x140001000 --output out.c
 
 Emits extra progress and setup detail.
 
+#### Variable names
+
+A parameter or local that no symbol, debug record, signature or user named is
+printed by position: parameters `a1`, `a2`, ... and locals `v1`, `v2`, ... .
+`variables`, `frame` and `verify` reports spell them as `code` does (ADR 0011 §8).
+
 #### What `--json` carries per function
 
 Besides `code`, each record has `variables` (recovered locals and parameters,

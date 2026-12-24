@@ -2319,7 +2319,27 @@ fn print_help() {
 
 #[cfg(test)]
 mod verify_fields_tests {
-    use super::verify_outcome_fields;
+    use super::{spell_quoted_names, spell_quoted_names_in, verify_outcome_fields};
+
+    /// Verification runs on the builder's names; what it reports is spelled
+    /// as the printed code spells the same variables.
+    #[test]
+    fn reported_variables_are_spelled_as_the_printed_code_does() {
+        let names: std::collections::BTreeMap<String, String> =
+            [("param_1", "a1"), ("local_8", "v1")]
+                .map(|(old, new)| (old.to_string(), new.to_string()))
+                .into();
+        assert_eq!(
+            spell_quoted_names("can't read 'local_8' or 'param_1', 'other'", &names),
+            "can't read 'v1' or 'a1', 'other'"
+        );
+        let mut fields = serde_json::json!({"reason": "'local_8'", "runs": [2, "'param_1'"]});
+        spell_quoted_names_in(&mut fields, &names);
+        assert_eq!(
+            fields,
+            serde_json::json!({"reason": "'v1'", "runs": [2, "'a1'"]})
+        );
+    }
 
     /// A divergence reaches the JSON as fields, every side's result included,
     /// instead of only inside the `Debug` text of `detail`.

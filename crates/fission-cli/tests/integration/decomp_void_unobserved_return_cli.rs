@@ -58,7 +58,7 @@ fn unobserved_internal_void_result_and_forwarded_value_are_separated() {
         "ignored internal void result was not recovered as void:\n{latch}"
     );
     assert!(
-        latch.contains("void latch(int param_1)"),
+        latch.contains("void latch(int a1)"),
         "ignored internal void result was not recovered as void:\n{latch}"
     );
     assert!(
@@ -71,11 +71,11 @@ fn unobserved_internal_void_result_and_forwarded_value_are_separated() {
     // must keep the value-returning helper non-void.
     let (_, helper) = decomp(fixture, "0x11280");
     assert!(
-        helper.contains("int helper_value(int param_1)"),
+        helper.contains("int helper_value(int a1)"),
         "forwarded value-returning function became void:\n{helper}"
     );
     assert!(
-        helper.contains("return param_1 + 1;"),
+        helper.contains("return a1 + 1;"),
         "forwarded return expression was dropped:\n{helper}"
     );
 
