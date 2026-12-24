@@ -195,6 +195,7 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
         &func.locals,
         &copy_merge_barriers,
         &copy_merge_blocked_pairs,
+        func.is_64bit,
     );
 
     if !copy_aliases.is_empty() {

@@ -668,6 +668,70 @@ fn a_declared_value_does_not_narrow_the_name_merged_into_it() {
     assert_eq!(assert_same_effects(func), 2);
 }
 
+const WIDE: NirType = NirType::Int {
+    bits: 64,
+    signed: false,
+};
+
+/// `narrow = xVar0` with `xVar0` 64 bits wide, neither declared with a value.
+fn wide_value_copied_to(narrow: &str) -> PreHirFunction {
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "give".into(),
+        args: vec![],
+        ty: WIDE,
+    };
+    let body = vec![
+        set("xVar0", call),
+        set(narrow, var("xVar0")),
+        see(narrow),
+        give("xVar0"),
+    ];
+    let mut func = function(&[narrow, "xVar0"], body);
+    func.locals[1].ty = WIDE;
+    func
+}
+
+/// A merge keeps one declaration's type. Keeping the narrow one drops the high
+/// half of the value, and `bVar`, `iVar` and `uVar` all sort before `xVar`.
+#[test]
+fn a_narrow_name_does_not_survive_over_a_wide_one() {
+    for narrow in ["bVar3", "iVar3", "uVar3", "result"] {
+        let mut func = wide_value_copied_to(narrow);
+        apply_variable_merge_pass(&mut func);
+        assert!(
+            func.locals.iter().any(|local| local.ty == WIDE),
+            "{narrow}: {:#?}",
+            func.locals
+        );
+    }
+}
+
+/// A temporary's name ties with another's: the wider one stays, and the two
+/// still merge.
+#[test]
+fn the_wider_of_two_temporaries_takes_the_merged_name() {
+    let mut func = wide_value_copied_to("uVar3");
+    apply_variable_merge_pass(&mut func);
+    let names: Vec<&str> = func
+        .locals
+        .iter()
+        .map(|local| local.name.as_str())
+        .collect();
+    assert_eq!(names, ["xVar0"], "{:#?}", func.body);
+}
+
+/// A pointer is four bytes on a 32-bit target, as wide as the name it is
+/// copied to.
+#[test]
+fn a_pointer_merges_into_a_name_of_its_own_width() {
+    let mut func = wide_value_copied_to("result");
+    func.locals[1].ty = NirType::Ptr(Box::new(INT));
+    func.is_64bit = false;
+    apply_variable_merge_pass(&mut func);
+    assert_eq!(func.locals.len(), 1, "{:#?}", func.locals);
+}
+
 /// `rax = xVar1` with `xVar1` declared as `rax`: one name would be declared as
 /// itself.
 #[test]
@@ -730,7 +794,8 @@ fn copies_are_joined_in_the_order_of_their_names() {
             .collect();
         let blocked = [(a.clone(), c.clone())].into_iter().collect();
         let func = function(&[&a, &b, &c], Vec::new());
-        let aliases = transitive_copy_aliases(&copies, &func.locals, &HashSet::default(), &blocked);
+        let barriers = HashSet::default();
+        let aliases = transitive_copy_aliases(&copies, &func.locals, &barriers, &blocked, true);
         assert_eq!(aliases.len(), 1, "{aliases:?}");
         assert!(
             !aliases.contains_key(&c) && !aliases.values().any(|keep| keep == &c),

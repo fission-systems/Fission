@@ -146,6 +146,7 @@ fn merge_variables(func: &mut PreHirFunction) -> bool {
         &func.locals,
         &copy_merge_barriers,
         &copy_merge_blocked_pairs,
+        func.is_64bit,
     );
 
     if !copy_aliases.is_empty() {

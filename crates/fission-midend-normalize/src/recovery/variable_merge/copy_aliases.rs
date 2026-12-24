@@ -82,15 +82,19 @@ struct Declarations<'a> {
 }
 
 impl<'a> Declarations<'a> {
-    fn of(locals: &'a [PreHirBinding]) -> Self {
+    fn of(locals: &'a [PreHirBinding], is_64bit: bool) -> Self {
         let initialized = locals.iter().filter_map(|local| {
             let mut reads = HashSet::default();
             collect_vars_in_expr(local.initializer.as_ref()?, &mut reads);
             Some((local.name.as_str(), reads))
         });
+        let width = |ty: &NirType| match ty {
+            NirType::Ptr(_) if !is_64bit => Some(4),
+            ty => type_byte_size(ty),
+        };
         let widths = locals
             .iter()
-            .filter_map(|local| Some((local.name.as_str(), type_byte_size(&local.ty)?)));
+            .filter_map(|local| Some((local.name.as_str(), width(&local.ty)?)));
         Self {
             initialized: initialized.collect(),
             widths: widths.collect(),
@@ -98,18 +102,17 @@ impl<'a> Declarations<'a> {
     }
 
     /// Whether the declaration of `keep` still serves once `dropped` are
-    /// renamed to it. One with a value must be wide enough for all of them,
-    /// and its value must not read one, which would make it read itself.
+    /// renamed to it. Its type stays, so it must be wide enough for all of
+    /// them, and a value it declares must not read one, which would make it
+    /// read itself.
     fn can_take(&self, keep: &str, dropped: &[String]) -> bool {
-        let Some(reads) = self.initialized.get(keep) else {
-            return true;
-        };
+        let reads = self.initialized.get(keep);
         let width = self.widths.get(keep);
         dropped.iter().all(|name| {
             let narrow = width
                 .zip(self.widths.get(name.as_str()))
                 .is_some_and(|(keep, drop)| keep < drop);
-            !narrow && !reads.contains(name)
+            !narrow && !reads.is_some_and(|reads| reads.contains(name))
         })
     }
 }
@@ -145,10 +148,12 @@ impl Joined {
     ) {
         let (ra, rb) = (self.root(a), self.root(b));
         // A merge keeps one declaration, so a name declared with a value has
-        // to be the one that stays, and two of them cannot share it.
+        // to be the one that stays, and two of them cannot share it. Of two
+        // names alike in that and in priority, the wider one stays.
         let rank = |of: &String| {
             let initialized = declarations.initialized.contains_key(of.as_str());
-            (initialized, name_priority(of))
+            let width = declarations.widths.get(of.as_str()).copied();
+            (initialized, name_priority(of), width)
         };
         if ra == rb || (rank(&ra).0 && rank(&rb).0) {
             return;
@@ -183,6 +188,7 @@ pub(super) fn transitive_copy_aliases(
     locals: &[PreHirBinding],
     copy_merge_barriers: &HashSet<String>,
     copy_merge_blocked_pairs: &HashSet<(String, String)>,
+    is_64bit: bool,
 ) -> HashMap<String, String> {
     let local_names: HashSet<&str> = locals.iter().map(|local| local.name.as_str()).collect();
     let mut eligible_copies: Vec<&(String, String)> = direct_copies
@@ -201,7 +207,7 @@ pub(super) fn transitive_copy_aliases(
     // must not be that of a hash set.
     eligible_copies.sort_unstable();
 
-    let declarations = Declarations::of(locals);
+    let declarations = Declarations::of(locals, is_64bit);
     let mut joined = Joined::default();
     for (a, b) in eligible_copies {
         joined.join(a, b, &declarations, copy_merge_blocked_pairs);
