@@ -7,7 +7,7 @@ use fission_dynamic::debug::types::{DebugState, ProcessInfo, RegisterState};
 use std::sync::mpsc::{Receiver, Sender};
 
 const UNPORTED: &str = "the Win32 debugger backend is not in this build; use --emulator, or build with \
-                        --features fission-dynamic/windows_native_debugger to enable live debugging";
+                        --features fission-debug-native/windows_native_debugger to enable live debugging";
 
 fn unported<T>() -> FissionResult<T> {
     Err(FissionError::debug(UNPORTED))

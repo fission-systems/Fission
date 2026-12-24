@@ -1255,7 +1255,7 @@ impl ExecutionBackend for LinuxDebugger {
     }
 }
 
-#[cfg(all(test, target_os = "linux", feature = "interactive_runtime"))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::LinuxDebugger;
     use super::derive_elf_load_bias;
