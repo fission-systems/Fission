@@ -262,15 +262,16 @@ fn hex16(text: &str) -> [u8; 16] {
         .to_be_bytes()
 }
 
-/// Saturating absolute value and conversions from SIMD&FP sources, executed
-/// against results recorded from `qemu-aarch64 -cpu max` (QEMU 8.2): `Vd`
-/// starts as `0xaa` over the whole Z register.
+/// Saturating absolute value, conversions from SIMD&FP sources and narrow
+/// byte reorders, executed against results recorded from `qemu-aarch64
+/// -cpu max` (QEMU 8.2): `Vd` starts as `0xaa` over the whole Z register.
 #[test]
 fn saturating_abs_int_to_float_and_narrow_writes_match_the_architecture() {
     // Little-endian lanes of `V1`; `V2` is the fixed pattern of `ext`.
     let wide = u64x2(0xffff_ffff_ffff_ffff, 0x8000_0000_0000_0401);
     let words = u64x2(0x8000_0000_ffff_ffff, 0x0000_0007_0100_0001);
     let halves = u64x2(0x0007_0801_8000_ffff, 0x1001_0001_7fff_fff0);
+    let bytes: [u8; 16] = std::array::from_fn(|i| 0x11 + 0x0b * i as u8);
     let second: [u8; 16] = std::array::from_fn(|i| 0x93 + 0x07 * i as u8);
     let cases: &[(u32, &str, [u8; 16], &str)] = &[
         (
@@ -518,6 +519,24 @@ fn saturating_abs_int_to_float_and_narrow_writes_match_the_architecture() {
             "scvtf v0.8h, v1.8h, #1",
             halves,
             "00b800f40064004300c8007400380068",
+        ),
+        (
+            0x0ea0_0820,
+            "rev64 v0.2s, v1.2s",
+            bytes,
+            "3d48535e111c27320000000000000000",
+        ),
+        (
+            0x2e20_0820,
+            "rev32 v0.8b, v1.8b",
+            bytes,
+            "32271c115e53483d0000000000000000",
+        ),
+        (
+            0x2e02_1820,
+            "ext v0.8b, v1.8b, v2.8b, #3",
+            bytes,
+            "323d48535e939aa10000000000000000",
         ),
     ];
     let mut wrong = Vec::new();
