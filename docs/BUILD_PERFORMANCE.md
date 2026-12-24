@@ -231,6 +231,45 @@ time change, and editing one test file in a large suite costs about 10 s more
 with `CARGO_INCREMENTAL=0` (the measurement's setting; the default local
 build is incremental, which was not measured).
 
+## Compiler settings for build-host packages and slow tests
+
+Measured 2026-12-25 at `e3b5641da` on 4-vCPU `ubuntu-latest` runners (rustc
+1.101.0), one runner per variant, A B A B, each side from an empty target
+directory and user cache, no sccache or rust-cache, `CARGO_INCREMENTAL=0`.
+Values are the mean wall time of two runs; compare the two sides of one row,
+since each variant ran on a different CPU model.
+
+| Change | What was timed | Before | After | |
+|---|---|---|---|---|
+| `opt-level = 0` for build-host packages | `nextest run --workspace --no-run`, clean | 760.8 s | 711.8 s | -6.4% |
+| | `clippy --workspace --all-targets`, clean | 162.2 s | 120.7 s | -25.6% |
+| test `opt-level = 3` for `fission-sleigh`, `-pcode-ir`, `-util`, `-emulator` | clean build | 928.6 s | 979.4 s | +5.5% |
+| | test run (11,085 tests) | 1029.7 s | 968.3 s | -6.0% |
+| | build and tests | | | -0.5% |
+| | rebuild after touching `fission-pcode-ir` / `fission-sleigh` | | | +11.6% / +13.2% |
+| test `opt-level = 2`, same crates | build and tests | | | -0.5% |
+| | rebuild after touching `fission-pcode-ir` / `fission-sleigh` | | | +9.4% / +11.4% |
+
+Adopted: the build-host setting (`[profile.dev.package]` in `Cargo.toml`).
+Rejected: the test settings, whose faster tests only pay back the slower build
+and which slow every rebuild of a low-level crate.
+
+Limits of the adopted setting:
+
+- A job that restores its dependencies from rust-cache compiles none of these
+  packages, so it gains nothing; a new `Cargo.lock` or toolchain, or an empty
+  target directory, does. With sccache hits the gain is smaller than above.
+- Not measured on the development machine.
+- The measured list had five more packages. `unicode-ident` and `getrandom`
+  are runtime dependencies on some target or version, `miette-derive` is no
+  longer in the tree, and `rustversion` and `wasm-bindgen`'s macros are not
+  built on Linux, so were not measured.
+
+The list is by name, so check it when dependencies change: compare
+`cargo test --workspace --no-run --unit-graph -Z unstable-options`
+(`RUSTC_BOOTSTRAP=1`, nothing is compiled) with and without it, for each
+target. Only units without a `platform` (host units) may differ.
+
 ## Sharing compiled crates between local worktrees
 
 The development machine compiles through sccache (`~/.cargo/config.toml`), and
