@@ -121,7 +121,13 @@ impl SleighCompile {
         let parseres = match parser.parse(self) {
             Ok(code) => code,
             Err(e) => {
-                self.emit(format!("Unrecoverable error: {}", e.explain()));
+                // the first error the parser cannot continue from, at the
+                // file and line being read
+                let near = String::from_utf8_lossy(parser.lexeme()).into_owned();
+                match near.is_empty() {
+                    true => self.report_error(e.explain()),
+                    false => self.report_error(&format!("{} (at `{near}`)", e.explain())),
+                }
                 return Ok(false);
             }
         };

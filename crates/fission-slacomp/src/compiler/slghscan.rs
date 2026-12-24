@@ -260,6 +260,8 @@ pub struct SleighScanner {
     ifstack: Vec<i32>,
     /// Depth at which a `@if` evaluated false (`negative_if`, slghscan.l:46).
     negative_if: i32,
+    /// Where the last token returned lies in `buffer`, for diagnostics.
+    lexeme: std::ops::Range<usize>,
 }
 
 /// Compiler callbacks for source locations, includes, preprocessing and symbol
@@ -357,6 +359,7 @@ impl SleighScanner {
             filebuffers: Vec::new(),
             ifstack: Vec::new(),
             negative_if: -1,
+            lexeme: 0..0,
         }
     }
 
@@ -366,6 +369,12 @@ impl SleighScanner {
         self.buffer = contents;
         self.pos = 0;
         self.at_line_start = true;
+    }
+
+    /// The source text of the last token returned; empty at end of input and
+    /// after a preprocessor error.
+    pub fn lexeme(&self) -> &[u8] {
+        self.buffer.get(self.lexeme.clone()).unwrap_or_default()
     }
 
     /// Set the active start-condition (flex `BEGIN(state)`).
@@ -401,6 +410,7 @@ impl SleighScanner {
     /// preprocessor as the flex rules do.  Returns [`TokenKind::Eof`] at end of
     /// the outermost file.  `host` receives the embedded `slgh->...` side effects.
     pub fn next_token(&mut self, host: &mut dyn ScannerHost) -> SlaResult<Token> {
+        self.lexeme = 0..0;
         loop {
             if let Some(error) = host.take_preproc_error() {
                 return Err(error);
@@ -422,11 +432,13 @@ impl SleighScanner {
             // Try the rule set for the current start-condition; an action that
             // returns Some(token) yields it, None means "matched but no token"
             // (whitespace / comment / preprocessor / macro expansion) -> loop.
+            let start = self.pos;
             let token = self.scan_one(host);
             if let Some(error) = host.take_preproc_error() {
                 return Err(error);
             }
             if let Some(tok) = token {
+                self.lexeme = start..self.pos;
                 return Ok(tok);
             }
         }
