@@ -16,11 +16,13 @@ use fission_core::CallingConvention;
 mod build_stats;
 mod decomp_facts;
 mod frame_reach;
+mod global_names;
 mod hir;
 pub mod inference;
 mod options;
 mod procedure;
 mod resource_usage;
+mod shared_map;
 mod ssa;
 mod stats_merge;
 mod string_literal;
@@ -29,10 +31,14 @@ mod validation;
 pub use build_stats::*;
 pub use decomp_facts::*;
 pub use frame_reach::*;
+pub use global_names::{
+    DerivedTables, FileScopeStorageNames, GlobalNameIndex, TableHandle, is_c_identifier,
+};
 pub use hir::*;
 pub use options::*;
 pub use procedure::*;
 pub use resource_usage::*;
+pub use shared_map::SharedMap;
 pub use ssa::*;
 pub use string_literal::*;
 pub use validation::*;

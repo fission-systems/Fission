@@ -834,7 +834,7 @@ pub fn normalize_function_body(body: &mut Vec<PreHirStmt>) {
 /// asks for it.
 fn names_memory_may_change(func: &PreHirFunction) -> HashSet<String> {
     let mut names = crate::analysis::exposure::exposed_locals(func);
-    names.extend(super::storage_calls_change());
+    names.extend(super::storage_calls_change(&func.body));
     names
 }
 
@@ -2474,7 +2474,7 @@ fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize)
     // every nested list, which cannot see a `&local` taken outside itself.
     let mut address_taken = HashSet::default();
     crate::global_opt::collect_address_taken_in_stmts(stmts, &mut address_taken);
-    address_taken.extend(super::storage_calls_change());
+    address_taken.extend(super::storage_calls_change(stmts));
     let global_refs = if depth == 0 {
         let mut refs = crate::cleanup::utils::collect_referenced_labels(stmts);
         PROTECTED_LSDA_LABELS.with(|protected| {

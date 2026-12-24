@@ -52,6 +52,10 @@ const GDT_SEARCH_PREFIXES: &[&str] = &[
     "utils/signatures/typeinfo/win32/",
 ];
 
+/// Where the search lists above start from: the working directory and its
+/// two parents.
+const LEGACY_SEARCH_ROOTS: &[&str] = &[".", "..", "../.."];
+
 /// MSVC FID database filenames by version (x64)
 const MSVC_FID_FILES_X64: &[&str] = &[
     "vs2019_x64.fidbf",
@@ -294,6 +298,56 @@ impl PathConfig {
     /// configuration that found no signature bundle anywhere.
     fn uses_legacy_search(&self) -> bool {
         self.signatures_base.is_none()
+    }
+
+    /// Every directory a resource lookup of this configuration may read
+    /// from disk, whether or not it exists now: the directories resolved at
+    /// detection, the trees a lookup falls back to under the workspace root,
+    /// and the trees the working-directory search lists reach into.
+    ///
+    /// For a caller that has to notice a resource appearing, changing or
+    /// going away: the analysis cache keys its answers by a listing of these.
+    #[must_use]
+    pub fn probed_resource_dirs(&self) -> Vec<PathBuf> {
+        // Every field is named: one added later does not compile until it is
+        // listed here or shown to name no directory.
+        let Self {
+            utils_root,
+            signatures_base,
+            fid_dir,
+            functions_dir,
+            types_dir,
+            fidb_java_dir,
+            gdt_dir,
+            die_dir,
+            patterns_dir,
+            workspace_root,
+        } = self;
+        let mut dirs: Vec<PathBuf> = [
+            utils_root,
+            signatures_base,
+            fid_dir,
+            functions_dir,
+            types_dir,
+            fidb_java_dir,
+            gdt_dir,
+            die_dir,
+            patterns_dir,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+        if let Some(workspace) = workspace_root {
+            for kind in ["utils", "signatures", "databases"] {
+                dirs.push(workspace.join(kind));
+            }
+        }
+        for from in LEGACY_SEARCH_ROOTS {
+            dirs.push(Path::new(from).join("signatures"));
+            dirs.push(legacy_workspace_signatures_dir(Path::new(from)));
+        }
+        dirs
     }
 
     /// Detect paths based on current working directory and environment
@@ -1613,5 +1667,84 @@ mod tests {
             "vs2017_x86.fidbf"
         );
         assert!(PathConfig::get_fid_filename(true, Some("gcc")).contains("gcc"));
+    }
+
+    /// The probed directories are every directory the configuration
+    /// resolved, the workspace fallbacks, and a tree above every entry of
+    /// the working-directory search lists.
+    #[test]
+    fn the_probed_directories_cover_every_resolved_and_searched_one() {
+        let resolved = |name: &str| Some(PathBuf::from("/bundle").join(name));
+        let config = PathConfig {
+            utils_root: resolved("utils"),
+            signatures_base: resolved("signatures"),
+            fid_dir: resolved("fid"),
+            functions_dir: resolved("functions"),
+            types_dir: resolved("types"),
+            fidb_java_dir: resolved("fidb_java"),
+            gdt_dir: resolved("gdt"),
+            die_dir: resolved("die"),
+            patterns_dir: resolved("patterns"),
+            workspace_root: Some(PathBuf::from("/work")),
+        };
+        let probed = config.probed_resource_dirs();
+        for expected in [
+            "/bundle/utils",
+            "/bundle/signatures",
+            "/bundle/fid",
+            "/bundle/functions",
+            "/bundle/types",
+            "/bundle/fidb_java",
+            "/bundle/gdt",
+            "/bundle/die",
+            "/bundle/patterns",
+            "/work/utils",
+            "/work/signatures",
+            "/work/databases",
+        ] {
+            assert!(
+                probed.contains(&PathBuf::from(expected)),
+                "{expected} is not probed: {probed:?}"
+            );
+        }
+
+        // `./x` and `x` are one directory.
+        let plain = |path: &Path| -> PathBuf {
+            path.components()
+                .filter(|part| !matches!(part, std::path::Component::CurDir))
+                .collect()
+        };
+        let nothing = PathConfig {
+            utils_root: None,
+            signatures_base: None,
+            fid_dir: None,
+            functions_dir: None,
+            types_dir: None,
+            fidb_java_dir: None,
+            gdt_dir: None,
+            die_dir: None,
+            patterns_dir: None,
+            workspace_root: None,
+        };
+        let searched_from: Vec<PathBuf> = nothing
+            .probed_resource_dirs()
+            .iter()
+            .map(|dir| plain(dir))
+            .collect();
+        assert_eq!(searched_from.len(), 2 * LEGACY_SEARCH_ROOTS.len());
+        let lists = [
+            FID_SEARCH_DIRS,
+            FIDB_JAVA_SEARCH_DIRS,
+            DIE_SEARCH_DIRS,
+            GDT_SEARCH_PREFIXES,
+        ];
+        for searched in lists.into_iter().flatten() {
+            let searched = plain(Path::new(searched));
+            assert!(
+                searched_from.iter().any(|tree| searched.starts_with(tree)),
+                "{} lies under no probed directory: {searched_from:?}",
+                searched.display()
+            );
+        }
     }
 }

@@ -368,9 +368,10 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         predecessor_idxs: &[usize],
     ) -> Result<(), MlilPreviewError> {
+        let pcode = self.pcode;
         let predecessor_blocks = predecessor_idxs
             .iter()
-            .filter_map(|pred_idx| self.pcode.blocks.get(*pred_idx).cloned())
+            .filter_map(|pred_idx| pcode.blocks.get(*pred_idx))
             .collect::<Vec<_>>();
         for pred_block in predecessor_blocks {
             for (op_idx, op) in pred_block.ops.iter().enumerate() {
@@ -379,16 +380,14 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 if output.size != self.options.pointer_size
                     || !self.is_conditional_loop_exit_accumulator_site_candidate(
-                        &pred_block,
-                        op_idx,
-                        output,
+                        pred_block, op_idx, output,
                     )
                 {
                     continue;
                 }
                 let Some(rhs) = self.with_lowering_site(
                     LoweringSite {
-                        block_idx: self.lowering_block_index(&pred_block),
+                        block_idx: self.lowering_block_index(pred_block),
                         op_idx,
                     },
                     |this| this.try_lower_materialized_output_rhs(pred_block.start_address, op),
@@ -397,10 +396,7 @@ impl<'a> PreviewBuilder<'a> {
                     continue;
                 };
                 let _ = self.merge_binding_name_for_conditional_loop_exit_accumulator(
-                    &pred_block,
-                    op_idx,
-                    output,
-                    &rhs,
+                    pred_block, op_idx, output, &rhs,
                 );
             }
         }

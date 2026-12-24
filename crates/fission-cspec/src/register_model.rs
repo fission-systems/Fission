@@ -2148,7 +2148,7 @@ mod preparation_cache_tests {
             pointer_size: 8,
             calling_convention: CallingConvention::Generic,
             cspec_param_offsets: Some(vec![0x50, 0x58]),
-            sla_register_map: Some(sla),
+            sla_register_map: Some(sla.into()),
             ..Default::default()
         };
         let namer = RegisterNamer::from_options(&options);

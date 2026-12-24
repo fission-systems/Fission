@@ -23,6 +23,7 @@ mod fuzz;
 mod hex;
 mod identify;
 mod inventory;
+mod kept_output;
 mod languages;
 mod leads;
 mod load;
@@ -181,6 +182,15 @@ fn run() -> Result<()> {
         fission_core::resource_roots::validate_user_signature_dirs()
             .map_err(|message| anyhow::anyhow!(message))?;
     }
+    // Answers that only change with the program, this executable or its
+    // resources are kept between runs (`docs/ANALYSIS_CACHE.md`).
+    crate::cli::analysis_cache::begin(&parsed);
+    let result = dispatch(parsed);
+    crate::cli::analysis_cache::finish();
+    result
+}
+
+fn dispatch(parsed: ParsedInvocation) -> Result<()> {
     match parsed {
         ParsedInvocation::ResourcesNotices { json } => {
             match crate::cli::resources::print_resources_notices(json) {
@@ -301,6 +311,11 @@ fn run_oneshot_inner(cli: OneShotArgs) -> Result<()> {
             Some(context) => error.context(context),
             None => error,
         });
+    }
+    if cli.verbose {
+        if let Some(summary) = crate::cli::analysis_cache::summary() {
+            eprintln!("[*] Analysis cache: {summary}");
+        }
     }
     Ok(())
 }
@@ -1882,6 +1897,10 @@ fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
 
 fn execute_command(cli: &OneShotArgs) -> Result<()> {
     if cli.verbose {
+        eprintln!(
+            "[*] Analysis cache: {}",
+            crate::cli::analysis_cache::describe()
+        );
         eprintln!("[*] Loading binary: {}", cli.binary.display());
     }
 

@@ -268,7 +268,8 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
     apply_spec_overrides(binary, &mut options);
     options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
         .as_ref()
-        .clone();
+        .clone()
+        .into();
 
     let name_to_addr = unique_call_target_addrs_by_name(&type_context.call_targets);
 

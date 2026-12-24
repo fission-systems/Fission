@@ -1,3 +1,4 @@
+use super::shape::BodyMembership;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -37,29 +38,104 @@ impl<'a> PreviewBuilder<'a> {
             block: block_idx as u32,
             op: op_idx as u32,
         };
-        let pieces = self.scalar_ssa.operation_outputs.get(&site)?.clone();
-        let mut chosen: Option<String> = None;
-        let loop_bodies = self
+        let ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        let pieces = ssa.operation_outputs.get(&site)?;
+        // Most definitions are carried to no loop head, and naming one that
+        // is copies every loop body around it, its head's phis and two
+        // operand lists per phi before it finds that out.
+        if !self.definition_is_carried_to_a_loop_head(block_idx, pieces) {
+            return None;
+        }
+        self.loop_head_phi_latch_binding_name_of(block_idx, pieces)
+    }
+
+    /// Whether a loop around `block_idx` has, at its head, a phi with an entry
+    /// operand and a latch operand that is one of `pieces`: the phis
+    /// [`Self::loop_head_phi_latch_binding_name_of`] looks at. It skips every
+    /// other phi without a side effect, so a definition this refuses gets no
+    /// name there either.
+    pub(super) fn definition_is_carried_to_a_loop_head(
+        &self,
+        block_idx: usize,
+        pieces: &[fission_midend_core::ir::SsaAccessPiece],
+    ) -> bool {
+        self.loop_bodies.iter().any(|loop_body| {
+            loop_body.body.contains(&block_idx)
+                && Self::phis_carrying(&self.scalar_ssa, loop_body, pieces)
+                    .next()
+                    .is_some()
+        })
+    }
+
+    /// The phis at the head of `loop_body` that have a latch operand which is
+    /// one of `pieces` and an entry operand, each with the values of its
+    /// entry operands. A latch operand comes from a block of the body, an
+    /// entry operand from one outside it.
+    ///
+    /// The head of a wide loop has a phi per storage live around it and an
+    /// operand per predecessor, and few of them carry any one definition, so
+    /// the operands are split by block only for a phi that names a piece.
+    fn phis_carrying<'s>(
+        ssa: &'s fission_midend_core::ir::NirScalarSsa,
+        loop_body: &'s crate::midend::structuring::loop_analysis::LoopBody,
+        pieces: &'s [fission_midend_core::ir::SsaAccessPiece],
+    ) -> impl Iterator<
+        Item = (
+            &'s fission_midend_core::ir::NirPhiNode,
+            Vec<fission_midend_core::ir::SsaValueId>,
+        ),
+    > + 's {
+        let mut members: Option<BodyMembership> = None;
+        ssa.phis
+            .get(&(loop_body.head as u32))
+            .into_iter()
+            .flatten()
+            .filter_map(move |phi| {
+                let is_a_piece = |operand: &fission_midend_core::ir::SsaPhiOperand| {
+                    pieces.iter().any(|piece| piece.value == operand.value)
+                };
+                if !phi.operands.iter().any(is_a_piece) {
+                    return None;
+                }
+                let members = members.get_or_insert_with(|| BodyMembership::new(&loop_body.body));
+                let in_body = |operand: &fission_midend_core::ir::SsaPhiOperand| {
+                    members.contains(operand.predecessor as usize)
+                };
+                if !phi
+                    .operands
+                    .iter()
+                    .any(|operand| in_body(operand) && is_a_piece(operand))
+                {
+                    return None;
+                }
+                let entry = phi
+                    .operands
+                    .iter()
+                    .filter(|operand| !in_body(operand))
+                    .map(|operand| operand.value)
+                    .collect::<Vec<_>>();
+                (!entry.is_empty()).then_some((phi, entry))
+            })
+    }
+
+    /// The name of the entry value of the loop-head phis that carry `pieces`,
+    /// the SSA pieces a definition in `block_idx` writes.
+    pub(super) fn loop_head_phi_latch_binding_name_of(
+        &mut self,
+        block_idx: usize,
+        pieces: &[fission_midend_core::ir::SsaAccessPiece],
+    ) -> Option<String> {
+        // Which phis to name from is read off the loops, the SSA and the
+        // p-code, none of which naming changes, so they are all found before
+        // the first is named.
+        let ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        let mut entries = Vec::new();
+        for loop_body in self
             .loop_bodies
             .iter()
             .filter(|loop_body| loop_body.body.contains(&block_idx))
-            .cloned()
-            .collect::<Vec<_>>();
-        for loop_body in loop_bodies {
-            let Some(phis) = self.scalar_ssa.phis.get(&(loop_body.head as u32)).cloned() else {
-                continue;
-            };
-            for phi in phis {
-                let (latch, entry): (Vec<&fission_midend_core::ir::SsaPhiOperand>, Vec<_>) = phi
-                    .operands
-                    .iter()
-                    .partition(|operand| loop_body.body.contains(&(operand.predecessor as usize)));
-                let carried_by_this_definition = latch
-                    .iter()
-                    .any(|operand| pieces.iter().any(|piece| piece.value == operand.value));
-                if entry.is_empty() || !carried_by_this_definition {
-                    continue;
-                }
+        {
+            for (phi, entry) in Self::phis_carrying(&ssa, loop_body, pieces) {
                 // Thread only when the head genuinely *consumes* the carried
                 // value: it reads the phi's storage before redefining it. A
                 // head that redefines the register first (e.g. `rax =
@@ -76,52 +152,55 @@ impl<'a> PreviewBuilder<'a> {
                     constant_val: 0,
                 };
                 let head_key = VarnodeKey::from(&storage_varnode);
-                if !self.loop_phi_output_read_before_redefinition(&loop_body, &head_key) {
-                    continue;
+                if self.loop_phi_output_read_before_redefinition(loop_body, &head_key) {
+                    entries.push(entry);
                 }
-                let mut names = BTreeSet::new();
-                for operand in entry {
-                    let value = self.scalar_ssa.value(operand.value)?;
-                    let fission_midend_core::ir::SsaValueDefinition::Operation(definition) =
-                        value.definition
-                    else {
-                        return None;
-                    };
-                    let definition_op = self
-                        .pcode
-                        .blocks
-                        .get(definition.block as usize)?
-                        .ops
-                        .get(definition.op as usize)?
-                        .clone();
-                    let definition_output = definition_op.output.as_ref()?.clone();
-                    let name = self.loop_phi_entry_binding_name(
-                        definition,
-                        &definition_op,
-                        &definition_output,
-                    )?;
-                    names.insert(name.clone());
-                }
-                let mut names = names.into_iter();
-                let (Some(name), None) = (names.next(), names.next()) else {
+            }
+        }
+        let mut chosen: Option<String> = None;
+        for entry in entries {
+            let mut names = BTreeSet::new();
+            for entry_value in entry {
+                let value = ssa.value(entry_value)?;
+                let fission_midend_core::ir::SsaValueDefinition::Operation(definition) =
+                    value.definition
+                else {
                     return None;
                 };
-                // The head read resolves to the entry name by dominance, so
-                // threading the latch onto it is only sound when that name is a
-                // private scalar. A `tmp_<addr>` name is an absolute-addressed
-                // global's identity (a register that loaded a global inherits
-                // the global's name); assigning the latch cursor to it would
-                // overwrite the global's meaning -- observed corrupting
-                // `___w64_mingwthr_remove_key_dtor`, where the entry value was
-                // a load of `__mingwthr_cs_init`.
-                if !Self::is_threadable_scalar_temp_name(&name) {
-                    return None;
-                }
-                if chosen.as_ref().is_some_and(|previous| *previous != name) {
-                    return None;
-                }
-                chosen = Some(name);
+                let definition_op = self
+                    .pcode
+                    .blocks
+                    .get(definition.block as usize)?
+                    .ops
+                    .get(definition.op as usize)?
+                    .clone();
+                let definition_output = definition_op.output.as_ref()?.clone();
+                let name = self.loop_phi_entry_binding_name(
+                    definition,
+                    &definition_op,
+                    &definition_output,
+                )?;
+                names.insert(name.clone());
             }
+            let mut names = names.into_iter();
+            let (Some(name), None) = (names.next(), names.next()) else {
+                return None;
+            };
+            // The head read resolves to the entry name by dominance, so
+            // threading the latch onto it is only sound when that name is a
+            // private scalar. A `tmp_<addr>` name is an absolute-addressed
+            // global's identity (a register that loaded a global inherits
+            // the global's name); assigning the latch cursor to it would
+            // overwrite the global's meaning -- observed corrupting
+            // `___w64_mingwthr_remove_key_dtor`, where the entry value was
+            // a load of `__mingwthr_cs_init`.
+            if !Self::is_threadable_scalar_temp_name(&name) {
+                return None;
+            }
+            if chosen.as_ref().is_some_and(|previous| *previous != name) {
+                return None;
+            }
+            chosen = Some(name);
         }
         chosen.filter(|name| self.temps.get(name.as_str()).is_some())
     }
@@ -232,7 +311,7 @@ impl<'a> PreviewBuilder<'a> {
         name
     }
 
-    fn loop_phi_entry_binding_name(
+    pub(super) fn loop_phi_entry_binding_name(
         &mut self,
         definition: fission_midend_core::ir::SsaOpSite,
         definition_op: &PcodeOp,
@@ -363,7 +442,7 @@ impl<'a> PreviewBuilder<'a> {
     /// storage, and its entry name must not be threaded. The head block itself
     /// need not be the reader: the minimal case reads the carried character in
     /// the block *after* the head, still before the latch reloads it.
-    fn loop_phi_output_read_before_redefinition(
+    pub(super) fn loop_phi_output_read_before_redefinition(
         &self,
         loop_body: &crate::midend::structuring::loop_analysis::LoopBody,
         key: &VarnodeKey,
@@ -406,7 +485,7 @@ impl<'a> PreviewBuilder<'a> {
     /// identity), `param_`, hardware register names, and structured names,
     /// any of which can be independently live as something other than this
     /// loop's carried value.
-    fn is_threadable_scalar_temp_name(name: &str) -> bool {
+    pub(super) fn is_threadable_scalar_temp_name(name: &str) -> bool {
         ["uVar", "xVar", "iVar", "bVar", "fVar"]
             .iter()
             .any(|prefix| name.starts_with(prefix))

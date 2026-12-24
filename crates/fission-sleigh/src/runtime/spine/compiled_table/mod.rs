@@ -26,6 +26,7 @@ use crate::runtime::{
 
 mod binding_address_use;
 mod fid_bindings;
+mod root_bindings;
 pub(crate) use fid_bindings::FrontendScope as FidBindingScope;
 mod constructor_trace;
 pub(crate) use constructor_trace::{constructor_trace, leaf_patterns, ConstructorIndex};
@@ -212,8 +213,10 @@ pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
         context_override.apply_to(&mut ctx.context_register, &mut ctx.context_known_mask);
     }
 
-    let selection = select_primary_constructor(compiled, &ctx, address, false)?;
-    if crate::runtime::diagnostics::terminal_reselect_trace_enabled() {
+    // The selection trace prints from a selection, which a shared binding
+    // does not repeat: a traced decode binds on its own.
+    let decoded = if crate::runtime::diagnostics::terminal_reselect_trace_enabled() {
+        let selection = select_primary_constructor(compiled, &ctx, address, false)?;
         eprintln!(
             "[decode-instruction] ctor={} mnemonic={} source={} ctx=0x{:016x} known=0x{:016x}",
             selection.constructor_index,
@@ -222,14 +225,17 @@ pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
             ctx.context_register,
             ctx.context_known_mask,
         );
-    }
-    if !selection.constructor.runtime_ready {
-        return Err(unsupported_constructor_error(compiled, selection.constructor).into());
-    }
-
-    let strategy = RuntimeDecodeStrategy::for_table();
-    let decoded = bind_instruction_fast(compiled, strategy, &ctx, selection)
-        .map_err(|err| typed_template_resolution_error(compiled, err))?;
+        if !selection.constructor.runtime_ready {
+            return Err(unsupported_constructor_error(compiled, selection.constructor).into());
+        }
+        let strategy = RuntimeDecodeStrategy::for_table();
+        root_bindings::RootBinding::Owned(
+            bind_instruction_fast(compiled, strategy, &ctx, selection)
+                .map_err(|err| typed_template_resolution_error(compiled, err))?,
+        )
+    } else {
+        root_bindings::bind_root(compiled, &ctx, bytes, address)?
+    };
 
     let pending_context_commits =
         apply_context_commits(compiled, &decoded, address, decoded.context_register)?;
@@ -523,13 +529,7 @@ pub(crate) fn decode_instruction_no_pcode(
         context_override.apply_to(&mut ctx.context_register, &mut ctx.context_known_mask);
     }
 
-    let strategy = RuntimeDecodeStrategy::for_table();
-    let selection = select_primary_constructor(compiled, &ctx, address, false)?;
-    if !selection.constructor.runtime_ready {
-        return Err(unsupported_constructor_error(compiled, selection.constructor).into());
-    }
-    let decoded = bind_instruction_fast(compiled, strategy, &ctx, selection)
-        .map_err(|err| typed_template_resolution_error(compiled, err))?;
+    let decoded = root_bindings::bind_root(compiled, &ctx, bytes, address)?;
     decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, false)
 }
 

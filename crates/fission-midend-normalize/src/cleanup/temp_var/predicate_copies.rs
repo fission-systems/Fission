@@ -124,10 +124,12 @@ fn collapse_adjacent_pure_copy_into_if_linear(
             i += 1;
             continue;
         }
-        let sequential = count_uses_until_redef(stmts, i, &t_name);
         let total = use_counts.get(t_name.as_str()).copied().unwrap_or(0);
-        // All uses of t are on this if (no post-loop / multi-def residual uses).
-        if sequential != if_uses || total != sequential {
+        // All uses of t are on this if (no post-loop / multi-def residual uses):
+        // the sequential count and the whole-function count both equal the
+        // if's. The known total is compared first, so the walk to the next
+        // redefinition runs only for a copy that can still pass.
+        if total != if_uses || count_uses_until_redef(stmts, i, &t_name) != if_uses {
             i += 1;
             continue;
         }

@@ -1652,12 +1652,15 @@ fn run_task_on_coordinator(
     )
 }
 
+/// Render `functions` one after another. `on_result` sees each task's result
+/// on the calling thread as soon as the task is done, before the batch is.
 pub(crate) fn run_sequential_batch(
     binary: Arc<LoadedBinary>,
     facts: Arc<FactStore>,
     functions: &[FunctionInfo],
     config: RenderConfig,
     stack_size_bytes: usize,
+    on_result: impl FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
 ) -> BatchFanoutReport {
     run_sequential_batch_with_policy(
         binary,
@@ -1668,6 +1671,7 @@ pub(crate) fn run_sequential_batch(
         WorkerLifecyclePolicy::for_workers(1),
         CancellationToken::new(),
         production_render_fn(),
+        on_result,
     )
 }
 
@@ -1681,6 +1685,7 @@ fn run_sequential_batch_with_policy(
     policy: WorkerLifecyclePolicy,
     batch_token: CancellationToken,
     render_fn: RenderFn,
+    mut on_result: impl FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
 ) -> BatchFanoutReport {
     let mut ledger = BatchTaskLedger::new(functions);
     let progress = BatchProgressTracker::new(functions.len(), false);
@@ -1697,7 +1702,7 @@ fn run_sequential_batch_with_policy(
         let binary_for_task = Arc::clone(&binary);
         let facts_for_task = Arc::clone(&facts);
         let render_fn_for_task = Arc::clone(&render_fn);
-        let _ = run_task_on_coordinator(
+        let step = run_task_on_coordinator(
             &mut ledger,
             &progress,
             &task,
@@ -1723,10 +1728,15 @@ fn run_sequential_batch_with_policy(
                     },
                 )
             },
-            &mut |_, _| Ok(()),
+            &mut on_result,
             binary.as_ref(),
             config,
         );
+        // A consumer that failed ends the batch, as in the worker fan-out;
+        // the tasks left are reconciled as not started.
+        if step.is_err() {
+            break;
+        }
     }
 
     ledger.reconcile_missing(
@@ -1739,6 +1749,9 @@ fn run_sequential_batch_with_policy(
     ledger.into_report(&progress)
 }
 
+/// Render `functions` on `worker_count` workers. `on_result` sees each task's
+/// result on the calling thread as soon as the task is done, before the batch
+/// is.
 pub(crate) fn run_worker_fanout_fanin(
     binary: Arc<LoadedBinary>,
     facts: Arc<FactStore>,
@@ -1746,20 +1759,27 @@ pub(crate) fn run_worker_fanout_fanin(
     config: RenderConfig,
     worker_count: usize,
     stack_size_bytes: usize,
+    on_result: impl FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
 ) -> BatchFanoutReport {
-    run_worker_fanout_fanin_with_policy(
+    run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
         binary,
         facts,
         functions,
         config,
         worker_count,
         stack_size_bytes,
-        WorkerLifecyclePolicy::for_workers(worker_count),
+        spawn_production_supervisor,
+        Arc::new(AtomicBool::new(false)),
         CancellationToken::new(),
+        WorkerLifecyclePolicy::for_workers(worker_count),
         production_render_fn(),
+        on_result,
+        Some(BATCH_PROGRESS_INTERVAL),
+        |line| eprintln!("{line}"),
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn run_worker_fanout_fanin_with_policy(
     binary: Arc<LoadedBinary>,
@@ -2346,6 +2366,7 @@ mod tests {
             config,
             0,
             8 * 1024 * 1024,
+            |_, _| Ok(()),
         );
         assert_eq!(zero_workers.results.len(), 2);
         assert!(zero_workers.accounting.sequential_fallback);
@@ -2355,8 +2376,15 @@ mod tests {
         assert!(zero_workers.accounting.reconciles());
 
         // Unsatisfiable stack size triggers OS thread spawn error -> sequential fallback.
-        let impossible_stack =
-            super::run_worker_fanout_fanin(binary, facts, &functions, config, 2, usize::MAX / 2);
+        let impossible_stack = super::run_worker_fanout_fanin(
+            binary,
+            facts,
+            &functions,
+            config,
+            2,
+            usize::MAX / 2,
+            |_, _| Ok(()),
+        );
         assert_eq!(impossible_stack.results.len(), 2);
         assert!(impossible_stack.accounting.sequential_fallback);
         assert_eq!(impossible_stack.accounting.spawn_errors, 2);
@@ -3758,6 +3786,7 @@ mod tests {
                 policy,
                 fission_core::CancellationToken::new(),
                 Arc::clone(&coop_render),
+                |_, _| Ok(()),
             );
             assert_eq!(seq_timed.results[0].json_entry()["timed_out"], true);
             assert_eq!(seq_timed.accounting.still_running_workers, 0);

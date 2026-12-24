@@ -3,6 +3,8 @@ use super::record::{
 };
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
+use std::borrow::Cow;
+use std::ops::Range;
 
 struct StreamingBudgetExhausted(fission_core::work_budget::BudgetExhausted);
 
@@ -20,6 +22,10 @@ impl Serialize for StreamingBudgetExhausted {
 /// intermediate `serde_json::Value` DOM trees.
 pub(crate) struct StreamingRecordJson<'a> {
     pub record: &'a CliRustDecompileRecord,
+    /// The address the row answers for, when the record does not carry it
+    /// yet: a row serialized while its batch is still running. `None` reads
+    /// the record's own.
+    pub requested_address: Option<u64>,
     pub benchmark: bool,
     pub no_stats: bool,
     pub debug_decomp: Option<&'a serde_json::Value>,
@@ -28,7 +34,9 @@ pub(crate) struct StreamingRecordJson<'a> {
 impl Serialize for StreamingRecordJson<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let entry = self.record;
-        let response_address = entry.response_address();
+        let response_address = self
+            .requested_address
+            .unwrap_or_else(|| entry.response_address());
         let canonical_address =
             (response_address != entry.func.address).then(|| format!("0x{:x}", entry.func.address));
         let addr_args = format_args!("0x{response_address:x}");
@@ -231,6 +239,79 @@ impl Serialize for StreamingRecordJson<'_> {
     }
 }
 
+/// What `serde_json::to_writer_pretty` puts before and after the one row of a
+/// one-row list.
+const ROW_OPEN: &[u8] = b"[\n";
+const ROW_CLOSE: &[u8] = b"\n]";
+
+/// Append `row` to `out` as a pretty one-row list and return where, in what
+/// was appended, the row's own text lies: the row as `to_writer_pretty`
+/// prints it as an element of the top-level array of rows, indented one
+/// level, without the bracket, comma or line break around it.
+/// [`PrettyRowsWriter`] puts those back, so rows rendered one at a time, or
+/// kept from an earlier run, print byte for byte what serializing the whole
+/// list prints.
+pub(crate) fn append_pretty_row(
+    out: &mut Vec<u8>,
+    row: &StreamingRecordJson<'_>,
+) -> serde_json::Result<Range<usize>> {
+    let start = out.len();
+    serde_json::to_writer_pretty(&mut *out, std::slice::from_ref(row))?;
+    Ok(pretty_row_range(&out[start..]).unwrap_or(0..out.len() - start))
+}
+
+/// The row's own text within `list`, a pretty one-row list as
+/// [`append_pretty_row`] writes it; `None` when `list` is not one.
+pub(crate) fn pretty_row_range(list: &[u8]) -> Option<Range<usize>> {
+    (list.len() >= ROW_OPEN.len() + ROW_CLOSE.len()
+        && list.starts_with(ROW_OPEN)
+        && list.ends_with(ROW_CLOSE))
+    .then(|| ROW_OPEN.len()..list.len() - ROW_CLOSE.len())
+}
+
+/// Prints rows one at a time as the pretty JSON array
+/// `serde_json::to_writer_pretty` prints for the same rows.
+pub(crate) struct PrettyRowsWriter<'w> {
+    writer: &'w mut dyn std::io::Write,
+    any: bool,
+    /// One buffer for every row serialized here.
+    scratch: Vec<u8>,
+}
+
+impl<'w> PrettyRowsWriter<'w> {
+    pub(crate) fn new(writer: &'w mut dyn std::io::Write) -> std::io::Result<Self> {
+        writer.write_all(b"[")?;
+        Ok(Self {
+            writer,
+            any: false,
+            scratch: Vec::new(),
+        })
+    }
+
+    /// Print a row from its text, as [`append_pretty_row`] delimits it.
+    pub(crate) fn text(&mut self, row: &[u8]) -> std::io::Result<()> {
+        self.writer
+            .write_all(if self.any { b",\n" } else { b"\n" })?;
+        self.any = true;
+        self.writer.write_all(row)
+    }
+
+    /// Serialize and print a row.
+    pub(crate) fn row(&mut self, row: &StreamingRecordJson<'_>) -> std::io::Result<()> {
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.clear();
+        let written = append_pretty_row(&mut scratch, row)
+            .map_err(|e| std::io::Error::other(format!("JSON serialization failed: {e}")))
+            .and_then(|range| self.text(&scratch[range]));
+        self.scratch = scratch;
+        written
+    }
+
+    pub(crate) fn finish(self) -> std::io::Result<()> {
+        self.writer.write_all(if self.any { b"\n]" } else { b"]" })
+    }
+}
+
 pub(crate) fn record_to_json(
     entry: &CliRustDecompileRecord,
     benchmark: bool,
@@ -409,50 +490,53 @@ pub(crate) fn record_to_json(
     obj
 }
 
-#[cfg(test)]
-pub(crate) fn record_plain_output(entry: &CliRustDecompileRecord) -> String {
+/// The text-mode output of one row, in C syntax: borrowed from the record
+/// when the row is its code as rendered.
+pub(crate) fn record_plain_output(entry: &CliRustDecompileRecord) -> Cow<'_, str> {
+    let failure = |text: &str| {
+        Cow::Owned(format!(
+            "// Error decompiling {} (0x{:x}): {}",
+            entry.func.name, entry.func.address, text
+        ))
+    };
     match &entry.outcome {
         CliRustOutcome::Success {
             code, code_prehir, ..
-        } => {
-            let mut out = code.clone();
+        } => match code_prehir {
             // Only present when `decomp --prehir` was passed. Appended as its
             // own section since PreHIR is a diagnostic view, not a second
             // output surface.
-            if let Some(prehir) = code_prehir {
-                out.push_str("\n\n// ===== PreHIR (pre-structuring) =====\n");
-                out.push_str(prehir);
-            }
-            out
-        }
-        CliRustOutcome::AssemblyFallback { fallback_code, .. } => fallback_code.clone(),
-        CliRustOutcome::HardError { error_text, .. } => format!(
-            "// Error decompiling {} (0x{:x}): {}",
-            entry.func.name, entry.func.address, error_text
-        ),
+            Some(prehir) => Cow::Owned(format!(
+                "{code}\n\n// ===== PreHIR (pre-structuring) =====\n{prehir}"
+            )),
+            None => Cow::Borrowed(code),
+        },
+        CliRustOutcome::AssemblyFallback { fallback_code, .. } => Cow::Borrowed(fallback_code),
+        CliRustOutcome::HardError { error_text, .. } => failure(error_text),
         CliRustOutcome::WorkerInternalError {
             message,
             assembly_fallback_code,
             ..
-        } => assembly_fallback_code.clone().unwrap_or_else(|| {
-            format!(
-                "// Error decompiling {} (0x{:x}): {}",
-                entry.func.name, entry.func.address, message
-            )
-        }),
+        } => match assembly_fallback_code {
+            Some(code) => Cow::Borrowed(code),
+            None => failure(message),
+        },
     }
 }
 
 /// The text-mode output of one row, in `language`.
-pub(crate) fn record_into_plain_output_in(
-    entry: CliRustDecompileRecord,
+///
+/// One implementation serves both the row that is printed and the row that
+/// is kept for a later run, so the two cannot differ.
+pub(crate) fn record_plain_output_in(
+    entry: &CliRustDecompileRecord,
     language: fission_decompiler::OutputLanguage,
-) -> String {
+) -> Cow<'_, str> {
     if !matches!(
         language,
         fission_decompiler::OutputLanguage::Python | fission_decompiler::OutputLanguage::LlvmIr
     ) {
-        return record_into_plain_output(entry);
+        return record_plain_output(entry);
     }
     // Only the printed function is in the target language; everything else
     // (an error, an assembly fallback, the `--prehir` section) is a comment
@@ -468,52 +552,17 @@ pub(crate) fn record_into_plain_output_in(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    match entry.outcome {
+    match &entry.outcome {
         CliRustOutcome::Success {
-            mut code,
-            code_prehir,
-            ..
-        } => {
-            if let Some(prehir) = code_prehir {
-                code.push_str(&format!(
-                    "\n\n{marker} ===== PreHIR (pre-structuring) =====\n"
-                ));
-                code.push_str(&comment(&prehir));
-            }
-            code
-        }
-        _ => comment(&record_into_plain_output(entry)),
-    }
-}
-
-pub(crate) fn record_into_plain_output(entry: CliRustDecompileRecord) -> String {
-    match entry.outcome {
-        CliRustOutcome::Success {
-            mut code,
-            code_prehir,
-            ..
-        } => {
-            if let Some(prehir) = code_prehir {
-                code.push_str("\n\n// ===== PreHIR (pre-structuring) =====\n");
-                code.push_str(&prehir);
-            }
-            code
-        }
-        CliRustOutcome::AssemblyFallback { fallback_code, .. } => fallback_code,
-        CliRustOutcome::HardError { error_text, .. } => format!(
-            "// Error decompiling {} (0x{:x}): {}",
-            entry.func.name, entry.func.address, error_text
-        ),
-        CliRustOutcome::WorkerInternalError {
-            message,
-            assembly_fallback_code,
-            ..
-        } => assembly_fallback_code.unwrap_or_else(|| {
-            format!(
-                "// Error decompiling {} (0x{:x}): {}",
-                entry.func.name, entry.func.address, message
-            )
-        }),
+            code, code_prehir, ..
+        } => match code_prehir {
+            Some(prehir) => Cow::Owned(format!(
+                "{code}\n\n{marker} ===== PreHIR (pre-structuring) =====\n{}",
+                comment(prehir)
+            )),
+            None => Cow::Borrowed(code),
+        },
+        _ => Cow::Owned(comment(&record_plain_output(entry))),
     }
 }
 
@@ -544,6 +593,7 @@ mod tests {
         }
         let streaming = StreamingRecordJson {
             record,
+            requested_address: None,
             benchmark,
             no_stats,
             debug_decomp,
@@ -571,11 +621,11 @@ mod tests {
             })
         };
         assert_eq!(
-            record_into_plain_output_in(failed(), OutputLanguage::Python),
+            record_plain_output_in(&failed(), OutputLanguage::Python),
             "# Error decompiling sample_fn (0x401234): bad opcode"
         );
         assert_eq!(
-            record_into_plain_output_in(failed(), OutputLanguage::C),
+            record_plain_output_in(&failed(), OutputLanguage::C),
             "// Error decompiling sample_fn (0x401234): bad opcode"
         );
         let fallback = record(CliRustOutcome::AssemblyFallback {
@@ -584,7 +634,7 @@ mod tests {
             decomp_sec: 0.25,
         });
         assert_eq!(
-            record_into_plain_output_in(fallback, OutputLanguage::Python),
+            record_plain_output_in(&fallback, OutputLanguage::Python),
             "# asm\n# mov eax, 1"
         );
         let with_prehir = record(CliRustOutcome::Success {
@@ -605,7 +655,7 @@ mod tests {
             code_language: OutputLanguage::Python,
         });
         assert_eq!(
-            record_into_plain_output_in(with_prehir, OutputLanguage::Python),
+            record_plain_output_in(&with_prehir, OutputLanguage::Python),
             "def f() -> s32:\n    return 0\n\n\n# ===== PreHIR (pre-structuring) =====\n# return 0;"
         );
     }
@@ -626,7 +676,7 @@ mod tests {
             })
         };
         assert_eq!(
-            record_into_plain_output_in(failed(), OutputLanguage::LlvmIr),
+            record_plain_output_in(&failed(), OutputLanguage::LlvmIr),
             "; Error decompiling sample_fn (0x401234): bad opcode"
         );
         let fallback = record(CliRustOutcome::AssemblyFallback {
@@ -635,7 +685,7 @@ mod tests {
             decomp_sec: 0.25,
         });
         assert_eq!(
-            record_into_plain_output_in(fallback, OutputLanguage::LlvmIr),
+            record_plain_output_in(&fallback, OutputLanguage::LlvmIr),
             "; asm\n; mov eax, 1"
         );
         let with_prehir = record(CliRustOutcome::Success {
@@ -656,15 +706,14 @@ mod tests {
             code_language: OutputLanguage::LlvmIr,
         });
         assert_eq!(
-            record_into_plain_output_in(with_prehir, OutputLanguage::LlvmIr),
+            record_plain_output_in(&with_prehir, OutputLanguage::LlvmIr),
             "define i32 @f() { ret i32 0 }\n\n\n; ===== PreHIR (pre-structuring) =====\n; return 0;"
         );
     }
 
-    #[test]
-    fn streaming_record_json_matches_record_to_json_across_all_variants() {
-        let debug_val = serde_json::json!({"ok": true, "stage": "nir"});
-        let cases = vec![
+    /// One record of every outcome variant.
+    fn sample_records() -> Vec<CliRustDecompileRecord> {
+        vec![
             CliRustDecompileRecord {
                 func: sample_func(),
                 requested_address: None,
@@ -733,7 +782,13 @@ mod tests {
                     assembly_fallback_code: Some("// timeout asm".to_string()),
                 },
             },
-        ];
+        ]
+    }
+
+    #[test]
+    fn streaming_record_json_matches_record_to_json_across_all_variants() {
+        let debug_val = serde_json::json!({"ok": true, "stage": "nir"});
+        let cases = sample_records();
 
         for record in &cases {
             for benchmark in [false, true] {
@@ -741,6 +796,103 @@ mod tests {
                     assert_streaming_matches_dom(record, benchmark, no_stats, None);
                     assert_streaming_matches_dom(record, benchmark, no_stats, Some(&debug_val));
                 }
+            }
+        }
+    }
+
+    /// Rows printed one at a time are the bytes the whole list prints: each
+    /// row's text goes between the same brackets and separators the
+    /// serializer would have written.
+    #[test]
+    fn rows_written_one_at_a_time_are_the_bytes_of_the_whole_list() {
+        let debug_val = serde_json::json!({"ok": true, "nested": {"list": [1, 2, {"deep": []}]}});
+        let mut records = sample_records();
+        // Text the printer must escape, an empty code and a nested object.
+        records.push(CliRustDecompileRecord {
+            func: FunctionInfo {
+                name: "quote\"back\\slash\ttab\u{1}unit \u{e9}\u{1f600}".to_string(),
+                ..sample_func()
+            },
+            requested_address: Some(0x401236),
+            outcome: CliRustOutcome::Success {
+                code: String::new(),
+                code_prehir: None,
+                fell_back: true,
+                fallback_reason: Some("line one\nline two".to_string()),
+                build_stats: Some(Default::default()),
+                hint_stats: None,
+                knowledge_provenance: Vec::new(),
+                decomp_sec: 0.0,
+                variables: Vec::new(),
+                return_type: None,
+                line_mappings: Vec::new(),
+                globals: Vec::new(),
+                frame: Vec::new(),
+                declared_callees: Vec::new(),
+                code_language: fission_decompiler::OutputLanguage::C,
+            },
+        });
+        for count in [0, 1, 2, records.len()] {
+            for no_stats in [false, true] {
+                for debug_decomp in [None, Some(&debug_val)] {
+                    let rows: Vec<StreamingRecordJson<'_>> = records[..count]
+                        .iter()
+                        .map(|record| StreamingRecordJson {
+                            record,
+                            requested_address: None,
+                            benchmark: false,
+                            no_stats,
+                            debug_decomp,
+                        })
+                        .collect();
+                    let whole = serde_json::to_vec_pretty(&rows).expect("serialize the list");
+                    // Every other row goes in as text taken from its own
+                    // one-row list, the way a row kept from an earlier run
+                    // does; the rest are serialized in place.
+                    let mut one_by_one = Vec::new();
+                    let mut writer = PrettyRowsWriter::new(&mut one_by_one).expect("open");
+                    for (index, row) in rows.iter().enumerate() {
+                        if index % 2 == 0 {
+                            let mut kept = b"kept before".to_vec();
+                            let range = append_pretty_row(&mut kept, row).expect("serialize");
+                            let list = &kept[b"kept before".len()..];
+                            assert_eq!(pretty_row_range(list), Some(range.clone()));
+                            writer.text(&list[range]).expect("write a kept row");
+                        } else {
+                            writer.row(row).expect("write a row");
+                        }
+                    }
+                    writer.finish().expect("close");
+                    assert_eq!(
+                        String::from_utf8(one_by_one).unwrap(),
+                        String::from_utf8(whole).unwrap(),
+                        "count={count} no_stats={no_stats}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A row serialized before its batch stamped the requested address on the
+    /// record prints what the stamped record prints.
+    #[test]
+    fn a_row_address_given_beside_the_record_prints_like_one_stamped_on_it() {
+        for mut record in sample_records() {
+            for requested in [None, Some(0x401234), Some(0x401236)] {
+                let print = |record: &CliRustDecompileRecord, beside: Option<u64>| {
+                    serde_json::to_string_pretty(&StreamingRecordJson {
+                        record,
+                        requested_address: beside,
+                        benchmark: false,
+                        no_stats: false,
+                        debug_decomp: None,
+                    })
+                    .unwrap()
+                };
+                record.requested_address = None;
+                let beside = print(&record, requested);
+                record.requested_address = requested;
+                assert_eq!(beside, print(&record, None));
             }
         }
     }

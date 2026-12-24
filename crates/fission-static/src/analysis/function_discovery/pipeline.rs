@@ -27,6 +27,14 @@ use crate::analysis::runtime_callback::{
 };
 
 pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDiscoveryReport {
+    super::persisted::discover_or_replay(
+        fission_core::analysis_cache::active(),
+        binary,
+        discover_functions_uncached,
+    )
+}
+
+fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryReport {
     let mut report = FunctionDiscoveryReport::default();
     let Some(load_spec) = runtime_load_spec_for(binary) else {
         report.unsupported_runtime = true;

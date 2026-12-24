@@ -920,7 +920,7 @@ fn invalidate_assigned_vars(
 pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut changed = false;
     // A diamond on file-scope storage writes it for the callers too.
-    let storage = crate::pipeline::storage_calls_change();
+    let storage = crate::pipeline::storage_calls_change(stmts);
 
     for _ in 0..8 {
         let mut address_taken: HashSet<String> = storage.iter().cloned().collect();

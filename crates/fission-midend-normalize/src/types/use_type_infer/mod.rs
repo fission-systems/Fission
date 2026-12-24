@@ -43,6 +43,7 @@ mod tests;
 use crate::HashMap;
 use crate::analysis::defuse::DefinitionDependencyMap;
 use crate::prelude::*;
+use crate::types::type_infer::PointerParamAddressContributors;
 use alias_constraints::propagate_logical_shift_constraints_through_aliases;
 use binding_roles::{
     BindingUseRole, collect_binding_use_roles, restore_scalar_only_pointer_locals,
@@ -163,14 +164,28 @@ fn propagate_address_use_to_offset_bases(
 /// Iterates to convergence (typically 1–2 rounds).  Returns `true` if any
 /// binding type changed.
 pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
+    use_driven_type_infer_rounds(func).0
+}
+
+/// What one round of the pass reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RoundOutcome {
+    /// The type-flow step rewrote a binding type.
+    flow_changed: bool,
+    /// Any step of the round rewrote a type.
+    changed: bool,
+}
+
+/// [`apply_use_driven_type_infer_pass`], and how many rounds its loop ran.
+fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
     if func.body.is_empty() {
-        return false;
+        return (false, 0);
     }
     if func.params.is_empty() && func.locals.is_empty() {
         let mut changed = false;
         changed |= promote_unknown_call_return_type(func);
         changed |= promote_return_signedness_from_returns(func);
-        return changed;
+        return (changed, 0);
     }
     let before_fp = type_state_fingerprint(func);
     let dependencies = DefinitionDependencyMap::build(&func.body);
@@ -200,36 +215,21 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
     let scalar_induction = super::type_infer::scalar_induction_evidence(func);
     let mut flow_changed = false;
     let mut any_round_changed = false;
-    let mut prev_pointer_roots: Option<crate::HashSet<String>> = None;
-    let mut cached_address_contributors: Option<HashMap<String, NirType>> = None;
-    // Iterate to convergence (alias chains may require multiple rounds).
-    for _ in 0..4 {
+    // The address contributors of the pointer parameters last asked about.
+    // No step of a round rewrites a statement, so one holder serves every
+    // round, and inside a round both of its readers: the constraint merge
+    // and the scalar-only restore.
+    let mut pointer_param_contributors = PointerParamAddressContributors::default();
+    // One round. It reads the binding types, the return type and the facts
+    // built above, and writes nothing but those types.
+    let run_round = |func: &mut PreHirFunction,
+                     pointer_param_contributors: &mut PointerParamAddressContributors|
+     -> RoundOutcome {
         let current_flow_changed =
             super::type_flow::apply_type_flow_pass_with_graph(func, &flow_graph);
-        flow_changed |= current_flow_changed;
         let mut constraints: HashMap<String, Vec<UseConstraint>> = HashMap::default();
         let known_binding_types = collect_known_binding_types(func);
-        let pointer_roots: crate::HashSet<String> = func
-            .params
-            .iter()
-            .filter_map(|binding| {
-                matches!(binding.ty, NirType::Ptr(_)).then_some(binding.name.clone())
-            })
-            .collect();
-        let address_contributors: &HashMap<String, NirType> =
-            if prev_pointer_roots.as_ref() == Some(&pointer_roots) {
-                cached_address_contributors
-                    .as_ref()
-                    .expect("cached address contributors present")
-            } else {
-                let computed = if pointer_roots.is_empty() {
-                    HashMap::default()
-                } else {
-                    dependencies.address_contributors(&func.body, &pointer_roots)
-                };
-                prev_pointer_roots = Some(pointer_roots);
-                &*cached_address_contributors.insert(computed)
-            };
+        let address_contributors = pointer_param_contributors.of(func, &dependencies);
         collect_constraints(
             &func.body,
             &func.return_type,
@@ -286,14 +286,49 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
             &roles,
             &dependencies,
             &scalar_induction,
+            pointer_param_contributors,
         );
         round_changed |= narrow_byte_index_accumulators(func);
-        any_round_changed |= round_changed;
-        if !round_changed {
+        RoundOutcome {
+            flow_changed: current_flow_changed,
+            changed: round_changed,
+        }
+    };
+    let mut rounds = 0;
+    let mut round_start_fp = before_fp;
+    // Iterate to convergence (alias chains may require multiple rounds).
+    for _ in 0..4 {
+        rounds += 1;
+        let round = run_round(func, &mut pointer_param_contributors);
+        flow_changed |= round.flow_changed;
+        any_round_changed |= round.changed;
+        if !round.changed {
             break;
         }
+        // A step can set a type that a later step of the same round sets
+        // back (the flow step makes a local a pointer, the scalar-only
+        // restore makes it an integer again), so a round may report a
+        // change and still end on the types it started from. A round is a
+        // function of those types alone, so every remaining round would
+        // repeat this one: the same flags, the same types.
+        let round_end_fp = type_state_fingerprint(func);
+        if round_end_fp == round_start_fp {
+            debug_assert!(
+                {
+                    let mut replayed = func.clone();
+                    let again = run_round(&mut replayed, &mut pointer_param_contributors.clone());
+                    again == round && replayed == *func
+                },
+                "a round that ends on its starting types must repeat itself"
+            );
+            break;
+        }
+        round_start_fp = round_end_fp;
     }
-    flow_changed || (any_round_changed && type_state_fingerprint(func) != before_fp)
+    (
+        flow_changed || (any_round_changed && type_state_fingerprint(func) != before_fp),
+        rounds,
+    )
 }
 
 #[cfg(test)]

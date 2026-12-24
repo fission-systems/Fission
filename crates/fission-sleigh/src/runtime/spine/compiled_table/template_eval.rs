@@ -373,8 +373,6 @@ pub(super) struct CompiledTableEmitter<'c> {
     exported_build_varnodes: std::collections::BTreeMap<i64, Varnode>,
     /// Index of the unique (temporary) address space, derived from `.sla` metadata.
     unique_space_index: u64,
-    /// Mapping from space index to space reference, derived from `.sla` metadata.
-    sla_spaces: std::collections::BTreeMap<u64, CompiledSpaceRef>,
     /// Label positions: scoped `label_num` → emitter op count at the time the Label was seen.
     /// Used for `resolveRelatives()` post-processing.
     label_positions: std::collections::BTreeMap<u64, u32>,
@@ -459,7 +457,6 @@ impl<'c> CompiledTableEmitter<'c> {
             built_operands: std::collections::BTreeSet::new(),
             exported_build_varnodes: std::collections::BTreeMap::new(),
             unique_space_index: compiled.sla_unique_space_index,
-            sla_spaces: compiled.sla_spaces.clone(),
             label_positions: std::collections::BTreeMap::new(),
             current_label_base: 0,
             next_label_base: 0,
@@ -1858,7 +1855,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 let space_id = self.resolve_const_value(const_tpl, state)?;
                 // Look up the space name from the SLA-derived space table instead
                 // of using a hardcoded architecture-specific mapping.
-                if let Some(space_ref) = self.sla_spaces.get(&space_id) {
+                if let Some(space_ref) = self.compiled.sla_spaces.get(&space_id) {
                     return Ok(crate::runtime::spine::RuntimeSpaceRef::from_compiled(
                         space_ref,
                     ));
@@ -2159,6 +2156,7 @@ mod tests {
             sla_spaces: spaces,
             sla_default_space_index: None,
             fast_spaces: Default::default(),
+            root_bindings: Default::default(),
             sla_unique_space_index: 0,
             sla_register_space_index: 0,
             sla_uniqbase: 0,

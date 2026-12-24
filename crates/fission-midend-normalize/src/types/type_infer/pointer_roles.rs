@@ -153,6 +153,12 @@ pub(crate) fn scalar_induction_evidence(func: &PreHirFunction) -> ScalarInductio
     let mut copies = Vec::new();
     collect(&func.body, &mut negated, &mut stepped, &mut copies);
     let mut candidates: HashSet<String> = negated.intersection(&stepped).cloned().collect();
+    // Copies only spread the role from a candidate, and a binding outside the
+    // candidates keeps no scalar role whatever its uses are: with none, the
+    // address uses below are never asked about.
+    if candidates.is_empty() {
+        return ScalarInductionEvidence::default();
+    }
     let mut copied_targets: HashMap<&str, Vec<&str>> = HashMap::default();
     for (target, source) in &copies {
         copied_targets
@@ -185,12 +191,26 @@ pub(crate) fn scalar_induction_evidence(func: &PreHirFunction) -> ScalarInductio
     }
 }
 
-pub(super) fn apply_scalar_role_override_for_pointer_locals(
+/// The scalar-role override of pointer locals and then the address-role
+/// override of the others, over one collection of the body's use roles:
+/// both set binding types only, so the roles the second would collect from
+/// the body are the ones the first read.
+pub(super) fn apply_use_role_overrides_for_locals(
     func: &mut PreHirFunction,
     scalar_induction: &ScalarInductionEvidence,
 ) -> bool {
     let mut roles: HashMap<String, BindingUseRole> = HashMap::default();
     collect_binding_use_roles_stmts(&func.body, &mut roles);
+    let scalar = apply_scalar_role_override_for_pointer_locals(func, &roles, scalar_induction);
+    let address = apply_address_role_pointer_override_for_locals(func, &roles);
+    scalar | address
+}
+
+fn apply_scalar_role_override_for_pointer_locals(
+    func: &mut PreHirFunction,
+    roles: &HashMap<String, BindingUseRole>,
+    scalar_induction: &ScalarInductionEvidence,
+) -> bool {
     let scalar_ty = scalar_role_type_for_function(func);
     let mut changed = false;
 
@@ -231,10 +251,11 @@ fn binding_can_hold_pointer(binding: &PreHirBinding, pointer_bits: u32) -> bool 
     }
 }
 
-pub(super) fn apply_address_role_pointer_override_for_locals(func: &mut PreHirFunction) -> bool {
+fn apply_address_role_pointer_override_for_locals(
+    func: &mut PreHirFunction,
+    roles: &HashMap<String, BindingUseRole>,
+) -> bool {
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
-    let mut roles: HashMap<String, BindingUseRole> = HashMap::default();
-    collect_binding_use_roles_stmts(&func.body, &mut roles);
     let mut changed = false;
 
     for binding in &mut func.locals {
@@ -282,28 +303,89 @@ pub(crate) fn transitive_address_pointer_locals_with_evidence(
     dependencies: &DefinitionDependencyMap,
     scalar_induction: &ScalarInductionEvidence,
 ) -> HashMap<String, NirType> {
-    let pointer_roots: HashSet<String> = func
-        .params
-        .iter()
-        .filter(|binding| matches!(binding.ty, NirType::Ptr(_)))
-        .map(|binding| binding.name.clone())
-        .collect();
+    let pointer_roots = pointer_param_roots(func);
     if pointer_roots.is_empty() {
         return HashMap::default();
     }
+    transitive_address_pointer_locals_among(
+        func,
+        &dependencies.address_contributors(&func.body, &pointer_roots),
+        scalar_induction,
+    )
+}
+
+/// The parameters typed as pointers: the roots address provenance is traced
+/// to.
+fn pointer_param_roots(func: &PreHirFunction) -> HashSet<String> {
+    func.params
+        .iter()
+        .filter(|binding| matches!(binding.ty, NirType::Ptr(_)))
+        .map(|binding| binding.name.clone())
+        .collect()
+}
+
+/// The locals that take a pointer type from `contributors`, the address
+/// contributors of the function's pointer parameters.
+pub(crate) fn transitive_address_pointer_locals_among(
+    func: &PreHirFunction,
+    contributors: &HashMap<String, NirType>,
+    scalar_induction: &ScalarInductionEvidence,
+) -> HashMap<String, NirType> {
     let local_names: HashSet<&str> = func
         .locals
         .iter()
         .map(|binding| binding.name.as_str())
         .collect();
-    dependencies
-        .address_contributors(&func.body, &pointer_roots)
-        .into_iter()
+    contributors
+        .iter()
         .filter(|(name, _)| {
             local_names.contains(name.as_str()) && !scalar_induction.preserves_scalar_role(name)
         })
-        .map(|(name, pointee)| (name, NirType::Ptr(Box::new(pointee))))
+        .map(|(name, pointee)| (name.clone(), NirType::Ptr(Box::new(pointee.clone()))))
         .collect()
+}
+
+/// The address contributors of a function's pointer parameters, kept between
+/// the questions of a caller that rewrites binding types and no statement.
+///
+/// They are a function of the body and of which parameters are pointers, so
+/// one holder serves one body: whoever rewrites a statement starts another.
+#[derive(Clone, Default)]
+pub(crate) struct PointerParamAddressContributors {
+    pointer_roots: Option<HashSet<String>>,
+    contributors: HashMap<String, NirType>,
+}
+
+impl PointerParamAddressContributors {
+    /// The address contributors of the parameters `func` types as pointers
+    /// now. The body is walked only when they are not the parameters last
+    /// asked about.
+    pub(crate) fn of(
+        &mut self,
+        func: &PreHirFunction,
+        dependencies: &DefinitionDependencyMap,
+    ) -> &HashMap<String, NirType> {
+        let pointer_roots = pointer_param_roots(func);
+        if self.pointer_roots.as_ref() != Some(&pointer_roots) {
+            self.contributors = if pointer_roots.is_empty() {
+                HashMap::default()
+            } else {
+                #[cfg(test)]
+                CONTRIBUTOR_WALKS.set(CONTRIBUTOR_WALKS.get() + 1);
+                dependencies.address_contributors(&func.body, &pointer_roots)
+            };
+            self.pointer_roots = Some(pointer_roots);
+        }
+        &self.contributors
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bodies this thread walked for a
+    /// [`PointerParamAddressContributors`].
+    pub(crate) static CONTRIBUTOR_WALKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn apply_transitive_address_pointer_override_for_locals(
@@ -511,6 +593,15 @@ fn collect_pointer_compare_peer_promotions_expr(
 fn zero_initializer_aliases(func: &PreHirFunction) -> HashSet<String> {
     use crate::analysis::defuse::{DefUseMap, collect_address_taken_locals};
 
+    // Only a local declared with a literal zero can be an alias, so without
+    // one there is nothing for the definitions and escapes below to filter.
+    if !func
+        .locals
+        .iter()
+        .any(|binding| matches!(binding.initializer, Some(PreHirExpr::Const(0, _))))
+    {
+        return HashSet::default();
+    }
     let definitions = DefUseMap::build(&func.body);
     let mut address_taken = collect_address_taken_locals(&func.body);
     let initializers = func
@@ -1658,23 +1749,41 @@ fn collect_param_pointer_candidates_stmt(
     }
 }
 
-pub(super) fn apply_address_contributor_param_pointer_types(
-    func: &mut PreHirFunction,
+/// Whether the definition facts a step is handed (`scan_def_types`, the
+/// [`DefinitionDependencyMap`]) were collected from the body as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BodyFacts {
+    /// No statement they read has been rewritten since they were collected.
+    Current,
+    /// A step in between rewrote an assignment, or the caller cannot tell.
+    MayBeStale,
+}
+
+/// What one walk of the body says about the parameters: the pointer type each
+/// address parameter is dereferenced at, and the parameters that stay scalar.
+struct ParamPointerRoles {
+    candidates: HashMap<String, NirType>,
+    address_params: HashSet<String>,
+    scalar_params: HashSet<String>,
+}
+
+/// The parameter roles of `func.body` under the given definition facts and
+/// binding types. It reads nothing else, so two calls that agree on those
+/// return the same roles.
+fn param_pointer_roles(
+    func: &PreHirFunction,
+    params: &HashSet<String>,
     defs: &HashMap<String, DefEntry>,
     dependencies: &DefinitionDependencyMap,
     binding_types: &HashMap<String, NirType>,
-) -> bool {
-    let params = param_name_set(func);
-    if params.is_empty() {
-        return false;
-    }
+) -> ParamPointerRoles {
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
     let mut candidates = HashMap::default();
     let candidate_context = ParamPointerCandidateContext {
         defs,
         dependencies,
         binding_types,
-        params: &params,
+        params,
         pointer_bits,
         address_reachability: Default::default(),
     };
@@ -1685,7 +1794,7 @@ pub(super) fn apply_address_contributor_param_pointer_types(
         &func.body,
         defs,
         binding_types,
-        &params,
+        params,
         &mut strong_scalar_roots,
     );
     let strong_scalar_params = strong_scalar_roots.all;
@@ -1693,7 +1802,7 @@ pub(super) fn apply_address_contributor_param_pointer_types(
     let role_context = ParamPointerRoleContext {
         defs,
         binding_types,
-        params: &params,
+        params,
         address_params: &address_params,
         strong_scalar_params: &strong_scalar_params,
     };
@@ -1701,17 +1810,103 @@ pub(super) fn apply_address_contributor_param_pointer_types(
     // even when weaker propagation would otherwise classify them as pointers.
     let mut offset_params = HashSet::default();
     collect_param_pointer_offset_params_stmts(&func.body, &role_context, &mut offset_params);
-    let mut scalar_params = strong_scalar_params.clone();
-    scalar_params.extend(offset_params.iter().cloned());
+    let mut scalar_params = strong_scalar_params;
+    scalar_params.extend(offset_params);
     for address_param in &address_params {
         if !shift_scalar_params.contains(address_param) {
             scalar_params.remove(address_param);
         }
     }
+    ParamPointerRoles {
+        candidates,
+        address_params,
+        scalar_params,
+    }
+}
+
+/// The definition facts of `func.body` as it is now.
+fn definition_facts(func: &PreHirFunction) -> (HashMap<String, DefEntry>, DefinitionDependencyMap) {
+    let mut defs: HashMap<String, DefEntry> = HashMap::default();
+    scan_def_types(&func.body, &mut defs);
+    (defs, DefinitionDependencyMap::build(&func.body))
+}
+
+/// The parameter roles of `func` as it is now: fresh definition facts, the
+/// binding types of this moment. `None` without a parameter to classify.
+fn current_param_pointer_roles(func: &PreHirFunction) -> Option<ParamPointerRoles> {
+    let params = param_name_set(func);
+    if params.is_empty() {
+        return None;
+    }
+    let binding_types = collect_known_binding_types(func);
+    let (defs, dependencies) = definition_facts(func);
+    Some(param_pointer_roles(
+        func,
+        &params,
+        &defs,
+        &dependencies,
+        &binding_types,
+    ))
+}
+
+/// Type the parameters the body dereferences as pointers, then demote the
+/// ones it uses as integer offsets.
+///
+/// `defs` and `dependencies` are the caller's; `facts` says whether they
+/// still describe `func.body`. The demotion classifies the parameters of the
+/// function as it is after the promotion, from fresh facts. When the caller's
+/// facts are current and the promotion changed no type, that is the
+/// classification the promotion has just made, and it is used again instead
+/// of being collected a second time.
+pub(super) fn apply_address_contributor_param_pointer_types(
+    func: &mut PreHirFunction,
+    defs: &HashMap<String, DefEntry>,
+    dependencies: &DefinitionDependencyMap,
+    facts: BodyFacts,
+) -> bool {
+    debug_assert!(
+        facts != BodyFacts::Current || {
+            let (fresh_defs, fresh_dependencies) = definition_facts(func);
+            *defs == fresh_defs && *dependencies == fresh_dependencies
+        },
+        "definition facts called current are not those of the body"
+    );
+    let Some((roles, promoted)) = promote_address_params(func, defs, dependencies) else {
+        return false;
+    };
+    let demoted = if facts == BodyFacts::Current && !promoted {
+        debug_assert!(
+            current_param_pointer_roles(func)
+                .is_some_and(|current| current.scalar_params == roles.scalar_params),
+            "the roles used again are not the ones the function has now"
+        );
+        demote_scalar_params(func, &roles.scalar_params)
+    } else {
+        demote_pointer_offset_params(func)
+    };
+    promoted | demoted
+}
+
+/// Give each parameter the body dereferences the pointer type it is
+/// dereferenced at, unless its role is scalar. Returns the roles collected
+/// from `func` under the given facts and whether a parameter changed type;
+/// `None` without a parameter to classify.
+fn promote_address_params(
+    func: &mut PreHirFunction,
+    defs: &HashMap<String, DefEntry>,
+    dependencies: &DefinitionDependencyMap,
+) -> Option<(ParamPointerRoles, bool)> {
+    let params = param_name_set(func);
+    if params.is_empty() {
+        return None;
+    }
+    let pointer_bits = if func.is_64bit { 64 } else { 32 };
+    let binding_types = collect_known_binding_types(func);
+    let roles = param_pointer_roles(func, &params, defs, dependencies, &binding_types);
     static DIAG_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *DIAG_ENABLED.get_or_init(|| std::env::var_os("FISSION_PREVIEW_DIAG").is_some()) {
-        let mut address_params: Vec<_> = address_params.iter().cloned().collect();
-        let mut scalar_params: Vec<_> = scalar_params.iter().cloned().collect();
+        let mut address_params: Vec<_> = roles.address_params.iter().cloned().collect();
+        let mut scalar_params: Vec<_> = roles.scalar_params.iter().cloned().collect();
         address_params.sort_unstable();
         scalar_params.sort_unstable();
         eprintln!(
@@ -1719,21 +1914,26 @@ pub(super) fn apply_address_contributor_param_pointer_types(
             func.name
         );
     }
-    let mut changed = false;
+    let mut promoted = false;
     for param in &mut func.params {
-        if scalar_params.contains(&param.name) {
+        if roles.scalar_params.contains(&param.name) {
             continue;
         }
-        let Some(ptr_ty) = candidates.get(&param.name) else {
+        let Some(ptr_ty) = roles.candidates.get(&param.name) else {
             continue;
         };
         if binding_can_hold_pointer(param, pointer_bits) && !matches!(param.ty, NirType::Ptr(_)) {
             param.ty = ptr_ty.clone();
-            changed = true;
+            promoted = true;
         }
     }
-    changed |= demote_pointer_offset_params(func);
-    changed
+    Some((roles, promoted))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many demotions on this thread classified the parameters afresh.
+    static FRESH_DEMOTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Demote formal params that are used as integer offsets in pointer adds.
@@ -1741,52 +1941,17 @@ pub(super) fn apply_address_contributor_param_pointer_types(
 /// Runs as a late cleanup so later type passes cannot leave an offset parameter
 /// pointer-typed after register reuse.
 fn demote_pointer_offset_params(func: &mut PreHirFunction) -> bool {
-    let params = param_name_set(func);
-    if params.is_empty() {
+    #[cfg(test)]
+    FRESH_DEMOTIONS.set(FRESH_DEMOTIONS.get() + 1);
+    let Some(roles) = current_param_pointer_roles(func) else {
         return false;
-    }
-    let pointer_bits = if func.is_64bit { 64 } else { 32 };
-    let binding_types = collect_known_binding_types(func);
-    let mut defs: HashMap<String, DefEntry> = HashMap::default();
-    scan_def_types(&func.body, &mut defs);
-    let dependencies = DefinitionDependencyMap::build(&func.body);
-    let mut candidates = HashMap::default();
-    let candidate_context = ParamPointerCandidateContext {
-        defs: &defs,
-        dependencies: &dependencies,
-        binding_types: &binding_types,
-        params: &params,
-        pointer_bits,
-        address_reachability: Default::default(),
     };
-    collect_param_pointer_candidates_stmts(&func.body, &candidate_context, &mut candidates);
-    let address_params: HashSet<String> = candidates.keys().cloned().collect();
-    let mut strong_scalar_roots = StrongScalarParamRoots::default();
-    collect_strong_scalar_param_roots_stmts(
-        &func.body,
-        &defs,
-        &binding_types,
-        &params,
-        &mut strong_scalar_roots,
-    );
-    let strong_scalar_params = strong_scalar_roots.all;
-    let shift_scalar_params = strong_scalar_roots.shifts;
-    let role_context = ParamPointerRoleContext {
-        defs: &defs,
-        binding_types: &binding_types,
-        params: &params,
-        address_params: &address_params,
-        strong_scalar_params: &strong_scalar_params,
-    };
-    let mut offset_params = HashSet::default();
-    collect_param_pointer_offset_params_stmts(&func.body, &role_context, &mut offset_params);
-    let mut scalar_params = strong_scalar_params.clone();
-    scalar_params.extend(offset_params);
-    for address_param in &address_params {
-        if !shift_scalar_params.contains(address_param) {
-            scalar_params.remove(address_param);
-        }
-    }
+    demote_scalar_params(func, &roles.scalar_params)
+}
+
+/// Give every pointer-typed parameter in `scalar_params` the machine-word
+/// integer type, unless the surface names its type.
+fn demote_scalar_params(func: &mut PreHirFunction, scalar_params: &HashSet<String>) -> bool {
     if scalar_params.is_empty() {
         return false;
     }
@@ -2416,6 +2581,9 @@ fn collect_binding_use_roles_expr(expr: &PreHirExpr, roles: &mut HashMap<String,
         PreHirExpr::AggregateCopy { src, .. } => mark_address_use(src, None, roles),
     }
 }
+
+#[cfg(test)]
+mod param_role_tests;
 
 #[cfg(test)]
 mod tests {

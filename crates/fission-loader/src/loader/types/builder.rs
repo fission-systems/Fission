@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 impl LoadedBinaryBuilder {
     pub fn new(path: String, data: super::DataBuffer) -> Self {
-        let hash = fission_util::blake3::hash(data.as_slice())
-            .to_hex()
-            .to_string();
+        let content_digest = fission_util::blake3::hash(data.as_slice());
+        let hash = content_digest.to_hex();
         Self {
             path,
             hash,
+            content_digest: content_digest.into(),
             data,
             arch_spec: "unknown".to_string(),
             load_spec: None,
@@ -334,10 +334,15 @@ impl LoadedBinaryBuilder {
         low_bit_mode_starts.sort_unstable();
         low_bit_mode_starts.dedup();
 
+        // The builder hashed these bytes when it took them and nothing has
+        // written to them since, so the state fingerprint need not hash the
+        // image a second time.
+        let data = Arc::new(self.data);
+        super::fingerprint::seed_image_digest(&data, self.content_digest);
         let inner = LoadedBinaryInner {
             path: self.path,
             hash: self.hash,
-            data: Arc::new(self.data),
+            data,
             arch_spec: self.arch_spec,
             load_spec: self.load_spec,
             architecture: self.architecture,

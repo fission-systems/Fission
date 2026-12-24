@@ -17,3 +17,5 @@ pub use model::{
 };
 pub use pcode::push_pcode_layer;
 mod jump_table;
+#[cfg(test)]
+mod shared_decode_tests;

@@ -1,5 +1,6 @@
 //! Guard-family matching, nested-boundary entry classification, and join-owner reference counts.
 
+use super::super::body_index::sites_within;
 use super::super::types::*;
 use super::*;
 use crate::cleanup::{
@@ -107,8 +108,22 @@ pub fn collect_nested_boundary_ref_traces(
     anchor_idx: usize,
     terminal_label_idx: usize,
 ) -> Vec<NestedBoundaryRefTrace> {
+    collect_nested_boundary_ref_traces_among(body, None, label, anchor_idx, terminal_label_idx)
+}
+
+/// [`collect_nested_boundary_ref_traces`], reading only the statements
+/// `jump_sites` lists when it lists any: every statement of `body` that holds
+/// a jump to `label` has to be among them.
+pub fn collect_nested_boundary_ref_traces_among(
+    body: &[PreHirStmt],
+    jump_sites: Option<&[usize]>,
+    label: &str,
+    anchor_idx: usize,
+    terminal_label_idx: usize,
+) -> Vec<NestedBoundaryRefTrace> {
     let mut refs = Vec::new();
-    for (stmt_idx, stmt) in body.iter().enumerate() {
+    for stmt_idx in sites_within(jump_sites, 0..body.len()) {
+        let stmt = &body[stmt_idx];
         if stmt_contains_goto_label(stmt, label) == 0 {
             continue;
         }
@@ -133,12 +148,27 @@ pub fn count_candidate_internal_top_level_refs_in_suffix_window(
     anchor_idx: usize,
     terminal_label_idx: usize,
 ) -> usize {
+    count_candidate_internal_top_level_refs_among(body, None, label, anchor_idx, terminal_label_idx)
+}
+
+/// [`count_candidate_internal_top_level_refs_in_suffix_window`] over the
+/// statements `jump_sites` lists, on the terms of
+/// [`collect_nested_boundary_ref_traces_among`].
+pub fn count_candidate_internal_top_level_refs_among(
+    body: &[PreHirStmt],
+    jump_sites: Option<&[usize]>,
+    label: &str,
+    anchor_idx: usize,
+    terminal_label_idx: usize,
+) -> usize {
     if anchor_idx + 1 >= terminal_label_idx {
         return 0;
     }
-    body[anchor_idx + 1..terminal_label_idx]
-        .iter()
-        .filter(|stmt| matches!(stmt, PreHirStmt::Goto(target) if target == label))
+    // The window is taken as a slice either way, so one the body does not
+    // hold fails as it always did.
+    let _window = &body[anchor_idx + 1..terminal_label_idx];
+    sites_within(jump_sites, anchor_idx + 1..terminal_label_idx)
+        .filter(|&stmt_idx| matches!(&body[stmt_idx], PreHirStmt::Goto(target) if target == label))
         .count()
 }
 
@@ -149,12 +179,35 @@ pub fn count_internalized_guard_family_nested_conditional_entries(
     current_label_idx: usize,
     terminal_label_idx: usize,
 ) -> usize {
+    count_internalized_guard_family_nested_conditional_entries_among(
+        body,
+        None,
+        label,
+        anchor_idx,
+        current_label_idx,
+        terminal_label_idx,
+    )
+}
+
+/// [`count_internalized_guard_family_nested_conditional_entries`] over the
+/// statements `jump_sites` lists, on the terms of
+/// [`collect_nested_boundary_ref_traces_among`]: an entry is an `if` whose
+/// only statement jumps to `label`, so a statement with no such jump is
+/// neither counted nor traced.
+pub fn count_internalized_guard_family_nested_conditional_entries_among(
+    body: &[PreHirStmt],
+    jump_sites: Option<&[usize]>,
+    label: &str,
+    anchor_idx: usize,
+    current_label_idx: usize,
+    terminal_label_idx: usize,
+) -> usize {
     if anchor_idx + 1 >= current_label_idx {
         return 0;
     }
 
     let mut count = 0usize;
-    for stmt_idx in anchor_idx + 1..current_label_idx {
+    for stmt_idx in sites_within(jump_sites, anchor_idx + 1..current_label_idx) {
         let internalized = nested_conditional_entry_is_guard_family_internal(
             body,
             label,
@@ -199,6 +252,29 @@ pub fn count_internalized_paired_nested_boundary_refs(
     terminal_label_idx: usize,
     raw_refs: usize,
 ) -> usize {
+    count_internalized_paired_nested_boundary_refs_among(
+        body,
+        None,
+        label,
+        anchor_idx,
+        current_label_idx,
+        terminal_label_idx,
+        raw_refs,
+    )
+}
+
+/// [`count_internalized_paired_nested_boundary_refs`] over the statements
+/// `jump_sites` lists, on the terms of
+/// [`collect_nested_boundary_ref_traces_among`].
+pub fn count_internalized_paired_nested_boundary_refs_among(
+    body: &[PreHirStmt],
+    jump_sites: Option<&[usize]>,
+    label: &str,
+    anchor_idx: usize,
+    current_label_idx: usize,
+    terminal_label_idx: usize,
+    raw_refs: usize,
+) -> usize {
     if raw_refs != 2 {
         return 0;
     }
@@ -208,8 +284,9 @@ pub fn count_internalized_paired_nested_boundary_refs(
     if !label_idx.is_some_and(|idx| idx >= current_label_idx && idx < terminal_label_idx) {
         return 0;
     }
-    if count_internalized_guard_family_nested_conditional_entries(
+    if count_internalized_guard_family_nested_conditional_entries_among(
         body,
+        jump_sites,
         label,
         anchor_idx,
         current_label_idx,
@@ -219,7 +296,13 @@ pub fn count_internalized_paired_nested_boundary_refs(
         return 0;
     }
 
-    let refs = collect_nested_boundary_ref_traces(body, label, anchor_idx, terminal_label_idx);
+    let refs = collect_nested_boundary_ref_traces_among(
+        body,
+        jump_sites,
+        label,
+        anchor_idx,
+        terminal_label_idx,
+    );
     let pair_trace = build_nested_boundary_pair_trace(&refs);
     if pair_trace.ref_count != 2
         || !pair_trace.same_guard_family
@@ -248,12 +331,25 @@ pub fn count_suffix_safe_self_terminal_refs_in_suffix_window(
     anchor_idx: usize,
     terminal_label_idx: usize,
 ) -> usize {
+    count_suffix_safe_self_terminal_refs_among(body, None, label, anchor_idx, terminal_label_idx)
+}
+
+/// [`count_suffix_safe_self_terminal_refs_in_suffix_window`] over the
+/// statements `jump_sites` lists, on the terms of
+/// [`collect_nested_boundary_ref_traces_among`].
+pub fn count_suffix_safe_self_terminal_refs_among(
+    body: &[PreHirStmt],
+    jump_sites: Option<&[usize]>,
+    label: &str,
+    anchor_idx: usize,
+    terminal_label_idx: usize,
+) -> usize {
     if anchor_idx + 1 >= terminal_label_idx {
         return 0;
     }
 
     let mut count = 0usize;
-    for stmt_idx in anchor_idx + 1..terminal_label_idx {
+    for stmt_idx in sites_within(jump_sites, anchor_idx + 1..terminal_label_idx) {
         if !matches!(body.get(stmt_idx), Some(PreHirStmt::Goto(target)) if target == label) {
             continue;
         }

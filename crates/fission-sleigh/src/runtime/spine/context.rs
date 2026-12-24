@@ -58,6 +58,12 @@ impl<'a> RuntimeInstructionContext<'a> {
         self.bytes.get(range)
     }
 
+    /// Record a read of the window up to `end` that was made on this
+    /// context's behalf without going through it.
+    pub(crate) fn note_read_end(&self, end: usize) {
+        self.record_read_end(end);
+    }
+
     #[inline]
     fn record_read_end(&self, end: usize) {
         if let Some(read_end) = self.read_end {

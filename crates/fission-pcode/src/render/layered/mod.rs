@@ -93,14 +93,13 @@ pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) 
     let candidates = collect_candidate_global_var_names(hir, false);
     let mut global_names = HashSet::new();
     if !candidates.is_empty() && !options.global_names.is_empty() {
-        for name in options.global_names.values() {
-            if candidates.contains(name.as_str()) {
-                global_names.insert(name.clone());
-                if global_names.len() == candidates.len() {
-                    break;
-                }
-            }
-        }
+        let symbols = fission_midend_core::ir::GlobalNameIndex::of(&options.global_names);
+        global_names.extend(
+            candidates
+                .iter()
+                .filter(|name| symbols.contains(name))
+                .map(|name| name.to_string()),
+        );
     }
     // A global the binary carries no symbol for still prints under its address
     // (`tmp_1a004`, `DAT_1a004`), and it is no less a global for being

@@ -889,7 +889,7 @@ fn variadic_definitions_take_star_va() {
 
 /// The C print of `function(body)`.
 fn c_print(body: Vec<HirStmt>) -> String {
-    super::render_final_surface(
+    super::render_final_surface_of_tree(
         &function(body),
         &MlilPreviewOptions::default(),
         None,
@@ -1464,7 +1464,7 @@ fn the_python_backend_is_selected_by_the_render_options() {
         output_language: super::super::OutputLanguage::Python,
         ..Default::default()
     };
-    let (code, mappings) = super::render_final_surface(
+    let (code, mappings) = super::render_final_surface_of_tree(
         &function(vec![ret(var("n"))]),
         &options,
         None,
@@ -1489,7 +1489,7 @@ fn a_function_too_deep_for_cpython_is_a_render_surface_error() {
         ..Default::default()
     };
     assert_eq!(
-        super::render_final_surface(
+        super::render_final_surface_of_tree(
             &function(vec![ret(value)]),
             &options,
             None,

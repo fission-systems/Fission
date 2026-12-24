@@ -17,7 +17,7 @@
 //! reader joining `languages/x86/../x86/x86.ldefs` finds the same file.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
@@ -169,16 +169,86 @@ pub fn is_in_memory(path: impl AsRef<Path>) -> bool {
 }
 
 /// The bytes of a file, shared rather than copied when the file is in memory.
+///
+/// A file on disk is read straight into the allocation that is returned.
+/// Reading it into a `Vec` first and converting that would hold the file
+/// twice and copy every byte a second time, and the largest files read this
+/// way (the runtime frontend artifacts) are tens of megabytes each.
 pub fn read_shared(path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
     let path = path.as_ref();
     if !is_in_memory(path) {
-        return std::fs::read(path).map(Arc::from);
+        return read_file_shared(path).map(|(bytes, _in_place)| bytes);
     }
     let path = normalize(path);
     let mounts = mounts();
     mount_for(&mounts, &path)
         .and_then(|i| mounts[i].files.get(&path).cloned())
         .ok_or_else(|| not_found(&path))
+}
+
+/// The bytes of a file on disk, and whether they were read in place (see
+/// [`read_to_end_shared`]).
+fn read_file_shared(path: &Path) -> io::Result<(Arc<[u8]>, bool)> {
+    let mut file = std::fs::File::open(path)?;
+    // A hint, as it is for `std::fs::read`: the file is read to its end
+    // whatever its size said.
+    let size_hint = file
+        .metadata()
+        .ok()
+        .and_then(|meta| usize::try_from(meta.len()).ok())
+        .unwrap_or(0);
+    read_to_end_shared(&mut file, size_hint)
+}
+
+/// Above this size a read goes through a `Vec`, whose allocation can fail
+/// with an error where the shared one would abort.
+const IN_PLACE_READ_LIMIT: usize = 1 << 30;
+
+/// Everything `reader` still holds, and whether it was read in place: into
+/// the allocation returned, with no copy afterwards.
+///
+/// That is the case when `size_hint` is the number of bytes left. A reader
+/// that ends before the hint or goes on past it is read to its end all the
+/// same, and its bytes are then copied once into an allocation of their
+/// length.
+fn read_to_end_shared(reader: &mut impl Read, size_hint: usize) -> io::Result<(Arc<[u8]>, bool)> {
+    if size_hint == 0 || size_hint > IN_PLACE_READ_LIMIT {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        return Ok((Arc::from(bytes), false));
+    }
+    // Zeroed by the allocator, so the pages are first written by the read.
+    let mut shared: Arc<[u8]> = std::iter::repeat_n(0u8, size_hint).collect();
+    let buffer = Arc::get_mut(&mut shared).expect("a new allocation has one owner");
+    let mut filled = 0;
+    while filled < size_hint {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if filled < size_hint {
+        return Ok((Arc::from(&shared[..filled]), false));
+    }
+    // The hint is used up; only another read tells whether the reader is.
+    let mut more = [0u8; 64];
+    let extra = loop {
+        match reader.read(&mut more) {
+            Ok(n) => break n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    };
+    if extra == 0 {
+        return Ok((shared, true));
+    }
+    let mut bytes = Vec::with_capacity(size_hint + extra);
+    bytes.extend_from_slice(&shared);
+    bytes.extend_from_slice(&more[..extra]);
+    reader.read_to_end(&mut bytes)?;
+    Ok((Arc::from(bytes), false))
 }
 
 /// [`std::fs::read`].
@@ -512,6 +582,126 @@ mod tests {
         remove_file(&target).unwrap();
         assert!(!exists(&target));
         unmount(&r);
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    /// A reader that hands out at most `step` bytes a call and reports an
+    /// interruption before each of them.
+    struct Trickle<'a> {
+        data: &'a [u8],
+        step: usize,
+        calls: usize,
+    }
+
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.calls % 2 == 1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let n = self.step.min(buf.len()).min(self.data.len());
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    /// Whatever the size hint says, a reader is read to its end, in one call
+    /// or in many; the bytes are read in place exactly when the hint is their
+    /// number.
+    #[test]
+    fn a_shared_read_returns_every_byte_whatever_the_size_hint_says() {
+        for len in [0usize, 1, 63, 64, 65, 4096, 70_000] {
+            let data = pattern(len);
+            let hints = [
+                0,
+                1,
+                len.saturating_sub(1),
+                len,
+                len + 1,
+                len + 64,
+                len + 65,
+                2 * len + 7,
+                IN_PLACE_READ_LIMIT + 1,
+                usize::MAX,
+            ];
+            for hint in hints {
+                let expect_in_place = len > 0 && hint == len;
+
+                let (bytes, in_place) = read_to_end_shared(&mut &data[..], hint).unwrap();
+                assert_eq!(&*bytes, &data[..], "len {len}, hint {hint}");
+                assert_eq!(in_place, expect_in_place, "len {len}, hint {hint}");
+
+                let mut slow = Trickle {
+                    data: &data,
+                    step: 7,
+                    calls: 0,
+                };
+                let (bytes, in_place) = read_to_end_shared(&mut slow, hint).unwrap();
+                assert_eq!(&*bytes, &data[..], "in steps: len {len}, hint {hint}");
+                assert_eq!(
+                    in_place, expect_in_place,
+                    "in steps: len {len}, hint {hint}"
+                );
+            }
+        }
+    }
+
+    /// An error from the reader is the result, wherever in the read it
+    /// comes: with no hint, while the hint is being filled, at the look past
+    /// a filled hint, and in what follows a hint that was too small.
+    #[test]
+    fn a_shared_read_reports_the_error_of_its_reader() {
+        struct FailsAfter(usize);
+
+        impl Read for FailsAfter {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::other("device gone"));
+                }
+                let n = self.0.min(buf.len());
+                buf[..n].fill(7);
+                self.0 -= n;
+                Ok(n)
+            }
+        }
+
+        for hint in [0, 100, 10, 4] {
+            let error = read_to_end_shared(&mut FailsAfter(10), hint).unwrap_err();
+            assert_eq!(error.to_string(), "device gone", "hint {hint}");
+        }
+    }
+
+    /// A file on disk comes back as `std::fs::read` gives it, read in place
+    /// unless it is empty.
+    #[test]
+    fn a_shared_read_of_a_file_on_disk_is_in_place_and_gives_its_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "fission-resource-fs-shared-read-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for len in [0usize, 1, 100_000] {
+            let path = dir.join(format!("{len}.bin"));
+            std::fs::write(&path, pattern(len)).unwrap();
+            let on_disk = std::fs::read(&path).unwrap();
+            assert_eq!(on_disk, pattern(len));
+            assert_eq!(&*read_shared(&path).unwrap(), &on_disk[..], "{len} bytes");
+            assert_eq!(read(&path).unwrap(), on_disk, "{len} bytes");
+            let (bytes, in_place) = read_file_shared(&path).unwrap();
+            assert_eq!(&*bytes, &on_disk[..], "{len} bytes");
+            assert_eq!(in_place, len > 0, "{len} bytes");
+        }
+        assert_eq!(
+            read_shared(dir.join("missing.bin")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(read_shared(&dir).is_err(), "a directory is not a file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A path outside every mount still goes to the operating system.

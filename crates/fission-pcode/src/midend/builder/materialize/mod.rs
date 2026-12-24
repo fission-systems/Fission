@@ -16,6 +16,7 @@ mod merge_policy;
 mod merge_scans;
 mod no_consumer;
 mod partial_gpr;
+mod reaching_use;
 mod register_join;
 mod replacement_plan;
 mod same_block;
@@ -30,8 +31,10 @@ pub(crate) use instruction_loops::InstructionLoop;
 
 pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
-pub(in crate::midend::builder) use self::loop_carried::LoopCarriedDefinitionProof;
-pub(in crate::midend::builder) use self::no_consumer::SpaceOpIndex;
+pub(in crate::midend::builder) use self::cross_block::ForwardDistances;
+pub(in crate::midend::builder) use self::loop_carried::{BlockKeyScan, LoopCarriedDefinitionProof};
+pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
+pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
 use self::scans::DefinitionReachesReturnProof;
 
 pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
@@ -767,13 +770,14 @@ impl<'a> PreviewBuilder<'a> {
     fn collect_global_read_addresses(&self, expr: &PreHirExpr, out: &mut Vec<u64>) {
         match expr {
             PreHirExpr::Var(name) => {
-                let by_symbol = self
-                    .options
-                    .global_names
-                    .iter()
-                    .filter(|(_, symbol)| *symbol == name)
-                    .map(|(address, _)| *address);
-                out.extend(by_symbol);
+                // Every address the symbol table gives this name. The caller
+                // only asks whether a write covers one of them, so their order
+                // is immaterial; reading them from the by-name index replaces
+                // a comparison against every symbol of the binary per name.
+                let symbols = self.global_name_index.get_or_init(|| {
+                    fission_midend_core::ir::GlobalNameIndex::of(&self.options.global_names)
+                });
+                out.extend_from_slice(symbols.addresses(name));
                 if let Some(address) = name
                     .strip_prefix("tmp_")
                     .and_then(|hex| u64::from_str_radix(hex, 16).ok())
@@ -855,19 +859,25 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
+        // One index per binary: it reads nothing but the symbol tables, and a
+        // builder is made for every function and every callee preview.
+        static SIZED_GLOBALS: fission_midend_core::ir::DerivedTables<Vec<(u64, u64, String)>> =
+            fission_midend_core::ir::DerivedTables::new();
         let index = self.sized_global_index.get_or_init(|| {
-            let mut globals: Vec<(u64, u64, String)> = self
-                .options
-                .global_names
-                .iter()
-                .filter_map(|(base, name)| {
-                    let size = *self.options.global_sizes.get(base)?;
-                    (size > 0 && base.checked_add(size).is_some())
-                        .then(|| (*base, size, name.clone()))
-                })
-                .collect();
-            globals.sort();
-            globals.into()
+            let options = self.options;
+            SIZED_GLOBALS.get_or_build(&[&options.global_names, &options.global_sizes], || {
+                let mut globals: Vec<(u64, u64, String)> = options
+                    .global_names
+                    .iter()
+                    .filter_map(|(base, name)| {
+                        let size = *options.global_sizes.get(base)?;
+                        (size > 0 && base.checked_add(size).is_some())
+                            .then(|| (*base, size, name.clone()))
+                    })
+                    .collect();
+                globals.sort();
+                globals
+            })
         });
         let (base, size, name) =
             index[..index.partition_point(|(base, _, _)| *base <= vn.offset)].last()?;
@@ -934,63 +944,13 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    fn output_is_read_by_phi(&mut self, block_idx: Option<usize>, op_idx: usize) -> bool {
+    fn output_is_read_by_phi(&self, block_idx: Option<usize>, op_idx: usize) -> bool {
         let Some(block_idx) = block_idx else {
             return false;
         };
-        if self.phi_operand_values.is_none() {
-            // Only phis whose own output is actually consumed. Ghidra places
-            // `MULTIEQUAL` on a liveness-pruned frontier, so a value that dies
-            // at the merge is never a phi operand there; ours places one for
-            // every storage crossing the merge, so a pure branch condition --
-            // read by its own CBranch and dead after -- looks like a phi
-            // operand and would be forced explicit for nothing, which costs
-            // short-circuit folding.
-            // A phi is *needed* when a real op reads its output, or when a
-            // needed phi has it as an operand. Seeded from real reads and run
-            // to a fixpoint: counting phi operands as "consumed" up front lets
-            // a dead phi keep another dead phi alive, which is how a pure
-            // branch condition kept looking live.
-            let mut needed: std::collections::HashSet<SsaValueId> =
-                std::collections::HashSet::new();
-            for pieces in self.scalar_ssa.operation_inputs.values() {
-                for piece in pieces {
-                    needed.insert(piece.value);
-                }
-            }
-            loop {
-                let mut grew = false;
-                for phis in self.scalar_ssa.phis.values() {
-                    for phi in phis {
-                        if !needed.contains(&phi.output) {
-                            continue;
-                        }
-                        for operand in &phi.operands {
-                            grew |= needed.insert(operand.value);
-                        }
-                    }
-                }
-                if !grew {
-                    break;
-                }
-            }
-            let mut set = std::collections::HashSet::new();
-
-            for phis in self.scalar_ssa.phis.values() {
-                for phi in phis {
-                    if !needed.contains(&phi.output) {
-                        continue;
-                    }
-                    for operand in &phi.operands {
-                        set.insert(operand.value);
-                    }
-                }
-            }
-            self.phi_operand_values = Some(set);
-        }
-        let Some(values) = self.phi_operand_values.as_ref() else {
-            return false;
-        };
+        let values = self
+            .phi_operand_values
+            .get_or_init(|| Self::operands_of_needed_phis(&self.scalar_ssa));
         if values.is_empty() {
             return false;
         }
@@ -1002,6 +962,59 @@ impl<'a> PreviewBuilder<'a> {
             .operation_outputs
             .get(&key)
             .is_some_and(|pieces| pieces.iter().any(|piece| values.contains(&piece.value)))
+    }
+
+    /// The operands of the phis whose own output is actually consumed.
+    ///
+    /// Ghidra places `MULTIEQUAL` on a liveness-pruned frontier, so a value
+    /// that dies at the merge is never a phi operand there; ours places one
+    /// for every storage crossing the merge, so a pure branch condition --
+    /// read by its own CBranch and dead after -- looks like a phi operand and
+    /// would be forced explicit for nothing, which costs short-circuit
+    /// folding.
+    ///
+    /// A phi is *needed* when a real op reads its output, or when a needed
+    /// phi has it as an operand. Seeded from real reads and run to a
+    /// fixpoint: counting phi operands as "consumed" up front lets a dead phi
+    /// keep another dead phi alive, which is how a pure branch condition kept
+    /// looking live.
+    pub(in crate::midend::builder) fn operands_of_needed_phis(
+        ssa: &NirScalarSsa,
+    ) -> rustc_hash::FxHashSet<SsaValueId> {
+        let mut needed = rustc_hash::FxHashSet::default();
+        for pieces in ssa.operation_inputs.values() {
+            for piece in pieces {
+                needed.insert(piece.value);
+            }
+        }
+        loop {
+            let mut grew = false;
+            for phis in ssa.phis.values() {
+                for phi in phis {
+                    if !needed.contains(&phi.output) {
+                        continue;
+                    }
+                    for operand in &phi.operands {
+                        grew |= needed.insert(operand.value);
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut operands = rustc_hash::FxHashSet::default();
+        for phis in ssa.phis.values() {
+            for phi in phis {
+                if !needed.contains(&phi.output) {
+                    continue;
+                }
+                for operand in &phi.operands {
+                    operands.insert(operand.value);
+                }
+            }
+        }
+        operands
     }
 
     /// Ghidra's `max_implied_ref` (`architecture.cc`: "2 is best"). A value
@@ -1835,7 +1848,14 @@ impl<'a> PreviewBuilder<'a> {
         {
             return false;
         }
-        self.pcode
+        // The answer is a fact about the whole function's p-code: remember it
+        // per pair instead of walking every varnode of every op per question.
+        let pair = (VarnodeKey::from(wide), VarnodeKey::from(lane));
+        if let Some(&known) = self.independent_lane_access.borrow().get(&pair) {
+            return known;
+        }
+        let found = self
+            .pcode
             .blocks
             .iter()
             .flat_map(|block| block.ops.iter())
@@ -1848,7 +1868,11 @@ impl<'a> PreviewBuilder<'a> {
                         && vn.offset + u64::from(vn.size) <= wide.offset + u64::from(wide.size)
                         && vn.offset != lane.offset
                 })
-            })
+            });
+        self.independent_lane_access
+            .borrow_mut()
+            .insert(pair, found);
+        found
     }
 
     /// Whether the function's entry block saves this same wide preserved
@@ -1975,6 +1999,26 @@ impl<'a> PreviewBuilder<'a> {
             .map(str::to_string)
     }
 
+    /// Every `(space, offset, size)` a non-constant varnode of the function
+    /// has, as an input or an output. Built on first use from the p-code,
+    /// which never changes, and shared with every fork.
+    pub(in crate::midend::builder) fn accessed_storages(
+        &self,
+    ) -> std::rc::Rc<super::state::BuilderCacheSet<(u64, u64, u32)>> {
+        std::rc::Rc::clone(self.accessed_storage_set.get_or_init(|| {
+            std::rc::Rc::new(
+                self.pcode
+                    .blocks
+                    .iter()
+                    .flat_map(|block| block.ops.iter())
+                    .flat_map(|op| op.inputs.iter().chain(op.output.iter()))
+                    .filter(|vn| !vn.is_constant)
+                    .map(|vn| (vn.space_id, vn.offset, vn.size))
+                    .collect(),
+            )
+        }))
+    }
+
     /// Keep the disjoint half-register bindings of a wide register pair in
     /// sync with a materialized wide assignment, when the function also
     /// accesses those halves as narrower registers.
@@ -2014,20 +2058,11 @@ impl<'a> PreviewBuilder<'a> {
         if low_name.eq_ignore_ascii_case(&high_name) || low_name.eq_ignore_ascii_case(wide_name) {
             return Vec::new();
         }
-        let accessed = |offset: u64| {
-            self.pcode
-                .blocks
-                .iter()
-                .flat_map(|block| block.ops.iter())
-                .any(|op| {
-                    op.inputs.iter().chain(op.output.iter()).any(|vn| {
-                        !vn.is_constant
-                            && vn.space_id == output.space_id
-                            && vn.offset == offset
-                            && vn.size == half_size
-                    })
-                })
-        };
+        // Whether the function names the half register at all: a fact about
+        // its p-code, read from the set of storages it touches instead of a
+        // walk over every op for each wide assignment.
+        let storages = self.accessed_storages();
+        let accessed = |offset: u64| storages.contains(&(output.space_id, offset, half_size));
         if !accessed(low_offset) && !accessed(high_offset) {
             return Vec::new();
         }
