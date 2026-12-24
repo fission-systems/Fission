@@ -22,7 +22,7 @@ mod size_naming;
 mod tests;
 mod util;
 
-use super::{HirExpr, HirFunction, HirLValue, HirStmt};
+use super::{HirExpr, HirFunction};
 use std::collections::HashSet;
 
 use util::{is_renamable_temp_name, rename_var_everywhere};
