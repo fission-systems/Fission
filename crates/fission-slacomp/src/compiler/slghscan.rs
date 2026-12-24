@@ -269,6 +269,13 @@ pub struct SleighScanner {
 pub trait ScannerHost {
     /// Advance the current-file line counter (`slgh->nextLine()`).
     fn next_line(&mut self);
+    /// How many files and macro expansions are open, for
+    /// [`Self::end_directive`].
+    fn source_depth(&self) -> usize;
+    /// Count the line of the `@` directive just handled, in the file at
+    /// `depth`: an `@include` has pushed another. A failed directive is not
+    /// counted and what it pushed is dropped, so that its error names it.
+    fn end_directive(&mut self, depth: usize);
     /// Finalize the context layout (`slgh->calcContextLayout()`), triggered by
     /// `attach`/`with`.
     fn calc_context_layout(&mut self);
@@ -484,8 +491,9 @@ impl SleighScanner {
         };
         let directive = text.to_vec();
         self.consume(total);
-        host.next_line();
+        let depth = host.source_depth();
         let next = self.preprocess(host, &directive, cur_state, ScanState::Preproc);
+        host.end_directive(depth);
         self.begin(next);
         true
     }
@@ -1032,7 +1040,7 @@ impl SleighScanner {
     /// `preproc` erasure rules (slghscan.l:660-661): consume whole lines until a
     /// directive (`^@`) flips the state back.
     fn scan_preproc(&mut self, host: &mut dyn ScannerHost) -> Option<Token> {
-        // <preproc>^@.*\n?   -> nextLine(); BEGIN(preprocess(preproc,preproc))
+        // <preproc>^@.*\n?   -> BEGIN(preprocess(preproc,preproc)); nextLine()
         if self.at_line_start && self.rest().first() == Some(&b'@') {
             // `@.*\n?` : the `.` here is flex's (no-newline) dot, so up to \n.
             let rest = self.rest();
@@ -1043,8 +1051,9 @@ impl SleighScanner {
             };
             let directive = text.to_vec();
             self.consume(total);
-            host.next_line();
+            let depth = host.source_depth();
             let next = self.preprocess(host, &directive, ScanState::Preproc, ScanState::Preproc);
+            host.end_directive(depth);
             self.begin(next);
             return None;
         }

@@ -23,6 +23,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use fission_slacomp::SleighCompile;
+
 /// How many times the reader will hand out one file. A compile that follows a
 /// self-include keeps asking; this is the bound that keeps the test from being
 /// the incident it describes.
@@ -104,6 +106,16 @@ fn source(name: &str) -> Option<String> {
         "unknown-name.slaspec" => Some(format!("{PREFIX}:nop is op=0 {{\n  r0 = nosuch;\n}}\n")),
         "included-error.slaspec" => Some(format!("{PREFIX}@include \"part.sinc\"\n")),
         "part.sinc" => Some("\n:nop is op=0 { r0 = nosuch; }\n".to_owned()),
+        "after-include.slaspec" => Some(format!(
+            "{PREFIX}@include \"blank.sinc\"\n:nop is op=0 {{ r0 = nosuch; }}\n"
+        )),
+        "blank.sinc" => Some("\n\n".to_owned()),
+        // Preprocessor errors, each on line 7 unless it says otherwise.
+        "missing-include.slaspec" => Some(format!("{PREFIX}@include \"nosuch.sinc\"\n")),
+        "trailing-text.slaspec" => Some(format!("{PREFIX}@include \"part.sinc\" junk\n")),
+        // The bad directive is on line 8, inside a region that is erased.
+        "erased.slaspec" => Some(format!("{PREFIX}@ifdef NOSUCH\n@bogus\n@endif\n")),
+        "unknown-macro.slaspec" => Some(format!("{PREFIX}$(NOSUCH)\n")),
         _ => None,
     }
 }
@@ -186,6 +198,65 @@ fn a_parse_error_names_the_file_the_line_and_the_text() {
         );
         assert!(message.contains("(at `nosuch`)"), "{entry}: {message}");
     }
+}
+
+/// A preprocessor or macro error names the line it is on, in the file it is
+/// in: not the next line, and not the file an `@include` on it names.
+#[test]
+fn a_preprocessor_error_names_the_line_it_is_on() {
+    let mut wrong = Vec::new();
+    for (entry, line, diagnostic) in [
+        ("missing-include.slaspec", 7, "Could not open included file"),
+        ("trailing-text.slaspec", 7, "Extra characters"),
+        (
+            "erased.slaspec",
+            8,
+            "Unknown preprocessing directive: bogus",
+        ),
+        (
+            "unknown-macro.slaspec",
+            7,
+            "Unknown preprocessing macro NOSUCH",
+        ),
+    ] {
+        let message = rejected(entry);
+        let place = format!("{entry}:{line} - ERROR");
+        if !message.contains(&place) || !message.contains(diagnostic) {
+            wrong.push(format!("no `{place} ... {diagnostic}` in {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An `@include` that succeeds counts as one line of the file it is in.
+#[test]
+fn an_error_after_an_include_names_the_outer_line() {
+    let message = rejected("after-include.slaspec");
+    assert!(
+        message.contains("after-include.slaspec:8 - ERROR"),
+        "{message}"
+    );
+}
+
+/// The error count belongs to one compile: a spec rejected before it defined
+/// anything must not fail the next one on the same compiler.
+#[test]
+fn a_compiler_compiles_a_valid_spec_after_a_rejected_one() {
+    let mut compiler = SleighCompile::new();
+    compiler.set_base_dir("/spec");
+    compiler.set_source_reader(reader);
+    compiler.collect_diagnostics();
+
+    assert!(compiler
+        .compile_to_bytes("empty.slaspec")
+        .expect("a rejected spec is not an engine error")
+        .is_none());
+    compiler.take_diagnostics();
+
+    let image = compiler
+        .compile_to_bytes("valid.slaspec")
+        .expect("a valid spec is not an engine error");
+    assert!(image.is_some(), "{:?}", compiler.take_diagnostics());
 }
 
 /// The fixtures' prefix is a spec the compiler accepts, so a rejection below

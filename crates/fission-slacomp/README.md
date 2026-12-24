@@ -157,7 +157,8 @@ built, because that is what the checked-in files are.
 
 3. **A parse error says where it is.** The error that ends a parse is reported
    as `file:line - ERROR message (at `text`)`, `text` being the source of the
-   last token read. It changes no output.
+   last token read. A preprocessor error names its directive's line, not the
+   next one. It changes no output.
 
 ## Re-syncing from kuna
 

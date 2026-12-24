@@ -209,4 +209,11 @@ fn a_self_expanding_macro_returns_a_compile_error() {
             .contains("Preprocessing macro A nests more than"),
         "the error should name the recursive macro: {error}"
     );
+    // One `:macro` however deep the expansion went.
+    assert!(
+        error
+            .to_string()
+            .contains("recursive-macro.slaspec:macro:2 - ERROR"),
+        "the error should name the line of the expansion: {error}"
+    );
 }
