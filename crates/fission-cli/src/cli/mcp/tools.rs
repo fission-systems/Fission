@@ -103,7 +103,7 @@ fn build_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "binary": binary,
-                    "detections": { "type": "boolean", "description": "Run section/import/string rules plus Detect It Easy signatures" },
+                    "detections": { "type": "boolean", "description": "Run section/import/string/entry-point/symbol rules and packing analysis" },
                     "identity": { "type": "boolean", "description": "Attach structured loader identity report (entropy, overlay, header hints)" },
                     "imports": { "type": "boolean", "description": "List imported functions instead of summary info" },
                     "exports": { "type": "boolean", "description": "List exported functions instead of summary info" }

@@ -1,4 +1,4 @@
-//! Negative evidence, DIE promotion gates, summary thresholds, compiler conflicts.
+//! Negative evidence, summary thresholds, compiler conflicts.
 
 use fission_core::PAGE_SIZE;
 use fission_core::evidence_policy::EvidencePolicy;
@@ -7,10 +7,9 @@ use crate::detector::Confidence;
 use crate::loader::LoadedBinary;
 
 use super::model::{
-    BinaryIdentitySummary, DieRawMatch, EntropyCoverageStatus, EntropyScanCoverage,
-    EvidenceLocation, IdentityDetection, IdentityEvidence, IdentityKind, IdentitySource,
-    NegativeIdentityEvidence, PackedScoreBreakdown, PackedScoreComponent, SuppressedDetection,
-    SuppressedScoreDeduction,
+    BinaryIdentitySummary, EntropyCoverageStatus, EntropyScanCoverage, EvidenceLocation,
+    IdentityDetection, IdentityEvidence, IdentityKind, IdentitySource, NegativeIdentityEvidence,
+    PackedScoreBreakdown, PackedScoreComponent, SuppressedScoreDeduction,
 };
 use super::scoring::{distinct_evidence_sources, gate_high_for_kind};
 
@@ -209,100 +208,6 @@ fn compute_msvc_score(det: &IdentityDetection) -> u32 {
         s = s.saturating_add(3);
     }
     s.max(2).min(12)
-}
-
-pub(super) fn promote_die_raw_matches(
-    raw_matches: &[DieRawMatch],
-    existing_before_die: &[IdentityDetection],
-) -> (Vec<IdentityDetection>, Vec<SuppressedDetection>) {
-    let mut out = Vec::new();
-    let mut suppressed = Vec::new();
-
-    let non_die_sources = existing_before_die
-        .iter()
-        .filter(|d| d.source != IdentitySource::DieRule)
-        .count();
-
-    for raw in raw_matches {
-        let total = raw.total_primitive_slots.max(1);
-        let coverage = raw.matched_primitive_count as f32 / total as f32;
-        let corroborated = non_die_sources > 0;
-
-        let weak_die = raw.matched_primitive_count == 1
-            && raw.total_primitive_slots >= 4
-            && raw.unsupported_primitives_ignored >= 2
-            && !corroborated;
-        if weak_die {
-            suppressed.push(SuppressedDetection {
-                name: raw.rule_name.clone(),
-                kind: die_category_to_kind(&raw.category),
-                reason:
-                    "Single Phase-2-evaluated primitive on a rule body that is mostly unsupported"
-                        .into(),
-                raw_score: raw.matched_primitive_count as u32,
-            });
-            continue;
-        }
-
-        let kind = die_category_to_kind(&raw.category);
-        let mut score = (raw.matched_primitive_count as u32)
-            .saturating_mul(2)
-            .saturating_add(raw.raw_score_bonus);
-        if corroborated {
-            score = score.saturating_add(3);
-        }
-
-        let mut evidence = vec![IdentityEvidence {
-            source: IdentitySource::DieRule,
-            location: EvidenceLocation::None,
-            description: "DIE JSON rule matched (subset evaluation)".into(),
-            matched: raw.details.clone(),
-        }];
-        if corroborated {
-            evidence.push(IdentityEvidence {
-                source: IdentitySource::ImportTable,
-                location: EvidenceLocation::None,
-                description: "Other loader identity hints present (corroboration)".into(),
-                matched: format!("{non_die_sources} non-DIE detection(s)"),
-            });
-        }
-
-        let distinct = distinct_evidence_sources(&evidence);
-        let mut confidence = gate_high_for_kind(kind, score, distinct);
-
-        if raw.unsupported_primitives_ignored > 0 || coverage < 0.5 {
-            if confidence == Confidence::High {
-                confidence = Confidence::Medium;
-            }
-        }
-        if !corroborated && confidence == Confidence::High {
-            confidence = Confidence::Medium;
-        }
-
-        out.push(IdentityDetection {
-            kind,
-            name: raw.rule_name.clone(),
-            version: None,
-            confidence,
-            source: IdentitySource::DieRule,
-            score,
-            evidence,
-            negative_evidence: Vec::new(),
-        });
-    }
-
-    (out, suppressed)
-}
-
-fn die_category_to_kind(cat: &str) -> IdentityKind {
-    match cat.to_ascii_lowercase().as_str() {
-        "packer" => IdentityKind::Packer,
-        "protector" => IdentityKind::Protector,
-        "compiler" => IdentityKind::Compiler,
-        "language" => IdentityKind::Language,
-        "installer" => IdentityKind::Installer,
-        _ => IdentityKind::Signature,
-    }
 }
 
 pub(super) fn compute_packed_score(

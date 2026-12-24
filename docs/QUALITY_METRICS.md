@@ -62,6 +62,5 @@ Extend the canonical type when adding counters.
 ## Loader identity
 
 The optional identity report from `fission_cli info <binary> --identity --json`
-includes resource provenance and detector compatibility. When available,
-`die_compat.unsupported_primitives` counts skipped rule types by stable
-snake-case key. See the [binary metadata reference](CLI.md#info-command).
+includes resource availability and evidence-backed detections. See the
+[binary metadata reference](CLI.md#info-command).

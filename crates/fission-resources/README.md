@@ -9,8 +9,8 @@ what it does not have.
 ## What it owns
 
 - `data/`: the embedded files. `data/signatures/` holds the type libraries
-  (`typeinfo/`), ordinal tables (`ordinals/`), Detect It Easy signatures
-  (`die/`) and function-start patterns (`patterns/`); `data/ghidra-data/`
+  (`typeinfo/`), ordinal tables (`ordinals/`)
+  and function-start patterns (`patterns/`); `data/ghidra-data/`
   holds the Ghidra data files the loader and analysis read (no-return lists,
   symbol hints, `.opinion` files); `data/licenses/` holds the licences and
   provenance of what is embedded.

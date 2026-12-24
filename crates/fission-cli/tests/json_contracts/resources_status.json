@@ -45,10 +45,6 @@
       },
       "resources": {
         "object": {
-          "die_corpus_present": "bool",
-          "die_dir": "string",
-          "die_pe_json_present": "bool",
-          "die_pe_signatures_json": "string",
           "generic_clib_64_pipe_text": "string",
           "generic_clib_64_pipe_text_present": "bool",
           "generic_clib_pipe_text": "string",

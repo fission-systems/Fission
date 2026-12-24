@@ -397,8 +397,6 @@ fn resource_status_json() -> Value {
         "signatures_base": res.signatures_base,
         "required_resources": snap.required_resources,
         "availability": {
-            "die_corpus": res.die_corpus_present,
-            "die_pe_json": res.die_pe_json_present,
             "patterns": res.patterns_present,
             "win32_typeinfo": res.win32_typeinfo_present,
             "win_api_pipe_text": res.win_api_pipe_text_present,

@@ -808,7 +808,6 @@ dependencies = [
  "msvc-demangler",
  "pdb",
  "rayon",
- "regex",
  "rkyv",
  "rustc-demangle",
  "serde",

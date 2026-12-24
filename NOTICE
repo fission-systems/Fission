@@ -77,16 +77,6 @@ Licensed under the MIT License.
   bit_blaster_tpl_def.h.
 
 ------------------------------------------------------------------------------
-Detect It Easy
-Copyright (c) hors<horsicq@gmail.com>
-Licensed under the MIT License.
-
-  Signature databases and rules under
-  crates/fission-resources/data/signatures/die/detect-it-easy/ are
-  redistributed as versioned corpus data, compiled into fission_cli. See the
-  LICENSE in that directory, which `fission_cli resources notices` prints.
-
-------------------------------------------------------------------------------
 RetDec
 Copyright (c) 2017 Avast Software
 Licensed under the MIT License.
