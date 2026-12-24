@@ -307,42 +307,49 @@ impl<'a> Interference<'a> {
         None
     }
 
+    /// Where a loop entered with `entry` starts going round: there, or also at
+    /// the head an earlier visit that brought no more had reached.
+    fn head_from(&self, key: usize, entry: &State) -> State {
+        let mut head = entry.clone();
+        if let Some((was, reached)) = self.heads.get(&key) {
+            let mut both = entry.clone();
+            join(&mut both, was);
+            if both == *entry {
+                join(&mut head, reached);
+            }
+        }
+        head
+    }
+
+    /// One pass from `head`: what leaves the loop, and what comes back round.
+    fn round(&mut self, head: &State, parts: &Loop<'a>) -> (State, State) {
+        if let Some(cond) = parts.before {
+            self.read_expr(cond, head);
+        }
+        let mut out = parts.before.and(head.clone());
+        self.exits.push(Exits::default());
+        let mut end = self.list(parts.body, head.clone());
+        let exits = self.exits.pop().unwrap_or_default();
+        join(&mut end, &exits.continues);
+        join(&mut out, &exits.breaks);
+        if let Some(update) = parts.update {
+            end = self.stmt(update, end);
+        }
+        if let Some(cond) = parts.after {
+            self.read_expr(cond, &end);
+            join(&mut out, &end);
+        }
+        (out, end)
+    }
+
     /// Goes round until that adds nothing. An enclosing loop or a `goto` comes
     /// here again with at least what it brought before, and then the head it
     /// reached is where to start: without that each level of nesting doubles
     /// the work.
     fn repeat(&mut self, key: usize, entry: State, parts: Loop<'a>) -> State {
-        let Loop {
-            before,
-            after,
-            body,
-            update,
-        } = parts;
-        let mut head = entry.clone();
-        if let Some((was, reached)) = self.heads.get(&key) {
-            let mut both = entry.clone();
-            join(&mut both, was);
-            if both == entry {
-                join(&mut head, reached);
-            }
-        }
+        let mut head = self.head_from(key, &entry);
         loop {
-            if let Some(cond) = before {
-                self.read_expr(cond, &head);
-            }
-            let mut out = before.and(head.clone());
-            self.exits.push(Exits::default());
-            let mut end = self.list(body, head.clone());
-            let exits = self.exits.pop().unwrap_or_default();
-            join(&mut end, &exits.continues);
-            join(&mut out, &exits.breaks);
-            if let Some(update) = update {
-                end = self.stmt(update, end);
-            }
-            if let Some(cond) = after {
-                self.read_expr(cond, &end);
-                join(&mut out, &end);
-            }
+            let (out, end) = self.round(&head, &parts);
             let mut again = head.clone();
             join(&mut again, &end);
             if again == head {
@@ -423,6 +430,55 @@ fn empty_at_entry(locals: &[PreHirBinding]) -> HashSet<&str> {
         .collect()
 }
 
+impl<'a> Interference<'a> {
+    fn over(groups: Vec<Vec<&'a str>>) -> Self {
+        let mut place = HashMap::default();
+        for (g, group) in groups.iter().enumerate() {
+            place.extend(group.iter().enumerate().map(|(i, &name)| (name, (g, i))));
+        }
+        Self {
+            place,
+            groups,
+            labels: HashMap::default(),
+            exits: Vec::new(),
+            heads: HashMap::default(),
+            found: HashSet::default(),
+        }
+    }
+
+    /// The state the body starts in: what arrives holding a value, then what
+    /// the declarations write.
+    fn entry(&mut self, locals: &[PreHirBinding]) -> State {
+        let empty = empty_at_entry(locals);
+        let holds = |name: &&str| !empty.contains(*name);
+        let groups = self.groups.iter();
+        let mut entry = Some(
+            groups
+                .map(|group| GroupState::entry(group.iter().map(holds).collect()))
+                .collect(),
+        );
+        for local in locals {
+            if let Some(value) = &local.initializer {
+                let declared = PreHirLValue::Var(local.name.clone());
+                self.assign(&declared, value, &mut entry);
+            }
+        }
+        entry
+    }
+
+    /// Walks the body until the labels settle: a `goto` back to one already
+    /// passed needs another round.
+    fn walk(&mut self, stmts: &'a [PreHirStmt], entry: State) {
+        loop {
+            let before = self.labels.clone();
+            self.list(stmts, entry.clone());
+            if self.labels == before {
+                return;
+            }
+        }
+    }
+}
+
 /// The pairs, among names `copies` connects, that one variable cannot hold.
 /// `locals` says which of them hold nothing until they are assigned.
 pub(super) fn collect_interfering_pairs(
@@ -430,41 +486,10 @@ pub(super) fn collect_interfering_pairs(
     copies: &HashSet<(String, String)>,
     locals: &[PreHirBinding],
 ) -> HashSet<(String, String)> {
-    let groups = copy_groups(copies);
-    let mut place = HashMap::default();
-    for (g, group) in groups.iter().enumerate() {
-        place.extend(group.iter().enumerate().map(|(i, &name)| (name, (g, i))));
+    let mut analysis = Interference::over(copy_groups(copies));
+    if !analysis.groups.is_empty() {
+        let entry = analysis.entry(locals);
+        analysis.walk(stmts, entry);
     }
-    let empty = empty_at_entry(locals);
-    let holds = |name: &&str| !empty.contains(*name);
-    let entry: Vec<_> = groups
-        .iter()
-        .map(|group| GroupState::entry(group.iter().map(holds).collect()))
-        .collect();
-    let mut analysis = Interference {
-        place,
-        groups,
-        labels: HashMap::default(),
-        exits: Vec::new(),
-        heads: HashMap::default(),
-        found: HashSet::default(),
-    };
-    if analysis.groups.is_empty() {
-        return analysis.found;
-    }
-    let mut entry = Some(entry);
-    for local in locals {
-        if let Some(value) = &local.initializer {
-            let declared = PreHirLValue::Var(local.name.clone());
-            analysis.assign(&declared, value, &mut entry);
-        }
-    }
-    // A `goto` back to a label already passed needs another round.
-    loop {
-        let before = analysis.labels.clone();
-        analysis.list(stmts, entry.clone());
-        if analysis.labels == before {
-            return analysis.found;
-        }
-    }
+    analysis.found
 }
