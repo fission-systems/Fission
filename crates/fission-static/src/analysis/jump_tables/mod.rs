@@ -10,15 +10,21 @@
 //! needed them would recurse. The memory context is built from the loader
 //! alone -- section bases and the read-only windows the table reader consults.
 //! Design: `docs/audits/2026-12-16-jump-table-facts-design.md`.
+//!
+//! [`resolve_function_dispatches`] is the same pass over one function, for
+//! callers that also ask which of its unresolved jumps are table dispatches.
 
-use std::collections::BTreeMap;
+mod indexed_load;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{
-    DecodeContract, DecodeMemoryContext, InstructionRecords, InstructionReuse,
-    RuntimeSleighFrontend, confirm_cfg_dependent_dispatches, resolve_indirect_branch_dispatches,
+    DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedPcodeFunction,
+    InstructionRecords, InstructionReuse, RuntimeSleighFrontend, confirm_cfg_dependent_dispatches,
+    resolve_indirect_branch_dispatches,
 };
 use fission_util::lru::LruCache;
 
@@ -151,119 +157,31 @@ fn compute(binary: &LoadedBinary, record: bool) -> (JumpTableScan, Option<Instru
         return (scan, None);
     };
     let windows = readonly_windows_for(binary);
-    let little_endian = binary.is_little_endian();
     let mut sorted_func_addrs: Vec<u64> = binary.functions.iter().map(|f| f.address).collect();
     sorted_func_addrs.sort_unstable();
     sorted_func_addrs.dedup();
 
     let decode = |slot: usize| -> Option<(Vec<(u64, Vec<u64>)>, Vec<InstructionRecords>)> {
         let f = &binary.functions[entries[slot]];
-        let address_state = frontend.normalize_low_bit_code_address(f.address);
-        let decode_address = address_state.address;
-        let context_override = super::decode_context_for_address(
-            binary,
-            &frontend,
-            f.address,
-            address_state.context_override,
-        );
+        let decode_address = frontend.normalize_low_bit_code_address(f.address).address;
         let max_bytes = no_return_scan_max_bytes_indexed(
             binary,
             &sorted_func_addrs,
             decode_address,
             UNSIZED_WINDOW,
         );
-        let bytes = binary.view_bytes(decode_address, max_bytes)?;
-        let mut memory_context = DecodeMemoryContext {
-            relative_address_bases: relative_address_bases(binary, decode_address),
-            readonly_windows: windows.clone(),
-            ..Default::default()
-        };
         // Every round's lift: a later one decodes the cases the earlier ones
         // could not reach yet.
         let mut lifted: Vec<InstructionRecords> = Vec::new();
-        let mut lift = |memory_context: &DecodeMemoryContext| {
-            let contract = DecodeContract::decomp_function(INSTRUCTION_LIMIT);
-            if record {
-                frontend
-                    .lift_raw_pcode_function_recording(
-                        bytes,
-                        decode_address,
-                        contract,
-                        memory_context,
-                        context_override,
-                    )
-                    .map(|(decoded, records)| {
-                        lifted.push(records);
-                        decoded
-                    })
-            } else {
-                frontend.lift_raw_pcode_function_with_context_and_memory_context(
-                    bytes,
-                    decode_address,
-                    contract,
-                    memory_context,
-                    context_override,
-                )
-            }
-        };
-        let mut result = lift(&memory_context).ok()?;
-        // The decompiler's decode/analyse fixed point, for the same reason: a
-        // computed jump's cases are not reachable until its table is read, and
-        // a table inside a case is not visible until the outer one is wired.
-        // Each round only adds decode entries and a round that adds none ends
-        // the loop, so the bound is a guard, not the usual exit.
-        const MAX_ROUNDS: usize = 8;
-        let mut edges: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        let mut cfg_dependent: std::collections::BTreeSet<u64> = Default::default();
-        for _ in 0..MAX_ROUNDS {
-            let dispatches = resolve_indirect_branch_dispatches(
-                &result.function,
-                decode_address,
-                bytes,
-                &memory_context,
-                little_endian,
-            );
-            cfg_dependent.extend(
-                dispatches
-                    .iter()
-                    .filter(|(_, d)| d.depends_on_cfg)
-                    .map(|(site, _)| *site),
-            );
-            let fresh: std::collections::BTreeSet<u64> = dispatches
-                .values()
-                .flat_map(|d| d.targets.iter().copied())
-                .filter(|t| !memory_context.additional_decode_entries.contains(t))
-                .collect();
-            for (site, dispatch) in dispatches {
-                edges.entry(site).or_default().extend(dispatch.targets);
-            }
-            if fresh.is_empty() {
-                break;
-            }
-            memory_context.additional_decode_entries.extend(fresh);
-            match lift(&memory_context) {
-                Ok(next) => result = next,
-                Err(_) => break,
-            }
-        }
-        // Facts that came from outside the dispatch block held for a CFG that
-        // was still missing edges; drop the ones the complete CFG disagrees with.
-        if !cfg_dependent.is_empty() {
-            confirm_cfg_dependent_dispatches(
-                Some(&result.function),
-                &mut edges,
-                &cfg_dependent,
-                decode_address,
-                bytes,
-                &memory_context,
-                little_endian,
-            );
-        }
-        let edges = edges
-            .into_iter()
-            .filter(|(_, targets)| !targets.is_empty())
-            .collect();
-        Some((edges, lifted))
+        let resolution = resolve(
+            binary,
+            &frontend,
+            &windows,
+            f.address,
+            max_bytes,
+            record.then_some(&mut lifted),
+        )?;
+        Some((resolution.edges.into_iter().collect(), lifted))
     };
     let workers = rayon::current_num_threads();
     let rows: Vec<Option<(Vec<(u64, Vec<u64>)>, Vec<InstructionRecords>)>> = if workers > 1 {
@@ -278,11 +196,7 @@ fn compute(binary: &LoadedBinary, record: bool) -> (JumpTableScan, Option<Instru
     scan.omitted_functions = rows.iter().filter(|r| r.is_none()).count();
     let mut lifted: Vec<InstructionRecords> = Vec::new();
     for (edges, records) in rows.into_iter().flatten() {
-        for (site, mut targets) in edges {
-            targets.sort_unstable();
-            targets.dedup();
-            scan.edges.insert(site, targets);
-        }
+        scan.edges.extend(edges);
         lifted.extend(records);
     }
     let reuse = record.then(|| {
@@ -291,4 +205,170 @@ fn compute(binary: &LoadedBinary, record: bool) -> (JumpTableScan, Option<Instru
         reuse
     });
     (scan, reuse)
+}
+
+/// What the dispatch resolver says about one function's indirect jumps.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FunctionDispatches {
+    /// Indirect-jump site -> resolved targets.
+    pub targets: BTreeMap<u64, Vec<u64>>,
+    /// Sites whose target comes from an indexed load: table dispatches, whether
+    /// or not their tables were read.
+    pub table_like: BTreeSet<u64>,
+    /// The sites the lift reached. `table_like` says nothing of any other.
+    pub sites: BTreeSet<u64>,
+}
+
+impl FunctionDispatches {
+    /// Whether the jump at `site` is known to be no table dispatch.
+    pub(crate) fn is_tail_call(&self, site: u64) -> bool {
+        self.sites.contains(&site) && !self.table_like.contains(&site)
+    }
+}
+
+/// The dispatches of the function at `entry_address`, lifted from at most
+/// `max_bytes`. `None` when the function does not lift.
+pub(crate) fn resolve_function_dispatches(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    entry_address: u64,
+    max_bytes: usize,
+) -> Option<FunctionDispatches> {
+    let windows = readonly_windows_for(binary);
+    let resolution = resolve(binary, frontend, &windows, entry_address, max_bytes, None)?;
+    // A lift cut short by its budget has not seen all that leads to the sites
+    // it did reach.
+    let (sites, table_like) =
+        if resolution.decoded.stop_reason == DecodeStopReason::InstructionLimit {
+            Default::default()
+        } else {
+            indexed_load::classify(&resolution.decoded.function, &resolution.edges)
+        };
+    Some(FunctionDispatches {
+        targets: resolution.edges,
+        table_like,
+        sites,
+    })
+}
+
+/// One function lifted until its tables add nothing.
+struct Resolution {
+    /// The last lift that succeeded.
+    decoded: DecodedPcodeFunction,
+    /// Dispatching instruction -> sorted, deduplicated targets.
+    edges: BTreeMap<u64, Vec<u64>>,
+}
+
+/// Lift the function at `entry_address` and read its tables. `records` takes
+/// the instructions each lift decoded.
+fn resolve(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    windows: &[(u64, Arc<[u8]>)],
+    entry_address: u64,
+    max_bytes: usize,
+    mut records: Option<&mut Vec<InstructionRecords>>,
+) -> Option<Resolution> {
+    let little_endian = binary.is_little_endian();
+    let address_state = frontend.normalize_low_bit_code_address(entry_address);
+    let decode_address = address_state.address;
+    let context_override = super::decode_context_for_address(
+        binary,
+        frontend,
+        entry_address,
+        address_state.context_override,
+    );
+    let bytes = binary.view_bytes(decode_address, max_bytes)?;
+    let mut memory_context = DecodeMemoryContext {
+        relative_address_bases: relative_address_bases(binary, decode_address),
+        readonly_windows: windows.to_vec(),
+        ..Default::default()
+    };
+    let mut lift = |memory_context: &DecodeMemoryContext| {
+        let contract = DecodeContract::decomp_function(INSTRUCTION_LIMIT);
+        if let Some(records) = records.as_deref_mut() {
+            frontend
+                .lift_raw_pcode_function_recording(
+                    bytes,
+                    decode_address,
+                    contract,
+                    memory_context,
+                    context_override,
+                )
+                .map(|(decoded, lifted)| {
+                    records.push(lifted);
+                    decoded
+                })
+        } else {
+            frontend.lift_raw_pcode_function_with_context_and_memory_context(
+                bytes,
+                decode_address,
+                contract,
+                memory_context,
+                context_override,
+            )
+        }
+    };
+    let mut result = lift(&memory_context).ok()?;
+    // The decompiler's decode/analyse fixed point, for the same reason: a
+    // computed jump's cases are not reachable until its table is read, and
+    // a table inside a case is not visible until the outer one is wired.
+    // Each round only adds decode entries and a round that adds none ends
+    // the loop, so the bound is a guard, not the usual exit.
+    const MAX_ROUNDS: usize = 8;
+    let mut edges: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut cfg_dependent: BTreeSet<u64> = Default::default();
+    for _ in 0..MAX_ROUNDS {
+        let dispatches = resolve_indirect_branch_dispatches(
+            &result.function,
+            decode_address,
+            bytes,
+            &memory_context,
+            little_endian,
+        );
+        cfg_dependent.extend(
+            dispatches
+                .iter()
+                .filter(|(_, d)| d.depends_on_cfg)
+                .map(|(site, _)| *site),
+        );
+        let fresh: BTreeSet<u64> = dispatches
+            .values()
+            .flat_map(|d| d.targets.iter().copied())
+            .filter(|t| !memory_context.additional_decode_entries.contains(t))
+            .collect();
+        for (site, dispatch) in dispatches {
+            edges.entry(site).or_default().extend(dispatch.targets);
+        }
+        if fresh.is_empty() {
+            break;
+        }
+        memory_context.additional_decode_entries.extend(fresh);
+        match lift(&memory_context) {
+            Ok(next) => result = next,
+            Err(_) => break,
+        }
+    }
+    // Facts that came from outside the dispatch block held for a CFG that
+    // was still missing edges; drop the ones the complete CFG disagrees with.
+    if !cfg_dependent.is_empty() {
+        confirm_cfg_dependent_dispatches(
+            Some(&result.function),
+            &mut edges,
+            &cfg_dependent,
+            decode_address,
+            bytes,
+            &memory_context,
+            little_endian,
+        );
+    }
+    edges.retain(|_, targets| !targets.is_empty());
+    for targets in edges.values_mut() {
+        targets.sort_unstable();
+        targets.dedup();
+    }
+    Some(Resolution {
+        decoded: result,
+        edges,
+    })
 }

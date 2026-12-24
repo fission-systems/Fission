@@ -93,7 +93,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
 | jump to `t` | `t` inferred, or `t` not a start and the first start after the jump up to `t` (the entry aside) is inferred: `ReachesInferredStart`. `t` firm, `t < entry`, or `t` at or past the first firm start after the entry: tail call, record `t`, path ends, `may_return` unless `t` is in `no_return`. Else follow |
 | conditional jump to `t` | `t` inferred, or `t` not a start and the first start after the jump up to `t` (the entry aside) is inferred: `ReachesInferredStart`. `t` firm: tail edge. Else follow. Always falls through too |
-| indirect jump | Task 1: `UnresolvedDispatch` |
+| indirect jump | Task 1: `UnresolvedDispatch`. From Task 3: resolved targets follow the jump rules; a table dispatch without them, and a jump the function's lift never reached (or any jump of a lift cut short by its instruction budget), is `UnresolvedDispatch`; any other ends the path as a tail call, with `may_return` |
 | fall-through onto another start | firm: `FallsIntoStart`; inferred: `ReachesInferredStart` |
 | fall-through from a call, over nops that end on a function alignment boundary (16 bytes on x86, 4 elsewhere), onto code no branch targets | `FallsPastFiller`. Nops include gas's i386 `lea`/`mov` forms and ARM `mov r8, r8` / `mov r0, r0`, not MSVC's forms (`8b ff` is a hot-patch prologue) |
 | fall-through from a call, past padding and zero bytes, onto a literal slot (ISAs with literal pools) | `FallsIntoLiteralPool` |
@@ -172,6 +172,7 @@ A tail call to a non-returning target is not a return. Seed `no_return` with cal
 pub(crate) struct FunctionDispatches {
     pub targets: BTreeMap<u64, Vec<u64>>, // indirect-jump site -> resolved targets
     pub table_like: BTreeSet<u64>,        // sites whose target comes from an indexed load
+    pub sites: BTreeSet<u64>,             // sites the lift reached; `table_like` says nothing of others
 }
 pub(crate) fn resolve_function_dispatches(binary: &LoadedBinary, frontend: &RuntimeSleighFrontend,
     entry_address: u64, max_bytes: usize) -> Option<FunctionDispatches>;
@@ -179,9 +180,9 @@ pub(crate) fn resolve_function_dispatches(binary: &LoadedBinary, frontend: &Runt
 
 - Consumes: `resolve_indirect_branch_dispatches`, `readonly_windows_for`, `relative_address_bases`.
 
-Move the body of the per-entry closure in `jump_tables::compute` into `resolve_function_dispatches` (its bounded rounds included) and have `compute` call it; its own output must not change. `table_like`: from the `BranchInd` input, follow definitions inside the block. True when the chain has (a) `IntMult` or `IntLeft` of a non-constant, (b) a `Load` whose address is an `IntAdd` of two non-constants, or (c) a `Load` whose value passes through arithmetic other than a copy, an extension or a constant mask (a relative offset, not a pointer).
+Move the body of the per-entry closure in `jump_tables::compute` into `resolve_function_dispatches` (its bounded rounds included) and have `compute` call it; its own output must not change. `table_like`: from the `BranchInd` input, follow definitions, into predecessor blocks where a block holds none (a match on any path counts; past 32 blocks, true when the function writes the register at all). True when the chain has (a) `IntMult` or `IntLeft` of a non-constant, (b) a `Load` whose address is an `IntAdd` of two non-constants, or (c) a `Load` whose value passes through arithmetic other than a copy, an extension or a constant mask (a relative offset, not a pointer). Arithmetic in an address does not count for (c): the vtable pointer in `[rax+0x10]` is a pointer.
 
-`walk_extent` gains `dispatches: Option<&FunctionDispatches>`: resolved targets are followed under the jump rules; an unresolved `table_like` site is `UnresolvedDispatch`; any other indirect jump ends the path as a tail call. `compute_extents` resolves only for entries whose first walk met an indirect jump, with `max_bytes` reaching the next firm wall.
+`walk_extent` gains `dispatches: Option<&FunctionDispatches>`: resolved targets are followed under the jump rules; an unresolved `table_like` site is `UnresolvedDispatch`; any other indirect jump ends the path as a tail call. `compute_extents` resolves only for entries whose first walk met an indirect jump, once each, with `max_bytes` reaching the next firm wall.
 
 - [ ] **Step 1: Write the failing tests** (through `compute_extents`).
   - `a_register_tail_jump_closes`: 0: `ff e0`. Expected `Closed{2}`, `may_return`.

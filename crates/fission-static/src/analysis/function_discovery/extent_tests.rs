@@ -13,6 +13,7 @@ use super::extent::{Extent, OpenReason, Walk, WalkContext, Walls, compute_extent
 use super::ranges::executable_ranges;
 use super::targets::ThunkAbi;
 use super::tests::{pe64_executable_shell, sleigh_runtime_discovery_lock};
+use crate::analysis::jump_tables::FunctionDispatches;
 
 /// Sweep `binary` and give `run` what a walk of it reads, and its text start.
 fn with_context<R>(
@@ -73,7 +74,7 @@ fn rebased(mut walk: Walk, text: u64) -> Walk {
 fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &[u64]) -> Walk {
     with_context(binary, firm, inferred, |context, text| {
         let no_return: BTreeSet<u64> = no_return.iter().map(|offset| text + offset).collect();
-        rebased(walk_extent(context, text, &no_return), text)
+        rebased(walk_extent(context, text, &no_return, None), text)
     })
 }
 
@@ -123,6 +124,25 @@ fn section(virtual_address: u64, size: u64) -> SectionInfo {
 /// [`x86_binary`] with a writable, non-executable `.data` one page past
 /// `.text`, holding `data` at its start.
 fn x86_binary_with_data(code: &[(usize, &[u8])], data: &[u8]) -> LoadedBinary {
+    x86_binary_with_section(code, ".data", data, true)
+}
+
+/// [`x86_binary`] with a read-only `.rodata` at the same place, holding the
+/// jump table of `cases`, each an offset into `.text`.
+fn x86_binary_with_table(code: &[(usize, &[u8])], cases: &[u64]) -> LoadedBinary {
+    let table: Vec<u8> = cases
+        .iter()
+        .flat_map(|case| (0x40_1000 + case).to_le_bytes())
+        .collect();
+    x86_binary_with_section(code, ".rodata", &table, false)
+}
+
+fn x86_binary_with_section(
+    code: &[(usize, &[u8])],
+    name: &str,
+    data: &[u8],
+    is_writable: bool,
+) -> LoadedBinary {
     let mut bytes = vec![0xcc; 0x1000];
     for &(offset, code) in code {
         bytes[offset..offset + code.len()].copy_from_slice(code);
@@ -137,14 +157,14 @@ fn x86_binary_with_data(code: &[(usize, &[u8])], data: &[u8]) -> LoadedBinary {
         .is_64bit(true)
         .add_section(section(0x40_1000, 0x1000))
         .add_section(SectionInfo {
-            name: ".data".to_string(),
+            name: name.to_string(),
             virtual_address: 0x40_2000,
             virtual_size: 0x1000,
             file_offset: 0x1000,
             file_size: 0x1000,
             is_executable: false,
             is_readable: true,
-            is_writable: true,
+            is_writable,
         })
         .build()
         .expect("synthetic binary")
@@ -381,7 +401,8 @@ fn a_cold_fragment_is_not_in_the_extent() {
     assert_eq!(walk.extent, closed(3));
 }
 
-/// `jmp [rip+x]` decodes with its memory slot as the direct target.
+/// `jmp [rip+x]` decodes with its memory slot as the direct target. A walk
+/// told nothing about the function's dispatches explains no indirect jump.
 #[test]
 fn an_indirect_jump_is_open() {
     for jump in [&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00][..], &[0xff, 0xe0]] {
@@ -601,15 +622,12 @@ fn a_predicated_non_returning_call_falls_through() {
     assert_eq!(walk.calls, [256]);
 }
 
-#[test]
-fn a_conditional_return_falls_through_on_powerpc() {
+/// A big-endian PowerPC image holding `words`.
+fn powerpc_binary(words: &[u32]) -> LoadedBinary {
     const TEXT: u64 = 0x1000;
-    // cmpwi r3, 0; beqlr; li r3, 1; blr
-    let code: Vec<u8> = [0x2c03_0000u32, 0x4d82_0020, 0x3860_0001, 0x4e80_0020]
-        .iter()
-        .flat_map(|word| word.to_be_bytes())
-        .collect();
-    let binary = LoadedBinaryBuilder::new("extent-ppc.bin".to_string(), DataBuffer::Heap(code))
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+    let size = code.len() as u64;
+    LoadedBinaryBuilder::new("extent-ppc.bin".to_string(), DataBuffer::Heap(code))
         .format("ELF")
         .entry_point(TEXT)
         .arch_spec("PowerPC:BE:32:default")
@@ -621,9 +639,15 @@ fn a_conditional_return_falls_through_on_powerpc() {
             abi: None,
             raw_machine: "EM_PPC".into(),
         })
-        .add_section(section(TEXT, 16))
+        .add_section(section(TEXT, size))
         .build()
-        .expect("synthetic PowerPC binary");
+        .expect("synthetic PowerPC binary")
+}
+
+#[test]
+fn a_conditional_return_falls_through_on_powerpc() {
+    // cmpwi r3, 0; beqlr; li r3, 1; blr
+    let binary = powerpc_binary(&[0x2c03_0000, 0x4d82_0020, 0x3860_0001, 0x4e80_0020]);
     let walk = walk_text(&binary, &[], &[], &[]);
     assert_eq!(walk.extent, closed(16));
 }
@@ -1109,4 +1133,250 @@ fn a_literal_pool_across_an_inferred_start_is_open() {
     let code = [0x00, 0x48, 0x70, 0x47, 0x78, 0x56, 0x34, 0x12];
     let walk = walk_text(&arm_binary(&code, true), &[], &[4], &[]);
     assert_eq!(walk.extent, Extent::Open(OpenReason::ReachesInferredStart));
+}
+
+/// The walk of the function at offset 0 of `binary`, its dispatches resolved.
+fn compute_first(binary: &LoadedBinary) -> Walk {
+    compute_text(binary, &[0], &[])[&0].clone()
+}
+
+fn compute_of(code: &[u8]) -> Walk {
+    compute_first(&x86_binary(&[(0, code)]))
+}
+
+const UNRESOLVED: Extent = Extent::Open(OpenReason::UnresolvedDispatch);
+
+#[test]
+fn a_register_tail_jump_closes() {
+    // jmp rax
+    let walk = compute_of(&[0xff, 0xe0]);
+    assert_eq!(walk.extent, closed(2));
+    assert!(walk.may_return);
+}
+
+#[test]
+fn a_virtual_tail_jump_closes() {
+    // jmp [rax+0x10]
+    assert_eq!(compute_of(&[0xff, 0x60, 0x10]).extent, closed(3));
+}
+
+/// Arithmetic in an address is not arithmetic on the target: the vtable is a
+/// loaded pointer, not a loaded offset.
+#[test]
+fn a_tail_call_through_a_loaded_vtable_closes() {
+    // mov rax, [rdi]; jmp [rax+0x10]
+    let walk = compute_of(&[0x48, 0x8b, 0x07, 0xff, 0x60, 0x10]);
+    assert_eq!(walk.extent, closed(6));
+}
+
+#[test]
+fn an_unbounded_table_jump_is_open() {
+    // jmp [rdi*8 + 0x402000]
+    let walk = compute_of(&[0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+#[test]
+fn an_unresolved_relative_table_is_open() {
+    // movsxd rax, [rdx+rdi*4]; add rax, rdx; jmp rax
+    let walk = compute_of(&[0x48, 0x63, 0x04, 0xba, 0x48, 0x01, 0xd0, 0xff, 0xe0]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+#[test]
+fn a_target_loaded_from_two_registers_is_open() {
+    // mov rax, [rdx+rdi]; jmp rax
+    let walk = compute_of(&[0x48, 0x8b, 0x04, 0x3a, 0xff, 0xe0]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+/// A later write of some of the register's bytes leaves the rest loaded.
+#[test]
+fn a_partly_overwritten_table_entry_is_open() {
+    // mov rax, [rdi*8 + 0x402000]; mov al, cl; jmp rax
+    let walk = compute_of(&[
+        0x48, 0x8b, 0x04, 0xfd, 0x00, 0x20, 0x40, 0x00, 0x88, 0xc8, 0xff, 0xe0,
+    ]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+/// A lift that stops at its budget has not seen all that leads to the jumps it
+/// did reach.
+#[test]
+fn a_lift_cut_short_explains_no_tail_call() {
+    // test esi, esi; je 6; jmp rax -- 6: call 0x4200; nops -- 0x4200: jmp 0x4200
+    let mut bytes = vec![0x90; 0x5000];
+    bytes[..11].copy_from_slice(&[
+        0x85, 0xf6, 0x74, 0x02, 0xff, 0xe0, 0xe8, 0xf5, 0x41, 0x00, 0x00,
+    ]);
+    bytes[0x4200..0x4202].copy_from_slice(&[0xeb, 0xfe]);
+    let binary = LoadedBinaryBuilder::new("long.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("PE")
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .add_section(section(0x401000, 0x5000))
+        .build()
+        .expect("synthetic binary");
+    let walks = compute_text(&binary, &[0, 0x4200], &[]);
+    assert_eq!(walks[&0].extent, UNRESOLVED);
+}
+
+/// The load is a block or two before the jump that uses it.
+#[test]
+fn an_indexed_load_before_the_jump_block_is_open() {
+    // mov rax, [rdi*8 + 0x402000]; test esi, esi; je +1; nop; jmp rax
+    let walk = compute_of(&[
+        0x48, 0x8b, 0x04, 0xfd, 0x00, 0x20, 0x40, 0x00, 0x85, 0xf6, 0x74, 0x01, 0x90, 0xff, 0xe0,
+    ]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+/// The add is in the jump's block and the load before it: the loaded value is
+/// still an offset.
+#[test]
+fn an_offset_loaded_before_the_jump_block_is_open() {
+    // movsxd rax, [rdx]; test esi, esi; je +1; nop; add rax, rdx; jmp rax
+    let walk = compute_of(&[
+        0x48, 0x63, 0x02, 0x85, 0xf6, 0x74, 0x01, 0x90, 0x48, 0x01, 0xd0, 0xff, 0xe0,
+    ]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+#[test]
+fn a_pointer_loaded_before_the_jump_block_closes() {
+    // mov rax, [rdi]; test esi, esi; je +1; nop; jmp rax
+    let walk = compute_of(&[0x48, 0x8b, 0x07, 0x85, 0xf6, 0x74, 0x01, 0x90, 0xff, 0xe0]);
+    assert_eq!(walk.extent, closed(10));
+}
+
+/// Further back than the search goes, what a register holds is unknown. One
+/// that nothing writes is still a parameter.
+#[test]
+fn a_definition_past_the_search_depth_is_open() {
+    // test esi, esi; je +1; nop -- forty times over
+    let blocks = [0x85, 0xf6, 0x74, 0x01, 0x90].repeat(40);
+    let jump: &[u8] = &[0xff, 0xe0];
+    // mov rax, [rdi]
+    let loaded = [&[0x48, 0x8b, 0x07][..], &blocks, jump].concat();
+    assert_eq!(compute_of(&loaded).extent, UNRESOLVED);
+    let parameter = [&blocks[..], jump].concat();
+    assert_eq!(compute_of(&parameter).extent, closed(202));
+}
+
+/// `cmp edi, 3; ja 18; mov edi, edi; jmp [rdi*8 + 0x402000]`, then the four
+/// cases of [`CASES`] and the default, each a `ret`.
+const SWITCH: &[u8] = &[
+    0x83, 0xff, 0x03, 0x77, 0x0d, 0x89, 0xff, 0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00, 0xc3, 0xc3,
+    0xc3, 0xc3, 0xc3,
+];
+const CASES: [u64; 4] = [14, 15, 16, 17];
+
+#[test]
+fn a_bounded_switch_closes_over_its_cases() {
+    let walk = compute_first(&x86_binary_with_table(&[(0, SWITCH)], &CASES));
+    assert_eq!(walk.extent, closed(19));
+    assert_eq!(walk.blocks, [(0, 19)]);
+    assert!(walk.may_return);
+}
+
+/// A table's targets are jumped to like any other, so an inferred start among
+/// them bounds nothing.
+#[test]
+fn a_case_at_an_inferred_start_is_open() {
+    let binary = x86_binary_with_table(&[(0, SWITCH)], &CASES);
+    let walks = compute_text(&binary, &[0], &[16]);
+    assert_eq!(
+        walks[&0].extent,
+        Extent::Open(OpenReason::ReachesInferredStart)
+    );
+}
+
+/// The switch is walked again once its case's callee turns out not to return,
+/// with the dispatches resolved the first time.
+#[test]
+fn a_switch_walked_again_keeps_its_cases() {
+    // cmp edi, 1; ja 14; mov edi, edi; jmp [rdi*8 + 0x402000] -- 14: ret
+    // 15: call 32 -- 20: ret -- 32: jmp 32
+    let code: &[(usize, &[u8])] = &[
+        (
+            0,
+            &[
+                0x83, 0xff, 0x01, 0x77, 0x09, 0x89, 0xff, 0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00,
+                0xc3,
+            ],
+        ),
+        (15, &[0xe8, 0x0c, 0x00, 0x00, 0x00, 0xc3]),
+        (32, &[0xeb, 0xfe]),
+    ];
+    let binary = x86_binary_with_table(code, &[15, 20]);
+    let walks = compute_text(&binary, &[0, 32], &[]);
+    assert_eq!(walks[&0].extent, closed(21));
+    assert_eq!(walks[&0].calls, [32]);
+    assert!(!walks[&32].may_return);
+}
+
+/// The lift starts at the entry, so it says nothing of a jump in code before
+/// it: that one is not taken for a tail call.
+#[test]
+fn an_indirect_jump_the_lift_never_reached_is_open() {
+    // 0: jmp [rdi*8 + 0x402000] -- 16: jne 0; ret
+    let binary = x86_binary(&[
+        (0, &[0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00]),
+        (16, &[0x75, 0xee, 0xc3]),
+    ]);
+    let walks = compute_text(&binary, &[16], &[]);
+    assert_eq!(walks[&16].extent, UNRESOLVED);
+}
+
+#[test]
+fn a_tail_call_through_a_vtable_closes_on_aarch64() {
+    // ldr x1, [x0]; ldr x2, [x1, #16]; br x2
+    let walk = compute_first(&aarch64_binary(&[0xf940_0001, 0xf940_0822, 0xd61f_0040]));
+    assert_eq!(walk.extent, closed(12));
+}
+
+#[test]
+fn an_unbounded_table_jump_is_open_on_aarch64() {
+    // ldr x1, [x2, x0, lsl #3]; br x1
+    let walk = compute_first(&aarch64_binary(&[0xf860_7841, 0xd61f_0020]));
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+#[test]
+fn a_target_loaded_from_two_registers_is_open_on_powerpc() {
+    // lwzx r9, r3, r4; mtctr r9; bctr
+    let walk = compute_first(&powerpc_binary(&[0x7d23_202e, 0x7d29_03a6, 0x4e80_0420]));
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+#[test]
+fn a_tail_call_through_a_vtable_closes_on_arm() {
+    // ldr r3, [r0]; ldr r3, [r3, #8]; bx r3
+    let code = arm_words(&[0xe590_3000, 0xe593_3008, 0xe12f_ff13]);
+    let walk = compute_first(&arm_binary(&code, false));
+    assert_eq!(walk.extent, closed(12));
+}
+
+/// A table jump a condition skips goes on to the default case too.
+#[test]
+fn a_predicated_table_jump_falls_through() {
+    // cmp r0, #1; ldrls pc, [pc, r0, lsl #2]; bx lr; bx lr; bx lr
+    let code = arm_words(&[
+        0xe350_0001,
+        0x979f_f100,
+        0xe12f_ff1e,
+        0xe12f_ff1e,
+        0xe12f_ff1e,
+    ]);
+    let walk = with_context(&arm_binary(&code, false), &[], &[], |context, text| {
+        let mut dispatches = FunctionDispatches::default();
+        dispatches
+            .targets
+            .insert(text + 4, vec![text + 12, text + 16]);
+        let walk = walk_extent(context, text, &BTreeSet::new(), Some(&dispatches));
+        rebased(walk, text)
+    });
+    assert_eq!(walk.extent, closed(20));
 }

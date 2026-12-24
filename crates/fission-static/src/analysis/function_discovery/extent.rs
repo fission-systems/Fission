@@ -4,7 +4,8 @@
 //! each path ends in a return, a tail call, a call that does not return or a
 //! trap. Anything else leaves it *open*, with no end at all: a published size
 //! that is too short silently truncates the function, so a path the walk cannot
-//! explain is never guessed at.
+//! explain is never guessed at. An indirect jump goes where its table says, or,
+//! when no indexed load computes its target, leaves like a tail call.
 //!
 //! [`compute_extents`] walks a whole image's functions and learns from the walks
 //! which of them never return.
@@ -19,6 +20,8 @@ use fission_pcode_ir::{PcodeOp, PcodeOpcode};
 use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedReferenceKind, PackedContextOverride, RuntimeSleighFrontend,
 };
+
+use crate::analysis::jump_tables::FunctionDispatches;
 
 use self::isa::Isa;
 pub(super) use self::propagate::compute_extents;
@@ -126,6 +129,9 @@ pub(super) struct Walk {
     pub calls: Vec<u64>,
     /// Whether some path returns, or may.
     pub may_return: bool,
+    /// Whether some path met an indirect jump, which the function's
+    /// dispatches say more about.
+    pub indirect: bool,
     pub extent: Extent,
 }
 
@@ -139,8 +145,14 @@ pub(super) struct WalkContext<'a> {
 }
 
 /// Walk the function at `entry`. `no_return` holds the call targets known not
-/// to return.
-pub(super) fn walk_extent(cx: &WalkContext<'_>, entry: u64, no_return: &BTreeSet<u64>) -> Walk {
+/// to return, and `dispatches` what the resolver says of the function's
+/// indirect jumps: without it none of them is explained.
+pub(super) fn walk_extent(
+    cx: &WalkContext<'_>,
+    entry: u64,
+    no_return: &BTreeSet<u64>,
+    dispatches: Option<&FunctionDispatches>,
+) -> Walk {
     let mut walker = Walker {
         cx,
         isa: Isa::of(cx.binary),
@@ -149,6 +161,8 @@ pub(super) fn walk_extent(cx: &WalkContext<'_>, entry: u64, no_return: &BTreeSet
         first_wall: cx.walls.next_after(entry),
         first_firm: first_after(cx.walls.firm, entry),
         no_return,
+        dispatches,
+        indirect: false,
         instructions: BTreeMap::new(),
         pending: vec![entry],
         after_padding: Vec::new(),
@@ -203,6 +217,7 @@ pub(super) fn walk_extent(cx: &WalkContext<'_>, entry: u64, no_return: &BTreeSet
     Walk {
         may_return: walker.may_return || matches!(extent, Extent::Open(_)),
         calls: walker.calls.into_iter().collect(),
+        indirect: walker.indirect,
         blocks,
         extent,
     }
@@ -220,6 +235,9 @@ struct Walker<'a> {
     /// The first firm one, which alone bounds the function.
     first_firm: Option<u64>,
     no_return: &'a BTreeSet<u64>,
+    dispatches: Option<&'a FunctionDispatches>,
+    /// Whether an indirect jump was met.
+    indirect: bool,
     /// Start to end of each instruction read.
     instructions: BTreeMap<u64, u64>,
     /// Branch destinations still to follow.
@@ -533,32 +551,59 @@ impl<'a> Walker<'a> {
         // A jump through memory reports its slot as the decoded target
         // (`jmp [rip+x]`, `ldr pc, [pc]`), so the p-code says where a jump
         // goes -- except a conditional one that cannot load its destination.
-        let targets = match instruction.direct_target {
+        let targets: Vec<u64> = match instruction.direct_target {
             Some(target) if conditional && !self.isa.predication => {
-                Some(vec![normalize_target(self.cx.binary, target)])
+                vec![normalize_target(self.cx.binary, target)]
             }
             _ => {
                 let Some(ops) = self.lift(at) else {
                     self.open(OpenReason::DecodeFailure);
                     return false;
                 };
-                (!ops.iter().any(|op| op.opcode == PcodeOpcode::BranchInd)).then(|| {
-                    ops.iter()
-                        .filter(|op| {
-                            matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
-                        })
-                        .filter_map(|op| self.destination(op))
-                        .collect()
-                })
+                if ops.iter().any(|op| op.opcode == PcodeOpcode::BranchInd) {
+                    return self.indirect_jump(at, next, conditional);
+                }
+                ops.iter()
+                    .filter(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
+                    .filter_map(|op| self.destination(op))
+                    .collect()
             }
         };
         // No target is no explanation either: the jump goes somewhere.
-        let Some(targets) = targets.filter(|targets: &Vec<u64>| !targets.is_empty()) else {
+        if targets.is_empty() {
             self.open(OpenReason::UnresolvedDispatch);
             return conditional;
-        };
+        }
+        self.jump_to(&targets, at, next, conditional)
+    }
+
+    /// Take an indirect jump: to its table's targets, or out of the function
+    /// when it is no table dispatch.
+    fn indirect_jump(&mut self, at: u64, next: u64, conditional: bool) -> bool {
+        self.indirect = true;
+        let dispatches = self.dispatches;
+        match dispatches.and_then(|known| known.targets.get(&at)) {
+            Some(targets) => {
+                let targets: Vec<u64> = targets
+                    .iter()
+                    .map(|&target| normalize_target(self.cx.binary, target))
+                    .collect();
+                return self.jump_to(&targets, at, next, conditional);
+            }
+            // A virtual or callback tail call.
+            None if dispatches.is_some_and(|known| known.is_tail_call(at)) => {
+                self.may_return = true;
+            }
+            None => self.open(OpenReason::UnresolvedDispatch),
+        }
+        conditional
+    }
+
+    /// Follow the jump at `at` to each of `targets`. Returns whether the path
+    /// goes on to `next`.
+    fn jump_to(&mut self, targets: &[u64], at: u64, next: u64, conditional: bool) -> bool {
         let mut goes_on = conditional;
-        for target in targets {
+        for &target in targets {
             // A branch to the next instruction skips the rest of this one
             // (`rep`), or is a get-PC call spelled as a jump.
             if target == next && (conditional || self.wall_at(next).is_none()) {

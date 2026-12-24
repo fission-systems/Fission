@@ -1,14 +1,17 @@
 //! What the walks of one image learn from each other: which functions never
-//! return.
+//! return. A walk that meets an indirect jump is made again with the function's
+//! dispatches resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fission_loader::LoadedBinary;
 use rayon::prelude::*;
 
+use crate::analysis::jump_tables::{FunctionDispatches, resolve_function_dispatches};
+
 use super::super::ranges::is_in_executable_ranges;
 use super::super::targets::is_target_no_return;
-use super::{Walk, WalkContext, walk_extent};
+use super::{Walk, WalkContext, first_after, walk_extent};
 
 /// Walk the functions at `entries`. One whose walk finds no way back does not
 /// return, so whoever calls it is walked again, until nothing more is learnt.
@@ -24,12 +27,33 @@ pub(in super::super) fn compute_extents(
     let mut no_return = BTreeSet::new();
     // Who calls each target. A new key is a target not yet asked about.
     let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    // Resolved once, for the entries whose walk met an indirect jump.
+    let mut dispatches: BTreeMap<u64, Option<FunctionDispatches>> = BTreeMap::new();
     let mut pending = entries.to_vec();
+    pending.sort_unstable();
+    pending.dedup();
     while !pending.is_empty() {
-        let round: Vec<(u64, Walk)> = pending
+        let walked: Vec<_> = pending
             .par_iter()
-            .map(|&entry| (entry, walk_extent(cx, entry, &no_return)))
+            .map(|&entry| {
+                if let Some(known) = dispatches.get(&entry) {
+                    let walk = walk_extent(cx, entry, &no_return, known.as_ref());
+                    return (entry, walk, None);
+                }
+                let walk = walk_extent(cx, entry, &no_return, None);
+                if !walk.indirect {
+                    return (entry, walk, None);
+                }
+                let known = dispatches_of(cx, entry);
+                let walk = walk_extent(cx, entry, &no_return, known.as_ref());
+                (entry, walk, Some(known))
+            })
             .collect();
+        let mut round = Vec::with_capacity(walked.len());
+        for (entry, walk, resolved) in walked {
+            dispatches.extend(resolved.map(|known| (entry, known)));
+            round.push((entry, walk));
+        }
         let mut unasked = Vec::new();
         for (entry, walk) in &round {
             for &target in &walk.calls {
@@ -63,6 +87,15 @@ pub(in super::super) fn compute_extents(
         pending = affected.into_iter().collect();
     }
     walks
+}
+
+/// The dispatches of the function at `entry`, lifted up to the next firm
+/// start.
+fn dispatches_of(cx: &WalkContext<'_>, entry: u64) -> Option<FunctionDispatches> {
+    let max_bytes = first_after(cx.walls.firm, entry).map_or(usize::MAX, |next| {
+        usize::try_from(next - entry).unwrap_or(usize::MAX)
+    });
+    resolve_function_dispatches(cx.binary, cx.frontend, entry, max_bytes)
 }
 
 /// Whether what is known before any walk says `target` does not return: a
