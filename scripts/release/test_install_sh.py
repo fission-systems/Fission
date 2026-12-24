@@ -181,7 +181,7 @@ def build_release_archive(
         cli_path.chmod(0o755)
 
         if single_binary:
-            for name in ("LICENSE", "NOTICE", "README.md", "THIRD_PARTY.md", "resources.lock"):
+            for name in ("LICENSE", "NOTICE", "README.md", "THIRD_PARTY.md"):
                 (pkg_root / name).write_text(f"{name}\n", encoding="utf-8")
             missing = set(RESOURCE_DIRS) | set(extra_dirs)
 

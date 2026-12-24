@@ -24,13 +24,12 @@
 //! readers take no lock. What bounds the memory is what gets in: a binding is
 //! kept the second time its key is bound (most encodings of a program occur
 //! once), and only while the process-wide payload stays under a limit.
-use super::fid_bindings::retained_payload;
 use super::*;
 use rustc_hash::FxHasher;
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Slots for kept bindings: a power of two.
 const SLOTS: usize = 1 << 14;
@@ -43,6 +42,8 @@ const FAMILIES: usize = 1 << 10;
 const SIGHTINGS: usize = 1 << 14;
 /// Longest byte prefix kept as a key; also the width of a length set.
 const KEY_LIMIT: usize = 32;
+/// Largest payload of one kept binding.
+const ENTRY_LIMIT: usize = 64 * 1024;
 /// Payload all frontends of the process keep together.
 const PAYLOAD_LIMIT: usize = 32 * 1024 * 1024;
 
@@ -303,6 +304,90 @@ fn release_spare_capacity(state: &mut RuntimeConstructState) {
     if let Some(exported) = &mut state.exported_handle {
         handle(exported);
     }
+}
+
+/// Payload estimate bounds owned binding data. Shared immutable compiler
+/// metadata, allocator overhead and the fixed slot table are measured via RSS. `None` for a binding too large to keep.
+fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
+    struct Budget {
+        bytes: usize,
+        states: usize,
+    }
+    impl Budget {
+        fn add(&mut self, bytes: usize) -> Option<()> {
+            self.bytes = self.bytes.checked_add(bytes)?;
+            (self.bytes <= ENTRY_LIMIT).then_some(())
+        }
+        fn operand(&mut self, value: &BoundOperand) -> Option<()> {
+            if let BoundOperand::NamedVarnode { name, .. } = value {
+                self.add(name.len().checked_add(2 * std::mem::size_of::<usize>())?)?;
+            }
+            Some(())
+        }
+        fn handle(&mut self, handle: &RuntimeHandle) -> Option<()> {
+            // Space names are shared with the compiled frontend's space table
+            // (`Arc<str>`), so they are not payload this entry owns.
+            if let Some(value) = &handle.debug_value {
+                self.operand(value)?;
+            }
+            if let Some(state) = &handle.subtable_state {
+                self.state(state)?;
+            }
+            Some(())
+        }
+        fn state(&mut self, state: &RuntimeConstructState) -> Option<()> {
+            self.states += 1;
+            if self.states > 128 {
+                return None;
+            }
+            self.add(std::mem::size_of::<RuntimeConstructState>())?;
+            self.add(
+                state
+                    .construct_nodes
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<spine::RuntimeConstructNode>())?,
+            )?;
+            self.add(
+                state
+                    .handles
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<RuntimeHandle>())?,
+            )?;
+            self.add(
+                state
+                    .operands
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<BoundOperand>())?,
+            )?;
+            self.add(
+                state
+                    .replaced_wrapper_patterns
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<(usize, Arc<CompiledDisjointPattern>)>())?,
+            )?;
+            // The trace's table name and leaf indexes are shared with the
+            // frontend's tables, so they are not payload this entry owns.
+            if let Some(trace) = &state.match_trace {
+                self.add(trace.probes.retained_payload(ENTRY_LIMIT - self.bytes)?)?;
+            }
+            for handle in &state.handles {
+                self.handle(handle)?;
+            }
+            if let Some(handle) = &state.exported_handle {
+                self.handle(handle)?;
+            }
+            for value in &state.operands {
+                self.operand(value)?;
+            }
+            Some(())
+        }
+    }
+    let mut budget = Budget {
+        bytes: 2 * std::mem::size_of::<usize>(),
+        states: 0,
+    };
+    budget.state(state)?;
+    Some(budget.bytes)
 }
 
 /// The bindings `compiled`'s decodes share, if its slot holds them.

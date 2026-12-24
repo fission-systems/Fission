@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 const MAX_SG_FILES_ENUM: usize = 50_000;
 const MAX_PATTERN_JSON_REPORTED: usize = 10_000;
-const MAX_FID_BF_ENUM: usize = 50_000;
 
 #[must_use]
 pub(super) fn summarize_identity_resources() -> IdentityResourceSummary {
@@ -68,12 +67,6 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
             .signature_file("typeinfo/win32/win_api_signatures.fpk")
             .is_some();
 
-    let fid_present = paths.fid_dir.as_ref().is_some_and(|p| p.exists());
-    let fid_bf_count = paths
-        .fid_dir
-        .as_ref()
-        .map(|dir| fid_bf_count_bounded(dir.as_path()));
-
     IdentityResourceSummary {
         die_corpus_present,
         die_corpus_root,
@@ -82,8 +75,6 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
         patterns_present,
         pattern_json_count,
         win_typeinfo_present,
-        fid_present,
-        fid_bf_count,
     }
 }
 
@@ -131,30 +122,4 @@ fn collect_sg_files_bounded(dir: &Path, out: &mut Vec<PathBuf>, max_files: usize
 
 fn win_api_signatures_path(paths: &PathConfig) -> Option<PathBuf> {
     paths.get_win_api_signatures_path()
-}
-
-fn fid_bf_count_bounded(fid_dir: &Path) -> usize {
-    let mut n = 0usize;
-    count_fidbf(fid_dir, &mut n);
-    n.min(MAX_FID_BF_ENUM)
-}
-
-fn count_fidbf(dir: &Path, count: &mut usize) {
-    if *count >= MAX_FID_BF_ENUM {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if *count >= MAX_FID_BF_ENUM {
-            break;
-        }
-        let path = entry.path();
-        if path.is_dir() {
-            count_fidbf(&path, count);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("fidbf") {
-            *count += 1;
-        }
-    }
 }

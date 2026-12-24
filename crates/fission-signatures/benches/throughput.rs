@@ -1,16 +1,12 @@
 //! Microbenchmarks for `fission-signatures` signature parsing and matching,
-//! relation validation, Ghidra pattern parsing/matching, and FID hash lookups.
+//! relation validation and Ghidra pattern parsing/matching.
 //!
 //! All data is synthetic and constructed in-code.
 //!
 //! Run with: `cargo bench --profile quick-release -p fission-signatures --bench throughput`
 
-use fission_signatures::fidbf::{FidRelationContext, FidbfRelationType, relation_smash};
 use fission_signatures::ghidra_patterns::{parse_data_string, parse_ghidra_pattern_xml};
-use fission_signatures::{
-    CallGraphView, FidbfDatabase, FidbfFunction, FidbfLibrary, FidbfRelation, FunctionSignature,
-    PatternByte, validate_relation,
-};
+use fission_signatures::{CallGraphView, FunctionSignature, PatternByte, validate_relation};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashSet;
 use std::hint::black_box;
@@ -167,59 +163,6 @@ fn synthetic_ghidra_xml_with(standalone: u32, pairs: u32) -> String {
     xml
 }
 
-fn synthetic_fid_db() -> FidbfDatabase {
-    let library = FidbfLibrary {
-        key: 1,
-        family_name: "BenchLib".to_string(),
-        version: "1.0".to_string(),
-        variant: String::new(),
-        ghidra_version: "11.0".to_string(),
-        language_id: "x86:LE:64:default".to_string(),
-        language_version: 1,
-        language_minor_version: 0,
-        compiler_spec_id: "gcc".to_string(),
-    };
-    let mut functions = Vec::new();
-    let mut relations = Vec::new();
-    for i in 0..128i64 {
-        let full_hash = 0x1000_0000_0000_0000u64.wrapping_add(i as u64 * 0x1_0001);
-        let specific_hash = full_hash ^ 0x55aa_55aa;
-        functions.push(FidbfFunction {
-            key: i + 1,
-            library_id: 1,
-            name: format!("bench_func_{i}"),
-            full_hash,
-            specific_hash,
-            code_unit_size: 12 + (i as u32 % 16),
-            entry_point: 0,
-            has_terminator: true,
-            specific_hash_additional_size: 0,
-            domain_path: "libbench.so".to_string(),
-            flags: 0,
-            auto_pass: false,
-            auto_fail: false,
-            force_specific: false,
-            force_relation: false,
-        });
-        if i + 1 < 128 {
-            relations.push(FidbfRelation {
-                key: relation_smash(i + 1, full_hash + 0x1_0001),
-                relation_type: FidbfRelationType::Superior,
-            });
-            relations.push(FidbfRelation {
-                key: relation_smash(i + 1, full_hash.wrapping_sub(0x1_0001)),
-                relation_type: FidbfRelationType::Inferior,
-            });
-        }
-    }
-    FidbfDatabase::new(
-        "synthetic.fidbf".to_string(),
-        vec![library],
-        functions,
-        relations,
-    )
-}
-
 fn main() {
     let hex_pattern = synthetic_hex_pattern();
     measure("signature_parse_hex_48", 100_000, || {
@@ -293,33 +236,6 @@ fn main() {
         black_box(hits);
     });
 
-    let db = synthetic_fid_db();
-    let full_hash = 0x1000_0000_0000_0000u64 + 42 * 0x1_0001;
-    let specific_hash = full_hash ^ 0x55aa_55aa;
-    measure("fidbf_identify_by_hashes", 500_000, || {
-        let matches = db.identify_by_hashes(black_box(full_hash), black_box(specific_hash));
-        black_box(matches.len());
-    });
-
-    let children = [
-        (full_hash + 0x1_0001, 16u16),
-        (full_hash + 0x1_0001, 16u16),
-        (0xdead, 8u16),
-    ];
-    let parents = [(full_hash.wrapping_sub(0x1_0001), 12u16), (0xbeef, 4u16)];
-    let context = FidRelationContext {
-        children: &children,
-        parents: &parents,
-    };
-    measure("fidbf_identify_with_relations", 200_000, || {
-        let matches = db.identify_by_hashes_with_relations(
-            black_box(full_hash),
-            black_box(specific_hash),
-            black_box(context),
-        );
-        black_box(matches.len());
-    });
-
     for len in [16usize, 32, 128] {
         let pattern_hex = synthetic_hex_pattern_len(len);
         let signature =
@@ -347,37 +263,6 @@ fn main() {
         measure(&name, iters, || {
             let patterns = parse_ghidra_pattern_xml(black_box(&scale_xml)).unwrap();
             black_box(patterns.len());
-        });
-    }
-
-    for n in [4usize, 16, 64] {
-        let base = 0x1000_0000_0000_0000u64 + 10 * 0x1_0001;
-        let mut scaled_children = Vec::with_capacity(n);
-        let mut scaled_parents = Vec::with_capacity(n);
-        scaled_children.push((base + 0x1_0001, 16u16));
-        scaled_parents.push((base.wrapping_sub(0x1_0001), 12u16));
-        for k in 1..n as u64 {
-            scaled_children.push((0xdead_0000_0000_0000u64 + k * 17, 4u16));
-            scaled_parents.push((0xbeef_0000_0000_0000u64 + k * 19, 3u16));
-        }
-        let scaled_context = FidRelationContext {
-            children: &scaled_children,
-            parents: &scaled_parents,
-        };
-        let scaled_specific = base ^ 0x55aa_55aa;
-        let iters = match n {
-            4 => 100_000,
-            16 => 30_000,
-            _ => 8_000,
-        };
-        let name = format!("scaling_fid_relations_n{n}");
-        measure(&name, iters, || {
-            let matches = db.identify_by_hashes_with_relations(
-                black_box(base),
-                black_box(scaled_specific),
-                black_box(scaled_context),
-            );
-            black_box(matches.len());
         });
     }
 

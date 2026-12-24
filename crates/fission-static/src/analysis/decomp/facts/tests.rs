@@ -3,7 +3,6 @@ use fission_cspec::RegisterNamer;
 use fission_loader::loader::types::{DwarfLocalVar, DwarfLocation, DwarfParamInfo};
 use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
-use fission_signatures::fidbf::{FidbfDatabase, FidbfFunction, FidbfLibrary};
 
 /// Serialize tests that construct a `RuntimeSleighFrontend` -- mirrors
 /// `function_discovery::tests::sleigh_runtime_discovery_lock`, whose doc
@@ -16,62 +15,6 @@ fn sleigh_runtime_facts_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// End-to-end proof that `ingest_signature_matches_with_databases` --
-/// the SLEIGH-based FID replacement for the old, broken
-/// `fission_signatures::fid` hash/decoder pipeline -- actually turns a
-/// hash match into a `StrongFid` name fact. A real bundled `.fidbf`
-/// database's hashes are far too build-specific to reliably reproduce
-/// from a freshly compiled test binary (every attempt this session
-/// against real databases came back "no match", expected per FID's own
-/// design -- see `PROJECT.md`), so this uses a synthetic in-memory
-/// database instead, seeded with the exact full hash
-/// (`0x37783a7364fbdfe5`) already validated byte-for-byte against real
-/// Ghidra 12.0.4 for `55 48 89 e5 b8 2a 00 00 00 5d c3` (`push rbp; mov
-/// rbp,rsp; mov eax,0x2a; pop rbp; ret`) in
-/// Confirms the bundled third-party-library FID databases
-/// (`get_library_fid_paths` -> DIE `Library` detection wiring) are real,
-/// readable databases, not just filenames that happen to resolve -- at
-/// least one must yield a library row.
-///
-/// Both forms are accepted because both are load-bearing: what ships is the
-/// packed pair, and `LazyFidDatabase::open` is what the runtime reaches for
-/// first, so testing only `parse_fidbf` would assert against a file that is
-/// absent everywhere except a tree with `utils/source/`.
-#[test]
-fn library_fid_databases_are_parseable() {
-    if fission_core::test_inputs::installed_fid_dir().is_none() {
-        return;
-    }
-    use fission_signatures::fidbf::fpk_store::LazyFidDatabase;
-
-    let paths = fission_core::PATHS.get_library_fid_paths(true, "OpenSSL");
-    assert!(!paths.is_empty(), "expected a bundled OpenSSL FID database");
-    let mut parsed_any = false;
-    for path in &paths {
-        if let Some(lazy) = LazyFidDatabase::open(path) {
-            assert!(
-                lazy.has_any_library(),
-                "{} opened but has no libraries",
-                path.display()
-            );
-            parsed_any = true;
-            continue;
-        }
-        if let Ok(db) = fission_signatures::fidbf::parse_fidbf(path) {
-            assert!(
-                !db.libraries.is_empty(),
-                "{} parsed but has no libraries",
-                path.display()
-            );
-            parsed_any = true;
-        }
-    }
-    assert!(parsed_any, "none of {paths:?} opened successfully");
-}
-
-/// A version-9 `.sig` with one module: a fixed `prefix`, no CRC span,
-/// `length` bytes long, naming its first byte `name` and needing each
-/// `(offset, name)` of `references`.
 fn flirt_sig(prefix: &[u8], name: &str, length: u8, references: &[(u8, &str)]) -> Vec<u8> {
     let mut out = b"IDASGN".to_vec();
     out.extend([9, 0]); // version, x86
@@ -905,221 +848,6 @@ fn flirt_is_x86_only_and_ignores_a_missing_or_bad_file() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// `fission-sleigh`'s `fid_full_hash_matches_ghidra_exactly_for_register_only_function`.
-#[test]
-fn fid_signature_match_ingests_strong_fid_name_fact() {
-    let _lock = sleigh_runtime_facts_lock();
-
-    let (binary, databases) = known_prologue_fixture("fid_test.bin");
-    let mut store = FactStore::default();
-    store.ingest_signature_matches_with_databases(&binary, &databases);
-
-    assert_eq!(store.resolved_name(0x401100), Some("known_prologue"));
-    assert_eq!(
-        store.chosen_name_fact(0x401100).map(|f| f.provenance),
-        Some(FactProvenance::StrongFid)
-    );
-}
-
-/// FID's relation context needs the xref index, and the control-flow facts
-/// it has just had assembled swept the executable sections for their own
-/// edges. The index is read off that sweep: the sections are decoded once.
-#[test]
-fn fid_matching_sweeps_the_executable_sections_once() {
-    use crate::analysis::xrefs::shared_sweep_tests::code_sweeps;
-    let _lock = sleigh_runtime_facts_lock();
-
-    let (mut binary, databases) = known_prologue_fixture("fid_one_sweep.bin");
-    binary.hash = "fid-one-sweep-fixture".to_string();
-
-    let before = code_sweeps();
-    let mut store = FactStore::default();
-    store.ingest_signature_matches_with_databases(&binary, &databases);
-    // A database knows the function, so the relation context was built.
-    assert_eq!(store.resolved_name(0x401100), Some("known_prologue"));
-    assert_eq!(code_sweeps() - before, 1);
-
-    // The facts are assembled by now, so there is no sweep to read the
-    // index off: it sweeps for itself, and the names are the same.
-    let before = code_sweeps();
-    let mut again = FactStore::default();
-    again.ingest_signature_matches_with_databases(&binary, &databases);
-    assert_eq!(again.resolved_name(0x401100), Some("known_prologue"));
-    assert_eq!(code_sweeps() - before, 1);
-}
-
-/// One function, and a synthetic database that knows its FID full hash as
-/// `known_prologue`.
-fn known_prologue_fixture(file_name: &str) -> (LoadedBinary, [FidDatabase; 1]) {
-    let func_bytes: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
-    let mut bytes = vec![0xCCu8; 0x1000];
-    bytes[0x100..0x100 + func_bytes.len()].copy_from_slice(&func_bytes);
-
-    let mut binary = LoadedBinaryBuilder::new(file_name.to_string(), DataBuffer::Heap(bytes))
-        .format("ELF")
-        .image_base(0x400000)
-        .entry_point(0x401100)
-        .arch_spec("x86:LE:64:default")
-        .is_64bit(true)
-        .add_section(SectionInfo {
-            name: ".text".to_string(),
-            virtual_address: 0x401000,
-            virtual_size: 0x1000,
-            file_offset: 0,
-            file_size: 0x1000,
-            is_executable: true,
-            is_readable: true,
-            is_writable: false,
-        })
-        .build()
-        .expect("synthetic binary");
-    binary.functions = vec![FunctionInfo {
-        address: 0x401100,
-        name: "sub_401100".to_string(),
-        size: func_bytes.len() as u64,
-        is_import: false,
-        is_export: false,
-        ..Default::default()
-    }];
-
-    // specific_hash deliberately doesn't match the query's (always 0,
-    // since the specific hash isn't implemented yet) -- proves the
-    // realistic no-bonus path, not an accidental 0==0 coincidence.
-    let database = FidbfDatabase::new(
-        "synthetic".to_string(),
-        vec![FidbfLibrary {
-            key: 1,
-            family_name: "synthetic_libc".to_string(),
-            version: "1.0".to_string(),
-            variant: String::new(),
-            ghidra_version: "12.0.4".to_string(),
-            language_id: "x86:LE:64:default".to_string(),
-            language_version: 1,
-            language_minor_version: 0,
-            compiler_spec_id: "gcc".to_string(),
-        }],
-        vec![FidbfFunction {
-            key: 1,
-            library_id: 1,
-            name: "known_prologue".to_string(),
-            full_hash: 0x37783a7364fbdfe5,
-            specific_hash: 0xdead_beef,
-            code_unit_size: 20, // clears FID_ACCEPT_THRESHOLD on its own
-            entry_point: 0,
-            has_terminator: true,
-            specific_hash_additional_size: 0,
-            domain_path: String::new(),
-            flags: 0,
-            auto_pass: false,
-            auto_fail: false,
-            force_specific: false,
-            force_relation: false,
-        }],
-        vec![],
-    );
-
-    // The synthetic database is the eager form; matching does not care
-    // which form a database came from.
-    (binary, [FidDatabase::Eager(Box::new(database))])
-}
-
-/// The loader keeps an ELF symbol and the `.eh_frame` FDE for the same code
-/// as two entries. FID decodes and hashes that address once, but naming
-/// eligibility stays per entry: an export at the address is not renamed,
-/// while the unnamed FDE entry beside it still is, as before.
-#[test]
-fn fid_hashes_a_shared_address_once_but_keeps_each_entrys_naming_eligibility() {
-    let _lock = sleigh_runtime_facts_lock();
-
-    let func_bytes: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
-    let mut bytes = vec![0xCCu8; 0x1000];
-    bytes[0x100..0x100 + func_bytes.len()].copy_from_slice(&func_bytes);
-    let mut binary =
-        LoadedBinaryBuilder::new("fid_dup_test.bin".to_string(), DataBuffer::Heap(bytes))
-            .format("ELF")
-            .image_base(0x400000)
-            .entry_point(0x401100)
-            .arch_spec("x86:LE:64:default")
-            .is_64bit(true)
-            .add_section(SectionInfo {
-                name: ".text".to_string(),
-                virtual_address: 0x401000,
-                virtual_size: 0x1000,
-                file_offset: 0,
-                file_size: 0x1000,
-                is_executable: true,
-                is_readable: true,
-                is_writable: false,
-            })
-            .build()
-            .expect("synthetic binary");
-    binary.functions = vec![
-        FunctionInfo {
-            address: 0x401100,
-            name: "exported".to_string(),
-            size: func_bytes.len() as u64,
-            is_export: true,
-            kind: Some("code".to_string()),
-            ..Default::default()
-        },
-        FunctionInfo {
-            address: 0x401100,
-            size: func_bytes.len() as u64,
-            kind: Some("eh_frame".to_string()),
-            ..Default::default()
-        },
-    ];
-    assert_eq!(crate::analysis::distinct_code_entries(&binary), vec![0]);
-
-    let database = FidbfDatabase::new(
-        "synthetic".to_string(),
-        vec![FidbfLibrary {
-            key: 1,
-            family_name: "synthetic_libc".to_string(),
-            version: "1.0".to_string(),
-            variant: String::new(),
-            ghidra_version: "12.0.4".to_string(),
-            language_id: "x86:LE:64:default".to_string(),
-            language_version: 1,
-            language_minor_version: 0,
-            compiler_spec_id: "gcc".to_string(),
-        }],
-        vec![FidbfFunction {
-            key: 1,
-            library_id: 1,
-            name: "known_prologue".to_string(),
-            full_hash: 0x37783a7364fbdfe5,
-            specific_hash: 0xdead_beef,
-            code_unit_size: 20,
-            entry_point: 0,
-            has_terminator: true,
-            specific_hash_additional_size: 0,
-            domain_path: String::new(),
-            flags: 0,
-            auto_pass: false,
-            auto_fail: false,
-            force_specific: false,
-            force_relation: false,
-        }],
-        vec![],
-    );
-    let mut store = FactStore::default();
-    let databases = [FidDatabase::Eager(Box::new(database))];
-    store.ingest_signature_matches_with_databases(&binary, &databases);
-
-    // Hashing only the first (exported, ineligible) entry would leave no
-    // FID fact here at all.
-    assert_eq!(store.resolved_name(0x401100), Some("known_prologue"));
-    assert_eq!(
-        store.chosen_name_fact(0x401100).map(|f| f.provenance),
-        Some(FactProvenance::StrongFid)
-    );
-}
-
 fn functiondb_record_json(code: &[u8], symbol: &str) -> String {
     let hash: String = fission_util::sha256::sha256(code)
         .iter()
@@ -1501,7 +1229,11 @@ fn inferred_type(name: &str, metadata_address: u64, fields: Vec<(&str, u32)>) ->
 #[test]
 fn manual_name_wins_over_other_sources() {
     let mut store = FactStore::default();
-    store.ingest_name_fact(0x401000, "KnownApi".into(), FactProvenance::StrongFid);
+    store.ingest_name_fact(
+        0x401000,
+        "KnownApi".into(),
+        FactProvenance::StrongFunctionDb,
+    );
     store.ingest_name_fact(0x401000, "UserChosen".into(), FactProvenance::UserRename);
     assert_eq!(store.resolved_name(0x401000), Some("UserChosen"));
 }
@@ -1554,7 +1286,7 @@ fn snapshot_carries_chosen_name_and_dwarf_info() {
 }
 
 #[test]
-fn lightweight_binary_facts_keep_loader_names_without_fid_scan() {
+fn lightweight_binary_facts_keep_loader_names_without_signature_scan() {
     let binary = LoadedBinaryBuilder::new("single.bin".to_string(), DataBuffer::Heap(vec![]))
         .format("PE")
         .arch_spec("x86:LE:64:default")
@@ -2001,41 +1733,6 @@ fn test_load_sidecar_user_renames() {
 
     let _ = fs::remove_file(binary_path);
     let _ = fs::remove_file(sidecar_path);
-}
-
-/// The FID sweep decodes every discovered function and *caches* that
-/// decode for the decompile pipeline, so its decode-mode choice is not
-/// local to FID -- it becomes what gets decompiled. It lifted with a
-/// hardcoded `None` context, which on a Thumb-only image (`fixtures/
-/// armv7m_thumb_leaf.elf`: Cortex-M vector table, even entry, one leaf
-/// function with no `push` prologue) reads every function as ARM and
-/// silently succeeds.
-#[test]
-fn the_fid_decode_cache_holds_thumb_for_a_thumb_only_image() {
-    if fission_core::test_inputs::installed_fid_dir().is_none() {
-        return;
-    }
-    use std::path::PathBuf;
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/armv7m_thumb_leaf.elf");
-    let binary = LoadedBinary::from_file(&path).expect("load ARMv7-M fixture");
-    let store = FactStore::from_binary(&binary);
-
-    // With the FID databases installed (checked above) the sweep always
-    // runs; caching nothing is the failure, not an absent input.
-    let decoded = store
-        .get_cached_decoded_function(0x0800_0020)
-        .expect("the FID sweep cached no decode for the ARM fixture");
-    let addresses: Vec<u64> = decoded.instructions.iter().map(|i| i.address).collect();
-    assert_eq!(
-        addresses,
-        vec![0x0800_0020, 0x0800_0022, 0x0800_0024, 0x0800_0026],
-        "FID cached an ARM decode of Thumb bytes: {:?}",
-        decoded
-            .instructions
-            .iter()
-            .map(|i| (i.address, i.mnemonic.clone()))
-            .collect::<Vec<_>>()
-    );
 }
 
 #[test]

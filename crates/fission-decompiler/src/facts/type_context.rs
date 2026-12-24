@@ -55,7 +55,7 @@ fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
 /// `return;`). The API database may describe a function's own signature only
 /// when something other than the spelling ties the function to a library: it
 /// is an import (or a thunk that jumps through an import slot, which the call
-/// target index already files as an import), or a FID match named it.
+/// target index already files as an import), or a signature database match named it.
 fn function_is_library_function(
     target_ref: &CallTargetRef,
     fact_store: &FactStore,
@@ -63,10 +63,8 @@ fn function_is_library_function(
 ) -> bool {
     target_ref.provenance == CallTargetProvenance::Import
         || fact_store.chosen_name_fact(address).is_some_and(|fact| {
-            matches!(
-                fact.provenance,
-                FactProvenance::StrongFid | FactProvenance::StrongFunctionDb
-            ) && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
+            matches!(fact.provenance, FactProvenance::StrongFunctionDb)
+                && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
         })
 }
 

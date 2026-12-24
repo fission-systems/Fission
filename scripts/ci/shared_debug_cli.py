@@ -37,7 +37,6 @@ def identity(root: Path) -> dict:
         "os": platform.system(),
         "arch": platform.machine(),
         "cargo_lock_sha256": digest(root / "Cargo.lock"),
-        "resources_lock_sha256": digest(root / "resources.lock"),
     }
 
 

@@ -35,7 +35,7 @@ runs:
           printf 'runner-image=%s\n' "${ImageVersion:-unknown}"
           lscpu | grep '^Model name:'
           printf 'crates=%s\nprofile=%s\nthreads=%s\nbuild-jobs=%s\n' "$CRATES" "$PROFILE" "$NEXTEST_TEST_THREADS" "$CARGO_BUILD_JOBS"
-          sha256sum Cargo.lock .config/nextest.toml resources.lock
+          sha256sum Cargo.lock .config/nextest.toml
         } > archive-evidence/identity.txt
         # Cold target / no sccache on either arm. Resource setup is common.
         test ! -e target

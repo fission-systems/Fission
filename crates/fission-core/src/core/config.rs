@@ -35,8 +35,6 @@ pub struct Config {
 pub struct PathsConfig {
     /// Override for the workspace root path.
     pub workspace_root: String,
-    /// Override for the FID resource directory.
-    pub fid_dir: String,
     /// Override for the GDT resource directory.
     pub gdt_dir: String,
     /// Override for the DIE resource directory.

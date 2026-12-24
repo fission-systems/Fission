@@ -10,7 +10,4 @@ command -v cargo >/dev/null 2>&1 || {
   exit 1
 }
 
-# FID databases, an optional resource pinned in resources.lock, so FID tests
-# run locally as in CI; a no-op when already installed.
-sh scripts/install-resources.sh fid
 cargo fetch --locked

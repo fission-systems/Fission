@@ -5,20 +5,16 @@
   "description": "Typed `data` payload emitted by `fission_cli identify --json` and `fission_cli --contract v1 identify`.",
   "oneOf": [
     {
-      "description": "Every non-import function, matched against the FID databases (no `--function`).",
+      "description": "Every non-import function, matched against the FunctionDB tables and FLIRT `.sig` files (no `--function`).",
       "type": "object",
       "required": [
-        "functions_considered",
-        "functions_matched",
-        "matches"
+        "functiondb_considered",
+        "functiondb_databases",
+        "functiondb_functions",
+        "functiondb_matched",
+        "functiondb_matches"
       ],
       "properties": {
-        "functions_considered": {
-          "type": "integer"
-        },
-        "functions_matched": {
-          "type": "integer"
-        },
         "functiondb_considered": {
           "type": "integer",
           "description": "Non-import functions with a known size considered for native FunctionDB matching."
@@ -89,54 +85,8 @@
             "additionalProperties": true
           }
         },
-        "matches": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "address",
-              "code_unit_count",
-              "fission_name",
-              "full_hash",
-              "library_family",
-              "name",
-              "score",
-              "specific_matched"
-            ],
-            "properties": {
-              "address": {
-                "type": "string",
-                "pattern": "^0x[0-9a-f]+$"
-              },
-              "code_unit_count": {
-                "type": "integer"
-              },
-              "fission_name": {
-                "description": "The name Fission had for the function before the match.",
-                "type": "string"
-              },
-              "full_hash": {
-                "type": "string",
-                "pattern": "^0x[0-9a-f]+$"
-              },
-              "library_family": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "score": {
-                "type": "number"
-              },
-              "specific_matched": {
-                "type": "boolean"
-              }
-            },
-            "additionalProperties": true
-          }
-        },
         "flirt": {
-          "description": "Present only when at least one IDA FLIRT `.sig` file applicable to the binary was read. What `.sig` files name, independent of the FID matches: only functions nothing else has named.",
+          "description": "Present only when at least one IDA FLIRT `.sig` file applicable to the binary was read. What `.sig` files name, independent of the FunctionDB matches: only functions nothing else has named.",
           "type": "object",
           "required": [
             "functions_matched",
@@ -197,180 +147,17 @@
       "additionalProperties": true
     },
     {
-      "description": "`--function`: the function matched a FID record.",
+      "description": "`--function`: what the FunctionDB tables and `.sig` files say about one function.",
       "type": "object",
       "required": [
         "address",
-        "code_unit_count",
-        "full_hash",
-        "library_family",
-        "matched",
-        "name",
-        "score",
-        "specific_matched"
+        "functiondb_matched",
+        "functiondb_matches"
       ],
       "properties": {
         "address": {
           "type": "string",
           "pattern": "^0x[0-9a-f]+$"
-        },
-        "code_unit_count": {
-          "type": "integer"
-        },
-        "full_hash": {
-          "type": "string",
-          "pattern": "^0x[0-9a-f]+$"
-        },
-        "library_family": {
-          "type": "string"
-        },
-        "matched": {
-          "const": true
-        },
-        "name": {
-          "type": "string"
-        },
-        "score": {
-          "type": "number"
-        },
-        "specific_matched": {
-          "type": "boolean"
-        },
-        "functiondb_matched": {
-          "type": "boolean"
-        },
-        "functiondb_matches": {
-          "type": "array",
-          "items": {
-            "type": "object"
-          }
-        },
-        "flirt": {
-          "description": "`--function`, present only when at least one FLIRT `.sig` file was read: whether it names this function.",
-          "type": "object",
-          "required": [
-            "matched"
-          ],
-          "properties": {
-            "matched": {
-              "type": "boolean"
-            },
-            "name": {
-              "type": "string"
-            },
-            "library": {
-              "type": "string"
-            },
-            "module_length": {
-              "type": "integer"
-            },
-            "module_offset": {
-              "type": "integer"
-            }
-          },
-          "additionalProperties": true
-        }
-      },
-      "additionalProperties": true,
-      "not": {
-        "required": [
-          "hashed"
-        ]
-      }
-    },
-    {
-      "description": "`--function`: the function hashed but matched no record; the hashes are what a signature would have to carry.",
-      "type": "object",
-      "required": [
-        "address",
-        "code_unit_count",
-        "full_hash",
-        "matched",
-        "specific_hash"
-      ],
-      "properties": {
-        "address": {
-          "type": "string",
-          "pattern": "^0x[0-9a-f]+$"
-        },
-        "code_unit_count": {
-          "type": "integer"
-        },
-        "full_hash": {
-          "type": "string",
-          "pattern": "^0x[0-9a-f]+$"
-        },
-        "matched": {
-          "const": false
-        },
-        "specific_hash": {
-          "type": "string",
-          "pattern": "^0x[0-9a-f]+$"
-        },
-        "functiondb_matched": {
-          "type": "boolean"
-        },
-        "functiondb_matches": {
-          "type": "array",
-          "items": {
-            "type": "object"
-          }
-        },
-        "flirt": {
-          "description": "`--function`, present only when at least one FLIRT `.sig` file was read: whether it names this function.",
-          "type": "object",
-          "required": [
-            "matched"
-          ],
-          "properties": {
-            "matched": {
-              "type": "boolean"
-            },
-            "name": {
-              "type": "string"
-            },
-            "library": {
-              "type": "string"
-            },
-            "module_length": {
-              "type": "integer"
-            },
-            "module_offset": {
-              "type": "integer"
-            }
-          },
-          "additionalProperties": true
-        }
-      },
-      "additionalProperties": true,
-      "not": {
-        "required": [
-          "hashed"
-        ]
-      }
-    },
-    {
-      "description": "`--function`: no FID hash could be computed for the function.",
-      "type": "object",
-      "required": [
-        "address",
-        "hashed",
-        "matched",
-        "reason"
-      ],
-      "properties": {
-        "address": {
-          "type": "string",
-          "pattern": "^0x[0-9a-f]+$"
-        },
-        "hashed": {
-          "const": false
-        },
-        "matched": {
-          "const": false
-        },
-        "reason": {
-          "type": "string"
         },
         "functiondb_matched": {
           "type": "boolean"

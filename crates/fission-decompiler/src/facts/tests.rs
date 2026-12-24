@@ -1234,7 +1234,7 @@ fn binary_scoped_rules_cache_distinguishes_fact_store_updates_and_bitness() {
     facts.ingest_name_fact(
         0x2000,
         "AccessCheckAndAuditAlarmA".to_string(),
-        fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+        fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb,
     );
     let ctx_enriched = super::build_nir_type_context(&bin64, &facts, 0x1000);
     assert!(
@@ -1275,7 +1275,7 @@ fn binary_scoped_rules_cache_distinguishes_fact_store_updates_and_bitness() {
     facts_mutated.ingest_name_fact(
         0x3000,
         "extra_helper".to_string(),
-        fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+        fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb,
     );
     let ctx_after_mut = super::build_nir_type_context(&bin64, &facts_mutated, 0x1000);
     assert_eq!(
@@ -1502,19 +1502,21 @@ fn imported_function_still_takes_its_api_prototype() {
     assert_eq!(hints.param_names.len(), 2);
 }
 
-/// Negative control: a statically linked library function that a FID match
-/// named is that library function, whatever the symbol table says.
+/// Negative control: a statically linked library function that a signature
+/// database named is that library function, whatever the symbol table says.
 #[test]
-fn fid_matched_function_still_takes_its_api_prototype() {
+fn database_matched_function_still_takes_its_api_prototype() {
     let binary = named_function_binary("encrypt", false);
     let mut facts = FactStore::from_binary_without_signature_matches(&binary);
     facts.ingest_name_fact(
         0x1000,
         "encrypt".to_string(),
-        fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+        fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb,
     );
     let ctx = super::build_nir_type_context(&binary, &facts, 0x1000);
-    let hints = ctx.function_hints.expect("a FID match keeps its prototype");
+    let hints = ctx
+        .function_hints
+        .expect("a database match keeps its prototype");
     assert_eq!(hints.return_type_name.as_deref(), Some("void"));
 }
 

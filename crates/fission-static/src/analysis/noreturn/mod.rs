@@ -20,7 +20,6 @@
 pub(crate) mod scoped_decode;
 
 use std::collections::BTreeSet;
-use std::collections::hash_map::HashMap as StdHashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Mutex, OnceLock};
 
@@ -30,7 +29,7 @@ use fission_core::core::ghidra_no_return::{
 use fission_loader::loader::LoadedBinary;
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::{
-    DecodeContract, DecodeMemoryContext, InstructionRecords, InstructionReuse, RawDecodeSeed,
+    DecodeContract, DecodeMemoryContext, InstructionRecords, InstructionReuse,
     RuntimeSleighFrontend,
 };
 use fission_util::lru::LruCache;
@@ -91,7 +90,7 @@ pub(crate) fn no_return_scan_max_bytes_indexed(
 }
 
 /// Generous per-function instruction budget for the structural CFG check --
-/// same rationale as `decomp::facts::FID_INSTRUCTION_LIMIT`, not a tuning knob.
+/// a decode safety valve, not a tuning knob.
 const NORETURN_INSTRUCTION_LIMIT: usize = 4000;
 
 const CACHE_CAPACITY: usize = 8;
@@ -142,42 +141,35 @@ fn noreturn_cache_key(binary: &LoadedBinary) -> NoReturnCacheKey {
 /// Cached per `(binary.hash, functions_digest)` and validated against storage,
 /// mirroring `control_flow_facts_for`'s cache.
 pub fn no_return_functions_for(binary: &LoadedBinary) -> BTreeSet<u64> {
-    no_return_functions_with_seeds(binary, None, None)
+    no_return_functions_reusing(binary, None)
 }
-
-pub(crate) type DecodeSeeds = StdHashMap<u64, RawDecodeSeed>;
 
 /// `reuse`, when given, also collects the instructions a cold computation
 /// lifted, for the control-flow-facts sweep that follows it. A warm cache hit
 /// lifts nothing and leaves it empty.
-pub(crate) fn no_return_functions_with_seeds(
+pub(crate) fn no_return_functions_reusing(
     binary: &LoadedBinary,
-    seeds: Option<&mut DecodeSeeds>,
     reuse: Option<&mut InstructionReuse>,
 ) -> BTreeSet<u64> {
-    no_return_functions_in(fission_core::analysis_cache::active(), binary, seeds, reuse)
+    no_return_functions_in(fission_core::analysis_cache::active(), binary, reuse)
 }
 
 /// Namespace and payload layout of the set kept between processes.
 const PERSISTED: (&str, u32) = ("no-return-functions", 1);
 
-/// [`no_return_functions_with_seeds`] against a given persistent store.
+/// [`no_return_functions_reusing`] against a given persistent store.
 ///
 /// A set read from the store is a warm hit like one from the in-process
-/// cache: nothing is lifted, and `seeds` and `reuse` stay empty.
+/// cache: nothing is lifted, and `reuse` stays empty.
 fn no_return_functions_in(
     store: Option<std::sync::Arc<fission_core::analysis_cache::Store>>,
     binary: &LoadedBinary,
-    seeds: Option<&mut DecodeSeeds>,
     reuse: Option<&mut InstructionReuse>,
 ) -> BTreeSet<u64> {
     let key = noreturn_cache_key(binary);
-    // Warm hits intentionally skip transient `seeds` capture (FID preparation
-    // only reuses leftover traces from a cold noreturn sweep; see
-    // `transient_decode_seeds_do_not_recompute_warm_no_return_or_ordinary_cf`).
     // Keying on `functions_digest` and validating `LoadedBinaryStorageToken`
     // ensures pre-discovery or pre-patch state cannot shadow post-discovery
-    // noreturn sets or cold seed capture.
+    // noreturn sets.
     if let Ok(mut cache) = noreturn_cache().lock()
         && let Some(cached) = cache.get(&key)
         && cached.storage.matches(binary)
@@ -200,7 +192,7 @@ fn no_return_functions_in(
     let set = match restored {
         Some(set) => set,
         None => {
-            let set = compute_no_return_functions(binary, seeds, reuse);
+            let set = compute_no_return_functions(binary, reuse);
             if let Some(entry) = &entry {
                 entry.store(|out| crate::analysis::persisted::encode_addresses(out, set.iter()));
             }
@@ -222,7 +214,6 @@ fn no_return_functions_in(
 
 fn compute_no_return_functions(
     binary: &LoadedBinary,
-    mut seeds: Option<&mut DecodeSeeds>,
     mut reuse: Option<&mut InstructionReuse>,
 ) -> BTreeSet<u64> {
     let mut no_return: BTreeSet<u64> = BTreeSet::new();
@@ -258,9 +249,8 @@ fn compute_no_return_functions(
 
     // Control-flow facts can initialize under a OnceLock. A Rayon wait
     // there could steal another caller waiting on the same slot. Use the
-    // bounded scoped queue for both ordinary preparation and FID capture:
+    // bounded scoped queue:
     // its workers decode immutable inputs and its joins cannot steal jobs.
-    let capture = seeds.is_some();
     // Records only from a frontend that decodes as the sweep's does.
     reuse = reuse.filter(|reuse| reuse.serves(&frontend));
     let record = reuse.is_some();
@@ -283,7 +273,7 @@ fn compute_no_return_functions(
         let bytes = binary.view_bytes(decode_address, max_bytes)?;
         let memory_context = DecodeMemoryContext::default();
         let contract = DecodeContract::decomp_function(NORETURN_INSTRUCTION_LIMIT);
-        let (decoded, seed, records) = if capture || record {
+        let (decoded, records) = if record {
             frontend
                 .lift_raw_pcode_function_recording(
                     bytes,
@@ -291,7 +281,6 @@ fn compute_no_return_functions(
                     contract,
                     &memory_context,
                     context_override,
-                    capture,
                 )
                 .ok()?
         } else {
@@ -304,12 +293,11 @@ fn compute_no_return_functions(
                     context_override,
                 )
                 .ok()?;
-            (decoded, None, InstructionRecords::default())
+            (decoded, InstructionRecords::default())
         };
         Some((
             f.address,
             NoReturnFlow::from_function(&decoded.function),
-            seed,
             records,
         ))
     };
@@ -323,7 +311,7 @@ fn compute_no_return_functions(
     let mut callers_of: rustc_hash::FxHashMap<u64, Vec<usize>> = rustc_hash::FxHashMap::default();
     let mut lifted = Vec::with_capacity(if record { rows.len() } else { 0 });
     let mut row_targets: Vec<u64> = Vec::new();
-    for (address, flow, seed, records) in rows {
+    for (address, flow, records) in rows {
         let row_idx = decoded.len();
         row_targets.clear();
         for block in &flow.blocks {
@@ -341,9 +329,6 @@ fn compute_no_return_functions(
             callers_of.entry(target).or_default().push(row_idx);
         }
         decoded.push((address, flow));
-        if let (Some(seeds), Some(seed)) = (seeds.as_deref_mut(), seed) {
-            seeds.insert(address, seed);
-        }
         if record {
             lifted.push(records);
         }
@@ -663,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn scoped_no_return_preparation_matches_serial_facts_and_complete_seeded_decodes() {
+    fn scoped_no_return_preparation_matches_serial_facts() {
         use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
         let base = 0x401000u64;
         let abort = base + 0x1000;
@@ -728,48 +713,12 @@ mod tests {
             .num_threads(4)
             .build()
             .unwrap();
-        let serial = serial_pool.install(|| compute_no_return_functions(&binary, None, None));
+        let serial = serial_pool.install(|| compute_no_return_functions(&binary, None));
         assert!(serial.contains(&abort));
         assert_eq!(
-            parallel_pool.install(|| compute_no_return_functions(&binary, None, None)),
+            parallel_pool.install(|| compute_no_return_functions(&binary, None)),
             serial
         );
-        let mut seeds = DecodeSeeds::new();
-        assert_eq!(
-            parallel_pool.install(|| compute_no_return_functions(&binary, Some(&mut seeds), None)),
-            serial
-        );
-        assert_eq!(seeds.len(), 16);
-        let frontend =
-            RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().unwrap()).unwrap();
-        for function in binary.functions.iter().filter(|f| !f.is_import) {
-            let bytes = binary
-                .view_bytes(function.address, function.size as usize)
-                .unwrap();
-            let context = DecodeMemoryContext::default();
-            let contract = DecodeContract::decomp_function(NORETURN_INSTRUCTION_LIMIT);
-            let expected = frontend
-                .lift_raw_pcode_function_with_context_and_memory_context(
-                    bytes,
-                    function.address,
-                    contract,
-                    &context,
-                    None,
-                )
-                .unwrap();
-            let actual = frontend
-                .lift_raw_pcode_function_with_seed(
-                    bytes,
-                    function.address,
-                    contract,
-                    &context,
-                    None,
-                    seeds.remove(&function.address),
-                )
-                .unwrap();
-            assert_eq!(actual, expected);
-        }
-        assert!(seeds.is_empty());
     }
 
     #[test]
@@ -1069,7 +1018,7 @@ mod tests {
         };
 
         // 1. Pre-discovery warm call with empty functions must not poison post-discovery
-        //    noreturn analysis or cold seed capture.
+        //    noreturn analysis.
         let bin_empty = make_binary(&[0xc3, 0x90], Vec::new());
         assert!(no_return_functions_for(&bin_empty).is_empty());
 
@@ -1090,11 +1039,13 @@ mod tests {
             },
         ];
         let bin_with_funcs = make_binary(&[0xc3, 0x90], post_discovery_funcs.clone());
-        let mut seeds = DecodeSeeds::new();
-        let detected = no_return_functions_with_seeds(&bin_with_funcs, Some(&mut seeds), None);
+        let frontend =
+            RuntimeSleighFrontend::new_for_load_spec(bin_with_funcs.load_spec().unwrap()).unwrap();
+        let mut reuse = InstructionReuse::new(&frontend);
+        let detected = no_return_functions_reusing(&bin_with_funcs, Some(&mut reuse));
         assert!(detected.contains(&0x2000));
         assert!(!detected.contains(&0x1000));
-        assert!(seeds.contains_key(&0x1000));
+        assert!(!reuse.is_empty(), "a cold computation lifted");
 
         // 2. Identical hash and function table but mutated underlying storage (ret -> self-loop
         //    `jmp 0x1000`) must invalidate the cache via `LoadedBinaryStorageToken`.
@@ -1288,13 +1239,13 @@ mod tests {
         use crate::analysis::persisted::{encode_addresses, slot_in, test_support::temp_store};
 
         let label = "persisted-no-return-fixture";
-        let computed = no_return_functions_in(None, &abort_wrapper_program(label), None, None);
+        let computed = no_return_functions_in(None, &abort_wrapper_program(label), None);
         assert!(computed.contains(&0x401040), "abort is no-return by name");
 
         let (_dir, store) = temp_store();
         let first = abort_wrapper_program(label);
         assert_eq!(
-            no_return_functions_in(Some(store.clone()), &first, None, None),
+            no_return_functions_in(Some(store.clone()), &first, None),
             computed
         );
         assert_eq!(store.counters().stores, 1);
@@ -1311,7 +1262,7 @@ mod tests {
         let second = abort_wrapper_program(label);
         let hits = store.counters().hits;
         assert_eq!(
-            no_return_functions_in(Some(store.clone()), &second, None, None),
+            no_return_functions_in(Some(store.clone()), &second, None),
             planted,
             "read from the store, not computed"
         );
@@ -1326,7 +1277,7 @@ mod tests {
             ..Default::default()
         });
         grown.rebuild_function_indices();
-        let fresh = no_return_functions_in(Some(store.clone()), &grown, None, None);
+        let fresh = no_return_functions_in(Some(store.clone()), &grown, None);
         assert!(!fresh.contains(&0xdead_0000));
         assert_eq!(fresh, computed);
     }

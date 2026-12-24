@@ -226,7 +226,7 @@ pub fn decompile_with_rust_sleigh_with_facts(
 
     // Only offered when our own contract kind will match
     // (`continue_past_indirect_branch` => `DecodeContract::decomp_function`,
-    // same as FID matching uses) -- see `FactStore::get_cached_decoded_
+    // same as the fact store's own decodes use) -- see `FactStore::get_cached_decoded_
     // function`'s doc comment for why a `strict_function` request must not
     // reuse this cache.
     check_pipeline_cancellation("before_decode", stage_timeout)?;
