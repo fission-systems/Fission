@@ -1275,9 +1275,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         if !snapshot_required
             && merged_read_claim.is_none()
-            && Self::is_predicate_passthrough_to_terminator(op)
-            && self.output_used_only_by_block_terminator(block, op_idx, terminator_index, output)
-            && !self.branch_condition_input_rewritten(block, op_idx, terminator_index)
+            && self.rebuilt_at_branch(block, op_idx, terminator_index)
         {
             return Ok(None);
         }

@@ -26,10 +26,31 @@ impl<'a> PreviewBuilder<'a> {
         };
         op.inputs
             .iter()
-            .any(|read| self.read_is_rewritten_before(block, op_idx, read, branch))
+            .any(|read| self.read_is_rewritten(block, op_idx..branch, read))
             && self
                 .branch_condition_operations(block, branch)
                 .contains(&op_idx)
+    }
+
+    /// Whether the statement for `op` can be left out because the branch
+    /// computes its value again.
+    pub(super) fn rebuilt_at_branch(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+    ) -> bool {
+        let Some(op) = block.ops.get(op_idx) else {
+            return false;
+        };
+        let Some(output) = op.output.as_ref() else {
+            return false;
+        };
+        if !Self::is_predicate_passthrough_to_terminator(op) {
+            return false;
+        }
+        self.output_used_only_by_block_terminator(block, op_idx, terminator_index, output)
+            && !self.branch_condition_input_rewritten(block, op_idx, terminator_index)
     }
 
     /// Names the values `branch_condition_input_rewritten` keeps in temporaries
@@ -50,11 +71,11 @@ impl<'a> PreviewBuilder<'a> {
             .rev()
         {
             let op = &block.ops[op_idx];
-            // A register write keeps the name its statement rules give it.
-            let Some(output) = op.output.as_ref().filter(|output| {
-                Self::is_x86_status_flag_output(output)
-                    || (self.is_scratch_varnode(output) && !is_register_varnode(output))
-            }) else {
+            let Some(output) = op
+                .output
+                .as_ref()
+                .filter(|output| self.takes_a_temporary_name(output))
+            else {
                 continue;
             };
             if !self.branch_condition_input_rewritten(block, op_idx, Some(branch)) {
@@ -65,6 +86,15 @@ impl<'a> PreviewBuilder<'a> {
                 .insert(MaterializedVarnodeKey::new(output, op));
             self.bind_materialized_output_to_existing_name(op, output, &binding.name, true);
         }
+    }
+
+    /// Whether `output` is a flag or an instruction's own temporary. A
+    /// register write keeps the name its statement rules give it.
+    fn takes_a_temporary_name(&self, output: &Varnode) -> bool {
+        if Self::is_x86_status_flag_output(output) {
+            return true;
+        }
+        self.is_scratch_varnode(output) && !is_register_varnode(output)
     }
 
     /// Whether an operation that computes the condition of the branch at
@@ -83,39 +113,36 @@ impl<'a> PreviewBuilder<'a> {
                     .inputs
                     .iter()
                     .filter(|read| varnodes_overlap(read, operand));
-                reads.any(|read| self.read_is_rewritten_before(block, op_idx, read, branch))
+                reads.any(|read| self.read_is_rewritten(block, op_idx..branch, read))
             })
     }
 
     /// Whether a later instruction gives the register `read`, an input of the
-    /// operation at `op_idx`, its loop variable's next value before `until`.
+    /// operation at `span.start`, its loop variable's next value before
+    /// `span.end`.
     ///
     /// A write by the same instruction is not counted: flags are computed
     /// before the destination is written (`sub eax, ebx`), and the branch
     /// lowering restates those. The stack pointer is excluded as in
     /// `def_input_written_before`.
-    fn read_is_rewritten_before(
+    fn read_is_rewritten(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
-        op_idx: usize,
+        span: std::ops::Range<usize>,
         read: &Varnode,
-        until: usize,
     ) -> bool {
         if !is_register_varnode(read) || self.output_is_stack_pointer_register(read) {
             return false;
         }
-        let Some(address) = block.ops.get(op_idx).map(|op| op.address) else {
+        let Some(address) = block.ops.get(span.start).map(|op| op.address) else {
             return false;
         };
-        (op_idx + 1..until.min(block.ops.len())).any(|later| {
-            let op = &block.ops[later];
-            op.address != address
-                && op
-                    .output
-                    .as_ref()
-                    .is_some_and(|written| varnodes_overlap(written, read))
-                && self.write_takes_a_loop_variable(block, later)
-        })
+        let writers: Vec<usize> = (span.start + 1..span.end.min(block.ops.len()))
+            .filter(|&later| writes_after_instruction(&block.ops[later], address, read))
+            .collect();
+        writers
+            .into_iter()
+            .any(|later| self.write_takes_a_loop_variable(block, later))
     }
 
     /// Whether the write at `op_idx` of `block` gives a register its loop
@@ -153,56 +180,86 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         branch: usize,
     ) -> Vec<usize> {
-        let Some(condition) = block
-            .ops
-            .get(branch)
-            .filter(|op| op.opcode == PcodeOpcode::CBranch)
-            .and_then(|op| op.inputs.get(1))
-        else {
-            return Vec::new();
-        };
-        let mut wanted = vec![condition];
+        let mut wanted: Vec<&Varnode> = branch_condition(block, branch).into_iter().collect();
         let mut operations = Vec::new();
-        for (op_idx, op) in block.ops[..branch].iter().enumerate().rev() {
-            // `CallOther` is an intrinsic, which replaces only its output.
-            if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
-                wanted.retain(|read| {
-                    !is_register_varnode(read) || !self.call_clobbers_register_varnode(read, op)
-                });
-            }
-            let Some(output) = op.output.as_ref() else {
+        for (op_idx, op) in block.ops.iter().enumerate().take(branch).rev() {
+            self.forget_call_results(&mut wanted, op);
+            let read = |output: &&Varnode| wanted.iter().any(|read| varnodes_overlap(read, output));
+            let Some(output) = op.output.as_ref().filter(read) else {
                 continue;
             };
-            if !wanted.iter().any(|read| varnodes_overlap(read, output)) {
-                continue;
-            }
             wanted.retain(|read| !covers(output, read));
             operations.push(op_idx);
-            // A register read elsewhere too is read from its statement, which
-            // ran where the machine wrote it.
-            if !is_register_varnode(output)
-                || Self::is_x86_status_flag_output(output)
-                || self.output_use_sites_in_block(block, op_idx, output).len() <= 1
-            {
+            if self.may_be_computed_again(block, op_idx, output) {
                 wanted.extend(op.inputs.iter().filter(|input| !input.is_constant));
             }
         }
         operations
     }
+
+    /// Drops the registers a call at `op` replaces: their values are its own.
+    /// `CallOther` is an intrinsic, which replaces only its output.
+    fn forget_call_results(&self, wanted: &mut Vec<&Varnode>, op: &PcodeOp) {
+        if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+            wanted.retain(|read| {
+                !is_register_varnode(read) || !self.call_clobbers_register_varnode(read, op)
+            });
+        }
+    }
+
+    /// Whether the value the operation at `op_idx` writes to `output` may be
+    /// computed again where it is read. A register read elsewhere too is read
+    /// from its statement, which ran where the machine wrote it.
+    fn may_be_computed_again(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        if !is_register_varnode(output) || Self::is_x86_status_flag_output(output) {
+            return true;
+        }
+        self.output_use_sites_in_block(block, op_idx, output).len() <= 1
+    }
+}
+
+/// The condition the conditional branch at `branch` reads.
+fn branch_condition(block: &crate::pcode::PcodeBasicBlock, branch: usize) -> Option<&Varnode> {
+    let op = block
+        .ops
+        .get(branch)
+        .filter(|op| op.opcode == PcodeOpcode::CBranch)?;
+    op.inputs.get(1)
+}
+
+/// Whether `op`, of an instruction other than the one at `address`, writes
+/// part of `read`.
+fn writes_after_instruction(op: &PcodeOp, address: u64, read: &Varnode) -> bool {
+    let written = op.output.as_ref();
+    op.address != address && written.is_some_and(|written| varnodes_overlap(written, read))
+}
+
+/// The space and the bytes a varnode names. A constant names none.
+fn bytes(varnode: &Varnode) -> Option<(u64, std::ops::Range<u64>)> {
+    let end = varnode.offset.saturating_add(u64::from(varnode.size));
+    (!varnode.is_constant).then(|| (varnode.space_id, varnode.offset..end))
 }
 
 fn varnodes_overlap(a: &Varnode, b: &Varnode) -> bool {
-    !a.is_constant
-        && !b.is_constant
-        && a.space_id == b.space_id
-        && a.offset < b.offset.saturating_add(u64::from(b.size))
-        && b.offset < a.offset.saturating_add(u64::from(a.size))
+    match (bytes(a), bytes(b)) {
+        (Some((space, a)), Some((other, b))) if space == other => {
+            a.start.max(b.start) < a.end.min(b.end)
+        }
+        _ => false,
+    }
 }
 
 /// Whether a write of `output` replaces every byte of `read`.
 fn covers(output: &Varnode, read: &Varnode) -> bool {
-    output.space_id == read.space_id
-        && output.offset <= read.offset
-        && read.offset.saturating_add(u64::from(read.size))
-            <= output.offset.saturating_add(u64::from(output.size))
+    match (bytes(output), bytes(read)) {
+        (Some((space, written)), Some((other, read))) if space == other => {
+            written.start <= read.start && read.end <= written.end
+        }
+        _ => false,
+    }
 }

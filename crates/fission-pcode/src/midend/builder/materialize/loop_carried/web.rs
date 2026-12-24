@@ -25,21 +25,41 @@ impl PhiFlow {
                 consumers.entry(operand.value).or_default().push(phi.output);
             }
         }
-        let mut read: rustc_hash::FxHashMap<SsaValueId, u32> = Default::default();
-        for (site, pieces) in &ssa.operation_inputs {
-            let size = pcode
-                .blocks
-                .get(site.block as usize)
-                .and_then(|block| block.ops.get(site.op as usize))
-                .and_then(|op| op.inputs.get(site.input as usize))
-                .map_or(0, |input| input.size);
-            for piece in pieces {
-                let widest = read.entry(piece.value).or_default();
-                *widest = size.max(*widest);
-            }
-        }
+        let read = widest_reads(pcode, ssa);
         Self { consumers, read }
     }
+
+    /// `value` and the phis it flows into, through any number of phis.
+    fn values_fed_by(&self, value: SsaValueId) -> BTreeSet<SsaValueId> {
+        let mut reached = BTreeSet::from([value]);
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            let consumers = self.consumers.get(&value).into_iter().flatten();
+            pending.extend(consumers.filter(|&&phi| reached.insert(phi)));
+        }
+        reached
+    }
+}
+
+/// The size of the widest varnode each value is read as part of.
+fn widest_reads(
+    pcode: &crate::pcode::PcodeFunction,
+    ssa: &fission_midend_core::ir::NirScalarSsa,
+) -> rustc_hash::FxHashMap<SsaValueId, u32> {
+    let mut read: rustc_hash::FxHashMap<SsaValueId, u32> = Default::default();
+    for (site, pieces) in &ssa.operation_inputs {
+        let size = pcode
+            .blocks
+            .get(site.block as usize)
+            .and_then(|block| block.ops.get(site.op as usize))
+            .and_then(|op| op.inputs.get(site.input as usize))
+            .map_or(0, |input| input.size);
+        for piece in pieces {
+            let widest = read.entry(piece.value).or_default();
+            *widest = size.max(*widest);
+        }
+    }
+    read
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -174,19 +194,9 @@ impl<'a> PreviewBuilder<'a> {
     /// part of a varnode wider than `size` bytes.
     fn value_is_read_wider(&self, value: SsaValueId, size: u32) -> bool {
         let flow = self.phi_flow();
-        let mut reached = BTreeSet::new();
-        let mut pending = vec![value];
-        while let Some(value) = pending.pop() {
-            if flow.read.get(&value).is_some_and(|&widest| widest > size) {
-                return true;
-            }
-            for &phi in flow.consumers.get(&value).into_iter().flatten() {
-                if reached.insert(phi) {
-                    pending.push(phi);
-                }
-            }
-        }
-        false
+        flow.values_fed_by(value)
+            .iter()
+            .any(|value| flow.read.get(value).is_some_and(|&widest| widest > size))
     }
 
     fn phi_flow(&self) -> &PhiFlow {
