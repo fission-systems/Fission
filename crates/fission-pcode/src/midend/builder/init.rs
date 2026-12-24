@@ -507,7 +507,7 @@ impl<'a> PreviewBuilder<'a> {
                 memory::param_width_evidence::FUNCTION_VISIT_BUDGET,
             ),
             register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
-            register_param_use_index: std::cell::OnceCell::new(),
+            register_param_use_index: Default::default(),
             sole_input_pieces: Default::default(),
             x86_32_call_sights_cache: std::cell::OnceCell::new(),
             entry_arity,

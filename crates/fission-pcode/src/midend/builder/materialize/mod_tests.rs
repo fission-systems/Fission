@@ -10292,6 +10292,58 @@ fn non_dominating_phi_sibling_reuses_dominating_materialized_name() {
     );
 }
 
+/// The use index answers whether an operation reads a value, and gives the
+/// answer a walk over every operation input does. Only a phi with such a reader
+/// takes the name of its dominating operand, so a wrong answer either way
+/// changes the names in the output.
+#[test]
+fn the_index_finds_an_operation_reader_exactly_when_a_walk_over_the_inputs_does() {
+    let options = MlilPreviewOptions::default();
+    let (mut read_phis, mut unread_phis, mut unread_values) = (0, 0, 0);
+    for seed in 0..300u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        let phi_outputs: std::collections::BTreeSet<SsaValueId> =
+            ssa.phis.values().flatten().map(|phi| phi.output).collect();
+        for value in &ssa.values {
+            let by_walk = ssa
+                .operation_inputs
+                .values()
+                .any(|pieces| pieces.iter().any(|piece| piece.value == value.id));
+            assert_eq!(
+                builder.ssa_value_has_operation_reader(value.id),
+                by_walk,
+                "seed {seed}, value {}",
+                value.id.0
+            );
+            unread_values += usize::from(!by_walk);
+            if phi_outputs.contains(&value.id) {
+                read_phis += usize::from(by_walk);
+                unread_phis += usize::from(!by_walk);
+            }
+        }
+    }
+    assert!(
+        read_phis > 100 && unread_phis > 100 && unread_values > 100,
+        "the generated functions must hold every case: {read_phis} phi outputs read by an \
+         operation, {unread_phis} not, {unread_values} values nothing reads"
+    );
+}
+
+/// A fork made before anything asked for the use index shares the one built
+/// later, so lowering on forks does not build it again.
+#[test]
+fn forks_of_a_builder_share_one_use_index() {
+    let options = MlilPreviewOptions::default();
+    let pcode = crate::midend::builder::ssa_test_support::random_function(1);
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(builder.register_param_use_index.get().is_none());
+    let fork = builder.clone();
+    let built = std::rc::Rc::clone(fork.ssa_use_index());
+    assert!(std::rc::Rc::ptr_eq(&built, builder.ssa_use_index()));
+}
+
 /// `rax = <number>; syscall; use eax`: the read after the kernel entry sees the
 /// kernel's result, not the syscall number. Both live in one register and no
 /// p-code of the `CALLOTHER` writes it.
