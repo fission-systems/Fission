@@ -140,6 +140,10 @@ fn verify_does_not_call_a_partial_function_equivalent() {
         assert_ne!(tier["category"], "equivalent", "{name}: {partial}");
     }
     assert_eq!(tiers["concrete"]["category"], "inconclusive", "{partial}");
+    assert_eq!(
+        tiers["concrete"]["sample_status"], "incomplete_lift",
+        "{partial}"
+    );
 
     let whole = json(&run(&[], "verify", blob, WHOLE, &["--json"]));
     assert!(whole.get("incomplete_lift").is_none(), "{whole}");

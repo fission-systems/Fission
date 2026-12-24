@@ -17,7 +17,7 @@
         "ground_truth": { "type": ["string", "object"] },
         "incomplete_lift": {
           "type": "object",
-          "description": "Present when the lift left instructions out; no tier then reports `equivalent`.",
+          "description": "Present when the lift left instructions out; no tier then reports `equivalent`, and a tier that would have has `sample_status` `incomplete_lift`, if it has that field.",
           "required": ["cause", "message"]
         },
         "undefined_reads": {
@@ -57,7 +57,7 @@
           "seed": { "type": "integer", "minimum": 0 },
           "incomplete_lift": {
             "type": "object",
-            "description": "Present when the lift left instructions out; no tier then reports `equivalent`.",
+            "description": "Present when the lift left instructions out; no tier then reports `equivalent`, and a tier that would have has `sample_status` `incomplete_lift`, if it has that field.",
             "required": ["cause", "message"]
           },
           "undefined_reads": {

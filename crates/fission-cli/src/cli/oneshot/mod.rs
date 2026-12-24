@@ -790,6 +790,10 @@ fn withhold_agreement(tiers: &mut [(&str, String, String, String, serde_json::Va
             *category = "inconclusive".to_string();
             *desc = format!("Inconclusive({why})");
             *reason = why.to_string();
+            // The samples did agree, on less than the function.
+            if let Some(status) = fields.get_mut("sample_status") {
+                *status = "incomplete_lift".into();
+            }
             if let Some(proved) = fields.get_mut("proved") {
                 *proved = false.into();
             }
@@ -2528,7 +2532,7 @@ mod verify_fields_tests {
             tier(
                 "concrete",
                 "equivalent",
-                serde_json::json!({ "checked": 7 }),
+                serde_json::json!({ "checked": 7, "sample_status": "complete_sampled_agreement" }),
             ),
             tier(
                 "symbolic",
@@ -2544,6 +2548,7 @@ mod verify_fields_tests {
             assert_eq!(reason, "incomplete lift: stopped at 0x10");
             assert_ne!(fields["proved"], serde_json::json!(true));
         }
+        assert_eq!(tiers[0].4["sample_status"], "incomplete_lift");
         assert_eq!(tiers[2].1, "diverged");
     }
 
