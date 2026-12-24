@@ -1,6 +1,6 @@
 # Workspace environment image for the docker-ssh recipe. Build with
 # scripts/orca-vm/image.sh docker build (context: scripts/orca-vm).
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 COPY provision.sh orca-git-ssh /opt/orca-provision/
 # The container is limited to a few CPUs of a shared machine.
 RUN bash /opt/orca-provision/provision.sh orca \
