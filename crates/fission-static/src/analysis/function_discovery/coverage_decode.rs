@@ -12,14 +12,18 @@
 //! reach -- another mode, a start inside a swept instruction, a chunk boundary
 //! -- is decoded again.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fission_loader::LoadedBinary;
+use fission_pcode_ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride,
     RuntimeSleighFrontend,
 };
+
+use super::targets::normalize_target;
 
 pub(super) const COVERAGE_WINDOW_BYTES: usize = 15;
 
@@ -82,6 +86,10 @@ fn mnemonic_rejected(mnemonic: &str) -> bool {
 /// so the name decides.
 const TRAP_MNEMONICS: [&str; 7] = ["hlt", "ud0", "ud1", "ud2", "int3", "udf", "brk"];
 
+/// The traps execution can go on past: a debugger resumes `int3` and `brk`,
+/// and an interrupt ends `hlt`.
+const RESUMABLE_TRAP_MNEMONICS: [&str; 3] = ["int3", "hlt", "brk"];
+
 /// Condition suffixes a Thumb `udf` takes inside an IT block (`udfeq`).
 const ARM_CONDITIONS: [&str; 16] = [
     "eq", "ne", "cs", "cc", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le",
@@ -101,6 +109,105 @@ fn is_trap(mnemonic: &str) -> bool {
                         .iter()
                         .any(|known| condition.eq_ignore_ascii_case(known))
             })
+}
+
+pub(super) fn is_resumable_trap(mnemonic: &str) -> bool {
+    RESUMABLE_TRAP_MNEMONICS
+        .iter()
+        .any(|name| mnemonic.eq_ignore_ascii_case(name))
+}
+
+/// The literal-pool words a PC-relative load reads that its reference does not
+/// name: those past the first of a wide literal (`ldrd`, AArch64 `ldr x0` or
+/// `q0`), and all of a `vldr` literal, which has no reference at all. The
+/// extent walk needs every word; start discovery keeps to the slots the
+/// decoder names.
+pub(super) fn literal_words(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    instruction: &DecodedInstruction,
+    bytes: &[u8],
+    context: Option<PackedContextOverride>,
+) -> Vec<u64> {
+    let mnemonic = instruction.mnemonic.as_str();
+    let vldr = mnemonic.starts_with("vldr");
+    if !vldr && !mnemonic.starts_with("ldr") {
+        return Vec::new();
+    }
+    let slot = instruction
+        .references
+        .iter()
+        .find(|reference| reference.kind == DecodedReferenceKind::RipRelativeAddress)
+        .map(|reference| normalize_target(binary, reference.target));
+    if mnemonic.starts_with("ldrd") {
+        return slot.map_or_else(Vec::new, |slot| vec![slot, slot + 4]);
+    }
+    // Otherwise only the p-code says how wide the load is. AArch64 spells
+    // every width `ldr`; elsewhere a plain `ldr` reads the one word.
+    let aarch64 = || {
+        binary
+            .load_spec()
+            .is_some_and(|spec| spec.pair.language_id.as_str().starts_with("AARCH64:"))
+    };
+    if !vldr && !(mnemonic == "ldr" && slot.is_some() && aarch64()) {
+        return Vec::new();
+    }
+    let Ok((_, ops, _, _)) = frontend.decode_instruction_and_lift_with_context_override(
+        bytes,
+        instruction.address,
+        context,
+    ) else {
+        return Vec::new();
+    };
+    constant_reads(&ops)
+        .into_iter()
+        .flat_map(|(address, size)| (address..address.saturating_add(size)).step_by(4))
+        .collect()
+}
+
+/// The `(address, size)` of each load in one instruction's p-code from an
+/// address fixed at decode time, folding the address arithmetic.
+fn constant_reads(ops: &[PcodeOp]) -> Vec<(u64, u64)> {
+    let mut known: BTreeMap<(u64, u64), u64> = BTreeMap::new();
+    let mut reads = Vec::new();
+    for op in ops {
+        let value = |varnode: &Varnode| {
+            if varnode.is_constant {
+                Some(varnode.offset)
+            } else {
+                known.get(&(varnode.space_id, varnode.offset)).copied()
+            }
+        };
+        let input = |index: usize| op.inputs.get(index).and_then(value);
+        let result = match op.opcode {
+            PcodeOpcode::Copy => input(0),
+            PcodeOpcode::IntAdd => input(0).zip(input(1)).map(|(a, b)| a.wrapping_add(b)),
+            PcodeOpcode::IntSub => input(0).zip(input(1)).map(|(a, b)| a.wrapping_sub(b)),
+            PcodeOpcode::IntAnd => input(0).zip(input(1)).map(|(a, b)| a & b),
+            _ => None,
+        };
+        let address = (op.opcode == PcodeOpcode::Load).then(|| input(1)).flatten();
+        let Some(output) = &op.output else {
+            continue;
+        };
+        if let Some(address) = address {
+            reads.push((address, u64::from(output.size)));
+        }
+        let key = (output.space_id, output.offset);
+        match result {
+            // Sums wrap at the output's width.
+            Some(result) if output.size < 8 => {
+                known.insert(key, result & ((1 << (8 * output.size)) - 1));
+            }
+            Some(result) => {
+                known.insert(key, result);
+            }
+            None => {
+                known.remove(&key);
+            }
+        }
+    }
+    reads
 }
 
 fn is_filler(mnemonic: &str) -> bool {
@@ -433,6 +540,8 @@ pub(super) struct DecodeCache {
     /// as data through a PC-relative operand (`ldr r3, [pc, #0x754]`): the
     /// slots of a literal pool. Sorted and deduplicated.
     literal_slots: Vec<u64>,
+    /// [`literal_words`] of the sweep's instructions, sorted and deduplicated.
+    literal_words: Vec<u64>,
     /// Import thunks whose import does not return, sorted: a call to one ends
     /// its block although the thunk has no name of its own yet.
     no_return_thunks: Vec<u64>,
@@ -463,6 +572,7 @@ impl DecodeCache {
             context,
             runs,
             literal_slots: Vec::new(),
+            literal_words: Vec::new(),
             no_return_thunks: Vec::new(),
             thunk_probe: None,
             conditional_branches: Vec::new(),
@@ -478,6 +588,21 @@ impl DecodeCache {
         slots.dedup();
         self.literal_slots = slots;
         self
+    }
+
+    /// This cache, also knowing the [`literal_words`] of the sweep's
+    /// instructions (any order, duplicates allowed).
+    pub(super) fn with_literal_words(mut self, mut words: Vec<u64>) -> Self {
+        words.sort_unstable();
+        words.dedup();
+        self.literal_words = words;
+        self
+    }
+
+    /// Whether `address` is a word of a literal pool: a slot, or a further
+    /// word a swept load reads.
+    pub(super) fn is_literal_word(&self, address: u64) -> bool {
+        self.is_literal_slot(address) || self.literal_words.binary_search(&address).is_ok()
     }
 
     /// Whether a swept instruction reads `address` as PC-relative data.

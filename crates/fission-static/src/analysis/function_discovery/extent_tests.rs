@@ -144,7 +144,8 @@ fn code_in_a_gap_is_not_bridged() {
         &[],
         &[],
     );
-    assert_eq!(walk.extent, closed(5));
+    assert_eq!(walk.extent, Extent::Open(OpenReason::CodePastGap));
+    assert!(walk.may_return);
 }
 
 #[test]
@@ -506,4 +507,155 @@ fn a_conditional_load_into_pc_is_indirect() {
     let code = arm_words(&[0x059f_f000, 0xe12f_ff1e, 0xe12f_ff1e]);
     let walk = walk_arm(&code, false, &[]);
     assert_eq!(walk.extent, Extent::Open(OpenReason::UnresolvedDispatch));
+}
+
+/// What MSVC pads i386 loops with besides `nop`.
+const MSVC_I386_PADDING: [&[u8]; 5] = [
+    &[0x8b, 0xff],
+    &[0x8d, 0x49, 0x00],
+    &[0x8d, 0x64, 0x24, 0x00],
+    &[0x8d, 0x9b, 0x00, 0x00, 0x00, 0x00],
+    &[0x8d, 0xa4, 0x24, 0x00, 0x00, 0x00, 0x00],
+];
+
+#[test]
+fn msvc_padding_between_blocks_is_bridged() {
+    for padding in MSVC_I386_PADDING {
+        // test eax,eax; jne over the padding; ret; <padding>; ret
+        let mut code = vec![0x85, 0xc0, 0x75, 1 + padding.len() as u8, 0xc3];
+        code.extend_from_slice(padding);
+        code.push(0xc3);
+        let end = code.len() as u64;
+        let walk = walk_text(&i386_binary(code), &[], &[], &[]);
+        assert_eq!(walk.extent, closed(end), "{padding:x?}");
+    }
+}
+
+/// `mov edi, edi` also starts a hot-patchable function, so a call's
+/// fall-through is not carried past it.
+#[test]
+fn a_hot_patch_prologue_is_not_call_padding() {
+    // nine nops; call; mov edi, edi; ret
+    let mut code = vec![0x90; 9];
+    code.extend_from_slice(&[0xe8, 0xf2, 0x00, 0x00, 0x00, 0x8b, 0xff, 0xc3]);
+    let walk = walk_text(&i386_binary(code), &[], &[], &[]);
+    assert_eq!(walk.extent, closed(17));
+}
+
+/// The decoder names only the first word of a literal, and none for `vldr`.
+#[test]
+fn every_word_of_a_wide_literal_is_in_the_extent() {
+    // vldr d0, [pc] and ldrd r0, r1, [pc], each before `bx lr` and two words
+    for load in [0xed9f_0b00u32, 0xe1cf_00d0] {
+        let code = arm_words(&[load, 0xe12f_ff1e, 0x1122_3344, 0x5566_7788]);
+        let walk = walk_arm(&code, false, &[]);
+        assert_eq!(walk.extent, closed(16), "{load:x}");
+    }
+}
+
+#[test]
+fn a_thumb_vldr_literal_is_found_in_an_arm_image() {
+    // vldr d0, [pc, #4]; bx lr; nop; .word; .word
+    let code = [
+        0x9f, 0xed, 0x01, 0x0b, 0x70, 0x47, 0x00, 0xbf, 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66,
+        0x55,
+    ];
+    let mut binary = arm_binary(&code, false);
+    let text = binary.sections[0].virtual_address;
+    binary.mark_low_bit_mode_start(text);
+    let walk = walk_text(&binary, &[], &[], &[]);
+    assert_eq!(walk.extent, closed(16));
+}
+
+fn aarch64_binary(words: &[u32]) -> LoadedBinary {
+    let code = arm_words(words);
+    let size = code.len() as u64;
+    LoadedBinaryBuilder::new("extent-a64.bin".to_string(), DataBuffer::Heap(code))
+        .format("ELF")
+        .entry_point(0x1000)
+        .arch_spec("AARCH64:LE:64:v8A")
+        .is_64bit(true)
+        .add_section(section(0x1000, size))
+        .build()
+        .expect("synthetic AArch64 binary")
+}
+
+#[test]
+fn every_word_of_a_wide_literal_is_in_the_extent_on_aarch64() {
+    // ldr x0, #8 and ldr q0, #8, each before `ret` and the literal
+    for (load, words) in [(0x5800_0040u32, 2), (0x9c00_0040, 4)] {
+        let mut code = vec![load, 0xd65f_03c0];
+        code.extend(std::iter::repeat_n(0x1122_3344, words));
+        let end = 4 * code.len() as u64;
+        let walk = walk_text(&aarch64_binary(&code), &[], &[], &[]);
+        assert_eq!(walk.extent, closed(end), "{load:x}");
+    }
+}
+
+/// A debugger resumes `int3` and `brk`, and an interrupt ends `hlt`: code
+/// right after one may run.
+#[test]
+fn a_trap_that_can_resume_before_code_is_open() {
+    // int3; ret -- and sti; hlt; ret
+    for code in [&[0xcc, 0xc3][..], &[0xfb, 0xf4, 0xc3]] {
+        let walk = walk_of(&[(0, code)], &[], &[]);
+        assert_eq!(
+            walk.extent,
+            Extent::Open(OpenReason::TrapMayResume),
+            "{code:x?}"
+        );
+        assert!(walk.may_return, "{code:x?}");
+    }
+}
+
+#[test]
+fn a_brk_before_code_is_open_on_aarch64() {
+    // brk #0; ret
+    let binary = aarch64_binary(&[0xd420_0000, 0xd65f_03c0]);
+    let walk = walk_text(&binary, &[], &[], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::TrapMayResume));
+}
+
+#[test]
+fn a_trap_that_can_resume_closes_when_nothing_follows() {
+    let closes = |walk: Walk, end: u64, case: &str| assert_eq!(walk.extent, closed(end), "{case}");
+    // hlt; nop padding up to the next function
+    let walk = walk_of(&[(0, &[0xf4]), (1, &[0x90; 15]), (16, &[0xc3])], &[], &[]);
+    assert!(!walk.may_return);
+    closes(walk, 1, "nop padding");
+    closes(
+        walk_of(&[(0, &[0xf4, 0xc3])], &[1], &[]),
+        1,
+        "another start",
+    );
+    // jne +1; int3; ret
+    let walk = walk_of(&[(0, &[0x75, 0x01, 0xcc, 0xc3])], &[], &[]);
+    closes(walk, 4, "code another path reads");
+    closes(
+        walk_of(&[(0, &[0xf4, 0x00, 0x00])], &[], &[]),
+        1,
+        "zero fill",
+    );
+    let walk = walk_text(&i386_binary(vec![0xf4]), &[], &[], &[]);
+    closes(walk, 1, "the end of the section");
+}
+
+/// Code cannot fall into data: a call just before a literal pool did not
+/// return, whether or not the walk knows its target.
+#[test]
+fn a_call_before_a_literal_pool_is_open() {
+    // ldr r0, [pc]; bl +0x100; .word (reads as `mov r0, #0`); bx lr
+    let code = arm_words(&[0xe59f_0000, 0xeb00_003d, 0xe3a0_0000, 0xe12f_ff1e]);
+    let walk = walk_arm(&code, false, &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::FallsIntoLiteralPool));
+}
+
+#[test]
+fn a_call_before_a_zero_padded_literal_pool_is_open() {
+    // ldr r0, [pc, #4]; bl +0x100; .short 0; .word 0x12345678; bx lr
+    let code = [
+        0x01, 0x48, 0x00, 0xf0, 0x7d, 0xf8, 0x00, 0x00, 0x78, 0x56, 0x34, 0x12, 0x70, 0x47,
+    ];
+    let walk = walk_arm(&code, true, &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::FallsIntoLiteralPool));
 }

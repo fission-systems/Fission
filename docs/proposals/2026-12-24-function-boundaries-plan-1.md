@@ -24,7 +24,7 @@
 
 ## Review Focus
 
-1. A function ending in a trap (`ud2`, `hlt`) right before an unlisted function: the size stops at the trap (Task 1).
+1. A function ending in a trap right before an unlisted function: with `ud2` (or `ud0`, `ud1`, `udf`) the size stops at the trap. `int3`, `hlt` and `brk` can resume, so the size stops there only when padding, a wall, code the walk reads or nothing follows, and is unknown otherwise (Task 1).
 2. A call that never returns, then padding, then an unlisted function: unknown size or an end at the call, never one covering both (Tasks 1, 2).
 3. A switch whose table is not resolved: unknown size (Task 3).
 4. A delay-slot ISA (MIPS, SPARC): no size published (Task 4).
@@ -57,7 +57,10 @@
 pub(super) struct Walls<'a> { pub firm: &'a [u64], pub inferred: &'a [u64] } // sorted; inferred = scan-inferred starts
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum OpenReason { DecodeFailure, UnresolvedDispatch, FallsIntoStart, ReachesInferredStart, FallsPastFiller, InstructionLimit }
+pub(super) enum OpenReason {
+    DecodeFailure, UnresolvedDispatch, FallsIntoStart, ReachesInferredStart, FallsPastFiller, InstructionLimit,
+    TrapMayResume, FallsIntoLiteralPool, CodePastGap,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Extent { Closed { end: u64 }, Open(OpenReason) }
@@ -83,7 +86,8 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | At | Rule |
 |---|---|
 | no decode, rejected mnemonic, outside executable ranges | `DecodeFailure` |
-| trap (`hlt`, `ud0`, `ud1`, `ud2`, `int3`, `udf`, `brk`) | path ends, not a return. The trap flag wins over the decoded flow kind (SLEIGH spells `hlt` as a jump and `int3` as a call) |
+| trap (`ud0`, `ud1`, `ud2`, `udf`) | path ends, not a return. The trap flag wins over the decoded flow kind (SLEIGH spells `hlt` as a jump and `int3` as a return) |
+| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when the next instruction is padding, a wall or code another path reads, or there is none; else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`) |
 | return | path ends; `may_return` |
 | call to the next instruction | plain fall-through, not recorded |
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
@@ -91,7 +95,8 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | conditional jump to `t` | `t` inferred: `ReachesInferredStart`. `t` firm: tail edge. Else follow. Always falls through too |
 | indirect jump | Task 1: `UnresolvedDispatch` |
 | fall-through onto another start | firm: `FallsIntoStart`; inferred: `ReachesInferredStart` |
-| fall-through from a call, over nops that end on a function alignment boundary (16 bytes on x86, 4 elsewhere), onto code no branch targets | `FallsPastFiller` |
+| fall-through from a call, over nops that end on a function alignment boundary (16 bytes on x86, 4 elsewhere), onto code no branch targets | `FallsPastFiller`. Nops include gas's i386 `lea`/`mov` forms and ARM `mov r8, r8` / `mov r0, r0`, not MSVC's forms (`8b ff` is a hot-patch prologue) |
+| fall-through from a call, past padding and zero bytes, onto a literal slot (ISAs with literal pools) | `FallsIntoLiteralPool` |
 | predicated return, jump or non-returning call | the path also continues at the next instruction |
 | more than 16384 instructions | `InstructionLimit` |
 
@@ -101,7 +106,7 @@ A wall is a start other than the walk's own entry: a jump back to the entry is a
 
 Predication (ARM only) has two forms. A condition field: lift that one instruction with `DecodeCache::lift_one` and look for a branch to the next address. A Thumb IT block: after a mnemonic `it`, `itt`, `ite`, ..., the next (mnemonic length - 1) instructions are predicated.
 
-**End of a closed extent:** start with the block at `entry`; absorb the next block while the gap is filler (all zero bytes, or only `nop`/`int3`) or literal slots; append literal slots that follow (4-byte aligned); never pass the next wall.
+**End of a closed extent:** start with the block at `entry`; absorb the next block while the gap is filler (zero bytes, `nop`, `int3`, the assembler and MSVC no-op forms) or literal slots; append literal slots that follow (4-byte aligned, every word of a wider literal); never pass the next wall. If code the walk read still lies past that end and before the next wall, the extent is `Open(CodePastGap)`: a gap the walk cannot explain never shortens a function. Code past a wall (a cold fragment) does not count.
 
 - [ ] **Step 1: Write the failing tests** in `extent_tests.rs`. Helper: `walk_of(code: &[(usize, &[u8])], firm: &[u64], inferred: &[u64]) -> Walk` places each slice at its offset in an x86-64 PE text filled with `0xCC` (start from `pe64_executable_shell`), takes `sleigh_runtime_discovery_lock`, sweeps with `scan_executable_sections`, walks offset 0; offsets and `end` are relative to the text start.
 
@@ -109,7 +114,7 @@ Predication (ARM only) has two forms. A condition field: lift that one instructi
 |---|---|---|---|
 | `a_return_closes` | 0: `c3` | - | `Closed{1}`, `may_return` |
 | `filler_between_blocks_is_bridged` | 0: `85 c0 75 08 c3`; 12: `c3` | - | `Closed{13}` |
-| `code_in_a_gap_is_not_bridged` | 0: `85 c0 75 08 c3`; 5: seven `0x11`; 12: `c3` | - | `Closed{5}` |
+| `code_in_a_gap_is_not_bridged` | 0: `85 c0 75 08 c3`; 5: seven `0x11`; 12: `c3` | - | `Open(CodePastGap)` |
 | `a_jump_to_a_start_is_a_tail_call` | 0: `eb 10`; 18: `c3` | 18 / - | `Closed{2}`, `may_return` |
 | `falling_into_a_start_is_open` | 0: `90`; 1: `c3` | 1 / - | `Open(FallsIntoStart)` |
 | `an_edge_to_an_inferred_start_is_open` | 0: `75 0e c3`; 16: `c3` | - / 16 | `Open(ReachesInferredStart)` |

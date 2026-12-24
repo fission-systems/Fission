@@ -14,7 +14,9 @@ use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedReferenceKind, PackedContextOverride, RuntimeSleighFrontend,
 };
 
-use super::coverage_decode::{COVERAGE_WINDOW_BYTES, DecodeCache, SweptInstruction};
+use super::coverage_decode::{
+    COVERAGE_WINDOW_BYTES, DecodeCache, SweptInstruction, is_resumable_trap, literal_words,
+};
 use super::instruction_boundaries::merge_intervals;
 use super::ranges::is_in_executable_ranges;
 use super::targets::{is_memory_varnode, normalize_target};
@@ -36,6 +38,17 @@ const I386_NOPS: &[&[u8]] = &[
     &[0x8d, 0xb4, 0x26, 0x00, 0x00, 0x00, 0x00],
     &[0x8d, 0xbc, 0x27, 0x00, 0x00, 0x00, 0x00],
     &[0x2e, 0x8d, 0xb4, 0x26, 0x00, 0x00, 0x00, 0x00],
+];
+
+/// What MSVC pads i386 loops with besides `nop`. A gap between blocks may hold
+/// these, but a call's fall-through is not carried past them: `mov edi, edi`
+/// also starts a hot-patchable function.
+const MSVC_I386_NOPS: &[&[u8]] = &[
+    &[0x8b, 0xff],
+    &[0x8d, 0x49, 0x00],
+    &[0x8d, 0x64, 0x24, 0x00],
+    &[0x8d, 0x9b, 0x00, 0x00, 0x00, 0x00],
+    &[0x8d, 0xa4, 0x24, 0x00, 0x00, 0x00, 0x00],
 ];
 
 /// Little-endian ARM's padding where there is no `nop` instruction:
@@ -102,6 +115,12 @@ pub(super) enum OpenReason {
     ReachesInferredStart,
     FallsPastFiller,
     InstructionLimit,
+    /// Code follows a trap that execution can resume from.
+    TrapMayResume,
+    /// A call's fall-through is a literal pool, so the call did not return.
+    FallsIntoLiteralPool,
+    /// Code the walk read lies past a gap nothing explains.
+    CodePastGap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +169,8 @@ struct Isa {
     literal_pools: bool,
     /// Encodings that pad like a `nop` under another mnemonic.
     nops: &'static [&'static [u8]],
+    /// More of them that only a gap between blocks is read past.
+    gap_nops: &'static [&'static [u8]],
 }
 
 impl Isa {
@@ -162,16 +183,18 @@ impl Isa {
         let mut fields = language.split(':');
         let processor = fields.next().unwrap_or_default();
         let (endian, size) = (fields.next(), fields.next());
+        let i386 = processor == "x86" && size == Some("32");
         Self {
             function_alignment: if processor == "x86" { 16 } else { 4 },
             predication: processor == "ARM",
             conditional_flow: !matches!(processor, "x86" | "AARCH64"),
             literal_pools: processor != "x86",
-            nops: match (processor, endian, size) {
-                ("x86", _, Some("32")) => I386_NOPS,
-                ("ARM", Some("LE"), _) => ARM_NOPS,
+            nops: match (processor, endian) {
+                _ if i386 => I386_NOPS,
+                ("ARM", Some("LE")) => ARM_NOPS,
                 _ => &[],
             },
+            gap_nops: if i386 { MSVC_I386_NOPS } else { &[] },
         }
     }
 }
@@ -189,6 +212,8 @@ pub(super) fn walk_extent(cx: &WalkContext<'_>, entry: u64, no_return: &BTreeSet
         instructions: BTreeMap::new(),
         pending: vec![entry],
         after_padding: Vec::new(),
+        after_trap: Vec::new(),
+        after_call: Vec::new(),
         calls: BTreeSet::new(),
         literals: BTreeSet::new(),
         may_return: false,
@@ -206,6 +231,23 @@ pub(super) fn walk_extent(cx: &WalkContext<'_>, entry: u64, no_return: &BTreeSet
     {
         walker.open(OpenReason::FallsPastFiller);
     }
+    // A trap that can resume ends its path only where nothing can follow it.
+    if walker
+        .after_trap
+        .iter()
+        .any(|&address| !walker.nothing_follows(address))
+    {
+        walker.open(OpenReason::TrapMayResume);
+    }
+    // Code cannot fall into data: a call just before a literal pool did not
+    // return.
+    if walker
+        .after_call
+        .iter()
+        .any(|&address| walker.reaches_literal(address))
+    {
+        walker.open(OpenReason::FallsIntoLiteralPool);
+    }
 
     let blocks = merge_intervals(
         walker
@@ -216,14 +258,12 @@ pub(super) fn walk_extent(cx: &WalkContext<'_>, entry: u64, no_return: &BTreeSet
     );
     let extent = match walker.open {
         Some(reason) => Extent::Open(reason),
-        None => Extent::Closed {
-            end: walker.closed_end(&blocks),
-        },
+        None => walker.bounded_extent(&blocks),
     };
     Walk {
-        blocks,
+        may_return: walker.may_return || matches!(extent, Extent::Open(_)),
         calls: walker.calls.into_iter().collect(),
-        may_return: walker.may_return || walker.open.is_some(),
+        blocks,
         extent,
     }
 }
@@ -244,9 +284,13 @@ struct Walker<'a> {
     pending: Vec<u64>,
     /// Where calls' fall-throughs arrive across alignment padding.
     after_padding: Vec<u64>,
+    /// What follows each trap that can resume.
+    after_trap: Vec<u64>,
+    /// Where calls return to, on ISAs with literal pools.
+    after_call: Vec<u64>,
     calls: BTreeSet<u64>,
-    /// PC-relative data read by instructions the sweep did not decode, such as
-    /// a Thumb function's in an image it read as ARM.
+    /// Literal-pool words read by instructions the sweep did not decode, such
+    /// as a Thumb function's in an image it read as ARM.
     literals: BTreeSet<u64>,
     may_return: bool,
     open: Option<OpenReason>,
@@ -300,6 +344,13 @@ impl<'a> Walker<'a> {
                 self.literals.extend(
                     data.map(|reference| normalize_target(self.cx.binary, reference.target)),
                 );
+                self.literals.extend(literal_words(
+                    self.cx.binary,
+                    self.cx.frontend,
+                    &decoded,
+                    bytes,
+                    self.context,
+                ));
                 SweptInstruction::from_decoded(&decoded)?
             }
         };
@@ -307,7 +358,7 @@ impl<'a> Walker<'a> {
     }
 
     fn is_literal(&self, address: u64) -> bool {
-        self.cx.decodes.is_literal_slot(address) || self.literals.contains(&address)
+        self.cx.decodes.is_literal_word(address) || self.literals.contains(&address)
     }
 
     fn lift(&self, address: u64) -> Option<Vec<PcodeOp>> {
@@ -361,7 +412,13 @@ impl<'a> Walker<'a> {
             }
             let goes_on = match instruction.flow_kind {
                 // Whatever flow the decoder gives a trap.
-                _ if instruction.trap => self.may_be_skipped(at, next, in_it_block),
+                _ if instruction.trap => {
+                    let skipped = self.may_be_skipped(at, next, in_it_block);
+                    if !skipped && self.can_resume(at) {
+                        self.after_trap.push(next);
+                    }
+                    skipped
+                }
                 DecodedFlowKind::Return => {
                     self.may_return = true;
                     self.may_be_skipped(at, next, in_it_block)
@@ -379,6 +436,53 @@ impl<'a> Walker<'a> {
             }
             at = next;
         }
+    }
+
+    /// Whether execution can go on past the trap at `address`.
+    fn can_resume(&self, address: u64) -> bool {
+        self.window(address)
+            .and_then(|bytes| {
+                self.cx
+                    .decodes
+                    .decode_single(self.cx.frontend, bytes, address, self.context)
+                    .ok()
+            })
+            .is_some_and(|decoded| is_resumable_trap(&decoded.mnemonic))
+    }
+
+    /// Whether a path stopping short of `address` leaves nothing unexplained:
+    /// padding, another start, code the walk read, data or no instruction at
+    /// all is there.
+    fn nothing_follows(&self, address: u64) -> bool {
+        self.instructions.contains_key(&address)
+            || self.wall_at(address).is_some()
+            || self.padding_length(address, self.isa.nops).is_some()
+            || self.is_zero(address)
+            || self.is_literal(address)
+            || self.decode(address).is_none()
+    }
+
+    /// Whether only padding and zero bytes lie between `from` and a literal.
+    fn reaches_literal(&self, from: u64) -> bool {
+        let mut at = from;
+        while self.wall_at(at).is_none() {
+            if self.is_literal(at) {
+                return true;
+            }
+            if let Some(length) = self.padding_length(at, self.isa.nops) {
+                at += length;
+            } else if self.is_zero(at) {
+                at += 1;
+            } else {
+                break;
+            }
+        }
+        false
+    }
+
+    /// Whether an executable zero byte is at `address`.
+    fn is_zero(&self, address: u64) -> bool {
+        self.window(address).and_then(<[u8]>::first) == Some(&0)
     }
 
     /// Whether a condition may skip the instruction at `at`, so that the path
@@ -419,6 +523,9 @@ impl<'a> Walker<'a> {
                 return false;
             }
         }
+        if self.isa.literal_pools {
+            self.after_call.push(next);
+        }
         match self.past_padding(next) {
             Some(resume) => {
                 self.after_padding.push(resume);
@@ -429,13 +536,11 @@ impl<'a> Walker<'a> {
     }
 
     /// The length of the instruction at `address` when it is padding: `nop`,
-    /// `int3`, or an encoding that pads like `nop`.
-    fn padding_length(&self, address: u64) -> Option<u64> {
+    /// `int3`, or one of the encodings in `forms`.
+    fn padding_length(&self, address: u64, forms: &[&[u8]]) -> Option<u64> {
         let instruction = self.decode(address)?;
-        let bytes = self.window(address)?;
-        let length = instruction.length as usize;
-        (instruction.filler || self.isa.nops.contains(&bytes.get(..length)?))
-            .then_some(u64::from(instruction.length))
+        let bytes = self.window(address)?.get(..instruction.length as usize)?;
+        (instruction.filler || forms.contains(&bytes)).then_some(u64::from(instruction.length))
     }
 
     /// Where a call's fall-through arrives when only nops lie between and it is
@@ -448,7 +553,7 @@ impl<'a> Walker<'a> {
             if self.decode(at).is_some_and(|instruction| instruction.trap) {
                 break;
             }
-            let Some(length) = self.padding_length(at) else {
+            let Some(length) = self.padding_length(at, self.isa.nops) else {
                 break;
             };
             at += length;
@@ -531,7 +636,23 @@ impl<'a> Walker<'a> {
         self.may_return |= !self.no_return.contains(&target);
     }
 
-    /// The end of a closed extent: the block at the entry, each next one that
+    /// The extent of a walk that explained every path: closed, unless code it
+    /// read is still past the end and before the next start. A gap nothing
+    /// explains never shortens a function.
+    fn bounded_extent(&self, blocks: &[(u64, u64)]) -> Extent {
+        let end = self.closed_end(blocks);
+        let wall = self.first_wall.unwrap_or(u64::MAX);
+        if blocks
+            .iter()
+            .any(|&(start, block_end)| block_end > end && start < wall)
+        {
+            Extent::Open(OpenReason::CodePastGap)
+        } else {
+            Extent::Closed { end }
+        }
+    }
+
+    /// Where the function ends: the block at the entry, each next one that
     /// only padding separates from it, then the literal pool, all short of the
     /// next start.
     fn closed_end(&self, blocks: &[(u64, u64)]) -> u64 {
@@ -563,10 +684,13 @@ impl<'a> Walker<'a> {
         while at < to {
             if at % 4 == 0 && at + 4 <= to && self.is_literal(at) {
                 at += 4;
-            } else if let Some(length) = self.padding_length(at).filter(|&length| at + length <= to)
+            } else if let Some(length) = self
+                .padding_length(at, self.isa.nops)
+                .or_else(|| self.padding_length(at, self.isa.gap_nops))
+                .filter(|&length| at + length <= to)
             {
                 at += length;
-            } else if self.cx.binary.view_bytes(at, 1).and_then(<[u8]>::first) == Some(&0) {
+            } else if self.is_zero(at) {
                 at += 1;
             } else {
                 return false;
