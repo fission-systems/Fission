@@ -64,9 +64,9 @@ A file outside `crates/` selects the crate that reads it (`COMPILED_IN` and
 `TEST_INPUTS` in `scripts/ci/change_plan.py`): `NOTICE`, `LICENSE` and
 `docs/schemas/` are compiled into `fission-cli`, `fission.toml` into
 `fission-core`, and `fission-cli`'s tests read `.claude-plugin/` and
-`packaging/claude-plugin/`. Markdown is the exception: it counts as
-documentation and selects no crate, including the README editions and `docs/`
-pages that a `fission-cli` test compiles in to check their commands. The root
+`packaging/claude-plugin/`. Other Markdown counts as documentation and selects
+no crate, including the README editions and `docs/` pages that a `fission-cli`
+test compiles in to check their commands. The root
 files and packaging that no build or test reads (`NOT_BUILD`, for example
 `flake.nix`, `orca.yaml`, `glama.json` and `packaging/nix/`) select no crate.
 Any other unlisted file still selects the whole workspace.

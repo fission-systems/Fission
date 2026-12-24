@@ -33,7 +33,9 @@ manifest-dir
     the other checkout's path inside. Read the variable at run time, or name the file
     relative to the source file (`include_str!("../data/x")`). The rule is textual: in
     a `src/` file outside binaries and test files, the read must come after the file's
-    first `#[cfg(test)]` or `#[cfg(all(test, ..))]`.
+    test module (`#[cfg(test)] mod .. {` or `#[cfg(all(test, ..))] mod .. {` at the
+    start of a line, or `#![cfg(test)]`). Test modules end a file by convention: code
+    after one is not checked.
 
 Usage:  scripts/check/ci_hygiene.py [--check NAME ...] [--root DIR]
 Exit:   1 if anything was found.
@@ -235,12 +237,21 @@ def scratch_dirs(path):
 
 # `option_env!` ends in `env!`, so one pattern finds both.
 BAKED_PATH = re.compile(r'env!\s*[(\[{]\s*"(CARGO_MANIFEST_(?:DIR|PATH))"')
-# Test code sits at the end of a file. `any(test, ..)` and `not(test)` also build without it.
-TEST_GATE = re.compile(r"#!?\[cfg\(\s*(?:all\(\s*)?test\b")
+# A test module ends a file. A gate on one item (`#[cfg(test)] use ..`, `mod helpers;`)
+# leaves the rest of the file in the library. `any(test, ..)` and `not(test)` also build
+# without tests.
+TEST_GATE = re.compile(
+    r"^#!\[cfg\(\s*(?:all\(\s*)?test\b"
+    r"|^#\[cfg\(\s*(?:all\(\s*)?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{",
+    re.M,
+)
 # The run-time read with the compile-time value as its fallback, which only a binary
-# started without cargo uses. Excused only while the run-time read is there.
+# started without cargo uses. Excused only in these files, and only where the run-time
+# read is just before it.
 BAKED_PATH_ALLOWED = {"crates/fission-causal/src/eval.rs"}
 RUN_TIME_READ = 'var_os("CARGO_MANIFEST_DIR")'
+FALLBACK_REACH = 100  # characters: the same expression
 
 
 def is_library_source(rel):
@@ -254,13 +265,16 @@ def is_library_source(rel):
     return not {"bin", "tests"} & set(below_src)
 
 
-def baked_paths(source):
+def baked_paths(source, fallback_allowed=False):
     """(line, variable) of each path baked into code that builds without tests."""
     gate = TEST_GATE.search(source)
     for match in BAKED_PATH.finditer(source[:gate.start()] if gate else source):
         line_start = source.rfind("\n", 0, match.start()) + 1
-        if not source[line_start:match.start()].lstrip().startswith("//"):
-            yield source.count("\n", 0, match.start()) + 1, match[1]
+        if source[line_start:match.start()].lstrip().startswith("//"):
+            continue
+        if fallback_allowed and RUN_TIME_READ in source[max(0, match.start() - FALLBACK_REACH):match.start()]:
+            continue
+        yield source.count("\n", 0, match.start()) + 1, match[1]
 
 
 def xtask_library(root):
@@ -283,12 +297,10 @@ def check_manifest_dir(root, tracked):
         if not source.is_file():  # deleted, not yet staged
             continue
         text = source.read_text(errors="replace")
-        if rel in BAKED_PATH_ALLOWED and RUN_TIME_READ in text:
-            continue
-        for line, name in baked_paths(text):
+        for line, name in baked_paths(text, rel in BAKED_PATH_ALLOWED):
             problems.append(
                 f'{rel}:{line}: env!("{name}") in library code bakes this checkout\'s path into the '
-                "crate; read it at run time, or move it below the file's #[cfg(test)]"
+                "crate; read it at run time, or move it into the file's test module"
             )
     return problems
 
