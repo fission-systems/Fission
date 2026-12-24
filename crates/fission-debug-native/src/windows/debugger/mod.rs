@@ -93,6 +93,13 @@ const CONTEXT_ALL: u32 = CONTEXT_CONTROL
     | CONTEXT_FLOATING_POINT
     | CONTEXT_DEBUG_REGISTERS;
 
+/// A `CONTEXT` on the 16-byte boundary `GetThreadContext` and `SetThreadContext`
+/// require on x86-64. The `windows` crate declares the type `repr(C)` only,
+/// which is 8, so a bare local makes those calls fail with `ERROR_NOACCESS`
+/// whenever the compiler puts it on the wrong slot.
+#[repr(C, align(16))]
+struct AlignedContext(CONTEXT);
+
 /// RAII guard that restores original page protection on drop.
 struct ProtectGuard {
     process: HANDLE,

@@ -6,6 +6,7 @@
 //! when one is not.
 
 mod capabilities;
+mod context_alignment;
 mod features;
 mod macos_memory;
 mod session;

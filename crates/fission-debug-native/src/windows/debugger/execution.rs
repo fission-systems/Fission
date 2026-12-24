@@ -273,8 +273,8 @@ impl WindowsDebugger {
         }
         // SAFETY: `h_thread` is an `OwnedHandle`, so it is closed once on every path including the
         // `?` returns. `CONTEXT` and `WOW64_CONTEXT` are plain C structs for which all-zero is
-        // valid, `ContextFlags` is set before the call, and `&mut ctx` is a live local of the type
-        // the API expects (`CONTEXT`'s 16-byte alignment is part of its Rust type).
+        // valid, `ContextFlags` is set before the call, and `ctx` points to a live local of the
+        // type and alignment the API expects (see `AlignedContext` for x86-64).
         unsafe {
             let h_thread = super::super::OwnedHandle(
                 OpenThread(THREAD_ALL_ACCESS, false, tid)
@@ -306,9 +306,9 @@ impl WindowsDebugger {
                     FissionError::debug(format!("Wow64SetThreadContext failed: {:?}", e))
                 })?;
             } else {
-                let mut ctx: CONTEXT = std::mem::zeroed();
+                let ctx = &mut AlignedContext(std::mem::zeroed()).0;
                 ctx.ContextFlags = CONTEXT_FLAGS(CONTEXT_ALL);
-                GetThreadContext(h_thread.0, &mut ctx).map_err(|e| {
+                GetThreadContext(h_thread.0, ctx).map_err(|e| {
                     FissionError::debug(format!("GetThreadContext failed: {:?}", e))
                 })?;
 
@@ -335,7 +335,7 @@ impl WindowsDebugger {
 
                 ctx.EFlags |= TRAP_FLAG as u32;
 
-                SetThreadContext(h_thread.0, &ctx).map_err(|e| {
+                SetThreadContext(h_thread.0, ctx).map_err(|e| {
                     FissionError::debug(format!("SetThreadContext failed: {:?}", e))
                 })?;
             }
