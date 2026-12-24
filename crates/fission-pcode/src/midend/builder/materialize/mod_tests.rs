@@ -7930,6 +7930,68 @@ fn ssa_admission_rejects_return_register_across_a_callother_in_an_arm() {
     );
 }
 
+/// An ordered user operation keeps every register, so the scalar SSA is exact
+/// across it: the return register stays in the plan.
+#[test]
+fn ssa_admits_return_register_across_an_ordered_userop_in_an_arm() {
+    let mut pcode = implicit_return_diamond(Vec::new());
+    pcode.blocks[1]
+        .ops
+        .insert(1, op(5, PcodeOpcode::CallOther, None, vec![constant(7)]));
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "{:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// In a function that also makes a call, a clobbered register live across an
+/// ordered user operation, and across no call, stays in the plan.
+#[test]
+fn ssa_admits_a_register_live_across_an_ordered_userop_and_no_call() {
+    let rcx = register(REGISTER_SPACE_ID, 8, 8);
+    let mut pcode = implicit_return_diamond_at(
+        8,
+        8,
+        vec![
+            op(4, PcodeOpcode::CallOther, None, vec![constant(7)]),
+            op(
+                5,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), constant(0x9100), rcx],
+            ),
+        ],
+    );
+    pcode.blocks[0]
+        .ops
+        .insert(0, op(6, PcodeOpcode::Call, None, vec![constant(0x9000)]));
+    pcode.blocks[0].ops[0].address = 0xff8;
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    let storage = SsaStorageKey {
+        space_id: REGISTER_SPACE_ID,
+        offset: 8,
+        size: 8,
+    };
+    assert!(
+        builder.ssa_emission.storages.contains(&storage),
+        "{:?}",
+        builder.ssa_emission.storages
+    );
+}
+
 fn ah_storage() -> SsaStorageKey {
     SsaStorageKey {
         space_id: REGISTER_SPACE_ID,

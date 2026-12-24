@@ -831,3 +831,11 @@ fn compared_with_the_existing_block_local_cse() {
     // trivially (0 == 0) once CSE stops rewriting in such blocks.
     assert_eq!(cse_contradicted.len(), contradicted_in_opaque);
 }
+
+/// A `ValueUserOp`'s name and inputs do not determine its value
+/// (`UseropClass::Value`: an SVE `.b` and `.d` add lift alike), so it is
+/// never numbered.
+#[test]
+fn value_user_operations_are_not_numbered() {
+    assert!(!is_numbered_opcode(PcodeOpcode::ValueUserOp));
+}

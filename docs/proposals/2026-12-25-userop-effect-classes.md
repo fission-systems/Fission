@@ -54,9 +54,9 @@ Generalized rule:
 
 ```text
 A user operation is classed per (processor family, name), from its spec uses:
-  Value:   output computed only from the p-code inputs; no memory, other
-           register or flag read or written; no control transfer;
-           deterministic (FP status flags ignored, as for plain float p-code).
+  Value:   computes its output and does nothing else; no memory, other
+           register or flag read or written; no control transfer (FP status
+           flags ignored, as for plain float p-code).
   Ordered: writes only its declared output and reads only its inputs; no flag
            or stack-pointer write; never transfers or exits control; may read
            or write memory, or order accesses.
@@ -66,10 +66,23 @@ clobbering registers or ending an argument/return scan skip it. Every other
 name is a call.
 ```
 
+A Value operation's p-code inputs do not always determine its value. The
+AArch64 SVE operations take neither the element size nor `/z` against `/m`
+predication as an input (the spec exports the same register for every
+arrangement), so `add z0.b, z0.b, z1.b` and the `.d` form lift to the same
+`SVE_add`. A `ValueUserOp` must therefore never be value-numbered, CSE'd or
+merged by its name and inputs; nothing does today. The printed names lose the
+same information as before this change.
+
 Because an Ordered operation no longer clobbers registers, a value can now be
 carried across one. A global is still memory, so two checks that counted only
 `CALL`/`CALLIND` as a possible global write also count an Ordered operation:
 a value stored to a global before it is read again after it, not forwarded.
+
+A structurer may replace an edge into a shared return block with `return X`.
+That guard relied on the operation counting as a call, so it names Ordered
+operations: without it a barrier, `UNLOCK` or cache write in the block was
+dropped from the output.
 
 ISA-agnostic check (ADR 0009):
 
@@ -84,12 +97,13 @@ Comparable coverage:
 - Synthetic invariant tests: `crates/fission-pcode/src/midend/tests/userop_classes.rs`,
   `crates/fission-sleigh/tests/integration/userop_classes.rs`.
 
-Lists (x86: 687 value, 27 ordered; AArch64: 235 value, 140 ordered) come from a
+Lists (x86: 687 value, 26 ordered; AArch64: 235 value, 140 ordered) come from a
 reading of the specs. Names whose spec use drops an input or the old
 destination, writes a register or flag the p-code does not declare, or that a
 `.cspec` drops as a `<callotherfixup>` no-op (`x87CheckPending`) are not
 listed. Also not listed: x86 `segment` (descriptor tables in 16-bit protected
-mode) and AArch64 `AT_*` (address translation writes `PAR_EL1`).
+mode), x86 `vstmxcsr_avx` (`VSTMXCSR` stores MXCSR, which its use does not
+pass) and AArch64 `AT_*` (address translation writes `PAR_EL1`).
 
 ## 4. Risk And Ownership Check
 

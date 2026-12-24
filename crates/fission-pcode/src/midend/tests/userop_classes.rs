@@ -748,3 +748,143 @@ fn a_locked_compare_exchange_is_unlocked_on_every_path() {
         assert_before_every_return(&code, "UNLOCK();");
     }
 }
+
+/// Two value operations with the same name and inputs may compute different
+/// values (an SVE `.b` and `.d` add lift alike), so each is performed.
+#[test]
+fn value_user_operations_with_the_same_inputs_are_not_merged() {
+    let sum = |output: Varnode| userop(9, Some(output), vec![x(4), x(5)]);
+    let body = [sum(x(2)), store(x(0), x(2)), sum(x(3)), store(x(1), x(3))];
+    let code = aarch64(&[(9, "SVE_add")], &body);
+    assert_eq!(lines_with(&code, "SVE_add(").len(), 2, "{code}");
+}
+
+const X86_32: &str = "x86:LE:32:default";
+const ESP: u64 = 0x10;
+const EBP: u64 = 0x14;
+
+/// One 32-bit x86 block of `body`, each op at the address of its instruction,
+/// with `LOCK` as userop 1.
+fn x86_32(body: &[(u64, Op)]) -> String {
+    let ops = body
+        .iter()
+        .zip(0u32..)
+        .map(|((address, (opcode, output, inputs)), seq)| PcodeOp {
+            seq_num: seq,
+            opcode: *opcode,
+            address: *address,
+            output: output.clone(),
+            inputs: inputs.clone(),
+            asm_mnemonic: None,
+        })
+        .collect();
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x40_1000,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let mut options = preview_options_for(CallingConvention::X86_32);
+    options.userops.insert(1, "LOCK".to_string());
+    options.userop_classes =
+        fission_sleigh::runtime::userop_classes(X86_32, &options.userops).into();
+    crate::midend::render_mechanical_preview(&func, "f", 0x40_1000, &options)
+        .expect("preview render")
+}
+
+fn store32(address: Varnode, value: Varnode) -> Op {
+    (PcodeOpcode::Store, None, vec![cst(3, 4), address, value])
+}
+
+/// `add esp, k`.
+fn add_esp(k: i64) -> Op {
+    add(reg(ESP, 4), reg(ESP, 4), cst(k, 4))
+}
+
+/// `sub esp, k`.
+fn sub_esp(k: i64) -> Op {
+    (
+        PcodeOpcode::IntSub,
+        Some(reg(ESP, 4)),
+        vec![reg(ESP, 4), cst(k, 4)],
+    )
+}
+
+/// `push value` at `address`.
+fn push32(address: u64, value: Varnode) -> [(u64, Op); 2] {
+    [
+        (address, sub_esp(4)),
+        (address, store32(reg(ESP, 4), value)),
+    ]
+}
+
+/// `call` at `address`: the return address stored, then the transfer.
+fn call32(address: u64) -> [(u64, Op); 2] {
+    [
+        (address, store32(reg(ESP, 4), cst((address + 5) as i64, 4))),
+        (address, (PcodeOpcode::Call, None, vec![cst(CALLEE, 4)])),
+    ]
+}
+
+fn ret32(address: u64) -> (u64, Op) {
+    (address, (PcodeOpcode::Return, None, vec![cst(0, 4)]))
+}
+
+/// `mov [esp], 17; mov [esp+4], 34; lock ...; call`.
+#[test]
+fn an_ordered_user_operation_keeps_x86_32_staged_stack_arguments() {
+    let mut body = vec![
+        (0x40_1000, store32(reg(ESP, 4), cst(17, 4))),
+        (0x40_1004, add(uniq(0x300, 4), reg(ESP, 4), cst(4, 4))),
+        (0x40_1004, store32(uniq(0x300, 4), cst(34, 4))),
+        (0x40_100c, userop(1, None, vec![])),
+    ];
+    body.extend(call32(0x40_100f));
+    body.push(ret32(0x40_1014));
+    let code = x86_32(&body);
+    assert_eq!(passed_arguments(&code), ["17", "34"], "{code}");
+}
+
+/// Arguments written into the incoming parameter slots before an indirect
+/// call: `push ebp; mov ebp, esp; sub esp, 8; mov [ebp+8], 17; mov
+/// [ebp+12], 34; lock ...; call eax`.
+#[test]
+fn an_ordered_user_operation_keeps_x86_32_restaged_arguments() {
+    let slot = |offset: i64, temporary: u64| add(uniq(temporary, 4), reg(EBP, 4), cst(offset, 4));
+    let mut body = push32(0x40_1000, reg(EBP, 4)).to_vec();
+    body.extend([
+        (
+            0x40_1001,
+            (PcodeOpcode::Copy, Some(reg(EBP, 4)), vec![reg(ESP, 4)]),
+        ),
+        (0x40_1003, sub_esp(8)),
+        (0x40_1006, slot(8, 0x300)),
+        (0x40_1006, store32(uniq(0x300, 4), cst(17, 4))),
+        (0x40_100d, slot(12, 0x304)),
+        (0x40_100d, store32(uniq(0x304, 4), cst(34, 4))),
+        (0x40_1014, userop(1, None, vec![])),
+        (0x40_1017, store32(reg(ESP, 4), cst(0x40_1019, 4))),
+        (0x40_1017, (PcodeOpcode::CallInd, None, vec![reg(RAX, 4)])),
+        ret32(0x40_1019),
+    ]);
+    let code = x86_32(&body);
+    assert!(code.contains("(17, 34)"), "{code}");
+}
+
+/// `push 34; mov [g], 1; push 17; call; lock ...; add esp, 8`: the store
+/// ends the run of pushes, and the cleanup past the operation says the call
+/// reads two slots.
+#[test]
+fn an_ordered_user_operation_keeps_the_x86_32_caller_cleanup() {
+    let mut body = push32(0x40_1000, cst(34, 4)).to_vec();
+    body.push((0x40_1002, store32(cst(0x40_2000, 4), cst(1, 4))));
+    body.extend(push32(0x40_100c, cst(17, 4)));
+    body.extend(call32(0x40_100e));
+    body.push((0x40_1013, userop(1, None, vec![])));
+    body.push((0x40_1016, add_esp(8)));
+    body.push(ret32(0x40_1019));
+    let code = x86_32(&body);
+    assert_eq!(passed_arguments(&code), ["17", "34"], "{code}");
+}

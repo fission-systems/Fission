@@ -2137,6 +2137,24 @@ mod tests {
         }
     }
 
+    /// An ordered user operation keeps every register, so a parameter copied
+    /// after it is still that parameter.
+    #[test]
+    fn an_entry_parameter_copy_after_an_ordered_userop_is_an_alias() {
+        let (rbx, rcx) = (reg(0x18, 8), reg(0x08, 8));
+        let func = pcode(vec![
+            op(0, PcodeOpcode::CallOther, None, vec![imm(7, 4)]),
+            op(1, PcodeOpcode::Copy, Some(rbx.clone()), vec![rcx]),
+        ]);
+        let namer = RegisterNamer::from_options(&x64_options());
+        let ordered =
+            std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]);
+        let aliases = collect_entry_register_param_aliases(&func, &namer, &ordered);
+        assert_eq!(aliases.get(&rbx.offset), Some(&0));
+        let unclassed = collect_entry_register_param_aliases(&func, &namer, &Default::default());
+        assert!(unclassed.is_empty());
+    }
+
     #[test]
     fn fixed_frame_rsp_coordinates_follow_balanced_adjustments_across_cfg() {
         let rsp = reg(0x20, 8);

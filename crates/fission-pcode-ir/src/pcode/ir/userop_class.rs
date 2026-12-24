@@ -13,10 +13,15 @@ use std::collections::HashMap;
 /// A class of user operation that is not a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UseropClass {
-    /// The output is computed from the p-code inputs alone: no memory, no
-    /// other register or flag, no control transfer, and the same inputs give
-    /// the same value (floating-point status flags aside, as for plain float
-    /// p-code).
+    /// The operation computes its output and does nothing else: no memory,
+    /// no other register or flag, no control transfer (floating-point status
+    /// flags aside, as for plain float p-code).
+    ///
+    /// Its p-code inputs do not always determine the value. The AArch64 SVE
+    /// operations take neither the element size nor `/z` against `/m`
+    /// predication as an input, so two instructions with the same name and
+    /// inputs may compute different values. A `ValueUserOp` must never be
+    /// value-numbered, shared or merged by its name and inputs.
     Value,
     /// Writes only its declared output and reads only its inputs: no other
     /// register, flag or stack pointer, and control always continues. It may
