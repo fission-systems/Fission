@@ -78,6 +78,9 @@ Desktop.ini
 !crates/fission-loader/fixtures/mz/hello_mz.exe
 # fission-fuzz run-time DLL loading fixture; built by crates/fission-fuzz/fixtures/src/build_winsnap.sh
 !crates/fission-fuzz/fixtures/winsnap_host.exe
+# FKB names test fixtures; the build commands are in fkb_windows_x86_64.c
+!crates/fission-cli/tests/fixtures/fkb_windows_x86_64.lib
+!crates/fission-cli/tests/fixtures/fkb_windows_x86_64.exe
 # Local sample corpora and scratch projects
 samples/
 # Script run outputs (result dirs, benchmarks, temp comparison runs)

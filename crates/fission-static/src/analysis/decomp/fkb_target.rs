@@ -46,12 +46,15 @@ fn detected_language(binary: &LoadedBinary) -> Option<String> {
 pub fn fkb_consumer_context(binary: &LoadedBinary) -> Option<ConsumerContext> {
     let inner = binary.inner();
     let note = elf_note_abi_tag(binary);
-    let os = if inner.format.trim().to_ascii_uppercase().starts_with("ELF") {
+    let format = inner.format.trim().to_ascii_uppercase();
+    let os = if format.starts_with("ELF") {
         elf_linux_os(
             inner.data.as_slice(),
             note,
             inner.symbol_version_names.values().map(String::as_str),
         )
+    } else if format.starts_with("PE") {
+        Some("windows")
     } else {
         None
     };
