@@ -683,6 +683,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#repeated-commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repeated commands
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2395,6 +2406,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#repeated-commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repeated commands
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2906,6 +2928,8 @@
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>&lt;SUBCOMMAND&gt;<span class="w"> </span>...
 </span></code></pre></div>
 <p><code>inventory</code> is intentionally separated from the normal <code>decomp</code> path so the human-facing surface does not keep growing with batch-only flags.</p>
+<h3 id="repeated-commands">Repeated commands<a class="headerlink" href="#repeated-commands" title="Permanent link">&para;</a></h3>
+<p>A command that asks what an earlier run already answered, about the same program with the same binary, configuration and resources, prints the earlier answer: discovery and the program-wide facts for every command, each <code>decomp</code> row, and the output of <code>xrefs</code> and <code>callgraph</code>. The answers live in <code>&lt;cache&gt;/analysis</code> (<code>FISSION_ANALYSIS_CACHE_DIR</code> moves them). <code>FISSION_BENCHMARK_NO_CACHE=1</code> and <code>--benchmark</code> turn the cache off, and so does any other <code>FISSION_*</code> override, <code>--resource-root</code> or <code>--signature-path</code>. <code>--verbose</code> reports what was reused. What is keyed, what is never kept and what a reused answer does not repeat: <a href="../ANALYSIS_CACHE/"><code>ANALYSIS_CACHE.md</code></a>.</p>
 <hr />
 <h2 id="runtime-resources">Runtime resources<a class="headerlink" href="#runtime-resources" title="Permanent link">&para;</a></h2>
 <p>FID databases, Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through <strong><code>fission_core::PATHS</code></strong> (<code>PathConfig::detect</code> in <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs"><code>crates/fission-core/src/core/path_config.rs</code></a>, with bundle-root probing in <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs"><code>resource_roots.rs</code></a>). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (<code>resources status</code> reports them as <code>embedded:signatures/...</code>), and FID databases are installed (below). A bundle root such as <strong><code>{bundle}/signatures/</code></strong> (<code>--resource-root</code>, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.</p>

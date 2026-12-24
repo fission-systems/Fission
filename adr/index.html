@@ -1991,6 +1991,10 @@
 <td><a href="0037-experimental-llvm-ir-output/">0037</a></td>
 <td>Experimental textual LLVM IR output target: syntax-only view of the final HIR tree, no libLLVM link, <code>llvm-as</code>/<code>opt -passes=verify</code> only as external oracles (Accepted 2026-12-21; experimental)</td>
 </tr>
+<tr>
+<td><a href="0039-persistent-analysis-cache/">0039</a></td>
+<td>Derived analysis results (discovery, no-return set, control-flow facts, <code>decomp</code> rows, <code>xrefs</code>/<code>callgraph</code> output) are kept between runs under a key covering the tool, its environment, the whole loaded program and the question; what a key cannot see turns the cache off, a measurement never reads it, the CLI host enables it, failure is a miss (Proposed 2026-12-21; default-on and a <code>--no-cache</code> flag are open for the owner)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>

@@ -2,1038 +2,1046 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://docs.fission-systems.dev/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/ANALYSIS_CACHE/</loc>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/BENCHMARK_DOCKER/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/BENCHMARK_FRESHBENCH/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/BENCHMARK_MICRO/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/BREAK_FISSION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/BUILD_PERFORMANCE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/CI_RELEASE_GATES/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/CLI/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/CLI_SURFACE_AUDIT/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/CRACKME_WORKFLOW/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/CRATE_FUZZING/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/DEPENDENCY_REDUCTION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/DISTRIBUTION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/EVALUATION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/FREE_CI_FIX/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/FREE_PR_REVIEW/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/ISSUE_PR_WORKFLOW/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/KB_ABLATION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/MALWARE_SAMPLE_POLICY/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/PERFORMANCE_BASELINE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/PROJECT_MAP/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/PR_BOT/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/QUALITY_METRICS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/RELEASE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/RELEASE_DOWNSTREAM/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/RESOURCES/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/REVIEW_POLICY/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/SECURITY_UNSAFE_LEDGER/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/SEMANTIC_FUZZ/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/SLEIGH_SPECS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/TELEMETRY/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/VERIFY_ORACLE_CALIBRATION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/VERIFY_REPLAY/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/VERSIONING/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/WORKSPACE_CATALOG/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/contributing/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0000-template/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0001-cli-first-external-surface/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0002-fission-pcode-canonical-semantics/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0003-fail-closed-loader-policy/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0004-die-as-detector-resource/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0005-ghidra-reference-boundary/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0006-decompiler-quality-change-gate/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0007-ai-overfit-and-validation-firewall/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0008-nir-substrate-and-owner-boundaries/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0009-isa-agnostic-semantic-rules/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0010-typed-program-metadata-substrate/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0011-hir-presentation-contract/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0012-midend-rename-and-crate-extraction/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0013-print-expr-vs-dual-layer-printer/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0014-dir-product-vs-prestructure-substrate/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0015-single-output-surface/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0016-ci-signal-integrity/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0017-ghidra-is-not-an-oracle/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0018-decbench-is-not-a-correctness-oracle/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0019-freshbench-is-the-benchmark/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0020-unified-evidence-contracts/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0021-dir-is-a-verification-tool/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0022-one-binary-embedded-resources/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0023-independent-proof-replay-shares-its-statement/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0024-studio-browser-workbench/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0025-debugger-transport-isa-session-layers/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0026-csmith-semantic-fuzzing-is-an-external-harness/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0027-library-sdk-over-the-embed-seam/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0028-presentation-crate-extraction/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0029-standard-crate-layout/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0030-constant-pool-resolution-contract/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0031-stack-and-frame-value-model-for-bytecode-languages/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0032-repository-layout-and-ownership-boundaries/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0033-flirt-signatures-from-user-paths/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0034-formal-verification-of-core-algorithms/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0035-ssa-analyses-crate-extraction/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0036-extended-pcode-operations/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0037-experimental-llvm-ir-output/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/adr/0039-persistent-analysis-cache/</loc>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/CALL_PROVENANCE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/CROSS_ARCHITECTURE_QUALIFICATION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/DECOMPILER_ACTIONS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/DIAGRAMS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/DYNAMIC_ANALYSIS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/EMULATOR_HLE_COVERAGE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/FID_GDT/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/FORMAL_VERIFICATION/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/GHIDRA_PARITY_GAP_AUDIT/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/LINUX_ELF_DYNAMIC_LOADING/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/LINUX_GUEST_TASKS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/LOADER_FORMAT_COVERAGE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/PACKED_BINARIES/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/PHASES/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/RADARE2_FORMAT_PARITY/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/SOLVER_CONFORMANCE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/TTD_CAPABILITY_CONTRACT/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/architecture/XREF_INDEX/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/assets/demo/remotion/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-04-arch-isolation-scan/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-04-benchmark-smell-scan/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-04-metric-gaming/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-04-nir-boundary-scan/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-04-regression-replay/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-10-decompiler-problem-inventory/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-10-isa-semantic-debt-inventory/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-25-fission-ghidra-gap-investigation/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-07-25-ghidra-vs-fission-unimplemented/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-11-22-cli-capability-gaps/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-12-16-jump-table-facts-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.2/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.3/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.4/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.5/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.6/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.7/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.8/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.1.9/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.2.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.2.1/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.2.2/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.2.3/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.3.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.4.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.5.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.6.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.7.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v0.8.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v1.0.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v1.1.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/v1.2.0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260421_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260422_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260423_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260424_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260425_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260426_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260428_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260429_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260430_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260501_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260502_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260503_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/20260506_Changelog/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/changelog/Legacy/CHANGELOG/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/contributing/FIELD_GUIDE_AND_PLAYBOOKS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/contributing/HEAVY_WORK/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/contributing/LABELS/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/contributing/TROUBLESHOOTING/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/onboarding/ADDING_A_LOADER_TEST/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/onboarding/DEBUGGING_A_DECOMP_FAILURE/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/onboarding/FIRST_30_MINUTES/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/plans/emulator-jit-only-roadmap/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/plans/emulator-reference-conformance/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/plans/native-jit-emulator/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/plans/sleigh-spec-oracles-without-a-native-runner/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/project/dir-verification/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/project/emulator-jit-followups/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/project/emulator-jit-origins/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/project/migration-milestones-and-contracts/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/project/performance-and-determinism/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/project/pipeline-architecture/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/project/type-facts-and-parity/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-07-10-cmov-tail-block-skip/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-07-26-heritage-memory-promotion-and-cover-coalescing/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-08-05-memory-ssa-stack-pointer-recognition-fix/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-08-17-ast-stage-copy-propagation/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-10-26-agent-first-cli-contract/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-10-29-pcode-crate-split/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-11-23-csic-p1-counterfactual-runner/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-11-23-wbcq-p3-evaluation/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-02-definition-scoped-binding-types/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-02-lean-proof-obligations-m0/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-03-lean-independent-replay/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-03-solver-query-corpus/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-agent-plugin-and-mcp/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-a-stack-observation/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-b-dynamic-byte-addresses/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-b-loop-entry-address/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-b-noreturn-stubs/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-fission-fuzz/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-ground-truth-traps-and-abi-carriers/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-shared-caller-contract-for-verify/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-tls-segment-load-ownership/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-verify-dense-dispatch-contract/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-05-binary-static-checks/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-05-hoisted-jump-table-recovery/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-05-register-named-variable-webs/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-06-family-b-value-carriers/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-06-mutation-comparable-evidence/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-06-verifier-machine-exception-contract/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-08-independent-lift-oracle-for-verify/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-10-solver-z3-performance/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-14-partial-register-entry-parameter-liveness/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-14-signed-constant-displacements/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-15-multi-arch-abi-and-partial-register/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-15-x86-32-call-argument-global-snapshot/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-15-x87-physical-stack-decompiler-contract/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-16-transitive-callee-pointer-summaries/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-16-x87-stack-fault-fold/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-19-caller-unobserved-return-void/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-19-callotherfixup-identity-copy-noop/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-19-fcs-p0a-formal-spec/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-19-independent-float-entry-param-promotion/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-19-normalize-ordered-zero-short-circuit/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-32-bit-cspec-stack-arguments/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-abi-register-facts-for-normalize/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-mips-jr-computed-mode-mask/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-namer-stack-and-frame-pointers/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-normalize-abi-name-lists/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-pc-relative-tail-jump/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-plan-1-review-fixes/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-x86-gated-narrow-sites/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-22-float-entry-values-from-the-builder/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-22-undefined-carrier-reads/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/reports/2026-10-05-ssa-value-emission/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/reports/2026-12-16-normalize-rewrite-rule-proofs/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/roadmap/1.0-criteria/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/roadmap/ENGINEERING_IMPROVEMENT/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/roadmap/RUST_DECOMPILER_ROADMAP/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/security/ARTIFACT_DESERIALIZATION_POLICY/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/security/HOST_FILE_AND_OUTPUT_POLICY/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-16-python-output/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-16-studio-debugger/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-17-rust-resource-packers/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-21-fvi16-pcode-conformance/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-21-multi-arch-no-x86-fallback-decompiler/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-21-verify-sample-coverage/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-22-ci-runner-contention/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-16-python-output-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-16-studio-debugger-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-17-rust-resource-packers-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-21-fvi16-pcode-conformance-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-21-multi-arch-x86-parity-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-21-verify-sample-coverage-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-22-ci-runner-contention-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-22-fvi17-pcode-control-flow-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-22-fvi18-symbolic-execution-fixes-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-22-fvi18-symbolic-execution-proof-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-22-fvi19-snapshot-fixes-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-22-fvi19-snapshot-proof-design/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-11-24-dev-infra-baseline/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-02-emulator-jit-vs-interpreter/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-callother-reference-audit/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-concrete-capability-audit/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-symbolic-abstract-capability-audit/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-17-pcode-plus-userop-audit/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-fvi-00-formal-audit/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-fvi-00-solver-rewrites/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-o0-differential-triage/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-pcode-plus-p0-1e-userop-oracle-ledger/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-pcode-plus-p0-2a-unanswered-userop-policy/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-pcode-plus-p0-3a-backend-capability-contracts/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-pcode-plus-p0-3b-concrete-capability-column/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-18-pcode-plus-p0-3c-dropped-symbolic-dependency-measurement/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/2026-12-20-hpea-image-mapping-baseline/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/loader-coverage-2026-12-15/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/loader-support-matrix-2026-12-02/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/multi-arch-parity/</loc>
-         <lastmod>2026-12-23</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
 </urlset>

@@ -1930,6 +1930,10 @@ claims are measured off it: the Azure VM (<code>fission-vm</code>) or a GitHub r
 <p>Checked on 2026-12-15 against the v1.1.0 release binary
 (<code>decomp crates/fission-sleigh/fixtures/a64_csel_select.so --all --benchmark</code>):
 the report reads that output as is. That run is a format check, not a baseline.</p>
+<p><code>--benchmark</code> turns the persistent analysis cache off
+(<a href="../ANALYSIS_CACHE/">ANALYSIS_CACHE.md</a>). A comparison that runs a command
+without it sets <code>FISSION_BENCHMARK_NO_CACHE=1</code> on both sides: otherwise every
+run after the first times a lookup, not the analysis.</p>
 <p>Record next to the numbers: both commits and binary hashes, the input set,
 the machine (CPU, cores, RAM), the worker count (<code>_meta.worker_count</code>) and the
 load average at the start of each run.</p>
