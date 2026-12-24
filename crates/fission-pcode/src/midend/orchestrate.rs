@@ -409,7 +409,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     }
     debug_log("normalize_start");
     let normalize_start = Instant::now();
-    let normalize_context = NormalizeContext::new(
+    let mut normalize_context = NormalizeContext::new(
         GlobalSymbolContext {
             names: options.global_names.clone(),
             sizes: options.global_sizes.clone(),
@@ -424,6 +424,9 @@ fn render_mlil_preview_with_binary_and_context_output(
         },
         builder.lsda_landing_pad_labels(),
     );
+    // A body FCS nested can put two tests of one global into one nest.
+    normalize_context.calls_change_storage =
+        builder.block_layout == fission_midend_structuring::cleanup::BlockLayout::Decided;
     // Stage: midend-normalize (owner crate). `hir` is a real `PreHirFunction`
     // here (builder's native output) -- kept named `hir` through this
     // function for minimal diff, but its type is PreHIR until the explicit
