@@ -56,6 +56,17 @@ Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph,
 /// them.
 const DECOMP_TELEMETRY_FIELDS: &[&str] = &["preview_build_stats", "preview_hint_stats"];
 
+/// What `decompile` leaves out unless the call asks for `details`: the
+/// telemetry, and the per-variable and per-line metadata. The latter two were
+/// two thirds of the tokens of twelve responses measured on a static x86-64
+/// binary, and reading the C does not need them.
+const DECOMP_DEFAULT_DROPPED_FIELDS: &[&str] = &[
+    "preview_build_stats",
+    "preview_hint_stats",
+    "variables",
+    "line_mappings",
+];
+
 mod tools;
 use tools::*;
 
@@ -329,6 +340,8 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
                 }
             }
             push_string(&mut argv, &args, "lang", "lang")?;
+            // Shapes the result, not the command: see `dropped_item_fields`.
+            args.flag("details")?;
             if let Some(timeout) = args.integer("timeout_ms")? {
                 argv.push(flag("timeout-ms", timeout));
             }
@@ -796,13 +809,20 @@ impl ToolRunner for FissionTools {
         Some(Value::Object(envelope))
     }
 
-    /// Only `decompile` is touched, and only to drop the telemetry fields;
-    /// every other result is the CLI's stdout.
-    fn dropped_item_fields(&self, tool: &str) -> &'static [&'static str] {
-        if tool == "decompile" {
+    /// Only `decompile` is touched, and only to drop fields: the telemetry
+    /// always, the metadata unless `details` is true. Every other result is
+    /// the CLI's stdout.
+    fn dropped_item_fields(
+        &self,
+        tool: &str,
+        arguments: &Map<String, Value>,
+    ) -> &'static [&'static str] {
+        if tool != "decompile" {
+            &[]
+        } else if arguments.get("details").and_then(Value::as_bool) == Some(true) {
             DECOMP_TELEMETRY_FIELDS
         } else {
-            &[]
+            DECOMP_DEFAULT_DROPPED_FIELDS
         }
     }
 
