@@ -1281,6 +1281,28 @@ fn a_bounded_switch_closes_over_its_cases() {
     assert!(walk.may_return);
 }
 
+/// The reader stops at the first entry outside the function and keeps those
+/// before it, so the cases after it are code nothing here reaches.
+#[test]
+fn a_table_cut_short_does_not_close_the_switch() {
+    // [`SWITCH`] with the default ahead of the cases, and a third entry that
+    // leads out of the section.
+    let mut code = SWITCH.to_vec();
+    code[4] = 0x09;
+    let binary = x86_binary_with_table(&[(0, &code)], &[15, 16, 0x1800, 18]);
+    let cut_short = Extent::Open(OpenReason::CodePastGap);
+    assert_eq!(compute_first(&binary).extent, cut_short);
+    // A sweep would take a dropped case for a function of its own.
+    assert_eq!(compute_text(&binary, &[0], &[17])[&0].extent, cut_short);
+}
+
+#[test]
+fn a_switch_before_a_firm_start_closes() {
+    let binary = x86_binary_with_table(&[(0, SWITCH), (32, &[0xc3])], &CASES);
+    let walks = compute_text(&binary, &[0, 32], &[]);
+    assert_eq!(walks[&0].extent, closed(19));
+}
+
 /// A table's targets are jumped to like any other, so an inferred start among
 /// them bounds nothing.
 #[test]

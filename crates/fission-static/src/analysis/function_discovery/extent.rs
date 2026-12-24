@@ -163,6 +163,7 @@ pub(super) fn walk_extent(
         no_return,
         dispatches,
         indirect: false,
+        followed_table: false,
         instructions: BTreeMap::new(),
         pending: vec![entry],
         after_padding: Vec::new(),
@@ -238,6 +239,8 @@ struct Walker<'a> {
     dispatches: Option<&'a FunctionDispatches>,
     /// Whether an indirect jump was met.
     indirect: bool,
+    /// Whether the targets of a resolved dispatch were followed.
+    followed_table: bool,
     /// Start to end of each instruction read.
     instructions: BTreeMap<u64, u64>,
     /// Branch destinations still to follow.
@@ -588,6 +591,7 @@ impl<'a> Walker<'a> {
                     .iter()
                     .map(|&target| normalize_target(self.cx.binary, target))
                     .collect();
+                self.followed_table = true;
                 return self.jump_to(&targets, at, next, conditional);
             }
             // A virtual or callback tail call.
@@ -678,11 +682,27 @@ impl<'a> Walker<'a> {
             .is_some_and(|wall| wall < bound && (end > wall || reaches_past(wall)))
         {
             Extent::Open(OpenReason::ReachesInferredStart)
-        } else if reaches_past(end) {
+        } else if reaches_past(end) || self.may_have_dropped_a_case(end) {
             Extent::Open(OpenReason::CodePastGap)
         } else {
             Extent::Closed { end }
         }
+    }
+
+    /// Whether a followed table may have led to only some of its cases: the
+    /// reader stops at the first entry outside the function (a cold case
+    /// ahead of it, say) and keeps those before. So only padding may lie
+    /// between the end and the next firm start. A scan-inferred start there
+    /// explains nothing, as it may be a dropped case.
+    fn may_have_dropped_a_case(&self, end: u64) -> bool {
+        if !self.followed_table {
+            return false;
+        }
+        let limit = self.first_firm.or_else(|| {
+            let section = self.cx.binary.executable_section_containing(self.entry)?;
+            Some(section.virtual_address.saturating_add(section.virtual_size))
+        });
+        !limit.is_some_and(|limit| self.is_padding(end, limit))
     }
 
     /// Where the function ends: the block at the entry, each next one that
