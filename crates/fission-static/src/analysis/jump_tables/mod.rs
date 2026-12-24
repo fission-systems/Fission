@@ -207,6 +207,8 @@ fn compute(binary: &LoadedBinary, record: bool) -> (JumpTableScan, Option<Instru
             }
         };
         let mut result = lift(&memory_context).ok()?;
+        // Whether `result` decodes every target found so far.
+        let mut decodes_every_target = true;
         // The decompiler's decode/analyse fixed point, for the same reason: a
         // computed jump's cases are not reachable until its table is read, and
         // a table inside a case is not visible until the outer one is wired.
@@ -243,14 +245,18 @@ fn compute(binary: &LoadedBinary, record: bool) -> (JumpTableScan, Option<Instru
             memory_context.additional_decode_entries.extend(fresh);
             match lift(&memory_context) {
                 Ok(next) => result = next,
-                Err(_) => break,
+                Err(_) => {
+                    decodes_every_target = false;
+                    break;
+                }
             }
         }
         // Facts that came from outside the dispatch block held for a CFG that
-        // was still missing edges; drop the ones the complete CFG disagrees with.
+        // was still missing edges; drop the ones the complete CFG disagrees
+        // with, and all of them when a round failed and there is none.
         if !cfg_dependent.is_empty() {
             confirm_cfg_dependent_dispatches(
-                Some(&result.function),
+                decodes_every_target.then_some(&result.function),
                 &mut edges,
                 &cfg_dependent,
                 decode_address,
