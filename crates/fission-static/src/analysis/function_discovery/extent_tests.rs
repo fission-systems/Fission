@@ -303,6 +303,44 @@ fn code_in_a_gap_is_not_bridged() {
     assert!(walk.may_return);
 }
 
+/// A tail no path reaches that jumps back into the body belongs to the
+/// function: what is left after a call that does not return, say.
+#[test]
+fn a_tail_that_jumps_back_into_the_body_is_open() {
+    // xor eax,eax; test edi,edi; jne 7; ret; call 256; jmp 2
+    let code: &[u8] = &[
+        0x31, 0xc0, 0x85, 0xff, 0x75, 0x01, 0xc3, 0xe8, 0xf4, 0x00, 0x00, 0x00, 0xeb, 0xf4,
+    ];
+    let walk = walk_text(&x86_binary(&[(0, code)]), &[], &[], &[256]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::OwnCodePastEnd));
+    // ret -- jmp 0: a jump to the entry is another function's tail call
+    let walk = walk_of(&[(0, &[0xc3, 0xeb, 0xfd])], &[], &[]);
+    assert_eq!(walk.extent, closed(1));
+}
+
+/// Only the unwind tables lead to a landing pad. The call it makes to resume
+/// the unwinder says it follows the function it belongs to, unless a return
+/// comes first.
+#[test]
+fn a_landing_pad_past_the_end_is_open() {
+    let open = Extent::Open(OpenReason::OwnCodePastEnd);
+    // ret -- mov rbx,rax; call 16 -- and `ret` in place of the mov
+    let pad: &[u8] = &[0xc3, 0x48, 0x89, 0xc3, 0xe8, 0x07, 0x00, 0x00, 0x00];
+    let after_a_return: &[u8] = &[0xc3, 0xc3, 0xe8, 0x09, 0x00, 0x00, 0x00];
+    for (code, slot, extent) in [
+        (pad, "libgcc_s.so.1!_Unwind_Resume", open),
+        (pad, "libc.so.6!puts", closed(1)),
+        (after_a_return, "libgcc_s.so.1!_Unwind_Resume", closed(1)),
+    ] {
+        // 16: jmp [rip+0xfea], whose slot is at 4096, in .data
+        let thunk: &[u8] = &[0xff, 0x25, 0xea, 0x0f, 0x00, 0x00];
+        let mut binary = x86_binary_with_data(&[(0, code), (16, thunk)], &[]);
+        binary.iat_symbols.insert(0x40_2000, slot.to_string());
+        let walk = walk_text(&binary, &[], &[], &[]);
+        assert_eq!(walk.extent, extent, "{code:x?} {slot}");
+    }
+}
+
 #[test]
 fn a_jump_to_a_start_is_a_tail_call() {
     let walk = walk_of(&[(0, &[0xeb, 0x10]), (18, &[0xc3])], &[18], &[]);

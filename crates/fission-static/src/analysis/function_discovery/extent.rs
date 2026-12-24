@@ -13,6 +13,7 @@
 
 mod isa;
 mod propagate;
+mod trailer;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -173,6 +174,8 @@ pub(super) enum OpenReason {
     FallsIntoLiteralPool,
     /// Code the walk read lies past a gap nothing explains.
     CodePastGap,
+    /// Code right past the end is the function's own, though no path reads it.
+    OwnCodePastEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +301,15 @@ pub(super) fn walk_extent(
         blocks,
         extent,
     }
+}
+
+/// Where a jump goes.
+enum Destinations {
+    /// Where its encoding or its p-code says, which may be nowhere.
+    Known(Vec<u64>),
+    Indirect,
+    /// It does not lift.
+    Unread,
 }
 
 /// The state of one walk.
@@ -620,6 +632,38 @@ impl<'a> Walker<'a> {
             .then_some(at)
     }
 
+    /// Where the jump at `at` goes. A jump through memory reports its slot as
+    /// the decoded target (`jmp [rip+x]`, `ldr pc, [pc]`), so the p-code says
+    /// where a jump goes -- except a conditional one that cannot load its
+    /// destination, and one the encoding says is direct.
+    fn destinations(
+        &self,
+        instruction: &SweptInstruction,
+        at: u64,
+        conditional: bool,
+    ) -> Destinations {
+        let direct = (conditional && !self.isa.predication)
+            || self
+                .window(at)
+                .and_then(<[u8]>::first)
+                .is_some_and(|&byte| self.isa.direct_jumps.includes(byte));
+        if let Some(target) = instruction.direct_target.filter(|_| direct) {
+            return Destinations::Known(vec![normalize_target(self.cx.binary, target)]);
+        }
+        let Some(ops) = self.lift(at) else {
+            return Destinations::Unread;
+        };
+        if ops.iter().any(|op| op.opcode == PcodeOpcode::BranchInd) {
+            return Destinations::Indirect;
+        }
+        Destinations::Known(
+            ops.iter()
+                .filter(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
+                .filter_map(|op| self.destination(op))
+                .collect(),
+        )
+    }
+
     /// Take a jump. Returns whether the path goes on to `next`.
     fn jump(
         &mut self,
@@ -629,29 +673,12 @@ impl<'a> Walker<'a> {
         in_it_block: bool,
     ) -> bool {
         let conditional = instruction.flow_kind == DecodedFlowKind::ConditionalJump || in_it_block;
-        // A jump through memory reports its slot as the decoded target
-        // (`jmp [rip+x]`, `ldr pc, [pc]`), so the p-code says where a jump
-        // goes -- except a conditional one that cannot load its destination,
-        // and one the encoding says is direct.
-        let direct = (conditional && !self.isa.predication)
-            || self
-                .window(at)
-                .and_then(<[u8]>::first)
-                .is_some_and(|&byte| self.isa.direct_jumps.includes(byte));
-        let targets: Vec<u64> = match instruction.direct_target {
-            Some(target) if direct => vec![normalize_target(self.cx.binary, target)],
-            _ => {
-                let Some(ops) = self.lift(at) else {
-                    self.open(OpenReason::DecodeFailure);
-                    return false;
-                };
-                if ops.iter().any(|op| op.opcode == PcodeOpcode::BranchInd) {
-                    return self.indirect_jump(at, next, conditional);
-                }
-                ops.iter()
-                    .filter(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
-                    .filter_map(|op| self.destination(op))
-                    .collect()
+        let targets = match self.destinations(instruction, at, conditional) {
+            Destinations::Known(targets) => targets,
+            Destinations::Indirect => return self.indirect_jump(at, next, conditional),
+            Destinations::Unread => {
+                self.open(OpenReason::DecodeFailure);
+                return false;
             }
         };
         // No target is no explanation either: the jump goes somewhere.
@@ -752,7 +779,7 @@ impl<'a> Walker<'a> {
     /// it: when the end, or code read short of that start, lies past an
     /// inferred one, it is open, since that one may be wrong. Nor is it closed
     /// with code still past the end: a gap nothing explains never shortens a
-    /// function.
+    /// function, and neither does code of its own that no path read.
     fn bounded_extent(&self, blocks: &[(u64, u64)]) -> Extent {
         let bound = self.first_firm.unwrap_or(u64::MAX);
         let end = self.closed_end(blocks, bound);
@@ -769,6 +796,8 @@ impl<'a> Walker<'a> {
             Extent::Open(OpenReason::ReachesInferredStart)
         } else if reaches_past(end) || self.may_have_dropped_a_case(end) {
             Extent::Open(OpenReason::CodePastGap)
+        } else if self.own_code_follows(end) {
+            Extent::Open(OpenReason::OwnCodePastEnd)
         } else {
             Extent::Closed { end }
         }

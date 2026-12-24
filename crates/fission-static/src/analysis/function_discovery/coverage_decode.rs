@@ -24,6 +24,7 @@ use fission_sleigh::runtime::{
 };
 
 use super::targets::normalize_target;
+use crate::analysis::control_flow_facts::resolve_call_target_name_direct;
 
 pub(super) const COVERAGE_WINDOW_BYTES: usize = 15;
 
@@ -646,6 +647,31 @@ impl DecodeCache {
             .is_some_and(|(slot, _)| super::targets::is_target_no_return(binary, slot));
         probe.lock_verdicts().insert(target, verdict);
         verdict
+    }
+
+    /// Whether a call to `target` reaches a name `wanted` accepts: that of the
+    /// function or import slot there or, when `target` may be a thunk, of the
+    /// slot it jumps through.
+    pub(super) fn call_reaches(
+        &self,
+        binary: &fission_loader::LoadedBinary,
+        frontend: &RuntimeSleighFrontend,
+        target: u64,
+        may_be_thunk: bool,
+        wanted: impl Fn(&str) -> bool,
+    ) -> bool {
+        let named = |address| {
+            resolve_call_target_name_direct(binary, address).is_some_and(|(name, _)| wanted(&name))
+        };
+        named(target)
+            || self
+                .thunk_probe
+                .as_ref()
+                .filter(|_| may_be_thunk)
+                .and_then(|probe| {
+                    super::targets::import_thunk_slot(binary, frontend, &probe.abi, target, self)
+                })
+                .is_some_and(|(slot, _)| named(slot))
     }
 
     /// This cache, able to recognize a no-return import thunk under `abi` at
