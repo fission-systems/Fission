@@ -1,11 +1,14 @@
 use crate::rust_sleigh::bounds::{clamp_to_available_execution, next_function_distance};
-use crate::rust_sleigh::decode::{decode_rust_sleigh_pcode, pcode_op_count};
+use crate::rust_sleigh::decode::{
+    decode_rust_sleigh_pcode, decode_rust_sleigh_pcode_without_userops, pcode_op_count,
+};
 use crate::rust_sleigh::probe::probe_wrapper_contraction;
 use crate::rust_sleigh::render_finish::{
     finish_rust_sleigh_render, should_retry_with_strict_indirect_stop,
 };
 use crate::rust_sleigh::{
-    RustSleighDecompileConfig, RustSleighDecompileResult, RustSleighPipelineEvidence,
+    IncompleteLift, RustSleighDecompileConfig, RustSleighDecompileResult,
+    RustSleighPipelineEvidence,
 };
 use fission_core::cancellation::{
     CancellationReason, CancellationToken, check_current_cancellation, current_cancellation_token,
@@ -47,8 +50,38 @@ fn check_pipeline_cancellation(stage: &str, timeout_ms: Option<u64>) -> Result<(
         .map_err(|reason| format_cancellation_error(reason, stage, timeout_ms))
 }
 
+/// Head the output with what it leaves out, and record it on the result.
+fn mark_incomplete(
+    result: &mut RustSleighDecompileResult,
+    incomplete: IncompleteLift,
+    config: &RustSleighDecompileConfig,
+) {
+    let warning = incomplete.warning_comment(config.output_language);
+    result.code.insert_str(0, &warning);
+    if let Some(output) = result.render_output.as_mut() {
+        output.code.insert_str(0, &warning);
+        for mapping in &mut output.line_mappings {
+            mapping.line_number += 1;
+        }
+    }
+    result.evidence.incomplete_lift = Some(incomplete.clone());
+    result.incomplete_lift = Some(incomplete);
+}
+
+/// Whether `first` holds an instruction `second` does not.
+fn drops_instructions(first: &crate::PcodeFunction, second: &crate::PcodeFunction) -> bool {
+    let addresses = |pcode: &crate::PcodeFunction| {
+        pcode
+            .blocks
+            .iter()
+            .flat_map(|block| block.ops.iter().map(|op| op.address))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    !addresses(first).is_subset(&addresses(second))
+}
+
 /// How many bytes and instructions to decode for the function at
-/// `entry_address`.
+/// `entry_address`, and what a byte limit leaves out of it.
 fn decode_bounds(
     binary: &LoadedBinary,
     entry_address: u64,
@@ -56,7 +89,7 @@ fn decode_bounds(
     config: &RustSleighDecompileConfig,
     max_function_size: Option<u32>,
     max_instructions: Option<u32>,
-) -> (usize, usize) {
+) -> (usize, usize, Option<IncompleteLift>) {
     // Absent a caller-supplied limit the limit is the *cap*, not the default
     // size. `default_decode_bytes` answers "how much to read when the
     // function's size is unknown" (that is `fallback_default_bytes`, below);
@@ -84,6 +117,8 @@ fn decode_bounds(
     }
     .max(1);
     let max_bytes = clamp_to_available_execution(binary, entry_address, max_bytes);
+    let cut = (function_size > max_bytes_limit)
+        .then(|| IncompleteLift::byte_limit(function_size, max_bytes_limit));
 
     let default_instruction_limit = if config.continue_past_indirect_branch {
         config
@@ -98,7 +133,7 @@ fn decode_bounds(
         .max(1)
         .min(config.instruction_budget_cap.max(1));
 
-    (max_bytes, instruction_limit)
+    (max_bytes, instruction_limit, cut)
 }
 
 /// A function as the decompiler lifts it, before any normalization.
@@ -108,6 +143,8 @@ pub struct LiftedFunction {
     pub pcode: crate::PcodeFunction,
     /// Decoder context at the entry; `None` is the language's default.
     pub context_override: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// What `pcode` leaves out of the function.
+    pub incomplete: Option<IncompleteLift>,
 }
 
 /// Lift the function containing `address` exactly as a default decompile would,
@@ -121,9 +158,9 @@ pub fn lift_function_pcode(binary: &LoadedBinary, address: u64) -> Result<Lifted
         .function_at(entry_address)
         .map(|f| usize::try_from(f.size).unwrap_or(0))
         .unwrap_or(0);
-    let (max_bytes, instruction_limit) =
+    let (max_bytes, instruction_limit, cut) =
         decode_bounds(binary, entry_address, function_size, &config, None, None);
-    let pcode = crate::rust_sleigh::decode_rust_sleigh_pcode(
+    let (pcode, diag) = decode_rust_sleigh_pcode_without_userops(
         binary,
         "lifted_function",
         entry_address,
@@ -131,11 +168,14 @@ pub fn lift_function_pcode(binary: &LoadedBinary, address: u64) -> Result<Lifted
         instruction_limit,
         config.continue_past_indirect_branch,
         config.retry_on_decode_error,
-    )?;
+        None,
+    )
+    .map_err(|failure| failure.message)?;
     Ok(LiftedFunction {
         entry_address,
         pcode,
         context_override: crate::rust_sleigh::decode::entry_context_override(binary, entry_address),
+        incomplete: diag.incomplete.or(cut),
     })
 }
 
@@ -199,7 +239,7 @@ pub fn decompile_with_rust_sleigh_with_facts(
         .map(|f| usize::try_from(f.size).unwrap_or(0))
         .unwrap_or(0);
 
-    let (max_bytes, instruction_limit) = decode_bounds(
+    let (max_bytes, instruction_limit, cut) = decode_bounds(
         binary,
         entry_address,
         function_size,
@@ -265,6 +305,8 @@ pub fn decompile_with_rust_sleigh_with_facts(
         .pipeline_stage_status
         .insert("decode".into(), "ok".into());
 
+    let incomplete = diag.incomplete.clone().or_else(|| cut.clone());
+
     match finish_rust_sleigh_render(
         binary,
         facts,
@@ -275,9 +317,12 @@ pub fn decompile_with_rust_sleigh_with_facts(
         userops.clone(),
         &mut evidence,
     ) {
-        Ok(result) => {
+        Ok(mut result) => {
             check_pipeline_cancellation("after_nir_render", stage_timeout)?;
             check_work_budget()?;
+            if let Some(incomplete) = incomplete {
+                mark_incomplete(&mut result, incomplete, config);
+            }
             Ok(result)
         }
         Err(err)
@@ -328,7 +373,11 @@ pub fn decompile_with_rust_sleigh_with_facts(
                 .pipeline_stage_status
                 .insert("decode_strict_retry".into(), "ok".into());
 
-            let retried = finish_rust_sleigh_render(
+            let incomplete = diag2.incomplete.clone().or(incomplete).or_else(|| {
+                drops_instructions(&pcode, &strict_pcode)
+                    .then(IncompleteLift::indirect_branches_not_followed)
+            });
+            let mut retried = finish_rust_sleigh_render(
                 binary,
                 facts,
                 entry_address,
@@ -339,6 +388,9 @@ pub fn decompile_with_rust_sleigh_with_facts(
                 &mut evidence,
             );
             check_work_budget()?;
+            if let (Ok(result), Some(incomplete)) = (retried.as_mut(), incomplete) {
+                mark_incomplete(result, incomplete, config);
+            }
             retried
         }
         Err(err) => {

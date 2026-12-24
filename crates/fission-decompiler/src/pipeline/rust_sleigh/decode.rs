@@ -1,6 +1,10 @@
+use super::incomplete::{IncompleteLift, LiftFailure};
 use crate::{PcodeFunction, Varnode};
 use fission_loader::loader::LoadedBinary;
-use fission_sleigh::runtime::{DecodeContract, DecodeMemoryContext, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{
+    DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedPcodeFunction, FunctionLiftError,
+    RuntimeSleighFrontend,
+};
 use fission_static::analysis::control_flow_facts::decode_memory_context_for;
 use fission_static::analysis::function_discovery::{
     decided_low_bit_mode, decode_context_for_address,
@@ -18,6 +22,8 @@ pub(crate) struct DecodeDiag {
     /// path reached its end, or the instruction limit or an indirect branch
     /// cut it short.
     pub lift_stop: Option<fission_sleigh::runtime::DecodeStopReason>,
+    /// What the returned p-code leaves out of the function, when anything.
+    pub incomplete: Option<IncompleteLift>,
 }
 
 #[derive(Debug)]
@@ -37,6 +43,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 template_source_counts: Default::default(),
                 single_pass_instructions: None,
                 lift_stop: None,
+                incomplete: None,
             },
         }),
         Err(fission_core::cancellation::CancellationReason::Cancelled) => Err(DecodeFailure {
@@ -47,6 +54,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 template_source_counts: Default::default(),
                 single_pass_instructions: None,
                 lift_stop: None,
+                incomplete: None,
             },
         }),
     }
@@ -67,17 +75,18 @@ fn try_record_direct_call_targets(
     Ok(())
 }
 
-fn extract_safe_bytes_from_decode_error(err: &str, func_addr: u64) -> Option<usize> {
-    let marker = "decode failed at 0x";
-    let idx = err.find(marker)?;
-    let hex_start = idx + marker.len();
-    let hex_end = err[hex_start..]
-        .find(|c: char| !c.is_ascii_hexdigit())
-        .map(|i| hex_start + i)
-        .unwrap_or(err.len());
-    let fail_addr = u64::from_str_radix(&err[hex_start..hex_end], 16).ok()?;
-    let safe = fail_addr.checked_sub(func_addr)? as usize;
-    if safe == 0 { None } else { Some(safe) }
+/// How many bytes from the entry come before the instruction that failed to
+/// lift, when a shorter window could be lifted at all.
+fn prefix_before_failure(failure: &LiftFailure, entry_address: u64, len: usize) -> Option<usize> {
+    let prefix = usize::try_from(failure.address?.checked_sub(entry_address)?).ok()?;
+    (prefix > 0 && prefix < len).then_some(prefix)
+}
+
+/// A lift that stopped at its instruction limit left the rest of the function
+/// out.
+fn limit_record(lifted: &DecodedPcodeFunction) -> Option<IncompleteLift> {
+    (lifted.stop_reason == DecodeStopReason::InstructionLimit)
+        .then(|| IncompleteLift::instruction_limit(lifted.decoded_instructions))
 }
 
 /// The decoder context a lift at `entry_address` starts in.
@@ -231,6 +240,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
             template_source_counts: Default::default(),
             single_pass_instructions: None,
             lift_stop: None,
+            incomplete: None,
         },
     })?;
 
@@ -245,6 +255,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 template_source_counts: Default::default(),
                 single_pass_instructions: None,
                 lift_stop: None,
+                incomplete: None,
             },
         })?;
     let lifter = &primary_lifter;
@@ -304,6 +315,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 template_source_counts: Default::default(),
                 single_pass_instructions: None,
                 lift_stop: None,
+                incomplete: None,
             },
         })?;
 
@@ -351,6 +363,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 template_source_counts,
                 single_pass_instructions: None,
                 lift_stop: Some(cached.stop_reason),
+                incomplete: limit_record(&cached),
             },
             build_userops(),
         ));
@@ -418,6 +431,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
 
     match result {
         Ok(lifted) => {
+            let incomplete = limit_record(&lifted);
             let template_source_counts = lifted.template_source_counts.clone();
             let single_pass_instructions = discovered_edges
                 .is_empty()
@@ -436,6 +450,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     template_source_counts,
                     single_pass_instructions,
                     lift_stop: Some(lifted.stop_reason),
+                    incomplete,
                 },
                 build_userops(),
             ))
@@ -443,7 +458,11 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
         Err(first_err) => {
             let mut truncated_retry_failed = false;
             if retry_on_decode_error {
+                // An `unimpl` instruction decoded correctly and has no
+                // p-code; another language or mode could only misread it.
+                let decoded_but_unimplemented = first_err.unimplemented.is_some();
                 if last_good.is_none()
+                    && !decoded_but_unimplemented
                     && let Ok(sibling_lifters) =
                         RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec)
                 {
@@ -482,6 +501,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                     &discovered_edges,
                                 );
                             }
+                            let incomplete = limit_record(&retry);
                             let template_source_counts = retry.template_source_counts.clone();
                             return Ok((
                                 retry.function,
@@ -494,6 +514,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                     template_source_counts,
                                     single_pass_instructions: None,
                                     lift_stop: None,
+                                    incomplete,
                                 },
                                 build_userops(),
                             ));
@@ -525,6 +546,11 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                     template_source_counts,
                                     single_pass_instructions: None,
                                     lift_stop: None,
+                                    incomplete: Some(IncompleteLift::recovered(
+                                        &first_err,
+                                        "the code reached only through indirect branches is not \
+                                         lifted",
+                                    )),
                                 },
                                 build_userops(),
                             ));
@@ -532,20 +558,21 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     }
                 }
 
-                let err_str = first_err.clone();
-                if let Some(safe) =
-                    extract_safe_bytes_from_decode_error(&err_str, decode_entry_address)
-                {
-                    if safe > 0 && safe < bytes.len() {
-                        if let Ok(mut retry) = lifter
-                            .lift_raw_pcode_function_with_context_and_memory_context(
-                                &bytes[..safe],
-                                decode_entry_address,
-                                lift_contract,
-                                &memory_context,
-                                active_context_override,
-                            )
-                        {
+                // Lift only what comes before the failing instruction. The
+                // shorter window can meet an earlier failure the worklist had
+                // not reached yet; cut again there.
+                let mut failure = first_err.clone();
+                let mut prefix = prefix_before_failure(&failure, decode_entry_address, bytes.len());
+                while let Some(len) = prefix {
+                    check_decode_cancellation(1)?;
+                    match lifter.lift_raw_pcode_function_with_context_and_memory_context(
+                        &bytes[..len],
+                        decode_entry_address,
+                        lift_contract,
+                        &memory_context,
+                        active_context_override,
+                    ) {
+                        Ok(mut retry) => {
                             if !discovered_edges.is_empty() {
                                 fission_sleigh::runtime::attach_inferred_indirect_edges(
                                     &mut retry.function,
@@ -558,6 +585,10 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                 &retry.instructions,
                                 2,
                             )?;
+                            let missing = format!(
+                                "only the code below 0x{:x} is lifted",
+                                decode_entry_address.saturating_add(len as u64)
+                            );
                             let template_source_counts = retry.template_source_counts.clone();
                             return Ok((
                                 retry.function,
@@ -567,11 +598,17 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                     template_source_counts,
                                     single_pass_instructions: None,
                                     lift_stop: None,
+                                    incomplete: Some(IncompleteLift::recovered(&failure, &missing)),
                                 },
                                 build_userops(),
                             ));
                         }
-                        truncated_retry_failed = true;
+                        Err(err) => {
+                            truncated_retry_failed = true;
+                            failure =
+                                LiftFailure::new(format!("{err:#}"), FunctionLiftError::of(&err));
+                            prefix = prefix_before_failure(&failure, decode_entry_address, len);
+                        }
                     }
                 }
 
@@ -597,6 +634,10 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             template_source_counts,
                             single_pass_instructions: None,
                             lift_stop: None,
+                            incomplete: Some(IncompleteLift::recovered(
+                                &first_err,
+                                "the code reached only through indirect branches is not lifted",
+                            )),
                         },
                         build_userops(),
                     ));
@@ -613,6 +654,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 // already decode in forced low-bit-code mode.
                 if active_context_override.is_none()
                     && decided_mode.is_none()
+                    && !decoded_but_unimplemented
                     && let Some(forced_override) = lifter.low_bit_code_mode_override()
                 {
                     let mut forced_memory_context = base_memory_context.clone();
@@ -627,7 +669,20 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                         &mut forced_memory_context,
                         None,
                     );
-                    if let Some(retry) = forced_result.ok().or(forced_last_good) {
+                    let forced = match forced_result {
+                        Ok(retry) => {
+                            let incomplete = limit_record(&retry);
+                            Some((retry, incomplete))
+                        }
+                        Err(failure) => forced_last_good.map(|retry| {
+                            let incomplete = IncompleteLift::recovered(
+                                &failure,
+                                "only part of the function is lifted",
+                            );
+                            (retry, Some(incomplete))
+                        }),
+                    };
+                    if let Some((retry, incomplete)) = forced {
                         try_record_direct_call_targets(&binary.hash, true, &retry.instructions, 2)?;
                         let template_source_counts = retry.template_source_counts.clone();
                         return Ok((
@@ -638,6 +693,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                 template_source_counts,
                                 single_pass_instructions: None,
                                 lift_stop: None,
+                                incomplete,
                             },
                             build_userops(),
                         ));
@@ -665,6 +721,10 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                         template_source_counts,
                         single_pass_instructions: None,
                         lift_stop: None,
+                        incomplete: Some(IncompleteLift::recovered(
+                            &first_err,
+                            "the code reached only through indirect branches is not lifted",
+                        )),
                     },
                     build_userops(),
                 ));
@@ -690,13 +750,18 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                         template_source_counts,
                         single_pass_instructions: None,
                         lift_stop: None,
+                        incomplete: Some(IncompleteLift::recovered(
+                            &first_err,
+                            "the result is an earlier, partial lift",
+                        )),
                     },
                     build_userops(),
                 ));
             }
             Err(DecodeFailure {
                 message: format!(
-                    "rust_sleigh: function lift failed for {name} at 0x{entry_address:x}: {first_err}"
+                    "rust_sleigh: function lift failed for {name} at 0x{entry_address:x}: {}",
+                    first_err.message
                 ),
                 diag: DecodeDiag {
                     attempts: if truncated_retry_failed { 2 } else { 1 },
@@ -709,6 +774,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     template_source_counts: Default::default(),
                     single_pass_instructions: None,
                     lift_stop: None,
+                    incomplete: None,
                 },
             })
         }
@@ -727,7 +793,7 @@ fn run_indirect_branch_fixpoint(
     memory_context: &mut DecodeMemoryContext,
     initial_override_lifted: Option<fission_sleigh::runtime::DecodedPcodeFunction>,
 ) -> (
-    Result<fission_sleigh::runtime::DecodedPcodeFunction, String>,
+    Result<DecodedPcodeFunction, LiftFailure>,
     Option<fission_sleigh::runtime::DecodedPcodeFunction>,
     std::collections::BTreeMap<u64, Vec<u64>>,
 ) {
@@ -768,7 +834,7 @@ fn run_indirect_branch_fixpoint(
                 memory_context,
                 context_override,
             )
-            .map_err(|err| format!("{err:#}")),
+            .map_err(|err| LiftFailure::new(format!("{err:#}"), FunctionLiftError::of(&err))),
     };
     if continue_past_indirect_branch {
         last_good = result.as_ref().ok().cloned();
@@ -836,7 +902,7 @@ fn run_indirect_branch_fixpoint(
                     memory_context,
                     context_override,
                 )
-                .map_err(|err| format!("{err:#}"));
+                .map_err(|err| LiftFailure::new(format!("{err:#}"), FunctionLiftError::of(&err)));
             if let Ok(better) = &next {
                 last_good = Some(better.clone());
             }
@@ -882,7 +948,7 @@ fn run_indirect_branch_fixpoint(
                     memory_context,
                     context_override,
                 )
-                .map_err(|err| format!("{err:#}"));
+                .map_err(|err| LiftFailure::new(format!("{err:#}"), FunctionLiftError::of(&err)));
             if let Ok(better) = &next {
                 last_good = Some(better.clone());
             }

@@ -5,10 +5,12 @@ pub mod bounds;
 mod config;
 mod decode;
 mod evidence;
+mod incomplete;
 mod language_support;
 
 pub use config::RustSleighDecompileConfig;
 pub use evidence::RustSleighPipelineEvidence;
+pub use incomplete::{IncompleteLift, IncompleteLiftCause};
 
 use crate::{NirBuildStats, NirHintStats};
 use fission_static::analysis::decomp::facts::FactStore;
@@ -37,6 +39,9 @@ pub struct RustSleighDecompileResult {
     /// (e.g. a server session reusing facts across separate requests) need
     /// to persist this themselves; it isn't merged back automatically.
     pub learned_facts: Option<FactStore>,
+    /// What the output leaves out of the function. `code` starts with a
+    /// warning saying the same.
+    pub incomplete_lift: Option<IncompleteLift>,
 }
 
 mod pipeline;
@@ -109,15 +114,16 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     let exact_byte_window = usize::try_from(function_size)
         .ok()
         .is_some_and(|size| size > 0 && size == max_bytes && size <= instruction_limit);
-    let completed_without_recovery = matches!(
-        diag.stop_reason.as_str(),
-        "success_first_lift"
-            | "success_thumb_preferred_entry_hint"
-            | "success_after_forced_low_bit_code_mode_retry"
-            | "success_cached_decode"
-    ) || diag
-        .stop_reason
-        .starts_with("success_after_sibling_language_retry:");
+    let completed_without_recovery = diag.incomplete.is_none()
+        && (matches!(
+            diag.stop_reason.as_str(),
+            "success_first_lift"
+                | "success_thumb_preferred_entry_hint"
+                | "success_after_forced_low_bit_code_mode_retry"
+                | "success_cached_decode"
+        ) || diag
+            .stop_reason
+            .starts_with("success_after_sibling_language_retry:"));
 
     // A body whose every path reached its end -- no instruction limit, no
     // indirect branch halting the lift -- was read whole even when the
