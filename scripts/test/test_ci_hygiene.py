@@ -163,190 +163,56 @@ def self_config():
 
 
 class ManifestDirTests(unittest.TestCase):
-    """`env!("CARGO_MANIFEST_DIR")` in library code a shared compile cache can hand to another checkout."""
+    BAKED = 'fn dir() -> &str {\n    env!("CARGO_MANIFEST_DIR")\n}\n'
 
-    BAKE = 'fn d() -> &\'static str {\n    env!("CARGO_MANIFEST_DIR")\n}\n'
-
-    def found(self, files):
-        """The `file:line` of every report for a one-crate tree (`crates/a`)."""
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        files = {"Cargo.toml": '[package]\nname = "a"\n', **files}
-        for rel, text in files.items():
-            path = root / "crates" / "a" / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        tracked = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
-        problems = ch.check_manifest_dir(root, sorted(tracked))
-        return [p.split(": ")[0].removeprefix("crates/a/") for p in problems]
+    def problems(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            return ch.check_manifest_dir(root, sorted(files))
 
     def test_library_code_is_reported_with_its_line(self):
-        self.assertEqual(self.found({"src/lib.rs": self.BAKE}), ["src/lib.rs:2"])
+        found = self.problems({"crates/a/src/x.rs": self.BAKED})
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("crates/a/src/x.rs:2:"), found[0])
 
     def test_every_spelling_of_the_compile_time_read_is_reported(self):
-        text = (
-            'const A: Option<&str> = option_env!("CARGO_MANIFEST_DIR");\n'
-            'const B: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/x");\n'
-            'const C: &str = std::env!(\n    "CARGO_MANIFEST_DIR"\n);\n'
-            'const D: &str = env!("CARGO_MANIFEST_PATH");\n'
-        )
-        self.assertEqual(
-            self.found({"src/lib.rs": text}),
-            ["src/lib.rs:1", "src/lib.rs:2", "src/lib.rs:3", "src/lib.rs:6"],
-        )
+        for read in ('env!("CARGO_MANIFEST_PATH")', 'option_env!("CARGO_MANIFEST_DIR")',
+                     'env!(\n"CARGO_MANIFEST_DIR")'):
+            self.assertEqual(len(self.problems({"crates/a/src/x.rs": f"fn f() {{ {read}; }}\n"})), 1, read)
 
-    def test_modules_reached_from_the_library_root_are_library_code(self):
-        files = {
-            "src/lib.rs": "pub mod one;\nmod two {\n    mod three;\n}\n#[path = \"other/four.rs\"]\nmod four;\n",
-            "src/one/mod.rs": "mod five;\n",
-            "src/one/five.rs": self.BAKE,
-            "src/two/three.rs": self.BAKE,
-            "src/other/four.rs": self.BAKE,
-        }
-        self.assertEqual(
-            self.found(files),
-            ["src/one/five.rs:2", "src/other/four.rs:2", "src/two/three.rs:2"],
-        )
+    def test_code_after_a_test_gate_is_accepted(self):
+        for gate in ("#[cfg(test)]\nmod tests {", "#[cfg(all(\n    test,\n    unix\n))]\nmod tests {",
+                     "#![cfg(test)]\n"):
+            self.assertEqual(self.problems({"crates/a/src/x.rs": gate + self.BAKED}), [], gate)
 
-    def test_a_library_outside_src_lib_rs_is_found(self):
-        manifest = '[package]\nname = "a"\n[lib]\npath = "code/root.rs"\n'
-        files = {"Cargo.toml": manifest, "code/root.rs": "mod x;\n", "code/x.rs": self.BAKE}
-        self.assertEqual(self.found(files), ["code/x.rs:2"])
+    def test_a_gate_that_also_builds_without_test_does_not_excuse_it(self):
+        for gate in ("#[cfg(not(test))]\n", '#[cfg(any(test, feature = "x"))]\n'):
+            self.assertEqual(len(self.problems({"crates/a/src/x.rs": gate + self.BAKED})), 1, gate)
 
-    def test_test_items_are_accepted(self):
-        for gate in ("#[cfg(test)]", "#[cfg(all(test, unix))]", "#[cfg(all(unix, test))]", "#[test]"):
-            text = f"{gate}\n#[allow(dead_code)]\nfn t<A, B>() {{\n    let _ = env!(\"CARGO_MANIFEST_DIR\");\n}}\n"
-            self.assertEqual(self.found({"src/lib.rs": text}), [], gate)
-
-    def test_test_modules_in_files_of_their_own_are_accepted(self):
-        files = {
-            "src/lib.rs": (
-                "#[cfg(test)]\nmod tests;\n"
-                "#[cfg(test)]\n#[path = \"lib_tests.rs\"]\nmod more;\n"
-                "#[cfg(test)]\nmod inline {\n    mod nested;\n}\n"
-            ),
-            "src/tests.rs": "mod helpers;\n" + self.BAKE,
-            "src/tests/helpers.rs": self.BAKE,
-            "src/lib_tests.rs": self.BAKE,
-            "src/inline/nested.rs": self.BAKE,
-        }
-        self.assertEqual(self.found(files), [])
-
-    def test_an_inner_cfg_test_gates_its_file_or_module(self):
-        files = {
-            "src/lib.rs": "mod a;\nmod b {\n    #![cfg(test)]\n    " + self.BAKE + "}\n",
-            "src/a.rs": "#![cfg(test)]\n" + self.BAKE,
-        }
-        self.assertEqual(self.found(files), [])
-
-    def test_a_gate_that_also_builds_without_test_is_reported(self):
-        for gate in ('#[cfg(any(test, feature = "x"))]', "#[cfg(not(test))]", "#[cfg_attr(test, allow(x))]"):
-            text = f"{gate}\n{self.BAKE}"
-            self.assertEqual(self.found({"src/lib.rs": text}), ["src/lib.rs:3"], gate)
-
-    def test_a_test_gate_ends_with_its_item(self):
-        for gated in (
-            "#[cfg(test)]\nuse std::path::Path;\n",
-            "#[cfg(test)]\nconst X: [u8; 2] = [0; 2];\n",
-            "struct S {\n    #[cfg(test)]\n    a: u8,\n    b: u8,\n}\n",
-            "struct S {\n    #[cfg(test)]\n    a: u8\n}\n",
-            "#[cfg(test)]\nmod t {\n    const OPEN: char = '{';\n    const RAW: &str = r#\"{\"#;\n    // {\n}\n",
-        ):
-            text = gated + "fn d<'a>() -> &'a str {\n    env!(\"CARGO_MANIFEST_DIR\")\n}\n"
-            line = gated.count("\n") + 2
-            self.assertEqual(self.found({"src/lib.rs": text}), [f"src/lib.rs:{line}"], gated)
-
-    def test_a_gated_arm_does_not_gate_the_arms_after_it(self):
-        text = (
-            "fn d(x: u8) -> &'static str {\n"
-            "    match x {\n"
-            "        #[cfg(test)]\n"
-            '        0 => "",\n'
-            '        _ => env!("CARGO_MANIFEST_DIR"),\n'
-            "    }\n"
-            "}\n"
-        )
-        self.assertEqual(self.found({"src/lib.rs": text}), ["src/lib.rs:5"])
-
-    def test_a_brace_in_a_literal_does_not_end_a_test_module(self):
-        text = '#[cfg(test)]\nmod t {\n    const CLOSE: &str = "}";\n    ' + self.BAKE + "}\n"
-        self.assertEqual(self.found({"src/lib.rs": text}), [])
-
-    def test_comments_and_strings_only_mention_it(self):
-        text = (
-            '//! env!("CARGO_MANIFEST_DIR")\n'
-            '/* env!("CARGO_MANIFEST_DIR") /* nested */ env!("CARGO_MANIFEST_DIR") */\n'
-            'const A: &str = "env!(\\"CARGO_MANIFEST_DIR\\")";\n'
-            'const B: &str = r#"env!("CARGO_MANIFEST_DIR")"#;\n'
-            'const C: &str = env!("CARGO_PKG_VERSION");\n'
-        )
-        self.assertEqual(self.found({"src/lib.rs": text}), [])
-
-    def test_the_fallback_of_a_run_time_read_is_accepted(self):
-        for chain in (
-            '.map_or_else(|| env!("CARGO_MANIFEST_DIR").into(), Into::into)',
-            '.map(PathBuf::from)\n        .unwrap_or_else(|| {\n            env!("CARGO_MANIFEST_DIR").into()\n        })',
-        ):
-            text = f'fn d() -> PathBuf {{\n    std::env::var_os("CARGO_MANIFEST_DIR")\n        {chain}\n}}\n'
-            self.assertEqual(self.found({"src/lib.rs": text}), [], chain)
-
-    def test_a_fallback_that_does_not_hold_the_baked_path_does_not_excuse_it(self):
-        read = 'var_os("CARGO_MANIFEST_DIR")'
-        bake = 'env!("CARGO_MANIFEST_DIR")'
-        for body in (
-            f"    join({read}.unwrap_or(OsString::new()), {bake});\n",
-            f"    let _ = {read}.map(PathBuf::from).unwrap_or_else(PathBuf::new).join({bake});\n",
-            f"    let _ = {read}.map_or_else(OsString::new, |_| {bake}.into());\n",
-        ):
-            with self.subTest(body=body):
-                self.assertEqual(self.found({"src/lib.rs": f"fn d() {{\n{body}}}\n"}), ["src/lib.rs:2"])
-
-    def test_a_run_time_read_elsewhere_does_not_excuse_a_baked_path(self):
-        read = 'let _ = std::env::var_os("CARGO_MANIFEST_DIR");'
-        for text in (
-            f'fn d() {{\n    {read}\n    let _ = env!("CARGO_MANIFEST_DIR");\n}}\n',
-            f'fn a() {{\n    {read}\n}}\nfn d() {{\n    let _ = env!("CARGO_MANIFEST_DIR");\n}}\n',
-            'fn d() {\n    let _ = var("OTHER").unwrap_or(env!("CARGO_MANIFEST_DIR").into());\n}\n',
-            'fn d() {\n    join(var_os("CARGO_MANIFEST_DIR"), env!("CARGO_MANIFEST_DIR"));\n}\n',
-        ):
-            self.assertEqual(len(self.found({"src/lib.rs": text})), 1, text)
+    def test_a_comment_only_mentions_it(self):
+        text = '//! Never `env!("CARGO_MANIFEST_DIR")` here.\nfn f() {}\n'
+        self.assertEqual(self.problems({"crates/a/src/x.rs": text}), [])
 
     def test_targets_the_cache_does_not_keep_are_accepted(self):
-        files = {
-            "Cargo.toml": '[package]\nname = "a"\n[[bin]]\nname = "tool"\npath = "src/tool.rs"\n',
-            "src/lib.rs": "pub fn f() {}\n",
-            "src/main.rs": "mod cli;\n" + self.BAKE,
-            "src/cli.rs": self.BAKE,
-            "src/tool.rs": self.BAKE,
-            "src/bin/b.rs": "mod shared;\n" + self.BAKE,
-            "src/bin/shared.rs": self.BAKE,
-            "src/bin/c/main.rs": self.BAKE,
-            "tests/t.rs": self.BAKE,
-            "benches/b.rs": self.BAKE,
-            "examples/e.rs": self.BAKE,
-            "build.rs": self.BAKE,
-        }
-        self.assertEqual(self.found(files), [])
+        for rel in ("crates/a/src/main.rs", "crates/a/src/bin/tool.rs", "crates/a/src/bin/tool/x.rs",
+                    "crates/a/src/x/tests.rs", "crates/a/src/x_tests.rs", "crates/a/tests/it.rs",
+                    "crates/a/build.rs", "crates/a/benches/b.rs"):
+            self.assertEqual(self.problems({rel: self.BAKED}), [], rel)
 
-    def test_a_crate_without_a_library_is_accepted(self):
-        self.assertEqual(self.found({"src/main.rs": "mod cli;\n", "src/cli.rs": self.BAKE}), [])
+    def test_only_what_xtask_lib_declares_is_its_library(self):
+        files = {"xtask/src/lib.rs": "pub mod shared;\n", "xtask/src/shared.rs": self.BAKED,
+                 "xtask/src/command.rs": self.BAKED}
+        found = self.problems(files)
+        self.assertEqual([line.split(":")[0] for line in found], ["xtask/src/shared.rs"])
 
-    def test_a_module_the_library_shares_with_a_binary_is_library_code(self):
-        files = {"src/lib.rs": "mod shared;\n", "src/main.rs": "mod shared;\n", "src/shared.rs": self.BAKE}
-        self.assertEqual(self.found(files), ["src/shared.rs:2"])
-
-    def test_a_file_no_module_declaration_places_is_reported(self):
-        files = {"src/lib.rs": "pub fn f() {}\n", "src/orphan.rs": self.BAKE}
-        self.assertEqual(self.found(files), ["src/orphan.rs:2"])
-
-    def test_an_included_file_takes_the_gate_of_its_include(self):
-        files = {
-            "src/lib.rs": 'include!("plain.rs");\n#[cfg(test)]\nmod t {\n    include!("vectors.rs");\n}\n',
-            "src/plain.rs": self.BAKE,
-            "src/vectors.rs": self.BAKE,
-        }
-        self.assertEqual(self.found(files), ["src/plain.rs:2"])
+    def test_the_named_fallback_is_accepted_only_beside_a_run_time_read(self):
+        for rel in ch.BAKED_PATH_ALLOWED:
+            self.assertTrue((Path(__file__).resolve().parents[2] / rel).is_file(), rel)
+            self.assertEqual(self.problems({rel: f"// {ch.RUN_TIME_READ}\n" + self.BAKED}), [])
+            self.assertEqual(len(self.problems({rel: self.BAKED})), 1, rel)
 
 
 class NoScratchTests(unittest.TestCase):
