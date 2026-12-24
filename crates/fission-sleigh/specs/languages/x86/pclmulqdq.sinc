@@ -171,3 +171,34 @@ macro pclmul(src1, src2, dest) {
 	YmmReg1 = zext(XmmReg1);
 }
 
+# VEX.256 form: one carry-less multiply per 128-bit lane, with the same quadword selectors
+# in each (apply_x86_vex_wide_crypto_ifma.py).
+:VPCLMULQDQ YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, imm8 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0x44; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; imm8 & imm8_4 & imm8_0
+{
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local shift1:4 = imm8_0 * 64;
+	local shift2:4 = imm8_4 * 64;
+	local result:32;
+
+	local lane1:16 = src1[0,128];
+	local lane2:16 = src2[0,128];
+	lane1 = lane1 >> shift1;
+	lane2 = lane2 >> shift2;
+	local a:16 = zext(lane1[0,64]);
+	local b:16 = zext(lane2[0,64]);
+	local product:16 = 0;
+	pclmul(a, b, product);
+	result[0,128] = product;
+
+	lane1 = src1[128,128];
+	lane2 = src2[128,128];
+	lane1 = lane1 >> shift1;
+	lane2 = lane2 >> shift2;
+	a = zext(lane1[0,64]);
+	b = zext(lane2[0,64]);
+	pclmul(a, b, product);
+	result[128,128] = product;
+
+	ZmmReg1 = zext(result);
+}

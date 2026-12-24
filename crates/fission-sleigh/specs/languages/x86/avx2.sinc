@@ -1315,3 +1315,88 @@ define pcodeop vpsrlvq_avx2 ;
 	ZmmReg1 = zext(tmp);
 }
 
+# AVX-IFMA, VEX forms of VPMADD52LUQ/VPMADD52HUQ (apply_x86_vex_wide_crypto_ifma.py).
+# Intel SDM Vol. 2C: the low or high 52 bits of the 104-bit product of the sources' low
+# 52 bits are added to the destination quadword.
+macro vpmadd52lo(acc, x, y) {
+	local a:16 = zext(x & 0xfffffffffffff);
+	local b:16 = zext(y & 0xfffffffffffff);
+	local product:16 = a * b;
+	local part:8 = product[0,64];
+	acc = acc + (part & 0xfffffffffffff);
+}
+macro vpmadd52hi(acc, x, y) {
+	local a:16 = zext(x & 0xfffffffffffff);
+	local b:16 = zext(y & 0xfffffffffffff);
+	local product:16 = a * b;
+	product = product >> 52;
+	acc = acc + product[0,64];
+}
+
+:VPMADD52LUQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0xb4; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+{
+	local src1:16 = vexVVVV_XmmReg;
+	local src2:16 = XmmReg2_m128;
+	local result:16 = XmmReg1;
+	local acc0:8 = result[0,64];
+	vpmadd52lo(acc0, src1[0,64], src2[0,64]);
+	result[0,64] = acc0;
+	local acc1:8 = result[64,64];
+	vpmadd52lo(acc1, src1[64,64], src2[64,64]);
+	result[64,64] = acc1;
+	ZmmReg1 = zext(result);
+}
+
+:VPMADD52HUQ XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_XmmReg; byte=0xb5; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
+{
+	local src1:16 = vexVVVV_XmmReg;
+	local src2:16 = XmmReg2_m128;
+	local result:16 = XmmReg1;
+	local acc0:8 = result[0,64];
+	vpmadd52hi(acc0, src1[0,64], src2[0,64]);
+	result[0,64] = acc0;
+	local acc1:8 = result[64,64];
+	vpmadd52hi(acc1, src1[64,64], src2[64,64]);
+	result[64,64] = acc1;
+	ZmmReg1 = zext(result);
+}
+
+:VPMADD52LUQ YmmReg1, vexVVVV_YmmReg, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0xb4; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
+{
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local result:32 = YmmReg1;
+	local acc0:8 = result[0,64];
+	vpmadd52lo(acc0, src1[0,64], src2[0,64]);
+	result[0,64] = acc0;
+	local acc1:8 = result[64,64];
+	vpmadd52lo(acc1, src1[64,64], src2[64,64]);
+	result[64,64] = acc1;
+	local acc2:8 = result[128,64];
+	vpmadd52lo(acc2, src1[128,64], src2[128,64]);
+	result[128,64] = acc2;
+	local acc3:8 = result[192,64];
+	vpmadd52lo(acc3, src1[192,64], src2[192,64]);
+	result[192,64] = acc3;
+	ZmmReg1 = zext(result);
+}
+
+:VPMADD52HUQ YmmReg1, vexVVVV_YmmReg, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1) & vexVVVV_YmmReg; byte=0xb5; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
+{
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local result:32 = YmmReg1;
+	local acc0:8 = result[0,64];
+	vpmadd52hi(acc0, src1[0,64], src2[0,64]);
+	result[0,64] = acc0;
+	local acc1:8 = result[64,64];
+	vpmadd52hi(acc1, src1[64,64], src2[64,64]);
+	result[64,64] = acc1;
+	local acc2:8 = result[128,64];
+	vpmadd52hi(acc2, src1[128,64], src2[128,64]);
+	result[128,64] = acc2;
+	local acc3:8 = result[192,64];
+	vpmadd52hi(acc3, src1[192,64], src2[192,64]);
+	result[192,64] = acc3;
+	ZmmReg1 = zext(result);
+}

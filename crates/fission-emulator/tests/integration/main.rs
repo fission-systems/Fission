@@ -109,6 +109,7 @@ mod unix_syscall_abi;
 mod unmodelled_data_import;
 mod userop_dispatch;
 mod vector_userops;
+mod vex_wide_crypto_ifma;
 mod watchpoints;
 mod wide_integer_semantics;
 mod windows_crt;

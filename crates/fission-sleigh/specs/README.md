@@ -164,6 +164,7 @@ and logged here.
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | EVEX memory destinations under an opmask store the enabled elements only, and the register forms and compressed displacements of those families that were wrong (`scripts/sleigh/apply_x86_evex_masked_stores.py`); control: unchanged source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_evex_masked_stores.py` |
+| 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -567,6 +568,15 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   into registers, extracts and `VCVTPS2PH` still take their value from the userop. No AVX-512
   hardware was available: the evidence is the SDM and the emulator tests `evex_masked_store`.
   Re-apply with `scripts/sleigh/apply_x86_evex_masked_stores.py`.
+- `x86/ia.sinc`, `x86/pclmulqdq.sinc`, `x86/avx2.sinc` (and the compiled `x86.sla`, `x86-64.sla`):
+  constructors for instructions that did not decode. VEX.256 `VAESENC`, `VAESENCLAST`,
+  `VAESDEC` and `VAESDECLAST` run the 128-bit forms' userop on each lane; VEX.256
+  `VPCLMULQDQ` multiplies each lane with `pclmul`; the VEX (AVX-IFMA) `VPMADD52LUQ` and
+  `VPMADD52HUQ` (128 and 256 bits) add the low or high 52 bits of the 104-bit product to the
+  destination (SDM Vol. 2C). All clear the register above the result. AES and carry-less
+  multiply were compared with an x86-64 host run natively and the published vectors; no
+  AVX-IFMA host was available, so `VPMADD52*` is checked against the SDM's operation. Re-apply
+  with `scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`.
 - `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
   compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
   logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)

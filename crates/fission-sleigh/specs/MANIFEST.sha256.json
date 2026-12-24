@@ -9549,9 +9549,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx2.sinc",
-      "sha256": "ac3a1d23b636428f41cc80b568340beb39350630702286ab594a671a1ca14638",
-      "size": 55271,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx2.sinc"
+      "sha256": "4ce17bc38542603c99633e71b37b65b320b6037f335d886c405146ed9daa2492",
+      "size": 58332,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx2.sinc + local edits (apply_x86_vex_wide_crypto_ifma.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx2_manual.sinc",
@@ -9621,9 +9621,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/ia.sinc",
-      "sha256": "e1a6bd372419f0cfd73bc01337816ccb041349ca11bb86ad19a00c03f876a867",
-      "size": 587429,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc + local x87 stack state (scripts/sleigh/apply_x86_x87_stack_state.py) + local decode gaps (scripts/sleigh/apply_x86_decode_gaps.py) + local XOP prefix (scripts/sleigh/apply_x86_xop.py)"
+      "sha256": "73a6fe87128ba710796042facf7ba263e6802333e6a4e44f6fd5794552ebc998",
+      "size": 589573,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc + local x87 stack state (scripts/sleigh/apply_x86_x87_stack_state.py) + local decode gaps (scripts/sleigh/apply_x86_decode_gaps.py) + local XOP prefix (scripts/sleigh/apply_x86_xop.py, apply_x86_vex_wide_crypto_ifma.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/lockable.sinc",
@@ -9843,9 +9843,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/pclmulqdq.sinc",
-      "sha256": "08b2a1065005f42873165851a67ac8788d164d4be9f6117ae7a816b80a09cb2d",
-      "size": 5009,
-      "source_path": "crates/fission-sleigh/specs/languages/x86/pclmulqdq.sinc"
+      "sha256": "78d1dc4d3a291e9899b526a8a7ce4f072eea817c3918dda2155d39874e003184",
+      "size": 5995,
+      "source_path": "crates/fission-sleigh/specs/languages/x86/pclmulqdq.sinc + local edits (apply_x86_vex_wide_crypto_ifma.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/rao.sinc",
