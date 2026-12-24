@@ -96,9 +96,10 @@ pub(crate) use layered::file_scope_storage_names;
 pub(crate) use layered::render_layered_pseudocode_with_provenance;
 pub(crate) use layered::{PrintedFunction, compare_printed_accesses};
 pub(crate) use layered::{
-    printed_declared_callees, printed_globals, printed_string_literals,
-    with_printed_aggregate_names,
+    positional_surface, printed_hir_tree, printed_hir_tree_with_renames,
+    render_hir_function_with_provenance, render_pseudocode_with_provenance,
 };
 pub(crate) use layered::{
-    printed_hir_tree, render_hir_function_with_provenance, render_pseudocode_with_provenance,
+    printed_declared_callees, printed_globals, printed_string_literals,
+    with_printed_aggregate_names,
 };

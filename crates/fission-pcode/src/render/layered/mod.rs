@@ -38,6 +38,7 @@ mod declaration_gate;
 mod externs;
 mod global_decls;
 mod globals_printed;
+mod positional;
 mod print;
 mod surface_types;
 mod type_prelude;
@@ -51,6 +52,7 @@ pub(crate) use self::externs::*;
 pub(crate) use self::global_decls::*;
 pub use self::globals_printed::PrintedGlobal;
 pub(crate) use self::globals_printed::*;
+pub(crate) use self::positional::positional_surface;
 pub(crate) use self::print::*;
 pub(crate) use self::surface_types::*;
 use self::type_prelude::{TypePrelude, ordinary_names};
@@ -84,6 +86,14 @@ pub(crate) fn render_pseudocode_with_provenance(
 /// tree, not `hir`: presentation folds, inlines and deletes assignments, so a
 /// fault it introduces is in the text and not in `hir`.
 pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) -> HirFunction {
+    printed_hir_tree_with_renames(hir, options).0
+}
+
+/// [`printed_hir_tree`], and the semantic renames it carries as `(old, new)`.
+pub(crate) fn printed_hir_tree_with_renames(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> (HirFunction, Vec<(String, String)>) {
     let mut hir_tree = hir.clone();
     // Presentation must know which names are file-scope, or its
     // dead-assignment pass deletes stores to globals -- the write is the
@@ -109,8 +119,8 @@ pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) 
     // the write back in reach of the dead-assignment pass -- which is the
     // whole reason the set exists.
     collect_address_named_globals(hir, options, &mut global_names);
-    apply_hir_presentation_with_globals(&mut hir_tree, &global_names);
-    hir_tree
+    let renames = apply_hir_presentation_with_globals(&mut hir_tree, &global_names);
+    (hir_tree, renames)
 }
 
 /// Test helper: the mechanical print next to the final surface, so the

@@ -536,6 +536,7 @@ pub(super) fn verify_function_value(
         out.insert("name".into(), func.name.clone().into());
     }
     let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
+    let mut surface_names = std::collections::BTreeMap::new();
     let named_func = rust_decomp::with_render_name(func);
     match fission_dir::decompile_one(binary, facts, &named_func) {
         Err(err) => {
@@ -553,7 +554,14 @@ pub(super) fn verify_function_value(
             ));
         }
         Ok(pair) => {
-            let reads = fission_dir::undefined_reads(&pair.hir);
+            // The report names variables as the printed code does.
+            surface_names = pair.surface_names.clone();
+            let mut reads = fission_dir::undefined_reads(&pair.hir);
+            for read in reads.iter_mut().flatten() {
+                if let Some(spelled) = surface_names.get(&read.name) {
+                    read.name.clone_from(spelled);
+                }
+            }
             totals.undefined_reads.add(reads.as_deref());
             if !batch && !args.json {
                 println!(
@@ -710,7 +718,10 @@ pub(super) fn verify_function_value(
         out.insert("oracle_cross".into(), fields);
     }
     let mut structured = serde_json::Map::new();
-    for (tier, category, desc, reason, fields) in tiers {
+    for (tier, category, desc, reason, mut fields) in tiers {
+        let desc = spell_quoted_names(&desc, &surface_names);
+        let reason = spell_quoted_names(&reason, &surface_names);
+        spell_quoted_names_in(&mut fields, &surface_names);
         let mut tier_obj = serde_json::Map::new();
         tier_obj.insert("category".into(), category.clone().into());
         tier_obj.insert("detail".into(), desc.clone().into());
@@ -745,6 +756,50 @@ pub(super) fn verify_function_value(
         out.insert("seed".into(), args.seed.into());
     }
     Ok(out)
+}
+
+/// `text` with every `'name'` that `surface_names` spells differently in the
+/// printed code spelled that way.
+fn spell_quoted_names(
+    text: &str,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('\'') {
+        let (before, quoted) = rest.split_at(open + 1);
+        out.push_str(before);
+        rest = quoted;
+        if let Some((name, after)) = quoted.split_once('\'')
+            && let Some(spelled) = surface_names.get(name)
+        {
+            out.push_str(spelled);
+            out.push('\'');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn spell_quoted_names_in(
+    value: &mut serde_json::Value,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) {
+    match value {
+        serde_json::Value::String(text) => *text = spell_quoted_names(text, surface_names),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                spell_quoted_names_in(item, surface_names);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                spell_quoted_names_in(item, surface_names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `--mutate`: run every tier that called this function equivalent again on

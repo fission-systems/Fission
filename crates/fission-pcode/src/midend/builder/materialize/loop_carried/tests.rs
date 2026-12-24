@@ -1325,8 +1325,13 @@ fn loop_carried_byte_accumulator_with_movzx_preserves_add() {
         .expect("byte self-add with passthrough movzx must prove loop-carried");
     assert_eq!(proof.definition_site(), (1, 1));
 
-    let code = crate::midend::render_mlil_preview(&pcode, "byte_accum", 0x1000, &options)
-        .expect("render byte accumulator");
+    let code = crate::midend::orchestrate::builder_names::render_mlil_preview(
+        &pcode,
+        "byte_accum",
+        0x1000,
+        &options,
+    )
+    .expect("render byte accumulator");
     // Must keep a self-update / accumulate form — not `al = *mem` alone.
     let collapsed_to_load_only = code.lines().any(|l| {
         let t = l.trim();
@@ -2154,8 +2159,10 @@ fn loop_head_reads_the_value_reloaded_at_the_latch() {
     let pcode = pcode_function(blocks);
     let options = test_options();
 
-    let code = crate::midend::render_mlil_preview(&pcode, "check", 0x1000, &options)
-        .expect("render latch reload loop");
+    let code = crate::midend::orchestrate::builder_names::render_mlil_preview(
+        &pcode, "check", 0x1000, &options,
+    )
+    .expect("render latch reload loop");
 
     let lines: Vec<&str> = code.lines().map(str::trim).collect();
     let seed = lines

@@ -186,7 +186,7 @@ fn recovered_layout(
         .stack_slot_cfa_offsets
         .iter()
         .map(|(name, offset)| record::FrameSlot {
-            name: name.clone(),
+            name: output.surface_names.get(name).unwrap_or(name).clone(),
             cfa_offset: *offset,
         })
         .collect();
@@ -1191,7 +1191,7 @@ mod project_call_arity_tests {
             .find(|line| line.contains("target_fn(") && !line.starts_with("extern "))
             .expect("rendered callee signature exists");
         assert!(
-            (1..=3).all(|index| signature.contains(&format!("param_{index}"))),
+            (1..=3).all(|index| signature.contains(&format!(" a{index}"))),
             "the project render should include all three call-site parameters: {signature}"
         );
     }

@@ -2388,7 +2388,7 @@ pub(super) fn ssa_piece_type(size: u32) -> NirType {
 
 #[cfg(test)]
 mod observable_use_reachability_tests {
-    use crate::midend::orchestrate::render_mlil_preview;
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
     use fission_midend_core::ir::MlilPreviewOptions;
     use fission_pcode_ir::PcodeFunction;
     use fission_sleigh::runtime::{RuntimeSleighFrontend, build_cfg_blocks};
@@ -3722,7 +3722,7 @@ mod call_clobbered_admission_tests {
     use super::observable_use_reachability_tests::lift_x86_32;
     use super::*;
     use crate::midend::cspec::test_maps::apply_preview_cspec;
-    use crate::midend::orchestrate::render_mlil_preview;
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
     use crate::midend::support::CallingConvention;
     use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
 

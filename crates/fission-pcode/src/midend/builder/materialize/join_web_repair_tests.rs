@@ -192,7 +192,13 @@ fn options() -> MlilPreviewOptions {
 }
 
 fn render(pcode: &PcodeFunction) -> String {
-    crate::midend::render_mlil_preview(pcode, "join_web", 0x1000, &options()).expect("render")
+    crate::midend::orchestrate::builder_names::render_mlil_preview(
+        pcode,
+        "join_web",
+        0x1000,
+        &options(),
+    )
+    .expect("render")
 }
 
 /// The first lowering (`main`'s behavior) and the final build of one function.

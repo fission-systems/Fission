@@ -1,5 +1,5 @@
 use super::*;
-use crate::midend::render_mlil_preview;
+use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
 fn varnode(offset: u64) -> Varnode {
     Varnode {
@@ -7734,7 +7734,8 @@ fn signedness_view_wraps_signed_computed_operand() {
 
 #[test]
 fn float_ops_retype_constant_operands_as_float_while_int2float_keeps_int() {
-    use crate::midend::{print_prehir_function, render_mlil_preview};
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
+    use crate::midend::print_prehir_function;
 
     let xmm0 = register(0x5000, 8);
     let xmm1 = register(0x5020, 8);

@@ -36,9 +36,9 @@ pub(super) struct Candidate {
     pub score: u32,
 }
 
-/// Apply every registered naming pass in priority order. Returns `true` if
-/// any variable was renamed.
-pub(crate) fn apply_semantic_naming(func: &mut HirFunction) -> bool {
+/// Apply every registered naming pass in priority order. Returns each rename
+/// made, as `(old, new)`.
+pub(crate) fn apply_semantic_naming(func: &mut HirFunction) -> Vec<(String, String)> {
     let mut already_named: HashSet<String> = HashSet::new();
     // Candidates are collected from the pre-rename tree, while the function
     // may already contain a meaningful binding with a suggested display name
@@ -52,7 +52,7 @@ pub(crate) fn apply_semantic_naming(func: &mut HirFunction) -> bool {
         .chain(func.locals.iter())
         .map(|binding| binding.name.clone())
         .collect();
-    let mut changed = false;
+    let mut renames = Vec::new();
 
     // (priority, candidates) so passes stay sorted without needing dynamic
     // dispatch on a trait object per pass.
@@ -89,13 +89,13 @@ pub(crate) fn apply_semantic_naming(func: &mut HirFunction) -> bool {
             rename_var_everywhere(func, &candidate.name, &candidate.new_name);
             occupied_names.remove(&candidate.name);
             occupied_names.insert(candidate.new_name.clone());
-            already_named.insert(candidate.name);
-            already_named.insert(candidate.new_name);
-            changed = true;
+            already_named.insert(candidate.name.clone());
+            already_named.insert(candidate.new_name.clone());
+            renames.push((candidate.name, candidate.new_name));
         }
     }
 
-    changed
+    renames
 }
 
 fn binding_still_generic(func: &HirFunction, name: &str) -> bool {

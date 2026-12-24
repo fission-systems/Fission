@@ -3,7 +3,7 @@ use crate::PcodeBasicBlock;
 use crate::midend::builder::materialize::test_support::{
     block, block_at, constant, int, op, pcode_function,
 };
-use crate::midend::render_mlil_preview;
+use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
 fn register(space_id: u64, offset: u64, size: u32) -> Varnode {
     Varnode {
@@ -701,7 +701,7 @@ fn call_result_observation_follows_epilogue_return_path() {
 #[test]
 fn terminator_call_successor_save_uses_call_result_not_precall_arg() {
     use crate::midend::cspec::test_maps::apply_preview_cspec;
-    use crate::midend::render_mlil_preview;
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
     let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
     let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x8, 4);
@@ -4947,9 +4947,10 @@ fn successor_read_reuses_same_block_cmov_entry_register_carrier() {
 /// when the only same-block p-code consumer can inline the add into a compare.
 #[test]
 fn primary_return_add_is_materialized_despite_single_block_inline_consumer() {
+    use crate::midend::PreviewBuilder;
     use crate::midend::ir::{MlilPreviewOptions, StructuringEngineKind};
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
     use crate::midend::support::{CallingConvention, RUST_SLEIGH_REGISTER_SPACE_ID};
-    use crate::midend::{PreviewBuilder, render_mlil_preview};
     use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
     let eax = Varnode {
@@ -6877,7 +6878,7 @@ fn a_block_of_copies_the_plan_names_is_not_stepped_over() {
 /// read one element past the machine's.
 #[test]
 fn a_definition_whose_input_is_rewritten_before_its_use_is_not_inlined() {
-    use crate::midend::render_mlil_preview;
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
     // n = 0; do { v = *p++; n += v; } while (v); return n;
     // with `p` carried around the loop in rdi.

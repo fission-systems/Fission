@@ -23,7 +23,9 @@ mod goto_recovery;
 mod inline;
 mod invariants;
 mod loop_folds;
+mod names;
 mod naming;
+mod positional_names;
 mod purity;
 mod seed_folding;
 mod stmt_folds;
@@ -49,6 +51,9 @@ use frame_memory::exposed_locals;
 use inline::*;
 use invariants::check_hir_presentation_invariants;
 use loop_folds::*;
+pub use positional_names::{
+    KeptNames, PositionalNames, apply_positional_names, is_positional_name,
+};
 use purity::*;
 use seed_folding::{fold_seed_transform, fold_self_update_after_seed};
 use std::collections::{HashMap, HashSet};
@@ -74,11 +79,17 @@ pub fn apply_hir_presentation(func: &mut HirFunction) {
 /// A stack variable whose address is taken is memory in the same way: a callee
 /// can write it, so its value does not move across a call. Such names join the
 /// set for every pass that moves a value.
-pub fn apply_hir_presentation_with_globals(func: &mut HirFunction, globals: &HashSet<String>) {
+///
+/// Returns the semantic renames the polished tree carries, as `(old, new)`:
+/// none when the firewall restored the tree.
+pub fn apply_hir_presentation_with_globals(
+    func: &mut HirFunction,
+    globals: &HashSet<String>,
+) -> Vec<(String, String)> {
     let before = func.clone();
     let mut memory = exposed_locals(func, globals);
     memory.extend(globals.iter().cloned());
-    apply_hir_presentation_passes(func, &memory, globals);
+    let renames = apply_hir_presentation_passes(func, &memory, globals);
     // The firewall counts how often the tree names memory, not how often that
     // runs: `return local_10` copied over a `goto` still reads once. With the
     // exposed locals it would undo such polish for the whole function, so it
@@ -93,7 +104,9 @@ pub fn apply_hir_presentation_with_globals(func: &mut HirFunction, globals: &Has
                 "hir presentation invariants failed; restored pre-polish tree: {_violations:?}"
             );
         }
+        return Vec::new();
     }
+    renames
 }
 
 /// `globals` is what a call or a store can change: `file_globals` and the
@@ -102,7 +115,7 @@ fn apply_hir_presentation_passes(
     func: &mut HirFunction,
     globals: &HashSet<String>,
     file_globals: &HashSet<String>,
-) {
+) -> Vec<(String, String)> {
     // Store targets (globals, stack-backed locals, address-taken and exposed
     // locals) are memory: presentation folds must not delete or move their
     // writes where that could be observed. Only a file global's write can be
@@ -184,7 +197,8 @@ fn apply_hir_presentation_passes(
     // Once, after the structural fixed-point settles: loop-counter detection
     // needs the final While/For/DoWhile shape, and running once avoids
     // transient intermediate shapes producing conflicting guesses.
-    naming::apply_semantic_naming(func);
+    let renames = naming::apply_semantic_naming(func);
     simplify_presentation_casts(func);
     drop_unused_presentation_locals(func);
+    renames
 }
