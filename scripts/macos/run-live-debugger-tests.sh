@@ -10,4 +10,9 @@ bin="$(printf '%s\n' "$out" | sed -n 's/.*(\(target[^)]*compatibility-[^)]*\)).*
 signed="$(mktemp -d)/compatibility"
 cp "$bin" "$signed"
 scripts/macos/sign-debugger.sh "$signed"
+# libtest exits 0 on "running 0 tests": a run that selects nothing must fail.
+"$signed" --ignored --list "$@" | grep ': test$' >/dev/null || {
+    echo "no live debugger test selected" >&2
+    exit 1
+}
 "$signed" --ignored --test-threads=1 "$@"
