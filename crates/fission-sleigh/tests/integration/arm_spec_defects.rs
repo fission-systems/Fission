@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 
 use fission_core::architecture::BinaryLoadSpec;
-use fission_pcode_ir::{PcodeOp, PcodeOpcode};
+use fission_pcode_ir::space::is_unique_space_id;
+use fission_pcode_ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::{userop_map_for_load_spec, RuntimeSleighFrontend};
 
 const LANGUAGES: [&str; 2] = ["ARM:LE:32:v7", "ARM:LE:32:v8"];
@@ -37,6 +38,24 @@ impl Lifter {
         self.frontend
             .decode_and_lift_with_len(&window, 0x1000)
             .unwrap_or_else(|err| panic!("lift {word:#010x}: {err:#}"))
+            .0
+    }
+
+    /// Lifts the T32 encoding of an A32 Advanced SIMD data-processing word (`1111001U` becomes
+    /// `111U1111`), halfword by halfword.
+    fn lift_thumb(&self, word: u32) -> Vec<PcodeOp> {
+        let top = if word & (1 << 24) == 0 { 0xef } else { 0xff };
+        let thumb = (word & 0x00ff_ffff) | (top << 24);
+        let mut window = ((thumb >> 16) as u16).to_le_bytes().to_vec();
+        window.extend_from_slice(&(thumb as u16).to_le_bytes());
+        window.extend_from_slice(&[0u8; 12]);
+        self.frontend
+            .decode_and_lift_with_context_override(
+                &window,
+                0x1000,
+                self.frontend.low_bit_code_mode_override(),
+            )
+            .unwrap_or_else(|err| panic!("lift T32 of {word:#010x}: {err:#}"))
             .0
     }
 
@@ -239,6 +258,70 @@ fn saturating_shifts_are_distinct_from_plain_shifts() {
                 format!("{:?}", lifter.lift(plain)),
                 format!("{:?}", lifter.lift(saturating)),
                 "{language} {asm} lifts as the plain shift"
+            );
+        }
+    }
+}
+
+/// VQSHL, VQRSHL and VQSHLU, register and immediate, of every lane size.
+fn saturating_shift_words() -> Vec<u32> {
+    let mut words = Vec::new();
+    for u in [0, 1] {
+        for q in [0, 1] {
+            // d0, d2, d4 or q0, q1, q2
+            for opcode in [4, 5] {
+                for size in 0..4 {
+                    words.push(0xf204_0012 | u << 24 | size << 20 | opcode << 8 | q << 6);
+                }
+            }
+            // A left shift by 3 of every lane size: VQSHL (opcode 7), and VQSHLU (6, U = 1)
+            for (long, imm6) in [(0, 11), (0, 19), (0, 35), (1, 3)] {
+                for opcode in [7, 6] {
+                    if opcode == 7 || u == 1 {
+                        words.push(
+                            0xf280_0012 | u << 24 | imm6 << 16 | opcode << 8 | long << 7 | q << 6,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    words
+}
+
+/// An op without what the address and the temporaries it was given decide.
+fn shape(ops: &[PcodeOp]) -> String {
+    let mut temporaries = BTreeMap::new();
+    let mut operand = |v: &Varnode| {
+        if is_unique_space_id(v.space_id) {
+            let next = temporaries.len();
+            format!(
+                "t{}:{}",
+                temporaries.entry(v.offset).or_insert(next),
+                v.size
+            )
+        } else {
+            format!("{}:{:x}:{}", v.space_id, v.offset, v.size)
+        }
+    };
+    ops.iter()
+        .map(|op| {
+            let out = op.output.as_ref().map(&mut operand);
+            let inputs: Vec<_> = op.inputs.iter().map(&mut operand).collect();
+            format!("{:?} {out:?} {inputs:?}\n", op.opcode)
+        })
+        .collect()
+}
+
+#[test]
+fn t32_saturating_shifts_lift_like_their_a32_encodings() {
+    for language in LANGUAGES {
+        let lifter = Lifter::new(language);
+        for word in saturating_shift_words() {
+            assert_eq!(
+                shape(&lifter.lift(word)),
+                shape(&lifter.lift_thumb(word)),
+                "{language} {word:#010x}"
             );
         }
     }
