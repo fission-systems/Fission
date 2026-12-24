@@ -1665,3 +1665,50 @@ fn an_address_carrying_the_mode_bit_gets_no_size() {
     let entry = binary.function_at_exact(TEXT | 1).expect("entry row");
     assert_eq!(entry.size, 0);
 }
+
+/// An ARM image holding a Thumb `bx lr` at its entry and `function` 0x100
+/// bytes on.
+fn arm_image_with(function: &[u8], thumb_entry: bool) -> LoadedBinary {
+    let mut code = vec![0; 0x100];
+    code[..2].copy_from_slice(&[0x70, 0x47]);
+    code.extend_from_slice(function);
+    arm_binary(&code, thumb_entry)
+}
+
+/// The size discovery gives the function [`arm_image_with`] placed, listed
+/// without one.
+fn size_after_discovery(mut binary: LoadedBinary) -> u64 {
+    const FUNCTION: u64 = 0x1_0100;
+    binary.functions.push(FunctionInfo {
+        name: "placed".to_string(),
+        address: FUNCTION,
+        ..Default::default()
+    });
+    binary.rebuild_function_indices();
+    discover_functions_with_runtime(&mut binary);
+    binary
+        .function_at_exact(FUNCTION)
+        .expect("placed function")
+        .size
+}
+
+/// An unmarked address of a Thumb-entry image is Thumb only by default. Read
+/// that way, these ARM instructions (`moveq r0, r0; ldr r0, [r1, r2]; bx lr`)
+/// end after 8 bytes, on a `b` back into the image.
+#[test]
+fn an_unmarked_arm_function_in_a_thumb_image_gets_no_size() {
+    let code = arm_words(&[0x01a0_0000, 0xe791_0002, 0xe12f_ff1e]);
+    let _guard = sleigh_runtime_discovery_lock();
+    assert_eq!(size_after_discovery(arm_image_with(&code, false)), 12);
+    assert_eq!(size_after_discovery(arm_image_with(&code, true)), 0);
+}
+
+#[test]
+fn a_marked_thumb_function_gets_its_size() {
+    // movs r0, #0; movs r1, #0; bx lr
+    let code = [0x00, 0x20, 0x00, 0x21, 0x70, 0x47];
+    let mut binary = arm_image_with(&code, true);
+    binary.mark_low_bit_mode_start(0x1_0100);
+    let _guard = sleigh_runtime_discovery_lock();
+    assert_eq!(size_after_discovery(binary), 6);
+}

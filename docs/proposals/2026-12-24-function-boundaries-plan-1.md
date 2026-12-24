@@ -206,7 +206,7 @@ Move the body of the per-entry closure in `jump_tables::compute` into `resolve_f
 
 A size is written only when all hold: the walk is `Closed`; `size == 0`; not scan-inferred; not an import; the start is not inside another function's existing extent; the ISA is x86, x86-64, AArch64 or ARM/Thumb (the ISAs Task 5 measures). `pipeline.rs` calls `compute_extents`, for those ISAs only, after accepted functions are pushed, with every non-import function as an entry, scan-inferred starts as `Walls::inferred` and all others as `Walls::firm`.
 
-On ARM, a start is walked only when the mode it is read in is settled: a fact says ARM or Thumb, or the default is Thumb, which the decompiler then uses too. An address that reads as ARM only because nothing says otherwise, and an address carrying the mode bit, get no size: the decompiler may read the function as Thumb, and an end read from ARM would cut its window short. No walk runs when no function could take a size.
+On ARM, a start is walked only when a fact says which mode it runs in: a marked Thumb start or Thumb entry point, a Thumb-only image, or an image with nothing Thumb about it. A default, Thumb or ARM, is a guess and gets no size: a walk in the wrong mode can end after a few bytes (many ARM words read as a Thumb `b`), and the decompiler's retry in the other mode after a failed lift would be cut to that size. An address carrying the mode bit gets no size either. No walk runs when no function could take a size.
 
 - [ ] **Step 1: Write the failing tests.**
   - `publish_writes_only_proven_sizes`: hand-built `FunctionInfo` rows, one per condition above; only the closed, unstated, non-inferred, verified-ISA row changes, to `end - address`.
