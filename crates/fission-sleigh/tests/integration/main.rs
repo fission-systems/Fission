@@ -15,6 +15,7 @@ mod decode_differential;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
 mod subtable_context_effects;
+mod unimplemented_pcode;
 mod unlace_provenance;
 mod word_addressed_branch_targets;
 mod x86_decode_gaps;

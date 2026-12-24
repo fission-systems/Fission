@@ -56,6 +56,13 @@ pub enum RuntimeSleighError {
         table: String,
         reason: String,
     },
+    /// The instruction decodes, but its SLEIGH constructor (or one it builds)
+    /// is `unimpl`: there is no p-code for what it does.
+    UnimplementedPcode {
+        language: String,
+        address: u64,
+        mnemonic: String,
+    },
 }
 
 impl fmt::Display for RuntimeSleighError {
@@ -78,6 +85,15 @@ impl fmt::Display for RuntimeSleighError {
             Self::CorruptRuntimeArtifact { table, reason } => {
                 write!(f, "CorruptRuntimeArtifact: table {table}: {reason}")
             }
+            Self::UnimplementedPcode {
+                language,
+                address,
+                mnemonic,
+            } => write!(
+                f,
+                "UnimplementedPcode: {language}: `{mnemonic}` at 0x{address:x} has no p-code \
+                 semantics (SLEIGH unimpl)"
+            ),
         }
     }
 }
@@ -102,6 +118,11 @@ pub struct RuntimeExecutionDetails {
     /// as Ghidra's fall-through offset does; 0 without a delay slot.
     #[serde(default)]
     pub delay_slot_bytes: u32,
+    /// Mnemonic of an `unimpl` constructor this instruction reached. Its
+    /// effects are missing from the ops, so the lift APIs fail with
+    /// [`RuntimeSleighError::UnimplementedPcode`] instead of returning them.
+    #[serde(default)]
+    pub unimplemented_pcode: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -20,8 +20,43 @@ use std::collections::{BTreeMap, VecDeque};
 fn template_source_evidence_key(source: crate::compiler::CompiledTemplateSource) -> &'static str {
     match source {
         crate::compiler::CompiledTemplateSource::SpecDerived => "sla_construct_tpl",
+        crate::compiler::CompiledTemplateSource::Unimplemented => "sla_unimpl",
     }
 }
+
+/// Why a function lift stopped: the instruction at `address` could not be
+/// decoded, or has no p-code semantics. `cause` keeps the typed
+/// [`RuntimeSleighError`] for callers that treat the reasons differently.
+#[derive(Debug)]
+pub struct FunctionLiftError {
+    pub address: u64,
+    pub cause: anyhow::Error,
+}
+
+impl FunctionLiftError {
+    /// The function lift error behind `error`, when a lift stopped at an
+    /// instruction.
+    pub fn of(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref()
+    }
+
+    /// The mnemonic, when the instruction decodes but its constructor is
+    /// `unimpl`.
+    pub fn unimplemented_mnemonic(&self) -> Option<&str> {
+        match self.cause.downcast_ref::<RuntimeSleighError>() {
+            Some(RuntimeSleighError::UnimplementedPcode { mnemonic, .. }) => Some(mnemonic),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for FunctionLiftError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "decode failed at 0x{:x}: {:#}", self.address, self.cause)
+    }
+}
+
+impl std::error::Error for FunctionLiftError {}
 
 fn internal_byte_offset(entry_address: u64, bytes_len: usize, address: u64) -> Option<usize> {
     let rel = address.checked_sub(entry_address)?;
@@ -314,7 +349,14 @@ impl RuntimeSleighFrontend {
                     records.is_some().then_some(&reads),
                     Some(&decoded_contexts),
                 )
-                .map_err(|err| anyhow!("decode failed at 0x{:x}: {:#}", current, err))?;
+                .and_then(|raw| {
+                    self.require_semantics(current, &raw.3)?;
+                    Ok(raw)
+                })
+                .map_err(|cause| FunctionLiftError {
+                    address: current,
+                    cause,
+                })?;
             if let Some(records) = records.as_deref_mut() {
                 if let Some(prefix) = reads.reproducible_prefix(raw.0.length, remaining.len()) {
                     records.push(
