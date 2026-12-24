@@ -1,7 +1,7 @@
 //! The extent walk on synthetic code. Every address given to a walk and
 //! returned by it is an offset from the start of `.text`, where it begins.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fission_core::architecture::ArchitectureDescriptor;
@@ -9,12 +9,18 @@ use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, Sect
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 use super::control_flow_scan::scan_executable_sections;
-use super::extent::{Extent, OpenReason, Walk, WalkContext, Walls, walk_extent};
+use super::extent::{Extent, OpenReason, Walk, WalkContext, Walls, compute_extents, walk_extent};
 use super::ranges::executable_ranges;
+use super::targets::ThunkAbi;
 use super::tests::{pe64_executable_shell, sleigh_runtime_discovery_lock};
 
-/// Sweep `binary` and walk the function at its text start.
-fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &[u64]) -> Walk {
+/// Sweep `binary` and give `run` what a walk of it reads, and its text start.
+fn with_context<R>(
+    binary: &LoadedBinary,
+    firm: &[u64],
+    inferred: &[u64],
+    run: impl FnOnce(&WalkContext<'_>, u64) -> R,
+) -> R {
     let _guard = sleigh_runtime_discovery_lock();
     let text = binary.sections[0].virtual_address;
     let rebase = |offsets: &[u64]| {
@@ -24,22 +30,28 @@ fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &
             .collect::<Vec<_>>()
     };
     let (firm, inferred) = (rebase(firm), rebase(inferred));
-    let no_return: BTreeSet<u64> = rebase(no_return).into_iter().collect();
     let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
         .expect("frontend");
-    let sweep = scan_executable_sections(binary, &frontend);
+    // As discovery sets it up: a call target may be an import thunk.
+    let decodes = scan_executable_sections(binary, &frontend)
+        .decodes
+        .with_thunk_probe(ThunkAbi::for_binary(binary));
     let ranges = executable_ranges(binary);
     let context = WalkContext {
         binary,
         frontend: &frontend,
-        decodes: &sweep.decodes,
+        decodes: &decodes,
         executable_ranges: &ranges,
         walls: Walls {
             firm: &firm,
             inferred: &inferred,
         },
     };
-    let mut walk = walk_extent(&context, text, &no_return);
+    run(&context, text)
+}
+
+/// `walk` with every address as an offset from `text`.
+fn rebased(mut walk: Walk, text: u64) -> Walk {
     for block in &mut walk.blocks {
         *block = (block.0 - text, block.1 - text);
     }
@@ -50,6 +62,26 @@ fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &
         *end -= text;
     }
     walk
+}
+
+/// Sweep `binary` and walk the function at its text start.
+fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &[u64]) -> Walk {
+    with_context(binary, firm, inferred, |context, text| {
+        let no_return: BTreeSet<u64> = no_return.iter().map(|offset| text + offset).collect();
+        rebased(walk_extent(context, text, &no_return), text)
+    })
+}
+
+/// Sweep `binary` and walk the functions starting at `entries` together, each
+/// a firm start.
+fn compute_text(binary: &LoadedBinary, entries: &[u64]) -> BTreeMap<u64, Walk> {
+    with_context(binary, entries, &[], |context, text| {
+        let entries: Vec<u64> = entries.iter().map(|offset| text + offset).collect();
+        compute_extents(context, &entries)
+            .into_iter()
+            .map(|(entry, walk)| (entry - text, rebased(walk, text)))
+            .collect()
+    })
 }
 
 /// An x86-64 image whose `.text` is `int3` except where `code` places bytes.
@@ -697,4 +729,114 @@ fn x86_bytes_an_instruction_points_at_do_not_bridge_a_gap() {
         &[],
     );
     assert_eq!(walk.extent, Extent::Open(OpenReason::CodePastGap));
+}
+
+#[test]
+fn a_call_to_an_endless_function_ends_the_caller() {
+    // call 16; three bytes of something else -- 16: jmp 16
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00]),
+        (5, &[0x11; 3]),
+        (16, &[0xeb, 0xfe]),
+    ]);
+    let walks = compute_text(&binary, &[0, 16]);
+    assert_eq!(walks[&0].extent, closed(5));
+    assert!(!walks[&0].may_return);
+    assert!(!walks[&16].may_return);
+}
+
+#[test]
+fn a_returning_callee_keeps_the_fall_through() {
+    // call 16; ret -- 16: ret
+    let binary = x86_binary(&[(0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]), (16, &[0xc3])]);
+    let walks = compute_text(&binary, &[0, 16]);
+    assert_eq!(walks[&0].extent, closed(6));
+    assert!(walks[&0].may_return);
+}
+
+/// The caller of a caller is walked again too, across a tail call.
+#[test]
+fn not_returning_propagates_through_calls_and_tail_calls() {
+    // call 16; ret -- 16: jmp 32 -- 32: jmp 32
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xeb, 0x0e]),
+        (32, &[0xeb, 0xfe]),
+    ]);
+    let walks = compute_text(&binary, &[0, 16, 32]);
+    assert_eq!(walks[&0].extent, closed(5));
+    assert!(walks.values().all(|walk| !walk.may_return), "{walks:?}");
+}
+
+/// Open until the callee is known: the code past the padding is unlisted, so
+/// the caller's end is at the call, not past it.
+#[test]
+fn a_call_that_does_not_return_before_padding_ends_at_the_call() {
+    // call 32; nops up to 16; an unlisted `ret` -- 32: jmp 32
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x1b, 0x00, 0x00, 0x00]),
+        (5, &[0x90; 11]),
+        (16, &[0xc3]),
+        (32, &[0xeb, 0xfe]),
+    ]);
+    let walks = compute_text(&binary, &[0, 32]);
+    assert_eq!(walks[&0].extent, closed(5));
+    assert!(!walks[&0].may_return);
+}
+
+/// A call through an import slot is matched by the slot's name.
+#[test]
+fn a_call_to_an_import_that_does_not_return_ends_the_caller() {
+    // call [rip+0xfa]; ret -- the slot is at 256
+    let mut binary = x86_binary(&[(0, &[0xff, 0x15, 0xfa, 0x00, 0x00, 0x00, 0xc3])]);
+    let slot = binary.sections[0].virtual_address + 256;
+    binary
+        .iat_symbols
+        .insert(slot, "KERNEL32.dll!ExitProcess".to_string());
+    let walks = compute_text(&binary, &[0]);
+    assert_eq!(walks[&0].extent, closed(6));
+    assert!(!walks[&0].may_return);
+}
+
+/// No entry is listed for the thunk, so only what it jumps to says.
+#[test]
+fn a_call_to_a_thunk_of_an_import_that_does_not_return_ends_the_caller() {
+    // call 16; ret -- 16: jmp [rip+0xea], whose slot is at 256
+    let mut binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xff, 0x25, 0xea, 0x00, 0x00, 0x00]),
+    ]);
+    let slot = binary.sections[0].virtual_address + 256;
+    binary
+        .iat_symbols
+        .insert(slot, "KERNEL32.dll!ExitProcess".to_string());
+    let walks = compute_text(&binary, &[0]);
+    assert_eq!(walks[&0].extent, closed(5));
+    assert!(!walks[&0].may_return);
+}
+
+/// A chain of calls ending in a loop: each round learns one more of them.
+#[test]
+fn extents_do_not_depend_on_the_thread_count() {
+    const FUNCTIONS: u64 = 32;
+    let last = 16 * (FUNCTIONS - 1);
+    // call the next; ret
+    let mut code: Vec<(usize, &[u8])> = (0..last)
+        .step_by(16)
+        .map(|at| (at as usize, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3][..]))
+        .collect();
+    code.push((last as usize, &[0xeb, 0xfe]));
+    let binary = x86_binary(&code);
+    let entries: Vec<u64> = (0..FUNCTIONS).map(|index| 16 * index).collect();
+    let walks = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("rayon pool");
+        pool.install(|| compute_text(&binary, &entries))
+    };
+    let one = walks(1);
+    assert_eq!(one.len(), entries.len());
+    assert_eq!(one[&0].extent, closed(5));
+    assert_eq!(walks(4), one);
 }
