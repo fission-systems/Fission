@@ -2,14 +2,14 @@ use super::*;
 use std::collections::VecDeque;
 
 /// Compact visited-block set avoiding heap allocation for functions up to 64 blocks.
-enum BlockVisited {
+pub(super) enum BlockVisited {
     Inline(u64),
     Heap(Vec<u64>),
 }
 
 impl BlockVisited {
     #[inline]
-    fn new(block_count: usize) -> Self {
+    pub(super) fn new(block_count: usize) -> Self {
         if block_count <= 64 {
             Self::Inline(0)
         } else {
@@ -18,7 +18,7 @@ impl BlockVisited {
     }
 
     #[inline]
-    fn insert(&mut self, idx: usize) -> bool {
+    pub(super) fn insert(&mut self, idx: usize) -> bool {
         match self {
             Self::Inline(bits) => {
                 debug_assert!(idx < 64);
@@ -287,14 +287,13 @@ impl<'a> PreviewBuilder<'a> {
             && !self.call_is_terminal_branchind_artifact(block, op_idx)
     }
 
-    /// Find the first use reached after leaving the definition's block.
+    /// `first_reaching_output_use_after_block_exit` by its definition: a
+    /// walk over the blocks the value flows through, from the definition's
+    /// successors, that stops a path at the first overlapping write.
     ///
-    /// The search follows CFG edges from the exact definition site and stops a
-    /// path at the first overlapping write. Same-block uses after the
-    /// definition are intentionally ignored here; callers analyze those with
-    /// `collect_output_use_sites_in_block`. Re-entering the block over a
-    /// backedge is a non-local use and is therefore included.
-    pub(in crate::midend::builder) fn first_reaching_output_use_after_block_exit(
+    /// It answers where the live-block index does not (`reaching_use_facts`),
+    /// and debug builds and tests hold the index to it everywhere else.
+    pub(super) fn first_reaching_output_use_by_walk(
         &self,
         definition_block_idx: usize,
         definition_op_idx: usize,
@@ -310,16 +309,20 @@ impl<'a> PreviewBuilder<'a> {
         // it, so each block is judged from its candidates alone. An output-less
         // call also redefines a return register without naming it, so for one
         // the calls join the candidates.
-        let candidates = if self.register_namer().is_primary_return_register(output) {
-            self.space_op_index.candidate_ops_with_calls(&key)
-        } else {
-            self.space_op_index.candidate_ops(&key)
-        };
+        let (with_calls, plain);
+        let candidates: &[(usize, usize)] =
+            if self.register_namer().is_primary_return_register(output) {
+                with_calls = self.space_op_index.candidate_ops_with_calls(&key);
+                &with_calls
+            } else {
+                plain = self.space_op_index.candidate_ops(&key);
+                &plain
+            };
         if candidates.is_empty() {
             return None;
         }
 
-        if SpaceOpIndex::candidates_in_block(&candidates, definition_block_idx)
+        if SpaceOpIndex::candidates_in_block(candidates, definition_block_idx)
             .iter()
             .any(|&(_, idx)| {
                 idx > definition_op_idx
@@ -344,7 +347,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             let block = self.pcode.blocks.get(block_idx)?;
             let mut killed = false;
-            for &(_, op_idx) in SpaceOpIndex::candidates_in_block(&candidates, block_idx) {
+            for &(_, op_idx) in SpaceOpIndex::candidates_in_block(candidates, block_idx) {
                 let op = &block.ops[op_idx];
                 if op
                     .inputs
@@ -386,12 +389,16 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|s| !s.is_empty())?;
         let key = VarnodeKey::from(output);
         let definition_block = self.pcode.blocks.get(definition_block_idx)?;
-        let candidates = if self.register_namer().is_primary_return_register(output) {
-            self.space_op_index.candidate_ops_with_calls(&key)
-        } else {
-            self.space_op_index.candidate_ops(&key)
-        };
-        if SpaceOpIndex::candidates_in_block(&candidates, definition_block_idx)
+        let (with_calls, plain);
+        let candidates: &[(usize, usize)] =
+            if self.register_namer().is_primary_return_register(output) {
+                with_calls = self.space_op_index.candidate_ops_with_calls(&key);
+                &with_calls
+            } else {
+                plain = self.space_op_index.candidate_ops(&key);
+                &plain
+            };
+        if SpaceOpIndex::candidates_in_block(candidates, definition_block_idx)
             .iter()
             .any(|&(_, idx)| {
                 idx > definition_op_idx
@@ -421,7 +428,7 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             let block = self.pcode.blocks.get(block_idx)?;
-            if SpaceOpIndex::candidates_in_block(&candidates, block_idx)
+            if SpaceOpIndex::candidates_in_block(candidates, block_idx)
                 .iter()
                 .any(|&(_, op_idx)| {
                     Self::op_kills_varnode_definition(&block.ops[op_idx], &key)

@@ -325,14 +325,15 @@ fn compute_nz_masks_with_types(
     let mut entry_values = crate::analysis::entry_values::names_reading_entry_values(&func.body);
     entry_values.extend(crate::analysis::exposure::exposed_locals(func));
     // A global also changes where no assignment here shows it: in a callee,
-    // in another thread, before any read.
-    entry_values.extend(crate::pipeline::global_storage_names());
+    // in another thread, before any read. There is a name per symbol of the
+    // binary, so the locals are asked about rather than the names copied.
+    let storage_names = crate::pipeline::global_storage_names();
     let mut var_masks = HashMap::with_capacity_and_hasher(type_map.len(), Default::default());
     for param in &func.params {
         var_masks.insert(param.name.clone(), type_mask(&param.ty));
     }
     for local in &func.locals {
-        let entry = if entry_values.contains(&local.name) {
+        let entry = if entry_values.contains(&local.name) || storage_names.contains(&local.name) {
             type_mask(&local.ty)
         } else {
             0
@@ -776,6 +777,51 @@ mod tests {
         };
         assert!(apply_nz_mask_simplification_pass(&mut narrow));
         assert_eq!(narrow.body[1], assign(var("u")));
+    }
+
+    /// `g = 0x8000; u = g & 0xf000;` with `g` file-scope storage the builder
+    /// declared among the locals. The assignment is all this body shows of
+    /// `g`, but a callee or another thread may store to it, so the mask
+    /// stays. Nothing but the storage name tells the two cases apart.
+    #[test]
+    fn a_mask_over_a_global_this_body_writes_is_kept() {
+        let u32_ty = int(32, false);
+        let masked = PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(var("g")),
+            rhs: Box::new(PreHirExpr::Const(0xf000, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        let assign = |name: &str, rhs| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+        };
+        let func = PreHirFunction {
+            locals: vec![local("g", u32_ty.clone()), local("u", u32_ty.clone())],
+            body: vec![
+                assign("g", PreHirExpr::Const(0x8000, u32_ty.clone())),
+                assign("u", masked.clone()),
+            ],
+            ..PreHirFunction::default()
+        };
+
+        // Control: a local of the function holds 0x8000 and nothing else.
+        let mut owned = func.clone();
+        assert!(apply_nz_mask_simplification_pass(&mut owned));
+        assert_eq!(owned.body[1], assign("u", var("g")));
+
+        let context = crate::pipeline::NormalizeContext {
+            global_symbols: Some(crate::pipeline::GlobalSymbolContext {
+                storage_names: ["g".to_string()].into_iter().collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let _guard = crate::pipeline::NormalizeContextGuard::install(&context);
+        let mut shared = func;
+        assert!(!apply_nz_mask_simplification_pass(&mut shared));
+        assert_eq!(shared.body[1], assign("u", masked), "{:?}", shared.body);
     }
 
     /// A width past 64 bits has no sign bit in a `u64` mask. Asking for one

@@ -5,21 +5,17 @@ use crate::midend::support::*;
 use crate::pcode::*;
 
 impl<'a> PreviewBuilder<'a> {
+    /// Recover the frame's stack slots. The scalar SSA is checked first, and
+    /// the evidence of that check is what a successful run hands back.
     pub(in crate::midend::builder) fn run_incremental_heritage(
         &mut self,
-    ) -> Result<(), MlilPreviewError> {
-        super::super::scalar_ssa::validate_scalar_ssa_with_context(
-            self.pcode,
-            &self.heritage_successors,
-            &self.heritage_predecessors,
-            &self.scalar_ssa,
-            self.options,
-            self.type_context,
-        )
-        .map_err(|_| MlilPreviewError::UnsupportedPattern("invalid scalar ssa"))?;
+    ) -> Result<super::super::ssa_checked::ScalarSsaChecked, MlilPreviewError> {
+        let checked = self
+            .checked_scalar_ssa()
+            .map_err(|_| MlilPreviewError::UnsupportedPattern("invalid scalar ssa"))?;
 
         if !self.locals.is_empty() {
-            return Ok(());
+            return Ok(checked);
         }
 
         let mut rsp_accesses = Vec::new();
@@ -138,7 +134,7 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         self.invalidate_materialization_dependent_caches();
-        Ok(())
+        Ok(checked)
     }
 
     fn register_refined_slot(&mut self, base: StackBase, offset: i64, size: u32) {

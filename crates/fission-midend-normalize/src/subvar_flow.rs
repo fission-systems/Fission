@@ -618,7 +618,7 @@ struct SubvarFlowSolver<'a> {
     /// File-scope storage this function names (`global_storage_names`). The
     /// builder may declare such a global among the locals, so a binding is
     /// no proof the function owns it.
-    global_names: &'a std::collections::HashSet<String>,
+    global_names: &'a fission_midend_core::ir::FileScopeStorageNames,
     /// Names whose storage a pull point may not alias (`blocked_pull_dests`).
     blocked_pull_dests: &'a HashSet<String>,
     varmap: HashMap<String, ReplaceVar>,
@@ -631,7 +631,9 @@ impl<'a> SubvarFlowSolver<'a> {
     /// A pull destination takes over the source's narrow binding, so it must
     /// have this one definition and no other way to be read or written.
     fn may_alias_pull_dest(&self, name: &str) -> bool {
-        !self.multi_defined.contains(name) && !self.blocked_pull_dests.contains(name)
+        !self.multi_defined.contains(name)
+            && !self.blocked_pull_dests.contains(name)
+            && !self.global_names.contains(name)
     }
 
     /// Narrowing renames a variable to a narrow local copy. A global is
@@ -1194,10 +1196,10 @@ fn rewrite_stmts(stmts: &mut [PreHirStmt], varmap: &HashMap<String, ReplaceVar>)
 ///
 /// An undeclared name is not blocked: registers and stack slots the builder
 /// never declares are function-owned (#1979).
-fn blocked_pull_dests(
-    func: &PreHirFunction,
-    global_names: &std::collections::HashSet<String>,
-) -> HashSet<String> {
+/// The function's own names a pull point may not alias. File-scope storage
+/// is blocked as well; its names are asked of `global_storage_names` where
+/// this set is read, since there is one per symbol of the binary.
+fn blocked_pull_dests(func: &PreHirFunction) -> HashSet<String> {
     let mut blocked = crate::analysis::exposure::exposed_locals(func);
     blocked.extend(func.params.iter().map(|binding| binding.name.clone()));
     blocked.extend(
@@ -1206,7 +1208,6 @@ fn blocked_pull_dests(
             .filter(|binding| binding.initializer.is_some())
             .map(|binding| binding.name.clone()),
     );
-    blocked.extend(global_names.iter().cloned());
     blocked
 }
 
@@ -1226,7 +1227,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
 
     let nz_masks = crate::global_opt::compute_nz_masks(func);
     let global_names = crate::pipeline::global_storage_names();
-    let blocked_pull_dests = blocked_pull_dests(func, &global_names);
+    let blocked_pull_dests = blocked_pull_dests(func);
     let mut candidate_set = HashSet::default();
 
     for assign in &index.assigns {
@@ -1600,6 +1601,8 @@ mod tests {
         ];
         let context = global_ctx(&["g_counter"]);
         let _guard = crate::pipeline::NormalizeContextGuard::install(&context);
+        // The reference pass keeps the write as well.
+        assert_matches_main(&func);
         apply_subvar_flow_pass(&mut func);
         assert!(writes_var(&func, "g_counter"), "{:?}", func.body);
     }
@@ -1638,6 +1641,8 @@ mod tests {
         ];
         let context = global_ctx(&["g"]);
         let _guard = crate::pipeline::NormalizeContextGuard::install(&context);
+        // The reference pass keeps the write as well.
+        assert_matches_main(&func);
         apply_subvar_flow_pass(&mut func);
         assert!(writes_var(&func, "g"), "{:?}", func.body);
     }
@@ -1673,6 +1678,8 @@ mod tests {
         ];
         let context = global_ctx(&["g"]);
         let _guard = crate::pipeline::NormalizeContextGuard::install(&context);
+        // The reference pass keeps the write as well.
+        assert_matches_main(&func);
         apply_subvar_flow_pass(&mut func);
         assert!(writes_var(&func, "g"), "{:?}", func.body);
     }
@@ -2051,7 +2058,7 @@ mod tests {
         ]);
         let multi_defined = HashSet::default();
         let nz_masks = HashMap::default();
-        let global_names = std::collections::HashSet::new();
+        let global_names = fission_midend_core::ir::FileScopeStorageNames::default();
         let blocked_pull_dests = HashSet::default();
         let check_back = |def_map: &HashMap<String, PreHirExpr>, mask: u64| {
             SubvarFlowSolver {

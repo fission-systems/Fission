@@ -31,7 +31,7 @@ fn commit_isolated_semantic_identities<'a>(
         .used_param_local_names
         .extend(isolated.used_param_local_names);
     for (key, name) in isolated.materialized_vns {
-        target.materialized_vns.entry(key).or_insert(name);
+        target.materialized_vns.insert_if_absent(key, name);
     }
     target
         .load_address_bindings
@@ -78,6 +78,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         &self.predecessors
     }
     fn successors_mut(&mut self) -> &mut Vec<Vec<usize>> {
+        self.successors_changed();
         &mut self.successors
     }
     fn predecessors_mut(&mut self) -> &mut Vec<Vec<usize>> {
@@ -93,9 +94,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         &mut self.cfg_facts
     }
     fn refresh_cfg_fact_cache(&mut self) {
-        let facts = CfgFactCache::analyze(&self.successors, &self.predecessors);
-        self.dom_tree = facts.dominators().clone();
-        self.cfg_facts = facts;
+        PreviewBuilder::refresh_cfg_fact_cache(self)
     }
     fn dom_tree(&self) -> &DomTree {
         &self.dom_tree
@@ -782,6 +781,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         body: &[PreHirStmt],
         idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
     ) -> Option<
         Result<
             fission_midend_structuring::guarded_tail::GuardedTailTrial,
@@ -789,7 +789,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         >,
     > {
         fission_midend_structuring::guarded_tail::try_build_guarded_tail_trial(
-            self, body, idx, referenced,
+            self, body, idx, referenced, index,
         )
     }
     fn verify_guarded_tail_trial(
@@ -1033,6 +1033,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         anchor_idx: usize,
         terminal_label_idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
         trace_enabled: bool,
     ) -> Option<(String, usize)> {
         fission_midend_structuring::guarded_tail::find_earliest_owned_join_label_with_diag(
@@ -1041,6 +1042,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
             anchor_idx,
             terminal_label_idx,
             referenced,
+            index,
             trace_enabled,
         )
     }

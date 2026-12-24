@@ -5,7 +5,7 @@ mod provenance;
 mod seed;
 mod shape;
 
-pub(in crate::midend::builder) use shape::LoopCarriedDefinitionProof;
+pub(in crate::midend::builder) use shape::{BlockKeyScan, LoopCarriedDefinitionProof};
 
 #[cfg(test)]
 mod tests;
@@ -260,6 +260,38 @@ impl<'a> PreviewBuilder<'a> {
         best.map(|(_, name)| name)
     }
 
+    /// Every op of the function whose output is `vn`'s storage or aliases it
+    /// (`varnode_aliases_value`), in `(block, op)` order.
+    ///
+    /// Both the p-code and the alias relation are fixed for the builder's
+    /// lifetime, so the list is built once per storage key and shared with
+    /// every fork. A caller that wants the writers of one block takes them
+    /// with `SpaceOpIndex::candidates_in_block`.
+    pub(in crate::midend::builder) fn alias_writers(
+        &self,
+        vn: &Varnode,
+    ) -> std::rc::Rc<[(usize, usize)]> {
+        let key = VarnodeKey::from(vn);
+        if let Some(found) = self.alias_writer_index.borrow().get(&key) {
+            return std::rc::Rc::clone(found);
+        }
+        let mut writers = Vec::new();
+        for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                if op.output.as_ref().is_some_and(|out| {
+                    self.varnode_aliases_value(out, vn) || VarnodeKey::from(out) == key
+                }) {
+                    writers.push((block_idx, op_idx));
+                }
+            }
+        }
+        let writers: std::rc::Rc<[(usize, usize)]> = writers.into();
+        self.alias_writer_index
+            .borrow_mut()
+            .insert(key, std::rc::Rc::clone(&writers));
+        writers
+    }
+
     /// When **reading** a register inside a natural loop that also **updates**
     /// that register on a backedge (pointer-scan / induction), use the same
     /// binding name the update will use.
@@ -352,56 +384,31 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
+        // Only an op whose output aliases `vn` can carry the update, and which
+        // ops those are never changes, so they come from the per-key index
+        // instead of a walk over every op of the body for every read.
+        let writers = self.alias_writers(vn);
+        let pcode = self.pcode;
         for &bidx in &loop_body_idxs {
-            let op_count = self
-                .pcode
-                .blocks
-                .get(bidx)
-                .map(|b| b.ops.len())
-                .unwrap_or(0);
-            for op_idx in 0..op_count {
+            for &(_, op_idx) in SpaceOpIndex::candidates_in_block(&writers, bidx) {
                 if bidx == site.block_idx && op_idx == site.op_idx {
                     continue;
                 }
-                if self.pcode.blocks.get(bidx).is_some_and(|block| {
-                    self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
-                }) {
+                let block = &pcode.blocks[bidx];
+                if self.op_is_inside_same_block_forward_cmov_body(block, op_idx) {
                     continue;
                 }
-                let (out_key, has_out) = {
-                    let block = match self.pcode.blocks.get(bidx) {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    let op = match block.ops.get(op_idx) {
-                        Some(o) => o,
-                        None => continue,
-                    };
-                    match op.output.as_ref() {
-                        Some(out) => (
-                            VarnodeKey::from(out),
-                            self.varnode_aliases_value(out, vn)
-                                || VarnodeKey::from(out) == VarnodeKey::from(vn),
-                        ),
-                        None => continue,
-                    }
+                let op = &block.ops[op_idx];
+                let Some(out) = op.output.as_ref() else {
+                    continue;
                 };
-                if !has_out {
-                    continue;
-                }
-                // Re-borrow for prove / name selection under the update's site.
+                // The name is selected under the update's own site.
                 let name = self.with_lowering_site(
                     crate::midend::builder::LoweringSite {
                         block_idx: bidx,
                         op_idx,
                     },
                     |this| {
-                        let block = this.pcode.blocks.get(bidx)?;
-                        let op = block.ops.get(op_idx)?;
-                        let out = op.output.as_ref()?;
-                        if VarnodeKey::from(out) != out_key {
-                            return None;
-                        }
                         if this
                             .prove_loop_carried_register_update(bidx, op_idx, out)
                             .is_none()

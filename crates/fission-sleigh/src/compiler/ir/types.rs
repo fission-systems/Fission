@@ -52,6 +52,61 @@ impl<T> std::fmt::Debug for DerivedOnce<T> {
     }
 }
 
+/// State a runtime keeps beside the compiled data it decodes with, attached on
+/// first use. Like [`DerivedOnce`] it is not part of that data: serde skips
+/// it and equality ignores it. Unlike a derived fact it is not copied: a clone
+/// of the data can be edited, and what a runtime learned from the original is
+/// not known to hold for the copy, so a clone starts with nothing attached.
+#[derive(Default)]
+pub struct RuntimeAttachment(std::sync::OnceLock<Box<dyn Attached>>);
+
+/// What can be attached: shareable between decoding threads, and still
+/// consistent for the next decode when one of them panicked, as the compiled
+/// data itself is.
+pub trait Attached:
+    std::any::Any + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe
+{
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+impl<T> Attached for T
+where
+    T: std::any::Any + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+{
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl RuntimeAttachment {
+    /// The attached value, made by `init` on first use. One runtime owns the
+    /// slot, so there is one type in it; `None` if another type is there.
+    pub fn get_or_attach<T: Attached>(&self, init: impl FnOnce() -> T) -> Option<&T> {
+        let attached: &dyn Attached = &**self.0.get_or_init(|| Box::new(init()));
+        attached.as_any().downcast_ref::<T>()
+    }
+}
+
+impl Clone for RuntimeAttachment {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for RuntimeAttachment {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RuntimeAttachment {}
+
+impl std::fmt::Debug for RuntimeAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RuntimeAttachment")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompiledSubtableDefinition {
     pub name: String,
@@ -136,6 +191,10 @@ pub struct CompiledFrontend {
     /// Direct lookup cache for low SLA space indices (< 32).
     #[serde(skip)]
     pub fast_spaces: DerivedOnce<Vec<Option<CompiledSpaceRef>>>,
+    /// The decoder's bindings of the instructions it has already seen in this
+    /// frontend (`runtime::spine::compiled_table::root_bindings`).
+    #[serde(skip)]
+    pub root_bindings: RuntimeAttachment,
 }
 
 fn default_sla_uniqmask() -> u64 {
@@ -1263,6 +1322,7 @@ mod tests {
             sla_register_names: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
             fast_spaces: Default::default(),
+            root_bindings: Default::default(),
         }
     }
 

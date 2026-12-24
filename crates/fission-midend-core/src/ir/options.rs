@@ -225,26 +225,26 @@ pub struct NirRenderOptions {
     /// Address → symbol name for IAT slots and global data symbols.
     /// Used to replace `DAT_<addr>` with the actual symbol name in decompiled output.
     #[serde(default)]
-    pub global_names: HashMap<u64, String>,
+    pub global_names: SharedMap<u64, String>,
     /// Address → global data object byte size when loader metadata provides it.
     #[serde(default)]
-    pub global_sizes: HashMap<u64, u64>,
+    pub global_sizes: SharedMap<u64, u64>,
     /// Relocation use-site address → referenced symbol name.
     #[serde(default)]
-    pub relocation_names: HashMap<u64, String>,
+    pub relocation_names: SharedMap<u64, String>,
     /// Function name → the declaration somebody wrote for it, already
     /// rendered as C: `int list_sum(const Node *head)`.
     ///
     /// Explicit signatures are emitted verbatim and take precedence over
     /// prototypes inferred from call sites.
     #[serde(default)]
-    pub declared_signatures: HashMap<String, String>,
+    pub declared_signatures: SharedMap<String, String>,
     /// Source-level callable signatures for named function-pointer aliases
     /// recovered from debug information. The renderer uses these to emit
     /// `typedef int (*alias)(int, int);` instead of reducing the alias to its
     /// machine-width pointer representation.
     #[serde(default)]
-    pub function_type_aliases: HashMap<String, NirFunctionType>,
+    pub function_type_aliases: SharedMap<String, NirFunctionType>,
     /// Calling convention used to identify parameter registers.
     /// Auto-detected from binary format in `from_loaded_binary`; can be overridden.
     #[serde(default)]
@@ -258,7 +258,7 @@ pub struct NirRenderOptions {
     pub compiler_spec_id: Option<String>,
     /// User-defined p-code operations (<userop_head> index -> name)
     #[serde(default)]
-    pub userops: HashMap<u32, String>,
+    pub userops: SharedMap<u32, String>,
     /// Ghidra-style .cspec-resolved integer parameter register offsets (REGISTER-space).
     ///
     /// Set by `fission-decompiler` (or tests via `cspec::apply`) after resolving `.cspec`
@@ -312,7 +312,7 @@ pub struct NirRenderOptions {
     /// primary offset→name lookup — replacing hardcoded architecture-specific offset tables.
     /// Covers all architectures uniformly (x86, AARCH64, ARM, MIPS, PowerPC, RISC-V, etc.).
     #[serde(default, skip)]
-    pub sla_register_map: Option<HashMap<(u64, u32), String>>,
+    pub sla_register_map: Option<SharedMap<(u64, u32), String>>,
 
     /// Ghidra `.cspec` primary return register offset (REGISTER-space).
     #[serde(default, skip)]
@@ -587,7 +587,7 @@ pub struct NirTypeContext {
     /// Named source-level callable typedefs recovered from the binary's
     /// debug metadata, keyed by typedef alias.
     #[serde(default)]
-    pub function_type_aliases: HashMap<String, NirFunctionType>,
+    pub function_type_aliases: SharedMap<String, NirFunctionType>,
     /// Named pointer typedefs recovered from the binary's debug metadata,
     /// keyed by typedef alias.
     #[serde(default)]
@@ -1030,15 +1030,15 @@ impl NirRenderOptions {
             force_linear_structuring: false,
             structuring_engine: StructuringEngineKind::GraphCollapseV1,
             conservative_irreducible_fallback: false,
-            global_names,
-            global_sizes: inner.global_symbol_sizes.clone(),
-            relocation_names: inner.relocation_symbols.clone(),
-            declared_signatures,
-            function_type_aliases: HashMap::new(),
+            global_names: global_names.into(),
+            global_sizes: inner.global_symbol_sizes.clone().into(),
+            relocation_names: inner.relocation_symbols.clone().into(),
+            declared_signatures: declared_signatures.into(),
+            function_type_aliases: HashMap::new().into(),
             calling_convention,
             language_id,
             compiler_spec_id,
-            userops: HashMap::new(),
+            userops: HashMap::new().into(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
             cspec_float_param_regs: None,

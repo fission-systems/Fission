@@ -5,7 +5,6 @@
 
 use crate::HashMap;
 use crate::HashSet;
-use crate::cfg_analysis::compute_follow_blocks;
 use crate::collapse_loop::{collapse_loop_admission_enabled, try_virtualize_one_bad_edge};
 use crate::conditionals::{
     plan_virtual_exit_if_else, try_lower_if, try_lower_if_else, try_lower_short_circuit_if,
@@ -361,12 +360,9 @@ fn build_sese_region_body_impl(
 
     let targeted = host.collect_jump_targets()?;
     let mut emitted_labels = HashSet::default();
-    let follow_blocks = compute_follow_blocks(
-        host.successors(),
-        host.predecessors(),
-        host.cfg_facts(),
-        host.block_count(),
-    );
+    let follow_blocks =
+        host.cfg_facts()
+            .follow_blocks(host.successors(), host.predecessors(), host.block_count());
 
     let mut active_child_map = child_map;
     active_child_map.retain(|&k, &mut (_, child_exit, _)| child_exit > k);

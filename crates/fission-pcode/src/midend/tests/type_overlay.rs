@@ -185,7 +185,8 @@ fn print_both_with(
 ) -> (String, String) {
     let print = |hir: &HirFunction, options: &MlilPreviewOptions, context: &NirTypeContext| {
         let tree = printed_hir_tree(hir, options);
-        render_final_surface(&tree, options, Some(context), &Default::default())
+        let prepared = crate::render::prepare_print(&tree, options);
+        render_final_surface(prepared, &tree, options, Some(context), &Default::default())
             .expect("print C")
             .0
     };

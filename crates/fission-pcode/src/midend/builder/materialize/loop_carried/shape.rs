@@ -20,6 +20,41 @@ impl LoopCarriedDefinitionProof {
     }
 }
 
+/// What a walk over one block's ops sees of a storage key, leaving out the
+/// ops inside a same-block forward cmov body: whether an op reads the key no
+/// later than the first op that kills it, and whether an op kills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::midend::builder) struct BlockKeyScan {
+    pub(super) read: bool,
+    pub(super) killed: bool,
+}
+
+/// Which blocks one loop body holds. `LoopBody::body` is a list, and a walk
+/// that asks it about every block it reaches reads the whole list each time.
+pub(super) struct BodyMembership(Vec<bool>);
+
+impl BodyMembership {
+    pub(super) fn new(body: &[usize]) -> Self {
+        let mut member = vec![false; body.iter().max().map_or(0, |last| last + 1)];
+        for &block_idx in body {
+            member[block_idx] = true;
+        }
+        Self(member)
+    }
+
+    pub(super) fn contains(&self, block_idx: usize) -> bool {
+        self.0.get(block_idx).copied().unwrap_or(false)
+    }
+}
+
+/// Whether `op_idx` lies inside one of a block's same-block forward cmov
+/// bodies, given the block's spans (`same_block_forward_cmov_spans`).
+fn inside_cmov_body(spans: &[(usize, usize)], op_idx: usize) -> bool {
+    spans
+        .iter()
+        .any(|&(branch_idx, target)| branch_idx < op_idx && op_idx < target)
+}
+
 impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn is_loop_carried_register_update_candidate(
         output: &Varnode,
@@ -60,13 +95,20 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .filter(|loop_body| loop_body.body.contains(&block_idx))
             .filter(|loop_body| {
-                self.loop_entry_value_reaches_definition(loop_body, block_idx, op_idx, &output_key)
-                    && self.definition_reaches_loop_backedge(
-                        loop_body,
-                        block_idx,
-                        op_idx,
-                        &output_key,
-                    )
+                let in_body = BodyMembership::new(&loop_body.body);
+                self.loop_entry_value_reaches_definition(
+                    loop_body,
+                    &in_body,
+                    block_idx,
+                    op_idx,
+                    &output_key,
+                ) && self.definition_reaches_loop_backedge(
+                    loop_body,
+                    &in_body,
+                    block_idx,
+                    op_idx,
+                    &output_key,
+                )
             })
             .min_by_key(|loop_body| loop_body.body.len())
             .map(|loop_body| LoopCarriedDefinitionProof {
@@ -80,9 +122,44 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    /// [`BlockKeyScan`] of block `block_idx` for `key`, or `None` when the
+    /// p-code has no such block. It reads only `pcode`, so it is kept per
+    /// block and key and shared with trial forks: the walks below reach the
+    /// same blocks again for every definition and every loop they are asked
+    /// about.
+    pub(super) fn block_key_scan(
+        &self,
+        block_idx: usize,
+        key: &VarnodeKey,
+    ) -> Option<BlockKeyScan> {
+        let block = self.pcode.blocks.get(block_idx)?;
+        let memo_key = (block_idx, key.clone());
+        if let Some(&scan) = self.block_key_scans.borrow().get(&memo_key) {
+            return Some(scan);
+        }
+        let spans = self.same_block_forward_cmov_spans(block);
+        let mut scan = BlockKeyScan {
+            read: false,
+            killed: false,
+        };
+        for (op_idx, op) in block.ops.iter().enumerate() {
+            if inside_cmov_body(&spans, op_idx) {
+                continue;
+            }
+            scan.read |= Self::op_reads_varnode_key(op, key);
+            if Self::op_kills_varnode_definition(op, key) {
+                scan.killed = true;
+                break;
+            }
+        }
+        self.block_key_scans.borrow_mut().insert(memo_key, scan);
+        Some(scan)
+    }
+
     fn definition_reaches_loop_backedge(
         &self,
         loop_body: &crate::midend::structuring::loop_analysis::LoopBody,
+        in_body: &BodyMembership,
         definition_block_idx: usize,
         definition_op_idx: usize,
         output_key: &VarnodeKey,
@@ -90,14 +167,14 @@ impl<'a> PreviewBuilder<'a> {
         let Some(definition_block) = self.pcode.blocks.get(definition_block_idx) else {
             return false;
         };
+        let spans = self.same_block_forward_cmov_spans(definition_block);
         if definition_block
             .ops
             .iter()
             .enumerate()
             .skip(definition_op_idx + 1)
             .any(|(idx, op)| {
-                !self.op_is_inside_same_block_forward_cmov_body(definition_block, idx)
-                    && Self::op_kills_varnode_definition(op, output_key)
+                !inside_cmov_body(&spans, idx) && Self::op_kills_varnode_definition(op, output_key)
             })
         {
             return false;
@@ -116,16 +193,13 @@ impl<'a> PreviewBuilder<'a> {
             if block_idx == loop_body.head {
                 return true;
             }
-            if !loop_body.body.contains(&block_idx) || !visited.insert(block_idx) {
+            if !in_body.contains(block_idx) || !visited.insert(block_idx) {
                 continue;
             }
-            let Some(block) = self.pcode.blocks.get(block_idx) else {
+            let Some(scan) = self.block_key_scan(block_idx, output_key) else {
                 continue;
             };
-            if block.ops.iter().enumerate().any(|(idx, op)| {
-                !self.op_is_inside_same_block_forward_cmov_body(block, idx)
-                    && Self::op_kills_varnode_definition(op, output_key)
-            }) {
+            if scan.killed {
                 continue;
             }
             queue.extend(
@@ -142,6 +216,7 @@ impl<'a> PreviewBuilder<'a> {
     fn loop_entry_value_reaches_definition(
         &self,
         loop_body: &crate::midend::structuring::loop_analysis::LoopBody,
+        in_body: &BodyMembership,
         definition_block_idx: usize,
         definition_op_idx: usize,
         output_key: &VarnodeKey,
@@ -149,28 +224,40 @@ impl<'a> PreviewBuilder<'a> {
         let mut queue = VecDeque::from([(loop_body.head, false)]);
         let mut visited = HashSet::default();
         while let Some((block_idx, mut observed_read)) = queue.pop_front() {
-            if !loop_body.body.contains(&block_idx) || !visited.insert((block_idx, observed_read)) {
+            if !in_body.contains(block_idx) || !visited.insert((block_idx, observed_read)) {
                 continue;
             }
-            let Some(block) = self.pcode.blocks.get(block_idx) else {
-                continue;
-            };
-            let mut killed = false;
-            for (op_idx, op) in block.ops.iter().enumerate() {
-                if block_idx == definition_block_idx && op_idx == definition_op_idx {
-                    return observed_read || Self::op_reads_varnode_key(op, output_key);
+            if block_idx == definition_block_idx {
+                // The walk ends inside this block, at the definition.
+                let Some(block) = self.pcode.blocks.get(block_idx) else {
+                    continue;
+                };
+                let spans = self.same_block_forward_cmov_spans(block);
+                let mut killed = false;
+                for (op_idx, op) in block.ops.iter().enumerate() {
+                    if op_idx == definition_op_idx {
+                        return observed_read || Self::op_reads_varnode_key(op, output_key);
+                    }
+                    if inside_cmov_body(&spans, op_idx) {
+                        continue;
+                    }
+                    observed_read |= Self::op_reads_varnode_key(op, output_key);
+                    if Self::op_kills_varnode_definition(op, output_key) {
+                        killed = true;
+                        break;
+                    }
                 }
-                if self.op_is_inside_same_block_forward_cmov_body(block, op_idx) {
+                if killed {
                     continue;
                 }
-                observed_read |= Self::op_reads_varnode_key(op, output_key);
-                if Self::op_kills_varnode_definition(op, output_key) {
-                    killed = true;
-                    break;
+            } else {
+                let Some(scan) = self.block_key_scan(block_idx, output_key) else {
+                    continue;
+                };
+                observed_read |= scan.read;
+                if scan.killed {
+                    continue;
                 }
-            }
-            if killed {
-                continue;
             }
             queue.extend(
                 self.successors

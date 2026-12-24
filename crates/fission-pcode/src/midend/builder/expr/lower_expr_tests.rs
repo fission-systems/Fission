@@ -532,6 +532,71 @@ fn a_part_of_a_named_global_is_accessed_through_its_address() {
     assert!(!code.contains("(&pair) + 4"), "{code}");
 }
 
+/// The object index behind a partial access is kept per pair of symbol
+/// tables. Option sets that share the names and differ in the sizes, or the
+/// other way round, describe different objects, and each render has to place
+/// its access in its own.
+#[test]
+fn the_global_object_index_follows_both_symbol_tables() {
+    let ram = |offset, size| Varnode {
+        space_id: 3,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let eax = register(0, 4);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(eax.clone()),
+                vec![ram(0x1400_1004, 4)],
+            ),
+            op(1, PcodeOpcode::Copy, Some(ram(0x1400_1000, 4)), vec![eax]),
+            op(2, PcodeOpcode::Return, None, vec![register(0x288, 8)]),
+        ],
+    )]);
+    let mut sized = test_options();
+    sized.global_names.insert(0x1400_1000, "pair".to_string());
+    sized.global_sizes.insert(0x1400_1000, 8);
+    let mut without_size = sized.clone();
+    without_size.global_sizes = Default::default();
+    let mut renamed = sized.clone();
+    renamed.global_names = [(0x1400_1000, "other".to_string())].into();
+    assert!(
+        without_size
+            .global_names
+            .shares_storage_with(&sized.global_names)
+    );
+    assert!(
+        renamed
+            .global_sizes
+            .shares_storage_with(&sized.global_sizes)
+    );
+
+    let render = |options: &MlilPreviewOptions| {
+        render_mlil_preview(&pcode, "copy_half", 0x1000, options).expect("render")
+    };
+    for round in 0..2 {
+        let code = render(&sized);
+        assert!(
+            code.contains("*(uint *)((uint8_t *)(&pair) + 4)"),
+            "round {round}:\n{code}"
+        );
+        let code = render(&without_size);
+        assert!(!code.contains("(&pair) + 4"), "round {round}:\n{code}");
+        let code = render(&renamed);
+        assert!(
+            code.contains("*(uint *)((uint8_t *)(&other) + 4)"),
+            "round {round}:\n{code}"
+        );
+    }
+}
+
 /// Regression test for #1980: pointer-based `PcodeOpcode::Store` of 4 bytes at
 /// offset 0 of a 16-byte named global must stay a 4-byte dereference
 /// (`*(uint *)(&g_data) = ...`) rather than assigning the whole 16-byte global

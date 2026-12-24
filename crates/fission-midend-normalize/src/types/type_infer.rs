@@ -26,17 +26,20 @@ use crate::{HashMap, HashSet};
 mod return_type;
 
 mod pointer_roles;
-pub(super) use pointer_roles::{
-    ScalarInductionEvidence, collect_offset_temp_bases, pointer_compare_peer_promotions,
-    pointer_compare_peer_promotions_with_evidence, scalar_induction_evidence,
-    transitive_address_pointer_locals, transitive_address_pointer_locals_with_dependencies,
-    transitive_address_pointer_locals_with_evidence,
-};
+#[cfg(test)]
+pub(super) use pointer_roles::CONTRIBUTOR_WALKS;
 use pointer_roles::{
-    apply_address_contributor_param_pointer_types, apply_address_role_pointer_override_for_locals,
-    apply_pointer_compare_peer_override_for_locals, apply_scalar_role_override_for_pointer_locals,
-    apply_transitive_address_pointer_override_for_locals,
+    BodyFacts, apply_address_contributor_param_pointer_types,
+    apply_pointer_compare_peer_override_for_locals,
+    apply_transitive_address_pointer_override_for_locals, apply_use_role_overrides_for_locals,
     promote_signed_neutral_word_load_pointees, rewrite_scalar_zero_alias_assignments,
+};
+pub(super) use pointer_roles::{
+    PointerParamAddressContributors, ScalarInductionEvidence, collect_offset_temp_bases,
+    pointer_compare_peer_promotions, pointer_compare_peer_promotions_with_evidence,
+    scalar_induction_evidence, transitive_address_pointer_locals,
+    transitive_address_pointer_locals_among, transitive_address_pointer_locals_with_dependencies,
+    transitive_address_pointer_locals_with_evidence,
 };
 /// Collect the first assignment expression type for each named variable in the
 /// body.  We store `(NirType, Option<String>)` where the Option carries the
@@ -52,6 +55,7 @@ fn scan_def_types(stmts: &[PreHirStmt], defs: &mut HashMap<String, DefEntry>) {
 
 /// Either a concrete type inferred from the expression, or the name of another
 /// variable whose type we still need to chase (for `x = y` patterns).
+#[derive(Debug, PartialEq)]
 enum DefEntry {
     Known(NirType),
     Alias(String),
@@ -302,21 +306,27 @@ pub fn apply_type_inference_pass(func: &mut PreHirFunction) -> bool {
     );
     changed |= func.return_type != prev_return_type;
 
-    changed |= return_type::narrow_zero_extended_return_width(func, &defs, &known_binding_types);
+    let narrowed_return =
+        return_type::narrow_zero_extended_return_width(func, &defs, &known_binding_types);
+    changed |= narrowed_return;
     changed |= return_type::promote_sub32_abi_return_width(func, &defs, &known_binding_types);
     changed |= return_type::promote_narrow_returned_temps_for_abi_return(func);
     changed |= return_type::strip_zero_extended_casts_to_declared_return_width(func);
-    changed |= apply_scalar_role_override_for_pointer_locals(func, &scalar_induction);
-    changed |= apply_address_role_pointer_override_for_locals(func);
+    changed |= apply_use_role_overrides_for_locals(func, &scalar_induction);
     changed |= apply_pointer_compare_peer_override_for_locals(func, &scalar_induction);
-    changed |= rewrite_scalar_zero_alias_assignments(func);
-    let address_binding_types = collect_known_binding_types(func);
-    changed |= apply_address_contributor_param_pointer_types(
-        func,
-        &defs,
-        &dependencies,
-        &address_binding_types,
-    );
+    let rewrote_zero_aliases = rewrite_scalar_zero_alias_assignments(func);
+    changed |= rewrote_zero_aliases;
+    // `defs` and `dependencies` describe the assignments this pass started
+    // from. Of the steps since, these two rewrite an assignment, and each
+    // reports when it has. Stripping the casts off `return` expressions
+    // rewrites statements too, but no definition fact reads a `return`; the
+    // other steps set binding and return types only.
+    let facts = if narrowed_return || rewrote_zero_aliases {
+        BodyFacts::MayBeStale
+    } else {
+        BodyFacts::Current
+    };
+    changed |= apply_address_contributor_param_pointer_types(func, &defs, &dependencies, facts);
     changed |= apply_transitive_address_pointer_override_for_locals(
         func,
         &dependencies,
@@ -1270,7 +1280,6 @@ mod tests {
         idx.ty = u64_ty.clone();
         let mut func = make_func(vec![limit, idx], body, NirType::Unknown);
         func.params = vec![make_param("param_1", u64_ty.clone())];
-        let binding_types = super::collect_known_binding_types(&func);
         let dependencies = super::DefinitionDependencyMap::build(&func.body);
         assert!(!super::apply_address_contributor_param_pointer_types(
             &mut func,
@@ -1281,7 +1290,7 @@ mod tests {
             .into_iter()
             .collect::<HashMap<_, _>>(),
             &dependencies,
-            &binding_types,
+            super::BodyFacts::MayBeStale,
         ));
         assert_eq!(func.params[0].ty, u64_ty);
     }

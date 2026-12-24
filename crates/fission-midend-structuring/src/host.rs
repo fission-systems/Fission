@@ -355,6 +355,7 @@ pub trait StructuringHost {
         body: &[PreHirStmt],
         idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &crate::guarded_tail::GuardedTailBodyIndex<'_>,
     ) -> Option<Result<GuardedTailTrial, crate::guarded_tail::types::GuardedTailWitnessRejection>>;
     fn verify_guarded_tail_trial(
         &mut self,
@@ -426,6 +427,7 @@ pub trait StructuringHost {
         anchor_idx: usize,
         terminal_label_idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &crate::guarded_tail::GuardedTailBodyIndex<'_>,
         trace_enabled: bool,
     ) -> Option<(String, usize)>;
 

@@ -109,6 +109,7 @@ pub fn compile_frontend(
         sla_register_names: Vec::new(),
         userops: std::sync::Arc::new(BTreeMap::new()),
         fast_spaces: Default::default(),
+        root_bindings: Default::default(),
     })
 }
 

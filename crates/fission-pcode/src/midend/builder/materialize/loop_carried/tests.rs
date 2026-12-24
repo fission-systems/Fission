@@ -63,6 +63,75 @@ fn expr_contains_shr(expr: &PreHirExpr) -> bool {
     }
 }
 
+/// The writers the loop-carried read lookup tries are exactly the ops whose
+/// output is the read storage or aliases it, in `(block, op)` order, and a
+/// fork reads the list its original built.
+#[test]
+fn alias_writers_are_the_ops_whose_output_aliases_the_read() {
+    let (rax, eax, ax, rcx) = (reg(0x00, 8), reg(0x00, 4), reg(0x00, 2), reg(0x08, 8));
+    let write = |seq, output: &Varnode| {
+        op(
+            seq,
+            PcodeOpcode::Copy,
+            Some(output.clone()),
+            vec![constant(1)],
+        )
+    };
+    let blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                write(0, &rcx),
+                write(1, &rax),
+                op(2, PcodeOpcode::Copy, Some(varnode(0x10)), vec![rax.clone()]),
+                write(3, &ax),
+            ],
+        ),
+        block_at(0x1010, 1, vec![write(4, &eax), write(5, &rcx)]),
+        block_at(
+            0x1020,
+            2,
+            vec![op(6, PcodeOpcode::Return, None, vec![]), write(7, &rax)],
+        ),
+    ];
+    let pcode = pcode_function(blocks);
+    let options = test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let mut distinct = std::collections::BTreeSet::new();
+    for read in [&rax, &eax, &ax, &rcx, &reg(0x40, 8)] {
+        let key = VarnodeKey::from(read);
+        let mut expected = Vec::new();
+        for (block_idx, block) in pcode.blocks.iter().enumerate() {
+            for (op_idx, candidate) in block.ops.iter().enumerate() {
+                if candidate.output.as_ref().is_some_and(|out| {
+                    builder.varnode_aliases_value(out, read) || VarnodeKey::from(out) == key
+                }) {
+                    expected.push((block_idx, op_idx));
+                }
+            }
+        }
+        assert_eq!(
+            &*builder.alias_writers(read),
+            expected.as_slice(),
+            "{read:?}"
+        );
+        distinct.insert(expected);
+    }
+    // A wide write aliases a narrow read and not the other way round, so the
+    // lists above differ by read width, and one read has no writer at all.
+    assert!(distinct.len() >= 4, "{distinct:?}");
+    assert_eq!(&*builder.alias_writers(&rcx), &[(0, 0), (1, 1)]);
+    assert!(builder.alias_writers(&reg(0x40, 8)).is_empty());
+
+    let fork = builder.clone();
+    assert!(std::rc::Rc::ptr_eq(
+        &builder.alias_writers(&rax),
+        &fork.alias_writers(&rax)
+    ));
+}
+
 #[test]
 fn loop_carried_register_update_reuses_prior_binding_and_param() {
     let rax = reg(0x00, 8);
@@ -2249,4 +2318,540 @@ fn loop_carried_update_after_guarded_entry_write_uses_parameter() {
             .any(|stmt| lhs_var(stmt) == Some("param_1")),
         "guarded entry write must not turn the loop carrier into an uninitialized temp: {loop_body:?}"
     );
+}
+
+/// `prove_loop_carried_register_update` as it was before a block's reads and
+/// kills of a key were kept per block: every block a walk reaches has all its
+/// ops tested, and membership in the loop body is asked of the body's list.
+fn loop_carried_proof_by_op_walk(
+    builder: &PreviewBuilder<'_>,
+    block_idx: usize,
+    op_idx: usize,
+    output: &Varnode,
+) -> Option<(usize, (usize, usize))> {
+    use std::collections::VecDeque;
+
+    let key = VarnodeKey::from(output);
+    let blocks = &builder.pcode.blocks;
+    if blocks
+        .get(block_idx)
+        .is_some_and(|block| builder.op_is_inside_same_block_forward_cmov_body(block, op_idx))
+    {
+        return None;
+    }
+    let kills = |block: &crate::pcode::PcodeBasicBlock, idx: usize| {
+        !builder.op_is_inside_same_block_forward_cmov_body(block, idx)
+            && PreviewBuilder::op_kills_varnode_definition(&block.ops[idx], &key)
+    };
+    let successors = |idx: usize| builder.successors.get(idx).into_iter().flatten().copied();
+    let entry_value_reaches_definition = |body: &[usize], head: usize| {
+        let mut queue = VecDeque::from([(head, false)]);
+        let mut visited = HashSet::default();
+        while let Some((idx, mut observed_read)) = queue.pop_front() {
+            if !body.contains(&idx) || !visited.insert((idx, observed_read)) {
+                continue;
+            }
+            let Some(block) = blocks.get(idx) else {
+                continue;
+            };
+            let mut killed = false;
+            for (candidate_idx, candidate) in block.ops.iter().enumerate() {
+                if idx == block_idx && candidate_idx == op_idx {
+                    return observed_read || PreviewBuilder::op_reads_varnode_key(candidate, &key);
+                }
+                if builder.op_is_inside_same_block_forward_cmov_body(block, candidate_idx) {
+                    continue;
+                }
+                observed_read |= PreviewBuilder::op_reads_varnode_key(candidate, &key);
+                if PreviewBuilder::op_kills_varnode_definition(candidate, &key) {
+                    killed = true;
+                    break;
+                }
+            }
+            if !killed {
+                queue.extend(
+                    successors(idx)
+                        .filter(|successor| *successor != head)
+                        .map(|successor| (successor, observed_read)),
+                );
+            }
+        }
+        false
+    };
+    let definition_reaches_backedge = |body: &[usize], head: usize| {
+        let Some(definition_block) = blocks.get(block_idx) else {
+            return false;
+        };
+        if (op_idx + 1..definition_block.ops.len()).any(|idx| kills(definition_block, idx)) {
+            return false;
+        }
+        let mut queue: VecDeque<usize> = successors(block_idx).collect();
+        let mut visited = HashSet::default();
+        while let Some(idx) = queue.pop_front() {
+            if idx == head {
+                return true;
+            }
+            if !body.contains(&idx) || !visited.insert(idx) {
+                continue;
+            }
+            let Some(block) = blocks.get(idx) else {
+                continue;
+            };
+            if (0..block.ops.len()).any(|candidate_idx| kills(block, candidate_idx)) {
+                continue;
+            }
+            queue.extend(successors(idx));
+        }
+        false
+    };
+    builder
+        .loop_bodies
+        .iter()
+        .filter(|loop_body| loop_body.body.contains(&block_idx))
+        .filter(|loop_body| {
+            entry_value_reaches_definition(&loop_body.body, loop_body.head)
+                && definition_reaches_backedge(&loop_body.body, loop_body.head)
+        })
+        .min_by_key(|loop_body| loop_body.body.len())
+        .map(|loop_body| (loop_body.head, (block_idx, op_idx)))
+}
+
+#[test]
+fn loop_carried_proofs_from_block_scans_are_the_proofs_of_the_op_walks() {
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % bound
+        }
+    }
+    // Two registers, the low half of the first, and a temporary.
+    let storages = [reg(0x0, 8), reg(0x0, 4), reg(0x8, 8), varnode(0x40)];
+    let options = test_options();
+    let (mut proofs, mut refusals, mut guarded_kills, mut loops) = (0, 0, 0, 0);
+    for seed in 0..160 {
+        let mut rng = Rng(seed);
+        let block_count = 2 + rng.below(7);
+        let mut seq = 0u32;
+        let mut blocks = Vec::new();
+        for block_idx in 0..block_count {
+            let mut ops = Vec::new();
+            for _ in 0..rng.below(6) {
+                let a = storages[rng.below(storages.len())].clone();
+                let b = storages[rng.below(storages.len())].clone();
+                match rng.below(8) {
+                    // A self-update, the shape the proof is about.
+                    0..=2 => ops.push(op(
+                        seq,
+                        PcodeOpcode::IntAdd,
+                        Some(a.clone()),
+                        vec![a, constant(1)],
+                    )),
+                    3 => ops.push(op(seq, PcodeOpcode::IntAdd, Some(a), vec![b, constant(2)])),
+                    4 => ops.push(op(seq, PcodeOpcode::Copy, Some(a), vec![constant(7)])),
+                    // A widening that keeps the value it reads.
+                    5 => ops.push(op(
+                        seq,
+                        PcodeOpcode::IntZExt,
+                        Some(reg(0x0, 8)),
+                        vec![reg(0x0, 4)],
+                    )),
+                    6 => ops.push(op(seq, PcodeOpcode::Copy, Some(varnode(0x80)), vec![a])),
+                    // A guarded write: the branch skips the one op after it.
+                    _ => {
+                        ops.push(op(
+                            seq,
+                            PcodeOpcode::CBranch,
+                            None,
+                            vec![constant(2), varnode(0x90)],
+                        ));
+                        seq += 1;
+                        ops.push(op(seq, PcodeOpcode::Copy, Some(a), vec![b]));
+                        seq += 1;
+                        ops.push(op(
+                            seq,
+                            PcodeOpcode::Copy,
+                            Some(varnode(0x98)),
+                            vec![constant(0)],
+                        ));
+                    }
+                }
+                seq += 1;
+            }
+            // The terminator is where the edges come from: a conditional
+            // branch to any block (often a back edge) next to the fall
+            // through, or the fall through alone.
+            let start = |idx: usize| 0x10_0000 + 0x100 * idx as i64;
+            if rng.below(2) == 0 {
+                let target = rng.below(block_count);
+                ops.push(op(
+                    seq,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant(start(target)), varnode(0x90)],
+                ));
+            } else if block_idx + 1 < block_count {
+                ops.push(op(
+                    seq,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![constant(start(block_idx + 1))],
+                ));
+            } else {
+                ops.push(op(seq, PcodeOpcode::Return, None, vec![]));
+            }
+            seq += 1;
+            blocks.push(block_at(start(block_idx) as u64, block_idx as u32, ops));
+        }
+        let pcode = pcode_function(blocks);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        loops += builder.loop_bodies.len();
+        for (block_idx, block) in pcode.blocks.iter().enumerate() {
+            let spans = builder.same_block_forward_cmov_spans(block);
+            for (op_idx, candidate) in block.ops.iter().enumerate() {
+                let Some(output) = candidate.output.as_ref() else {
+                    continue;
+                };
+                guarded_kills += usize::from(
+                    spans
+                        .iter()
+                        .any(|&(branch, target)| branch < op_idx && op_idx < target),
+                );
+                let expected = loop_carried_proof_by_op_walk(&builder, block_idx, op_idx, output);
+                let proof = builder
+                    .prove_loop_carried_register_update(block_idx, op_idx, output)
+                    .map(|proof| (proof.loop_head(), proof.definition_site()));
+                assert_eq!(
+                    proof, expected,
+                    "seed {seed}: block {block_idx} op {op_idx} writing {output:?}\n{pcode:#?}"
+                );
+                // A fork answers from the scans its origin kept.
+                assert_eq!(
+                    builder
+                        .clone()
+                        .prove_loop_carried_register_update(block_idx, op_idx, output)
+                        .map(|proof| (proof.loop_head(), proof.definition_site())),
+                    expected
+                );
+                if expected.is_some() {
+                    proofs += 1;
+                } else {
+                    refusals += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        proofs > 100 && refusals > 100 && guarded_kills > 100 && loops > 100,
+        "the generated functions must hold every case: {proofs} proofs, {refusals} refusals, \
+         {guarded_kills} guarded writes, {loops} loops"
+    );
+}
+
+#[test]
+fn a_block_scan_is_kept_per_block_and_key_and_shared_with_forks() {
+    let (rax, rdx) = (reg(0x0, 8), reg(0x8, 8));
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(0, PcodeOpcode::Copy, Some(varnode(0x40)), vec![rax.clone()]),
+                op(1, PcodeOpcode::Copy, Some(rdx.clone()), vec![constant(3)]),
+                op(2, PcodeOpcode::Branch, None, vec![constant(0)]),
+            ],
+        ),
+        block_at(
+            0x1100,
+            1,
+            vec![op(3, PcodeOpcode::Branch, None, vec![constant(0)])],
+        ),
+    ];
+    blocks[0].successors = vec![1];
+    let pcode = pcode_function(blocks);
+    let options = test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let (rax_key, rdx_key) = (VarnodeKey::from(&rax), VarnodeKey::from(&rdx));
+
+    let scan = |read, killed| Some(BlockKeyScan { read, killed });
+    assert_eq!(builder.block_key_scan(0, &rax_key), scan(true, false));
+    assert_eq!(builder.block_key_scan(0, &rdx_key), scan(false, true));
+    assert_eq!(builder.block_key_scan(1, &rax_key), scan(false, false));
+    assert_eq!(builder.block_key_scan(2, &rax_key), None, "no such block");
+    assert_eq!(builder.block_key_scans.borrow().len(), 3);
+
+    // A known block and key is read back, also by a fork: a scan planted for
+    // it is the one returned.
+    let fork = builder.clone();
+    assert_eq!(
+        builder.block_key_scans.borrow_mut().insert(
+            (0, rax_key.clone()),
+            BlockKeyScan {
+                read: false,
+                killed: true
+            }
+        ),
+        scan(true, false)
+    );
+    assert_eq!(fork.block_key_scan(0, &rax_key), scan(false, true));
+}
+
+/// `loop_head_phi_latch_binding_name` asks `definition_is_carried_to_a_loop_head`
+/// before it runs the naming loop. A definition that question refuses must be
+/// one the loop gives no name and leaves the builder as it found it.
+#[test]
+fn a_definition_carried_to_no_loop_head_is_one_the_latch_naming_skips() {
+    let options = MlilPreviewOptions::default();
+    let (mut carried, mut named, mut skipped) = (0, 0, 0);
+    for seed in 0..300u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        for (site, pieces) in &ssa.operation_outputs {
+            let block_idx = site.block as usize;
+            let mut fork = builder.clone();
+            let name = fork.loop_head_phi_latch_binding_name_of(block_idx, pieces);
+            if builder.definition_is_carried_to_a_loop_head(block_idx, pieces) {
+                carried += 1;
+                named += usize::from(name.is_some());
+                continue;
+            }
+            skipped += 1;
+            assert_eq!(name, None, "seed {seed}, definition {site:?}");
+            assert_eq!(
+                (
+                    &fork.temps,
+                    &fork.params,
+                    &*fork.materialized_vns,
+                    &fork.explicit_merge_bindings
+                ),
+                (
+                    &builder.temps,
+                    &builder.params,
+                    &*builder.materialized_vns,
+                    &builder.explicit_merge_bindings
+                ),
+                "seed {seed}, definition {site:?}: the naming loop changed the builder"
+            );
+        }
+    }
+    assert!(
+        carried > 100 && named > 0 && skipped > 1000,
+        "the generated functions must hold every case: {carried} carried ({named} named), \
+         {skipped} skipped"
+    );
+}
+
+/// `loop_head_phi_latch_binding_name_of` as it was when it copied every loop
+/// body around the definition and every phi of its head, and split each
+/// phi's operands by walking the body's block list.
+fn latch_binding_name_by_copies(
+    builder: &mut PreviewBuilder,
+    block_idx: usize,
+    pieces: &[fission_midend_core::ir::SsaAccessPiece],
+    looked_at: &mut usize,
+) -> Option<String> {
+    let mut chosen: Option<String> = None;
+    let loop_bodies = builder
+        .loop_bodies
+        .iter()
+        .filter(|loop_body| loop_body.body.contains(&block_idx))
+        .cloned()
+        .collect::<Vec<_>>();
+    for loop_body in loop_bodies {
+        let Some(phis) = builder
+            .scalar_ssa
+            .phis
+            .get(&(loop_body.head as u32))
+            .cloned()
+        else {
+            continue;
+        };
+        for phi in phis {
+            let (latch, entry): (Vec<&fission_midend_core::ir::SsaPhiOperand>, Vec<_>) = phi
+                .operands
+                .iter()
+                .partition(|operand| loop_body.body.contains(&(operand.predecessor as usize)));
+            let carried_by_this_definition = latch
+                .iter()
+                .any(|operand| pieces.iter().any(|piece| piece.value == operand.value));
+            if entry.is_empty() || !carried_by_this_definition {
+                continue;
+            }
+            let storage_varnode = Varnode {
+                space_id: phi.storage.space_id,
+                offset: phi.storage.offset,
+                size: phi.storage.size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            let head_key = VarnodeKey::from(&storage_varnode);
+            if !builder.loop_phi_output_read_before_redefinition(&loop_body, &head_key) {
+                continue;
+            }
+            *looked_at += 1;
+            let mut names = BTreeSet::new();
+            for operand in entry {
+                let value = builder.scalar_ssa.value(operand.value)?;
+                let fission_midend_core::ir::SsaValueDefinition::Operation(definition) =
+                    value.definition
+                else {
+                    return None;
+                };
+                let definition_op = builder
+                    .pcode
+                    .blocks
+                    .get(definition.block as usize)?
+                    .ops
+                    .get(definition.op as usize)?
+                    .clone();
+                let definition_output = definition_op.output.as_ref()?.clone();
+                let name = builder.loop_phi_entry_binding_name(
+                    definition,
+                    &definition_op,
+                    &definition_output,
+                )?;
+                names.insert(name.clone());
+            }
+            let mut names = names.into_iter();
+            let (Some(name), None) = (names.next(), names.next()) else {
+                return None;
+            };
+            if !PreviewBuilder::is_threadable_scalar_temp_name(&name) {
+                return None;
+            }
+            if chosen.as_ref().is_some_and(|previous| *previous != name) {
+                return None;
+            }
+            chosen = Some(name);
+        }
+    }
+    chosen.filter(|name| builder.temps.get(name.as_str()).is_some())
+}
+
+/// Finding the phis first and naming from them after gives the name, and
+/// leaves the builder, as naming phi by phi over copies did.
+#[test]
+fn the_latch_name_found_without_copies_is_the_one_found_with_them() {
+    let options = MlilPreviewOptions::default();
+    let (mut named, mut unnamed, mut looked_at, mut several, mut changed) = (0, 0, 0, 0, 0);
+    let mut outside_its_loops = 0;
+    // Definitions with several loop-head phis are rare among these functions:
+    // the floor on them needs this many seeds.
+    for seed in 0..6000u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        for (site, pieces) in &ssa.operation_outputs {
+            let block_idx = site.block as usize;
+            let (mut with_copies, mut without) = (builder.clone(), builder.clone());
+            let mut phis = 0;
+            let expected =
+                latch_binding_name_by_copies(&mut with_copies, block_idx, pieces, &mut phis);
+            let name = without.loop_head_phi_latch_binding_name_of(block_idx, pieces);
+            assert_eq!(name, expected, "seed {seed}, definition {site:?}");
+            assert_eq!(
+                (
+                    &without.temps,
+                    &without.params,
+                    &*without.materialized_vns,
+                    &without.explicit_merge_bindings
+                ),
+                (
+                    &with_copies.temps,
+                    &with_copies.params,
+                    &*with_copies.materialized_vns,
+                    &with_copies.explicit_merge_bindings
+                ),
+                "seed {seed}, definition {site:?}: the builders differ after naming"
+            );
+            assert_eq!(
+                builder.definition_is_carried_to_a_loop_head(block_idx, pieces),
+                carried_to_a_loop_head_by_lists(&builder, block_idx, pieces),
+                "seed {seed}, definition {site:?}"
+            );
+            looked_at += phis;
+            several += usize::from(phis > 1);
+            if phis == 0 {
+                continue;
+            }
+            named += usize::from(name.is_some());
+            unnamed += usize::from(name.is_none());
+            changed += usize::from(
+                without.temps != builder.temps
+                    || without.explicit_merge_bindings != builder.explicit_merge_bindings,
+            );
+            // The same pieces asked about as if another block wrote them: a
+            // loop that does not hold that block is not looked at, whatever
+            // its phis carry.
+            for elsewhere in (0..pcode.blocks.len()).filter(|other| *other != block_idx) {
+                let (mut with_copies, mut without) = (builder.clone(), builder.clone());
+                let mut phis_elsewhere = 0;
+                let expected = latch_binding_name_by_copies(
+                    &mut with_copies,
+                    elsewhere,
+                    pieces,
+                    &mut phis_elsewhere,
+                );
+                assert_eq!(
+                    without.loop_head_phi_latch_binding_name_of(elsewhere, pieces),
+                    expected,
+                    "seed {seed}, definition {site:?} asked about from block {elsewhere}"
+                );
+                assert_eq!(
+                    (&without.temps, &without.explicit_merge_bindings),
+                    (&with_copies.temps, &with_copies.explicit_merge_bindings),
+                    "seed {seed}, definition {site:?} asked about from block {elsewhere}"
+                );
+                assert_eq!(
+                    builder.definition_is_carried_to_a_loop_head(elsewhere, pieces),
+                    carried_to_a_loop_head_by_lists(&builder, elsewhere, pieces),
+                    "seed {seed}, definition {site:?} asked about from block {elsewhere}"
+                );
+                outside_its_loops += usize::from(phis_elsewhere < phis);
+            }
+        }
+    }
+    assert!(
+        named > 80
+            && unnamed > 450
+            && looked_at > 600
+            && several > 30
+            && changed > 170
+            && outside_its_loops > 1000,
+        "the generated functions must hold every case: {named} named, {unnamed} carried and \
+         not named, {looked_at} phis named from ({several} definitions with several), \
+         {changed} namings that changed the builder, {outside_its_loops} asked about from a \
+         block outside a loop that carries them"
+    );
+}
+
+/// `definition_is_carried_to_a_loop_head` as it was when it asked the body's
+/// block list about every operand.
+fn carried_to_a_loop_head_by_lists(
+    builder: &PreviewBuilder,
+    block_idx: usize,
+    pieces: &[fission_midend_core::ir::SsaAccessPiece],
+) -> bool {
+    builder.loop_bodies.iter().any(|loop_body| {
+        loop_body.body.contains(&block_idx)
+            && builder
+                .scalar_ssa
+                .phis
+                .get(&(loop_body.head as u32))
+                .is_some_and(|phis| {
+                    phis.iter().any(|phi| {
+                        let in_body = |operand: &fission_midend_core::ir::SsaPhiOperand| {
+                            loop_body.body.contains(&(operand.predecessor as usize))
+                        };
+                        phi.operands.iter().any(|operand| {
+                            pieces.iter().any(|piece| piece.value == operand.value)
+                                && in_body(operand)
+                        }) && phi.operands.iter().any(|operand| !in_body(operand))
+                    })
+                })
+    })
 }

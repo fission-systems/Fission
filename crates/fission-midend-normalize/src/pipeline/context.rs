@@ -7,6 +7,7 @@
 //! installation and restoration live here so callers do not depend on those
 //! slots directly.
 
+use fission_midend_core::ir::{FileScopeStorageNames, SharedMap};
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -19,13 +20,15 @@ thread_local! {
 /// Global symbol facts used by constant-pointer recovery.
 #[derive(Clone, Default)]
 pub struct GlobalSymbolContext {
-    pub names: std::collections::HashMap<u64, String>,
-    pub sizes: std::collections::HashMap<u64, u64>,
+    /// The binary's symbol table, shared with the render options it came
+    /// from: installing a context does not copy it.
+    pub names: SharedMap<u64, String>,
+    pub sizes: SharedMap<u64, u64>,
     /// Names in this function that denote file-scope storage, whether
     /// spelled by symbol or by address. The builder declares an unnamed
     /// global among the locals, so nothing else tells a pass that writing
     /// it is observable outside the function, or that a call can change it.
-    pub storage_names: HashSet<String>,
+    pub storage_names: FileScopeStorageNames,
     /// String literals in this function whose bytes are also a string of
     /// the other character width, mapped to that other spelling: `";"` ->
     /// `L";"` for `3b 00 00 00`, `L"AB"` -> `"A"` for `41 00 42 00 00 00`.
@@ -37,7 +40,7 @@ pub struct GlobalSymbolContext {
 
 /// The file-scope storage names of the function being normalized; empty
 /// when no context is installed.
-pub fn global_storage_names() -> HashSet<String> {
+pub fn global_storage_names() -> FileScopeStorageNames {
     GLOBAL_SYMBOL_CONTEXT.with(|slot| {
         slot.borrow()
             .as_ref()
@@ -139,9 +142,9 @@ mod tests {
     fn restores_outer_context_when_normalization_unwinds() {
         let outer = NormalizeContext::new(
             GlobalSymbolContext {
-                names: HashMap::from([(0x1000, "outer_global".to_string())]),
-                sizes: HashMap::from([(0x1000, 4)]),
-                storage_names: HashSet::new(),
+                names: HashMap::from([(0x1000, "outer_global".to_string())]).into(),
+                sizes: HashMap::from([(0x1000, 4)]).into(),
+                storage_names: FileScopeStorageNames::default(),
                 string_literal_alternates: HashMap::new(),
             },
             ["outer_landing_pad".to_string()],
@@ -155,9 +158,9 @@ mod tests {
         let unwind = catch_unwind(AssertUnwindSafe(|| {
             let inner = NormalizeContext::new(
                 GlobalSymbolContext {
-                    names: HashMap::from([(0x2000, "inner_global".to_string())]),
-                    sizes: HashMap::from([(0x2000, 8)]),
-                    storage_names: HashSet::new(),
+                    names: HashMap::from([(0x2000, "inner_global".to_string())]).into(),
+                    sizes: HashMap::from([(0x2000, 8)]).into(),
+                    storage_names: FileScopeStorageNames::default(),
                     string_literal_alternates: HashMap::new(),
                 },
                 ["inner_landing_pad".to_string()],

@@ -1,11 +1,14 @@
 //! Suffix-window classification, external-entry budgeting, and earliest owned join selection.
 
+use super::super::body_index::{GuardedTailBodyIndex, sites_within};
 use super::super::types::*;
 use super::*;
 use crate::HashMap;
 use crate::HashSet;
 use crate::cleanup::{has_non_ignorable_payload, is_ignorable_discovery_stmt, single_goto_target};
-use crate::guarded_tail_pure::{slice_defines_var, slice_reads_var};
+use crate::guarded_tail_pure::{
+    slice_defines_var, slice_reads_var, stmt_defines_var, stmt_reads_var,
+};
 use fission_midend_core::ir::NirType;
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
 
@@ -285,28 +288,59 @@ pub fn compute_suffix_external_entry_budget(
     raw_refs: usize,
     rewrites: usize,
 ) -> SuffixExternalEntryBudget {
-    let internal_candidate_refs = count_candidate_internal_top_level_refs_in_suffix_window(
+    compute_suffix_external_entry_budget_among(
         body,
+        None,
+        label,
+        anchor_idx,
+        current_label_idx,
+        terminal_label_idx,
+        raw_refs,
+        rewrites,
+    )
+}
+
+/// [`compute_suffix_external_entry_budget`], reading only the statements
+/// `jump_sites` lists when it lists any. Each of the four counts looks for
+/// statements that jump to `label`, so the list has to hold every statement of
+/// `body` that does ([`GuardedTailBodyIndex::jump_sites`]).
+pub fn compute_suffix_external_entry_budget_among(
+    body: &[PreHirStmt],
+    jump_sites: Option<&[usize]>,
+    label: &str,
+    anchor_idx: usize,
+    current_label_idx: usize,
+    terminal_label_idx: usize,
+    raw_refs: usize,
+    rewrites: usize,
+) -> SuffixExternalEntryBudget {
+    let internal_candidate_refs = count_candidate_internal_top_level_refs_among(
+        body,
+        jump_sites,
         label,
         anchor_idx,
         terminal_label_idx,
     );
-    let suffix_safe_refs = count_suffix_safe_self_terminal_refs_in_suffix_window(
+    let suffix_safe_refs = count_suffix_safe_self_terminal_refs_among(
         body,
+        jump_sites,
         label,
         anchor_idx,
         terminal_label_idx,
     )
     .min(internal_candidate_refs);
-    let guard_family_internalized_refs = count_internalized_guard_family_nested_conditional_entries(
+    let guard_family_internalized_refs =
+        count_internalized_guard_family_nested_conditional_entries_among(
+            body,
+            jump_sites,
+            label,
+            anchor_idx,
+            current_label_idx,
+            terminal_label_idx,
+        );
+    let paired_nested_boundary_refs = count_internalized_paired_nested_boundary_refs_among(
         body,
-        label,
-        anchor_idx,
-        current_label_idx,
-        terminal_label_idx,
-    );
-    let paired_nested_boundary_refs = count_internalized_paired_nested_boundary_refs(
-        body,
+        jump_sites,
         label,
         anchor_idx,
         current_label_idx,
@@ -331,6 +365,65 @@ pub fn compute_suffix_external_entry_budget(
         paired_nested_boundary_refs,
         effective_external_refs,
         allowed_external_refs,
+    }
+}
+
+/// Whether a statement of `body[range]` assigns `name`.
+///
+/// `mentions` lists the statements of `body` that name `name`, when the caller
+/// has that list ([`GuardedTailBodyIndex::mention_sites`]): a statement that
+/// does not name it does not assign it, so only the listed ones are read. The
+/// slice is taken either way, so a range the body does not hold fails as it
+/// always did.
+fn binding_is_assigned_within(
+    body: &[PreHirStmt],
+    mentions: Option<&[usize]>,
+    range: std::ops::Range<usize>,
+    name: &str,
+) -> bool {
+    let within = &body[range.clone()];
+    match mentions {
+        None => slice_defines_var(within, name),
+        Some(_) => {
+            sites_within(mentions, range).any(|stmt_idx| stmt_defines_var(&body[stmt_idx], name))
+        }
+    }
+}
+
+/// Whether a statement of `body[range]` reads `name`, on the terms of
+/// [`binding_is_assigned_within`].
+fn binding_is_read_within(
+    body: &[PreHirStmt],
+    mentions: Option<&[usize]>,
+    range: std::ops::Range<usize>,
+    name: &str,
+) -> bool {
+    let within = &body[range.clone()];
+    match mentions {
+        None => slice_reads_var(within, name),
+        Some(_) => {
+            sites_within(mentions, range).any(|stmt_idx| stmt_reads_var(&body[stmt_idx], name))
+        }
+    }
+}
+
+/// Whether every statement of `body[range]` reads `name` only where
+/// [`stmt_reads_binding_only_in_owned_safe_context`] allows, on the terms of
+/// [`binding_is_assigned_within`]: a statement that does not name it reads it
+/// nowhere.
+fn binding_reads_are_owned_safe_within(
+    body: &[PreHirStmt],
+    mentions: Option<&[usize]>,
+    range: std::ops::Range<usize>,
+    name: &str,
+) -> bool {
+    let within = &body[range.clone()];
+    match mentions {
+        None => within
+            .iter()
+            .all(|stmt| stmt_reads_binding_only_in_owned_safe_context(stmt, name)),
+        Some(_) => sites_within(mentions, range)
+            .all(|stmt_idx| stmt_reads_binding_only_in_owned_safe_context(&body[stmt_idx], name)),
     }
 }
 
@@ -646,6 +739,17 @@ pub fn suffix_known_pure_helper_call_is_owned_safe(
     stmt_idx: usize,
     terminal_label_idx: usize,
 ) -> bool {
+    suffix_known_pure_helper_call_is_owned_safe_among(body, None, stmt_idx, terminal_label_idx)
+}
+
+/// [`suffix_known_pure_helper_call_is_owned_safe`], reading the rest of the
+/// body through `index` when the caller has one of `body`.
+pub fn suffix_known_pure_helper_call_is_owned_safe_among(
+    body: &[PreHirStmt],
+    index: Option<&GuardedTailBodyIndex<'_>>,
+    stmt_idx: usize,
+    terminal_label_idx: usize,
+) -> bool {
     let Some(PreHirStmt::Assign {
         lhs: PreHirLValue::Var(binding_name),
         rhs: PreHirExpr::Call { target, args, .. },
@@ -665,11 +769,17 @@ pub fn suffix_known_pure_helper_call_is_owned_safe(
     if !(target_known_pure && args_pure) {
         return false;
     }
-    let no_redefine = !slice_defines_var(&body[stmt_idx + 1..], binding_name);
-    let pre_terminal_owned_safe = body[stmt_idx + 1..terminal_label_idx]
-        .iter()
-        .all(|stmt| stmt_reads_binding_only_in_owned_safe_context(stmt, binding_name));
-    let no_terminal_escape = !slice_reads_var(&body[terminal_label_idx..], binding_name);
+    let mentions = index.and_then(|index| index.mention_sites(body, binding_name));
+    let no_redefine =
+        !binding_is_assigned_within(body, mentions, stmt_idx + 1..body.len(), binding_name);
+    let pre_terminal_owned_safe = binding_reads_are_owned_safe_within(
+        body,
+        mentions,
+        stmt_idx + 1..terminal_label_idx,
+        binding_name,
+    );
+    let no_terminal_escape =
+        !binding_is_read_within(body, mentions, terminal_label_idx..body.len(), binding_name);
     let result = target_known_pure
         && args_pure
         && no_redefine
@@ -697,6 +807,17 @@ pub fn suffix_memory_read_only_assign_is_owned_safe(
     stmt_idx: usize,
     terminal_label_idx: usize,
 ) -> bool {
+    suffix_memory_read_only_assign_is_owned_safe_among(body, None, stmt_idx, terminal_label_idx)
+}
+
+/// [`suffix_memory_read_only_assign_is_owned_safe`], reading the rest of the
+/// body through `index` when the caller has one of `body`.
+pub fn suffix_memory_read_only_assign_is_owned_safe_among(
+    body: &[PreHirStmt],
+    index: Option<&GuardedTailBodyIndex<'_>>,
+    stmt_idx: usize,
+    terminal_label_idx: usize,
+) -> bool {
     let Some(PreHirStmt::Assign {
         lhs: PreHirLValue::Var(binding_name),
         rhs: PreHirExpr::Load { ptr, ty },
@@ -710,18 +831,21 @@ pub fn suffix_memory_read_only_assign_is_owned_safe(
         return false;
     }
 
-    if slice_defines_var(&body[stmt_idx + 1..], binding_name) {
+    let mentions = index.and_then(|index| index.mention_sites(body, binding_name));
+    if binding_is_assigned_within(body, mentions, stmt_idx + 1..body.len(), binding_name) {
         return false;
     }
 
-    if body[stmt_idx + 1..terminal_label_idx]
-        .iter()
-        .any(|stmt| !stmt_reads_binding_only_in_owned_safe_context(stmt, binding_name))
-    {
+    if !binding_reads_are_owned_safe_within(
+        body,
+        mentions,
+        stmt_idx + 1..terminal_label_idx,
+        binding_name,
+    ) {
         return false;
     }
 
-    !slice_reads_var(&body[terminal_label_idx..], binding_name)
+    !binding_is_read_within(body, mentions, terminal_label_idx..body.len(), binding_name)
 }
 
 pub fn suffix_stmt_has_nested_or_nonlocal_ref(stmt: &PreHirStmt) -> bool {

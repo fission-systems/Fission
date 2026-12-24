@@ -1737,3 +1737,308 @@ fn inline_keeps_definition_read_by_enclosing_loop_condition() {
     assert!(!inline_single_use_pure_assigns(&mut func, &HashSet::new()));
     assert_eq!(func.body, before);
 }
+
+/// `inline_single_use_in_stmts` as it was when it counted the uses in the
+/// whole rest of the list before it looked for the statement that holds
+/// them. `refused_by_the_count` counts the candidates with a target whose
+/// count was not one.
+fn inline_single_use_counting_the_rest(
+    stmts: &mut Vec<HirStmt>,
+    formal: &HashSet<&str>,
+    def_counts: &HashMap<String, usize>,
+    use_counts: &HashMap<String, usize>,
+    globals: &HashSet<String>,
+    refused_by_the_count: &mut usize,
+) -> bool {
+    let mut changed = false;
+    let mut i = 0;
+    while i < stmts.len() {
+        let candidate = match &stmts[i] {
+            HirStmt::Assign {
+                lhs: HirLValue::Var(name),
+                rhs,
+                ..
+            } if !formal.contains(name.as_str())
+                && !globals.contains(name.as_str())
+                && def_counts.get(name.as_str()).copied().unwrap_or(0) == 1
+                && use_counts.get(name.as_str()).copied().unwrap_or(0) == 1
+                && (expr_is_presentation_pure(rhs) || expr_is_movable_read(rhs))
+                && !expr_mentions_var(rhs, name) =>
+            {
+                Some((name.clone(), rhs.clone()))
+            }
+            _ => None,
+        };
+        if let Some((name, rhs)) = candidate {
+            let uses_after: usize = stmts[i + 1..]
+                .iter()
+                .map(|s| count_uses_in_stmt(s, &name))
+                .sum();
+            if uses_after == 1 {
+                if let Some(target) = find_single_use_target(stmts, i + 1, &name) {
+                    let reads_memory =
+                        !expr_is_presentation_pure(&rhs) || expr_reads_global(&rhs, globals);
+                    if reads_memory && memory_clobbered_between(stmts, i + 1, target, globals) {
+                        i += 1;
+                        continue;
+                    }
+                    if pure_expr_free_var_redefined_before(stmts, i + 1, target, &rhs) {
+                        i += 1;
+                        continue;
+                    }
+                    if reads_memory && loop_retest_may_write_memory(&stmts[target], globals) {
+                        i += 1;
+                        continue;
+                    }
+                    replace_var_in_stmt(&mut stmts[target], &name, &rhs);
+                    stmts.remove(i);
+                    changed = true;
+                    continue;
+                }
+            } else if find_single_use_target(stmts, i + 1, &name).is_some() {
+                *refused_by_the_count += 1;
+            }
+        }
+        i += 1;
+    }
+    let mut nested = |body: &mut Vec<HirStmt>| {
+        inline_single_use_counting_the_rest(
+            body,
+            formal,
+            def_counts,
+            use_counts,
+            globals,
+            refused_by_the_count,
+        )
+    };
+    for stmt in stmts.iter_mut() {
+        match stmt {
+            HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+                changed |= nested(body);
+            }
+            HirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                changed |= nested(then_body);
+                changed |= nested(else_body);
+            }
+            HirStmt::For {
+                init, update, body, ..
+            } => {
+                if let Some(init_stmt) = init {
+                    if let HirStmt::Block(b) = init_stmt.as_mut() {
+                        changed |= nested(b);
+                    }
+                }
+                if let Some(upd) = update {
+                    if let HirStmt::Block(b) = upd.as_mut() {
+                        changed |= nested(b);
+                    }
+                }
+                changed |= nested(body);
+            }
+            HirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    changed |= nested(&mut case.body);
+                }
+                changed |= nested(default);
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+/// Statement lists for the inliner: assignments of pure values, loads and
+/// calls to a pool of names, stores, calls, returns, labels and gotos, and
+/// branches, loops, blocks and switches nested two deep.
+struct InlineShapes(u64);
+
+impl InlineShapes {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+
+    fn name(&mut self) -> String {
+        match self.below(12) {
+            0 => "g".into(),
+            1 => "p".into(),
+            _ => format!("t{}", self.below(40)),
+        }
+    }
+
+    fn expr(&mut self, depth: usize) -> HirExpr {
+        let ty = int_ty(32, true);
+        match self.below(if depth < 2 { 9 } else { 4 }) {
+            0..=2 => HirExpr::Var(self.name()),
+            3 => HirExpr::Const(self.below(9) as i64, ty),
+            4 | 5 => HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs: Box::new(self.expr(depth + 1)),
+                rhs: Box::new(self.expr(depth + 1)),
+                ty,
+            },
+            6 => HirExpr::Load {
+                ptr: Box::new(self.expr(depth + 1)),
+                ty,
+            },
+            7 => HirExpr::Call {
+                origin: None,
+                target: "callee".into(),
+                args: vec![self.expr(depth + 1)],
+                ty,
+            },
+            _ => HirExpr::Binary {
+                op: HirBinaryOp::Ne,
+                lhs: Box::new(HirExpr::Var(self.name())),
+                rhs: Box::new(HirExpr::Var(self.name())),
+                ty: NirType::Bool,
+            },
+        }
+    }
+
+    fn stmts(&mut self, depth: usize, len: usize) -> Vec<HirStmt> {
+        let mut out = Vec::new();
+        for _ in 0..len {
+            let nested = 1 + self.below(4);
+            out.push(match self.below(if depth < 2 { 20 } else { 14 }) {
+                0..=8 => assign(&self.name(), self.expr(0)),
+                9 => HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Deref {
+                        ptr: Box::new(HirExpr::Var(self.name())),
+                        ty: int_ty(32, true),
+                    },
+                    rhs: self.expr(0),
+                },
+                10 => HirStmt::Expr(self.expr(0), Default::default()),
+                11 => ret(self.expr(0)),
+                12 => HirStmt::Label(format!("l{}", self.below(3))),
+                13 => HirStmt::Goto(format!("l{}", self.below(3))),
+                14 | 15 => HirStmt::If {
+                    cond: self.expr(1),
+                    then_body: self.stmts(depth + 1, nested),
+                    else_body: self.stmts(depth + 1, nested / 2),
+                    origin: Default::default(),
+                },
+                16 => HirStmt::While {
+                    cond: self.expr(1),
+                    body: self.stmts(depth + 1, nested),
+                    origin: Default::default(),
+                },
+                17 => HirStmt::DoWhile {
+                    body: self.stmts(depth + 1, nested),
+                    cond: self.expr(1),
+                    origin: Default::default(),
+                },
+                18 => HirStmt::Block(self.stmts(depth + 1, nested)),
+                _ => HirStmt::Switch {
+                    expr: self.expr(1),
+                    cases: vec![HirSwitchCase {
+                        values: vec![1],
+                        body: self.stmts(depth + 1, nested),
+                    }],
+                    default: self.stmts(depth + 1, nested / 2),
+                    origin: Default::default(),
+                },
+            });
+        }
+        out
+    }
+
+    /// An assignment and, to end a list with, a test that reads the assigned
+    /// name twice: the one statement a search for a target finds whose count
+    /// is not one.
+    fn read_twice_by_a_test(&mut self) -> Vec<HirStmt> {
+        let name = format!("t{}", self.below(40));
+        let twice = HirExpr::Binary {
+            op: HirBinaryOp::Ne,
+            lhs: Box::new(HirExpr::Var(name.clone())),
+            rhs: Box::new(HirExpr::Var(name.clone())),
+            ty: NirType::Bool,
+        };
+        let body = self.stmts(2, 1);
+        let test = match self.below(3) {
+            0 => HirStmt::If {
+                cond: twice,
+                then_body: body,
+                else_body: Vec::new(),
+                origin: Default::default(),
+            },
+            1 => HirStmt::While {
+                cond: twice,
+                body,
+                origin: Default::default(),
+            },
+            _ => HirStmt::DoWhile {
+                body,
+                cond: twice,
+                origin: Default::default(),
+            },
+        };
+        vec![assign(&name, self.expr(1)), test]
+    }
+}
+
+/// Looking for the one statement that uses a name, and then asking it alone
+/// how often, inlines what counting the rest of the list first inlined. The
+/// counts given are the function's own, and then one for every name, which
+/// puts names used twice in one statement and in two statements to it.
+#[test]
+fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
+    let mut shapes = InlineShapes(0x9e37_79b9_7f4a_7c15);
+    let globals: HashSet<String> = HashSet::from_iter(["g".to_string()]);
+    let formal: HashSet<&str> = HashSet::from_iter(["p"]);
+    let (mut inlined, mut unchanged, mut refused_by_the_count) = (0, 0, 0);
+    let mut inlined_by_its_own_counts = 0;
+    for case in 0..600 {
+        let mut body = shapes.stmts(0, 4 + case % 28);
+        if case % 3 == 0 {
+            body.extend(shapes.read_twice_by_a_test());
+        }
+        let mut def_counts = HashMap::new();
+        count_defs_in_stmts(&body, &mut def_counts);
+        let mut use_counts = HashMap::new();
+        count_all_uses_in_stmts(&body, &mut use_counts);
+        let one_of_each = |counts: &HashMap<String, usize>| -> HashMap<String, usize> {
+            counts.keys().map(|name| (name.clone(), 1)).collect()
+        };
+        for (its_own, defs, uses) in [
+            (true, def_counts.clone(), use_counts.clone()),
+            (false, one_of_each(&def_counts), one_of_each(&use_counts)),
+        ] {
+            let (mut expected, mut found) = (body.clone(), body.clone());
+            let mut refused = 0;
+            let expected_change = inline_single_use_counting_the_rest(
+                &mut expected,
+                &formal,
+                &defs,
+                &uses,
+                &globals,
+                &mut refused,
+            );
+            let change = inline_single_use_in_stmts(&mut found, &formal, &defs, &uses, &globals);
+            assert_eq!(found, expected, "case {case}");
+            assert_eq!(change, expected_change, "case {case}");
+            assert_eq!(change, found != body, "case {case}");
+            inlined += usize::from(change);
+            inlined_by_its_own_counts += usize::from(change && its_own);
+            unchanged += usize::from(!change);
+            refused_by_the_count += refused;
+        }
+    }
+    assert!(
+        inlined > 60
+            && inlined_by_its_own_counts > 12
+            && unchanged > 500
+            && refused_by_the_count > 90,
+        "the generated lists must hold every case: {inlined} with an inline \
+         ({inlined_by_its_own_counts} by the function's own counts), {unchanged} without, \
+         {refused_by_the_count} targets that use the name more than once"
+    );
+}

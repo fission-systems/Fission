@@ -15,8 +15,8 @@ fn constant_ptr_recovery_recovers_symbolic_addresses() {
     sizes.insert(0x140004000, 10);
 
     let context = GlobalSymbolContext {
-        names,
-        sizes,
+        names: names.into(),
+        sizes: sizes.into(),
         ..Default::default()
     };
     GLOBAL_SYMBOL_CONTEXT.with(|ctx| {
@@ -170,14 +170,16 @@ fn rescue_undeclared_bindings_declares_a_thread_pointer_only_an_initializer_read
 fn rescue_undeclared_bindings_leaves_globals_to_file_scope() {
     use crate::pipeline::{GLOBAL_SYMBOL_CONTEXT, GlobalSymbolContext};
 
-    let rescued = |known_global: bool| {
+    let rescued = |symbol: bool, storage: bool| {
         let mut names = std::collections::HashMap::default();
-        if known_global {
+        if symbol {
             names.insert(0x1400_3000_u64, "rl_point".to_string());
         }
+        let storage_names = storage.then(|| "rl_point".to_string());
         GLOBAL_SYMBOL_CONTEXT.with(|slot| {
             *slot.borrow_mut() = Some(GlobalSymbolContext {
-                names,
+                names: names.into(),
+                storage_names: storage_names.into_iter().collect(),
                 ..Default::default()
             });
         });
@@ -200,9 +202,11 @@ fn rescue_undeclared_bindings_leaves_globals_to_file_scope() {
             .map(|binding| binding.name.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(rescued(true), vec!["rbx".to_string()]);
+    assert_eq!(rescued(true, false), vec!["rbx".to_string()]);
+    // A global the symbol table does not name is known by its storage.
+    assert_eq!(rescued(false, true), vec!["rbx".to_string()]);
     // Control: a name nothing knows as a global is still rescued.
-    assert!(rescued(false).contains(&"rl_point".to_string()));
+    assert!(rescued(false, false).contains(&"rl_point".to_string()));
 }
 
 #[test]

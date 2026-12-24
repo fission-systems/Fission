@@ -214,12 +214,15 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return false;
         };
-        let mut addr_seq_index: Option<HashMap<(u64, u32), LoweringSite>> = None;
         for (key, name) in &self.materialized_vns {
             if name != candidate {
                 continue;
             }
-            let index = addr_seq_index.get_or_insert_with(|| build_addr_seq_index(self.pcode));
+            // Built from the p-code alone, so once per function rather than
+            // once per definition whose candidate name is already claimed.
+            let index = self
+                .addr_seq_index
+                .get_or_init(|| build_addr_seq_index(self.pcode));
             let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
                 continue;
             };
@@ -1075,7 +1078,7 @@ mod tests {
         options.is_64bit = true;
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
         builder.scalar_ssa = std::rc::Rc::new(ssa);
-        builder.materialized_vns = materialized;
+        builder.materialized_vns = materialized.into();
 
         assert!(!builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "unclaimed"));
         assert!(builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "claimed_name"));

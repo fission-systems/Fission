@@ -42,14 +42,7 @@ impl<'a> PreviewBuilder<'a> {
             .inputs
             .iter()
             .position(|input| VarnodeKey::from(input) == key)?;
-        let pieces = self.scalar_ssa.operation_inputs.get(&SsaUseSite {
-            block: u32::try_from(block_idx).ok()?,
-            op: u32::try_from(site.op_idx).ok()?,
-            input: u32::try_from(input_idx).ok()?,
-        })?;
-        let [piece] = pieces.as_slice() else {
-            return None;
-        };
+        let piece = self.sole_input_piece(block_idx, site.op_idx, input_idx)?;
         let value = self.scalar_ssa.value(piece.value)?;
         (piece.byte_offset == 0
             && value.storage.space_id == vn.space_id
@@ -931,8 +924,8 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
-        let branch_block = self.pcode.blocks[branch_idx].clone();
-        let branch_op = branch_block.ops[branch_term_idx].clone();
+        let pcode = self.pcode;
+        let branch_op = &pcode.blocks[branch_idx].ops[branch_term_idx];
         if branch_op.opcode != PcodeOpcode::CBranch {
             return Ok(None);
         }
@@ -1023,11 +1016,12 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        let Some(pred_block) = self.pcode.blocks.get(pred_idx).cloned() else {
+        let pcode = self.pcode;
+        let Some(pred_block) = pcode.blocks.get(pred_idx) else {
             return Ok(None);
         };
         let term_idx = self
-            .block_terminator_index(&pred_block)
+            .block_terminator_index(pred_block)
             .unwrap_or(pred_block.ops.len());
         // CallInd/Call leave the ABI return value in the primary return register
         // without a p-code write. Prefer the materialize-time call-result binding
@@ -1039,13 +1033,13 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(Some(PreHirExpr::Var(name)));
         }
-        let Some(def_idx) = self.last_alias_def_in_block(&pred_block, term_idx, vn) else {
+        let Some(def_idx) = self.last_alias_def_in_block(pred_block, term_idx, vn) else {
             return Ok(None);
         };
         // If a Call/CallInd occurs after the last register write, that call is the
         // true producer of the return value (p-code does not model ABI out regs).
         if (def_idx + 1..term_idx.min(pred_block.ops.len()))
-            .any(|idx| self.op_clobbers_return_register_definition(&pred_block, idx, vn))
+            .any(|idx| self.op_clobbers_return_register_definition(pred_block, idx, vn))
         {
             return Ok(self
                 .live_call_result_binding_in_block_for_return_register(vn, pred_idx, term_idx)
@@ -1060,16 +1054,16 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(Some(PreHirExpr::Var(name)));
         }
-        let op = pred_block.ops[def_idx].clone();
+        let op = &pred_block.ops[def_idx];
         let expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: pred_idx,
                 op_idx: def_idx,
             },
-            &op,
+            op,
             visiting,
         )?;
-        Ok(Some(self.project_alias_def_expr(vn, &op, expr)))
+        Ok(Some(self.project_alias_def_expr(vn, op, expr)))
     }
 
     pub(super) fn try_lower_zero_extended_partial_register(
@@ -1429,10 +1423,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
 
-            valid
-                && self
-                    .first_reaching_output_use_after_block_exit(block_idx, definition_idx, value)
-                    .is_none()
+            valid && !self.output_use_reaches_after_block_exit(block_idx, definition_idx, value)
         });
         active.remove(&state);
         result
@@ -1479,10 +1470,7 @@ impl<'a> PreviewBuilder<'a> {
                     break;
                 }
             }
-            valid
-                && self
-                    .first_reaching_output_use_after_block_exit(block_idx, definition_idx, value)
-                    .is_none()
+            valid && !self.output_use_reaches_after_block_exit(block_idx, definition_idx, value)
         });
         active.remove(&state);
         result
@@ -1738,7 +1726,10 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
         let block_idx = self.pcode_block_idx(site.block_idx);
-        let Some(block) = self.pcode.blocks.get(block_idx).cloned() else {
+        // `pcode` outlives the builder, so the block is borrowed past `&mut
+        // self` instead of being copied (ops, inputs and all) per register read.
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
             return Ok(None);
         };
         let scan_end = site.op_idx.min(block.ops.len());

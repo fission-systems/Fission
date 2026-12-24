@@ -127,15 +127,24 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// Reverse def-use over `scalar_ssa`, built on first use. The scalar SSA
+    /// is fixed for the builder's lifetime, so a fork made after that reads
+    /// the same index.
+    pub(in crate::midend::builder) fn ssa_use_index(
+        &self,
+    ) -> &std::rc::Rc<param_width_evidence::SsaUseIndex> {
+        self.register_param_use_index.get_or_init(|| {
+            std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
+        })
+    }
+
     /// Whether the entry value of the upper lane `value` of a parameter
     /// register is consumed (see `upper_lane_value_is_consumed`).
     pub(in crate::midend::builder) fn register_upper_lane_is_consumed(
         &self,
         value: SsaValueId,
     ) -> bool {
-        let index = self.register_param_use_index.get_or_init(|| {
-            std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
-        });
+        let index = self.ssa_use_index();
         param_width_evidence::upper_lane_value_is_consumed(
             self.pcode,
             &self.scalar_ssa,
@@ -159,9 +168,7 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(&known) = self.register_param_consumed_cache.borrow().get(&key) {
             return known;
         }
-        let index = self.register_param_use_index.get_or_init(|| {
-            std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
-        });
+        let index = self.ssa_use_index();
         let consumed = param_width_evidence::upper_half_of_read_is_consumed(
             self.pcode,
             &self.scalar_ssa,

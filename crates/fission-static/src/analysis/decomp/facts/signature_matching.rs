@@ -531,9 +531,11 @@ impl FactStore {
         let n_hashed = std::sync::atomic::AtomicUsize::new(0);
         // Explicit preparation keeps trace ownership local and avoids initializing
         // global CF state from inside the parallel candidate iterator.
-        let decode_seeds = std::sync::Mutex::new(
-            crate::analysis::control_flow_facts::prepare_fid_decode_seeds(binary),
-        );
+        let prepared = crate::analysis::control_flow_facts::prepare_fid(binary);
+        // The xref index's reading of the sweep the facts were built from; the
+        // relation context below builds the index from it.
+        let code_scan = prepared.code_scan;
+        let decode_seeds = std::sync::Mutex::new(prepared.seeds);
         // Decode and hash each address once: the loader keeps every entry that
         // claims an address (an ELF symbol and its `.eh_frame` FDE), and the
         // decode and hash depend only on the address. Each entry still gets
@@ -638,15 +640,17 @@ impl FactStore {
         // scored with them (Ghidra's `FidProgramSeeker` does the same). Build
         // the canonical static call graph only when some function has a
         // candidate that could be returned; a binary no database knows keeps
-        // its previous cost.
-        let needs_relation_context = hashed_functions.iter().any(|function| {
+        // its previous cost. Each lookup loads the candidates under one
+        // hash, which the matching below asks for again, so the question is
+        // put to the functions in parallel like the matching itself.
+        let needs_relation_context = hashed_functions.par_iter().any(|function| {
             function.eligible_for_name
                 && databases
                     .iter()
                     .any(|db| db.has_eligible_candidate(function.full_hash, function.specific_hash))
         });
-        let call_graph = needs_relation_context.then(|| {
-            let xrefs = XrefDatabase::build_from_binary(binary);
+        let call_graph = needs_relation_context.then(move || {
+            let xrefs = XrefDatabase::build_from_binary_or_scan(binary, code_scan);
             CallGraph::build_from_binary_xrefs(binary, &xrefs, 0x40)
         });
         let hash_by_address: HashMap<u64, (u64, u16)> = hashed_functions
