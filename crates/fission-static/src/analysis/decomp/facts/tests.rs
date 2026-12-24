@@ -910,13 +910,54 @@ fn flirt_is_x86_only_and_ignores_a_missing_or_bad_file() {
 fn fid_signature_match_ingests_strong_fid_name_fact() {
     let _lock = sleigh_runtime_facts_lock();
 
+    let (binary, databases) = known_prologue_fixture("fid_test.bin");
+    let mut store = FactStore::default();
+    store.ingest_signature_matches_with_databases(&binary, &databases);
+
+    assert_eq!(store.resolved_name(0x401100), Some("known_prologue"));
+    assert_eq!(
+        store.chosen_name_fact(0x401100).map(|f| f.provenance),
+        Some(FactProvenance::StrongFid)
+    );
+}
+
+/// FID's relation context needs the xref index, and the control-flow facts
+/// it has just had assembled swept the executable sections for their own
+/// edges. The index is read off that sweep: the sections are decoded once.
+#[test]
+fn fid_matching_sweeps_the_executable_sections_once() {
+    use crate::analysis::xrefs::shared_sweep_tests::code_sweeps;
+    let _lock = sleigh_runtime_facts_lock();
+
+    let (mut binary, databases) = known_prologue_fixture("fid_one_sweep.bin");
+    binary.hash = "fid-one-sweep-fixture".to_string();
+
+    let before = code_sweeps();
+    let mut store = FactStore::default();
+    store.ingest_signature_matches_with_databases(&binary, &databases);
+    // A database knows the function, so the relation context was built.
+    assert_eq!(store.resolved_name(0x401100), Some("known_prologue"));
+    assert_eq!(code_sweeps() - before, 1);
+
+    // The facts are assembled by now, so there is no sweep to read the
+    // index off: it sweeps for itself, and the names are the same.
+    let before = code_sweeps();
+    let mut again = FactStore::default();
+    again.ingest_signature_matches_with_databases(&binary, &databases);
+    assert_eq!(again.resolved_name(0x401100), Some("known_prologue"));
+    assert_eq!(code_sweeps() - before, 1);
+}
+
+/// One function, and a synthetic database that knows its FID full hash as
+/// `known_prologue`.
+fn known_prologue_fixture(file_name: &str) -> (LoadedBinary, [FidDatabase; 1]) {
     let func_bytes: [u8; 11] = [
         0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
     ];
     let mut bytes = vec![0xCCu8; 0x1000];
     bytes[0x100..0x100 + func_bytes.len()].copy_from_slice(&func_bytes);
 
-    let mut binary = LoadedBinaryBuilder::new("fid_test.bin".to_string(), DataBuffer::Heap(bytes))
+    let mut binary = LoadedBinaryBuilder::new(file_name.to_string(), DataBuffer::Heap(bytes))
         .format("ELF")
         .image_base(0x400000)
         .entry_point(0x401100)
@@ -979,17 +1020,9 @@ fn fid_signature_match_ingests_strong_fid_name_fact() {
         vec![],
     );
 
-    let mut store = FactStore::default();
     // The synthetic database is the eager form; matching does not care
     // which form a database came from.
-    let databases = [FidDatabase::Eager(Box::new(database))];
-    store.ingest_signature_matches_with_databases(&binary, &databases);
-
-    assert_eq!(store.resolved_name(0x401100), Some("known_prologue"));
-    assert_eq!(
-        store.chosen_name_fact(0x401100).map(|f| f.provenance),
-        Some(FactProvenance::StrongFid)
-    );
+    (binary, [FidDatabase::Eager(Box::new(database))])
 }
 
 /// The loader keeps an ELF symbol and the `.eh_frame` FDE for the same code

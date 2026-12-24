@@ -11,7 +11,7 @@ use fission_midend_core::ir::{HirFunction, NirBinding, sanitize_c_identifier};
 
 use crate::names::{NameSite, for_each_name_mut};
 
-/// What positional naming may not rename, and what it may not produce.
+/// The variables positional naming leaves alone.
 #[derive(Debug, Default)]
 pub struct KeptNames {
     /// Parameters that keep their name, because a symbol, debug information or
@@ -19,38 +19,32 @@ pub struct KeptNames {
     pub params: HashSet<String>,
     /// Locals that keep their name.
     pub locals: HashSet<String>,
-    /// Names no variable may take although the tree may not spell them.
-    pub reserved: HashSet<String>,
 }
 
 /// The positional names one function was given.
-#[derive(Debug)]
-pub struct PositionalNames {
+pub struct PositionalNames<'a> {
     renames: BTreeMap<String, String>,
     taken: HashSet<String>,
     next_local: usize,
-}
-
-/// `true` when `name` has a spelling positional naming can produce, so a
-/// file-scope name with it has to be reserved.
-pub fn is_positional_name(name: &str) -> bool {
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    name.strip_prefix(['a', 'v'])
-        .is_some_and(|rest| match rest.split_once('_') {
-            Some((index, repeat)) => number(index) && number(repeat),
-            None => number(rest),
-        })
+    is_file_scope: &'a dyn Fn(&str) -> bool,
 }
 
 /// Rename every parameter and local of `func` that `kept` does not name.
 ///
-/// No new name is one the function already spells for something else: a kept
-/// variable, a global, a call target, a member, a label, a type or itself.
-pub fn apply_positional_names(func: &mut HirFunction, kept: &KeptNames) -> PositionalNames {
+/// No new name is one the function already spells for something else (a kept
+/// variable, a global, a call target, a member, a label, a type or itself),
+/// nor one `is_file_scope` claims for a file-scope object the tree may not
+/// spell.
+pub fn apply_positional_names<'a>(
+    func: &mut HirFunction,
+    kept: &KeptNames,
+    is_file_scope: &'a dyn Fn(&str) -> bool,
+) -> PositionalNames<'a> {
     let mut names = PositionalNames {
         renames: BTreeMap::new(),
         taken: names_in_use(func, kept),
         next_local: 1,
+        is_file_scope,
     };
     for (position, binding) in func.params.iter().enumerate() {
         if !kept.params.contains(&binding.name) {
@@ -62,7 +56,13 @@ pub fn apply_positional_names(func: &mut HirFunction, kept: &KeptNames) -> Posit
             names.name_local(&binding.name);
         }
     }
-    let renames = &names.renames;
+    rename_variables(func, &names.renames);
+    names
+}
+
+/// Substitute `renames` for the variables of `func`, all at once: a name may
+/// be both one variable's old name and another's new one.
+pub fn rename_variables(func: &mut HirFunction, renames: &BTreeMap<String, String>) {
     for_each_name_mut(func, &mut |site, name| match site {
         NameSite::Variable => {
             if let Some(new) = renames.get(name.as_str()) {
@@ -72,10 +72,9 @@ pub fn apply_positional_names(func: &mut HirFunction, kept: &KeptNames) -> Posit
         NameSite::CallTarget => rename_in_call_target(name, renames),
         NameSite::Global | NameSite::Field | NameSite::Label => {}
     });
-    names
 }
 
-impl PositionalNames {
+impl PositionalNames<'_> {
     /// Old name to new name, for every variable renamed so far.
     pub fn renames(&self) -> &BTreeMap<String, String> {
         &self.renames
@@ -88,7 +87,7 @@ impl PositionalNames {
             let new = loop {
                 let candidate = format!("v{}", self.next_local);
                 self.next_local += 1;
-                if self.taken.insert(candidate.clone()) {
+                if self.claim(&candidate) {
                     break candidate;
                 }
             };
@@ -100,23 +99,21 @@ impl PositionalNames {
     fn name_param(&mut self, old: &str, position: usize) {
         let mut candidate = format!("a{position}");
         let mut repeat = 1;
-        while !self.taken.insert(candidate.clone()) {
+        while !self.claim(&candidate) {
             repeat += 1;
             candidate = format!("a{position}_{repeat}");
         }
         self.renames.insert(old.to_string(), candidate);
     }
+
+    fn claim(&mut self, candidate: &str) -> bool {
+        !(self.is_file_scope)(candidate) && self.taken.insert(candidate.to_string())
+    }
 }
 
 fn names_in_use(func: &mut HirFunction, kept: &KeptNames) -> HashSet<String> {
     let declared: HashSet<String> = bindings(func).map(|b| b.name.clone()).collect();
-    let mut taken: HashSet<String> = kept
-        .params
-        .iter()
-        .chain(&kept.locals)
-        .chain(&kept.reserved)
-        .cloned()
-        .collect();
+    let mut taken: HashSet<String> = kept.params.iter().chain(&kept.locals).cloned().collect();
     // Reading a declared variable does not reserve its name: the name is free
     // once the variable has its new one.
     let mut reserve = |text: &str, reads_variables: bool| {
@@ -270,13 +267,16 @@ mod tests {
         bindings(func).map(|b| b.name.as_str()).collect()
     }
 
-    fn kept(params: &[&str], locals: &[&str], reserved: &[&str]) -> KeptNames {
+    fn kept(params: &[&str], locals: &[&str]) -> KeptNames {
         let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
         KeptNames {
             params: set(params),
             locals: set(locals),
-            reserved: set(reserved),
         }
+    }
+
+    fn no_file_scope(_: &str) -> bool {
+        false
     }
 
     #[test]
@@ -293,7 +293,7 @@ mod tests {
                 },
             ],
         );
-        let names = apply_positional_names(&mut func, &kept(&["argv"], &["total"], &[]));
+        let names = apply_positional_names(&mut func, &kept(&["argv"], &["total"]), &no_file_scope);
         assert_eq!(declared(&func), ["a1", "argv", "a3", "v1", "total", "v2"]);
         assert_eq!(
             func.body,
@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn a_register_named_like_a_positional_name_is_substituted_once() {
         let mut func = function(&[], &["rax", "v1"], vec![assign("rax", var("v1"))]);
-        apply_positional_names(&mut func, &KeptNames::default());
+        apply_positional_names(&mut func, &KeptNames::default(), &no_file_scope);
         assert_eq!(declared(&func), ["v1", "v2"]);
         assert_eq!(func.body, vec![assign("v1", var("v2"))]);
     }
@@ -332,7 +332,7 @@ mod tests {
                 assign("uVar2", var("v4")),
             ],
         );
-        apply_positional_names(&mut func, &kept(&["a1"], &[], &["v5"]));
+        apply_positional_names(&mut func, &kept(&["a1"], &[]), &|name| name == "v5");
         assert_eq!(declared(&func), ["a1_2", "a1", "v6", "v7"]);
     }
 
@@ -350,7 +350,7 @@ mod tests {
                 call("((code *)uVar1)", vec![var("rax")]),
             ],
         );
-        apply_positional_names(&mut func, &KeptNames::default());
+        apply_positional_names(&mut func, &KeptNames::default(), &no_file_scope);
         assert_eq!(
             func.body,
             vec![
@@ -364,19 +364,10 @@ mod tests {
     #[test]
     fn an_undeclared_local_is_numbered_after_the_printed_ones() {
         let mut func = function(&["param_1"], &["uVar1"], Vec::new());
-        let mut names = apply_positional_names(&mut func, &kept(&[], &[], &["v2"]));
+        let file_scope = |name: &str| name == "v2";
+        let mut names = apply_positional_names(&mut func, &KeptNames::default(), &file_scope);
         assert_eq!(names.name_local("uVar9"), "v3");
         assert_eq!(names.name_local("uVar9"), "v3");
         assert_eq!(names.name_local("uVar1"), "v1");
-    }
-
-    #[test]
-    fn positional_spellings() {
-        for name in ["a1", "v12", "a3_2"] {
-            assert!(is_positional_name(name), "{name}");
-        }
-        for name in ["a", "v", "argv", "a1b", "x1", "v_1"] {
-            assert!(!is_positional_name(name), "{name}");
-        }
     }
 }

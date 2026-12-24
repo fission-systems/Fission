@@ -4,6 +4,7 @@ mod debug_bundle;
 mod fallback;
 mod output;
 mod record;
+mod row_cache;
 mod selection;
 mod serialize;
 mod strip;
@@ -19,7 +20,7 @@ use fission_core::FissionError;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use output::{build_benchmark_envelope, capture_process_cpu_snapshot, round_six};
 use record::{CliRustDecompileRecord, CliRustOutcome, RenderConfig};
-use serialize::{StreamingRecordJson, record_into_plain_output_in, record_to_json};
+use serialize::{PrettyRowsWriter, StreamingRecordJson, record_plain_output_in, record_to_json};
 use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -55,7 +56,7 @@ impl FunctionRenderResult {
     }
 
     pub(crate) fn plain_output(&self) -> String {
-        serialize::record_plain_output(&self.record)
+        serialize::record_plain_output(&self.record).into_owned()
     }
 }
 
@@ -786,11 +787,13 @@ pub(crate) fn run_decompilation_rust_sleigh(
     }
 
     let init_start = std::time::Instant::now();
+    let program = binary;
     let (binary, functions, requested_addresses, selection_accounting, non_executable) =
-        functions_to_render(cli, binary)?;
+        functions_to_render(cli, program)?;
     report_non_executable_addresses(&non_executable);
     run_with_functions(
         cli,
+        program,
         &binary,
         &functions,
         &requested_addresses,
@@ -799,8 +802,17 @@ pub(crate) fn run_decompilation_rust_sleigh(
     )
 }
 
+/// A row of the output: rendered by this run, or kept from an earlier one.
+enum Row {
+    Fresh(FunctionRenderResult),
+    Stored(row_cache::StoredRow),
+}
+
+/// Render `functions` and print them. `program` is the binary `decomp` was
+/// given and `binary` the view of it the functions are rendered from.
 fn run_with_functions(
     cli: &OneShotArgs,
+    program: &LoadedBinary,
     binary: &LoadedBinary,
     functions: &[FunctionInfo],
     requested_addresses: &[Option<u64>],
@@ -835,53 +847,130 @@ fn run_with_functions(
         .unwrap_or(1);
     let worker_env_requested = std::env::var("FISSION_RUST_DECOMP_WORKERS").ok();
 
-    let use_worker_fanout = cli.decomp_all && functions.len() > 1;
-    let worker_count = if use_worker_fanout {
-        workers::resolve_worker_count(functions.len(), cli.decomp_jobs)
-    } else {
-        1
-    };
-    // Built once per binary and shared across every function: FactStore
-    // construction runs FID signature matching against every function in
-    // the binary, so rebuilding it per function (as `decompile_with_rust_
-    // sleigh`'s convenience wrapper does) turned a `--all` batch of N
-    // functions into N redundant whole-binary analyses.
+    debug_assert_eq!(requested_addresses.len(), functions.len());
+
+    // What the shared facts cover is decided by what was asked for, never by
+    // how much of it is left to render: a row must not depend on which other
+    // rows an earlier run kept.
+    //
     // A project unit renders functions independently (and may do so in
     // parallel), so call-site arity must be known before workers start. The
     // existing whole-program analysis is intentionally limited to project
     // assembly; ordinary one-function and batch renders keep their current
     // cost profile.
-    let facts = Arc::new(shared_fact_store(
-        binary,
-        cli.decomp_all || functions.len() > 1,
-        cli.project && functions.len() > 1,
-    ));
-    let batch_report = if use_worker_fanout {
-        if cli.verbose {
-            eprintln!(
-                "[*] Rust-only decomp-all worker fan-out/fan-in: workers={}, functions={}, stack_mb={}",
-                worker_count,
-                functions.len(),
-                stack_size_bytes / (1024 * 1024)
-            );
-        }
-        workers::run_worker_fanout_fanin(
-            Arc::new(binary.clone()),
-            Arc::clone(&facts),
-            functions,
+    let scan_signature_matches = cli.decomp_all || functions.len() > 1;
+    let seed_project_call_arities = cli.project && functions.len() > 1;
+
+    // Rows an earlier run of the same request rendered are printed from the
+    // text it kept; only the rest are rendered (`docs/ANALYSIS_CACHE.md`).
+    let mut kept_rows = row_cache::RowCache::open(
+        fission_core::analysis_cache::active(),
+        &row_cache::RowRequest {
+            program,
+            scan_signature_matches,
+            seed_project_call_arities,
             config,
-            worker_count,
-            stack_size_bytes,
-        )
+            form: if effective_json {
+                row_cache::RowForm::Json {
+                    no_stats: cli.no_stats,
+                }
+            } else {
+                row_cache::RowForm::Plain
+            },
+            rows: functions.len(),
+        },
+    );
+    let mut stored: Vec<Option<row_cache::StoredRow>> = functions
+        .iter()
+        .zip(requested_addresses)
+        .map(|(func, requested)| kept_rows.as_mut()?.load(func, *requested))
+        .collect();
+    // Ascending, so a task of the batch below maps back to its function.
+    let pending: Vec<usize> = (0..functions.len())
+        .filter(|&idx| stored[idx].is_none())
+        .collect();
+    if cli.verbose && kept_rows.is_some() {
+        eprintln!(
+            "[*] Rows kept from an earlier run: {} of {}",
+            functions.len() - pending.len(),
+            functions.len()
+        );
+    }
+
+    let use_worker_fanout = cli.decomp_all && pending.len() > 1;
+    let worker_count = if use_worker_fanout {
+        workers::resolve_worker_count(pending.len(), cli.decomp_jobs)
     } else {
-        workers::run_sequential_batch(
-            Arc::new(binary.clone()),
-            Arc::clone(&facts),
-            functions,
-            config,
-            stack_size_bytes,
-        )
+        1
     };
+    let batch_report = if pending.is_empty() {
+        // Nothing is rendered, so the shared facts are not built either.
+        workers::BatchFanoutReport {
+            results: Vec::new(),
+            accounting: Default::default(),
+        }
+    } else {
+        // Built once per binary and shared across every function: FactStore
+        // construction runs FID signature matching against every function in
+        // the binary, so rebuilding it per function (as `decompile_with_rust_
+        // sleigh`'s convenience wrapper does) turned a `--all` batch of N
+        // functions into N redundant whole-binary analyses.
+        let facts = Arc::new(shared_fact_store(
+            binary,
+            scan_signature_matches,
+            seed_project_call_arities,
+        ));
+        if kept_rows
+            .as_ref()
+            .is_some_and(|rows| !rows.is_keyed_for(&facts))
+        {
+            kept_rows = None;
+        }
+        let to_render: Cow<'_, [FunctionInfo]> = if pending.len() == functions.len() {
+            Cow::Borrowed(functions)
+        } else {
+            Cow::Owned(pending.iter().map(|&idx| functions[idx].clone()).collect())
+        };
+        // Each row is kept as soon as it is rendered, so a run that is
+        // interrupted leaves what it finished to the next one.
+        let keep = |task: workers::BatchTaskId, result: &FunctionRenderResult| {
+            if let (Some(rows), Some(&idx)) = (kept_rows.as_mut(), pending.get(task.0)) {
+                rows.keep(&functions[idx], requested_addresses[idx], result);
+            }
+            Ok(())
+        };
+        if use_worker_fanout {
+            if cli.verbose {
+                eprintln!(
+                    "[*] Rust-only decomp-all worker fan-out/fan-in: workers={}, functions={}, stack_mb={}",
+                    worker_count,
+                    to_render.len(),
+                    stack_size_bytes / (1024 * 1024)
+                );
+            }
+            workers::run_worker_fanout_fanin(
+                Arc::new(binary.clone()),
+                Arc::clone(&facts),
+                &to_render,
+                config,
+                worker_count,
+                stack_size_bytes,
+                keep,
+            )
+        } else {
+            workers::run_sequential_batch(
+                Arc::new(binary.clone()),
+                Arc::clone(&facts),
+                &to_render,
+                config,
+                stack_size_bytes,
+                keep,
+            )
+        }
+    };
+    if let Some(rows) = kept_rows {
+        rows.finish();
+    }
     debug_assert!(batch_report.accounting.reconciles());
     debug_assert_eq!(batch_report.results.len(), batch_report.accounting.accepted);
     if batch_report.accounting.has_infrastructure_anomalies() {
@@ -913,7 +1002,6 @@ fn run_with_functions(
             batch_accounting.timed_out, batch_accounting.accepted
         );
     }
-    debug_assert_eq!(requested_addresses.len(), functions.len());
     let mut results = batch_report.results;
     // Results are ordered for presentation by canonical address, but each row
     // keeps the task id of the request that produced it. Stamp the caller's
@@ -923,7 +1011,10 @@ fn run_with_functions(
         let Some(task_id) = entry.task_id() else {
             continue;
         };
-        let Some(requested_address) = requested_addresses.get(task_id.0).copied().flatten() else {
+        let Some(requested_address) = pending
+            .get(task_id.0)
+            .and_then(|&idx| requested_addresses.get(idx).copied().flatten())
+        else {
             continue;
         };
         entry.record.requested_address = Some(requested_address);
@@ -936,43 +1027,83 @@ fn run_with_functions(
             );
         }
     }
+
+    // Kept and rendered rows in one presentation order: by canonical address,
+    // then by position in the request. The batch reports its own rows in that
+    // order, so they are taken as they come.
+    let mut order: Vec<usize> = (0..functions.len()).collect();
+    order.sort_by_key(|&idx| (functions[idx].address, idx));
+    let mut rendered = results.into_iter();
+    let mut rows: Vec<Row> = Vec::with_capacity(functions.len());
+    for idx in order {
+        rows.push(match stored[idx].take() {
+            Some(row) => Row::Stored(row),
+            None => {
+                let entry = rendered.next().ok_or_else(|| {
+                    io::Error::other("the batch reported fewer rows than it was given functions")
+                })?;
+                debug_assert_eq!(
+                    entry
+                        .task_id()
+                        .and_then(|task| pending.get(task.0).copied()),
+                    Some(idx)
+                );
+                Row::Fresh(entry)
+            }
+        });
+    }
+    debug_assert!(rendered.next().is_none());
+    let rendered_rows = || {
+        rows.iter().filter_map(|row| match row {
+            Row::Fresh(entry) => Some(entry),
+            Row::Stored(_) => None,
+        })
+    };
+
     // Match the contract's row-error policy, but let the supervisor consume
     // its own child's complete JSON and classify all_items_failed itself.
     // Benchmark mode retains its diagnostic envelope even on failed batches.
-    let all_failed = !results.is_empty()
-        && results.iter().all(|entry| {
-            matches!(
+    let all_failed = !rows.is_empty()
+        && rows.iter().all(|row| match row {
+            Row::Fresh(entry) => matches!(
                 &entry.record.outcome,
                 CliRustOutcome::HardError { .. } | CliRustOutcome::WorkerInternalError { .. }
-            )
+            ),
+            Row::Stored(row) => row.failed(),
         });
 
     let mut all_output = String::new();
     let mut debug_bundle_rows = cli.debug_decomp_bundle.as_ref().map(|_| Vec::new());
-    let total_decomp_secs: f64 = results.iter().map(|entry| entry.decomp_sec).sum();
-    let total_postprocess_secs: f64 = results.iter().map(|entry| entry.postprocess_sec).sum();
+    // Only what this run rendered took time in it.
+    let total_decomp_secs: f64 = rendered_rows().map(|entry| entry.decomp_sec).sum();
+    let total_postprocess_secs: f64 = rendered_rows().map(|entry| entry.postprocess_sec).sum();
 
     let mut project_renders: Vec<String> = Vec::new();
     let mut project_diagnostics = Vec::new();
-    let result_count = results.len();
+    let result_count = rows.len();
     let wall_clock_sec = round_six(init_start.elapsed().as_secs_f64());
 
     if effective_json {
-        let streaming_rows: Vec<StreamingRecordJson<'_>> = results
-            .iter()
-            .map(|entry| StreamingRecordJson {
+        let streaming = |entry| {
+            let entry: &FunctionRenderResult = entry;
+            StreamingRecordJson {
                 record: &entry.record,
+                requested_address: None,
                 benchmark: cli.benchmark,
                 no_stats: cli.no_stats,
                 debug_decomp: cli
                     .debug_decomp
                     .then_some(entry.debug_bundle.as_ref())
                     .flatten(),
-            })
-            .collect();
+            }
+        };
 
         let write_json = |writer: &mut dyn Write| -> io::Result<()> {
             if cli.benchmark {
+                // A run that measures the analysis keeps and reads no rows:
+                // every row here was rendered by it.
+                let streaming_rows: Vec<StreamingRecordJson<'_>> =
+                    rendered_rows().map(streaming).collect();
                 let envelope = build_benchmark_envelope(
                     &streaming_rows,
                     result_count,
@@ -989,10 +1120,19 @@ fn run_with_functions(
                     cpu_start,
                 );
                 serde_json::to_writer_pretty(&mut *writer, &envelope)
+                    .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?;
             } else {
-                serde_json::to_writer_pretty(&mut *writer, &streaming_rows)
+                // The array `serde_json::to_writer_pretty` prints for the
+                // rows, written a row at a time: a kept row is its text.
+                let mut list = PrettyRowsWriter::new(&mut *writer)?;
+                for row in &rows {
+                    match row {
+                        Row::Fresh(entry) => list.row(&streaming(entry))?,
+                        Row::Stored(row) => list.text(row.text())?,
+                    }
+                }
+                list.finish()?;
             }
-            .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?;
             writer.flush()
         };
 
@@ -1008,45 +1148,55 @@ fn run_with_functions(
             write_json(&mut writer)?;
         }
 
-        if let Some(rows) = debug_bundle_rows.as_mut() {
-            for entry in results {
-                if let Some(b) = entry.debug_bundle {
-                    rows.push(b);
+        if let Some(bundles) = debug_bundle_rows.as_mut() {
+            for row in rows {
+                if let Row::Fresh(entry) = row
+                    && let Some(bundle) = entry.debug_bundle
+                {
+                    bundles.push(bundle);
                 }
             }
         }
     } else {
-        // Consume the rows: each is moved into the output it belongs to rather
-        // than cloned, so a whole-binary run does not hold every row twice.
-        for entry in results {
-            let header_name = (!effective_no_header).then(|| entry.record.func.name.clone());
-            let plain_output = record_into_plain_output_in(entry.record, cli.output_language);
+        // A comment in the language printed, so the text stays valid.
+        let comment = match cli.output_language {
+            fission_decompiler::OutputLanguage::Python => "#",
+            fission_decompiler::OutputLanguage::LlvmIr => ";",
+            _ => "//",
+        };
+        let rule = format!("{comment} ============================================\n");
+        // Each row's text goes from where it is (the rendered record, or the
+        // entry it was kept in) into the output it belongs to.
+        let mut print = |name: &str, address: u64, text: Cow<'_, str>| {
             if !effective_no_header {
-                let name = header_name.as_deref().unwrap_or("unknown");
-                // A comment in the language printed, so the text stays valid.
-                let comment = match cli.output_language {
-                    fission_decompiler::OutputLanguage::Python => "#",
-                    fission_decompiler::OutputLanguage::LlvmIr => ";",
-                    _ => "//",
-                };
-                let rule = format!("{comment} ============================================\n");
                 all_output.push_str(&rule);
-                all_output.push_str(&format!(
-                    "{comment} Function: {} @ 0x{:x}\n",
-                    name, entry.address
-                ));
+                all_output.push_str(&format!("{comment} Function: {name} @ 0x{address:x}\n"));
                 all_output.push_str(&rule);
                 all_output.push('\n');
             }
             if cli.project {
-                project_renders.push(plain_output);
+                project_renders.push(text.into_owned());
             } else {
-                all_output.push_str(&plain_output);
+                all_output.push_str(&text);
                 all_output.push_str("\n\n");
             }
-            if let Some(rows) = debug_bundle_rows.as_mut() {
-                if let Some(b) = entry.debug_bundle {
-                    rows.push(b);
+        };
+        for row in rows {
+            match row {
+                Row::Fresh(entry) => {
+                    print(
+                        &entry.record.func.name,
+                        entry.address,
+                        record_plain_output_in(&entry.record, cli.output_language),
+                    );
+                    if let Some(bundles) = debug_bundle_rows.as_mut()
+                        && let Some(bundle) = entry.debug_bundle
+                    {
+                        bundles.push(bundle);
+                    }
+                }
+                Row::Stored(row) => {
+                    print(row.name(), row.address(), Cow::Borrowed(row.plain_text()))
                 }
             }
         }

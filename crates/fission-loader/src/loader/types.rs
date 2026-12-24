@@ -17,6 +17,8 @@ pub(crate) const START_ADDRESS_RECORD_ORIGIN: &str = "start-address-record";
 mod builder_methods;
 #[path = "types/discovery.rs"]
 mod discovery;
+#[path = "types/fingerprint.rs"]
+mod fingerprint;
 #[path = "types/patching.rs"]
 mod patching;
 #[path = "types/storage_token.rs"]
@@ -899,6 +901,8 @@ impl std::ops::DerefMut for LoadedBinary {
 pub struct LoadedBinaryBuilder {
     path: String,
     hash: String,
+    /// BLAKE3 of `data`, the bytes `hash` spells in hex.
+    content_digest: [u8; 32],
     data: DataBuffer,
     arch_spec: String,
     load_spec: Option<BinaryLoadSpec>,

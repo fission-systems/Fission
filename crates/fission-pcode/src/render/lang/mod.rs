@@ -53,7 +53,7 @@ mod walk;
 
 pub(super) use common::for_each_expr;
 
-use super::{HirFunction, MlilPreviewOptions, RecoveredLineMapping};
+use super::{HirFunction, MlilPreviewOptions, PreparedPrint, RecoveredLineMapping};
 pub(super) use common::decode_string_literal;
 pub(crate) use common::for_each_expr_in_function;
 use fission_midend_core::ir::NirTypeContext;
@@ -143,10 +143,14 @@ pub fn output_language_available(language: OutputLanguage) -> bool {
 
 /// Print the final surface tree in `options.output_language`.
 ///
-/// `hir_tree` is the tree after HIR presentation (`printed_hir_tree`). Line
+/// `hir_tree` is the tree after HIR presentation (`printed_hir_tree`), and
+/// `prepared` its print preparation (`prepare_print`) under the same
+/// options: the C printer starts from it, and the caller shares it with the
+/// other readers of that print instead of each preparing it again. Line
 /// mappings are produced for C only; other languages return none rather than
 /// line numbers that point into a different text.
 pub(crate) fn render_final_surface(
+    prepared: PreparedPrint,
     hir_tree: &HirFunction,
     options: &MlilPreviewOptions,
     type_context: Option<&NirTypeContext>,
@@ -160,7 +164,7 @@ pub(crate) fn render_final_surface(
         )));
     }
     match options.output_language {
-        OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
+        OutputLanguage::C => Ok(c::render(prepared, options, type_context, definitions)),
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
         OutputLanguage::LlvmIr => llvm::render(hir_tree, options)
             .map(|code| (code, Vec::new()))
@@ -171,4 +175,22 @@ pub(crate) fn render_final_surface(
             .map(|code| (code, Vec::new()))
             .map_err(|python::PythonLimitExceeded(reason)| RenderSurfaceError::PythonLimit(reason)),
     }
+}
+
+/// [`render_final_surface`] for a tree that has no other reader: the print
+/// is prepared here.
+#[cfg(test)]
+fn render_final_surface_of_tree(
+    hir_tree: &HirFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+    definitions: &HashMap<String, u64>,
+) -> Result<(String, Vec<RecoveredLineMapping>), RenderSurfaceError> {
+    render_final_surface(
+        super::prepare_print(hir_tree, options),
+        hir_tree,
+        options,
+        type_context,
+        definitions,
+    )
 }

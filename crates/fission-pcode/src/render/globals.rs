@@ -1019,12 +1019,7 @@ fn global_pointer_alias_from_expr(
 }
 
 pub(crate) fn is_c_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    fission_midend_core::ir::is_c_identifier(name)
 }
 
 fn collect_assigned_vars_in_stmts(stmts: &[HirStmt], out: &mut FxHashSet<String>) {
@@ -1185,8 +1180,7 @@ mod tests {
         assert!(hir == original, "{:#?}", hir.body);
         let printed =
             crate::render::render_pseudocode_with_provenance(&hir, &options, &Default::default()).0;
-        let globals = super::super::layered::printed_globals(
-            &hir,
+        let globals = super::super::layered::prepare_print(&hir, &options).globals(
             &options,
             &super::super::printer::AggregateVariantScope::enter(Default::default()),
         );

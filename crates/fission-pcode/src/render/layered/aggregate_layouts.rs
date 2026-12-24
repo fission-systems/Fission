@@ -4,7 +4,7 @@ use super::*;
 
 /// One recovered aggregate size in a function: the fields every reference
 /// contributed, and whether a whole-object copy (`AggregateCopy`) names it.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(super) struct AggregateLayout {
     pub(super) fields: BTreeMap<u32, (String, NirType)>,
     pub(super) copied: bool,
@@ -19,7 +19,7 @@ pub(super) struct AggregateLayout {
 /// merging them would keep one member and silently drop the other, leaving
 /// the output to reference a member its own typedef does not declare. Such
 /// references get their own variant (`struct sN_variant_2`, ...).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(super) struct AggregateLayouts {
     pub(super) layouts: BTreeMap<(u32, u32), AggregateLayout>,
     /// (size, exact field set of a reference) -> the variant it prints as.
@@ -29,6 +29,14 @@ pub(super) struct AggregateLayouts {
 impl AggregateLayouts {
     pub(super) fn has_conflicting_layouts(&self) -> bool {
         self.layouts.keys().any(|&(_, variant)| variant > 0)
+    }
+
+    /// Whether some layout recovered a member: without one there is nothing
+    /// for a field-less reference to adopt.
+    fn any_has_members(&self) -> bool {
+        self.layouts
+            .values()
+            .any(|layout| !layout.fields.is_empty())
     }
 
     /// The layout a reference that recovered no fields of its own prints as.
@@ -639,11 +647,7 @@ pub(super) fn adopt_function_aggregate_layouts(
     global_decls: &mut BTreeMap<String, NirType>,
     layouts: &AggregateLayouts,
 ) {
-    if !layouts
-        .layouts
-        .values()
-        .any(|layout| !layout.fields.is_empty())
-    {
+    if !layouts.any_has_members() {
         return;
     }
     adopt_aggregate_layout_in_type(&mut hir.return_type, layouts);
@@ -653,10 +657,24 @@ pub(super) fn adopt_function_aggregate_layouts(
             adopt_aggregate_layout_in_expr(initializer, layouts);
         }
     }
+    adopt_global_decl_aggregate_layouts(global_decls, layouts);
+    adopt_aggregate_layout_in_stmts(&mut hir.body, layouts);
+}
+
+/// What [`adopt_function_aggregate_layouts`] does to the file-scope
+/// declarations, on their own: a declaration adopts from `layouts` and reads
+/// nothing of the tree, so a reader of the declarations alone need not adopt
+/// the tree as well.
+pub(super) fn adopt_global_decl_aggregate_layouts(
+    global_decls: &mut BTreeMap<String, NirType>,
+    layouts: &AggregateLayouts,
+) {
+    if !layouts.any_has_members() {
+        return;
+    }
     for ty in global_decls.values_mut() {
         adopt_aggregate_layout_in_type(ty, layouts);
     }
-    adopt_aggregate_layout_in_stmts(&mut hir.body, layouts);
 }
 
 pub(super) fn adopt_aggregate_layout_in_type(ty: &mut NirType, layouts: &AggregateLayouts) {

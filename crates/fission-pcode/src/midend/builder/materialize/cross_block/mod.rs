@@ -12,3 +12,5 @@ mod restart_proof;
 mod synthesize;
 #[cfg(test)]
 mod tests;
+
+pub(in crate::midend::builder) use self::paths::ForwardDistances;

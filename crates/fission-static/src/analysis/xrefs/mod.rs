@@ -10,7 +10,7 @@
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{
     DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedFlowKind, DecodedReferenceKind,
-    RuntimeSleighFrontend,
+    InstructionReuse, RuntimeSleighFrontend,
 };
 use rustc_hash::FxHashMap;
 
@@ -54,10 +54,15 @@ pub struct Xref {
 pub mod address_taken;
 mod code;
 pub mod pointer_sweep;
+#[cfg(test)]
+pub(in crate::analysis) mod shared_sweep_tests;
 
-pub(super) use code::{visit_code_flow_xrefs, visit_code_flow_xrefs_reusing};
+pub(super) use code::{
+    IndexedCodeScan, visit_code_flow_xrefs, visit_code_flow_xrefs_indexing,
+    visit_code_flow_xrefs_reusing,
+};
 
-use code::{scan_executable_code, visit_instruction_xrefs};
+use code::{CodeScanCoverage, IndexScope, scan_executable_code_reusing};
 
 /// Database of all cross-references in a binary.
 #[derive(Debug, Clone, Default)]
@@ -102,10 +107,38 @@ impl XrefDatabase {
         Self::build_from_binary_with_coverage(binary).0
     }
 
-    /// Build xrefs and report the executable/data sections covered by this scan.
-    pub fn build_from_binary_with_coverage(
+    /// [`Self::build_from_binary`], taking the executable-section sweep from
+    /// `scan` when it was made over `binary` as it is now. The index is the
+    /// same; without such a scan the sections are swept here.
+    pub(in crate::analysis) fn build_from_binary_or_scan(
         binary: &fission_loader::loader::LoadedBinary,
+        scan: Option<IndexedCodeScan>,
+    ) -> Self {
+        match scan.filter(|scan| scan.is_of(binary)) {
+            Some(scan) => {
+                Self::from_indexed_scan(binary, scan, Self::disassembly_coverage(binary)).0
+            }
+            None => Self::build_from_binary(binary),
+        }
+    }
+
+    /// The index of a sweep already made: its xrefs, added in sweep order as
+    /// the sweeping build adds them, then the pointer slots.
+    fn from_indexed_scan(
+        binary: &fission_loader::loader::LoadedBinary,
+        scan: IndexedCodeScan,
+        coverage: XrefLayerCoverage,
     ) -> (Self, XrefLayerCoverage) {
+        let mut db = Self::new();
+        for xref in scan.xrefs {
+            db.add_xref(xref);
+        }
+        db.finish_disassembly_layer(binary, scan.coverage, coverage)
+    }
+
+    /// The coverage record of a disassembly-layer build over `binary`, before
+    /// anything is scanned.
+    fn disassembly_coverage(binary: &fission_loader::loader::LoadedBinary) -> XrefLayerCoverage {
         let executable_sections = binary
             .executable_sections()
             .into_iter()
@@ -118,6 +151,24 @@ impl XrefDatabase {
             XrefCoverageUnit::ExecutableOrPointerDataSection,
         );
         coverage.candidate_units = executable_sections + pointer_sections;
+        coverage
+    }
+
+    /// Build xrefs and report the executable/data sections covered by this scan.
+    pub fn build_from_binary_with_coverage(
+        binary: &fission_loader::loader::LoadedBinary,
+    ) -> (Self, XrefLayerCoverage) {
+        Self::build_from_binary_with_coverage_reusing(binary, None)
+    }
+
+    /// [`Self::build_from_binary_with_coverage`], with the sweep taking
+    /// already-lifted instructions from `reuse` where it holds them. The
+    /// index and its coverage are the same.
+    pub(in crate::analysis) fn build_from_binary_with_coverage_reusing(
+        binary: &fission_loader::loader::LoadedBinary,
+        reuse: Option<&InstructionReuse>,
+    ) -> (Self, XrefLayerCoverage) {
+        let mut coverage = Self::disassembly_coverage(binary);
 
         let Some(load_spec) = binary.load_spec() else {
             coverage.mark_unsupported(XrefUnsupportedReason::LoadSpecUnavailable);
@@ -133,7 +184,7 @@ impl XrefDatabase {
             }
         };
 
-        Self::build_with_frontend_and_coverage(binary, &frontend, coverage)
+        Self::build_with_frontend_and_coverage(binary, &frontend, reuse, coverage)
     }
 
     /// Build xref database using a caller-provided Sleigh frontend.
@@ -141,53 +192,33 @@ impl XrefDatabase {
         binary: &fission_loader::loader::LoadedBinary,
         frontend: &RuntimeSleighFrontend,
     ) -> Self {
-        let executable_sections = binary
-            .executable_sections()
-            .into_iter()
-            .filter(|section| section.file_size > 0)
-            .count();
-        let pointer_sections = pointer_sweep::PointerSweeper::candidate_section_count(binary);
-        let mut coverage = XrefLayerCoverage::requested(
-            XrefAnalysisLayer::Disassembly,
-            "file-backed executable sections decoded linearly, plus aligned pointer-sized slots in readable non-executable file-backed sections",
-            XrefCoverageUnit::ExecutableOrPointerDataSection,
-        );
-        coverage.candidate_units = executable_sections + pointer_sections;
-        Self::build_with_frontend_and_coverage(binary, frontend, coverage).0
+        let coverage = Self::disassembly_coverage(binary);
+        Self::build_with_frontend_and_coverage(binary, frontend, None, coverage).0
     }
 
     fn build_with_frontend_and_coverage(
         binary: &fission_loader::loader::LoadedBinary,
         frontend: &RuntimeSleighFrontend,
-        mut coverage: XrefLayerCoverage,
+        reuse: Option<&InstructionReuse>,
+        coverage: XrefLayerCoverage,
     ) -> (Self, XrefLayerCoverage) {
         let mut db = Self::new();
-
-        // Every address the image maps, so a data reference can be judged by
-        // whether it lands *in the binary* rather than by whether it lands in
-        // the code section being decoded.
-        let mapped: Vec<(u64, u64)> = binary
-            .sections
-            .iter()
-            .filter(|section| section.is_addressable())
-            .filter_map(|section| {
-                let size = section.virtual_size.max(section.file_size);
-                let end = section.virtual_address.checked_add(size)?;
-                (size > 0).then_some((section.virtual_address, end))
-            })
-            .collect();
-
-        let entries: rustc_hash::FxHashSet<u64> = binary
-            .functions
-            .iter()
-            .filter(|f| !f.is_import)
-            .map(|f| f.address)
-            .collect();
-        let scanned = scan_executable_code(binary, frontend, |instruction| {
-            visit_instruction_xrefs(&instruction, Some(&mapped), Some(&entries), |xref| {
-                db.add_xref(xref)
-            });
+        let scope = IndexScope::of(binary);
+        let scanned = scan_executable_code_reusing(binary, frontend, reuse, |instruction| {
+            scope.visit(&instruction, |xref| db.add_xref(xref));
         });
+        db.finish_disassembly_layer(binary, scanned, coverage)
+    }
+
+    /// What follows the executable-section sweep, however its xrefs got here:
+    /// its coverage is recorded and the pointer slots of the data sections are
+    /// added.
+    fn finish_disassembly_layer(
+        mut self,
+        binary: &fission_loader::loader::LoadedBinary,
+        scanned: CodeScanCoverage,
+        mut coverage: XrefLayerCoverage,
+    ) -> (Self, XrefLayerCoverage) {
         coverage.completed_units += scanned.completed;
         for reason in scanned.omitted {
             coverage.omit(reason, 1);
@@ -204,12 +235,12 @@ impl XrefDatabase {
             sweep.coverage.omitted_sections,
         );
         for xref in sweep.xrefs {
-            db.add_xref(xref);
+            self.add_xref(xref);
         }
 
-        coverage.records_emitted = db.total_refs();
+        coverage.records_emitted = self.total_refs();
         coverage.finalize();
-        (db, coverage)
+        (self, coverage)
     }
 
     /// Refines the xref database using Value Set Analysis (VSA) over known functions.
@@ -439,7 +470,7 @@ mod tests {
         );
         coverage.candidate_units = 1;
         let (db, coverage) =
-            XrefDatabase::build_with_frontend_and_coverage(&binary, &frontend, coverage);
+            XrefDatabase::build_with_frontend_and_coverage(&binary, &frontend, None, coverage);
 
         let mut calls: Vec<_> = db
             .iter()

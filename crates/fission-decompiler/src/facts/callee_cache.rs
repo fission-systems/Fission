@@ -370,7 +370,8 @@ pub(super) fn cached_preview_render_options_and_namer(
     apply_spec_overrides(binary, &mut options);
     options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
         .as_ref()
-        .clone();
+        .clone()
+        .into();
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
     let arc_opts = Arc::new(options);

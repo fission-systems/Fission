@@ -46,6 +46,23 @@ impl<'a> PreviewBuilder<'a> {
         .with_register_model(self.register_namer().model.clone())
     }
 
+    /// Whether `name` is in the family of an integer parameter register
+    /// (`AbiState::param_slot_for_name`). The answer reads only `options` and
+    /// the register model built from them, neither of which changes while the
+    /// function is built, and each uncached question builds an `AbiState` and
+    /// a register namer, so it is kept per name.
+    pub(in crate::midend::builder) fn names_integer_param_register(
+        &self,
+        name: &'static str,
+    ) -> bool {
+        if let Some(&known) = self.param_register_names.borrow().get(name) {
+            return known;
+        }
+        let known = self.abi_state().param_slot_for_name(name).is_some();
+        self.param_register_names.borrow_mut().insert(name, known);
+        known
+    }
+
     fn surface_call_carrier_name(&mut self, vn: &Varnode) -> Option<String> {
         if let Some(param) = self.register_param(vn) {
             return Some(param);

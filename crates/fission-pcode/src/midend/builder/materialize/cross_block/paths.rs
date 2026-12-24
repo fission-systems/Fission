@@ -1,6 +1,98 @@
 //! Forward-path, distance and join-block queries over the preview CFG.
 
 use super::*;
+use crate::midend::builder::materialize::reaching_use::Predecessors;
+use std::cell::{OnceCell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+/// The distance of a block that does not reach the target.
+pub(super) const UNREACHED: u32 = u32::MAX;
+
+/// How many distances one version of the successor lists keeps over all its
+/// targets (4 MiB): every target of a function of a thousand blocks, and the
+/// last two hundred of one of five thousand.
+pub(super) const KEPT_DISTANCES: usize = 1 << 20;
+
+/// Shortest forward distances to a block from every block that reaches it,
+/// per target, over one version of a builder's successor lists.
+///
+/// A predecessor of a merge that does not write a value is asked for the
+/// distances to itself once per value, and again by every fork of the
+/// builder, and each search reads every edge of the function. Forks share
+/// what was found for as long as they share the lists:
+/// [`PreviewBuilder::successors_changed`] gives a builder that edits them an
+/// empty one, and leaves the others theirs.
+#[derive(Debug, Default)]
+pub(in crate::midend::builder) struct ForwardDistances {
+    reversed: OnceCell<Predecessors>,
+    kept: RefCell<KeptDistances>,
+    /// Searches run.
+    #[cfg(test)]
+    pub(super) searches: std::cell::Cell<usize>,
+}
+
+#[derive(Debug, Default)]
+struct KeptDistances {
+    by_target: rustc_hash::FxHashMap<usize, Rc<[u32]>>,
+    /// The targets held, oldest first.
+    order: VecDeque<usize>,
+}
+
+impl ForwardDistances {
+    /// The distance to `target` from each of the `block_count` blocks the
+    /// lists belong to or name, [`UNREACHED`] from one that does not reach
+    /// it. `target` is one of them.
+    pub(super) fn to(
+        &self,
+        successors: &[Vec<usize>],
+        block_count: usize,
+        target: usize,
+    ) -> Rc<[u32]> {
+        if let Some(found) = self.kept.borrow().by_target.get(&target) {
+            return Rc::clone(found);
+        }
+        #[cfg(test)]
+        self.searches.set(self.searches.get() + 1);
+        debug_assert!(block_count < UNREACHED as usize);
+        let reversed = self
+            .reversed
+            .get_or_init(|| Predecessors::within(successors, block_count));
+        let mut distances = vec![UNREACHED; block_count];
+        distances[target] = 0;
+        let mut queue = VecDeque::from([target]);
+        while let Some(block) = queue.pop_front() {
+            let next = distances[block] + 1;
+            for &source in reversed.of(block) {
+                if distances[source] == UNREACHED {
+                    distances[source] = next;
+                    queue.push_back(source);
+                }
+            }
+        }
+        let distances: Rc<[u32]> = distances.into();
+        let mut kept = self.kept.borrow_mut();
+        // A search again is cheaper than holding every target of a wide
+        // function.
+        let room = (KEPT_DISTANCES / block_count).max(1);
+        while kept.order.len() >= room {
+            let Some(oldest) = kept.order.pop_front() else {
+                break;
+            };
+            kept.by_target.remove(&oldest);
+        }
+        kept.order.push_back(target);
+        kept.by_target.insert(target, Rc::clone(&distances));
+        distances
+    }
+
+    /// How many targets are held, and how many are in line to be dropped.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> (usize, usize) {
+        let kept = self.kept.borrow();
+        (kept.by_target.len(), kept.order.len())
+    }
+}
 
 impl<'a> PreviewBuilder<'a> {
     pub(super) fn best_prior_definition_for_missing_pred(
@@ -12,7 +104,7 @@ impl<'a> PreviewBuilder<'a> {
         // Every candidate asks for reachability + shortest distance to the same
         // block, so one backward BFS from `pred_idx` answers all candidates
         // instead of re-running a forward BFS per candidate block.
-        let mut distances_to_pred: Option<Vec<usize>> = None;
+        let mut distances_to_pred: Option<Rc<[u32]>> = None;
         let redefinitions = self.first_redefinition_per_block(output);
         for candidate_idx in 0..self.pcode.blocks.len() {
             if candidate_idx == pred_idx {
@@ -27,10 +119,13 @@ impl<'a> PreviewBuilder<'a> {
             let candidate_op = &candidate_block.ops[candidate_op_idx];
             let distances =
                 distances_to_pred.get_or_insert_with(|| self.forward_distances_to(pred_idx));
-            let distance = distances.get(candidate_idx).copied().unwrap_or(usize::MAX);
-            if distance == usize::MAX {
+            let Some(distance) = distances
+                .get(candidate_idx)
+                .filter(|distance| **distance != UNREACHED)
+                .map(|distance| *distance as usize)
+            else {
                 continue;
-            }
+            };
             debug_assert!(self.block_can_reach(candidate_idx, pred_idx, pred_idx));
             debug_assert_eq!(
                 distance,
@@ -164,33 +259,16 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// [`Self::shortest_forward_distance`] to `target_idx` from every block
-    /// that reaches it, by one search over the reversed successor edges.
-    pub(super) fn forward_distances_to(&self, target_idx: usize) -> Vec<usize> {
-        let n = self.pcode.blocks.len().max(self.successors.len());
-        if target_idx >= n {
-            return Vec::new();
+    /// that reaches it, [`UNREACHED`] from the others, by one search over the
+    /// reversed successor edges per target and version of the lists
+    /// ([`ForwardDistances`]).
+    pub(super) fn forward_distances_to(&self, target_idx: usize) -> Rc<[u32]> {
+        let block_count = self.pcode.blocks.len().max(self.successors.len());
+        if target_idx >= block_count {
+            return Rc::from([]);
         }
-        let mut reversed = vec![Vec::new(); n];
-        for (from, succs) in self.successors.iter().enumerate() {
-            for &to in succs {
-                if to < n {
-                    reversed[to].push(from);
-                }
-            }
-        }
-        let mut distances = vec![usize::MAX; n];
-        distances[target_idx] = 0;
-        let mut queue = std::collections::VecDeque::from([target_idx]);
-        while let Some(idx) = queue.pop_front() {
-            let next = distances[idx] + 1;
-            for &pred in &reversed[idx] {
-                if distances[pred] == usize::MAX {
-                    distances[pred] = next;
-                    queue.push_back(pred);
-                }
-            }
-        }
-        distances
+        self.forward_distances
+            .to(&self.successors, block_count, target_idx)
     }
 
     pub(super) fn shortest_forward_distance(

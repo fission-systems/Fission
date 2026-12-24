@@ -3,6 +3,7 @@
 //! Deep canonicalize/alias residual remains host-side via [`GuardedTailHost`]
 //! hooks on [`crate::host::StructuringHost`].
 
+use super::body_index::GuardedTailBodyIndex;
 use super::types::*;
 use crate::HashMap;
 use crate::cleanup::{collect_referenced_label_counts, normalize_guarded_tail_layout};
@@ -20,6 +21,10 @@ pub fn promote_single_entry_guarded_tail_regions(
         normalize_guarded_tail_layout(std::mem::take(body), &protected);
     *body = normalized;
     let referenced = collect_referenced_label_counts(body);
+    // Of the body as it stands. An index borrows the body it describes, so a
+    // plan cannot rewrite the body while one is in use: each rewrite below is
+    // followed by a new index.
+    let mut index = GuardedTailBodyIndex::new(body.as_slice());
     let mut changed = alias_rewrites > 0;
     let mut idx = 0usize;
     while idx < body.len() {
@@ -27,7 +32,7 @@ pub fn promote_single_entry_guarded_tail_regions(
             idx += 1;
             continue;
         };
-        let Some(trial) = host.try_build_guarded_tail_trial(body, idx, &referenced) else {
+        let Some(trial) = host.try_build_guarded_tail_trial(body, idx, &referenced, &index) else {
             idx += 1;
             continue;
         };
@@ -80,6 +85,7 @@ pub fn promote_single_entry_guarded_tail_regions(
         };
         let cond = cond.clone();
         host.execute_guarded_tail_plan(body, idx, trial, plan, cond);
+        index = GuardedTailBodyIndex::new(body.as_slice());
         changed = true;
         idx += 1;
     }

@@ -12,6 +12,7 @@ mod ghidra_patterns;
 mod instruction_boundaries;
 mod load_config;
 mod msvc_eh;
+mod persisted;
 mod pipeline;
 pub(crate) mod ranges;
 mod tail_calls;

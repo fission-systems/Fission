@@ -10,6 +10,10 @@ use std::io::Write;
 use crate::cli::args::OneShotArgs;
 
 pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> {
+    super::kept_output::print(cli, binary, |out| write_callgraph(cli, binary, out))
+}
+
+fn write_callgraph(cli: &OneShotArgs, binary: &LoadedBinary, stdout: &mut dyn Write) -> Result<()> {
     if let Some(entry) = cli.callgraph_function {
         if binary.function_at_exact(entry).is_none() {
             bail!(
@@ -28,8 +32,6 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
         })
         .collect();
     functions.sort_by_key(|function| function.address);
-
-    let mut stdout = std::io::stdout().lock();
 
     if cli.json {
         let mut nodes = Vec::new();
@@ -110,7 +112,7 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
             "analysis": index.analysis,
         });
         let text = serde_json::to_string_pretty(&payload).context("serialize callgraph JSON")?;
-        println!("{}", text);
+        writeln!(stdout, "{text}").context("write callgraph JSON")?;
         return Ok(());
     }
 

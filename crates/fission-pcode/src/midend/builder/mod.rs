@@ -21,9 +21,13 @@ mod init;
 mod join_web;
 mod materialize;
 mod memory;
+mod ssa_checked;
 mod ssa_dead_pieces;
 mod ssa_emission;
+mod ssa_input_pieces;
 mod ssa_lane_webs;
+#[cfg(test)]
+mod ssa_test_support;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
 use fission_midend_ssa::{scalar_ssa, ssa_live_ranges};
@@ -402,6 +406,14 @@ thread_local! {
 fn temp_name_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("FISSION_TEMP_TRACE").is_some())
+}
+
+/// Whether `FISSION_KEYDBG` asks for a line per minted name. Read once: the
+/// check sits on the path of every materialized definition, and each read of
+/// the environment takes the process-wide environment lock.
+fn key_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FISSION_KEYDBG").is_some())
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -941,13 +953,13 @@ impl<'a> PreviewBuilder<'a> {
         }
         MlilPreviewError::work_budget_checkpoint()?;
 
-        self.run_incremental_heritage()?;
+        let scalar_ssa_checked = self.run_incremental_heritage()?;
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
-        self.prepare_ssa_emission();
+        self.prepare_checked_ssa_emission(scalar_ssa_checked);
         if self.join_web.seed.is_none()
             && !self.join_web.repair_disabled
             && self.join_web_may_apply()
@@ -1566,7 +1578,7 @@ impl<'a> PreviewBuilder<'a> {
                 .materialization
                 .materialization_stabilized_count += 1;
         }
-        if std::env::var_os("FISSION_KEYDBG").is_some() {
+        if key_debug_enabled() {
             eprintln!(
                 "[MINT] def@{:#x}:{} <- {:?}  (prev={:?})",
                 key.def_addr,

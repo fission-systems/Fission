@@ -4,6 +4,7 @@
 //! and suffix-window with-diag owners.
 
 pub mod bodies;
+pub mod body_index;
 pub mod promote;
 pub mod pure_hir;
 pub mod suffix_window;
@@ -16,6 +17,7 @@ pub use bodies::{
     execute_guarded_tail_plan, map_guarded_tail_canonicalization_rejection,
     try_build_guarded_tail_trial, try_build_guarded_tail_witness, verify_guarded_tail_trial,
 };
+pub use body_index::GuardedTailBodyIndex;
 pub use promote::{
     discover_guarded_tail_candidates, promote_guarded_tail_regions_until_stable,
     promote_single_entry_guarded_tail_regions,

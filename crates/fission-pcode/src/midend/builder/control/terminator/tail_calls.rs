@@ -465,10 +465,11 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Vec::new();
         }
-        let Some(pred_block) = self.pcode.blocks.get(*pred_idx).cloned() else {
+        let pcode = self.pcode;
+        let Some(pred_block) = pcode.blocks.get(*pred_idx) else {
             return Vec::new();
         };
-        self.recover_tail_call_args_from_block(&pred_block, pred_block.ops.len())
+        self.recover_tail_call_args_from_block(pred_block, pred_block.ops.len())
             .ok()
             .flatten()
             .unwrap_or_default()

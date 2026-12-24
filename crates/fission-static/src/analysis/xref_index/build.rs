@@ -925,11 +925,19 @@ pub fn build_xref_index_with_options(
     }
 
     if include_disassembly {
-        let (db, mut coverage) = XrefDatabase::build_from_binary_with_coverage(binary);
+        // The jump-table layer lifts every function and the disassembly layer
+        // decodes the same bytes once more, section by section. The scan runs
+        // first, so that the sweep takes the instructions it lifted; the
+        // layers are pushed in the order they always were.
+        let (jump_tables, lifted) = crate::analysis::jump_tables::jump_table_scan_recording(binary);
+        let (db, mut coverage) =
+            XrefDatabase::build_from_binary_with_coverage_reusing(binary, lifted.as_ref());
+        drop(lifted);
         push_disassembly_layer(&mut b, binary, &db);
         coverage.records_emitted = b.pending_layer_count(XrefSourceLayer::Disassembly);
         b.push_layer_coverage(coverage);
-        let jump_table_coverage = super::jump_table::push_jump_table_layer(&mut b, binary);
+        let jump_table_coverage =
+            super::jump_table::push_jump_table_layer(&mut b, binary, &jump_tables);
         b.push_layer_coverage(jump_table_coverage);
     } else {
         b.push_layer_coverage(XrefLayerCoverage::not_requested(

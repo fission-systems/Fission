@@ -5,14 +5,14 @@ use super::*;
 use std::collections::BTreeSet;
 
 /// `best_prior_definition_for_missing_pred` as it was before the
-/// per-varnode redefinition index: every op of every block, per call.
+/// per-varnode redefinition index and the kept distances: every op of every
+/// block and a forward walk from every candidate, per call.
 fn reference_best_prior_definition(
     builder: &PreviewBuilder,
     pred_idx: usize,
     output: &Varnode,
 ) -> Option<(usize, u64, usize, u32, bool, usize, String)> {
     let mut best: Option<(usize, u64, usize, u32, bool, usize, String)> = None;
-    let distances = builder.forward_distances_to(pred_idx);
     for (candidate_idx, candidate_block) in builder.pcode.blocks.iter().enumerate() {
         if candidate_idx == pred_idx {
             continue;
@@ -22,10 +22,9 @@ fn reference_best_prior_definition(
         else {
             continue;
         };
-        let distance = distances.get(candidate_idx).copied().unwrap_or(usize::MAX);
-        if distance == usize::MAX {
+        let Some(distance) = builder.shortest_forward_distance(candidate_idx, pred_idx) else {
             continue;
-        }
+        };
         let candidate = (
             candidate_idx,
             candidate_block.start_address,
@@ -144,6 +143,302 @@ fn best_prior_definition_index_matches_the_full_scan_on_random_cfgs() {
         }
     }
     assert!(found > 1_000, "only {found} prior definitions found");
+}
+
+/// The shortest forward distance to `target` from each block, by a walk from
+/// that block along the successor lists.
+fn distances_by_forward_walks(
+    successors: &[Vec<usize>],
+    block_count: usize,
+    target: usize,
+) -> Vec<u32> {
+    (0..block_count)
+        .map(|start| {
+            if start == target {
+                return 0;
+            }
+            let mut seen = vec![false; block_count];
+            seen[start] = true;
+            let mut queue = std::collections::VecDeque::from([(start, 0u32)]);
+            while let Some((block, distance)) = queue.pop_front() {
+                for &next in successors.get(block).into_iter().flatten() {
+                    if next == target {
+                        return distance + 1;
+                    }
+                    if next < block_count && !seen[next] {
+                        seen[next] = true;
+                        queue.push_back((next, distance + 1));
+                    }
+                }
+            }
+            paths::UNREACHED
+        })
+        .collect()
+}
+
+/// One search per target, whatever the lists look like: fewer lists than
+/// blocks, edges to a block twice, to the block itself, and to a block that
+/// does not exist.
+#[test]
+fn distances_to_a_block_are_the_shortest_forward_walks() {
+    let mut rng = Rng(0x243f_6a88_85a3_08d3);
+    let (mut unreached, mut far, mut dropped_edges, mut short_lists) = (0, 0, 0, 0);
+    for case in 0..300 {
+        let block_count = 1 + case % 40;
+        let lists = block_count - rng.below(block_count.min(3));
+        short_lists += usize::from(lists < block_count);
+        let successors: Vec<Vec<usize>> = (0..lists)
+            .map(|_| {
+                (0..rng.below(4))
+                    .map(|_| {
+                        // One edge in ten leaves the function.
+                        if rng.below(10) == 0 {
+                            dropped_edges += 1;
+                            block_count + rng.below(3)
+                        } else {
+                            rng.below(block_count)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let kept = ForwardDistances::default();
+        for round in 0..2 {
+            for target in 0..block_count {
+                let found = kept.to(&successors, block_count, target);
+                let walked = distances_by_forward_walks(&successors, block_count, target);
+                assert_eq!(&*found, walked.as_slice(), "case {case} target {target}");
+                if round == 0 {
+                    unreached += walked
+                        .iter()
+                        .filter(|distance| **distance == paths::UNREACHED)
+                        .count();
+                    far += walked
+                        .iter()
+                        .filter(|distance| (3..paths::UNREACHED).contains(*distance))
+                        .count();
+                }
+            }
+        }
+        // The second round is read back.
+        assert_eq!(kept.searches.get(), block_count, "case {case}");
+        assert_eq!(kept.held(), (block_count, block_count), "case {case}");
+    }
+    assert!(
+        unreached > 50_000 && far > 10_000 && dropped_edges > 400 && short_lists > 90,
+        "the generated lists must hold every case: {unreached} unreached, {far} three or more \
+         edges away, {dropped_edges} edges out of the function, {short_lists} short lists"
+    );
+}
+
+/// A function too wide to keep every target keeps the latest ones: a ring of
+/// 4096 blocks has room for 256 targets.
+#[test]
+fn distances_of_a_wide_function_are_kept_for_its_latest_targets() {
+    let block_count = 4096;
+    let room = paths::KEPT_DISTANCES / block_count;
+    assert_eq!(room, 256);
+    let successors: Vec<Vec<usize>> = (0..block_count)
+        .map(|block| vec![(block + 1) % block_count])
+        .collect();
+    let kept = ForwardDistances::default();
+    let ask = |target: usize| {
+        let before = kept.searches.get();
+        let found = kept.to(&successors, block_count, target);
+        for start in [0, 1, target, (target + 1) % block_count, block_count - 1] {
+            assert_eq!(
+                found[start] as usize,
+                (target + block_count - start) % block_count,
+                "from {start} to {target} around the ring"
+            );
+        }
+        kept.searches.get() - before
+    };
+    for target in 0..300 {
+        assert_eq!(ask(target), 1);
+        assert_eq!(kept.held().0, (target + 1).min(room));
+        assert_eq!(kept.held().0, kept.held().1);
+    }
+    // Targets 44 to 299 are held; 43 was the last one dropped.
+    assert_eq!(ask(299), 0);
+    assert_eq!(ask(44), 0);
+    assert_eq!(ask(43), 1);
+    // Taking 43 back dropped the oldest, 44.
+    assert_eq!(ask(45), 0);
+    assert_eq!(ask(44), 1);
+    assert_eq!(kept.held(), (room, room));
+}
+
+/// Every pair of blocks of `builder`, against a forward walk over its
+/// current successor lists. Returns how many distances are a number.
+fn check_every_distance(builder: &PreviewBuilder, label: &str) -> usize {
+    let block_count = builder.pcode.blocks.len().max(builder.successors.len());
+    let mut reached = 0;
+    for target in 0..block_count {
+        let found = builder.forward_distances_to(target);
+        for start in 0..block_count {
+            let walked = builder.shortest_forward_distance(start, target);
+            assert_eq!(
+                Some(found[start]).filter(|distance| *distance != paths::UNREACHED),
+                walked.map(|distance| distance as u32),
+                "{label}: from {start} to {target}"
+            );
+            reached += usize::from(walked.is_some());
+        }
+    }
+    reached
+}
+
+/// The builder answers from its current successor lists: a fork reads what
+/// its origin found, and a builder whose lists were edited searches again
+/// while its fork keeps what holds for the lists it still has.
+#[test]
+fn the_builder_keeps_distances_for_one_version_of_its_successor_lists() {
+    use fission_midend_structuring::StructuringHost;
+    let options = test_options();
+    let mut rng = Rng(0x1319_8a2e_0370_7344);
+    let (mut reached, mut moved_by_an_edit) = (0, 0);
+    for case in 0..120 {
+        let block_count = 2 + case % 50;
+        let pcode = generated_function(&mut rng, block_count);
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        reached += check_every_distance(&builder, "as built");
+        let searches = builder.forward_distances.searches.get();
+        assert_eq!(searches, block_count);
+
+        // A fork shares what was found, and adds nothing by asking again.
+        let fork = builder.clone();
+        assert!(std::rc::Rc::ptr_eq(
+            &builder.forward_distances,
+            &fork.forward_distances
+        ));
+        check_every_distance(&fork, "a fork");
+        assert_eq!(fork.forward_distances.searches.get(), searches);
+
+        // An edge taken out of the builder moves its distances and leaves
+        // the fork's.
+        let before: Vec<_> = (0..block_count)
+            .map(|target| builder.forward_distances_to(target))
+            .collect();
+        let from = (0..block_count)
+            .map(|offset| (case + offset) % block_count)
+            .find(|from| !builder.successors[*from].is_empty());
+        let Some(from) = from else {
+            continue;
+        };
+        let at = rng.below(builder.successors[from].len());
+        StructuringHost::successors_mut(&mut builder)[from].remove(at);
+        assert!(!std::rc::Rc::ptr_eq(
+            &builder.forward_distances,
+            &fork.forward_distances
+        ));
+        check_every_distance(&builder, "after an edit");
+        check_every_distance(&fork, "a fork made before the edit");
+        moved_by_an_edit += (0..block_count)
+            .filter(|target| before[*target] != builder.forward_distances_to(*target))
+            .count();
+    }
+    assert!(
+        reached > 10_000 && moved_by_an_edit > 250,
+        "the generated functions must hold every case: {reached} distances, \
+         {moved_by_an_edit} targets whose distances an edit moved"
+    );
+}
+
+/// Node splitting gives a copy of a block a successor list past the last
+/// p-code block. Distances are counted through the copy and to it, and an
+/// edge to a block with no list at all leads nowhere.
+#[test]
+fn distances_are_counted_through_a_copy_made_by_node_splitting() {
+    use fission_midend_structuring::StructuringHost;
+    let options = test_options();
+    let mut rng = Rng(0x082e_fa98_ec4e_6c89);
+    let mut through_the_copy = 0;
+    for case in 0..60 {
+        let block_count = 3 + case % 20;
+        let pcode = generated_function(&mut rng, block_count);
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        check_every_distance(&builder, "as built");
+
+        // Block `block_count` is a copy that the first block now enters and
+        // that goes where a block of the function went, and to nowhere.
+        let copied = rng.below(block_count);
+        let mut of_the_copy = builder.successors[copied].clone();
+        of_the_copy.push(block_count + 7);
+        let lists = StructuringHost::successors_mut(&mut builder);
+        lists.push(of_the_copy);
+        lists[0].push(block_count);
+        assert_eq!(builder.successors.len(), block_count + 1);
+
+        check_every_distance(&builder, "with a copy");
+        through_the_copy += builder
+            .forward_distances_to(block_count)
+            .iter()
+            .filter(|distance| **distance != paths::UNREACHED)
+            .count();
+        assert!(builder.forward_distances_to(block_count + 1).is_empty());
+        assert!(builder.forward_distances_to(block_count + 7).is_empty());
+    }
+    assert!(
+        through_the_copy > 200,
+        "only {through_the_copy} blocks reach a copy"
+    );
+}
+
+/// The prior definition found for a predecessor follows the successor lists
+/// the builder has now, on functions that branch, join and loop.
+#[test]
+fn best_prior_definitions_follow_the_current_successor_lists() {
+    use fission_midend_structuring::StructuringHost;
+    let options = test_options();
+    let queries = storage_pool();
+    let mut rng = Rng(0xa409_3822_299f_31d0);
+    let (mut found, mut several_edges_away, mut moved_by_an_edit) = (0, 0, 0);
+    for case in 0..150 {
+        let block_count = 2 + case % 40;
+        let pcode = generated_function(&mut rng, block_count);
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let ask_all = |builder: &PreviewBuilder, label: &str| {
+            let mut answers = Vec::new();
+            for pred_idx in 0..block_count {
+                for output in &queries {
+                    let got = builder.best_prior_definition_for_missing_pred(pred_idx, output);
+                    assert_eq!(
+                        got,
+                        reference_best_prior_definition(builder, pred_idx, output),
+                        "case {case} {label}: pred {pred_idx} output {output:?}"
+                    );
+                    answers.push(got);
+                }
+            }
+            answers
+        };
+        let as_built = ask_all(&builder, "as built");
+        found += as_built.iter().flatten().count();
+        several_edges_away += as_built.iter().flatten().filter(|best| best.5 > 1).count();
+        let fork = builder.clone();
+        assert_eq!(ask_all(&fork, "a fork"), as_built);
+
+        for _ in 0..2 {
+            let from = rng.below(block_count);
+            if !builder.successors[from].is_empty() {
+                let at = rng.below(builder.successors[from].len());
+                StructuringHost::successors_mut(&mut builder)[from].remove(at);
+            }
+        }
+        let edited = ask_all(&builder, "after an edit");
+        moved_by_an_edit += edited
+            .iter()
+            .zip(&as_built)
+            .filter(|(now, then)| now != then)
+            .count();
+        assert_eq!(ask_all(&fork, "a fork made before the edit"), as_built);
+    }
+    assert!(
+        found > 8_000 && several_edges_away > 4_500 && moved_by_an_edit > 1_000,
+        "the generated functions must hold every case: {found} prior definitions, \
+         {several_edges_away} more than one edge away, {moved_by_an_edit} moved by an edit"
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Executable-section xref scanning shared by the flow projection and full index.
 
-use fission_loader::loader::LoadedBinary;
+use fission_loader::loader::{LoadedBinary, LoadedBinaryStorageToken};
 use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, InstructionReuse,
     PackedContextOverride, RuntimeSleighFrontend,
@@ -8,7 +8,7 @@ use fission_sleigh::runtime::{
 use rustc_hash::FxHashSet;
 
 /// What the executable-section scan covered.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct CodeScanCoverage {
     /// Sections decoded end to end with no undecodable bytes.
     pub(super) completed: usize,
@@ -44,20 +44,107 @@ pub(in crate::analysis) fn visit_code_flow_xrefs_reusing(
     });
 }
 
-pub(super) fn scan_executable_code(
+/// [`visit_code_flow_xrefs_reusing`], also keeping what the full index reads
+/// off the same instructions, so that an index built right after does not
+/// sweep the executable sections a second time.
+pub(in crate::analysis) fn visit_code_flow_xrefs_indexing(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
-    visit: impl FnMut(DecodedInstruction),
-) -> CodeScanCoverage {
-    scan_executable_code_reusing(binary, frontend, None, visit)
+    reuse: Option<&InstructionReuse>,
+    mut visit: impl FnMut(Xref),
+) -> IndexedCodeScan {
+    let scope = IndexScope::of(binary);
+    let mut xrefs = Vec::new();
+    let coverage = scan_executable_code_reusing(binary, frontend, reuse, |instruction| {
+        visit_instruction_xrefs(&instruction, None, None, &mut visit);
+        scope.visit(&instruction, |xref| xrefs.push(xref));
+    });
+    IndexedCodeScan {
+        xrefs,
+        coverage,
+        storage: binary.storage_token(),
+    }
 }
 
-fn scan_executable_code_reusing(
+/// What the full index judges an instruction's references by.
+pub(super) struct IndexScope {
+    /// Every address the image maps, so a data reference can be judged by
+    /// whether it lands *in the binary* rather than by whether it lands in
+    /// the code section being decoded.
+    mapped: Vec<(u64, u64)>,
+    /// Entries of the functions the binary defines (see
+    /// [`is_call_to_function_behind`]).
+    entries: FxHashSet<u64>,
+}
+
+impl IndexScope {
+    pub(super) fn of(binary: &LoadedBinary) -> Self {
+        Self {
+            mapped: binary
+                .sections
+                .iter()
+                .filter(|section| section.is_addressable())
+                .filter_map(|section| {
+                    let size = section.virtual_size.max(section.file_size);
+                    let end = section.virtual_address.checked_add(size)?;
+                    (size > 0).then_some((section.virtual_address, end))
+                })
+                .collect(),
+            entries: binary
+                .functions
+                .iter()
+                .filter(|f| !f.is_import)
+                .map(|f| f.address)
+                .collect(),
+        }
+    }
+
+    /// The xrefs the full index holds for `instruction`, in the order it adds
+    /// them.
+    pub(super) fn visit(&self, instruction: &DecodedInstruction, visit: impl FnMut(Xref)) {
+        visit_instruction_xrefs(instruction, Some(&self.mapped), Some(&self.entries), visit);
+    }
+}
+
+/// The full index's reading of one sweep of the executable sections: its
+/// xrefs in sweep order and what the sweep covered.
+///
+/// Owned by the analysis transaction that swept; never a program cache. It is
+/// an index of the program state it was taken from and of no other.
+pub(in crate::analysis) struct IndexedCodeScan {
+    pub(super) xrefs: Vec<Xref>,
+    pub(super) coverage: CodeScanCoverage,
+    storage: LoadedBinaryStorageToken,
+}
+
+impl IndexedCodeScan {
+    /// Whether `binary` is still in the state the sweep read. Every change to
+    /// its sections, bytes or function list moves the storage.
+    pub(super) fn is_of(&self, binary: &LoadedBinary) -> bool {
+        self.storage.matches(binary)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Sweeps of the executable sections this thread started.
+    pub(in crate::analysis) static CODE_SWEEPS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    /// Lifted instructions the last sweep this thread started was offered.
+    pub(in crate::analysis) static SWEEP_OFFERED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn scan_executable_code_reusing(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     reuse: Option<&InstructionReuse>,
     mut visit: impl FnMut(DecodedInstruction),
 ) -> CodeScanCoverage {
+    #[cfg(test)]
+    CODE_SWEEPS.with(|sweeps| sweeps.set(sweeps.get() + 1));
+    #[cfg(test)]
+    SWEEP_OFFERED.with(|offered| offered.set(reuse.map_or(0, InstructionReuse::len)));
     let mut coverage = CodeScanCoverage::default();
     for section in binary.executable_sections() {
         if section.file_size == 0 {

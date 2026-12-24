@@ -152,7 +152,7 @@ pub(crate) struct PreviewBuilder<'a> {
     /// otherwise-free name, never reuse a taken one.
     pub(crate) used_param_local_names: HashSet<String>,
     pub(crate) temp_next_id: u32,
-    pub(crate) materialized_vns: HashMap<MaterializedVarnodeKey, String>,
+    pub(crate) materialized_vns: MaterializedVarnodeNames,
     /// Definitions named by a read that arrived before their statement did (a
     /// terminator is lowered ahead of its block); the statement keeps the name.
     pub(crate) early_named_definitions: HashSet<MaterializedVarnodeKey>,
@@ -182,10 +182,15 @@ pub(crate) struct PreviewBuilder<'a> {
     /// The 16-byte globals `opaque_global_containing` can name, sorted by
     /// base address, then name. Built on first use from `options`, which
     /// never changes for a builder; a lookup was a scan of every global.
-    pub(crate) opaque_global_index: std::sync::OnceLock<std::sync::Arc<[(u64, String)]>>,
+    pub(crate) opaque_global_index: std::sync::OnceLock<std::sync::Arc<Vec<(u64, String)>>>,
     /// Every named global with a known size, as `(base, size, name)` sorted
     /// by base: the objects `global_view_pointer` can place an access in.
-    pub(crate) sized_global_index: std::sync::OnceLock<std::sync::Arc<[(u64, u64, String)]>>,
+    pub(crate) sized_global_index: std::sync::OnceLock<std::sync::Arc<Vec<(u64, u64, String)>>>,
+    /// The binary's symbol table read by name, for
+    /// `collect_global_read_addresses`. Held per builder so the per-binary
+    /// lookup behind it is taken once, not once per name read.
+    pub(crate) global_name_index:
+        std::sync::OnceLock<std::sync::Arc<fission_midend_core::ir::GlobalNameIndex>>,
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,
@@ -235,6 +240,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// first use.
     pub(crate) register_param_use_index:
         std::cell::OnceCell<std::rc::Rc<super::memory::param_width_evidence::SsaUseIndex>>,
+    /// `scalar_ssa.operation_inputs` laid out by position, for the inputs
+    /// that read one whole value; built on first use and shared by forks.
+    pub(in crate::midend::builder) sole_input_pieces:
+        std::rc::Rc<std::cell::OnceCell<super::ssa_input_pieces::SoleInputPieces>>,
     /// What each call's callee can be handed of this function's stack, for
     /// the x86-32 argument walk; built on first use.
     pub(crate) x86_32_call_sights_cache:
@@ -370,6 +379,53 @@ pub(crate) struct PreviewBuilder<'a> {
     /// never goes stale, and trial forks share the map.
     pub(crate) block_redefinition_index:
         std::rc::Rc<RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<[Option<usize>]>>>>,
+    /// Per storage key, every op of `pcode` whose output aliases it
+    /// (`alias_writers`), in `(block, op)` order. Like the index above it
+    /// depends only on `pcode` and `options`, so an entry never goes stale and
+    /// trial forks share the map.
+    pub(in crate::midend::builder) alias_writer_index:
+        std::rc::Rc<RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<[(usize, usize)]>>>>,
+    /// `accessed_storages`: the `(space, offset, size)` of every non-constant
+    /// varnode in `pcode`. Depends only on `pcode`; trial forks share it.
+    pub(in crate::midend::builder) accessed_storage_set:
+        std::rc::Rc<std::cell::OnceCell<std::rc::Rc<BuilderCacheSet<(u64, u64, u32)>>>>,
+    /// Memo of `wider_output_has_independent_lane_access`, keyed by the wide
+    /// and the lane storage. Depends only on `pcode`; trial forks share it.
+    pub(in crate::midend::builder) independent_lane_access:
+        std::rc::Rc<RefCell<BuilderCacheMap<(VarnodeKey, VarnodeKey), bool>>>,
+    /// Memo of `names_integer_param_register`: whether a canonical register
+    /// name is in an integer parameter register's family under the function's
+    /// ABI. Depends only on `options`; trial forks share it.
+    pub(in crate::midend::builder) param_register_names:
+        std::rc::Rc<RefCell<BuilderCacheMap<&'static str, bool>>>,
+    /// `(op.address, op.seq_num)` to the op's site, for
+    /// `cover_proves_existing_name_claim_interferes`. Depends only on
+    /// `pcode`; trial forks share it.
+    pub(in crate::midend::builder) addr_seq_index:
+        std::rc::Rc<std::cell::OnceCell<HashMap<(u64, u32), LoweringSite>>>,
+    /// Per storage key, the readers each block has before it redefines the
+    /// key (`collect_output_use_sites_outside_block`). Depends only on
+    /// `pcode`; trial forks share the map.
+    pub(in crate::midend::builder) outside_use_index: std::rc::Rc<
+        RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<super::materialize::OutsideUseSummary>>>,
+    >,
+    /// Per storage key, what each block does with it first and where it
+    /// overwrites it last (`KeyBlockEvents`). Depends only on `pcode`; trial
+    /// forks share the map.
+    pub(in crate::midend::builder) key_block_events: std::rc::Rc<
+        RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<super::materialize::KeyBlockEvents>>>,
+    >,
+    /// Per storage key, the blocks a value of it is live into over the
+    /// current `successors`. Trial forks share the index until one of them
+    /// edits its successor lists, and `successors_changed` gives that one an
+    /// empty index.
+    pub(in crate::midend::builder) reaching_use_index:
+        std::rc::Rc<super::materialize::ReachingUseIndex>,
+    /// Per block, the shortest forward distance to it from every block that
+    /// reaches it over the current `successors`. Shared and dropped as
+    /// `reaching_use_index` is.
+    pub(in crate::midend::builder) forward_distances:
+        std::rc::Rc<super::materialize::ForwardDistances>,
     /// Deterministic proxy for `SESE_REGION_PROOF_BUDGET_MS`: counts
     /// `sese_region_proof_budget_exceeded()` calls since the last
     /// `reset_sese_region_proof_budget()` instead of measuring wall-clock
@@ -387,6 +443,13 @@ pub(crate) struct PreviewBuilder<'a> {
             (usize, usize, VarnodeKey),
             Option<super::materialize::LoopCarriedDefinitionProof>,
         >,
+    >,
+    /// `block_key_scan` per block and storage key: what the loop-carried
+    /// proof's walks see of the key in the block. Depends only on `pcode`;
+    /// trial forks share the map (unlike the proofs above, which also read
+    /// `loop_bodies` and `successors`).
+    pub(in crate::midend::builder) block_key_scans: std::rc::Rc<
+        RefCell<BuilderCacheMap<(usize, VarnodeKey), super::materialize::BlockKeyScan>>,
     >,
     /// Deterministic proxy for the old shared-5000ms `IfLoweringBudget`
     /// "total structuring" check and the matching inline wall-clock checks
@@ -439,7 +502,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// `lower_varnode_inner` was entered more than 14 million times and the
     /// function never finished, holding 1.4GB.
     pub(crate) varnode_lowering_work: u64,
-    pub(crate) phi_operand_values: Option<std::collections::HashSet<SsaValueId>>,
+    /// The SSA values that are an operand of a phi some real op reads,
+    /// directly or through other phis (`output_is_read_by_phi`). Read off the
+    /// scalar SSA alone, so every fork of a builder shares the one set.
+    pub(crate) phi_operand_values: std::rc::Rc<std::cell::OnceCell<BuilderCacheSet<SsaValueId>>>,
     /// Def sites whose SSA value is read more than `MAX_IMPLIED_REF` times.
     ///
     /// Ghidra's `ActionMarkExplicit` runs as a pass *before* printing

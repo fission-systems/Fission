@@ -201,7 +201,7 @@ fn called_extern_uses_the_type_of_a_printed_string_literal() {
         ..HirFunction::default()
     };
     let options = MlilPreviewOptions {
-        global_names: HashMap::from([(address as u64, "\"text\"".into())]),
+        global_names: HashMap::from([(address as u64, "\"text\"".into())]).into(),
         ..MlilPreviewOptions::default()
     };
     let output = render_hir_function_with_global_decls(&hir, &options);

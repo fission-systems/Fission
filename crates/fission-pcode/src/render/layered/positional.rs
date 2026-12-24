@@ -6,9 +6,9 @@
 //! verification reads keeps the builder's names; [`Surface::names`] carries
 //! them over to the output.
 
-use super::globals_printed::collect_address_named_globals;
 use super::*;
-use fission_presentation::{KeptNames, apply_positional_names, is_positional_name};
+use fission_midend_core::ir::GlobalNameIndex;
+use fission_presentation::{KeptNames, apply_positional_names, rename_variables};
 
 /// The tree to print, and the printed spelling of the names it replaced.
 pub(crate) struct Surface {
@@ -19,26 +19,40 @@ pub(crate) struct Surface {
 }
 
 /// Names the variables of `printed`, which presentation derived from `hir`
-/// with the semantic renames `semantic`. `slots` are the builder's stack slots
-/// by name and builder offset.
+/// with the semantic renames `semantic`, and renames `prepared`, the print of
+/// `printed`, to match. `slots` are the builder's stack slots by name and
+/// builder offset.
 pub(crate) fn positional_surface(
     hir: &HirFunction,
     printed: &HirFunction,
+    prepared: &mut PreparedPrint,
     semantic: &[(String, String)],
     slots: &[(String, i64)],
     options: &MlilPreviewOptions,
     type_context: Option<&NirTypeContext>,
 ) -> Surface {
-    let kept = kept_names(printed, semantic, options, type_context);
+    let given = given_names(type_context);
+    let mut locals = given.clone();
+    locals.extend(semantic.iter().map(|(_, new)| new.clone()));
+    // A file-scope object the builder declares among the locals is not a
+    // variable of this function.
+    locals.extend(prepared.decls.keys().cloned());
+    let kept = KeptNames {
+        params: given,
+        locals,
+    };
+    let symbols = GlobalNameIndex::of(&options.global_names);
+    let is_file_scope = |name: &str| symbols.contains(name);
     let mut tree = printed.clone();
-    let mut positional = apply_positional_names(&mut tree, &kept);
+    let mut positional = apply_positional_names(&mut tree, &kept, &is_file_scope);
+    rename_variables(&mut prepared.printable, positional.renames());
+
     let mut names = positional.renames().clone();
     // A semantic name on a parameter gives way to its position.
     for (old, new) in semantic {
         let spelled = positional.renames().get(new).unwrap_or(new).clone();
         names.insert(old.clone(), spelled);
     }
-
     // What the printed tree no longer declares is still reported as a
     // recovered variable or a stack slot, so it is named too.
     let printed_names: HashSet<&str> = printed
@@ -52,10 +66,8 @@ pub(crate) fn positional_surface(
         let name = binding.name.as_str();
         if !names.contains_key(name) && !printed_names.contains(name) && !kept.locals.contains(name)
         {
-            names.insert(
-                binding.name.clone(),
-                positional.name_local(name).to_string(),
-            );
+            let spelled = positional.name_local(name).to_string();
+            names.insert(binding.name.clone(), spelled);
         }
     }
     for (slot, offset) in slots {
@@ -81,36 +93,6 @@ pub(crate) fn positional_surface(
         names.insert(slot.clone(), spelled);
     }
     Surface { tree, names }
-}
-
-fn kept_names(
-    printed: &HirFunction,
-    semantic: &[(String, String)],
-    options: &MlilPreviewOptions,
-    type_context: Option<&NirTypeContext>,
-) -> KeptNames {
-    let given = given_names(type_context);
-    let mut locals = given.clone();
-    locals.extend(semantic.iter().map(|(_, new)| new.clone()));
-    // A file-scope object the builder declares among the locals is not a
-    // variable of this function.
-    let (decls, _) = printed_global_decls(printed, options);
-    locals.extend(decls.into_keys());
-    let mut address_named = HashSet::new();
-    collect_address_named_globals(printed, options, &mut address_named);
-    locals.extend(address_named);
-    let reserved = options
-        .global_names
-        .values()
-        .chain(options.relocation_names.values())
-        .filter(|name| is_positional_name(name))
-        .cloned()
-        .collect();
-    KeptNames {
-        params: given,
-        locals,
-        reserved,
-    }
 }
 
 /// The variable names the function's hints carry: from debug information, a

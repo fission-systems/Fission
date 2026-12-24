@@ -90,6 +90,7 @@ impl<'a> PreviewBuilder<'a> {
             anchor_idx,
             terminal_label_idx,
             referenced,
+            &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex::new(body),
             trace_enabled,
         )
     }

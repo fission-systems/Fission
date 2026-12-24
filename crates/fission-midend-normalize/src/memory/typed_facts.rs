@@ -305,6 +305,10 @@ pub(super) fn collect_typed_fact_inventory(
     let pointer_bytes = if func.is_64bit { 8 } else { 4 };
     let dependencies = DefinitionDependencyMap::build(&func.body);
     let tracked_roots = tracked.keys().cloned().collect::<crate::HashSet<_>>();
+    // The roots are the same for every access, so the closure over the
+    // identity dependencies is built for the first access that asks and read
+    // by the rest, instead of once per access.
+    let identity = std::cell::OnceCell::new();
     let mut inventory = TypedFactInventory::default();
 
     for access in
@@ -329,8 +333,9 @@ pub(super) fn collect_typed_fact_inventory(
         else {
             continue;
         };
-        let mut identity_roots = dependencies
-            .identity_roots_reaching(name, &tracked_roots)
+        let mut identity_roots = identity
+            .get_or_init(|| dependencies.identity_reachability(&tracked_roots))
+            .roots_reaching(name)
             .into_iter()
             .collect::<Vec<_>>();
         if identity_roots.is_empty() {

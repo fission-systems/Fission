@@ -213,7 +213,7 @@ pub(crate) fn sla_name_index(options: &NirRenderOptions) -> Option<SlaRegisterMa
     options
         .sla_register_map
         .as_ref()
-        .map(sla_register_map_from_offset_map)
+        .map(|map| sla_register_map_from_offset_map(map))
 }
 
 /// Cached SLA register model for the preview/default language pair.

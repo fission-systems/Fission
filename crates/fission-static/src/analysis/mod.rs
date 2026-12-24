@@ -13,6 +13,7 @@ pub mod function_provenance;
 pub mod jump_tables;
 pub mod noreturn;
 pub mod patch;
+pub(crate) mod persisted;
 pub mod prototype_hint;
 pub(crate) mod runtime_callback;
 pub mod string_xrefs;

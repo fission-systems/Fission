@@ -22,7 +22,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some((live_name, family_idx)) = self.canonical_x86_gpr64_name_for_value(input) else {
             return None;
         };
-        if live_name == "rsp" || self.abi_state().param_slot_for_name(live_name).is_some() {
+        if live_name == "rsp" || self.names_integer_param_register(live_name) {
             self.trace_block_entry_partial_gpr_merge_rejected(
                 block_idx,
                 op_seq,
@@ -194,7 +194,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some((live_name, family_idx)) = self.canonical_x86_gpr64_name_for_value(output) else {
             return None;
         };
-        if live_name == "rsp" || self.abi_state().param_slot_for_name(live_name).is_some() {
+        if live_name == "rsp" || self.names_integer_param_register(live_name) {
             return None;
         }
 

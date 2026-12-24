@@ -12,16 +12,36 @@ pub(super) fn render_hir_function_with_profile(
 
 /// What printing `hir` starts from: the tree with its mapped-address globals
 /// declared at file scope, and the aggregate layouts it references.
-pub(super) struct PreparedPrint {
+///
+/// One preparation serves every reader of one print. The code, the type
+/// names reported beside it and the globals it declares are all read off the
+/// same tree under the same options, so the caller that needs several of
+/// them prepares once and hands the preparation to each.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PreparedPrint {
     pub(super) printable: HirFunction,
     pub(super) decls: BTreeMap<String, NirType>,
     pub(super) address_spelling: super::super::globals::AddressSpelling,
     pub(super) aggregate_typedefs: AggregateLayouts,
+    /// The print is a declaration alone (`has_unknown_arity_declaration`):
+    /// it has no body, and so declares no global.
+    pub(super) declaration_only: bool,
 }
 
-pub(super) fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> PreparedPrint {
+impl PreparedPrint {
+    /// Run `f` with aggregate names spelled as this print spells them, so
+    /// the type names a consumer reads beside the code (recovered variables,
+    /// printed globals) are the ones the code uses.
+    pub(crate) fn with_aggregate_names<R>(&self, f: impl FnOnce(&AggregateVariantScope) -> R) -> R {
+        let names = AggregateVariantScope::enter(self.aggregate_typedefs.variants.clone());
+        f(&names)
+    }
+}
+
+pub(crate) fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> PreparedPrint {
     let mut printable = hir.clone();
-    if has_unknown_arity_declaration(hir) {
+    let declaration_only = has_unknown_arity_declaration(hir);
+    if declaration_only {
         // An unknown-arity thunk is a declaration in C11. Its forwarding
         // body cannot be defined faithfully without knowing its parameters.
         printable.body.clear();
@@ -42,20 +62,8 @@ pub(super) fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> 
         decls,
         address_spelling,
         aggregate_typedefs,
+        declaration_only,
     }
-}
-
-/// Run `f` with aggregate names spelled as printing `hir` spells them, so
-/// the type names a consumer reads beside the code (recovered variables,
-/// printed globals) are the ones the code uses.
-pub(crate) fn with_printed_aggregate_names<R>(
-    hir: &HirFunction,
-    options: &MlilPreviewOptions,
-    f: impl FnOnce(&AggregateVariantScope) -> R,
-) -> R {
-    let prepared = prepare_print(hir, options);
-    let names = AggregateVariantScope::enter(prepared.aggregate_typedefs.variants);
-    f(&names)
 }
 
 /// Each aggregate's members as its definition declares them: aggregate name
@@ -212,12 +220,31 @@ pub(crate) fn render_hir_function_with_provenance(
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
+    render_prepared_print(
+        prepare_print(hir, options),
+        options,
+        type_context,
+        profile,
+        definitions,
+    )
+}
+
+/// Print the tree `prepared` was prepared from, under the options it was
+/// prepared with.
+pub(crate) fn render_prepared_print(
+    prepared: PreparedPrint,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+    profile: PrintProfile,
+    definitions: &HashMap<String, u64>,
+) -> (String, Vec<super::RecoveredLineMapping>) {
     let PreparedPrint {
         mut printable,
         mut decls,
         address_spelling,
         aggregate_typedefs,
-    } = prepare_print(hir, options);
+        declaration_only: _,
+    } = prepared;
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
     insert_variant_casts(&mut printable, &aggregate_typedefs);
     // Layouts of one size that disagree about a member print under distinct

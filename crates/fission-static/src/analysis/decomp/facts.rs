@@ -154,8 +154,34 @@ impl FunctionFacts {
     }
 }
 
+/// The user's renames and structures kept beside a binary, in
+/// `<binary>.fission.json`, as they were when they were read.
+///
+/// A [`FactStore`] applies them on top of what the binary says, so what was
+/// computed with one of these does not hold for another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserSidecar(Option<Arc<str>>);
+
+impl UserSidecar {
+    /// The sidecar of the binary at `binary_path`. A file that is not there
+    /// or cannot be read says nothing.
+    #[must_use]
+    pub fn read(binary_path: &str) -> Self {
+        let path = std::path::Path::new(binary_path).with_extension("fission.json");
+        Self(std::fs::read_to_string(path).ok().map(Arc::from))
+    }
+
+    /// The text of the file, when there is one.
+    #[must_use]
+    pub fn contents(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FactStore {
+    /// What was read from the binary's sidecar.
+    user_sidecar: UserSidecar,
     program: Arc<ProgramSnapshot>,
     /// Diagnostics from publishing `program` out of the loader's facts.
     program_publication: Arc<ProgramPublicationDiagnostics>,
@@ -170,6 +196,7 @@ pub struct FactStore {
 impl Default for FactStore {
     fn default() -> Self {
         Self {
+            user_sidecar: UserSidecar::default(),
             program: Arc::new(ProgramSnapshot::default()),
             program_publication: Arc::default(),
             learned: LearnedFactOverlay::default(),
@@ -259,6 +286,12 @@ fn snapshot_for_fact_store(
 }
 
 impl FactStore {
+    /// The sidecar this store applied, as it was when the store was built.
+    #[must_use]
+    pub fn user_sidecar(&self) -> &UserSidecar {
+        &self.user_sidecar
+    }
+
     pub fn from_binary(binary: &LoadedBinary) -> Self {
         let (program, diagnostics) = snapshot_for_fact_store(binary);
         let mut store = Self::from_validated_program_with_signature_matching(binary, program, true);
@@ -332,6 +365,7 @@ impl FactStore {
         include_signature_matches: bool,
     ) -> Self {
         let mut store = Self {
+            user_sidecar: UserSidecar::default(),
             program: Arc::clone(&program),
             program_publication: Arc::default(),
             learned: LearnedFactOverlay::default(),
@@ -388,8 +422,9 @@ impl FactStore {
         store.ingest_elf_runtime_callback_hints(binary);
 
         // Load user-defined renames from sidecar patch file (<binary_name>.fission.json) if it exists
-        let sidecar_path = std::path::Path::new(&binary.path).with_extension("fission.json");
-        if let Ok(content) = std::fs::read_to_string(&sidecar_path) {
+        let user_sidecar = UserSidecar::read(&binary.path);
+        store.user_sidecar = user_sidecar.clone();
+        if let Some(content) = user_sidecar.contents() {
             #[derive(serde::Deserialize)]
             struct SidecarField {
                 name: String,
@@ -412,7 +447,7 @@ impl FactStore {
                 #[serde(default)]
                 user_structs: Vec<SidecarStruct>,
             }
-            if let Ok(sidecar) = serde_json::from_str::<SidecarProject>(&content) {
+            if let Ok(sidecar) = serde_json::from_str::<SidecarProject>(content) {
                 for (addr_str, name) in sidecar.user_function_names {
                     let parsed_addr = addr_str.parse::<u64>().ok().or_else(|| {
                         let clean = addr_str.trim_start_matches("0x").trim_start_matches("0X");

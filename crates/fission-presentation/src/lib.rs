@@ -51,9 +51,7 @@ use frame_memory::exposed_locals;
 use inline::*;
 use invariants::check_hir_presentation_invariants;
 use loop_folds::*;
-pub use positional_names::{
-    KeptNames, PositionalNames, apply_positional_names, is_positional_name,
-};
+pub use positional_names::{KeptNames, PositionalNames, apply_positional_names, rename_variables};
 use purity::*;
 use seed_folding::{fold_seed_transform, fold_self_update_after_seed};
 use std::collections::{HashMap, HashSet};

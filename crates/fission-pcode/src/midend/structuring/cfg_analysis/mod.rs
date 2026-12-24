@@ -12,7 +12,10 @@ impl<'a> PreviewBuilder<'a> {
         &self.cfg_facts
     }
 
+    /// Recompute what is derived from `successors` and `predecessors`, after
+    /// they were replaced or edited in place.
     pub(crate) fn refresh_cfg_fact_cache(&mut self) {
+        self.successors_changed();
         self.cfg_facts = CfgFactCache::analyze(&self.successors, &self.predecessors);
         self.dom_tree = self.cfg_facts.dominators().clone();
     }

@@ -509,9 +509,7 @@ fn render_mlil_preview_with_binary_and_context_output(
                 hir.params.iter().map(|binding| binding.name.as_str()),
                 hir.locals.iter().map(|binding| binding.name.as_str()),
                 options,
-            )
-            .into_iter()
-            .collect(),
+            ),
             string_literal_alternates: builder.string_literal_alternates(),
         },
         builder.lsda_landing_pad_labels(),
@@ -821,12 +819,16 @@ fn render_mlil_preview_with_binary_and_context_output(
         .into_iter()
         .collect();
     let (printed_hir, semantic_names) = crate::render::printed_hir_tree_with_renames(&hir, options);
+    // Prepared once for every reader of this print: the code, the types
+    // reported beside it and the globals it declares.
+    let mut prepared_print = crate::render::prepare_print(&printed_hir, options);
     // Positional names come last, after every pass that reads a name. The
     // code, its variables and its line mappings spell them; `printed_hir`
     // keeps the builder's names for verification.
     let surface = crate::render::positional_surface(
         &hir,
         &printed_hir,
+        &mut prepared_print,
         &semantic_names,
         &builder.stack_slot_offsets(),
         options,
@@ -835,41 +837,47 @@ fn render_mlil_preview_with_binary_and_context_output(
     // The types reported beside the code are spelled the way the code spells
     // them: a function's same-sized layouts that cannot share a definition
     // are named by the printed tree.
-    let recovered_return_type =
-        crate::render::with_printed_aggregate_names(&surface.tree, options, |names| {
-            crate::render::recovered_return_type(&surface.tree, names)
-        });
-    let recovered_variables =
-        crate::render::with_printed_aggregate_names(&surface.tree, options, |names| {
-            let mut variables = crate::render::recovered_variables_with_instruction_addresses(
-                &hir,
-                &variable_instruction_addresses,
-                names,
-            );
-            attach_definition_type_evidence(&hir, &mut variables);
-            for variable in &mut variables {
-                if let Some(spelled) = surface.names.get(&variable.name) {
-                    variable.name.clone_from(spelled);
-                }
+    let recovered_return_type = prepared_print
+        .with_aggregate_names(|names| crate::render::recovered_return_type(&surface.tree, names));
+    let recovered_variables = prepared_print.with_aggregate_names(|names| {
+        let mut variables = crate::render::recovered_variables_with_instruction_addresses(
+            &hir,
+            &variable_instruction_addresses,
+            names,
+        );
+        attach_definition_type_evidence(&hir, &mut variables);
+        for variable in &mut variables {
+            if let Some(spelled) = surface.names.get(&variable.name) {
+                variable.name.clone_from(spelled);
             }
-            variables
-        });
+        }
+        variables
+    });
+    #[cfg(test)]
+    BUILDER_NAMED_PRINT.with(|slot| {
+        *slot.borrow_mut() = crate::render::render_final_surface(
+            crate::render::prepare_print(&printed_hir, options),
+            &printed_hir,
+            options,
+            type_context,
+            &definitions,
+        )
+        .ok()
+        .map(|(code, _)| code);
+    });
+    // Read off the preparation before the printer takes it.
+    let declared_globals =
+        prepared_print.with_aggregate_names(|names| prepared_print.globals(options, names));
     // The same tree in the requested syntax; C is the scored surface and the
     // default. A language this build cannot print is an error, not C.
     let (rendered, line_mappings) = crate::render::render_final_surface(
+        prepared_print,
         &surface.tree,
         options,
         type_context,
         &surface_definitions(&definitions, &surface.names),
     )
     .map_err(crate::render::RenderSurfaceError::into_preview_error)?;
-    #[cfg(test)]
-    BUILDER_NAMED_PRINT.with(|slot| {
-        *slot.borrow_mut() =
-            crate::render::render_final_surface(&printed_hir, options, type_context, &definitions)
-                .ok()
-                .map(|(code, _)| code);
-    });
     #[cfg(test)]
     MECHANICAL_PRINT.with(|slot| {
         *slot.borrow_mut() = Some(
@@ -909,10 +917,7 @@ fn render_mlil_preview_with_binary_and_context_output(
         prehir: Some(prehir),
         hir_function: Some(hir_function),
         printed_globals: {
-            let mut globals =
-                crate::render::with_printed_aggregate_names(&surface.tree, options, |names| {
-                    crate::render::printed_globals(&surface.tree, options, names)
-                });
+            let mut globals = declared_globals;
             // A literal normalize re-spelled for its callee's character width
             // names the bytes its first spelling was read from.
             let mut literals = builder.string_literal_addresses.clone();

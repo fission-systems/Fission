@@ -194,7 +194,7 @@ pub(super) fn get_or_decode(
 
 /// Payload estimate bounds owned binding data. Shared immutable compiler
 /// metadata, allocator overhead and the fixed slot table are measured via RSS.
-fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
+pub(super) fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
     struct Budget {
         bytes: usize,
         states: usize,
