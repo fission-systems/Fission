@@ -723,15 +723,16 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   Re-apply with `scripts/sleigh/apply_hexagon_hvx_forwarding.py`, after the script above.
 - `ARM/{ARMneon,ARMv8}.sinc`: VQSHL and VQRSHL (register), VQSHL (immediate) and VQSHLU are
   saturating lane operations (ADR 0036). Upstream gave all but VQRSHL the user op of VSHL, so
-  saturation was lost, and modelled VQRSHL (register) with the immediate tables, so most of its
-  encodings did not decode. The half-precision fixed-point VCVT forms say their lane size, the VFP
-  forms their half precision; every unsigned fixed to floating-point VFP form lifted in the other
-  direction; the Q-register `.f16.{s16,u16}` patterns matched VSHR's opcode, so
-  `vshr.{s,u}32 qd,qm,#imm` lifted as a conversion; and `vcvt.f16.{s32,u32}` converted only the low
-  half of the integer. Checked against qemu-arm 8.2 (`arm_neon_semantics`, its recorded values) and
-  the Arm ARM. Not changed: FPSCR.QC, the rounding modes, `vrshl`/`vrshr`, whose user ops drop the
-  signedness, and the fixed-point VCVT forms stay user ops the emulator does not execute. Re-apply
-  with `scripts/sleigh/apply_arm_neon_shift_vcvt.py`.
+  saturation was lost, and modelled VQRSHL (register) with the immediate tables, so its count came
+  out of the instruction bits instead of `Vn` and the 8-bit forms with `Vn` below d8 did not decode.
+  The half-precision fixed-point VCVT forms say their lane size, the VFP forms their half precision;
+  every unsigned fixed to floating-point VFP form lifted in the other direction; the Q-register
+  `.f16.{s16,u16}` patterns matched VSHR's opcode, so `vshr.{s,u}32 qd,qm,#imm` lifted as a
+  conversion; and `vcvt.f16.{s32,u32}` converted only the low half of the integer. Checked against
+  qemu-arm 8.2 (`arm_neon_semantics`, its recorded values) and the Arm ARM. Not changed: FPSCR.QC,
+  the rounding modes, `vrshl`/`vrshr`, whose user ops drop the signedness, and the fixed-point VCVT
+  forms stay user ops the emulator does not execute. Re-apply with
+  `scripts/sleigh/apply_arm_neon_shift_vcvt.py`.
 - `Hexagon/{hexagon.sinc,hexagon.slaspec}`: `circularAdd` takes the circular start register
   (`circularAdd(Rx, inc, Mu, CSu)`, which the emulator now executes), the `++I:circ(Mu)` increment is
   the signed, scaled I of the PRM instead of its low byte, and `decbin` writes P0 through

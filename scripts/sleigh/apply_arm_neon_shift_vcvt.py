@@ -4,8 +4,9 @@
 Arm ARM (DDI 0487), Advanced SIMD and floating-point instructions:
 
 - VQSHL / VQRSHL (register) lifted to the same user op as VSHL, so saturation was lost, and
-  VQRSHL (register) was modelled with the immediate tables, so most of its encodings did not
-  decode. VQSHL (immediate) and VQSHLU lifted to VSHL's user op too. All are now lane
+  VQRSHL (register) was modelled with the immediate tables: its count came out of the
+  instruction bits instead of Vn, and the 8-bit forms with Vn below d8 did not decode.
+  VQSHL (immediate) and VQSHLU lifted to VSHL's user op too. All are now lane
   operations (ADR 0036): per lane the register count is the signed low byte of Vn, a positive
   count shifts left and saturates, a negative one shifts right (VQRSHL rounds it). FPSCR.QC
   is not modelled, as for the other saturating operations of this spec.
