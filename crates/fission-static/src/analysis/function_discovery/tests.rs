@@ -1512,11 +1512,16 @@ fn x86_function_and_thunk() -> LoadedBinary {
 fn ask_for_thunks_twice(
     binary: &LoadedBinary,
     addresses: [u64; 2],
+    swept: bool,
 ) -> ([Option<u64>; 2], [usize; 2]) {
     let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
         .expect("frontend");
     let abi = super::targets::ThunkAbi::for_binary(binary);
-    let decodes = super::coverage_decode::DecodeCache::empty();
+    let decodes = if swept {
+        super::control_flow_scan::scan_executable_sections(binary, &frontend).decodes
+    } else {
+        super::coverage_decode::DecodeCache::empty()
+    };
     let ask = || {
         let before = decodes.decode_count();
         let slots = addresses.map(|address| {
@@ -1536,11 +1541,11 @@ fn ask_for_thunks_twice(
 fn an_address_that_is_no_thunk_is_lifted_once() {
     let _guard = sleigh_runtime_discovery_lock();
     let binary = x86_function_and_thunk();
-    let (slots, [first, again]) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1000]);
+    let (slots, [first, again]) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1000], false);
     assert_eq!(slots, [None, None]);
     assert!(first > 0);
     assert_eq!(again, 0);
-    let (slots, _) = ask_for_thunks_twice(&binary, [0x40_1010, 0x40_1010]);
+    let (slots, _) = ask_for_thunks_twice(&binary, [0x40_1010, 0x40_1010], false);
     assert_eq!(slots, [Some(0x40_1020); 2]);
 }
 
@@ -1549,10 +1554,24 @@ fn an_address_that_is_no_thunk_is_lifted_once() {
 #[test]
 fn a_thunk_of_a_two_mode_image_is_lifted_again() {
     let _guard = sleigh_runtime_discovery_lock();
-    let (slots, [first, again]) = ask_for_thunks_twice(&arm_plt_shell(0x10000), [0x10000, 0x10010]);
+    let (slots, [first, again]) =
+        ask_for_thunks_twice(&arm_plt_shell(0x10000), [0x10000, 0x10010], false);
     assert_eq!(slots, [Some(0x1100c), None]);
     assert!(first > 0);
     assert_eq!(again, first);
+}
+
+/// What the sweep decoded says that no jump follows an ordinary function's
+/// first instructions. Only the thunk is lifted.
+#[test]
+fn a_swept_run_without_a_jump_is_not_lifted_as_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = x86_function_and_thunk();
+    let (slots, lifted) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1000], true);
+    assert_eq!((slots, lifted), ([None, None], [0, 0]));
+    let (slots, [first, _]) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1010], true);
+    assert_eq!(slots, [None, Some(0x40_1020)]);
+    assert!(first > 0);
 }
 
 #[test]

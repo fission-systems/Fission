@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 
 use crate::analysis::value_set::{AbstractValue, ValueSetAnalyzer, ValueState, VarnodeKey};
 
-use super::coverage_decode::DecodeCache;
+use super::coverage_decode::{COVERAGE_WINDOW_BYTES, DecodeCache};
 use super::thumb::decode_context_for_address;
 
 pub(crate) fn normalize_target(binary: &LoadedBinary, target: u64) -> u64 {
@@ -380,6 +380,9 @@ fn import_thunk_slot_in(
     budget: usize,
     decodes: &DecodeCache,
 ) -> Option<ThunkRun> {
+    if !may_jump_within(binary, address, context, budget, decodes) {
+        return None;
+    }
     let mut values = ValueState::default();
     let mut vsa = ValueSetAnalyzer::new();
     // Varnodes holding (a constant-masked copy of) an import slot's contents.
@@ -471,6 +474,35 @@ fn import_thunk_slot_in(
         pc = pc.checked_add(length)?;
     }
     None
+}
+
+/// Whether the straight run of `budget` instructions at `address` may hold a
+/// jump. Without one it is no thunk. What the sweep decoded says so without a
+/// lift; an instruction it did not decode in `context` may be anything.
+fn may_jump_within(
+    binary: &LoadedBinary,
+    address: u64,
+    context: Option<PackedContextOverride>,
+    budget: usize,
+    decodes: &DecodeCache,
+) -> bool {
+    let mut at = address;
+    for _ in 0..budget {
+        let Some(instruction) = binary
+            .view_bytes(at, COVERAGE_WINDOW_BYTES)
+            .and_then(|window| decodes.get(at, window, context))
+        else {
+            return true;
+        };
+        match instruction.flow_kind {
+            _ if instruction.mnemonic_rejected => return true,
+            DecodedFlowKind::Jump | DecodedFlowKind::ConditionalJump => return true,
+            DecodedFlowKind::Call | DecodedFlowKind::Return => return false,
+            DecodedFlowKind::None | DecodedFlowKind::Interrupt | DecodedFlowKind::Syscall => {}
+        }
+        at = at.saturating_add(u64::from(instruction.length));
+    }
+    false
 }
 
 /// The import slot whose contents `op`'s output holds: a load from a
