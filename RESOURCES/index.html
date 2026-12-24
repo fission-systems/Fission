@@ -1855,17 +1855,6 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#installed-not-committed" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Installed, not committed
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#major-subtrees" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1913,19 +1902,17 @@
 <h2 id="packed-not-raw">Packed, not raw<a class="headerlink" href="#packed-not-raw" title="Permanent link">&para;</a></h2>
 <p>Everything the decompiler loads at runtime is a <strong><code>.fpk</code></strong> — a sorted-record container with a sparse first-key index over independently compressed blocks (see <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-signatures/src/fpk.rs"><code>crates/fission-signatures/src/fpk.rs</code></a>). The upstream files those are built from live under <code>utils/source/</code>, which is <strong>gitignored</strong>: it is 491M and nothing reads it at runtime.</p>
 <p>That split is what makes this tree committable at all — 156M tracked instead of ~570M — and committing it is the point. The previous arrangement downloaded a <code>fission-utils.tar.gz</code> bundle from an <code>assets-v*</code> release tag; that bundle silently diverged from the tree it claimed to mirror, and no one could see it because git did not track either side.</p>
-<p><strong>Regenerating a <code>.fpk</code> requires <code>source/</code>.</strong> Repopulate it from the release bundle or the upstream projects in <a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a>, run the relevant <code>repack_signatures</code> subcommand (or <code>cargo run --bin pack_fid</code>; <code>crates/fission-signatures/README.md</code> lists them), and commit the resulting <code>.fpk</code>.</p>
+<p><strong>Regenerating a <code>.fpk</code> requires <code>source/</code>.</strong> Repopulate it from the release bundle or the upstream projects in <a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a>, run the relevant <code>repack_signatures</code> subcommand (<code>crates/fission-signatures/README.md</code> lists them), and commit the resulting <code>.fpk</code>.</p>
 <h2 id="release-packaging">Release packaging<a class="headerlink" href="#release-packaging" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>SemVer releases</strong> (<code>cd.yml</code>): platform archives hold <code>fission_cli</code> and its licence files, nothing from <code>utils/</code> (ADR 0022). Before 0.8.0 they also carried a resource bundle (<code>share/fission/</code>, <code>fission-resources.tar.gz</code>).</li>
-<li><strong>CI</strong>: <a href="https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils"><code>.github/actions/setup-utils</code></a> downloads nothing but the pinned FID archive. It verifies the checkout (the <code>.slaspec</code> count in <code>crates/fission-sleigh/specs</code> and the packed DIE corpus), so a partially-missing tree fails loudly instead of degrading one capability in silence.</li>
+<li><strong>CI</strong>: <a href="https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils"><code>.github/actions/setup-utils</code></a> downloads nothing. It verifies the checkout (the <code>.slaspec</code> count in <code>crates/fission-sleigh/specs</code> and the packed DIE corpus), so a partially-missing tree fails loudly instead of degrading one capability in silence.</li>
 <li>Policy detail: <a href="../CI_RELEASE_GATES/"><code>docs/CI_RELEASE_GATES.md</code></a> § Resource bundle (<code>utils/</code>) assets.</li>
 </ul>
 <h2 id="moved-into-the-binary">Moved into the binary<a class="headerlink" href="#moved-into-the-binary" title="Permanent link">&para;</a></h2>
 <p>Type libraries (<code>typeinfo/</code>, 8.6M), ordinal tables (<code>ordinals/</code>, 5.4M), the packed Detect It Easy corpus (<code>die/</code>, 0.13M) and the function-start patterns (<code>patterns/</code>, 0.2M: Ghidra's per-processor pattern XML and the MSVC x64 CRT table) live in <a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-resources/data/signatures"><code>crates/fission-resources/data/signatures/</code></a> and are compiled into <code>fission_cli</code> (<a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a>). A bundle on disk (<code>--resource-root</code>, an installed bundle) that carries one of these files still takes precedence; otherwise the embedded copy is used.</p>
 <p>The SLEIGH spec source (<code>sleigh-specs/</code>, 29M with its compiled <code>.sla</code>) moved to <a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh/specs"><code>crates/fission-sleigh/specs/</code></a> and is compiled in as well, about 1.2M zstd. The 12M of compiled <code>.sla</code> left the repository: Fission's own SLEIGH compiler builds each language from the source on first use and checks it against the element-stream digests pinned in <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/compiled.sha256"><code>compiled.sha256</code></a>, which it reproduced byte for byte first. Release bundles no longer ship <code>sleigh-specs/</code>; a bundle that still has one (<code>--resource-root</code>, an older install) takes precedence.</p>
 <p>The Ghidra data (<code>ghidra-data/</code>, the <code>.opinion</code> files, no-return lists and DLL hints with Ghidra's licence and notices) moved to <a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-resources/data/ghidra-data"><code>crates/fission-resources/data/ghidra-data/</code></a>, whose <code>MANIFEST.sha256.json</code> the binary checks its embedded copy against. The rest of the old <code>utils/ghidra-data</code> snapshot (parser profiles, per-processor pattern constraints, <code>functionTags.xml</code> and similar, 79 files) was read by nothing and was removed with it; each entry's Ghidra 12.0.4 source path is in that tree's last manifest, in git history before ADR 0022 step 5.</p>
-<h2 id="installed-not-committed">Installed, not committed<a class="headerlink" href="#installed-not-committed" title="Permanent link">&para;</a></h2>
-<p>The 228 FID packs (65M) are not in this repository. They live in <a href="https://github.com/fission-systems/fission-data"><code>fission-systems/fission-data</code></a> and are installed into the per-user bundle by <code>scripts/install-resources.sh</code> (or <code>.ps1</code>), pinned by version and SHA-256 in <a href="https://github.com/fission-systems/Fission/blob/main/resources.lock"><code>resources.lock</code></a>. CI installs them in <code>setup-utils</code>. Tests that need them report them absent locally and fail under <code>FISSION_REQUIRE_TEST_INPUTS=1</code>.</p>
 <h2 id="major-subtrees">Major subtrees<a class="headerlink" href="#major-subtrees" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1939,7 +1926,7 @@
 <tr>
 <td><code>source/</code></td>
 <td>491M</td>
-<td><strong>Gitignored.</strong> Raw upstream inputs (FIDB Java dumps, GDT archives, Ghidra exports) kept only to rebuild the packed artifacts above.</td>
+<td><strong>Gitignored.</strong> Raw upstream inputs (GDT archives, Ghidra exports) kept only to rebuild the packed artifacts above.</td>
 </tr>
 </tbody>
 </table>

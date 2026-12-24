@@ -313,6 +313,10 @@
          <lastmod>2026-12-24</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0040-remove-function-id/</loc>
+         <lastmod>2026-12-24</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-24</lastmod>
     </url>
@@ -341,11 +345,11 @@
          <lastmod>2026-12-24</lastmod>
     </url>
     <url>
-         <loc>https://docs.fission-systems.dev/architecture/FID_GDT/</loc>
+         <loc>https://docs.fission-systems.dev/architecture/FORMAL_VERIFICATION/</loc>
          <lastmod>2026-12-24</lastmod>
     </url>
     <url>
-         <loc>https://docs.fission-systems.dev/architecture/FORMAL_VERIFICATION/</loc>
+         <loc>https://docs.fission-systems.dev/architecture/GDT/</loc>
          <lastmod>2026-12-24</lastmod>
     </url>
     <url>

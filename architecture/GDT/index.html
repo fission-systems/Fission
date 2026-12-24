@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.fission-systems.dev/architecture/FID_GDT/">
+        <link rel="canonical" href="https://docs.fission-systems.dev/architecture/GDT/">
       
       
       
@@ -23,7 +23,7 @@
     
     
       
-        <title>FID/GDT in Fission — how it works, and where it's tested against real Ghidra - Fission</title>
+        <title>GDT in Fission: how Ghidra's data type archives are used - Fission</title>
       
     
     
@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#fidgdt-in-fission-how-it-works-and-where-its-tested-against-real-ghidra" class="md-skip">
+        <a href="#gdt-in-fission-how-ghidras-data-type-archives-are-used" class="md-skip">
           Skip to content
         </a>
       
@@ -108,7 +108,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              FID/GDT in Fission — how it works, and where it's tested against real Ghidra
+              GDT in Fission: how Ghidra's data type archives are used
             
           </span>
         </div>
@@ -1822,60 +1822,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#fid-three-layers" class="md-nav__link">
+  <a href="#extraction" class="md-nav__link">
     <span class="md-ellipsis">
       
-        FID — three layers
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="FID — three layers">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#1-raw-reader" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        1. Raw reader
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#2-repacked-storage" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        2. Repacked storage
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#3-the-hasher" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3. The hasher
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#gdt" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        GDT
+        Extraction
       
     </span>
   </a>
@@ -1883,21 +1833,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#implications-for-kuna" class="md-nav__link">
+  <a href="#distribution-boundary" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Implications for Kuna
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#distribution-boundary-worth-being-deliberate-about" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Distribution boundary — worth being deliberate about
+        Distribution boundary
       
     </span>
   </a>
@@ -1924,171 +1863,36 @@
   
 
 
-<h1 id="fidgdt-in-fission-how-it-works-and-where-its-tested-against-real-ghidra">FID/GDT in Fission — how it works, and where it's tested against real Ghidra<a class="headerlink" href="#fidgdt-in-fission-how-it-works-and-where-its-tested-against-real-ghidra" title="Permanent link">&para;</a></h1>
-<p><em>Scope: everything below is validated against <strong>Ghidra 12.0.4</strong> specifically. The on-disk formats this
-depends on — the Java-serialization/streaming-ZIP wrapper, the 128-byte XOR mask on chained buffers,
-the <code>LocalBufferFile</code> B-tree node layout — are Ghidra's internal database format, not a documented or
-versioned interchange format, so none of this is guaranteed to hold on older or newer Ghidra releases.
-It hasn't been checked against any other version.</em></p>
-<p><em>Corpus: 57 <code>.fidb</code>/<code>.fidbf</code> databases, covering:</em>
-- <em>Architectures: x86 (32/64), AArch64, ARM (32), MIPS (BE/LE, 32/64), PowerPC (BE, 32/64 A2ALT), SuperH4,
-  68000/ColdFire, PA-RISC, SPARC, AVR8.</em>
-- <em>Toolchains/libraries: GCC+glibc per architecture above, RHEL/CentOS el6/el7 (i686/x86_64), MSVC
-  (VS2012/2015/2017/2019/vsOlder, x86/x64), plus vendor-specific families (Qt5, OpenSSL 1.0.1u/1.0.2l/1.1.0f,
-  libsodium, SDL, teskalabs).</em></p>
-<p>The core design split: FID gets a full native reader + hasher because it's matched at decompile time
-against those 57 databases depending on detected compiler/language — that needs to be fast and robust.
-GDT doesn't need any of that: it's a small, fixed, known-ahead-of-time set of archives, so it's extracted
-<strong>offline once</strong> by <code>repack_signatures</code> into plain JSON/packed tables, and there is no runtime <code>.gdt</code> parser
-in Fission at all. Different problems, different amount of investment.</p>
-<h2 id="fid-three-layers">FID — three layers<a class="headerlink" href="#fid-three-layers" title="Permanent link">&para;</a></h2>
-<h3 id="1-raw-reader">1. Raw reader<a class="headerlink" href="#1-raw-reader" title="Permanent link">&para;</a></h3>
-<p><code>.fidb</code>/<code>.fidbf</code> isn't one format:
-- The legacy SQLite variant — detected, explicitly unsupported.
-- The real one: a Java-serialization-wrapped, streaming-mode ZIP entry (size in the trailing data
-  descriptor, not the local header) whose payload DEFLATE-decompresses to Ghidra's actual
-  <code>LocalBufferFile</code> — a B-tree of long-key interior/var-record/fixed-record leaf nodes, with large
-  ("chained") records XOR-obfuscated against a fixed 128-byte mask.</p>
-<p>All of that's ported natively — no JVM, no SQLite dependency.</p>
-<p><strong>Reproduce:</strong> two of the 57 databases (<code>gcc-MIPS.BE.32.default</code>, <code>gcc-avr8.LE.16.extended</code>) have an
-unallocated root buffer for their (empty) relation table — Ghidra's own <code>root_buffer_id = -1</code> convention
-for "first buffer not yet allocated." Reading that as a real buffer id rejected both files outright.
-Pinned by <code>a_database_with_no_relations_parses</code> — <code>cargo test -p fission-signatures a_database_with_no_relations_parses</code>
-— which parses both stems directly and asserts they no longer error.</p>
-<h3 id="2-repacked-storage">2. Repacked storage<a class="headerlink" href="#2-repacked-storage" title="Permanent link">&para;</a></h3>
-<p>None of the B-tree structure earns its keep once read — Fission only ever reads a <code>.fidb</code> whole, never
-writes one — so everything gets flattened into a custom <code>.fpk</code>: sorted record tables, zstd + columnar,
-sparse-indexed, mmap'd.</p>
-<ul>
-<li><strong>254MB → ~65MB</strong> (functions pack 4.9x, relations 2.5x), every field preserved — including the relation
-  table, since <code>force_relation</code> depends on it.</li>
-<li>A <code>LazyFidDatabase</code> answers <code>identify_by_hashes</code> straight from the on-disk hash index without
-  materializing or indexing the table — the eager <code>.fidbf</code> parse-then-index path costs <strong>~65ms per
-  database</strong> before the first query, which is exactly your cold-start concern.</li>
-</ul>
-<p><strong>Reproduce:</strong> <code>cargo test -p fission-signatures packed_tables_answer_what_the_source_database_answers</code>
-parses a source <code>.fidbf</code> eagerly, opens the same database's <code>.fpk</code> lazily, and asserts both answer
-<code>identify_by_hashes</code> identically over a stratified 200-function sample per database (requires
-<code>utils/source/fid/</code> present locally — the raw databases aren't committed, only the packed output is).</p>
-<h3 id="3-the-hasher">3. The hasher<a class="headerlink" href="#3-the-hasher" title="Permanent link">&para;</a></h3>
-<p>This is the part that actually matters for correctness. <code>MessageDigestFidHasher.hash()</code> is ported
-bit-for-bit into Fission's SLEIGH runtime — same FNV-1a64 constants, same <code>(op_index+1)*7777</code> /
-<code>0xfeeddead</code> / <code>1234567*67999</code> mixing arithmetic, same masked-byte digest. The interesting bugs were all
-in <em>operand classification</em>, not the digest itself:</p>
-<ul>
-<li>
-<p>Ghidra's <code>getOpObjects</code>/<code>getOpsPrintOrder</code> only counts display operands <em>after the first whitespace</em> —
-  x86 prints <code>CMOV^cc</code>'s condition code and <code>CMPSB^rep</code>'s prefix <em>inside</em> the mnemonic, so Ghidra doesn't
-  count them as operands at all. Counting them shifted every later operand's index and fed the condition
-  code's own unique-space temp into hashing, which matches no known shape — so the whole function's hash
-  was refused. <strong>On a statically-linked glibc this alone accounted for 64% of functions.</strong>
-  <strong>Reproduce:</strong> <code>cargo test -p fission-sleigh an_operand_printed_inside_the_mnemonic_is_not_an_operand</code>
-  — decodes <code>cmovnz rax,rdx</code> and <code>setnz al</code> and asserts the display operand count (2 and 1) matches what
-  Ghidra's <code>Constructor.getOpsPrintOrder</code> reports, not the naive "everything with a handle" count (3 and 2).</p>
-</li>
-<li>
-<p>Distinguishing "this handle is an address" (placeholder in the specific hash) from "this is a real
-  scalar" isn't <code>OperandType</code> at all once you're outside Ghidra's own AST — the signal that actually
-  matches is <code>RuntimeFixedHandle::space == "ram"</code>: true for a dereferenced load <em>and</em>, surprisingly, for a
-  direct <code>CALL</code>/<code>JMP</code> target too (both resolve through the code/ram address space), false for <code>LEA</code>
-  (computes a value) and plain immediates.
-  <strong>Reproduce:</strong> <code>cargo test -p fission-sleigh fid_full_hash_matches_ghidra_exactly_for_rip_relative_memory_load
-  fid_full_hash_matches_ghidra_exactly_for_rip_relative_lea</code> — two GCC-assembled instruction sequences at
-  real addresses (<code>0x401702</code>/<code>0x40170d</code>), each asserting the exact <code>full_hash</code> u64 printed by a headless
-  Ghidra script running <code>FidService.hashFunction</code> on the equivalent real instructions
-  (<code>3768fc2909545fcc</code> / <code>ae465fd70004f692</code>). The classification rule itself (not just these two cases) was
-  derived by printing <code>Instruction.getOperandType(ii)</code> / <code>OperandType.isScalar</code> / <code>isAddress</code> directly from
-  a headless script over six hand-picked instruction shapes — see
-  <code>fid_hashes_match_ghidra_exactly_for_specific_hash_operand_classification</code> for the full enumeration.</p>
-</li>
-<li>
-<p>SIB addressing always contributes a <code>Scalar</code> object for the scale factor even when <code>scale == 1</code>, and
-  omits displacement entirely when <code>disp == 0</code>.
-  <strong>Reproduce:</strong> <code>cargo test -p fission-sleigh fid_full_hash_matches_ghidra_exactly_for_sib_addressing</code> —
-  three GCC-assembled SIB variants (<code>[rax+rcx*4+0x10]</code>, <code>[rax+rcx*1]</code> with disp=0/scale=1,
-  <code>[rax+rcx*8+0x100]</code> with a 32-bit displacement encoding), each checked against a headless script's
-  <code>Instruction.getOpObjects(ii)</code> printout <em>and</em> <code>FidService.hashFunction</code>'s exact <code>full_hash</code>.</p>
-</li>
-</ul>
-<p><strong>A concrete false positive</strong>, found by scanning the real <code>vs2012_x64</code> database for one full_hash shared
-by differently-named functions with <code>auto_fail=true</code>:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>full_hash=0x73d3b025f0122566, code_unit_size=3, auto_fail=true, shared by:
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  ??1Image@Gdiplus@@UEAA@XZ   → Gdiplus::Image::~Image
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  ??1Bitmap@Gdiplus@@UEAA@XZ  → Gdiplus::Bitmap::~Bitmap
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  ??1CByteArray@@UEAA@XZ, ??1CDWordArray@@UEAA@XZ, ??1CObArray@@UEAA@XZ,
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  ??1CPtrArray@@UEAA@XZ, ??1CUIntArray@@UEAA@XZ, ??1CWordArray@@UEAA@XZ,
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>  ??1CGestureConfig@@UEAA@XZ,
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>  ??1_Concurrent_queue_base_v4@details@Concurrency@@MEAA@XZ
-</span></code></pre></div>
-<p>Ten unrelated virtual destructors (GDI+, MFC array classes, a Concurrency Runtime internal, an unrelated
-gesture-config class) all compile to the same 3-byte thunk, so they all hash identically. Ghidra's own
-database builder detected exactly this and flagged the hash <code>auto_fail</code> — "never return a match for this,
-regardless of context." Before this flag was honored, matching this hash against a real binary would
-report <em>one arbitrary name from this list of ten</em> with no way to tell which. This one hash alone accounts
-for 10 of the corpus's 38,465 auto_fail (2.10% of ~1.83M) functions; the aggregate number is real, not an
-artifact of a handful of degenerate cases — but this is the shape the flag exists for.</p>
-<p><code>auto_pass</code> runs the opposite direction: it waives the code-unit-size floor for a hash Ghidra's builder
-has independently verified as safe despite being small (all 156 auto-pass functions in the corpus score
-below the normal accept threshold on size alone) — before this was honored, every one of them was being
-silently dropped instead of returned.</p>
-<p><strong>Reproduce (flag semantics):</strong> <code>cargo test -p fission-signatures auto_fail_is_never_returned
-auto_pass_is_returned_below_the_size_threshold auto_fail_beats_auto_pass</code> in <code>fidbf/types.rs</code> — synthetic
-fixtures pinned directly against the flag semantics stated in Ghidra's own <code>building_fid.txt</code>.</p>
-<p>Net effect: on one statically-linked test binary, fixing the operand-counting bug alone took
-identifications from <strong>1 to 113</strong>.</p>
-<p>FID is correctly inert against dynamically linked benchmark binaries, for what it's worth — there's
-no statically-embedded library code to match against at all. Not an implementation gap, just what
-the corpus is.</p>
-<h2 id="gdt">GDT<a class="headerlink" href="#gdt" title="Permanent link">&para;</a></h2>
-<p>Much less interesting by comparison, which is sort of the point. The struct/enum/function-signature
-records live in the exact same <code>LocalBufferFile</code> B-tree format as FID (composite/component/pointer/
-array/enum, keyed by a 64-bit Data-Type-ID whose top byte is <code>DataTypeManagerDB</code>'s kind tag), so it's the
-same format knowledge, but there's no reason to carry a runtime reader for ~10 archives that never change
-per-run. A one-shot tool (<code>repack_signatures gdt-structs</code> / <code>gdt-enums</code>, in <code>fission-signatures</code>) walks the
-tree once and emits <code>structures.json</code> / <code>base_types.json</code> / packed <code>.fpk</code> signature tables; Rust just
-loads those. <strong>36MB</strong> of source <code>.gdt</code> (windows_vs12 32/64, mac_osx, rust-common, generic_clib 32/64,
-golang 1.15–1.25) compresses to about <strong>8.5MB</strong> of derived data, and that's what feeds type/prototype
-propagation. This side is untested against multiple Ghidra versions at all — it was only ever run against
-whatever GDT files shipped with the Ghidra install used to source them, so treat the format notes below
-as similarly 12.0.4-scoped.</p>
-<h2 id="implications-for-kuna">Implications for Kuna<a class="headerlink" href="#implications-for-kuna" title="Permanent link">&para;</a></h2>
-<ul>
-<li>A native FID <em>reader</em> is worth building only if matching runs often enough, against enough different
-  database families per session, that the ~65ms eager-parse cold start per database actually adds up —
-  which is exactly angr/Kuna's shape (arbitrary target, unknown toolchain, per-session cost matters) more
-  than a one-off analysis tool's.</li>
-<li>The <em>hasher</em> is the harder half and the one that actually determines match quality — the format work
-  is finite effort, but silently under-hashing (the CMOVcc/SETcc bug: 64% of one binary) or over-trusting
-  a match (the auto_fail gap) both fail quietly, with no signal that anything is wrong. If Kuna ever
-  reimplements this, budget for cross-checking against a real headless Ghidra script from day one, not as
-  a later pass — every bug above was found that way, none by code review.</li>
-<li>GDT: offline extraction is clearly sufficient for Kuna too, <em>unless</em> Kuna wants to accept arbitrary
-  user-supplied <code>.gdt</code> files at runtime rather than a fixed bundled set — in which case the raw B-tree
-  reader is the reusable 80%, since it's the same format as FID.</li>
-<li>On the actual "accessible to agents" problem you raised: the fix isn't a scripting/MCP wrapper around
-  Ghidra's own Java FID service — that's the JVM-dependency, subprocess-round-trip, serialization-boundary
-  shape you're already avoiding. It's exposing <code>identify(addr) -&gt; [{name, score}]</code> as a plain function at
-  the <em>same</em> layer the agent already queries (function list, disassembly) — no new protocol, no new tool
-  surface, nothing for the agent to discover or learn to call differently.</li>
-</ul>
-<h2 id="distribution-boundary-worth-being-deliberate-about">Distribution boundary — worth being deliberate about<a class="headerlink" href="#distribution-boundary-worth-being-deliberate-about" title="Permanent link">&para;</a></h2>
-<p>Two genuinely different postures, and it's worth stating outright which one this is, rather than leaving
-it ambiguous:</p>
+<h1 id="gdt-in-fission-how-ghidras-data-type-archives-are-used">GDT in Fission: how Ghidra's data type archives are used<a class="headerlink" href="#gdt-in-fission-how-ghidras-data-type-archives-are-used" title="Permanent link">&para;</a></h1>
+<p><em>Scope: everything below was validated against <strong>Ghidra 12.0.4</strong> only. The on-disk format this depends
+on (the Java-serialization and streaming-ZIP wrapper, the XOR mask on chained buffers, the
+<code>LocalBufferFile</code> B-tree node layout) is Ghidra's internal database format, not a documented or versioned
+interchange format, so none of this is guaranteed to hold on other Ghidra releases.</em></p>
+<p>GDT is a small, fixed, known-ahead-of-time set of archives, so it is extracted <strong>offline once</strong> by
+<code>repack_signatures</code> into plain JSON and packed tables. There is no runtime <code>.gdt</code> parser in Fission.</p>
+<h2 id="extraction">Extraction<a class="headerlink" href="#extraction" title="Permanent link">&para;</a></h2>
+<p>The struct, enum and function-signature records are stored in Ghidra's <code>LocalBufferFile</code> B-tree format
+(composite, component, pointer, array and enum records, keyed by a 64-bit Data-Type-ID whose top byte is
+<code>DataTypeManagerDB</code>'s kind tag). There is no reason to carry a runtime reader for about 10 archives that
+never change per run. A one-shot tool (<code>repack_signatures gdt-structs</code> / <code>gdt-enums</code> / <code>gdt-signatures</code>,
+in <code>fission-signatures</code>) walks the tree once and emits <code>structures.json</code>, <code>base_types.json</code> and packed
+<code>.fpk</code> signature tables; Rust just loads those. <strong>36MB</strong> of source <code>.gdt</code> (windows_vs12 32/64, mac_osx,
+rust-common, generic_clib 32/64, golang 1.15-1.25) compresses to about <strong>8.5MB</strong> of derived data, and
+that is what feeds type and prototype propagation. This has not been tested against multiple Ghidra
+versions: it was only run against the GDT files shipped with the Ghidra install used to source them.</p>
+<h2 id="distribution-boundary">Distribution boundary<a class="headerlink" href="#distribution-boundary" title="Permanent link">&para;</a></h2>
+<p>Two different postures are possible, and it is worth stating which one this is:</p>
 <ol>
-<li><strong>Repack-and-redistribute</strong> (what Fission currently does): the <code>.fpk</code> files shipped are a lossless,
-   re-encoded copy of data Ghidra itself bundles and distributes under Apache 2.0. That license permits
-   redistribution of derived works, but it obligates carrying attribution/NOTICE and stating what was
-   changed — I haven't verified Fission's own NOTICE/attribution file actually says this correctly, and
-   I'm not the right authority to certify it does; that's worth an explicit compliance pass rather than
-   an assumption. This is a live question, not a settled one.</li>
-<li><strong>Local-extraction-only</strong>: ship the reader/converter code, not the converted data — the user points it
-   at their own Ghidra install's FID/GDT files and the extraction happens on their machine. This sidesteps
-   the redistribution question entirely (nothing of Ghidra's ever leaves the user's machine through your
-   project), at the cost of requiring a Ghidra install to exist locally.</li>
+<li><strong>Repack and redistribute</strong> (what Fission does): the shipped <code>.fpk</code> files are a re-encoded copy of
+   data Ghidra itself bundles and distributes under Apache 2.0. That license permits redistribution of
+   derived works, but it obliges carrying attribution and NOTICE and stating what was changed. Whether
+   Fission's own NOTICE and attribution files say this correctly has not been certified here; it is worth
+   an explicit compliance pass.</li>
+<li><strong>Local extraction only</strong>: ship the converter, not the converted data, so the user points it at their
+   own Ghidra install and extraction happens on their machine. This avoids the redistribution question at
+   the cost of requiring a local Ghidra install.</li>
 </ol>
-<p>I don't know the specifics of the licensing/attribution issue that came up in this server before, so I
-can't say whether it maps directly onto this — flagging the two postures so that's an informed choice
-rather than an implicit one, on both sides.</p>
+<p>Function ID databases are no longer read or shipped (<a href="../../adr/0040-remove-function-id/">ADR 0040</a>).</p>
 
 
 

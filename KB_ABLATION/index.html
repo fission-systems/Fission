@@ -2054,7 +2054,7 @@ paths or parsing.</p>
 <tbody>
 <tr>
 <td><code>baseline</code></td>
-<td>clean staged root (empty <code>databases/functions</code>, <code>databases/types</code>, <code>signatures/fid</code>)</td>
+<td>clean staged root (empty <code>databases/functions</code>, <code>databases/types</code>, <code>signatures</code>)</td>
 <td>unset</td>
 </tr>
 <tr>
@@ -2251,8 +2251,8 @@ source definition and not that score.</p>
   stdout per fission_cli call. The copy grows with output size, so it adds
   a little to the provenance-on side of the overhead comparison.</li>
 <li>The legacy root's <code>signatures/</code> tree is staged whole, as in the original
-  runner. If it holds FID packs, they are part of the <code>legacy</code> and <code>combined</code>
-  arms. The staged root's fingerprint is recorded in <code>inputs/&lt;variant&gt;.json</code>.</li>
+  runner, so whatever it holds is part of the <code>legacy</code> and <code>combined</code> arms.
+  The staged root's fingerprint is recorded in <code>inputs/&lt;variant&gt;.json</code>.</li>
 <li>The FKB consumer fails closed outside Linux x86-64 ELF C targets
   (<code>crates/fission-knowledge/README.md</code>), so other builds show no FKB
   application.</li>

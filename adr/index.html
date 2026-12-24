@@ -1999,6 +1999,10 @@
 <td><a href="0039-persistent-analysis-cache/">0039</a></td>
 <td>Derived analysis results (discovery, no-return set, control-flow facts, <code>decomp</code> rows, <code>xrefs</code>/<code>callgraph</code> output) are kept between runs under a key covering the tool, its environment, the whole loaded program and the question; what a key cannot see turns the cache off, a measurement never reads it, the CLI host enables it, failure is a miss (Proposed 2026-12-21; default-on and a <code>--no-cache</code> flag are open for the owner)</td>
 </tr>
+<tr>
+<td><a href="0040-remove-function-id/">0040</a></td>
+<td>Function ID (Ghidra-style FID) is removed: the knowledge base identifies by bytes with trust and ambiguity handling, and FID's higher rank let it override a correct name; <code>identify</code> and <code>resources status</code> output changes, and without an FKB image no library identification is bundled (Accepted 2026-12-24)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>

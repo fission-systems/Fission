@@ -1881,6 +1881,8 @@ owner chains used as reference. It is reporting-only: the audit must not repair
 semantics, promote approximate P-code, or turn unsupported inputs into success.</p>
 <p>Reference root:
 <code>vendor/ghidra/ghidra-Ghidra_12.0.4_build</code></p>
+<p>Ghidra's Function ID is not a parity target: Fission removed it
+(<a href="../../adr/0040-remove-function-id/">ADR 0040</a>).</p>
 <h2 id="owner-chains">Owner Chains<a class="headerlink" href="#owner-chains" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1900,11 +1902,6 @@ semantics, promote approximate P-code, or turn unsupported inputs into success.<
 <td>Loader</td>
 <td><code>detect -&gt; findSupportedLoadSpecs -&gt; map memory blocks -&gt; symbols/imports/exports -&gt; finalize</code></td>
 <td>Partial. PE/COFF/ELF/Mach-O and several secondary loaders are Fission-owned; lower-priority Ghidra loader families remain typed unsupported.</td>
-</tr>
-<tr>
-<td>FID</td>
-<td><code>DBHandle -&gt; Table -&gt; DBRecord -&gt; FidDB -&gt; FidHasher -&gt; FidMatcher/FidProgramSeeker</code></td>
-<td>Partial. Raw <code>.fidbf</code> DBHandle records are decoded for installed databases, but packed <code>.fidb</code> and complete Ghidra-style program seeking/hash input coverage remain typed unsupported.</td>
 </tr>
 </tbody>
 </table>
@@ -1972,20 +1969,6 @@ semantics, promote approximate P-code, or turn unsupported inputs into success.<
 <td>post-load analyzers are restricted to explicit binary evidence</td>
 <td>Ensure Go/Rust/C++ enrichment output does not own format detection, load-spec selection, memory mapping, or default seeds.</td>
 </tr>
-<tr>
-<td><code>fid_raw_dbhandle</code></td>
-<td><code>DBHandle -&gt; Table -&gt; DBRecord -&gt; FidDB</code></td>
-<td><code>partial</code></td>
-<td>Ghidra FID/DB reference files found: 5; raw DBHandle/table reader mentions: 14; packed DB typed unsupported mentions: 3</td>
-<td>Extend raw DBHandle coverage only with exact record/page decoding; packed <code>.fidb</code> remains typed unsupported until implemented.</td>
-</tr>
-<tr>
-<td><code>fid_hash_and_match</code></td>
-<td><code>FidHasher -&gt; FidMatcher -&gt; FidProgramSeeker</code></td>
-<td><code>partial</code></td>
-<td><code>UnsupportedFidHashInput</code> mentions: 4; relation metadata mentions: 56</td>
-<td>Integrate exact instruction-mask and relation context before promoting matches to <code>StrongFid</code>; missing inputs remain typed unsupported.</td>
-</tr>
 </tbody>
 </table>
 <h2 id="closure-rules">Closure Rules<a class="headerlink" href="#closure-rules" title="Permanent link">&para;</a></h2>
@@ -1993,7 +1976,6 @@ semantics, promote approximate P-code, or turn unsupported inputs into success.<
 <li>Raw P-code success must report only real decoded <code>.sla ConstructTpl</code> source (<code>SpecDerived</code>).</li>
 <li><code>BoundOperand</code> and display helpers may be used for operand text, but must not become pcode emit fallbacks.</li>
 <li>Loader container/unsupported inputs fail closed with typed errors and are not passed to raw P-code lanes.</li>
-<li>FID matches are <code>StrongFid</code> only when they come from decoded database records and exact hash inputs.</li>
 <li>Coverage regressions are acceptable only when the replacement is typed unsupported rather than approximate success.</li>
 </ul>
 
