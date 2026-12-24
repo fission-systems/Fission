@@ -11,7 +11,7 @@ Memory runs out before CPU does. Run `scripts/agent/machine_status.sh` first.
 - One heavy job per session, and 2–3 heavy sessions per machine.
 - Machine-wide caps (leave them as they are): `~/.cargo/config.toml` sets `jobs = 4` and sccache; `~/.zshenv` sets `NEXTEST_TEST_THREADS=4`.
 - Long runs (cargo mutants, differential batches, sweeps) go off the machine.
-- Use `--target-dir` rather than `CARGO_TARGET_DIR`, so the build still hits sccache. Upgrading sccache is machine-wide: follow `docs/BUILD_PERFORMANCE.md`, only when nothing is building.
+- Use `--target-dir` rather than `CARGO_TARGET_DIR`, so the build still hits sccache. Upgrading sccache is machine-wide: follow `docs/BUILD_PERFORMANCE.md`; stop its server only when nothing is building.
 
 ## Disk cleanup
 
