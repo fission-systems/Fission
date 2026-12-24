@@ -162,8 +162,13 @@ pub trait ToolRunner: Sync {
 
     /// Fields removed from every object in the envelope's `data` array before
     /// the result reaches the agent. A tool that drops none (the default) gets
-    /// the child's stdout byte for byte.
-    fn dropped_item_fields(&self, _tool: &str) -> &'static [&'static str] {
+    /// the child's stdout byte for byte. `arguments` are the call's, so a tool
+    /// can keep a field the caller asked for.
+    fn dropped_item_fields(
+        &self,
+        _tool: &str,
+        _arguments: &Map<String, Value>,
+    ) -> &'static [&'static str] {
         &[]
     }
 

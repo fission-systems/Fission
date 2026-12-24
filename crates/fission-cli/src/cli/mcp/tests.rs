@@ -235,7 +235,7 @@ fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
         (
             "decompile",
             arguments(
-                json!({"binary": "a.out", "address": "0x401000", "lang": "rust", "timeout_ms": 500}),
+                json!({"binary": "a.out", "address": "0x401000", "lang": "rust", "timeout_ms": 500, "details": true}),
             ),
         ),
         (
@@ -851,20 +851,39 @@ fn global_flags_are_forwarded_and_the_contract_flags_are_not() {
 }
 
 #[test]
-fn decompile_results_drop_only_the_telemetry_fields() {
-    let stdout = r#"{"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n","preview_build_stats":{"a":1},"preview_hint_stats":{"b":2}}],"ok":true}"#;
-    let result = tool_result(
-        "fission_cli",
-        ALL.dropped_item_fields("decompile"),
-        stdout,
-        "",
-    );
-    assert_eq!(result["isError"], false);
-    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+fn decompile_results_leave_out_metadata_unless_details_is_asked() {
+    let stdout = r#"{"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n","variables":[{"name":"v1"}],"line_mappings":[{"line":1}],"preview_build_stats":{"a":1},"preview_hint_stats":{"b":2}}],"ok":true}"#;
+    let call = |arguments: Value| -> Value {
+        let arguments = arguments.as_object().expect("arguments").clone();
+        let result = tool_result(
+            "fission_cli",
+            ALL.dropped_item_fields("decompile", &arguments),
+            stdout,
+            "",
+        );
+        assert_eq!(result["isError"], false);
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    let compact = json!({"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n"}],"ok":true});
+    assert_eq!(call(json!({})), compact);
+    assert_eq!(call(json!({"details": false})), compact);
     assert_eq!(
-        text,
-        json!({"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n"}],"ok":true})
+        call(json!({"details": true})),
+        json!({"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n","variables":[{"name":"v1"}],"line_mappings":[{"line":1}]}],"ok":true})
     );
+
+    // `details` shapes the result only, and must be a boolean.
+    let argv = |value: Value| tool_argv("decompile", &arguments(value));
+    assert_eq!(
+        argv(json!({"binary": "a", "address": "0x1", "details": true})).unwrap(),
+        argv(json!({"binary": "a", "address": "0x1"})).unwrap()
+    );
+    match argv(json!({"binary": "a", "address": "0x1", "details": "yes"})) {
+        Err(ArgvError::InvalidArguments(message)) => assert!(message.contains("true or false")),
+        other => panic!("expected an argument error, got {other:?}"),
+    }
+
     // Other tools pass the envelope through byte for byte.
     for tool in [
         "info",
@@ -875,7 +894,11 @@ fn decompile_results_drop_only_the_telemetry_fields() {
         "sandbox",
         "disassemble",
     ] {
-        assert!(ALL.dropped_item_fields(tool).is_empty(), "{tool}");
+        assert!(
+            ALL.dropped_item_fields(tool, &Default::default())
+                .is_empty(),
+            "{tool}"
+        );
     }
 }
 
