@@ -693,7 +693,10 @@ pub(super) fn verify_function_value(
                     &tiers,
                     harness.as_mut(),
                 );
-                out.insert("mutation".into(), kill_matrix_fields(&matrix));
+                out.insert(
+                    "mutation".into(),
+                    kill_matrix_fields(&matrix, &surface_names),
+                );
                 totals.kill.merge(&matrix);
             }
         }
@@ -782,23 +785,24 @@ fn printed_undefined_reads(
     Some(reads)
 }
 
-/// `text` with every `'name'` that `surface_names` spells differently in the
-/// printed code spelled that way.
+/// `text` with every `'name'` or `"name"` that `surface_names` spells
+/// differently in the printed code spelled that way.
 fn spell_quoted_names(
     text: &str,
     surface_names: &std::collections::BTreeMap<String, String>,
 ) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(open) = rest.find('\'') {
+    while let Some(open) = rest.find(['\'', '"']) {
         let (before, quoted) = rest.split_at(open + 1);
         out.push_str(before);
         rest = quoted;
-        if let Some((name, after)) = quoted.split_once('\'')
+        let quote = char::from(before.as_bytes()[open]);
+        if let Some((name, after)) = quoted.split_once(quote)
             && let Some(spelled) = surface_names.get(name)
         {
             out.push_str(spelled);
-            out.push('\'');
+            out.push(quote);
             rest = after;
         }
     }
@@ -933,8 +937,11 @@ fn verify_mutation_matrix(
 }
 
 /// One function's `mutation` object: per tier, per operator, the counts, and
-/// every mutant that survived.
-fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::Value {
+/// every mutant that survived, its variables spelled as printed.
+fn kill_matrix_fields(
+    matrix: &fission_dir::mutate::KillMatrix,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> serde_json::Value {
     let mut tiers = serde_json::Map::new();
     for ((tier, operator), counts) in &matrix.cells {
         let entry = tiers
@@ -964,8 +971,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 "operator": s.operator.as_str(),
                 "site": s.site,
                 "address": s.address.map(|a| format!("0x{a:x}")),
-                "before": s.before,
-                "after": s.after,
+                "before": spell_quoted_names(&s.before, surface_names),
+                "after": spell_quoted_names(&s.after, surface_names),
             })
         })
         .collect();
@@ -2328,7 +2335,9 @@ fn print_help() {
 
 #[cfg(test)]
 mod verify_fields_tests {
-    use super::{spell_quoted_names, spell_quoted_names_in, verify_outcome_fields};
+    use super::{
+        kill_matrix_fields, spell_quoted_names, spell_quoted_names_in, verify_outcome_fields,
+    };
 
     /// Verification runs on the builder's names; what it reports is spelled
     /// as the printed code spells the same variables.
@@ -2348,6 +2357,31 @@ mod verify_fields_tests {
             fields,
             serde_json::json!({"reason": "'v1'", "runs": [2, "'a1'"]})
         );
+    }
+
+    /// A surviving mutant is shown as the tree's `Debug` text, which quotes
+    /// names with `"`.
+    #[test]
+    fn a_surviving_mutant_is_spelled_as_the_printed_code_is() {
+        let names: std::collections::BTreeMap<String, String> =
+            [("local_8".to_string(), "v1".to_string())].into();
+        let matrix = fission_dir::mutate::KillMatrix {
+            survivors: vec![fission_dir::mutate::Survivor {
+                tier: "concrete".into(),
+                operator: fission_dir::mutate::MutationOperator::DropStore,
+                site: 0,
+                address: None,
+                before: r#"Assign { lhs: Var("local_8"), rhs: AddressOfGlobal("\"%d\"") }"#.into(),
+                after: r#"Var("local_8")"#.into(),
+            }],
+            ..Default::default()
+        };
+        let fields = kill_matrix_fields(&matrix, &names);
+        assert_eq!(
+            fields["survivors"][0]["before"],
+            r#"Assign { lhs: Var("v1"), rhs: AddressOfGlobal("\"%d\"") }"#
+        );
+        assert_eq!(fields["survivors"][0]["after"], r#"Var("v1")"#);
     }
 
     /// A divergence reaches the JSON as fields, every side's result included,
