@@ -70,19 +70,19 @@ fn a_zero_extended_all_ones_register_is_not_spelled_as_minus_one() {
 
     const CONSTANT: &str = "(unsigned __int128)0xffffffffffffffffULL;";
     for (name, code, assignment) in [
-        ("straight", straight, format!("*rdi = {CONSTANT}")),
-        ("looped", looped, format!("xVar1 = {CONSTANT}")),
+        ("straight", straight, format!("*v1 = {CONSTANT}")),
+        ("looped", looped, format!("v4 = {CONSTANT}")),
         (
             "looped_with_rax_read",
             looped_with_rax_read,
-            format!("xVar1 = {CONSTANT}"),
+            format!("v4 = {CONSTANT}"),
         ),
-        ("spilled", spilled, format!("xVar1 = {CONSTANT}")),
+        ("spilled", spilled, format!("v5 = {CONSTANT}")),
         // Widened from the 64-bit variable, which C zero-extends.
         (
             "extended_inside_loop",
             extended_inside_loop,
-            "*rdi = (unsigned __int128)xVar0;".to_string(),
+            "*v3 = (unsigned __int128)v1;".to_string(),
         ),
     ] {
         let code = decompile_x86_64(name, &code);

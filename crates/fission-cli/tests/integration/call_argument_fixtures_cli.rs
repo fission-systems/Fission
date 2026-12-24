@@ -103,9 +103,12 @@ fn conditional_overwrite_condition_reads_no_flag_variables() {
         "0x402dc0",
     );
     assert!(code.contains("__copy_tls("), "{code}");
+    // A flag kept as a variable is declared as a byte.
     assert!(
-        !code.contains("cf = ") && !code.contains("zf = "),
-        "flag assignments:\n{code}"
+        !code
+            .lines()
+            .any(|line| line.starts_with("    bool ") || line.starts_with("    uchar ")),
+        "flag variables:\n{code}"
     );
 }
 
@@ -119,5 +122,13 @@ fn aarch64_float_helper_does_not_return_an_integer_call_result() {
         "aarch64_control_flow.elf",
         "0x102fe5c",
     );
-    assert!(!code.contains("return x0;"), "{code}");
+    let integer_call_result = code
+        .lines()
+        .find_map(|line| line.trim().split_once(" = sub_102c010("))
+        .map(|(name, _)| name)
+        .unwrap_or_else(|| panic!("the integer call is printed:\n{code}"));
+    assert!(
+        !code.contains(&format!("return {integer_call_result};")),
+        "{code}"
+    );
 }

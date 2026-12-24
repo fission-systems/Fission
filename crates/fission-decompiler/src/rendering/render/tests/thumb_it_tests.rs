@@ -36,7 +36,7 @@ fn thumb_guarded_write_reaches_the_return_under_its_guard() {
     let code = render_thumb("choose", code);
     assert!(code.contains("return 42;"), "{code}");
     assert!(
-        code.contains("!param_2") || code.contains("param_2 == 0"),
+        code.contains("!a2") || code.contains("a2 == 0"),
         "the zero is returned only when r1 == 0: {code}"
     );
     let zero_reaches_return = code.contains("return 0;")

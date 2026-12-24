@@ -1133,10 +1133,6 @@ mod tests {
     }
 }
 
-/// Attach definition-scoped type evidence (#1503) to the recovered
-/// variables: whether each variable's assignments in the final body agree on
-/// a type, and why not when they conflict. Normalize owns the analysis; this
-/// only carries its answer onto the variables an agent reads.
 /// `definitions`, keyed by builder names, under the printed names. An entry
 /// for a name the output gives to another variable is dropped.
 fn surface_definitions(
@@ -1153,6 +1149,10 @@ fn surface_definitions(
         .collect()
 }
 
+/// Attach definition-scoped type evidence (#1503) to the recovered
+/// variables: whether each variable's assignments in the final body agree on
+/// a type, and why not when they conflict. Normalize owns the analysis; this
+/// only carries its answer onto the variables an agent reads.
 fn attach_definition_type_evidence(
     hir: &fission_midend_core::ir::HirFunction,
     variables: &mut [crate::render::RecoveredVariable],

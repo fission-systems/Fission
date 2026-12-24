@@ -30,11 +30,11 @@ fn the_switch_is_on_the_table_index_not_on_the_loaded_target() {
     // `cmp edi, 3; ja default; jmp [table + rdi*8]` -- four slots.
     let code = decompile("0x1002030");
     assert!(
-        code.contains("switch (param_1)"),
+        code.contains("switch (a1)"),
         "the selector must be the argument that indexes the table:\n{code}"
     );
     // A selector that is a variable nothing assigns reads garbage.
-    assert!(!code.contains("switch (xVar"), "{code}");
+    assert!(!code.contains("switch (v"), "{code}");
 }
 
 /// Position-independent code stores the table as offsets from its own base, so
@@ -52,7 +52,11 @@ fn a_relative_table_switches_on_the_index_with_slot_numbers() {
         .and_then(|rest| rest.strip_suffix(") {"))
         .unwrap_or_else(|| panic!("no switch recovered:\n{code}"));
     assert!(
-        code.contains(&format!("{selector} = rdi - 43;")),
+        unassigned_locals(&code).len() == 1
+            && code.contains(&format!(
+                "{selector} = {} - 43;",
+                unassigned_locals(&code)[0]
+            )),
         "the selector must be the index `c - 43`:\n{code}"
     );
     // Slot 1 is ',' (22), slot 5 is '0' (66).
@@ -60,6 +64,29 @@ fn a_relative_table_switches_on_the_index_with_slot_numbers() {
     assert!(code.contains("case 5:\n            return 66;"), "{code}");
     // The table load is the dispatch, not a value the switch reads.
     assert!(!code.contains("8192"), "{code}");
+}
+
+/// Locals the function declares and never assigns. A read of one is a read of
+/// nothing, which is how a leaked register or stack pointer prints.
+fn unassigned_locals(code: &str) -> Vec<&str> {
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    lines
+        .iter()
+        .filter_map(|line| line.strip_suffix(';')?.rsplit_once(' '))
+        .filter(|(declared_type, name)| {
+            *declared_type != "return"
+                && !declared_type.contains('=')
+                && name
+                    .strip_prefix('v')
+                    .is_some_and(|index| index.parse::<u32>().is_ok())
+        })
+        .map(|(_, name)| name)
+        .filter(|name| {
+            !lines
+                .iter()
+                .any(|line| line.starts_with(&format!("{name} ")) && line.contains("= "))
+        })
+        .collect()
 }
 
 /// The text of the `switch` in `code`: its selector and each `case` label with
@@ -104,9 +131,9 @@ fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
     let code = decompile_fixture(fixture, "0x140001000");
     let (selector, cases) = switch_selector_and_cases(&code);
     assert!(
-        selector == "param_1"
-            || (selector.starts_with("local_")
-                && code.contains(&format!("{selector} = (unsigned long long)(uint)param_1;"))),
+        selector == "a1"
+            || (selector.starts_with('v')
+                && code.contains(&format!("{selector} = (unsigned long long)(uint)a1;"))),
         "the selector must be the argument index or its widening local:\n{code}"
     );
     for (slot, value) in [
@@ -127,31 +154,29 @@ fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
     let code = decompile_fixture(fixture, "0x140001090");
     let (selector, cases) = switch_selector_and_cases(&code);
     assert!(
-        selector.starts_with("local_") && code.contains(&format!("{selector} = ")),
+        code.contains(&format!("{selector} = (unsigned long long)(uint)")),
         "the selector must be the index local:\n{code}"
     );
     let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["0", "1", "2", "3", "4", "6"], "{code}");
-    assert_eq!(cases[0].1, "param_2 + 1", "{code}");
-    assert_eq!(cases[2].1, "param_2 - 3", "{code}");
-    assert_eq!(cases[5].1, "0 - param_2", "{code}");
+    assert_eq!(cases[0].1, "a2 + 1", "{code}");
+    assert_eq!(cases[2].1, "a2 - 3", "{code}");
+    assert_eq!(cases[5].1, "0 - a2", "{code}");
 
     // `swc`: `switch (x & 7)`, `r = 1, 4, 9, 16, 25, _, 49`.
     let code = decompile_fixture(fixture, "0x140001140");
     let (selector, cases) = switch_selector_and_cases(&code);
     assert!(
-        selector.starts_with("local_") && code.contains(&format!("{selector} = ")),
+        code.contains(&format!("{selector} = (unsigned long long)(uint)")),
         "the selector must be the index local:\n{code}"
     );
     let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["0", "1", "2", "3", "4", "6"], "{code}");
     // Slot 0 assigns 1, slot 6 assigns 49.
-    assert!(code.contains("case 0:\n            local_8 = 1;"), "{code}");
-    assert!(
-        code.contains("case 6:\n            local_8 = 49;"),
-        "{code}"
-    );
-    assert!(!code.contains("rsp"), "{code}");
+    assert!(code.contains("case 0:\n            v2 = 1;"), "{code}");
+    assert!(code.contains("case 6:\n            v2 = 49;"), "{code}");
+    // A read through `rsp`, which nothing assigns, would print as one.
+    assert!(unassigned_locals(&code).is_empty(), "{code}");
 }
 
 /// A dispatch block that reloads the index from its frame slot (`mov rax,
@@ -169,21 +194,26 @@ fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
     // See `x64_pe_stack_reload_store_switch.c`.
     let code = decompile_fixture("x64_pe_stack_reload_store_switch.pe", "0x140001000");
     assert!(
-        !code.contains("rsp"),
+        unassigned_locals(&code).is_empty(),
         "no read through an unassigned rsp:\n{code}"
     );
-    assert!(
-        !code.contains("switch (local_"),
+    // The slot is the variable the block writes 0x1234 to.
+    let slot = code
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" = 4660;"))
+        .unwrap_or_else(|| panic!("the slot store is kept:\n{code}"));
+    let (selector, cases) = switch_selector_and_cases(&code);
+    assert_ne!(
+        selector, slot,
         "the slot was rewritten after the reload:\n{code}"
     );
-    let (selector, cases) = switch_selector_and_cases(&code);
     // The selector is the value the reload read, captured before the store
-    // (`xVarN = local_N; local_N = 4660;`), not the computed jump target.
+    // (`selector = slot; slot = 4660;`), not the computed jump target.
     let capture = code
-        .find(&format!("{selector} = local_"))
+        .find(&format!("{selector} = {slot};"))
         .unwrap_or_else(|| panic!("the selector must be the reloaded index:\n{code}"));
     let store = code
-        .find("= 4660;")
+        .find(&format!("{slot} = 4660;"))
         .unwrap_or_else(|| panic!("the slot store is kept:\n{code}"));
     assert!(
         capture < store,
