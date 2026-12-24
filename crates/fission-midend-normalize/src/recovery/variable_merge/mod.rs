@@ -5,6 +5,7 @@ mod by_name;
 mod copy_aliases;
 mod copy_barriers;
 mod copy_conflicts;
+mod interference;
 mod join_copies;
 mod live_ranges;
 mod merge_eligibility;
@@ -130,9 +131,23 @@ fn merge_variables(func: &mut PreHirFunction) -> bool {
     // then changed and the other side is read, the names carry distinct live
     // values and must not be globally renamed into one storage identity.
     copy_merge_blocked_pairs.extend(collect_copy_merge_conflicts(&func.body, &direct_copies));
+    // The same question for the whole body, and for every pair that joining two
+    // groups of copies would put together, not only from a copy onwards.
+    copy_merge_blocked_pairs.extend(interference::collect_interfering_pairs(
+        &func.body,
+        &direct_copies,
+        &func.locals,
+    ));
+    let declared: HashSet<String> = func
+        .locals
+        .iter()
+        .filter(|binding| binding.initializer.is_some())
+        .map(|binding| binding.name.clone())
+        .collect();
     let copy_aliases = transitive_copy_aliases(
         &direct_copies,
         &local_names,
+        &declared,
         &copy_merge_barriers,
         &copy_merge_blocked_pairs,
     );

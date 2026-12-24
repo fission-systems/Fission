@@ -71,9 +71,12 @@ pub(super) fn sorted_var_pair(a: &str, b: &str) -> (String, String) {
     }
 }
 
+/// The renames that put the names `direct_copies` joins into one variable each.
+/// `declared` names are declared with a value.
 pub(super) fn transitive_copy_aliases(
     direct_copies: &crate::HashSet<(String, String)>,
     local_names: &HashSet<String>,
+    declared: &HashSet<String>,
     copy_merge_barriers: &HashSet<String>,
     copy_merge_blocked_pairs: &HashSet<(String, String)>,
 ) -> HashMap<String, String> {
@@ -99,17 +102,36 @@ pub(super) fn transitive_copy_aliases(
     });
 
     let mut parent: HashMap<String, String> = HashMap::default();
+    let mut members: HashMap<String, Vec<String>> = HashMap::default();
     for (a, b) in eligible_copies {
         let ra = root(&parent, a);
         let rb = root(&parent, b);
         if ra == rb {
             continue;
         }
-        let (keep, drop) = if name_priority(&ra) >= name_priority(&rb) {
+        // The merge puts every name of one group with every name of the other.
+        let group = |of: &String| members.get(of).cloned().unwrap_or(vec![of.clone()]);
+        let (left, mut right) = (group(&ra), group(&rb));
+        let apart = left.iter().any(|x| {
+            let blocked = |y: &String| copy_merge_blocked_pairs.contains(&sorted_var_pair(x, y));
+            right.iter().any(blocked)
+        });
+        if apart {
+            continue;
+        }
+        // A merge keeps one declaration, so a name declared with a value has
+        // to be the one that stays, and two of them cannot share it.
+        let rank = |of: &String| (declared.contains(of), name_priority(of));
+        if rank(&ra).0 && rank(&rb).0 {
+            continue;
+        }
+        right.extend(left);
+        let (keep, drop) = if rank(&ra) >= rank(&rb) {
             (ra, rb)
         } else {
             (rb, ra)
         };
+        members.insert(keep.clone(), right);
         parent.insert(drop, keep);
     }
 
