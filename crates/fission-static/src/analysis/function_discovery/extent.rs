@@ -266,9 +266,21 @@ fn named_no_return(cx: &WalkContext<'_>, target: u64) -> bool {
         cx.decodes
             .is_no_return_target(cx.binary, cx.frontend, target)
     } else {
-        // An import slot: its bytes are not code to look for a thunk in.
-        is_target_no_return(cx.binary, target)
+        // Outside executable code only what the loader declares an import is
+        // named: naming another address reads what a data slot holds now, and
+        // the program may write another pointer there.
+        declares_import(cx.binary, target) && is_target_no_return(cx.binary, target)
     }
+}
+
+/// Whether the loader declares `address` an import: a slot it fills with an
+/// imported address, or the stand-in it gives an external symbol of a
+/// relocatable object.
+fn declares_import(binary: &LoadedBinary, address: u64) -> bool {
+    binary.iat_symbols.contains_key(&address)
+        || binary
+            .function_at_exact(address)
+            .is_some_and(|function| function.is_import)
 }
 
 /// The state of one walk.
@@ -458,25 +470,30 @@ impl<'a> Walker<'a> {
             .is_some_and(|decoded| is_resumable_trap(&decoded.mnemonic))
     }
 
-    /// Whether a path stopping short of `address` leaves nothing unexplained:
-    /// a firm start, code the walk read, a literal, padding, zero fill or no
-    /// instruction at all is there. An inferred start is not enough: it may be
-    /// where the path resumes.
-    fn nothing_follows(&self, address: u64) -> bool {
-        match self.wall_at(address) {
-            Some(Wall::Firm) => true,
-            Some(Wall::Inferred) => false,
-            None => {
-                self.instructions.contains_key(&address)
-                    || self.is_literal(address)
-                    || self.padding_length(address, self.isa.nops).is_some()
-                    // Zero all through: an instruction may begin with a zero byte.
-                    || self.decode(address).is_none_or(|instruction| {
-                        (address..address + u64::from(instruction.length))
-                            .all(|at| self.is_zero(at))
-                    })
+    /// Whether a path stopping short of `from` leaves nothing unexplained.
+    /// Past any padding there is a firm start, code the walk read, a literal,
+    /// zero fill or no instruction at all, or the padding ran up to a function
+    /// boundary. A scan-inferred start explains nothing: it may be where the
+    /// path resumes.
+    fn nothing_follows(&self, from: u64) -> bool {
+        let mut at = from;
+        loop {
+            if matches!(self.wall_at(at), Some(Wall::Firm))
+                || self.instructions.contains_key(&at)
+                || self.is_literal(at)
+            {
+                return true;
+            }
+            match self.padding_length(at, self.isa.nops) {
+                Some(length) => at += length,
+                None => break,
             }
         }
+        (at > from && at % self.isa.function_alignment == 0)
+            // Zero all through: an instruction may begin with a zero byte.
+            || self.decode(at).is_none_or(|instruction| {
+                (at..at + u64::from(instruction.length)).all(|at| self.is_zero(at))
+            })
     }
 
     /// Whether only padding and zero bytes lie between `from` and a literal.

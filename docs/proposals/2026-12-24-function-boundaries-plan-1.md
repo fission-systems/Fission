@@ -24,7 +24,7 @@
 
 ## Review Focus
 
-1. A function ending in a trap right before an unlisted function: with `ud2` (or `ud0`, `ud1`, `udf`) the size stops at the trap. `int3`, `hlt` and `brk` can resume, so the size stops there only when padding, a firm start, code the walk reads or nothing follows, and is unknown otherwise (Task 1).
+1. A function ending in a trap right before an unlisted function: with `ud2` (or `ud0`, `ud1`, `udf`) the size stops at the trap. `int3`, `hlt` and `brk` can resume, so the size stops there only when, past any padding, there is a firm start, code the walk reads, a literal, zero fill or nothing, or the padding reaches a function boundary, and is unknown otherwise (Task 1).
 2. A call that never returns, then padding, then an unlisted function: unknown size or an end at the call, never one covering both (Tasks 1, 2).
 3. A switch whose table is not resolved: unknown size (Task 3).
 4. A delay-slot ISA (MIPS, SPARC): no size published (Task 4).
@@ -87,7 +87,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 |---|---|
 | no decode, rejected mnemonic, outside executable ranges | `DecodeFailure` |
 | trap (`ud0`, `ud1`, `ud2`, `udf`) | path ends, not a return. The trap flag wins over the decoded flow kind (SLEIGH spells `hlt` as a jump and `int3` as a return) |
-| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when the next instruction is padding (`nop`, `int3`, or one whose bytes are all zero), a firm start, code another path reads or a literal (ISAs with literal pools), or there is none; else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`). A scan-inferred start there is `TrapMayResume` whatever its bytes: it may be where the trap resumes |
+| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when what lies past the whole padding run (`nop`, `int3`) is a firm start, code another path reads, a literal (ISAs with literal pools), zero fill or no instruction, or when a non-empty run ends on a function alignment boundary; else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`, `int3; nop; ret`). A scan-inferred start explains nothing: it may be where the trap resumes |
 | return | path ends; `may_return` |
 | call to the next instruction | plain fall-through, not recorded |
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
@@ -149,7 +149,7 @@ Predication (ARM only) has two forms. A condition field: lift that one instructi
 - Consumes: `walk_extent`, `DecodeCache::is_no_return_target(binary, frontend, target)`, `targets::is_target_no_return(binary, target)`.
 - Produces: `pub(super) fn compute_extents(cx: &WalkContext<'_>, entries: &[u64]) -> BTreeMap<u64, Walk>`
 
-A tail call to a non-returning target is not a return. Seed `no_return` with call targets either predicate accepts. Walk all entries in parallel; add every entry whose walk is not `may_return`; walk again the entries that call a new member; repeat until nothing is added. Merge results in address order.
+A tail call to a non-returning target is not a return. Seed `no_return` with call targets either predicate accepts; outside executable code, ask by name only about an address the loader declares an import (an `iat_symbols` slot, or a relocatable object's external symbol), never about another data slot. Walk all entries in parallel; add every entry whose walk is not `may_return`; walk again the entries that call a new member; repeat until nothing is added. Merge results in address order.
 
 - [ ] **Step 1: Write the failing tests.**
   - `a_call_to_an_endless_function_ends_the_caller`: 0: `e8 0b 00 00 00`; 5: `11 11 11`; 16: `eb fe`; entries and firm `[0, 16]`. Expected: entry 0 `Closed{5}`, not `may_return`; entry 16 not `may_return`.

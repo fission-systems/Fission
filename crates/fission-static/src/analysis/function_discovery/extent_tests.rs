@@ -22,7 +22,12 @@ fn with_context<R>(
     run: impl FnOnce(&WalkContext<'_>, u64) -> R,
 ) -> R {
     let _guard = sleigh_runtime_discovery_lock();
-    let text = binary.sections[0].virtual_address;
+    let text = binary
+        .sections
+        .iter()
+        .find(|section| section.is_executable)
+        .expect("executable section")
+        .virtual_address;
     let rebase = |offsets: &[u64]| {
         offsets
             .iter()
@@ -113,6 +118,94 @@ fn section(virtual_address: u64, size: u64) -> SectionInfo {
         is_readable: true,
         is_writable: false,
     }
+}
+
+/// [`x86_binary`] with a writable, non-executable `.data` one page past
+/// `.text`, holding `data` at its start.
+fn x86_binary_with_data(code: &[(usize, &[u8])], data: &[u8]) -> LoadedBinary {
+    let mut bytes = vec![0xcc; 0x1000];
+    for &(offset, code) in code {
+        bytes[offset..offset + code.len()].copy_from_slice(code);
+    }
+    bytes.extend_from_slice(data);
+    bytes.resize(0x2000, 0);
+    LoadedBinaryBuilder::new("unit.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("PE")
+        .image_base(0x40_0000)
+        .entry_point(0x40_1000)
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .add_section(section(0x40_1000, 0x1000))
+        .add_section(SectionInfo {
+            name: ".data".to_string(),
+            virtual_address: 0x40_2000,
+            virtual_size: 0x1000,
+            file_offset: 0x1000,
+            file_size: 0x1000,
+            is_executable: false,
+            is_readable: true,
+            is_writable: true,
+        })
+        .build()
+        .expect("synthetic binary")
+}
+
+/// A relocatable ELF x86-64 object whose `.text` is `call abort; ret`, with
+/// `abort` undefined.
+fn elf_object_calling_abort() -> LoadedBinary {
+    const CODE: &[u8] = &[0xe8, 0x00, 0x00, 0x00, 0x00, 0xc3];
+    const SECTION_NAMES: &[u8] = b"\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0";
+    // At the call's displacement: R_X86_64_PLT32 against symbol 1, addend -4.
+    let relocation: Vec<u8> = [1u64, (1 << 32) | 4, -4i64 as u64]
+        .iter()
+        .flat_map(|field| field.to_le_bytes())
+        .collect();
+    // The null symbol, then `abort`: global, untyped, undefined.
+    let mut symbols = [0u8; 48];
+    symbols[24..28].copy_from_slice(&1u32.to_le_bytes());
+    symbols[28] = 0x10;
+    // sh_name, sh_type, sh_flags, sh_link, sh_info, sh_entsize, contents
+    let sections: [(u32, u32, u64, u32, u32, u64, &[u8]); 5] = [
+        (1, 1, 0x6, 0, 0, 0, CODE),
+        (7, 4, 0, 3, 1, 24, &relocation),
+        (18, 2, 0, 4, 1, 24, &symbols),
+        (26, 3, 0, 0, 0, 0, b"\0abort\0"),
+        (34, 3, 0, 0, 0, 0, SECTION_NAMES),
+    ];
+
+    let mut bytes = vec![0u8; 64];
+    let mut headers = vec![0u8; 64];
+    for (name, kind, flags, link, info, entry_size, contents) in sections {
+        bytes.resize(bytes.len().next_multiple_of(8), 0);
+        let offset = bytes.len() as u64;
+        bytes.extend_from_slice(contents);
+        headers.extend_from_slice(&name.to_le_bytes());
+        headers.extend_from_slice(&kind.to_le_bytes());
+        // sh_flags, sh_addr, sh_offset, sh_size
+        for field in [flags, 0, offset, contents.len() as u64] {
+            headers.extend_from_slice(&field.to_le_bytes());
+        }
+        headers.extend_from_slice(&link.to_le_bytes());
+        headers.extend_from_slice(&info.to_le_bytes());
+        // sh_addralign, sh_entsize
+        for field in [1, entry_size] {
+            headers.extend_from_slice(&u64::to_le_bytes(field));
+        }
+    }
+    bytes.resize(bytes.len().next_multiple_of(8), 0);
+    let section_headers = bytes.len() as u64;
+    bytes.extend_from_slice(&headers);
+
+    bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    bytes[16..18].copy_from_slice(&1u16.to_le_bytes()); // e_type: ET_REL
+    bytes[18..20].copy_from_slice(&62u16.to_le_bytes()); // e_machine: x86-64
+    bytes[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
+    bytes[40..48].copy_from_slice(&section_headers.to_le_bytes()); // e_shoff
+    bytes[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+    bytes[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+    bytes[60..62].copy_from_slice(&6u16.to_le_bytes()); // e_shnum
+    bytes[62..64].copy_from_slice(&5u16.to_le_bytes()); // e_shstrndx
+    LoadedBinary::from_bytes(bytes, "extent-object.o".to_string()).expect("relocatable object")
 }
 
 /// An ARMv8-A image holding `code`, entered in Thumb state when `thumb`.
@@ -659,6 +752,12 @@ fn a_trap_that_can_resume_closes_when_nothing_follows() {
     let walk = walk_of(&[(0, &[0xf4]), (1, &[0x90; 15]), (16, &[0xc3])], &[], &[]);
     assert!(!walk.may_return);
     closes(walk, 1, "nop padding");
+    // The same, where a scan saw the next function start.
+    closes(
+        walk_of(&[(0, &[0xf4]), (1, &[0x90; 15]), (16, &[0xc3])], &[], &[16]),
+        1,
+        "nop padding up to an inferred start",
+    );
     closes(
         walk_of(&[(0, &[0xf4, 0xc3])], &[1], &[]),
         1,
@@ -676,6 +775,36 @@ fn a_trap_that_can_resume_closes_when_nothing_follows() {
     closes(walk, 1, "the end of the section");
     let walk = walk_text(&aarch64_binary(&[0xd420_0000, 0]), &[], &[], &[]);
     closes(walk, 4, "a zero word");
+}
+
+/// Padding after a resumable trap explains nothing by itself: what lies past
+/// the whole run has to.
+#[test]
+fn code_past_padding_after_a_resumable_trap_is_open() {
+    let mut aligned_trap = [0x90; 17];
+    aligned_trap[15] = 0xcc;
+    aligned_trap[16] = 0xc3;
+    let cases: [&[u8]; 4] = [
+        &[0xcc, 0x90, 0xc3],       // int3; nop; ret
+        &[0xcc, 0xcc, 0xc3],       // int3; int3; ret
+        &[0xf4, 0x90, 0x90, 0xc3], // hlt; nop; nop; ret
+        // 15 nops; int3; 16: ret -- on a boundary, but with no padding
+        &aligned_trap,
+    ];
+    let extents = cases.map(|code| walk_of(&[(0, code)], &[], &[]).extent);
+    assert_eq!(extents, [Extent::Open(OpenReason::TrapMayResume); 4]);
+}
+
+#[test]
+fn a_callee_with_a_nop_after_its_trap_does_not_cut_the_caller() {
+    // call 16; ret -- 16: int3; nop; ret
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xcc, 0x90, 0xc3]),
+    ]);
+    let walks = compute_text(&binary, &[0, 16], &[]);
+    assert_eq!(walks[&0].extent, closed(6));
+    assert!(walks[&0].may_return);
 }
 
 /// Code cannot fall into data: a call just before a literal pool did not
@@ -791,12 +920,11 @@ fn a_call_that_does_not_return_before_padding_ends_at_the_call() {
 /// A call through an import slot is matched by the slot's name.
 #[test]
 fn a_call_to_an_import_that_does_not_return_ends_the_caller() {
-    // call [rip+0xfa]; ret -- the slot is at 256
-    let mut binary = x86_binary(&[(0, &[0xff, 0x15, 0xfa, 0x00, 0x00, 0x00, 0xc3])]);
-    let slot = binary.sections[0].virtual_address + 256;
+    // call [rip+0xffa]; ret -- the slot is at 4096, in .data
+    let mut binary = x86_binary_with_data(&[(0, &[0xff, 0x15, 0xfa, 0x0f, 0x00, 0x00, 0xc3])], &[]);
     binary
         .iat_symbols
-        .insert(slot, "KERNEL32.dll!ExitProcess".to_string());
+        .insert(0x40_2000, "KERNEL32.dll!ExitProcess".to_string());
     let walks = compute_text(&binary, &[0], &[]);
     assert_eq!(walks[&0].extent, closed(6));
     assert!(!walks[&0].may_return);
@@ -805,18 +933,57 @@ fn a_call_to_an_import_that_does_not_return_ends_the_caller() {
 /// No entry is listed for the thunk, so only what it jumps to says.
 #[test]
 fn a_call_to_a_thunk_of_an_import_that_does_not_return_ends_the_caller() {
-    // call 16; ret -- 16: jmp [rip+0xea], whose slot is at 256
-    let mut binary = x86_binary(&[
+    // call 16; ret -- 16: jmp [rip+0xfea], whose slot is at 4096, in .data
+    let code: &[(usize, &[u8])] = &[
         (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
-        (16, &[0xff, 0x25, 0xea, 0x00, 0x00, 0x00]),
-    ]);
-    let slot = binary.sections[0].virtual_address + 256;
+        (16, &[0xff, 0x25, 0xea, 0x0f, 0x00, 0x00]),
+    ];
+    let mut binary = x86_binary_with_data(code, &[]);
     binary
         .iat_symbols
-        .insert(slot, "KERNEL32.dll!ExitProcess".to_string());
+        .insert(0x40_2000, "KERNEL32.dll!ExitProcess".to_string());
     let walks = compute_text(&binary, &[0], &[]);
     assert_eq!(walks[&0].extent, closed(5));
     assert!(!walks[&0].may_return);
+}
+
+/// A relocatable object has no import slots: the loader gives its external
+/// symbol a stand-in address and lists it as an import there.
+#[test]
+fn a_call_to_an_external_of_a_relocatable_object_is_matched_by_name() {
+    let binary = elf_object_calling_abort();
+    let external = binary
+        .functions
+        .iter()
+        .find(|function| function.name == "abort")
+        .expect("abort");
+    assert!(external.is_import);
+    assert!(!binary.iat_symbols.contains_key(&external.address));
+    let walks = compute_text(&binary, &[0], &[]);
+    assert_eq!(walks[&0].extent, closed(5));
+    assert!(!walks[&0].may_return);
+}
+
+/// What a data slot holds now says nothing about what a call through it
+/// reaches later.
+#[test]
+fn a_call_through_a_data_slot_keeps_the_fall_through() {
+    // call [rip+0xffa]; ret -- the slot is at 4096, in .data
+    let code: &[(usize, &[u8])] = &[(0, &[0xff, 0x15, 0xfa, 0x0f, 0x00, 0x00, 0xc3])];
+
+    // It holds the address of `abort`.
+    let mut pointer = x86_binary_with_data(code, &0x40_1100_u64.to_le_bytes());
+    pointer
+        .global_symbols
+        .insert(0x40_1100, "abort".to_string());
+    // A relocation there names `abort`.
+    let mut relocation = x86_binary_with_data(code, &[]);
+    relocation
+        .relocation_symbols
+        .insert(0x40_2000, "abort".to_string());
+
+    let extents = [pointer, relocation].map(|binary| compute_text(&binary, &[0], &[])[&0].extent);
+    assert_eq!(extents, [closed(7); 2]);
 }
 
 /// A scan-inferred start may be where an `int3` resumes, so it must not end
