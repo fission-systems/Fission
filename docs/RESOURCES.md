@@ -32,7 +32,7 @@ The Ghidra data (`ghidra-data/`, the `.opinion` files, no-return lists and DLL h
 |------|------|------|
 | `source/` | 491M | **Gitignored.** Raw upstream inputs (GDT archives, Ghidra exports) kept only to rebuild the packed artifacts above. |
 
-Directory names are resolved in one place — [`crates/fission-core/src/core/resource_layout.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_layout.rs) — so moving a subtree is one edit, not a grep.
+Directory names are resolved in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs).
 
 ## Conventions
 
