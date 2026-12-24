@@ -1190,8 +1190,8 @@ fn a_target_loaded_from_two_registers_is_open() {
     assert_eq!(walk.extent, UNRESOLVED);
 }
 
-/// A target stored and loaded again is not followed back to its table, so only
-/// what lies after the jump can say that it left the function.
+/// A target stored and loaded again is not followed back to its table: that it
+/// comes from the frame is what says it may be a label.
 #[test]
 fn a_spilled_computed_goto_is_open() {
     // mov rbp, rsp; mov rax, [rdi*8 + 0x402000]; mov [rbp-8], rax;
@@ -1200,6 +1200,15 @@ fn a_spilled_computed_goto_is_open() {
         0x48, 0x89, 0xe5, 0x48, 0x8b, 0x04, 0xfd, 0x00, 0x20, 0x40, 0x00, 0x48, 0x89, 0x45, 0xf8,
         0x48, 0x8b, 0x45, 0xf8, 0xff, 0xe0, 0xc3, 0xc3,
     ]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
+/// A target that neither a table nor the stack explains makes a tail call only
+/// where nothing can follow the jump: it may be a label kept elsewhere.
+#[test]
+fn a_tail_call_before_unexplained_code_is_open() {
+    // jmp rax; ret
+    let walk = compute_of(&[0xff, 0xe0, 0xc3]);
     assert_eq!(walk.extent, UNRESOLVED);
 }
 
@@ -1435,6 +1444,16 @@ fn a_target_loaded_from_two_registers_is_open_on_powerpc() {
     // lwzx r9, r3, r4; mtctr r9; bctr
     let walk = compute_first(&powerpc_binary(&[0x7d23_202e, 0x7d29_03a6, 0x4e80_0420]));
     assert_eq!(walk.extent, UNRESOLVED);
+}
+
+/// Thumb's frame register is not one the namer lists for ARM; its definition
+/// leads to the stack pointer all the same.
+#[test]
+fn a_target_loaded_through_a_thumb_frame_register_is_open() {
+    // add r7, sp, #0; ldr r3, [r7, #4]; mov pc, r3 -- 6, a firm start: bx lr
+    let code = [0x00, 0xaf, 0x7b, 0x68, 0x9f, 0x46, 0x70, 0x47];
+    let walks = compute_text(&arm_binary(&code, true), &[0, 6], &[]);
+    assert_eq!(walks[&0].extent, UNRESOLVED);
 }
 
 #[test]

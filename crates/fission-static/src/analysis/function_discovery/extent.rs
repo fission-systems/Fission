@@ -196,7 +196,8 @@ pub(super) fn walk_extent(
         walker.open(OpenReason::TrapMayResume);
     }
     // So does an indirect jump taken for a tail call: it may be a jump within
-    // the function whose target was not followed (one reloaded from the stack).
+    // the function whose target was not followed (a label kept in a global or
+    // an object and read back).
     if walker
         .after_tail_call
         .iter()
