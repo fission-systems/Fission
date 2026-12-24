@@ -149,6 +149,8 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
   `return_type` (the signature's return type, as printed),
   `engine_used`, `fell_back` and `fallback_reason`. A failed item carries an `error` string and
   `fell_back: true`; do not read its `code` as a result.
+  The MCP `decompile` tool leaves `variables` and `line_mappings` out unless
+  the call passes `details: true`.
 - `--timeout-ms` sets a per-call time limit. A function that hits it is reported as
   a timeout; retry that address alone with a larger value.
 - For scripted or agent use, add `--no-stats` (alias `--brief`) to omit the large

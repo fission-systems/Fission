@@ -40,7 +40,11 @@ impl ToolRunner for Echo {
         }
     }
 
-    fn dropped_item_fields(&self, _tool: &str) -> &'static [&'static str] {
+    fn dropped_item_fields(
+        &self,
+        _tool: &str,
+        _arguments: &Map<String, Value>,
+    ) -> &'static [&'static str] {
         &["noise"]
     }
 }
