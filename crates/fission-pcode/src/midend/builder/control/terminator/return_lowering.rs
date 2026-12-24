@@ -140,13 +140,16 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
         // The caller may replace the entire incoming edge with a return.
-        // Recovering its value does not account for effects in the destination.
+        // Recovering its value does not account for effects in the destination:
+        // a store, a call, or an ordered user operation (a barrier, an
+        // `UNLOCK`), which keeps the registers but must still be performed.
         if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return
             || self
                 .last_call_barrier(return_block, return_term_idx)
                 .is_some()
             || return_block.ops[..return_term_idx].iter().any(|op| {
                 op.opcode == PcodeOpcode::Store
+                    || self.is_ordered_userop(op)
                     || op
                         .output
                         .as_ref()

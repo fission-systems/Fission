@@ -562,3 +562,189 @@ fn an_ordered_user_operation_writing_the_return_register_is_performed_once() {
         "{code}"
     );
 }
+
+/// A RAM code address, as the lifter spells a branch target.
+fn ram(offset: u64) -> Varnode {
+    Varnode {
+        space_id: 3,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+/// Where block `index` of [`render_blocks`] starts.
+fn block_at(index: u32) -> u64 {
+    BASE + u64::from(index) * 0x100
+}
+
+/// `blocks` of successors and ops, one instruction per op, rendered with the
+/// userop table `userops` classed as the decompiler classes it.
+fn render_blocks(
+    abi: CallingConvention,
+    language: &str,
+    userops: &[(u32, &str)],
+    blocks: Vec<(Vec<u32>, Vec<Op>)>,
+) -> String {
+    let mut seq = 0;
+    let blocks = blocks
+        .into_iter()
+        .zip(0u32..)
+        .map(|((successors, body), index)| PcodeBasicBlock {
+            index,
+            start_address: block_at(index),
+            successors,
+            ops: body
+                .into_iter()
+                .zip(0u32..)
+                .map(|((opcode, output, inputs), at)| {
+                    seq += 1;
+                    PcodeOp {
+                        seq_num: seq - 1,
+                        opcode,
+                        address: block_at(index) + u64::from(at) * 4,
+                        output,
+                        inputs,
+                        asm_mnemonic: None,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    let func = PcodeFunction { blocks };
+    let mut options = preview_options_for(abi);
+    for &(index, name) in userops {
+        options.userops.insert(index, name.to_string());
+    }
+    options.userop_classes =
+        fission_sleigh::runtime::userop_classes(language, &options.userops).into();
+    crate::midend::render_mechanical_preview(&func, "f", BASE, &options).expect("preview render")
+}
+
+/// Every `return` has a line containing `needle` on the way to it: one
+/// before it that is not inside a block already closed.
+#[track_caller]
+fn assert_before_every_return(code: &str, needle: &str) {
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    let returns: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].starts_with("return"))
+        .collect();
+    assert!(!returns.is_empty(), "no return:\n{code}");
+    for at in returns {
+        let mut closed = 0usize;
+        let found = lines[..at].iter().rev().any(|line| {
+            if closed == 0 && !line.starts_with("extern ") && line.contains(needle) {
+                return true;
+            }
+            for c in line.chars().rev() {
+                match c {
+                    '}' => closed += 1,
+                    '{' => closed = closed.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            false
+        });
+        assert!(
+            found,
+            "no `{needle}` before the return on line {at}:\n{code}"
+        );
+    }
+}
+
+/// An if/else whose arms store and set the return value, joining at a block
+/// that runs an ordered operation and returns: the operation is on the way to
+/// every return, not replaced with the edge into its block.
+#[test]
+fn an_ordered_user_operation_in_a_shared_return_block_is_on_every_path() {
+    for (name, output, args) in aarch64_ordered() {
+        let zero = uniq(0x500, 1);
+        let arm = |value: i64, offset: i64| {
+            vec![
+                add(uniq(0x508, 8), x(0), cst(offset, 8)),
+                store(uniq(0x508, 8), cst(value + 16, 4)),
+                copy(x(0), value),
+                (PcodeOpcode::Branch, None, vec![ram(block_at(3))]),
+            ]
+        };
+        let code = render_blocks(
+            CallingConvention::AArch64,
+            AARCH64,
+            &[(9, name)],
+            vec![
+                (
+                    vec![2, 1],
+                    vec![
+                        (
+                            PcodeOpcode::IntEqual,
+                            Some(zero.clone()),
+                            vec![x(1), cst(0, 8)],
+                        ),
+                        (PcodeOpcode::CBranch, None, vec![ram(block_at(2)), zero]),
+                    ],
+                ),
+                (vec![3], arm(1, 0)),
+                (vec![3], arm(2, 4)),
+                (
+                    vec![],
+                    vec![
+                        userop(9, output, args),
+                        (PcodeOpcode::Return, None, vec![reg(0x40f0, 8)]),
+                    ],
+                ),
+            ],
+        );
+        assert_before_every_return(&code, &format!("{name}("));
+    }
+}
+
+/// `lock cmpxchg [rdi], edx`, whose two ends meet at the `UNLOCK` in the
+/// block that returns: what is returned is the value compared with (`mov eax,
+/// esi` before it), or the flag (`sete al; movzx eax, al` after it).
+#[test]
+fn a_locked_compare_exchange_is_unlocked_on_every_path() {
+    let old = || uniq(0x200, 4);
+    let equal = || uniq(0x208, 1);
+    let zf = || reg(0x206, 1);
+    let zext = |output: Varnode, input: Varnode| (PcodeOpcode::IntZExt, Some(output), vec![input]);
+    for flag in [false, true] {
+        let entry = vec![
+            zext(reg(RAX, 8), reg(RSI, 4)),
+            userop(1, None, vec![]),
+            load(old(), reg(RDI, 8)),
+            (PcodeOpcode::IntEqual, Some(zf()), vec![reg(RAX, 4), old()]),
+            (PcodeOpcode::Copy, Some(equal()), vec![zf()]),
+            (PcodeOpcode::CBranch, None, vec![ram(block_at(2)), equal()]),
+        ];
+        let different = vec![
+            zext(reg(RAX, 8), old()),
+            (PcodeOpcode::Branch, None, vec![ram(block_at(3))]),
+        ];
+        let same = vec![store(reg(RDI, 8), reg(RDX, 4))];
+        let mut exit = vec![userop(2, None, vec![])];
+        if flag {
+            exit.push((PcodeOpcode::Copy, Some(reg(RAX, 1)), vec![zf()]));
+            exit.push(zext(reg(RAX, 4), reg(RAX, 1)));
+        }
+        exit.push((
+            PcodeOpcode::Load,
+            Some(uniq(0x100, 8)),
+            vec![cst(3, 8), reg(0x20, 8)],
+        ));
+        exit.push((PcodeOpcode::Return, None, vec![uniq(0x100, 8)]));
+        let code = render_blocks(
+            CallingConvention::SystemVAmd64,
+            X86_64,
+            &[(1, "LOCK"), (2, "UNLOCK")],
+            vec![
+                (vec![2, 1], entry),
+                (vec![3], different),
+                (vec![3], same),
+                (vec![], exit),
+            ],
+        );
+        assert_before_every_return(&code, "LOCK();");
+        assert_before_every_return(&code, "UNLOCK();");
+    }
+}
