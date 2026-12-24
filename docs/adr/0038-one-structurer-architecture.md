@@ -15,15 +15,17 @@ the roadmap below sets the order)
 ## What has landed
 
 The FCS module, its `StructuringHost` adapter, the `FISSION_FCS` hook (default
-off, default output unchanged), per-edge `return`, tail jumps, `switch` and
-decision 5 below.
+off, default output unchanged), per-edge `return`, tail jumps, `switch`,
+decision 5 below, and the global-storage condition fold, applied only to a body
+FCS nested.
 
 FCS was built on the branch of PR #2689, which also carries repairs to the
 default path: in the host builder (edge copies, selects at a merge, carriers,
 stale reads, the whole-register per-edge return and two branch-condition and
 return reads) and in `fission-midend-normalize` (keeping simultaneously live
-variables apart, the global-storage condition fold, return types, extended
-integers as address roots). **Those are not merged**; they stay in #2689. The
+variables apart, the global-storage condition fold on the default path, return
+types, extended integers as address roots). **Those are not merged**; they stay
+in #2689. The
 `verify` and FreshBench numbers in this ADR and in the FCS proposals were
 measured on that branch, with them, and are not results of the code in `main`.
 

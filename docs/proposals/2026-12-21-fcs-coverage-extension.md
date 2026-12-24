@@ -12,10 +12,12 @@ of section 1 leave out the planner's 12-block limit, which that ADR is about.
 
 **What is in `main`:** the structurer's stages for branches out of the function
 (section 1.1), per-edge `return` (stage 1) and `switch` (stage 2), behind
-`FISSION_FCS`. The default-path repairs recorded below (edge copies, selects at
-a merge, carriers, stale reads), and the fixes to the host builder and to
-`fission-midend-normalize` that the stage results name, are **not merged**: they
-are in PR #2689. Every number below was measured on that branch, with them.
+`FISSION_FCS`. The global-storage condition fold of section 1.1 is in `main`
+for a body FCS nested only. The default-path repairs recorded below (edge copies,
+selects at a merge, carriers, stale reads), and the other fixes to the host
+builder and to `fission-midend-normalize` that the stage results name, are **not
+merged**: they are in PR #2689. Every number below was measured on that branch,
+with them.
 
 ## 0. Why, and what "replace" has to mean
 
