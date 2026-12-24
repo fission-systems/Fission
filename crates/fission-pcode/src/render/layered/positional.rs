@@ -70,20 +70,24 @@ pub(crate) fn positional_surface(
             names.insert(binding.name.clone(), spelled);
         }
     }
+    let slot_names: HashSet<&str> = slots.iter().map(|(slot, _)| slot.as_str()).collect();
     for (slot, offset) in slots {
         if names.contains_key(slot) || bindings().any(|binding| binding.name == *slot) {
             continue;
         }
-        // Debug information renames a slot's binding and not the slot.
+        // Debug information renames a slot's binding and not the slot. A
+        // binding spelled like another slot belongs to that one, whatever
+        // offset it records: two slots must never share a printed name.
         let holder = bindings().find(|binding| {
-            matches!(
-                binding.origin,
-                Some(
-                    NirBindingOrigin::StackOffset(at)
-                        | NirBindingOrigin::HomeSlot(at)
-                        | NirBindingOrigin::OutgoingArgSlot(at)
-                ) if at == *offset
-            )
+            !slot_names.contains(binding.name.as_str())
+                && matches!(
+                    binding.origin,
+                    Some(
+                        NirBindingOrigin::StackOffset(at)
+                            | NirBindingOrigin::HomeSlot(at)
+                            | NirBindingOrigin::OutgoingArgSlot(at)
+                    ) if at == *offset
+                )
         });
         let spelled = match holder {
             Some(binding) => names.get(&binding.name).unwrap_or(&binding.name).clone(),

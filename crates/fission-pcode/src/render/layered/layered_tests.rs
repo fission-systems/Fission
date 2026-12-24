@@ -1210,3 +1210,35 @@ fn undefined_typedef_dependencies_are_not_declared() {
     );
     assert!(!rendered.contains("Missing"), "{rendered}");
 }
+
+#[test]
+fn distinct_stack_slots_are_printed_with_distinct_names() {
+    let slot_binding = |name: &str, offset: i64| NirBinding {
+        name: name.into(),
+        ty: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::StackOffset(offset)),
+        initializer: None,
+    };
+    // The builder's slot and binding names can disagree: the binding spelled
+    // like one slot records the offset of another. A binding whose name no
+    // slot has (debug information renamed it) still stands for its slot.
+    let hir = HirFunction {
+        name: "f".into(),
+        locals: vec![slot_binding("local_8", -8), slot_binding("count", -24)],
+        ..HirFunction::default()
+    };
+    let slots = [
+        ("local_8_2".to_string(), -8),
+        ("local_8".to_string(), -16),
+        ("local_18".to_string(), -24),
+    ];
+    let options = MlilPreviewOptions::default();
+    let mut prepared = prepare_print(&hir, &options);
+    let surface = positional_surface(&hir, &hir, &mut prepared, &[], &slots, &options, None);
+    assert_ne!(surface.names["local_8_2"], surface.names["local_8"]);
+    assert_eq!(surface.names["local_18"], surface.names["count"]);
+}
