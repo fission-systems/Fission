@@ -1,10 +1,12 @@
 use super::*;
 use crate::midend::builder::LoweringSite;
 use crate::midend::builder::join_web::JoinWebGraph;
-use fission_midend_core::ir::{SsaOpSite, SsaValueDefinition, SsaValueId};
+use crate::midend::support::{RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID};
+use fission_midend_core::ir::{SsaOpSite, SsaUseSite, SsaValueDefinition, SsaValueId};
 use std::collections::BTreeSet;
 
-/// The value flow of one function's scalar SSA through its phis.
+/// The value flow of one function's scalar SSA through its phis, and out of the
+/// blocks that compute it.
 #[derive(Debug)]
 pub(in crate::midend::builder) struct PhiFlow {
     /// The phis that take each value as an operand.
@@ -12,6 +14,117 @@ pub(in crate::midend::builder) struct PhiFlow {
     /// The values some operation reads, each with the size of the widest
     /// varnode it is read as part of.
     read: rustc_hash::FxHashMap<SsaValueId, u32>,
+    /// The registers that are read again, after the operation that read them,
+    /// to compute its value for another block.
+    recomputed: Vec<RecomputedRead>,
+}
+
+/// A register behind a value that has no statement of its own, a flag or an
+/// instruction's temporary, which a later block consumes: the consumer computes
+/// the value again and reads the register by name.
+#[derive(Debug)]
+struct RecomputedRead {
+    register: Varnode,
+    computed: SsaOpSite,
+    consumed: SsaOpSite,
+}
+
+/// Whether the value in `varnode` may be computed again where it is consumed,
+/// not read from a statement: a flag, which is one byte on every processor, or
+/// an instruction's own temporary.
+fn may_have_no_statement(varnode: &Varnode) -> bool {
+    is_unique_space_id(varnode.space_id)
+        || (is_register_space_id(varnode.space_id) && varnode.size == 1)
+}
+
+fn is_unique_space_id(space_id: u64) -> bool {
+    space_id == UNIQUE_SPACE_ID || space_id == RUST_SLEIGH_UNIQUE_SPACE_ID
+}
+
+/// The registers behind every value without a statement that is consumed
+/// outside the block that computes it.
+fn recomputed_reads(
+    pcode: &crate::pcode::PcodeFunction,
+    ssa: &fission_midend_core::ir::NirScalarSsa,
+) -> Vec<RecomputedRead> {
+    let operands: rustc_hash::FxHashMap<SsaValueId, Vec<SsaValueId>> = ssa
+        .phis
+        .values()
+        .flatten()
+        .map(|phi| {
+            let operands = phi.operands.iter().map(|operand| operand.value);
+            (phi.output, operands.collect())
+        })
+        .collect();
+    let op_at = |block: u32, op: u32| {
+        let block = pcode.blocks.get(block as usize)?;
+        block.ops.get(op as usize)
+    };
+    let mut found = Vec::new();
+    for (site, pieces) in &ssa.operation_inputs {
+        let input = op_at(site.block, site.op).and_then(|op| op.inputs.get(site.input as usize));
+        if !input.is_some_and(may_have_no_statement) {
+            continue;
+        }
+        let consumed = SsaOpSite {
+            block: site.block,
+            op: site.op,
+        };
+        let mut pending: Vec<SsaValueId> = pieces
+            .iter()
+            .map(|piece| piece.value)
+            .filter(|&value| {
+                ssa.value(value)
+                    .is_some_and(|value| match value.definition {
+                        SsaValueDefinition::Operation(at) => at.block != site.block,
+                        SsaValueDefinition::Phi { .. } => true,
+                        SsaValueDefinition::Input => false,
+                    })
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            let Some(definition) = ssa.value(value).map(|value| value.definition) else {
+                continue;
+            };
+            let computed = match definition {
+                SsaValueDefinition::Operation(computed) => computed,
+                SsaValueDefinition::Phi { .. } => {
+                    pending.extend(operands.get(&value).into_iter().flatten());
+                    continue;
+                }
+                SsaValueDefinition::Input => continue,
+            };
+            let Some(op) = op_at(computed.block, computed.op) else {
+                continue;
+            };
+            for (index, input) in (0u32..).zip(&op.inputs) {
+                if input.is_constant {
+                    continue;
+                }
+                if is_register_space_id(input.space_id) {
+                    found.push(RecomputedRead {
+                        register: input.clone(),
+                        computed,
+                        consumed,
+                    });
+                }
+                if may_have_no_statement(input) {
+                    let at = SsaUseSite {
+                        block: computed.block,
+                        op: computed.op,
+                        input: index,
+                    };
+                    let pieces = ssa.operation_inputs.get(&at).into_iter().flatten();
+                    pending.extend(pieces.map(|piece| piece.value));
+                }
+            }
+        }
+    }
+    found
 }
 
 impl PhiFlow {
@@ -26,7 +139,12 @@ impl PhiFlow {
             }
         }
         let read = widest_reads(pcode, ssa);
-        Self { consumers, read }
+        let recomputed = recomputed_reads(pcode, ssa);
+        Self {
+            consumers,
+            read,
+            recomputed,
+        }
     }
 
     /// `value` and the phis it flows into, through any number of phis.
@@ -118,7 +236,9 @@ impl<'a> PreviewBuilder<'a> {
     /// under, if claiming it is safe.
     ///
     /// The statement assigns the whole variable, so a write whose value is
-    /// read as part of a wider register (`al` of `eax`) gets no loop name.
+    /// read as part of a wider register (`al` of `eax`) gets no loop name. Nor
+    /// does one after which the previous value is computed again
+    /// (`previous_value_computed_again_after`).
     pub(in crate::midend::builder::materialize) fn loop_head_web_binding_name(
         &mut self,
         site: LoweringSite,
@@ -126,7 +246,9 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<String> {
         let LoweringSite { block_idx, op_idx } = site;
         let value = self.phi_fed_register_write(site, output)?;
-        if self.value_is_read_wider(value, output.size) {
+        if self.value_is_read_wider(value, output.size)
+            || self.previous_value_computed_again_after(site, output)
+        {
             return None;
         }
         let (head_phi, head) = self.read_loop_head_phi_fed_by(value, block_idx)?;
@@ -148,6 +270,63 @@ impl<'a> PreviewBuilder<'a> {
                     )
                 })
             })
+    }
+
+    /// Whether, after the write at `site`, something still computes a value
+    /// again from what the register held before it.
+    ///
+    /// A flag has no statement of its own, so a later block that reads it
+    /// computes it again from the names of the operands: `cmp ecx, esi; mov
+    /// ecx, edx; je`, then `jl` in the next block. With the loop variable's
+    /// name on the write, that block would compare the next value.
+    fn previous_value_computed_again_after(&self, site: LoweringSite, output: &Varnode) -> bool {
+        let write = (site.block_idx, site.op_idx);
+        let end = |varnode: &Varnode| varnode.offset + u64::from(varnode.size);
+        let place = |at: SsaOpSite| (at.block as usize, at.op as usize);
+        self.phi_flow().recomputed.iter().any(|read| {
+            let register = &read.register;
+            let (computed, consumed) = (place(read.computed), place(read.consumed));
+            register.space_id == output.space_id
+                && register.offset < end(output)
+                && output.offset < end(register)
+                && computed != write
+                && self.can_run_after(computed, write, None)
+                && self.can_run_after(write, consumed, Some(computed))
+        })
+    }
+
+    /// Whether the operation at `to` can run after the one at `from`, each a
+    /// (block, operation), without the one at `avoid` running in between.
+    fn can_run_after(
+        &self,
+        from: (usize, usize),
+        to: (usize, usize),
+        avoid: Option<(usize, usize)>,
+    ) -> bool {
+        // Whether running `block` from `start` up to `end` passes `avoid`.
+        let passes = |block: usize, start: usize, end: usize| {
+            avoid.is_some_and(|(at, op)| at == block && (start..end).contains(&op))
+        };
+        if from.0 == to.0 && from.1 < to.1 && !passes(from.0, from.1 + 1, to.1) {
+            return true;
+        }
+        if passes(from.0, from.1 + 1, usize::MAX) {
+            return false;
+        }
+        let mut pending = self.successors.get(from.0).cloned().unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        while let Some(block) = pending.pop() {
+            if !seen.insert(block) {
+                continue;
+            }
+            if block == to.0 && !passes(block, 0, to.1) {
+                return true;
+            }
+            if !passes(block, 0, usize::MAX) {
+                pending.extend(self.successors.get(block).into_iter().flatten());
+            }
+        }
+        false
     }
 
     /// The value a write gives a whole register, when a phi that some real
@@ -1199,6 +1378,183 @@ mod tests {
             !text.contains(&format!("{count} = dl;")),
             "one byte does not replace the variable:\n{text}"
         );
+    }
+
+    /// A count in `ecx`: `dec ecx` in one block, then `cmp ecx, esi; je` and,
+    /// in the next, `jl`, which computes the compare again. `ecx` takes `edx`
+    /// before the `je` or between the two branches.
+    fn compare_read_again_by_a_later_branch(
+        write_in_later_block: bool,
+        later_block_reads_flags: bool,
+    ) -> PcodeFunction {
+        let (ecx, edx, esi) = (0x04, 0x08, 0x18);
+        let flag = |offset: u64| Varnode {
+            size: 1,
+            ..reg(offset)
+        };
+        let (cf, zf, sf, of) = (flag(0x200), flag(0x206), flag(0x207), flag(0x20b));
+        let zero = Varnode::constant(0, 4);
+        let compare =
+            |opcode, output: &Varnode| op(opcode, Some(output.clone()), vec![reg(ecx), reg(esi)]);
+        let mut tested = vec![
+            compare(PcodeOpcode::IntLess, &cf),
+            compare(PcodeOpcode::IntSBorrow, &of),
+            compare(PcodeOpcode::IntSub, &uniq(0x940, 4)),
+            op(
+                PcodeOpcode::IntSLess,
+                Some(sf.clone()),
+                vec![uniq(0x940, 4), zero.clone()],
+            ),
+            op(
+                PcodeOpcode::IntEqual,
+                Some(zf.clone()),
+                vec![uniq(0x940, 4), zero],
+            ),
+        ];
+        let mut after = Vec::new();
+        let write = copy(reg(ecx), reg(edx));
+        if write_in_later_block {
+            after.push(write);
+        } else {
+            tested.push(write);
+        }
+        tested.push(branch_if(zf, to(6)));
+        if later_block_reads_flags {
+            after.push(op(
+                PcodeOpcode::IntNotEqual,
+                Some(uniq(0x950, 1)),
+                vec![sf, of],
+            ));
+        } else {
+            after.push(not_positive(uniq(0x950, 1), reg(edx)));
+        }
+        after.push(branch_if(uniq(0x950, 1), to(6)));
+
+        let mut blocks = loop_head_blocks();
+        blocks.truncate(1);
+        blocks[0].1[0].output = Some(reg(ecx));
+        blocks.extend([
+            (
+                vec![6, 2],
+                vec![
+                    not_positive(uniq(0x910, 1), reg(ecx)),
+                    branch_if(uniq(0x910, 1), to(6)),
+                ],
+            ),
+            // One way round goes from the `dec` to the latch, so that the
+            // count it writes is the loop's variable.
+            (
+                vec![5, 3],
+                vec![
+                    add(reg(ecx), reg(ecx), Varnode::constant(0xffff_ffff, 4)),
+                    not_positive(uniq(0x920, 1), reg(edx)),
+                    branch_if(uniq(0x920, 1), to(5)),
+                ],
+            ),
+            (vec![6, 4], tested),
+            (vec![6, 5], after),
+            (
+                vec![1],
+                vec![store(uniq(0x960, 4), Varnode::constant(1, 4)), jump(to(1))],
+            ),
+            (
+                Vec::new(),
+                vec![
+                    store(uniq(0x970, 4), reg(ecx)),
+                    op(PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)]),
+                ],
+            ),
+        ]);
+        let mut pcode = function(blocks);
+        // The flags are set by one instruction.
+        let address = pcode.blocks[3].ops[0].address;
+        for op in &mut pcode.blocks[3].ops[1..5] {
+            op.address = address;
+        }
+        pcode
+    }
+
+    /// The write of `ecx` in `compare_read_again_by_a_later_branch`.
+    fn ecx_write(write_in_later_block: bool) -> (usize, usize) {
+        if write_in_later_block { (4, 0) } else { (3, 5) }
+    }
+
+    /// The names the later branch reads, its block lowered in the given order,
+    /// with the count's name and the name the write of `ecx` assigns.
+    fn later_branch_reads(
+        pcode: &PcodeFunction,
+        options: &MlilPreviewOptions,
+        write: (usize, usize),
+        branch_first: bool,
+    ) -> (Vec<String>, String, String) {
+        let mut builder = PreviewBuilder::new_with_binary(pcode, options, None, None);
+        builder.run_incremental_heritage().expect("heritage");
+        builder.prime_call_result_bindings();
+        builder.prepare_ssa_emission();
+        assert!(builder.prepare_join_web_emission(), "join web plan");
+        builder.plan_exact_call_argument_merges();
+        for block in &pcode.blocks[..4] {
+            builder.lower_block_stmts(block).expect("an earlier block");
+        }
+        let early = branch_first.then(|| builder.lower_cbranch_condition_for_block(4));
+        builder
+            .lower_block_stmts(&pcode.blocks[4])
+            .expect("block 4");
+        let (_, cond) = early
+            .unwrap_or_else(|| builder.lower_cbranch_condition_for_block(4))
+            .expect("the later branch");
+        let mut read = Vec::new();
+        names(&cond, &mut read);
+        let count = written(&builder, pcode, (0, 0)).expect("count");
+        let moved = assigned(&builder, pcode, write).expect("the write is emitted");
+        (read, count, moved)
+    }
+
+    /// The `jl` computes `cmp ecx, esi` again, so `ecx` must still hold what
+    /// the `cmp` read: its next value may not take the count's variable.
+    #[test]
+    fn a_compare_a_later_block_reads_keeps_the_count_it_tested() {
+        let (ecx, edx, esi) = (0x04, 0x08, 0x18);
+        for write_in_later_block in [false, true] {
+            let pcode = compare_read_again_by_a_later_branch(write_in_later_block, true);
+            // The same in ARM's registers, its NG, ZR, CY and OV the flags.
+            let (ng, zr, cy, ov) = (0x60, 0x61, 0x62, 0x63);
+            let flags = [(0x207, ng), (0x206, zr), (0x200, cy), (0x20b, ov)];
+            let registers = [(ecx, R8), (edx, R2), (esi, R6)];
+            let arm = with_registers(pcode.clone(), &[&registers[..], &flags[..]].concat());
+            for (pcode, options) in [(pcode, x86_options()), (arm, arm32_options())] {
+                for branch_first in [false, true] {
+                    let write = ecx_write(write_in_later_block);
+                    let (read, count, moved) =
+                        later_branch_reads(&pcode, &options, write, branch_first);
+                    let text = rendered(&pcode, &options);
+                    assert!(
+                        moved != count && !read.contains(&moved),
+                        "later block {write_in_later_block}, branch first {branch_first}: \
+                         reads {read:?}, count {count}, moved {moved}\n{text}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// With no later read of the flags, the write is still the count's next
+    /// value.
+    #[test]
+    fn a_write_no_later_block_looks_behind_takes_the_loop_variable() {
+        let options = x86_options();
+        for write_in_later_block in [false, true] {
+            let pcode = compare_read_again_by_a_later_branch(write_in_later_block, false);
+            let builder = built(&pcode, &options);
+            let count = written(&builder, &pcode, (0, 0)).expect("count");
+            let write = ecx_write(write_in_later_block);
+            assert_eq!(
+                assigned(&builder, &pcode, write),
+                Some(count),
+                "later block {write_in_later_block}\n{}",
+                rendered(&pcode, &options)
+            );
+        }
     }
 
     /// An accepted structuring fork's statements keep their names, so reads
