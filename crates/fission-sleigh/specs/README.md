@@ -728,22 +728,25 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   The half-precision fixed-point VCVT forms say their lane size, the VFP forms their half precision;
   every unsigned fixed to floating-point VFP form lifted in the other direction; the Q-register
   `.f16.{s16,u16}` patterns matched VSHR's opcode, so `vshr.{s,u}32 qd,qm,#imm` lifted as a
-  conversion; and `vcvt.f16.{s32,u32}` converted only the low half of the integer. Checked against
-  qemu-arm 8.2 (`arm_neon_semantics`, its recorded values) and the Arm ARM. Not changed: FPSCR.QC,
-  the rounding modes, `vrshl`/`vrshr`, whose user ops drop the signedness, and the fixed-point VCVT
-  forms stay user ops the emulator does not execute. Re-apply with
-  `scripts/sleigh/apply_arm_neon_shift_vcvt.py`.
+  conversion; and `vcvt.f16.{s32,u32}` converted only the low half of the integer. The saturating
+  shifts and `vcvt.f16.{s32,u32}` are checked against qemu-arm 8.2 (`arm_neon_semantics`, its
+  recorded values); the fixed-point VCVT forms are pinned by their lifted operands
+  (`arm_spec_defects`), not executed. Not changed: FPSCR.QC, the rounding modes, `vrshl`/`vrshr`,
+  whose user ops drop the signedness, and the fixed-point VCVT forms stay user ops the emulator does
+  not execute. Re-apply with `scripts/sleigh/apply_arm_neon_shift_vcvt.py`.
 - `Hexagon/{hexagon.sinc,hexagon.slaspec}`: `circularAdd` takes the circular start register
-  (`circularAdd(Rx, inc, Mu, CSu)`, which the emulator now executes), the `++I:circ(Mu)` increment is
-  the signed, scaled I of the PRM instead of its low byte, and `decbin` writes P0 through
-  `decbinPredicate`. Checked against QEMU 8.2.2 (`qemu_differential::hexagon`) and the V68 PRM. The
-  emulator does not execute `decbin`. Re-apply with
+  (`circularAdd(Rx, inc, Mu, CSu)`, which the emulator now executes), the `++I:circ(Mu)` increment
+  is the signed, scaled I of the PRM instead of its low byte, and `decbin` writes P0 through
+  `decbinPredicate`. Circular addressing is checked against QEMU 8.2.2
+  (`qemu_differential::hexagon`); the manual was not available. QEMU 8.2.2 writes P0 (0 or 1) on
+  `decbin`; the emulator does not execute `decbin`, so the values are not compared. Re-apply with
   `scripts/sleigh/apply_hexagon_circular_and_decbin.py`.
 - `Sparc/SparcVIS.sinc`: `alignaddr[l]` and `faligndata` are p-code that writes and reads GSR.align,
   `fpack16`/`fpack32`/`fpackfix` take GSR, `pdist` takes the `rd` it adds to, and `edge{8,16,32}[l]`
-  set icc and xcc. Checked against QEMU 8.2.2 (`qemu_differential::sparc64`) for the alignment
-  instructions and against the VIS manual for the rest. The other VIS operations stay user ops. Re-apply
-  with `scripts/sleigh/apply_sparc_vis_state.py`.
+  set icc and xcc. The alignment instructions are checked against QEMU 8.2.2
+  (`qemu_differential::sparc64`); the state the others now name follows the VIS definitions of those
+  instructions and nothing here executes them. The other VIS operations stay user ops. Re-apply with
+  `scripts/sleigh/apply_sparc_vis_state.py`.
 - `MIPS/mipsmicro.sinc`: microMIPS `eret`, `eretnc` and `deret`, which were empty, return through
   EPC or DEPC as the MIPS32 `eret` does. Re-apply with
   `scripts/sleigh/apply_mips_micro_exception_return.py`.
