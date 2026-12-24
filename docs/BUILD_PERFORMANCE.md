@@ -231,6 +231,56 @@ time change, and editing one test file in a large suite costs about 10 s more
 with `CARGO_INCREMENTAL=0` (the measurement's setting; the default local
 build is incremental, which was not measured).
 
+## Sharing compiled crates between local worktrees
+
+The development machine compiles through sccache (`~/.cargo/config.toml`), and
+with 0.12.0 a new worktree or target directory reuses little. Measured
+2026-12-25 on a scratch crate with eight cacheable crates (path and registry
+dependencies), **not on Fission**, with a private `SCCACHE_DIR` and server, and
+`CARGO_INCREMENTAL=0`; hits are those of the second build:
+
+| sccache | Second build | Rust hits |
+|---|---|---|
+| 0.12.0 | linked worktree at another path | 4 of 8 |
+| 0.12.0 | same sources, new `--target-dir` | 4 of 8 |
+| 0.12.0 | same sources, new `CARGO_TARGET_DIR` | 0 of 8 |
+| 0.23.0 | linked worktree at another path | 4 of 8 |
+| 0.23.0, `SCCACHE_BASEDIRS_GIT_ROOT` | linked worktree at another path | 8 of 8 |
+| 0.23.0, `SCCACHE_BASEDIRS_GIT_ROOT` | same sources, new `CARGO_TARGET_DIR` | 8 of 8 |
+
+The time saved on a Fission build is not measured. Test harnesses, binaries,
+build scripts and (by default) proc macros are never cached, and neither is an
+incremental compile, which is what a `dev` or `test` build of a workspace crate
+is. The gain is in registry dependencies and, under `quick-release` and
+`release`, in the workspace libraries.
+
+`.cargo/config.toml` sets `SCCACHE_BASEDIRS_GIT_ROOT=true` in `[env]`. In
+sccache v0.23.0 the client reads its environment (`src/cmdline.rs`) and sends
+it with every compile (`request_compile`, `src/commands.rs`); the server
+decides from that copy (`compile_uses_git_root`, `src/compiler/basedirs.rs`,
+called by `generate_hash_key` in `src/compiler/rust.rs`). The server's own
+environment is not consulted, so the setting needs no restart. 0.12.0 here and
+the 0.10.0 that CI installs ignore it.
+
+A library shared this way keeps the debug-info paths of the checkout that
+compiled it, so a debugger or profiler can show another checkout's sources. For
+the same reason library code may not bake `env!("CARGO_MANIFEST_DIR")` in
+(`scripts/check/ci_hygiene.py`, `manifest-dir`).
+
+### Upgrading the machine
+
+Machine-wide, so not part of any branch:
+
+1. Wait until `pgrep -fl 'cargo|rustc'` prints nothing: every session shares
+   one server, and stopping it can fail builds in flight.
+2. `sccache --stop-server`
+3. `cargo install sccache --version 0.23.0 --locked` (this machine's binary is
+   in `~/.cargo/bin`), then check `sccache --version`.
+4. No setting has to change. `SCCACHE_CACHE_PROC_MACROS = "1"` in the `[env]`
+   of `~/.cargo/config.toml` also caches proc macros.
+5. After ordinary builds in two worktrees, `sccache --show-stats` should count
+   Rust hits.
+
 ## What was not done
 
 - **Splitting `fission-pcode`**: CI is CPU-bound (concurrency 3.98/4), so a
