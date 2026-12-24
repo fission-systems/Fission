@@ -252,23 +252,43 @@ since each variant ran on a different CPU model.
 
 Adopted: the build-host setting (`[profile.dev.package]` in `Cargo.toml`).
 Rejected: the test settings, whose faster tests only pay back the slower build
-and which slow every rebuild of a low-level crate.
+and which slowed the rebuilds measured (after touching `fission-pcode-ir` or
+`fission-sleigh`).
+
+The two runs behind the adopted rows: `nextest` 770.8 and 750.8 s before,
+719.0 and 704.5 s after; `clippy` 161.1 and 163.3 s before, 120.0 and 121.3 s
+after. Runs got faster over time, which favours the second side of A B A B by
+about 1%. Rebuilds after touching `fission-cli` or `fission-midend-core` showed
+no slowdown from the unoptimized macros.
 
 Limits of the adopted setting:
 
-- A job that restores its dependencies from rust-cache compiles none of these
-  packages, so it gains nothing; a new `Cargo.lock` or toolchain, or an empty
-  target directory, does. With sccache hits the gain is smaller than above.
+- A new toolchain or an empty target directory compiles these packages; a new
+  `Cargo.lock` rebuilds only what changed. A job that restores its dependencies
+  from rust-cache is therefore expected to gain little or nothing, and a build
+  with sccache hits less than above. Neither was timed.
 - Not measured on the development machine.
-- The measured list had five more packages. `unicode-ident` and `getrandom`
-  are runtime dependencies on some target or version, `miette-derive` is no
-  longer in the tree, and `rustversion` and `wasm-bindgen`'s macros are not
-  built on Linux, so were not measured.
+- The measured list had four more names. `unicode-ident` and `getrandom` are
+  runtime dependencies on some target or version, `miette-derive` is no longer
+  in the tree, and `rustversion` is not built on Linux. So the percentages are
+  for a slightly longer list, on a tree that still built `miette-derive`.
+- The list covers the default-feature Linux build. Some feature-on and wasm
+  builds have further host-only packages, which stay optimized.
 
-The list is by name, so check it when dependencies change: compare
-`cargo test --workspace --no-run --unit-graph -Z unstable-options`
-(`RUSTC_BOOTSTRAP=1`, nothing is compiled) with and without it, for each
-target. Only units without a `platform` (host units) may differ.
+The list is by name, so check it when dependencies change. Compare the unit
+graph with and without the list, for each target (nothing is compiled):
+
+```bash
+for t in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin \
+         wasm32-wasip1 wasm32-unknown-unknown aarch64-linux-android; do
+  RUSTC_BOOTSTRAP=1 cargo test --workspace --all-features --no-run --locked \
+    --unit-graph -Z unstable-options --target "$t" > "units-$t.json"
+done
+```
+
+Only units whose `platform` is `null` (host units) may differ. Pass `--target`
+for the host triple too: without it every unit has a null platform and the
+check cannot fail.
 
 ## Sharing compiled crates between local worktrees
 

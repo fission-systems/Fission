@@ -122,7 +122,8 @@ opt-level = 3
 
 # Packages that only run on the build host (proc macros, build scripts and what
 # they use). Optimizing them costs more compile time than it saves, and the `"*"`
-# entry above beats Cargo's `build-override`, so each one is named here. Never
+# entry above beats Cargo's `build-override`, so they are named here: the ones
+# the default-feature Linux build compiles. Never
 # list a package that is also a runtime dependency on any target (`getrandom`,
 # `unicode-ident` on wasm32). Measurement: docs/BUILD_PERFORMANCE.md.
 [profile.dev.package]
