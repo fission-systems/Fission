@@ -144,6 +144,18 @@ Result on the probes (same objects, CLI built with this change):
 Every other line of the probes' output is unchanged, apart from the types that
 follow from the recovered values.
 
+Readability regression, not fixed here. A function with an Ordered operation is
+now admitted to scalar SSA emission as a call-free one is, and some such shapes
+read worse than on base: a loop around `rdtsc`, `clflush` or `dmb`, and AArch64
+`ldxr`/`stxr` loops, gain temporaries and zero-extension chains, split a 64-bit
+induction variable or pointer parameter into 32-bit halves, and lose the
+pointer type (`unsigned long long a1` for `int * a1`). Review measured that
+disabling the Ordered class restores base output on five such shapes, and that
+restoring the barrier in `ssa_op_is_call_barrier` alone restores the pointer
+type for the compare-exchange loop only. The outputs read as equivalent; that
+is not measured. The barrier is not restored, because an Ordered operation does
+keep the registers. The cause in SSA emission is not identified.
+
 Still wrong, by design or outside this change:
 
 - AArch64 `ret_umin` (C) stays `void`, and `uqsub` keeps the assembly probe
