@@ -9,9 +9,11 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod arm_spec_defects;
 mod cfg_snapshot_fixture;
 // A directory module: the decoder against llvm-mc and GNU objdump.
 mod decode_differential;
+mod implicit_state_operands;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
 mod subtable_context_effects;

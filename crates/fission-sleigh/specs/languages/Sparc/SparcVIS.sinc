@@ -5,18 +5,28 @@
 # floating point register may really use a 32 bit register.
 # VIS2 or VIS2+ instructions are not included in this file.
 
+# Fission: unused, kept for user op numbering
 define pcodeop alignaddr;
 :alignaddr RS1,RS2,rd is opf = 0x18 & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
-	rd = alignaddr(RS1,RS2);
+	# Fission: GSR.align takes the low three bits of the sum (VIS, ALIGNADDRESS)
+	local sum:$(SIZE) = RS1 + RS2;
+	rd = sum & ~7;
+	GSR = (GSR & ~7) | (sum & 7);
 }
 
+# Fission: unused, kept for user op numbering
 define pcodeop alignaddrl;
 :alignaddrl RS1,RS2,rd is opf = 0x1a & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
-	rd = alignaddrl(RS1,RS2);
+	# Fission: the little-endian form records the negated offset (VIS,
+	# ALIGNADDRESS_LITTLE)
+	local sum:$(SIZE) = RS1 + RS2;
+	rd = sum & ~7;
+	GSR = (GSR & ~7) | ((-sum) & 7);
 }
 
+# Fission: VIS implicit state (apply_sparc_vis_state.py)
 define pcodeop array16;
 :array16 RS1,RS2,rd is opf = 0x12 & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
@@ -38,43 +48,71 @@ define pcodeop array8;
 define pcodeop edge16cc;
 :edge16cc RS1,RS2,rd is opf = 0x4 & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
+	# Fission: icc and xcc as SUBcc rs1,rs2 sets them (VIS, EDGE)
+	subflags(RS1,RS2);
+	local diff:$(SIZE) = RS1 - RS2;
+	zeroflags(diff);
 	rd = edge16cc(RS1,RS2);
 }
 
 define pcodeop edge16lcc;
 :edge16lcc RS1,RS2,rd is opf = 0x6 & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
+	# Fission: icc and xcc as SUBcc rs1,rs2 sets them (VIS, EDGE)
+	subflags(RS1,RS2);
+	local diff:$(SIZE) = RS1 - RS2;
+	zeroflags(diff);
 	rd = edge16lcc(RS1,RS2);
 }
 
 define pcodeop edge32cc;
 :edge32cc RS1,RS2,rd is opf = 0x8 & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
+	# Fission: icc and xcc as SUBcc rs1,rs2 sets them (VIS, EDGE)
+	subflags(RS1,RS2);
+	local diff:$(SIZE) = RS1 - RS2;
+	zeroflags(diff);
 	rd = edge32cc(RS1,RS2);
 }
 
 define pcodeop edge32lcc;
 :edge32lcc RS1,RS2,rd is opf = 0xa & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
+	# Fission: icc and xcc as SUBcc rs1,rs2 sets them (VIS, EDGE)
+	subflags(RS1,RS2);
+	local diff:$(SIZE) = RS1 - RS2;
+	zeroflags(diff);
 	rd = edge32lcc(RS1,RS2);
 }
 
 define pcodeop edge8cc;
 :edge8cc RS1,RS2,rd is opf = 0x0 & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
+	# Fission: icc and xcc as SUBcc rs1,rs2 sets them (VIS, EDGE)
+	subflags(RS1,RS2);
+	local diff:$(SIZE) = RS1 - RS2;
+	zeroflags(diff);
 	rd = edge8cc(RS1,RS2);
 }
 
 define pcodeop edge8lcc;
 :edge8lcc RS1,RS2,rd is opf = 0x2 & op3 = 0x36 & op = 0x2 & RS1 & RS2 & rd
 {
+	# Fission: icc and xcc as SUBcc rs1,rs2 sets them (VIS, EDGE)
+	subflags(RS1,RS2);
+	local diff:$(SIZE) = RS1 - RS2;
+	zeroflags(diff);
 	rd = edge8lcc(RS1,RS2);
 }
 
+# Fission: unused, kept for user op numbering
 define pcodeop faligndata;
 :faligndata fdrs1,fdrs2,fdrd is opf = 0x48 & op3 = 0x36 & op = 0x2 & fdrs1 & fdrs2 & fdrd
 {
-	fdrd = faligndata(fdrs1,fdrs2);
+	# Fission: the eight bytes of rs1:rs2 from byte GSR.align on (VIS, FALIGNDATA).
+	# A p-code shift by 64 is zero, so offset zero is rs1.
+	local shift:$(SIZE) = (GSR & 7) * 8;
+	fdrd = (fdrs1 << shift) | (fdrs2 >> (64 - shift));
 }
 
 define pcodeop fandd;
@@ -260,19 +298,19 @@ define pcodeop fors;
 define pcodeop fpack16;
 :fpack16 fdrs2,fsrd is opf = 0x3b & op3=0x36 & op = 0x2 & fdrs2 & fsrd
 {
-	fsrd = fpack16(fdrs2);
+	fsrd = fpack16(fdrs2, GSR);
 }
 
 define pcodeop fpack32;
 :fpack32 fdrs1,fdrs2,fdrd is opf = 0x3a & op3 = 0x36 & op = 0x2 & fdrs1 & fdrs2 & fdrd
 {
-	fdrd = fpack32(fdrs1,fdrs2);
+	fdrd = fpack32(fdrs1, fdrs2, GSR);
 }
 
 define pcodeop fpackfix;
 :fpackfix fdrs2,fsrd is opf = 0x3d & op3 = 0x36 & op = 0x2 & fdrs2 & fsrd
 {
-	fsrd = fpackfix(fdrs2);
+	fsrd = fpackfix(fdrs2, GSR);
 }
 
 define pcodeop fpadd16;
@@ -440,6 +478,6 @@ define pcodeop fzeros;
 define pcodeop pdist;
 :pdist fdrs1,fdrs2,fdrd is opf = 0x3e & op3 = 0x36 & op = 0x2 & fdrs1 & fdrs2 & fdrd
 {
-	fdrd = pdist(fdrs1,fdrs2);
+	fdrd = pdist(fdrs1, fdrs2, fdrd);
 }
 

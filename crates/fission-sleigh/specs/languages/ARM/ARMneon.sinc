@@ -1946,9 +1946,10 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build COND;
 	build Sd;
 	build Sm;
-	local mode:1 = $(FPSCR_RMODE);
-	local Sm16:2 = Sm(0);
-	Sd = VectorSignedToFloat(Sm16,mode);
+	# int2float rounds to nearest (the default FPSCR.RMode); other modes are not modelled
+	local intVal:8 = sext(Sm);
+	local halfVal:2 = int2float(intVal);
+	Sd = zext(halfVal);
 }
 
 :vcvt^COND^".f16.u32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=0 &     c1011=2 &     c0809=1 &     c0707=0 &     c0606=1 &     c0404=0) |
@@ -1957,9 +1958,10 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build COND;
 	build Sd;
 	build Sm;
-	local mode:1 = $(FPSCR_RMODE);
-	local Sm16:2 = Sm(0);
-	Sd = VectorUnsignedToFloat(Sm16,mode);
+	# int2float rounds to nearest (the default FPSCR.RMode); other modes are not modelled
+	local intVal:8 = zext(Sm);
+	local halfVal:2 = int2float(intVal);
+	Sd = zext(halfVal);
 }
 
 :vcvt^COND^".f64.s32" Dd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=0 &     c1011=2 &     c0809=3 &     c0707=1 &     c0606=1 &     c0404=0) |
@@ -2024,50 +2026,50 @@ fbits: "#"val	is TMode=1 & thv_c1621 [ val = 64 - thv_c1621; ] { tmp:1 = val; ex
 :vcvt.s16.f16 Dd,Dm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=1 &     c0707=0 &        Q6=0 &     c0404=1) |
                                ($(TMODE_E) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=1 & thv_c0707=0 & thv_c0606=0 & thv_c0404=1) ) & fbits & Dd & Dm
 {
-	Dd = VectorFloatToSignedFixed(Dm,fbits);
+	Dd = FPToFixed(Dm, 16:1, 16:1, fbits, 0:1, $(FPRounding_ZERO));
 }
 
 :vcvt.u16.f16 Dd,Dm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=1 &     c0707=0 &        Q6=0 &     c0404=1) |
                                ($(TMODE_F) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=1 & thv_c0707=0 & thv_c0606=0 & thv_c0404=1) ) & fbits & Dd & Dm
 
 {
-	Dd = VectorFloatToUnsignedFixed(Dm,fbits);
+	Dd = FPToFixed(Dm, 16:1, 16:1, fbits, 1:1, $(FPRounding_ZERO));
 }
 
 :vcvt.f16.s16 Dd,Dm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=0 &     c0707=0 &        Q6=0 &     c0404=1) |
                                ($(TMODE_E) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=0 & thv_c0707=0 & thv_c0606=0 & thv_c0404=1) ) & fbits & Dd & Dm
 {
-	Dd = VectorSignedFixedToFloat(Dm,fbits);
+	Dd = FixedToFP(Dm, 16:1, 16:1, fbits, 0:1, $(FPRounding_TIEEVEN));
 }
 
 :vcvt.f16.u16 Dd,Dm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=0 &     c0707=0 &        Q6=0 &     c0404=1) |
                                ($(TMODE_F) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=0 & thv_c0707=0 & thv_c0606=0 & thv_c0404=1) ) & fbits & Dd & Dm
 {
-	Dd = VectorUnsignedFixedToFloat(Dm,fbits);
+	Dd = FixedToFP(Dm, 16:1, 16:1, fbits, 1:1, $(FPRounding_TIEEVEN));
 }
 
 :vcvt.s16.f16 Qd,Qm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=1 &     c0707=0 &        Q6=1 &     c0404=1) |
                                ($(TMODE_E) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=1 & thv_c0707=0 & thv_c0606=1 & thv_c0404=1) ) & fbits & Qd & Qm
 {
-	Qd = VectorFloatToSignedFixed(Qm,fbits);
+	Qd = FPToFixed(Qm, 16:1, 16:1, fbits, 0:1, $(FPRounding_ZERO));
 }
 
 :vcvt.u16.f16 Qd,Qm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=1 &     c0707=0 &        Q6=1 &     c0404=1) |
                                ($(TMODE_F) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=1 & thv_c0707=0 & thv_c0606=1 & thv_c0404=1) ) & fbits & Qd & Qm
 {
-	Qd = VectorFloatToUnsignedFixed(Qm,fbits);
+	Qd = FPToFixed(Qm, 16:1, 16:1, fbits, 1:1, $(FPRounding_ZERO));
 }
 
-:vcvt.f16.s16 Qd,Qm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 &     c2121=1 &     c0911=0 &     c0808=0 &     c0707=0 &        Q6=1 &     c0404=1) |
-                               ($(TMODE_E) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=0 & thv_c0808=0 & thv_c0707=0 & thv_c0606=1 & thv_c0404=1) ) & fbits & Qd & Qm
+:vcvt.f16.s16 Qd,Qm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=0 &     c0707=0 &        Q6=1 &     c0404=1) |
+                               ($(TMODE_E) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=0 & thv_c0707=0 & thv_c0606=1 & thv_c0404=1) ) & fbits & Qd & Qm
 {
-	Qd = VectorSignedFixedToFloat(Qm,fbits);
+	Qd = FixedToFP(Qm, 16:1, 16:1, fbits, 0:1, $(FPRounding_TIEEVEN));
 }
 
-:vcvt.f16.u16 Qd,Qm,fbits is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=1 &     c2121=1 &     c0911=0 &     c0808=0 &     c0707=0 &        Q6=1 &     c0404=1) |
-                              ($(TMODE_F) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=0 & thv_c0808=0 & thv_c0707=0 & thv_c0606=1 & thv_c0404=1) ) & fbits & Qd & Qm
+:vcvt.f16.u16 Qd,Qm,fbits is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=1 &     c2121=1 &     c0911=6 &     c0808=0 &     c0707=0 &        Q6=1 &     c0404=1) |
+                              ($(TMODE_F) &                        thv_c2327=0x1f & thv_c2121=1 & thv_c0911=6 & thv_c0808=0 & thv_c0707=0 & thv_c0606=1 & thv_c0404=1) ) & fbits & Qd & Qm
 {
-	Qd = VectorUnsignedFixedToFloat(Qm,fbits);
+	Qd = FixedToFP(Qm, 16:1, 16:1, fbits, 1:1, $(FPRounding_TIEEVEN));
 }
 
 :vcvt.f32.s32 Dd,Dm,fbits  is  ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 &     c2121=1 &     c0911=7 &     c0808=0 &     c0707=0 &        Q6=0 &     c0404=1) |
@@ -2127,7 +2129,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits16;
-	Sd = VectorFloatToSignedFixed(Sd2,16:1,fbits16);
+	Sd = FPToFixed(Sd2, 16:1, 16:1, fbits16, 0:1, $(FPRounding_ZERO));
 }
 
 :vcvt^COND^".u16.f16" Sd,Sd2,fbits16 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=1 &     c1717=1 &     c1616=1 &     c1011=2 &     c0809=1 &     c0707=0 &     c0606=1 &     c0404=0) | 
@@ -2137,7 +2139,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits16;
-	Sd = VectorFloatToUnsignedFixed(Sd2,16:1,fbits16);
+	Sd = FPToFixed(Sd2, 16:1, 16:1, fbits16, 1:1, $(FPRounding_ZERO));
 }
 
 :vcvt^COND^".s32.f16" Sd,Sd2,fbits32 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=1 &     c1717=1 &     c1616=0 &     c1011=2 &     c0809=1 &     c0707=1 &     c0606=1 &     c0404=0) | 
@@ -2147,7 +2149,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits32;
-	Sd = VectorFloatToSignedFixed(Sd2,32:1,fbits32);
+	Sd = FPToFixed(Sd2, 16:1, 32:1, fbits32, 0:1, $(FPRounding_ZERO));
 }
 
 :vcvt^COND^".u32.f16" Sd,Sd2,fbits32 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=1 &     c1717=1 &     c1616=1 &     c1011=2 &     c0809=1 &     c0707=1 &     c0606=1 &     c0404=0) |
@@ -2157,7 +2159,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits32;
-	Sd = VectorFloatToUnsignedFixed(Sd2,32:1,fbits32);
+	Sd = FPToFixed(Sd2, 16:1, 32:1, fbits32, 1:1, $(FPRounding_ZERO));
 }
 
 :vcvt^COND^".s16.f32" Sd,Sd2,fbits16 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=1 &     c1717=1 &     c1616=0 &     c1011=2 &     c0809=2 &     c0707=0 &     c0606=1 &     c0404=0) | 
@@ -2247,7 +2249,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits16;
-	Sd = VectorSignedFixedToFloat(Sd2,16:1,fbits16);
+	Sd = FixedToFP(Sd2, 16:1, 16:1, fbits16, 0:1, $(FPRounding_TIEEVEN));
 }
 
 :vcvt^COND^".f16.u16" Sd,Sd2,fbits16 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=0 &     c1717=1 &     c1616=1 &     c1011=2 &     c0809=1 &     c0707=0 &     c0606=1 &     c0404=0) | 
@@ -2257,7 +2259,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits16;
-	Sd = VectorFloatToUnsignedFixed(Sd2,16:1,fbits16);
+	Sd = FixedToFP(Sd2, 16:1, 16:1, fbits16, 1:1, $(FPRounding_TIEEVEN));
 }
 
 :vcvt^COND^".f16.s32" Sd,Sd2,fbits32 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=0 &     c1717=1 &     c1616=0 &     c1011=2 &     c0809=1 &     c0707=1 &     c0606=1 &     c0404=0) | 
@@ -2267,7 +2269,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits32;
-	Sd = VectorSignedFixedToFloat(Sd2,32:1,fbits32);
+	Sd = FixedToFP(Sd2, 32:1, 16:1, fbits32, 0:1, $(FPRounding_TIEEVEN));
 }
 
 :vcvt^COND^".f16.u32" Sd,Sd2,fbits32 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=0 &     c1717=1 &     c1616=1 &     c1011=2 &     c0809=1 &     c0707=1 &     c0606=1 &     c0404=0) |
@@ -2277,7 +2279,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits32;
-	Sd = VectorFloatToUnsignedFixed(Sd2,32:1,fbits32);
+	Sd = FixedToFP(Sd2, 32:1, 16:1, fbits32, 1:1, $(FPRounding_TIEEVEN));
 }
 
 :vcvt^COND^".f32.s16" Sd,Sd2,fbits16 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=0 &     c1717=1 &     c1616=0 &     c1011=2 &     c0809=2 &     c0707=0 &     c0606=1 &     c0404=0) | 
@@ -2297,7 +2299,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits16;
-	Sd = VectorFloatToUnsignedFixed(Sd2,16:1,fbits16);
+	Sd = VectorUnsignedFixedToFloat(Sd2,16:1,fbits16);
 }
 
 :vcvt^COND^".f32.s32" Sd,Sd2,fbits32 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=0 &     c1717=1 &     c1616=0 &     c1011=2 &     c0809=2 &     c0707=1 &     c0606=1 &     c0404=0) | 
@@ -2317,7 +2319,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Sd;
 	build Sd2;
 	build fbits32;
-	Sd = VectorFloatToUnsignedFixed(Sd2,32:1,fbits32);
+	Sd = VectorUnsignedFixedToFloat(Sd2,32:1,fbits32);
 }
 
 :vcvt^COND^".f64.s16" Dd,Dd2,fbits16 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=0 &     c1717=1 &     c1616=0 &     c1011=2 &     c0809=3 &     c0707=0 &     c0606=1 &     c0404=0) |
@@ -2337,7 +2339,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Dd;
 	build Dd2;
 	build fbits16;
-	Dd = VectorFloatToUnsignedFixed(Dd2,16:1,fbits16);
+	Dd = VectorUnsignedFixedToFloat(Dd2,16:1,fbits16);
 }
 
 :vcvt^COND^".f64.s32" Dd,Dd2,fbits32 is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1818=0 &     c1717=1 &     c1616=0 &     c1011=2 &     c0809=3 &     c0707=1 &     c0606=1 &     c0404=0) |
@@ -2357,7 +2359,7 @@ fbits32: "#"^val	is TMode=1 & thv_c0505 & thv_c0003	[ val = 32 - ((thv_c0003 << 
 	build Dd;
 	build Dd2;
 	build fbits32;
-	Dd = VectorFloatToUnsignedFixed(Dd2,32:1,fbits32);
+	Dd = VectorUnsignedFixedToFloat(Dd2,32:1,fbits32);
 }
 
 
@@ -5713,16 +5715,192 @@ ShiftImmLLI: "#"^shift_amt is TMode=1 & thv_c2021=1 & thv_L7=0 & thv_c1621  [ sh
 ShiftImmLLI: "#"^shift_amt is TMode=1 & thv_c2121=1 & thv_L7=0 & thv_c1621  [ shift_amt = thv_c1621 - 32; ] { export *[const]:8 shift_amt; }
 ShiftImmLLI: "#"^shift_amt is TMode=1 &               thv_L7=1 & thv_c1621  [ shift_amt = thv_c1621 - 0; ] { export *[const]:8 shift_amt; }
 
-:vqrshl.^udt^ShiftSize Qd, Qm, ShiftImmLLI  is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2323=0 & c0811=5 &     c0606=1 &     c0404=1) |
-                                               ($(TMODE_EorF) & thv_c2327=0x1e &       thv_c0811=5 & thv_c0606=1 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & Qd & Qm
+# Fission: saturating shifts (apply_arm_neon_shift_vcvt.py)
+define pcodeop lane_add;
+define pcodeop lane_max_s;
+define pcodeop lane_min_s;
+define pcodeop lane_min_u;
+define pcodeop lane_sat_s;
+define pcodeop lane_sat_su;
+define pcodeop lane_sat_u;
+define pcodeop lane_sext;
+define pcodeop lane_shl;
+define pcodeop lane_shlv;
+define pcodeop lane_shr_s;
+define pcodeop lane_shr_u;
+define pcodeop lane_shrv_s;
+define pcodeop lane_shrv_u;
+define pcodeop lane_sub;
+define pcodeop lane_zext;
+
+# Register forms, by the size field: the lane twice as wide, the shift that leaves a
+# lane's top bit, log2 of the lane width in bits and the shift that sign-extends its low
+# byte. A table exports one size, so these are counts of lane shifts.
+vqsW: is TMode=0 & c2021=0 { export 2:4; }
+vqsW: is TMode=0 & c2021=1 { export 4:4; }
+vqsW: is TMode=0 & c2021=2 { export 8:4; }
+vqsW: is TMode=0 & c2021=3 { export 16:4; }
+vqsW: is TMode=1 & thv_c2021=0 { export 2:4; }
+vqsW: is TMode=1 & thv_c2021=1 { export 4:4; }
+vqsW: is TMode=1 & thv_c2021=2 { export 8:4; }
+vqsW: is TMode=1 & thv_c2021=3 { export 16:4; }
+vqsTop: is TMode=0 & c2021=0 { export 7:4; }
+vqsTop: is TMode=0 & c2021=1 { export 15:4; }
+vqsTop: is TMode=0 & c2021=2 { export 31:4; }
+vqsTop: is TMode=0 & c2021=3 { export 63:4; }
+vqsTop: is TMode=1 & thv_c2021=0 { export 7:4; }
+vqsTop: is TMode=1 & thv_c2021=1 { export 15:4; }
+vqsTop: is TMode=1 & thv_c2021=2 { export 31:4; }
+vqsTop: is TMode=1 & thv_c2021=3 { export 63:4; }
+vqsLog: is TMode=0 & c2021=0 { export 3:4; }
+vqsLog: is TMode=0 & c2021=1 { export 4:4; }
+vqsLog: is TMode=0 & c2021=2 { export 5:4; }
+vqsLog: is TMode=0 & c2021=3 { export 6:4; }
+vqsLog: is TMode=1 & thv_c2021=0 { export 3:4; }
+vqsLog: is TMode=1 & thv_c2021=1 { export 4:4; }
+vqsLog: is TMode=1 & thv_c2021=2 { export 5:4; }
+vqsLog: is TMode=1 & thv_c2021=3 { export 6:4; }
+vqsSext: is TMode=0 & c2021=0 { export 0:4; }
+vqsSext: is TMode=0 & c2021=1 { export 8:4; }
+vqsSext: is TMode=0 & c2021=2 { export 24:4; }
+vqsSext: is TMode=0 & c2021=3 { export 56:4; }
+vqsSext: is TMode=1 & thv_c2021=0 { export 0:4; }
+vqsSext: is TMode=1 & thv_c2021=1 { export 8:4; }
+vqsSext: is TMode=1 & thv_c2021=2 { export 24:4; }
+vqsSext: is TMode=1 & thv_c2021=3 { export 56:4; }
+
+# Immediate forms, by L:imm6 as ShiftSize: the lane and the lane twice as wide.
+vqsImmE: is TMode=0 & c1921=1 & L7=0 { export 1:4; }
+vqsImmE: is TMode=0 & c2021=1 & L7=0 { export 2:4; }
+vqsImmE: is TMode=0 & c2121=1 & L7=0 { export 4:4; }
+vqsImmE: is TMode=0 & L7=1 { export 8:4; }
+vqsImmE: is TMode=1 & thv_c1921=1 & thv_L7=0 { export 1:4; }
+vqsImmE: is TMode=1 & thv_c2021=1 & thv_L7=0 { export 2:4; }
+vqsImmE: is TMode=1 & thv_c2121=1 & thv_L7=0 { export 4:4; }
+vqsImmE: is TMode=1 & thv_L7=1 { export 8:4; }
+vqsImmW: is TMode=0 & c1921=1 & L7=0 { export 2:4; }
+vqsImmW: is TMode=0 & c2021=1 & L7=0 { export 4:4; }
+vqsImmW: is TMode=0 & c2121=1 & L7=0 { export 8:4; }
+vqsImmW: is TMode=0 & L7=1 { export 16:4; }
+vqsImmW: is TMode=1 & thv_c1921=1 & thv_L7=0 { export 2:4; }
+vqsImmW: is TMode=1 & thv_c2021=1 & thv_L7=0 { export 4:4; }
+vqsImmW: is TMode=1 & thv_c2121=1 & thv_L7=0 { export 8:4; }
+vqsImmW: is TMode=1 & thv_L7=1 { export 16:4; }
+
+:vqrshl.^udt^esize2021 Qd, Qm, Qn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=0 & c0811=5 & c0606=1 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=0 & thv_c2327=0x1e & thv_c0811=5 & thv_c0606=1 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Qd & Qm & Qn
 {
-	Qd = VectorRoundShiftLeft(Qm,ShiftImmLLI,ShiftSize,udt);
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right, rounding (Arm ARM, VQRSHL (register)).
+	local qsCnt:16 = lane_shl(Qn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:16 = zext(0:8);
+	local qsDown:16 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:16 = sext(-1:8);
+	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	# (x + 2^(k-1)) >> k is ((x >> (k-1)) + 1) >> 1: half is 1 in the lanes that shift right.
+	local qsHalf:16 = lane_min_u(qsDown, qsOne, esize2021);
+	qsDown = lane_sub(qsDown, qsHalf, esize2021);
+	local qsVal:16 = lane_shrv_s(Qm, qsDown, esize2021);
+	local qsWide:32 = lane_sext(qsVal, esize2021);
+	local qsBias:32 = lane_zext(qsHalf, esize2021);
+	qsWide = lane_add(qsWide, qsBias, vqsW);
+	qsWide = lane_shrv_s(qsWide, qsBias, vqsW);
+	local qsWup:32 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Qd = lane_sat_s(qsWide, vqsW);
 }
 
-:vqrshl.^udt^ShiftSize Dd, Dm, ShiftImmLLI  is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2323=0 & c0811=5 &     c0606=0 &     c0404=1) |
-                                               ($(TMODE_EorF) & thv_c2327=0x1e &       thv_c0811=5 & thv_c0606=0 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & Dd & Dm
+:vqrshl.^udt^esize2021 Qd, Qm, Qn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=0 & c0811=5 & c0606=1 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=1 & thv_c2327=0x1e & thv_c0811=5 & thv_c0606=1 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Qd & Qm & Qn
 {
-	Dd = VectorRoundShiftLeft(Dm,ShiftImmLLI,ShiftSize,udt);
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right, rounding (Arm ARM, VQRSHL (register)).
+	local qsCnt:16 = lane_shl(Qn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:16 = zext(0:8);
+	local qsDown:16 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:16 = sext(-1:8);
+	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	# (x + 2^(k-1)) >> k is ((x >> (k-1)) + 1) >> 1: half is 1 in the lanes that shift right.
+	local qsHalf:16 = lane_min_u(qsDown, qsOne, esize2021);
+	qsDown = lane_sub(qsDown, qsHalf, esize2021);
+	local qsVal:16 = lane_shrv_u(Qm, qsDown, esize2021);
+	local qsWide:32 = lane_zext(qsVal, esize2021);
+	local qsBias:32 = lane_zext(qsHalf, esize2021);
+	qsWide = lane_add(qsWide, qsBias, vqsW);
+	qsWide = lane_shrv_u(qsWide, qsBias, vqsW);
+	local qsWup:32 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Qd = lane_sat_u(qsWide, vqsW);
+}
+
+:vqrshl.^udt^esize2021 Dd, Dm, Dn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=0 & c0811=5 & c0606=0 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=0 & thv_c2327=0x1e & thv_c0811=5 & thv_c0606=0 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Dd & Dm & Dn
+{
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right, rounding (Arm ARM, VQRSHL (register)).
+	local qsCnt:8 = lane_shl(Dn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:8 = 0;
+	local qsDown:8 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:8 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:8 = -1;
+	local qsOne:8 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:8 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	# (x + 2^(k-1)) >> k is ((x >> (k-1)) + 1) >> 1: half is 1 in the lanes that shift right.
+	local qsHalf:8 = lane_min_u(qsDown, qsOne, esize2021);
+	qsDown = lane_sub(qsDown, qsHalf, esize2021);
+	local qsVal:8 = lane_shrv_s(Dm, qsDown, esize2021);
+	local qsWide:16 = lane_sext(qsVal, esize2021);
+	local qsBias:16 = lane_zext(qsHalf, esize2021);
+	qsWide = lane_add(qsWide, qsBias, vqsW);
+	qsWide = lane_shrv_s(qsWide, qsBias, vqsW);
+	local qsWup:16 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Dd = lane_sat_s(qsWide, vqsW);
+}
+
+:vqrshl.^udt^esize2021 Dd, Dm, Dn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=0 & c0811=5 & c0606=0 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=1 & thv_c2327=0x1e & thv_c0811=5 & thv_c0606=0 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Dd & Dm & Dn
+{
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right, rounding (Arm ARM, VQRSHL (register)).
+	local qsCnt:8 = lane_shl(Dn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:8 = 0;
+	local qsDown:8 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:8 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:8 = -1;
+	local qsOne:8 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:8 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	# (x + 2^(k-1)) >> k is ((x >> (k-1)) + 1) >> 1: half is 1 in the lanes that shift right.
+	local qsHalf:8 = lane_min_u(qsDown, qsOne, esize2021);
+	qsDown = lane_sub(qsDown, qsHalf, esize2021);
+	local qsVal:8 = lane_shrv_u(Dm, qsDown, esize2021);
+	local qsWide:16 = lane_zext(qsVal, esize2021);
+	local qsBias:16 = lane_zext(qsHalf, esize2021);
+	qsWide = lane_add(qsWide, qsBias, vqsW);
+	qsWide = lane_shrv_u(qsWide, qsBias, vqsW);
+	local qsWup:16 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Dd = lane_sat_u(qsWide, vqsW);
 }
 
 
@@ -5755,41 +5933,151 @@ ShiftImmLLI: "#"^shift_amt is TMode=1 &               thv_L7=1 & thv_c1621  [ sh
 }
 
 
-:vqshl.^udt^ShiftSize Qd, Qm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 &    c2527=1 &  c2323=1 & c1621 &   c0811=7 &  c0606=1     & c0404=1) |
-                                       ($(TMODE_EorF) &       thv_c2327=0x1f & thv_c1621 &  thv_c0811=7 &  thv_c0606=1 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & Qd & Qm
+:vqshl.^udt^ShiftSize Qd, Qm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 & c1621 & c0811=7 & c0606=1 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=0 & thv_c2327=0x1f & thv_c1621 & thv_c0811=7 & thv_c0606=1 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & vqsImmE & vqsImmW & Qd & Qm
 {
-	Qd = VectorShiftLeft(Qm,ShiftImmLLI,ShiftSize,udt);
+	# Fission: shift in a lane twice as wide, then saturate (Arm ARM, VQSHL, VQSHLU).
+	local qsWide:32 = lane_sext(Qm, vqsImmE);
+	qsWide = lane_shl(qsWide, ShiftImmLLI, vqsImmW);
+	Qd = lane_sat_s(qsWide, vqsImmW);
 }
 
-:vqshl.^udt^ShiftSize Dd, Dm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 &     c2527=1 &  c2323=1 & c1621 &  c0811=7 &      c0606=0     & c0404=1) |
-                                       ($(TMODE_EorF) &       thv_c2327=0x1f & thv_c1621 &  thv_c0811=7 &  thv_c0606=0 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & Dd & Dm
+:vqshl.^udt^ShiftSize Qd, Qm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=1 & c1621 & c0811=7 & c0606=1 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=1 & thv_c2327=0x1f & thv_c1621 & thv_c0811=7 & thv_c0606=1 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & vqsImmE & vqsImmW & Qd & Qm
 {
-	Dd = VectorShiftLeft(Dm,ShiftImmLLI,ShiftSize,udt);
+	# Fission: shift in a lane twice as wide, then saturate (Arm ARM, VQSHL, VQSHLU).
+	local qsWide:32 = lane_zext(Qm, vqsImmE);
+	qsWide = lane_shl(qsWide, ShiftImmLLI, vqsImmW);
+	Qd = lane_sat_u(qsWide, vqsImmW);
+}
+
+:vqshl.^udt^ShiftSize Dd, Dm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=1 & c1621 & c0811=7 & c0606=0 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=0 & thv_c2327=0x1f & thv_c1621 & thv_c0811=7 & thv_c0606=0 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & vqsImmE & vqsImmW & Dd & Dm
+{
+	# Fission: shift in a lane twice as wide, then saturate (Arm ARM, VQSHL, VQSHLU).
+	local qsWide:16 = lane_sext(Dm, vqsImmE);
+	qsWide = lane_shl(qsWide, ShiftImmLLI, vqsImmW);
+	Dd = lane_sat_s(qsWide, vqsImmW);
+}
+
+:vqshl.^udt^ShiftSize Dd, Dm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=1 & c1621 & c0811=7 & c0606=0 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=1 & thv_c2327=0x1f & thv_c1621 & thv_c0811=7 & thv_c0606=0 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & vqsImmE & vqsImmW & Dd & Dm
+{
+	# Fission: shift in a lane twice as wide, then saturate (Arm ARM, VQSHL, VQSHLU).
+	local qsWide:16 = lane_zext(Dm, vqsImmE);
+	qsWide = lane_shl(qsWide, ShiftImmLLI, vqsImmW);
+	Dd = lane_sat_u(qsWide, vqsImmW);
 }
 
 :vqshlu.^udt^ShiftSize Qd, Qm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 &    c2527=1 &  c2323=1  &  c1621 & c0811=6 &  c0606=1     & c0404=1) |
-                                       ($(TMODE_EorF) &   thv_c2828=1 & thv_c2327=0x1f & thv_c1621 &  thv_c0811=6 &  thv_c0606=1 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & Qd & Qm
+                                       ($(TMODE_EorF) &   thv_c2828=1 & thv_c2327=0x1f & thv_c1621 &  thv_c0811=6 &  thv_c0606=1 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & vqsImmE & vqsImmW & Qd & Qm
 {
-	Qd = VectorShiftLeft(Qm,ShiftImmLLI,ShiftSize,udt);
+	# Fission: shift in a lane twice as wide, then saturate (Arm ARM, VQSHL, VQSHLU).
+	local qsWide:32 = lane_sext(Qm, vqsImmE);
+	qsWide = lane_shl(qsWide, ShiftImmLLI, vqsImmW);
+	Qd = lane_sat_su(qsWide, vqsImmW);
 }
 
 :vqshlu.^udt^ShiftSize Dd, Dm, ShiftImmLLI is ( ($(AMODE) & ARMcond=0 & cond=15 &     c2527=1 &  c2323=1 & c1621 &  c0811=6 &      c0606=0     & c0404=1) |
-                                       ($(TMODE_EorF) &  thv_c2828=1 & thv_c2327=0x1f & thv_c1621 & thv_c0811=6 &  thv_c0606=0 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & Dd & Dm
+                                       ($(TMODE_EorF) &  thv_c2828=1 & thv_c2327=0x1f & thv_c1621 & thv_c0811=6 &  thv_c0606=0 & thv_c0404=1) ) & udt & ShiftSize & ShiftImmLLI & vqsImmE & vqsImmW & Dd & Dm
 {
-	Dd = VectorShiftLeft(Dm,ShiftImmLLI,ShiftSize,udt);
+	# Fission: shift in a lane twice as wide, then saturate (Arm ARM, VQSHL, VQSHLU).
+	local qsWide:16 = lane_sext(Dm, vqsImmE);
+	qsWide = lane_shl(qsWide, ShiftImmLLI, vqsImmW);
+	Dd = lane_sat_su(qsWide, vqsImmW);
 }
 
 
-:vqshl.^udt^esize2021 Qd, Qm, Qn is ( ($(AMODE) & ARMcond=0 & cond=15 &     c2527=1 & c2323=0 &     c0811=4 &      c0606=1     & c0404=1) |
-                                       ($(TMODE_EorF) &    thv_c2327=0x1e &         thv_c0811=4 &  thv_c0606=1 & thv_c0404=1) ) & udt & esize2021 & Qd & Qm & Qn
+:vqshl.^udt^esize2021 Qd, Qm, Qn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=0 & c0811=4 & c0606=1 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=0 & thv_c2327=0x1e & thv_c0811=4 & thv_c0606=1 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Qd & Qm & Qn
 {
-	Qd = VectorShiftLeft(Qm,Qn,esize2021,udt);
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right (Arm ARM, VQSHL (register)).
+	local qsCnt:16 = lane_shl(Qn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:16 = zext(0:8);
+	local qsDown:16 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:16 = sext(-1:8);
+	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	local qsVal:16 = lane_shrv_s(Qm, qsDown, esize2021);
+	local qsWide:32 = lane_sext(qsVal, esize2021);
+	local qsWup:32 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Qd = lane_sat_s(qsWide, vqsW);
 }
 
-:vqshl.^udt^esize2021 Dd, Dm, Dn is ( ($(AMODE) & ARMcond=0 & cond=15 &     c2527=1 & c2323=0 &   c0811=4 &      c0606=0     & c0404=1) |
-                                       ($(TMODE_EorF) &    thv_c2327=0x1e &       thv_c0811=4 &  thv_c0606=0 & thv_c0404=1) ) & udt & esize2021 & Dd & Dm & Dn
+:vqshl.^udt^esize2021 Qd, Qm, Qn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=0 & c0811=4 & c0606=1 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=1 & thv_c2327=0x1e & thv_c0811=4 & thv_c0606=1 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Qd & Qm & Qn
 {
-	Dd = VectorShiftLeft(Dm,Dn,esize2021,udt);
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right (Arm ARM, VQSHL (register)).
+	local qsCnt:16 = lane_shl(Qn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:16 = zext(0:8);
+	local qsDown:16 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:16 = sext(-1:8);
+	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	local qsVal:16 = lane_shrv_u(Qm, qsDown, esize2021);
+	local qsWide:32 = lane_zext(qsVal, esize2021);
+	local qsWup:32 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Qd = lane_sat_u(qsWide, vqsW);
+}
+
+:vqshl.^udt^esize2021 Dd, Dm, Dn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=0 & c2323=0 & c0811=4 & c0606=0 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=0 & thv_c2327=0x1e & thv_c0811=4 & thv_c0606=0 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Dd & Dm & Dn
+{
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right (Arm ARM, VQSHL (register)).
+	local qsCnt:8 = lane_shl(Dn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:8 = 0;
+	local qsDown:8 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:8 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:8 = -1;
+	local qsOne:8 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:8 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	local qsVal:8 = lane_shrv_s(Dm, qsDown, esize2021);
+	local qsWide:16 = lane_sext(qsVal, esize2021);
+	local qsWup:16 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Dd = lane_sat_s(qsWide, vqsW);
+}
+
+:vqshl.^udt^esize2021 Dd, Dm, Dn is ( ($(AMODE) & ARMcond=0 & cond=15 & c2527=1 & c2424=1 & c2323=0 & c0811=4 & c0606=0 & c0404=1) |
+                                       ($(TMODE_EorF) & thv_c2828=1 & thv_c2327=0x1e & thv_c0811=4 & thv_c0606=0 & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop & vqsLog & vqsSext & Dd & Dm & Dn
+{
+	# Fission: the count is the signed low byte of each lane; a positive one shifts left and
+	# saturates, a negative one shifts right (Arm ARM, VQSHL (register)).
+	local qsCnt:8 = lane_shl(Dn, vqsSext, esize2021);
+	qsCnt = lane_shr_s(qsCnt, vqsSext, esize2021);
+	local qsZero:8 = 0;
+	local qsDown:8 = lane_min_s(qsCnt, qsZero, esize2021);
+	qsDown = lane_sub(qsZero, qsDown, esize2021);
+	local qsUp:8 = lane_max_s(qsCnt, qsZero, esize2021);
+	# One, and the lane width in bits, in every lane.
+	local qsOnes:8 = -1;
+	local qsOne:8 = lane_shr_u(qsOnes, vqsTop, esize2021);
+	local qsBits:8 = lane_shl(qsOne, vqsLog, esize2021);
+	qsUp = lane_min_s(qsUp, qsBits, esize2021);
+	local qsVal:8 = lane_shrv_u(Dm, qsDown, esize2021);
+	local qsWide:16 = lane_zext(qsVal, esize2021);
+	local qsWup:16 = lane_zext(qsUp, esize2021);
+	qsWide = lane_shlv(qsWide, qsWup, vqsW);
+	Dd = lane_sat_u(qsWide, vqsW);
 }
 
 

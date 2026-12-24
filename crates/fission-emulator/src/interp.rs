@@ -743,6 +743,28 @@ pub(crate) fn pcode_budget(max_inst: u64) -> u64 {
     max_inst.saturating_mul(2048).max(16_384)
 }
 
+/// Hexagon's circular add (V68 PRM, circular addressing; QEMU `fcircadd`). With the K field
+/// of `modifier` zero the buffer is the `length` bytes from the circular start register;
+/// otherwise it is the pointer's 2^(K+2)-aligned block, as before V4.
+fn hexagon_circular_add(pointer: u32, increment: i32, modifier: u32, start: u32) -> u32 {
+    let k = (modifier >> 24) & 0xf;
+    let length = modifier & 0x1_ffff;
+    let new = pointer.wrapping_add_signed(increment);
+    let (start, end) = if k == 0 && length >= 4 {
+        (start, start.wrapping_add(length))
+    } else {
+        let start = pointer & !((1u32 << (k + 2)) - 1);
+        (start, start | length)
+    };
+    if new >= end {
+        new.wrapping_sub(length)
+    } else if new < start {
+        new.wrapping_add(length)
+    } else {
+        new
+    }
+}
+
 impl Emulator {
     fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
         let Some(out) = &op.output else {
@@ -1620,6 +1642,27 @@ impl Emulator {
                 };
                 (a.min(b) as u64) & mask
             };
+            return Ok(());
+        }
+        // Hexagon circular addressing, `circularAdd(Rx, increment, Mu, CSu)`.
+        if userop_name == "circularAdd" {
+            let (&[rx, increment, modifier, start], Some(width)) =
+                (input_vals, op.inputs.get(2).map(|v| v.size))
+            else {
+                bail!("circularAdd takes a pointer, an increment, Mu and CSu");
+            };
+            anyhow::ensure!(
+                (1..=4).contains(&width),
+                "circularAdd: increment of {width} bytes"
+            );
+            let shift = 32 - width * 8;
+            let increment = ((increment as u32) << shift) as i32 >> shift;
+            self.callother_result = u64::from(hexagon_circular_add(
+                rx as u32,
+                increment,
+                modifier as u32,
+                start as u32,
+            ));
             return Ok(());
         }
         // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
