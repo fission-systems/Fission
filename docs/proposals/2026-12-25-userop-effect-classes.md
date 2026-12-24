@@ -1,6 +1,6 @@
 # Userop effect classes: user operations that are not calls
 
-Template: [`docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`](../templates/DECOMPILER_CHANGE_PROPOSAL.md).
+Template: `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`.
 
 ## 1. Baseline Row Anchor
 
