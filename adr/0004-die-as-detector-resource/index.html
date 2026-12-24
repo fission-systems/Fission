@@ -1875,12 +1875,16 @@
 
 
 <h1 id="adr-0004-detect-it-easy-as-versioned-detector-corpus">ADR 0004: Detect It Easy as versioned detector corpus<a class="headerlink" href="#adr-0004-detect-it-easy-as-versioned-detector-corpus" title="Permanent link">&para;</a></h1>
-<p><strong>Status:</strong> Accepted<br />
-<strong>Last verified:</strong> 2026-05-02</p>
+<p><strong>Status:</strong> Superseded (Detect It Easy removed)<br />
+<strong>Last verified:</strong> 2026-12-24</p>
+<p>Fission no longer ships or runs Detect It Easy. Fission builds its own databases
+(<a href="https://github.com/fission-systems/fission-data"><code>fission-data</code></a>); <code>detector</code> keeps its own
+section, import, string, entry-point and symbol checks, and <code>loader::packers</code> reads
+a packer's own structures. The text below is the decision as it was taken.</p>
 <h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
 <p>Packers and toolchain fingerprints evolve continuously; bespoke string matching in Rust duplicates DiE maintenance upstream.</p>
 <h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
-<p>Treat bundled Detect It Easy assets under <a href="https://github.com/fission-systems/Fission/tree/main/utils/signatures/die/detect-it-easy"><code>utils/signatures/die/detect-it-easy/</code></a> as <strong>versioned corpus data</strong> synchronized from upstream (<a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a>).</p>
+<p>Treat bundled Detect It Easy assets under <a href="https://github.com/horsicq/Detect-It-Easy"><code>utils/signatures/die/detect-it-easy/</code></a> as <strong>versioned corpus data</strong> synchronized from upstream (<a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a>).</p>
 <p>Rust integrations <strong>consume</strong> outputs/rules rather than forking unrelated logic inline.</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
 <ul>
