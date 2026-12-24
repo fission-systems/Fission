@@ -5366,8 +5366,9 @@ TTD record and replay options of <code>sandbox</code>.</p>
 <p>Each call runs <code>fission_cli --contract v1 &lt;command&gt; ... --json</code> as a child
 process and returns its envelope as the tool's text result, with <code>isError</code> set
 when <code>ok</code> is not <code>true</code>. <code>decompile</code> drops each item's <code>preview_build_stats</code> and
-<code>preview_hint_stats</code>, which are optional untyped telemetry; nothing else is
-changed. Global flags given to <code>mcp</code> are passed to every call, except
+<code>preview_hint_stats</code>, which are optional untyped telemetry, and unless the call
+passes <code>"details": true</code> also <code>variables</code> and <code>line_mappings</code>, which are most of
+the response an agent reads; nothing else is changed. Global flags given to <code>mcp</code> are passed to every call, except
 <code>--contract</code> and <code>--fail-on-partial</code> (<code>mcp</code>'s own <code>--tools</code> is not passed on
 either). Unknown or missing arguments come back as a tool error the agent can
 correct. The server runs up to four calls in parallel,
