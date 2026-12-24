@@ -74,10 +74,10 @@ new source of the same evidence side by side. Cutting a function short on a gues
 
 | Level | Source | In the `decomp` view |
 |---|---|---|
-| Stated | symbol with size, unwind record, PLT stub, entry point and runtime `main`, PE exception and load-config tables, COFF symbols | yes |
-| Called | direct call target, or the target of a jump that leaves its function, read from a Stated or Called function | yes |
+| Stated | every entry the loader lists (symbols with or without size, exports, unwind records, PLT stubs, entry point, C++ RTTI, PE exception and load-config tables, COFF symbols) and the runtime `main` | yes |
+| Called | direct call target, or the target of a tail call, read from a Stated or Called function | yes |
 | Referenced | a code address taken by explained code; a data or `init_array` pointer that is not part of a recognised table | yes |
-| Guessed | the first non-filler instruction after an explained region, or a signature pattern | no (inventory only) |
+| Guessed | the first non-filler instruction after an explained region, or a signature pattern | see the open question |
 
 Two rules hold everywhere:
 
@@ -88,24 +88,52 @@ Two rules hold everywhere:
 
 ### The walk
 
-Each start is walked by direct control flow: fall-through, conditional and
-unconditional jumps, resolved jump tables. The walk produces the function's body
-ranges, the literal pools and inline tables it reads, and its direct callees.
+Each start is walked by direct control flow and resolved table dispatches. The walk
+produces the function's body ranges, the literal pools and inline tables it reads, and
+its direct callees.
 
-- A Stated or Called start ends the extent before it. A walk never runs across one.
-- A jump stays internal unless it lands on a start or jumps over one. Then it is a
-  tail call and its target is Called.
+Jumps:
+
+- A jump to an existing start is a tail call.
+- An unconditional jump over a start is a tail call, and its target becomes Called,
+  unless the code at the target flows back into the middle of the jumping function.
+- A conditional jump never creates a start.
+- Code reached by a jump that is not a tail call is a **fragment** of the jumping
+  function (a gcc `.cold` part, for example): part of its body, not of its extent. A
+  jump from a fragment back into its function is internal.
+- An indirect jump is a **table dispatch** when the resolver
+  (`resolve_indirect_branch_dispatches` in `fission-sleigh`) finds its targets, or when
+  the target is computed from an indexed load that cannot be bounded. Any other
+  indirect jump (a virtual or callback tail call) ends its path like a tail call.
+
+Calls:
+
 - A call to the next instruction (i686 get-PC) is not a call.
 - A call to a known non-returning target ends its block. A function with no returning
-  path is itself non-returning; this propagates until nothing changes.
+  path is itself non-returning; this propagates until nothing changes. Unresolved
+  indirect flow counts as "may return", as the existing analysis does.
+- When a walk reaches a Referenced candidate only by falling through a call and then
+  filler, the call did not return: the walk ends at the call.
+
+No walk runs across a Stated or Called start, except into its own fragments. A start
+found inside an already walked body makes that walk be redone with it, so extents come
+from the final set of starts and do not depend on the order of discovery.
+
+### What rejects a candidate
+
+A candidate below Stated is dropped when it is not in executable memory or lies inside
+an instruction of a stronger function. A Referenced or Guessed candidate must also
+follow a terminator, filler or a section start; meet the ISA's alignment (and, for an
+ARM address value, the Thumb bit); and walk to at least one end with no decode failure.
+A Called start whose walk fails to decode is kept with an open extent.
 
 ### Ends
 
-The extent is the contiguous run from the start, including the literal pool that
-follows on ARM. Other parts of the body (cold splits) are not counted.
+The extent is the contiguous run from the start. Filler between two body blocks is
+bridged, and on ARM the literal pool that follows is included. Fragments are not.
 
 An extent is **closed** when every path ends in a return, tail call, non-returning call
-or trap. It is **open** when an indirect jump is unresolved or an instruction fails to
+or trap. It is **open** when a table dispatch is unresolved or an instruction fails to
 decode. Only a closed extent publishes `size`; an open one publishes 0, and consumers
 behave as they do today.
 
@@ -123,9 +151,13 @@ view. Because later levels only see unexplained bytes, they cannot cut earlier o
 
 ### Output
 
-- `FunctionInfo.size` is set from closed extents. Stated sizes are never changed.
-- `origin` records the level. Guessed keeps the existing scan-inferred origin, so
-  `without_scan_inferred_functions` keeps its meaning.
+- `FunctionInfo.size` is set from closed extents. A size the file states is never
+  changed. A size the loader inferred itself (the Mach-O distance to the next start) is
+  not stated and may be replaced.
+- Loader `origin` strings are never rewritten (`loader/code_mode.rs` reads them).
+  Discovered functions get new origin strings, and Guessed keeps the existing
+  scan-inferred one. `analysis-db` rates any unknown origin as a loader fact today, so
+  its rating learns the new strings in the same step.
 - `analysis-db` stays the canonical metadata (ADR 0010). No new fact map.
 - The persisted discovery payload version is raised.
 - Signature patterns stay in `fission-resources`. A knowledge-base pattern or
@@ -142,23 +174,29 @@ instructions are no longer evidence. Each address is decoded at most once per mo
 
 One pull request per step. Each removes what it replaces.
 
-1. The walk and closed/open extents for the starts already accepted. No start changes.
+1. The walk, table dispatches and closed/open extents for the starts already accepted.
+   No start changes.
 2. Stated and Called through the engine; replaces call-target validation and the
    tail-call scan.
 3. Referenced; replaces the data-pointer scan.
 4. Guessed; replaces the pattern scan's acceptance and the boundary heuristics.
-5. Jump-table resolution in the walk.
+
+No step takes functions out of the `decomp` view on the measured binaries. A step that
+would ships together with the step that restores them.
 
 ## Validation
 
-- Truth: symbols and DWARF of the unstripped counterparts, scored by FreshBench
-  `boundaries`. Report per architecture and per program family: start recall and
-  precision, exact ends, CPU time and peak RSS.
+- Development inputs: the M1 binaries with unwind tables removed, and as built. They
+  are real inputs, not a quality claim.
+- Truth: symbols and DWARF of the unstripped counterparts, scored by `boundaries` of
+  the FreshBench commit CI pins (`31f3358`). Report per architecture and per program
+  family (`ComposersDesktop__CDP8` is the dominant one): start recall and precision,
+  exact ends, CPU time and peak RSS.
 - With unwind tables, start and end scores must not drop.
 - Identical output at one thread and at many.
 - One in-code synthetic binary per rule (PLT tail jump, NOP padding, ARM first byte,
-  jump table, literal pool, non-returning call, get-PC call); each test fails without
-  its rule.
+  jump table, literal pool, non-returning call, get-PC call, cold fragment, indirect
+  tail call); each test fails without its rule.
 - Every step that changes sizes or starts diffs `decomp` output on binaries without
   unwind tables and reviews the changed functions. `function_at` range lookups and
   generic-name hiding start to see sizes and are checked in step 1.
@@ -173,7 +211,8 @@ For binaries without unwind tables, after step 4:
   dominant family and no lower than today anywhere.
 - armv7: recall and precision both better than today. No number: about half of its
   missed called functions are not yet explained.
-- Exact ends for at least 90% of correct starts.
+- Exact ends for at least 90% of correct starts. (The 97-99% estimate measured how far
+  a walk reaches, not closed extents only.)
 
 A step that misses a target is reported, not tuned to the corpus.
 
@@ -181,3 +220,15 @@ A step that misses a target is reported, not tuned to the corpus.
 
 Data structures, the parallel batching, how jump tables are recognised, whether the
 linear sweep survives, and the split of each step into commits.
+
+## Open question for the owner
+
+Most missed starts in the dominant family are functions nothing references (3,905 of
+5,544 x86-64 misses in the random sample; 505 of 5,892 in the large one). Only Guessed
+can find them. Should `decomp` see them?
+
+- **Yes, when the extent is closed (recommended).** A closed walk over bytes no other
+  function explains cannot cut a stronger function short. A false start would print as
+  an extra function.
+- **No.** `decomp` keeps the three stronger levels; `list` shows the rest. The recall
+  target then applies to `list` only.
