@@ -1,6 +1,6 @@
 # Function boundaries from one evidence model
 
-Date: 2026-12-24. Status: proposed, not approved. Code read at `f607b25a3`.
+Date: 2026-12-24. Status: approved 2026-12-24. Code read at `f607b25a3`.
 Owner: `crates/fission-static/src/analysis/function_discovery/`.
 
 ## Why

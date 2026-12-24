@@ -83,18 +83,23 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | At | Rule |
 |---|---|
 | no decode, rejected mnemonic, outside executable ranges | `DecodeFailure` |
-| trap (`hlt`, `ud0`, `ud1`, `ud2`, `int3`, `udf`, `brk`) | path ends, not a return |
+| trap (`hlt`, `ud0`, `ud1`, `ud2`, `int3`, `udf`, `brk`) | path ends, not a return. The trap flag wins over the decoded flow kind (SLEIGH spells `hlt` as a jump and `int3` as a call) |
 | return | path ends; `may_return` |
 | call to the next instruction | plain fall-through, not recorded |
-| call to `t` | record `t`; path ends if `t` is in `no_return`, else falls through |
-| jump to `t` | `t` inferred: `ReachesInferredStart`. `t` firm, `t < entry`, or a wall lies between: tail call, path ends, `may_return`. Else follow |
+| call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
+| jump to `t` | `t` inferred: `ReachesInferredStart`. `t` firm, `t < entry`, or `t` at or past the first wall after the entry: tail call, record `t`, path ends, `may_return` unless `t` is in `no_return`. Else follow |
 | conditional jump to `t` | `t` inferred: `ReachesInferredStart`. `t` firm: tail edge. Else follow. Always falls through too |
 | indirect jump | Task 1: `UnresolvedDispatch` |
 | fall-through onto another start | firm: `FallsIntoStart`; inferred: `ReachesInferredStart` |
-| fall-through from a call, over nops, onto code no branch targets | `FallsPastFiller` |
+| fall-through from a call, over nops that end on a function alignment boundary (16 bytes on x86, 4 elsewhere), onto code no branch targets | `FallsPastFiller` |
+| predicated return, jump or non-returning call | the path also continues at the next instruction |
 | more than 16384 instructions | `InstructionLimit` |
 
 `may_return` is also true for any `Open` extent.
+
+A wall is a start other than the walk's own entry: a jump back to the entry is a loop.
+
+Predication (ARM only) has two forms. A condition field: lift that one instruction with `DecodeCache::lift_one` and look for a branch to the next address. A Thumb IT block: after a mnemonic `it`, `itt`, `ite`, ..., the next (mnemonic length - 1) instructions are predicated.
 
 **End of a closed extent:** start with the block at `entry`; absorb the next block while the gap is filler (all zero bytes, or only `nop`/`int3`) or literal slots; append literal slots that follow (4-byte aligned); never pass the next wall.
 
@@ -111,12 +116,18 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | `an_undecodable_byte_is_open` | 0: `06` | - | `Open(DecodeFailure)` |
 | `an_endless_loop_closes` | 0: `eb fe` | - | `Closed{2}`, not `may_return` |
 | `a_trap_ends_the_path` | 0: `0f 0b c3` | - | `Closed{2}` |
-| `falling_past_nops_after_a_call_is_open` | 0: `e8 fb 00 00 00 90 90 90 c3` | - | `Open(FallsPastFiller)` |
-| `a_branch_target_after_nops_is_not` | 0: `75 08 e8 f9 00 00 00 90 90 90 c3` | - | `Closed{11}` |
+| `falling_past_nops_after_a_call_is_open` | 0: `e8 fb 00 00 00`; 5: eleven `0x90`; 16: `c3` | - | `Open(FallsPastFiller)` |
+| `a_branch_target_after_nops_is_not` | 0: `75 0e e8 f9 00 00 00`; 7: nine `0x90`; 16: `c3` | - | `Closed{17}` |
+| `a_nop_before_an_epilogue_is_code` | 0: `e8 fb 00 00 00 90 c9 c3` | - | `Closed{8}` |
+| `a_rep_prefix_is_not_a_jump` | 0: `f3 a4 c3` | - | `Closed{3}` |
 | `a_get_pc_call_is_not_a_call` | 0: `e8 00 00 00 00 c3` | - | `Closed{6}`, `calls` empty |
 | `a_cold_fragment_is_not_in_the_extent` | 0: `75 1e c3`; 16: `c3`; 32: `eb e0` | 16 / - | `Closed{3}` |
 
-  Add `a_thumb_literal_pool_is_in_the_extent`: Thumb code `00 48 70 47 78 56 34 12` with the language id and low-bit marking the existing Thumb discovery test uses; expected end 8.
+  Add three ARM tests, on a binary built as the existing Thumb discovery tests build theirs:
+
+  - `a_thumb_literal_pool_is_in_the_extent`: Thumb `00 48 70 47 78 56 34 12`; end 8.
+  - `a_predicated_return_falls_through`: ARM `00 00 50 e3 1e ff 2f 01 01 00 a0 e3 1e ff 2f e1`; end 16.
+  - `a_return_in_an_it_block_falls_through`: Thumb `00 28 08 bf 70 47 01 20 70 47`; end 10.
 
 - [ ] **Step 2: Run** `cargo xtask remote nextest run -p fission-static extent_tests`. Expected: compile failure, `walk_extent` not found.
 - [ ] **Step 3: Add `trap: bool` and `filler: bool` to `SweptInstruction`** (set in `from_decoded` from the mnemonic, case-insensitive; keep them in the packed row). Do not change `CoverageFlow`: the old coverage walk must keep its behaviour.
@@ -133,7 +144,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 - Consumes: `walk_extent`, `DecodeCache::is_no_return_target(binary, frontend, target)`, `targets::is_target_no_return(binary, target)`.
 - Produces: `pub(super) fn compute_extents(cx: &WalkContext<'_>, entries: &[u64]) -> BTreeMap<u64, Walk>`
 
-Seed `no_return` with call targets either predicate accepts. Walk all entries in parallel; add every entry whose walk is not `may_return`; walk again the entries that call a new member; repeat until nothing is added. Merge results in address order.
+A tail call to a non-returning target is not a return. Seed `no_return` with call targets either predicate accepts. Walk all entries in parallel; add every entry whose walk is not `may_return`; walk again the entries that call a new member; repeat until nothing is added. Merge results in address order.
 
 - [ ] **Step 1: Write the failing tests.**
   - `a_call_to_an_endless_function_ends_the_caller`: 0: `e8 0b 00 00 00`; 5: `11 11 11`; 16: `eb fe`; entries and firm `[0, 16]`. Expected: entry 0 `Closed{5}`, not `may_return`; entry 16 not `may_return`.
@@ -163,7 +174,7 @@ pub(crate) fn resolve_function_dispatches(binary: &LoadedBinary, frontend: &Runt
 
 - Consumes: `resolve_indirect_branch_dispatches`, `readonly_windows_for`, `relative_address_bases`.
 
-Move the body of the per-entry closure in `jump_tables::compute` into `resolve_function_dispatches` (its bounded rounds included) and have `compute` call it; its own output must not change. `table_like`: from the `BranchInd` input, follow definitions inside the block; true when a `Load` is reached whose address chain has `IntMult`, `IntLeft`, or an `IntAdd` of two non-constants.
+Move the body of the per-entry closure in `jump_tables::compute` into `resolve_function_dispatches` (its bounded rounds included) and have `compute` call it; its own output must not change. `table_like`: from the `BranchInd` input, follow definitions inside the block. True when the chain has (a) `IntMult` or `IntLeft` of a non-constant, (b) a `Load` whose address is an `IntAdd` of two non-constants, or (c) a `Load` whose value passes through arithmetic other than a copy, an extension or a constant mask (a relative offset, not a pointer).
 
 `walk_extent` gains `dispatches: Option<&FunctionDispatches>`: resolved targets are followed under the jump rules; an unresolved `table_like` site is `UnresolvedDispatch`; any other indirect jump ends the path as a tail call. `compute_extents` resolves only for entries whose first walk met an indirect jump, with `max_bytes` reaching the next firm wall.
 
@@ -171,6 +182,7 @@ Move the body of the per-entry closure in `jump_tables::compute` into `resolve_f
   - `a_register_tail_jump_closes`: 0: `ff e0`. Expected `Closed{2}`, `may_return`.
   - `a_virtual_tail_jump_closes`: 0: `ff 60 10`. Expected `Closed{3}`.
   - `an_unbounded_table_jump_is_open`: 0: `ff 24 fd 00 20 40 00`. Expected `Open(UnresolvedDispatch)`.
+  - `an_unresolved_relative_table_is_open`: 0: `48 63 04 ba 48 01 d0 ff e0`. Expected `Open(UnresolvedDispatch)`.
   - `a_bounded_switch_closes_over_its_cases`: 0: `83 ff 03 77 0d 89 ff ff 24 fd 00 20 40 00 c3 c3 c3 c3 c3`, with a read-only section at `0x402000` holding the little-endian `u64` values `0x40100e`, `0x40100f`, `0x401010`, `0x401011`. Expected `Closed{19}`. If the resolver does not accept this form, take a form its own tests accept; do not change the resolver.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement** as above.
@@ -185,11 +197,12 @@ Move the body of the per-entry closure in `jump_tables::compute` into `resolve_f
 **Interfaces:**
 - Produces: `pub(super) fn publish_extents(functions: &mut [FunctionInfo], walks: &BTreeMap<u64, Walk>, isa_verified: bool) -> (usize, usize)` (closed, open) and `FunctionDiscoveryReport::{extent_closed_count, extent_open_count}: usize`.
 
-A size is written only when all hold: the walk is `Closed`; `size == 0`; not scan-inferred; not an import; the start is not inside another function's existing extent; the ISA is x86, x86-64, AArch64 or ARM/Thumb (the ISAs Task 5 measures). `pipeline.rs` calls `compute_extents` after accepted functions are pushed, with every non-import function as an entry, scan-inferred starts as `Walls::inferred` and all others as `Walls::firm`.
+A size is written only when all hold: the walk is `Closed`; `size == 0`; not scan-inferred; not an import; the start is not inside another function's existing extent; the ISA is x86, x86-64, AArch64 or ARM/Thumb (the ISAs Task 5 measures). `pipeline.rs` calls `compute_extents`, for those ISAs only, after accepted functions are pushed, with every non-import function as an entry, scan-inferred starts as `Walls::inferred` and all others as `Walls::firm`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `publish_writes_only_proven_sizes`: hand-built `FunctionInfo` rows, one per condition above; only the closed, unstated, non-inferred, verified-ISA row changes, to `end - address`.
-  - `discovery_gives_a_called_function_its_size`: 0: `e8 0b 00 00 00 c3`; 16: `31 c0 c3`; run `discover_functions_with_runtime`; the function at 16 has `size == 3`.
+  - `discovery_gives_a_called_function_its_size`: 0: `e8 0b 00 00 00 c3`; 16: `31 c0 31 c9 c3` (discovery drops call targets under three instructions); run `discover_functions_with_runtime`; the function at 16 has `size == 5`.
+  - `only_measured_isas_publish`: the ISA predicate is true for the x86, x86-64, AArch64 and ARM load specs and false for MIPS and SPARC.
   - `published_sizes_cover_no_other_start`: after discovery on the same binary, no start lies strictly inside `[address, address + size)` of another function.
   - `a_replayed_outcome_keeps_sizes`: follow the existing persisted round-trip test.
 - [ ] **Step 2: Run.** Expected: FAIL.
