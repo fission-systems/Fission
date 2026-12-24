@@ -81,9 +81,11 @@ says so.
 
 - The Linux debugger job is skipped when the core lanes already select both
   `fission-cli` and `fission-dynamic`.
-- Root files that no build reads stop selecting the whole workspace. Files
-  compiled into a crate map to that crate (`NOTICE`, `fission.toml`,
-  `packaging/claude-plugin`). Unknown paths still select everything.
+- Root files that no build or test reads stop selecting the whole workspace.
+  Files a crate compiles in or its tests read map to that crate (`NOTICE`,
+  `LICENSE`, `fission.toml`, `.claude-plugin/`, `packaging/claude-plugin`,
+  and `docs/schemas/`, which is compiled into `fission-cli` and selects no
+  test today). Unknown paths still select everything.
 - The package rehearsal runs only for files `cd.yml` uses.
 - Push-time macOS tests run only when one of their packages is affected.
 - `Detect changes` checks out without blobs.
@@ -96,6 +98,11 @@ says so.
   from the client environment.
 - Guidance: `--target-dir` instead of `CARGO_TARGET_DIR`; disk cleanup keeps
   the `sccache` directory.
+- Workspace crates are incremental in dev and test builds, which `sccache`
+  skips unless `SCCACHE_ALLOW_INCREMENTAL` is set. The machine steps say to
+  measure a new-worktree build and an edit-rebuild before adopting it.
+- A reused crate's debug info names the worktree that first compiled it. The
+  machine steps say so; a debugger may open that worktree's sources.
 - An opt-in nextest profile that skips whole-corpus sweeps. Default and CI
   profiles do not change.
 - `miette` without backtrace support.

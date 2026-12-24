@@ -26,7 +26,7 @@
 1. A test-only change under `crates/fission-dynamic/tests/` selects `fission-dynamic` but not `fission-cli`: the `interactive_runtime` suite and the Linux debugger job must still run. (Task 2)
 2. A change to `crates/fission-cli/src/cli/oneshot/debug*.rs` selects `fission-cli` but not `fission-dynamic`: the debugger job must still run. (Task 2)
 3. A package-split run: the two crates that have runnable doctests are in any part; their doctests run exactly once. (Task 2)
-4. A change to `NOTICE`, `fission.toml` or `packaging/claude-plugin/`: the crate that compiles the file in is still tested. (Task 3)
+4. A change to `NOTICE`, `LICENSE`, `fission.toml`, `.claude-plugin/`, `packaging/claude-plugin/` or `docs/schemas/`: the crate that compiles the file in or reads it in a test is tested. (Task 3)
 5. An unknown new root file: the whole workspace is still selected. (Task 3)
 
 ---
@@ -73,7 +73,7 @@
 - Modify: `scripts/ci/change_plan.py`, `scripts/ci/select_affected_crates.py`, `scripts/ci/gate_registry.py`, `.github/workflows/ci.yml`, `xtask/src/preflight.rs`, `docs/CI_RELEASE_GATES.md`
 - Test: `scripts/ci/test_change_plan.py`, `scripts/ci/test_select_affected_crates.py`
 
-- [ ] **Step 1:** Failing tests: root files that no build reads select no crate; `NOTICE`→`fission-cli`, `fission.toml`→`fission-core`, `packaging/claude-plugin/`→`fission-cli`; an unknown root file selects everything; the package rehearsal is off for `packaging/claude-plugin/`, `packaging/nix/`, `release-downstream.yml`, `release-tag.yml` and on for `cd.yml`, `packaging/container/`, `install.sh`, every script `cd.yml` calls; push-time macOS tests are off when none of their four packages is affected.
+- [ ] **Step 1:** Failing tests: root files that no build or test reads select no crate; `NOTICE`, `LICENSE`, `.claude-plugin/`, `packaging/claude-plugin/`, `docs/schemas/`→`fission-cli`, `fission.toml`→`fission-core` (`docs/schemas/` selects nothing today: an existing gap); an unknown root file selects everything; the package rehearsal is off for `packaging/claude-plugin/`, `packaging/nix/`, `release-downstream.yml`, `release-tag.yml` and on for `cd.yml`, `packaging/container/`, `install.sh`, every script `cd.yml` calls; push-time macOS tests are off when none of their four packages is affected.
 - [ ] **Step 2:** Run them; expect failure.
 - [ ] **Step 3:** Implement. Before listing a root file as unread, search `crates/` and `xtask/` for `include_str!`, `include_bytes!` and `CARGO_MANIFEST_DIR` joins that reach it.
 - [ ] **Step 4:** Add `filter: blob:none` to the `Detect changes` checkout in `ci.yml`, after confirming its steps need no historical blobs.
