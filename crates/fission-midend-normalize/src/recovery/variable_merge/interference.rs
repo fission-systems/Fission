@@ -19,6 +19,9 @@
 //! whole groups: `a = b; c = b;` puts `a` and `c` into one variable although no
 //! copy joins them.
 //!
+//! A copy between two widths cuts or extends the value, so it does not leave the
+//! two names equal.
+//!
 //! A temporary holds no value until something assigns it, so before that it cannot
 //! be overwritten either. Every other name, a register of any processor or a
 //! stack slot, may hold one: the caller's. A declaration with a value assigns it
@@ -26,6 +29,7 @@
 
 use super::copy_aliases::sorted_var_pair;
 use super::merge_eligibility::is_numbered_temporary_name;
+use super::merge_types::{declared_widths, same_width};
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
@@ -182,6 +186,7 @@ struct Interference<'a> {
     /// Group and position within it, by name.
     place: HashMap<&'a str, (usize, usize)>,
     groups: Vec<Vec<&'a str>>,
+    widths: HashMap<&'a str, u32>,
     labels: HashMap<&'a str, State>,
     exits: Vec<Exits>,
     /// Per loop statement, the state it was last entered with and the head
@@ -227,7 +232,9 @@ impl<'a> Interference<'a> {
             return;
         };
         let source = match rhs {
-            PreHirExpr::Var(source) => self.place.get(source.as_str()),
+            PreHirExpr::Var(source) if same_width(&self.widths, name, source) => {
+                self.place.get(source.as_str())
+            }
             _ => None,
         };
         let source = source.filter(|(group, _)| *group == g).map(|(_, w)| *w);
@@ -436,7 +443,7 @@ fn empty_at_entry(locals: &[PreHirBinding]) -> HashSet<&str> {
 }
 
 impl<'a> Interference<'a> {
-    fn over(groups: Vec<Vec<&'a str>>) -> Self {
+    fn over(groups: Vec<Vec<&'a str>>, widths: HashMap<&'a str, u32>) -> Self {
         let mut place = HashMap::default();
         for (g, group) in groups.iter().enumerate() {
             place.extend(group.iter().enumerate().map(|(i, &name)| (name, (g, i))));
@@ -444,6 +451,7 @@ impl<'a> Interference<'a> {
         Self {
             place,
             groups,
+            widths,
             labels: HashMap::default(),
             exits: Vec::new(),
             heads: HashMap::default(),
@@ -501,8 +509,10 @@ pub(super) fn collect_interfering_pairs(
     stmts: &[PreHirStmt],
     copies: &HashSet<(String, String)>,
     locals: &[PreHirBinding],
+    is_64bit: bool,
 ) -> HashSet<(String, String)> {
-    let mut analysis = Interference::over(copy_groups(copies));
+    let widths = declared_widths(locals, is_64bit);
+    let mut analysis = Interference::over(copy_groups(copies), widths);
     if !analysis.groups.is_empty() {
         let entry = analysis.entry(locals);
         analysis.walk(stmts, entry);

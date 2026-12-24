@@ -189,6 +189,7 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
         &func.body,
         &direct_copies,
         &func.locals,
+        func.is_64bit,
     ));
     let copy_aliases = transitive_copy_aliases(
         &direct_copies,

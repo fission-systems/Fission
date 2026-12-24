@@ -1,5 +1,5 @@
 use super::merge_eligibility::{is_eligible_for_speculative_merge_by_name, name_priority};
-use super::merge_types::type_byte_size;
+use super::merge_types::{declared_widths, same_width};
 use super::variable_reads::collect_vars_in_expr;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
@@ -88,32 +88,19 @@ impl<'a> Declarations<'a> {
             collect_vars_in_expr(local.initializer.as_ref()?, &mut reads);
             Some((local.name.as_str(), reads))
         });
-        let width = |ty: &NirType| match ty {
-            NirType::Ptr(_) if !is_64bit => Some(4),
-            ty => type_byte_size(ty),
-        };
-        let widths = locals
-            .iter()
-            .filter_map(|local| Some((local.name.as_str(), width(&local.ty)?)));
         Self {
             initialized: initialized.collect(),
-            widths: widths.collect(),
+            widths: declared_widths(locals, is_64bit),
         }
     }
 
     /// Whether the declaration of `keep` still serves once `dropped` are
-    /// renamed to it. Its type stays, so it must be wide enough for all of
-    /// them, and a value it declares must not read one, which would make it
-    /// read itself.
+    /// renamed to it: a value it declares must not read one of them, which
+    /// would make it read itself.
     fn can_take(&self, keep: &str, dropped: &[String]) -> bool {
-        let reads = self.initialized.get(keep);
-        let width = self.widths.get(keep);
-        dropped.iter().all(|name| {
-            let narrow = width
-                .zip(self.widths.get(name.as_str()))
-                .is_some_and(|(keep, drop)| keep < drop);
-            !narrow && !reads.is_some_and(|reads| reads.contains(name))
-        })
+        self.initialized
+            .get(keep)
+            .is_none_or(|reads| dropped.iter().all(|name| !reads.contains(name)))
     }
 }
 
@@ -148,12 +135,10 @@ impl Joined {
     ) {
         let (ra, rb) = (self.root(a), self.root(b));
         // A merge keeps one declaration, so a name declared with a value has
-        // to be the one that stays, and two of them cannot share it. Of two
-        // names alike in that and in priority, the wider one stays.
+        // to be the one that stays, and two of them cannot share it.
         let rank = |of: &String| {
             let initialized = declarations.initialized.contains_key(of.as_str());
-            let width = declarations.widths.get(of.as_str()).copied();
-            (initialized, name_priority(of), width)
+            (initialized, name_priority(of))
         };
         if ra == rb || (rank(&ra).0 && rank(&rb).0) {
             return;
@@ -162,8 +147,10 @@ impl Joined {
         let group = |of: &String| self.members.get(of).cloned().unwrap_or(vec![of.clone()]);
         let (left, right) = (group(&ra), group(&rb));
         let apart = left.iter().any(|x| {
-            let is_blocked = |y: &String| blocked.contains(&sorted_var_pair(x, y));
-            right.iter().any(is_blocked)
+            let is_apart = |y: &String| {
+                blocked.contains(&sorted_var_pair(x, y)) || !same_width(&declarations.widths, x, y)
+            };
+            right.iter().any(is_apart)
         });
         if apart {
             return;

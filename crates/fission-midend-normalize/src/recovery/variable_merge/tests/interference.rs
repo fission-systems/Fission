@@ -239,10 +239,25 @@ fn layout(body: &[PreHirStmt]) -> Vec<Step<'_>> {
     layout.steps
 }
 
+/// `value` as a variable of type `ty` holds it.
+fn held_in(ty: &NirType, value: i64) -> i64 {
+    let NirType::Int { bits, signed } = *ty else {
+        return value;
+    };
+    let unused = 64 - bits;
+    if signed {
+        value << unused >> unused
+    } else {
+        ((value as u64) << unused >> unused) as i64
+    }
+}
+
 /// Runs a body, taking branch `i` by bit `i` of `choices` and no branch once
 /// they run out. Reading a name nothing was assigned to gives a value of its own,
-/// so a run that depends on one shows it.
+/// so a run that depends on one shows it. A name holds as much of a value as its
+/// declared type has room for.
 struct Run {
+    types: HashMap<String, NirType>,
     values: HashMap<String, i64>,
     choices: u32,
     seen: Vec<i64>,
@@ -260,8 +275,14 @@ impl Run {
             PreHirExpr::Var(name) => self.values.get(name).copied().unwrap_or(-1),
             PreHirExpr::Const(n, _) => *n,
             PreHirExpr::Binary { lhs, rhs, .. } => self.eval(lhs) + self.eval(rhs),
+            PreHirExpr::Cast { ty, expr } => held_in(ty, self.eval(expr)),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    fn assign(&mut self, name: &str, value: &PreHirExpr) {
+        let value = held_in(&self.types[name], self.eval(value));
+        self.values.insert(name.to_string(), value);
     }
 
     /// Runs until a return, the end, or `goto`s have gone back often enough.
@@ -270,8 +291,7 @@ impl Run {
         while let Some(step) = steps.get(at) {
             let target = match step {
                 Step::Set(name, rhs) => {
-                    let value = self.eval(rhs);
-                    self.values.insert(name.to_string(), value);
+                    self.assign(name, rhs);
                     None
                 }
                 Step::See(value) => {
@@ -298,15 +318,16 @@ impl Run {
 }
 
 fn effects(func: &PreHirFunction, choices: u32) -> Vec<i64> {
+    let types = func.locals.iter();
     let mut run = Run {
+        types: types.map(|l| (l.name.clone(), l.ty.clone())).collect(),
         values: HashMap::default(),
         choices,
         seen: Vec::new(),
     };
     for local in &func.locals {
         if let Some(value) = &local.initializer {
-            let value = run.eval(value);
-            run.values.insert(local.name.clone(), value);
+            run.assign(&local.name, value);
         }
     }
     run.steps(&layout(&func.body));
@@ -606,31 +627,61 @@ fn random_exit(rng: &mut u64, in_loop: bool) -> Option<PreHirStmt> {
     }
 }
 
+/// A body that gives each name `start` of its own first.
+fn random_function(rng: &mut u64, start: impl Fn(i64) -> i64) -> PreHirFunction {
+    let starts = NAMES.iter().zip(1000..);
+    let mut body: Vec<_> = starts.map(|(n, v)| set(n, constant(start(v)))).collect();
+    let mut labels = LABELS.to_vec();
+    let around = Around {
+        depth: 2,
+        in_loop: false,
+    };
+    body.extend(random_body(rng, around, &mut labels));
+    // Every label a `goto` may name is somewhere.
+    body.extend(
+        labels
+            .iter()
+            .flat_map(|&label| [PreHirStmt::Label(label.into()), see(NAMES[next(rng) % 5])]),
+    );
+    function(&NAMES, body)
+}
+
 /// Random structured bodies whose names all start with values of their own.
 #[test]
 fn merging_never_changes_what_a_random_body_does() {
     let mut rng = 0x2545_f491_4f6c_dd1du64;
     let mut merged = 0;
     for _ in 0..3000 {
-        let starts = NAMES.iter().zip(1000..);
-        let mut body: Vec<_> = starts.map(|(n, v)| set(n, constant(v))).collect();
-        let mut labels = LABELS.to_vec();
-        let around = Around {
-            depth: 2,
-            in_loop: false,
-        };
-        body.extend(random_body(&mut rng, around, &mut labels));
-        // Every label a `goto` may name is somewhere.
-        body.extend(labels.iter().flat_map(|&label| {
-            [
-                PreHirStmt::Label(label.into()),
-                see(NAMES[next(&mut rng) % 5]),
-            ]
-        }));
-        merged += (assert_same_effects(function(&NAMES, body)) < NAMES.len()) as usize;
+        let func = random_function(&mut rng, |value| value);
+        merged += (assert_same_effects(func) < NAMES.len()) as usize;
     }
     eprintln!("{merged} of 3000 bodies had names merged");
     assert!(merged >= 300, "only {merged} bodies had names merged");
+}
+
+/// The same with each name 32 or 64 bits wide, and start values that do not fit
+/// in 32. The wide names are pointers: a range merge widens no integer into one,
+/// so what is left to tell the widths apart is the rules for copies.
+#[test]
+fn merging_never_changes_what_a_random_body_of_two_widths_does() {
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut merged = 0;
+    for _ in 0..3000 {
+        let mut func = random_function(&mut rng, |value| value << 32 | value);
+        func.is_64bit = true;
+        for local in &mut func.locals {
+            local.ty = match next(&mut rng) % 2 {
+                0 => NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                _ => NirType::Ptr(Box::new(NirType::Unknown)),
+            };
+        }
+        merged += (assert_same_effects(func) < NAMES.len()) as usize;
+    }
+    eprintln!("{merged} of 3000 bodies had names merged");
+    assert!(merged >= 100, "only {merged} bodies had names merged");
 }
 
 /// A name reached through its address is written without being named.
@@ -673,63 +724,70 @@ const WIDE: NirType = NirType::Int {
     signed: false,
 };
 
-/// `narrow = xVar0` with `xVar0` 64 bits wide, neither declared with a value.
+/// A value whose high half is not its low half's extension.
+const WIDE_VALUE: i64 = 0x1_0000_0002;
+
+fn wide_value() -> PreHirExpr {
+    PreHirExpr::Const(WIDE_VALUE, WIDE)
+}
+
+/// `narrow = xVar0` with `xVar0` 64 bits wide and not read again, neither
+/// declared with a value.
 fn wide_value_copied_to(narrow: &str) -> PreHirFunction {
-    let call = PreHirExpr::Call {
-        origin: None,
-        target: "give".into(),
-        args: vec![],
-        ty: WIDE,
-    };
     let body = vec![
-        set("xVar0", call),
+        set("xVar0", wide_value()),
         set(narrow, var("xVar0")),
-        see(narrow),
-        give("xVar0"),
+        give(narrow),
     ];
     let mut func = function(&[narrow, "xVar0"], body);
     func.locals[1].ty = WIDE;
     func
 }
 
-/// A merge keeps one declaration's type. Keeping the narrow one drops the high
-/// half of the value, and `bVar`, `iVar` and `uVar` all sort before `xVar`.
+/// The copy keeps the low half. A merge keeps one declaration's type, so one
+/// variable would hold the whole value or cut the wide name's.
 #[test]
-fn a_narrow_name_does_not_survive_over_a_wide_one() {
+fn a_copy_between_two_widths_keeps_both_variables() {
     for narrow in ["bVar3", "iVar3", "uVar3", "result"] {
-        let mut func = wide_value_copied_to(narrow);
-        apply_variable_merge_pass(&mut func);
-        assert!(
-            func.locals.iter().any(|local| local.ty == WIDE),
-            "{narrow}: {:#?}",
-            func.locals
-        );
+        let func = wide_value_copied_to(narrow);
+        let mut merged = func.clone();
+        apply_variable_merge_pass(&mut merged);
+        assert_eq!(merged.locals.len(), 2, "{narrow}: {:#?}", merged.body);
+        assert_eq!(effects(&merged, 0), [2], "{narrow}: {:#?}", merged.body);
+        assert_eq!(assert_same_effects(func), 2);
     }
 }
 
-/// A temporary's name ties with another's: the wider one stays, and the two
-/// still merge.
+/// What a narrow name took from a wide one is not the value that went in, so it
+/// may not be written over it.
 #[test]
-fn the_wider_of_two_temporaries_takes_the_merged_name() {
-    let mut func = wide_value_copied_to("uVar3");
-    apply_variable_merge_pass(&mut func);
-    let names: Vec<&str> = func
-        .locals
-        .iter()
-        .map(|local| local.name.as_str())
-        .collect();
-    assert_eq!(names, ["xVar0"], "{:#?}", func.body);
+fn a_value_back_from_a_narrow_name_is_not_the_original() {
+    let body = vec![
+        set("xVar1", wide_value()),
+        set("uVar2", var("xVar1")),
+        set("xVar3", var("uVar2")),
+        see("xVar3"),
+        see("xVar1"),
+        set("xVar3", var("xVar1")),
+        give("xVar3"),
+    ];
+    let mut func = function(&["xVar1", "uVar2", "xVar3"], body);
+    func.locals[0].ty = WIDE;
+    func.locals[2].ty = WIDE;
+    assert_eq!(assert_same_effects(func), 3);
 }
 
-/// A pointer is four bytes on a 32-bit target, as wide as the name it is
-/// copied to.
+/// A pointer is as wide as the target's addresses: a 32-bit name can take one
+/// in on a 32-bit target only.
 #[test]
 fn a_pointer_merges_into_a_name_of_its_own_width() {
-    let mut func = wide_value_copied_to("result");
-    func.locals[1].ty = NirType::Ptr(Box::new(INT));
-    func.is_64bit = false;
-    apply_variable_merge_pass(&mut func);
-    assert_eq!(func.locals.len(), 1, "{:#?}", func.locals);
+    for (is_64bit, names) in [(false, 1), (true, 2)] {
+        let mut func = wide_value_copied_to("result");
+        func.locals[1].ty = NirType::Ptr(Box::new(INT));
+        func.is_64bit = is_64bit;
+        apply_variable_merge_pass(&mut func);
+        assert_eq!(func.locals.len(), names, "{:#?}", func.locals);
+    }
 }
 
 /// `rax = xVar1` with `xVar1` declared as `rax`: one name would be declared as

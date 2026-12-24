@@ -140,6 +140,7 @@ fn merge_variables(func: &mut PreHirFunction) -> bool {
         &func.body,
         &direct_copies,
         &func.locals,
+        func.is_64bit,
     ));
     let copy_aliases = transitive_copy_aliases(
         &direct_copies,
