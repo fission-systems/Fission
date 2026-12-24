@@ -34,11 +34,6 @@ fn commit_isolated_semantic_identities<'a>(
     for (key, name) in isolated.materialized_vns {
         target.materialized_vns.insert_if_absent(key, name);
     }
-    // A condition lowered by the fork reads these names; a statement lowered
-    // after it has to assign them.
-    for (key, name) in isolated.branch_copies {
-        target.branch_copies.entry(key).or_insert(name);
-    }
     target
         .load_address_bindings
         .extend(isolated.load_address_bindings);

@@ -118,11 +118,7 @@ impl<'a> PreviewBuilder<'a> {
             return;
         };
         let key = MaterializedVarnodeKey::new(output, op);
-        // A statement lowered earlier, or the emission plan, named the value.
-        if self.materialized_vns.contains_key(&key)
-            || self
-                .ssa_emitted_definition(self.lowering_block_index(block), op_idx)
-                .is_some()
+        if self.is_already_named(block, op_idx, &key)
             || !self.branch_condition_input_rewritten(block, op_idx, Some(branch))
         {
             return;
@@ -139,7 +135,21 @@ impl<'a> PreviewBuilder<'a> {
         });
         let ty = pcode_output_type_from_size(op.opcode, output.size);
         let name = self.bind_materialized_output_to_fresh_temp(op, output, ty, true);
-        self.branch_copies.insert(key, name);
+        self.ssa_emission.branch_copies.insert(key, name);
+    }
+
+    /// Whether a statement lowered earlier, or the emission plan, named the
+    /// value `key`, defined at `op_idx` of `block`.
+    fn is_already_named(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        key: &MaterializedVarnodeKey,
+    ) -> bool {
+        self.materialized_vns.contains_key(key)
+            || self
+                .ssa_emitted_definition(self.lowering_block_index(block), op_idx)
+                .is_some()
     }
 
     /// `statement`, the one lowered for `op`, followed by the assignment of the
@@ -157,7 +167,7 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(statement);
         };
-        let Some(copy) = self.branch_copies.get(&key).cloned() else {
+        let Some(copy) = self.ssa_emission.branch_copies.get(&key).cloned() else {
             return Ok(statement);
         };
         let Some(statement) = statement else {
@@ -253,7 +263,11 @@ impl<'a> PreviewBuilder<'a> {
         let Some(block_idx) = self.block_position(block) else {
             return false;
         };
-        if let Some(&answer) = self.loop_variable_writes.get(&(block_idx, op_idx)) {
+        let asked_before = self
+            .ssa_emission
+            .loop_variable_writes
+            .get(&(block_idx, op_idx));
+        if let Some(&answer) = asked_before {
             return answer;
         }
         let mut probe = self.clone();
@@ -262,7 +276,8 @@ impl<'a> PreviewBuilder<'a> {
             Ok::<_, std::convert::Infallible>(probe.names_a_loop_variable(block, site))
         });
         let answer = matches!(asked, Ok(true));
-        self.loop_variable_writes
+        self.ssa_emission
+            .loop_variable_writes
             .insert((block_idx, op_idx), answer);
         answer
     }
