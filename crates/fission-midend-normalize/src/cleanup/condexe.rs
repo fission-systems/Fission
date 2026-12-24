@@ -919,9 +919,11 @@ fn invalidate_assigned_vars(
 /// Returns `true` if any transformation was applied.
 pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut changed = false;
+    // A diamond on file-scope storage writes it for the callers too.
+    let storage = crate::pipeline::storage_calls_change(stmts);
 
     for _ in 0..8 {
-        let mut address_taken = HashSet::default();
+        let mut address_taken: HashSet<String> = storage.iter().cloned().collect();
         collect_address_taken_in_stmts(stmts, &mut address_taken);
         let pass_changed = iblock_phi_pass(stmts, &address_taken, true);
         if !pass_changed {

@@ -202,16 +202,57 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
         );
     }
 
-    // Fail closed on unsupported formats, unknown OS/ABI, and other targets.
-    for facts in [
-        BinaryTargetFacts {
-            format: "PE32+",
+    // Windows x86-64 programs get the PE target, for C and for C++.
+    let windows = |language| {
+        consumer_context_from_binary_facts(&BinaryTargetFacts {
+            format: "PE",
             arch_spec: "x86:LE:64:default",
             processor: Some("x86"),
             bitness: Some(64),
             endian: Some("LE"),
             abi: Some("windows"),
             os: Some("windows"),
+            language,
+        })
+    };
+    for (language, expected) in [
+        (None, "c"),
+        (Some("c"), "c"),
+        (Some("C++"), "cpp"),
+        (Some("cpp_rtti"), "cpp"),
+    ] {
+        let context = windows(language).expect("windows x86-64 context");
+        assert_eq!(context.languages.iter().collect::<Vec<_>>(), [expected]);
+        let target = &context.targets[0];
+        assert_eq!(target.os, "windows");
+        assert_eq!(target.binary_format, "pe");
+        assert_eq!(target.data_model, "LLP64");
+        assert_eq!(target.abi_ref, "abi:ms-x64");
+    }
+    for language in ["Rust", "Go"] {
+        assert!(windows(Some(language)).is_none(), "{language}");
+    }
+
+    // Fail closed on unsupported formats, unknown OS/ABI, and other targets.
+    for facts in [
+        BinaryTargetFacts {
+            format: "PE",
+            arch_spec: "x86:LE:32:default",
+            processor: Some("x86"),
+            bitness: Some(32),
+            endian: Some("LE"),
+            abi: Some("windows"),
+            os: Some("windows"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "PE",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("windows"),
+            os: None,
             language: Some("c"),
         },
         BinaryTargetFacts {

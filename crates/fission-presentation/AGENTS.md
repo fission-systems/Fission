@@ -13,8 +13,9 @@ Canonical policy:
 Readability-only polish of a **clone** of the structured `HirFunction`, run by
 `fission-pcode::render::layered` just before HIR print, plus the structural
 firewall (`invariants.rs`) that rolls a broken polish back. Public surface:
-`apply_hir_presentation`, `apply_hir_presentation_with_globals`. Keep pass
-helpers private.
+`apply_hir_presentation`, `apply_hir_presentation_with_globals`, and the
+positional relabelling (`apply_positional_names`, `rename_variables`). Keep
+pass helpers private.
 
 | Path | Role |
 |------|------|
@@ -25,6 +26,8 @@ helpers private.
 | `condition_normalization.rs`, `cleanup.rs` | condition canonicalization, casts, dead pure assigns, unused locals |
 | `counts.rs`, `purity.rs` | use counts and purity queries the passes share |
 | `naming/` | deterministic semantic naming, run once after the fixed point |
+| `positional_names.rs` | `a1`/`v1` names for what nothing else named (ADR 0011 §8), run by the renderer after everything that reads a name |
+| `names.rs` | the one walker over every name a tree spells; extend it when the IR gains a place for a name |
 | `tests.rs`, `naming/tests.rs` | tree-only tests |
 
 Tests that assert on **printed C** live with the printer in

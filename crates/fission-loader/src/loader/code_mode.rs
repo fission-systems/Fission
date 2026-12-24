@@ -13,7 +13,9 @@
 //! context is the frontend's part
 //! (`RuntimeSleighFrontend::low_bit_code_mode_override`); static analysis
 //! (`fission_static::analysis::decode_context_for_address`) and the emulator
-//! both combine the two, so neither depends on the other for the rule.
+//! both combine the two, so neither depends on the other for the rule. Static
+//! analysis also asks for a default
+//! ([`LoadedBinary::defaults_to_low_bit_mode`]) where no fact decides.
 
 use super::LoadedBinary;
 
@@ -42,6 +44,35 @@ impl LoadedBinary {
                 && self.entry_point & 1 == 1
                 && address & !1 == self.entry_point & !1)
             || self.executes_thumb()
+    }
+
+    /// The mode to decode `address` in first: every fact above, and otherwise
+    /// a default, which is a guess and decides nothing.
+    ///
+    /// In an interworking image a Thumb-marked entry point proves nothing
+    /// about other functions. But once stripping has removed the symbols that
+    /// carried the bit it is the only hint left, and reading such an image as
+    /// ARM finds few of its functions. A function symbol that is still there
+    /// without the bit says ARM and wins over the default.
+    pub fn defaults_to_low_bit_mode(&self, address: u64) -> bool {
+        self.decodes_in_low_bit_mode(address)
+            || (is_arm32(self)
+                && self.entry_point & 1 == 1
+                && !self.has_elf_function_symbol(address))
+    }
+
+    /// Whether an ELF symbol table names a function starting at `address`.
+    fn has_elf_function_symbol(&self, address: u64) -> bool {
+        self.function_addr_index
+            .get(&(address & !1))
+            .and_then(|&index| self.functions.get(index))
+            .is_some_and(|function| {
+                !function.is_import
+                    && matches!(
+                        function.origin.as_deref(),
+                        Some("elf-symtab" | "elf-dynsym")
+                    )
+            })
     }
 
     /// Whether anything says this image holds low-bit-mode (Thumb) code at
@@ -126,7 +157,7 @@ fn vector_table_words(binary: &LoadedBinary) -> Option<Vec<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
+    use crate::loader::{DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
     use fission_core::architecture::ArchitectureDescriptor;
 
     fn arm32() -> ArchitectureDescriptor {
@@ -163,6 +194,36 @@ mod tests {
         assert!(!arm.executes_thumb());
         assert!(!arm.holds_low_bit_mode_code());
         assert!(!arm.decodes_in_low_bit_mode(0x4800));
+    }
+
+    #[test]
+    fn a_thumb_marked_entry_is_the_default_only_where_nothing_says_otherwise() {
+        let symbol = |address| FunctionInfo {
+            address,
+            origin: Some("elf-symtab".to_string()),
+            ..FunctionInfo::default()
+        };
+        // Both functions have symbols; only 0x4700's carried the Thumb bit.
+        let image =
+            LoadedBinaryBuilder::new("unit.bin".to_string(), DataBuffer::Heap(vec![0; 0x100]))
+                .format("ELF")
+                .entry_point(0x4429)
+                .arch_spec("ARM:LE:32:v8")
+                .architecture(arm32())
+                .add_function(symbol(0x4600))
+                .add_function(symbol(0x4700))
+                .low_bit_mode_starts([0x4700])
+                .build()
+                .expect("ARM32 shell");
+
+        // Nothing is known about 0x4800: no fact, but Thumb is tried first.
+        assert!(!image.decodes_in_low_bit_mode(0x4800));
+        assert!(image.defaults_to_low_bit_mode(0x4800));
+        // A symbol without the bit is ARM, a symbol with it is Thumb.
+        assert!(!image.defaults_to_low_bit_mode(0x4600));
+        assert!(image.defaults_to_low_bit_mode(0x4700));
+        // An even entry offers no default.
+        assert!(!arm32_image(0x4428).defaults_to_low_bit_mode(0x4800));
     }
 
     #[test]

@@ -8,13 +8,15 @@
 //! slots directly.
 
 use fission_midend_core::ir::{FileScopeStorageNames, SharedMap};
-use std::cell::RefCell;
+use fission_midend_prehir::ir::PreHirStmt;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 thread_local! {
     pub static GLOBAL_SYMBOL_CONTEXT: RefCell<Option<GlobalSymbolContext>> = RefCell::new(None);
     pub static PROTECTED_LSDA_LABELS: RefCell<HashSet<String>> =
         RefCell::new(HashSet::new());
+    static CALLS_CHANGE_STORAGE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Global symbol facts used by constant-pointer recovery.
@@ -49,6 +51,23 @@ pub fn global_storage_names() -> FileScopeStorageNames {
     })
 }
 
+/// The names in `stmts` that denote file-scope storage, which a condition fact
+/// may not outlive a call or a store for. Empty unless the installed context
+/// sets [`NormalizeContext::calls_change_storage`].
+pub(crate) fn storage_calls_change(stmts: &[PreHirStmt]) -> Vec<String> {
+    if !CALLS_CHANGE_STORAGE.get() {
+        return Vec::new();
+    }
+    let storage = global_storage_names();
+    let mut named = crate::HashSet::default();
+    crate::recovery::collect_all_vars_in_stmts(stmts, &mut named);
+    named
+        .into_iter()
+        .filter(|name| storage.contains(name))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The other-width spellings of this function's string literals; empty when
 /// no context is installed. See
 /// [`GlobalSymbolContext::string_literal_alternates`].
@@ -66,6 +85,11 @@ pub fn string_literal_alternates() -> std::collections::HashMap<String, String> 
 pub struct NormalizeContext {
     pub global_symbols: Option<GlobalSymbolContext>,
     pub protected_lsda_labels: HashSet<String>,
+    /// The condition folds forget what they know about file-scope storage at
+    /// a call or a store. Set for a body nested by FCS (`FISSION_FCS`), which
+    /// can put two tests of one global into one nest. The default path does
+    /// not set it, so its output does not depend on this.
+    pub calls_change_storage: bool,
 }
 
 impl NormalizeContext {
@@ -76,6 +100,7 @@ impl NormalizeContext {
         Self {
             global_symbols: Some(global_symbols),
             protected_lsda_labels: protected_lsda_labels.into_iter().collect(),
+            calls_change_storage: false,
         }
     }
 }
@@ -86,6 +111,7 @@ impl NormalizeContext {
 pub struct NormalizeContextGuard {
     previous_global: Option<GlobalSymbolContext>,
     previous_protected: HashSet<String>,
+    previous_calls_change_storage: bool,
     active: bool,
 }
 
@@ -101,9 +127,12 @@ impl NormalizeContextGuard {
                 context.protected_lsda_labels.clone(),
             )
         });
+        let previous_calls_change_storage =
+            CALLS_CHANGE_STORAGE.replace(context.calls_change_storage);
         Self {
             previous_global,
             previous_protected,
+            previous_calls_change_storage,
             active: true,
         }
     }
@@ -122,6 +151,7 @@ impl NormalizeContextGuard {
         PROTECTED_LSDA_LABELS.with(|slot| {
             *slot.borrow_mut() = std::mem::take(&mut self.previous_protected);
         });
+        CALLS_CHANGE_STORAGE.set(self.previous_calls_change_storage);
         self.active = false;
     }
 }

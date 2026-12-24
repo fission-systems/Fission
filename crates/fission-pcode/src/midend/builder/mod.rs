@@ -487,6 +487,15 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
+    /// Each stack slot by the name the builder gave it, with its builder
+    /// offset (the coordinate a binding's `StackOffset` origin uses).
+    pub(super) fn stack_slot_offsets(&self) -> Vec<(String, i64)> {
+        self.locals
+            .iter()
+            .map(|(offset, slot)| (slot.name.clone(), *offset))
+            .collect()
+    }
+
     fn binding_name_exists(&self, name: &str) -> bool {
         self.temps.contains_key(name) || self.used_param_local_names.contains(name)
     }

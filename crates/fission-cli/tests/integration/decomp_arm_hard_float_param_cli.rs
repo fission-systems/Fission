@@ -51,7 +51,7 @@ fn decomp(address: &str) -> String {
 fn arm_hard_float_scalar_entry_parameters_are_recovered() {
     let round = decomp("0x2011c");
     assert!(
-        round.contains("round_to_int(double param_1)"),
+        round.contains("round_to_int(double a1)"),
         "double entry parameter was not recovered:\n{round}"
     );
     assert!(
@@ -61,7 +61,7 @@ fn arm_hard_float_scalar_entry_parameters_are_recovered() {
 
     let add_one = decomp("0x20140");
     assert!(
-        add_one.contains("add_one(float param_1)"),
+        add_one.contains("add_one(float a1)"),
         "float entry parameter was not recovered:\n{add_one}"
     );
     assert!(
@@ -71,7 +71,7 @@ fn arm_hard_float_scalar_entry_parameters_are_recovered() {
 
     let mixed = decomp("0x2015c");
     assert!(
-        mixed.contains("mixed(int param_1, double param_2)"),
+        mixed.contains("mixed(int a1, double a2)"),
         "independent float formal did not follow the integer formal:\n{mixed}"
     );
     assert!(

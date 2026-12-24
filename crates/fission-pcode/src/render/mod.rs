@@ -100,5 +100,6 @@ pub(crate) use layered::{
 };
 pub(crate) use layered::{PrintedFunction, compare_printed_accesses};
 pub(crate) use layered::{
-    printed_hir_tree, render_hir_function_with_provenance, render_pseudocode_with_provenance,
+    SurfaceInput, positional_surface, printed_hir_tree, printed_hir_tree_with_renames,
+    render_hir_function_with_provenance, render_pseudocode_with_provenance,
 };

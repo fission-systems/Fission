@@ -21,6 +21,9 @@ pub struct PreHirHirPair {
     pub frame_offsets: std::collections::BTreeMap<String, i64>,
     /// The callees the printed code calls with a declared prototype.
     pub declared_callees: std::collections::BTreeSet<String>,
+    /// The name the printed code spells for each variable `prehir` and `hir`
+    /// name differently: what a report shows a reader of that code.
+    pub surface_names: std::collections::BTreeMap<String, String>,
     /// The binary's own debug info (DWARF or PDB) declares this function
     /// `void`. Only that source licenses leaving the return register out of a
     /// comparison: a `void` the decompiler inferred, took from a signature
@@ -168,6 +171,7 @@ pub fn decompile_one(
         globals: output.printed_globals,
         frame_offsets: output.stack_slot_cfa_offsets,
         declared_callees: output.declared_callees,
+        surface_names: output.surface_names,
         debug_info_declares_void,
         debug_info_return_type,
     })
@@ -204,6 +208,7 @@ mod tests {
             globals: Vec::new(),
             frame_offsets: Default::default(),
             declared_callees: Default::default(),
+            surface_names: Default::default(),
             debug_info_declares_void: false,
             debug_info_return_type: debug.map(str::to_string),
         }

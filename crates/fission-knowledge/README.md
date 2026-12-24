@@ -22,11 +22,26 @@ enforcing `TrustDecision::is_analysis_usable()`.
 A knowledge base that does not open is reported once as a warning, and the run
 continues without it.
 
-Target contexts fail closed: only Linux x86-64 ELF64 C binaries with explicit
-OS/ABI evidence receive FKB knowledge: the ELF Linux OSABI, a GNU Linux
-ABI-tag note, or, for an image without that note such as a shared library, a
-glibc symbol version; and a known compiler-spec ABI. Unsupported or ambiguous
-targets and positive non-C language markers defer application.
+Target contexts fail closed. Two kinds of x86-64 program receive FKB knowledge:
+
+- **Linux ELF64 C programs** with explicit OS/ABI evidence: the ELF Linux OSABI,
+  a GNU Linux ABI-tag note, or, for an image without that note such as a shared
+  library, a glibc symbol version; and a known compiler-spec ABI.
+- **Windows PE32+ C and C++ programs.** `fission-data` publishes no knowledge
+  for this target. Build a names-only image from your own libraries, such as the
+  static MSVC runtime, and point `FISSION_FKB_GENERATION` at it:
+
+  ```sh
+  # In a checkout of fission-data, rust/fission-kb:
+  cargo run --release --features writer --bin fpk3 -- names --output msvc.fpk3 \
+    libcmt@14.44.17.14=libcmt.lib libucrt@10.0.26100=libucrt.lib
+  ```
+
+  A function is named when Fission sees it with the same extent as in the
+  library. Code that is the same under several names is not named.
+
+Unsupported or ambiguous targets defer application, and so do Rust and Go
+markers, and C++ markers in ELF programs.
 
 Resolver matches and type/layout resolutions carry `KnowledgeProvenance` with
 generation identity/manifest digest, entity/record ids, original shard claim
