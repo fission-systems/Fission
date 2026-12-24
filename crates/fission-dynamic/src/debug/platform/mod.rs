@@ -1,94 +1,20 @@
-//! Platform-specific backends for dynamic debugging.
+//! The process-memory abstraction, and the OS-independent pieces the live
+//! debuggers share.
 //!
-//! Each OS subtree owns:
-//! - **`memory`**: [`PlatformMemory`] implementation (process memory PAL).
-//! - **`debugger`**: attach/breakpoints/registers (`Debugger` trait impl).
+//! The debuggers themselves are in `fission-debug-native` (ADR 0041). What
+//! stays here needs no operating system, so it is compiled and tested on every
+//! host:
 //!
-//! # Architecture
-//!
-//! ```text
-//! platform/
-//! ├── mod.rs              - PlatformMemory trait + exports
-//! ├── windows/
-//! │   ├── memory.rs
-//! │   └── debugger/       - Win32 Debug API (+ process enumeration)
-//! ├── linux/
-//! │   ├── memory.rs
-//! │   └── debugger.rs     - ptrace
-//! └── macos/
-//!     ├── memory.rs
-//!     └── debugger.rs     - stub
-//! ```
+//! - [`PlatformMemory`]: the byte-transfer trait a memory backend implements.
+//! - [`trap`]: what a `ptrace`-style stop means.
+//! - [`windows_layout`]: the bytes the Win32 backend reads.
+//! - [`mach_layout`]: the Mach thread-state layouts.
 
 use super::memory::{MemoryError, MemoryRegion};
 
-// Shared by the `ptrace` backends; compiled everywhere so its tests run on
-// every host.
-#[cfg_attr(
-    not(all(
-        feature = "interactive_runtime",
-        any(target_os = "linux", target_os = "macos")
-    )),
-    allow(dead_code)
-)]
-pub(crate) mod trap;
-
-// Pure procfs start-time parsing and lifetime-token format for the Linux
-// backends; compiled everywhere so its tests run on every host.
-#[cfg_attr(
-    not(all(feature = "interactive_runtime", target_os = "linux")),
-    allow(dead_code)
-)]
-pub(crate) mod proc_identity;
-
-// Which operations the Linux `ptrace` backend implements on each host
-// architecture; compiled everywhere so its tests run on every host.
-#[cfg_attr(
-    not(all(
-        feature = "interactive_runtime",
-        any(target_os = "linux", target_os = "android")
-    )),
-    allow(dead_code)
-)]
-pub(crate) mod linux_host;
-
-// The byte layouts the Windows backend reads; compiled everywhere so their
-// tests run on every host.
-#[cfg_attr(
-    not(all(feature = "interactive_runtime", target_os = "windows")),
-    allow(dead_code)
-)]
-pub(crate) mod windows_layout;
-
-// The Mach thread-state layouts; compiled everywhere so their tests run on
-// every host.
-#[cfg_attr(
-    not(all(feature = "interactive_runtime", target_os = "macos")),
-    allow(dead_code)
-)]
-pub(crate) mod mach_layout;
-
-// Platform-specific modules
-#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
-pub mod windows;
-#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
-pub use windows::{WindowsDebugger as PlatformDebugger, WindowsMemory, enumerate_processes};
-
-#[cfg(all(
-    feature = "interactive_runtime",
-    any(target_os = "linux", target_os = "android")
-))]
-pub mod linux;
-#[cfg(all(
-    feature = "interactive_runtime",
-    any(target_os = "linux", target_os = "android")
-))]
-pub use linux::{LinuxDebugger as PlatformDebugger, LinuxMemory, enumerate_processes};
-
-#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
-pub mod macos;
-#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
-pub use macos::{MacOSDebugger as PlatformDebugger, MacOSMemory, enumerate_processes};
+pub mod mach_layout;
+pub mod trap;
+pub mod windows_layout;
 
 /// Platform-agnostic trait for process memory operations
 ///
@@ -150,37 +76,6 @@ pub trait PlatformMemory: Send {
     /// Check if a process is currently open
     fn is_open(&self) -> bool;
 }
-
-// ============================================================================
-// Platform Type Alias
-// ============================================================================
-
-/// The platform-specific memory implementation for the current OS
-#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
-pub type PlatformMemoryImpl = WindowsMemory;
-
-#[cfg(all(
-    feature = "interactive_runtime",
-    any(target_os = "linux", target_os = "android")
-))]
-pub type PlatformMemoryImpl = LinuxMemory;
-
-#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
-pub type PlatformMemoryImpl = MacOSMemory;
-
-/// Where there is no live debugger -- a host the debugger does not support,
-/// a build without `interactive_runtime`, or wasm -- there is no process to
-/// open: every operation says so instead of the module failing to build.
-#[cfg(not(all(
-    feature = "interactive_runtime",
-    any(
-        target_os = "windows",
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "android"
-    )
-)))]
-pub type PlatformMemoryImpl = NoProcessMemory;
 
 /// The memory backend of a build with no live debugger: there is never a
 /// process, so every call reports [`MemoryError::NoProcess`].

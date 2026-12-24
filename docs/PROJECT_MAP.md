@@ -7,6 +7,7 @@ Single-page orientation for directories and crates. **Canonical ownership** for 
 Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/main/Cargo.toml) `workspace.members`:
 
 | Crate path | Role (summary) |
+| `crates/fission-debug-native` | Live ptrace, Mach and Win32 debuggers and rr replay for Fission |
 |------------|----------------|
 | [`crates/fission-util`](../crates/fission-util) | In-house replacements for small external crates: SHA-256, BLAKE3, LRU cache, platform directories, temporary directories, hex (leaf; only OS bindings; see [DEPENDENCY_REDUCTION.md](DEPENDENCY_REDUCTION.md)) |
 | [`crates/fission-core`](https://github.com/fission-systems/Fission/tree/main/crates/fission-core) | Shared core types/utilities |
@@ -30,7 +31,8 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-resources` | The resource files compiled into `fission_cli` (type libraries, ordinals, function-start patterns, Ghidra data) and their byte lookup; an on-disk bundle still takes precedence (ADR 0022; manifest: [RESOURCES.md](RESOURCES.md)) |
 | `crates/fission-knowledge` | Consumer boundary for the Fission Knowledge Base (FKB) resolver from `fission-systems/fission-data`: opens an FPK3 image or a verified generation, resolves function candidates, type layouts and prototypes for Linux x86-64 ELF64 C targets only (fail closed), and emits `knowledge_provenance` records |
 | [`crates/fission-static`](https://github.com/fission-systems/Fission/tree/main/crates/fission-static) | Static facts, orchestration helpers, analysis services (`analysis`, `utils`) |
-| [`crates/fission-dynamic`](https://github.com/fission-systems/Fission/tree/main/crates/fission-dynamic) | Dynamic analysis support |
+| [`crates/fission-dynamic`](https://github.com/fission-systems/Fission/tree/main/crates/fission-dynamic) | Portable debugging layer: traits, session, timeline, emulator and GDB remote backends |
+| [`crates/fission-debug-native`](https://github.com/fission-systems/Fission/tree/main/crates/fission-debug-native) | Live `ptrace`, Mach and Win32 debuggers and rr replay (ADR 0041) |
 | [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine, OS high-level emulation and full guest-state checkpoints (`ConcolicPathState`); backs the execution differential |
 | [`crates/fission-sym`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sym) | Concolic path exploration (`SimulationManager` / `SymbolicExecutor`, `SimState`, DFS / DirectedSearch) over the emulator; backs `sandbox --sym-explore` |
 | [`crates/fission-solver`](https://github.com/fission-systems/Fission/tree/main/crates/fission-solver) | Native SMT/SAT stack (AST, AIG, CNF, SAT, theory) used by symbolic and concolic paths |

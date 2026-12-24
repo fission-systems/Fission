@@ -595,6 +595,7 @@ dependencies = [
  "fission-analysis-protocol",
  "fission-core",
  "fission-crypto",
+ "fission-debug-native",
  "fission-decompiler",
  "fission-dir",
  "fission-dynamic",
@@ -654,6 +655,20 @@ dependencies = [
  "fission-midend-core",
  "fission-pcode-ir",
  "rustc-hash",
+]
+
+[[package]]
+name = "fission-debug-native"
+version = "1.2.0"
+dependencies = [
+ "fission-core",
+ "fission-dynamic",
+ "fission-loader",
+ "fission-ttd",
+ "libc",
+ "nix",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -717,14 +732,11 @@ dependencies = [
  "fission-loader",
  "fission-sleigh",
  "fission-ttd",
- "libc",
- "nix",
  "rkyv",
  "serde",
  "serde_json",
  "thiserror",
  "tracing",
- "windows",
 ]
 
 [[package]]

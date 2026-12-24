@@ -1,60 +1,38 @@
 //! Debug Module - Dynamic analysis and debugging functionality.
 //!
-//! Provides cross-platform debugging capabilities:
-//! - Process attach/detach
-//! - Breakpoint management
-//! - Register/memory access
-//! - Step execution
-//! - Execution timeline (`timeline` → `fission-ttd`, optional RR on Linux)
-//! - RR (Record and Replay) integration (Linux)
+//! The portable half of debugging:
+//! - Traits, types and capability reports
+//! - Breakpoint, register and memory contracts
+//! - Execution timeline (`timeline` → `fission-ttd`, or a replayer)
+//! - The emulator and GDB remote backends
+//!
+//! Debuggers of a live process on this host, and rr, are in
+//! `fission-debug-native` (ADR 0041). A caller passes one to
+//! `DebugSession::with_backend`.
 //!
 //! # Architecture
 //!
 //! ```text
 //! debug/
-//! ├── mod.rs       # Re-exports; thin `windows`/`linux`/`macos` shims → `platform::*`
-//! ├── platform/    # Per-OS memory PAL + debugger (`memory`, `debugger`)
+//! ├── mod.rs       # Re-exports and `DebugSession`
+//! ├── platform/    # `PlatformMemory` and OS-independent layouts
 //! ├── traits.rs    # Debugger + TimeTravelDebugger traits
 //! ├── types.rs     # Shared types (DebugEvent, RegisterState, etc.)
-//! ├── memory.rs    # Cross-platform memory helpers over PlatformMemory
-//! ├── timeline.rs  # Timeline façade over `fission-ttd` or a replayer
-//! └── rr/          # RR debugger integration (Linux only)
+//! ├── memory.rs    # Memory helpers over PlatformMemory
+//! └── timeline.rs  # Timeline façade over `fission-ttd` or a replayer
 //! ```
 
 // Core modules
 pub mod capabilities;
 pub mod forensics;
 pub mod gdb_remote;
-pub(crate) mod isa;
+pub mod isa;
 pub mod memory;
 pub mod platform;
 pub mod session_json;
 pub mod timeline;
 pub mod traits;
 pub mod types;
-
-// RR (Record and Replay) module - Linux only but types available everywhere
-pub mod rr;
-
-/// Compatibility shim — implementations live under [`platform::windows`](crate::debug::platform::windows).
-#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
-pub mod windows {
-    pub use crate::debug::platform::windows::{
-        WindowsDebugger, enumerate_processes, start_event_loop,
-    };
-}
-
-/// Compatibility shim — implementations live under [`platform::linux`](crate::debug::platform::linux).
-#[cfg(all(feature = "interactive_runtime", target_os = "linux"))]
-pub mod linux {
-    pub use crate::debug::platform::linux::{LinuxDebugger, enumerate_processes};
-}
-
-/// Compatibility shim — implementations live under [`platform::macos`](crate::debug::platform::macos).
-#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
-pub mod macos {
-    pub use crate::debug::platform::macos::{MacOSDebugger, enumerate_processes};
-}
 
 // Re-export the Debugger trait and TimeTravelDebugger trait
 pub use capabilities::{
@@ -69,35 +47,6 @@ pub use types::{
     Breakpoint, DebugEvent, DebugState, DebugStatus, ExceptionPolicy, ModuleInfo, ProcessInfo,
     RegisterState, ThreadInfo,
 };
-
-// ============================================================================
-// Platform debugger / process list (canonical owner: `platform`)
-// ============================================================================
-
-#[cfg(all(
-    feature = "interactive_runtime",
-    any(
-        target_os = "windows",
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "android"
-    )
-))]
-pub use platform::{PlatformDebugger, enumerate_processes};
-
-/// Fallback for unsupported platforms - returns empty process list
-#[cfg(not(all(
-    feature = "interactive_runtime",
-    any(
-        target_os = "windows",
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "android"
-    )
-)))]
-pub fn enumerate_processes() -> Vec<ProcessInfo> {
-    Vec::new()
-}
 
 // ============================================================================
 // DebugSession — ergonomic session builder
@@ -116,7 +65,7 @@ use timeline::Timeline;
 ///
 /// # Example
 /// ```ignore
-/// let mut session = DebugSession::with_backend(Box::new(PlatformDebugger::default()))
+/// let mut session = DebugSession::with_backend(my_backend)
 ///     .with_timeline()
 ///     .build();
 ///
@@ -250,27 +199,12 @@ impl DebugSession {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "interactive_runtime",
-    any(
-        target_os = "windows",
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "android"
-    )
-))]
+#[cfg(all(test, feature = "interactive_runtime"))]
 mod tests {
     use super::*;
 
     #[test]
     fn with_timeline_exposes_a_recording_session_timeline() {
-        let native = DebugSession::with_backend(Box::new(PlatformDebugger::default()))
-            .with_timeline()
-            .build();
-        let native_timeline = native.timeline.expect("native timeline");
-        assert!(native_timeline.lock().unwrap().is_recording());
-
         let emulator = DebugSession::emulator().with_timeline().build();
         let emulator_timeline = emulator.timeline.expect("emulator timeline");
         assert!(emulator_timeline.lock().unwrap().is_recording());

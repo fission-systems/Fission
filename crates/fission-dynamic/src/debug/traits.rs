@@ -1123,7 +1123,7 @@ use fission_ttd::TtdBackend;
 ///
 /// Backends include:
 /// - **Internal recorder** (`fission-ttd`): snapshot-based timeline (used heavily on Windows flows)
-/// - **RR (Record and Replay)**: Linux-only GDB/MI integration (`crate::debug::rr`)
+/// - **RR (Record and Replay)**: Linux-only GDB/MI integration (`fission_debug_native::rr`)
 ///
 /// # Example
 ///
