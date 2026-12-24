@@ -2,6 +2,7 @@ use super::*;
 
 mod accumulator;
 mod accumulator_inputs;
+mod branch_inputs;
 mod call_results;
 mod contracts;
 mod cover_diagnostics;
@@ -1276,6 +1277,7 @@ impl<'a> PreviewBuilder<'a> {
             && merged_read_claim.is_none()
             && Self::is_predicate_passthrough_to_terminator(op)
             && self.output_used_only_by_block_terminator(block, op_idx, terminator_index, output)
+            && !self.branch_condition_input_rewritten(block, op_idx, terminator_index)
         {
             return Ok(None);
         }

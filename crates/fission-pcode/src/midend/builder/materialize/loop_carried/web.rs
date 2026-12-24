@@ -9,24 +9,35 @@ use std::collections::BTreeSet;
 pub(in crate::midend::builder) struct PhiFlow {
     /// The phis that take each value as an operand.
     consumers: rustc_hash::FxHashMap<SsaValueId, Vec<SsaValueId>>,
-    /// The values some operation reads.
-    read: rustc_hash::FxHashSet<SsaValueId>,
+    /// The values some operation reads, each with the size of the widest
+    /// varnode it is read as part of.
+    read: rustc_hash::FxHashMap<SsaValueId, u32>,
 }
 
 impl PhiFlow {
-    fn new(ssa: &fission_midend_core::ir::NirScalarSsa) -> Self {
+    fn new(
+        pcode: &crate::pcode::PcodeFunction,
+        ssa: &fission_midend_core::ir::NirScalarSsa,
+    ) -> Self {
         let mut consumers: rustc_hash::FxHashMap<SsaValueId, Vec<SsaValueId>> = Default::default();
         for phi in ssa.phis.values().flatten() {
             for operand in &phi.operands {
                 consumers.entry(operand.value).or_default().push(phi.output);
             }
         }
-        let read = ssa
-            .operation_inputs
-            .values()
-            .flatten()
-            .map(|piece| piece.value)
-            .collect();
+        let mut read: rustc_hash::FxHashMap<SsaValueId, u32> = Default::default();
+        for (site, pieces) in &ssa.operation_inputs {
+            let size = pcode
+                .blocks
+                .get(site.block as usize)
+                .and_then(|block| block.ops.get(site.op as usize))
+                .and_then(|op| op.inputs.get(site.input as usize))
+                .map_or(0, |input| input.size);
+            for piece in pieces {
+                let widest = read.entry(piece.value).or_default();
+                *widest = size.max(*widest);
+            }
+        }
         Self { consumers, read }
     }
 }
@@ -81,16 +92,23 @@ impl<'a> PreviewBuilder<'a> {
     /// The name is the one reads of the register resolve to in the loop. That
     /// holds even when the value saved aside and the values the register held
     /// meanwhile interfere: they are one register, and this write is what the
-    /// readers of that name must see. With no proven loop-carried write there,
-    /// it is the one name the other writes of the value were emitted under,
-    /// if claiming it is safe.
-    fn loop_head_web_binding_name(
+    /// readers of that name must see. A claim of the name by other storage
+    /// that interferes still refuses it. With no proven loop-carried write
+    /// there, it is the one name the other writes of the value were emitted
+    /// under, if claiming it is safe.
+    ///
+    /// The statement assigns the whole variable, so a write whose value is
+    /// read as part of a wider register (`al` of `eax`) gets no loop name.
+    pub(in crate::midend::builder::materialize) fn loop_head_web_binding_name(
         &mut self,
         site: LoweringSite,
         output: &Varnode,
     ) -> Option<String> {
         let LoweringSite { block_idx, op_idx } = site;
         let value = self.phi_fed_register_write(site, output)?;
+        if self.value_is_read_wider(value, output.size) {
+            return None;
+        }
         let (head_phi, head) = self.read_loop_head_phi_fed_by(value, block_idx)?;
         let head_entry = LoweringSite {
             block_idx: head,
@@ -99,11 +117,17 @@ impl<'a> PreviewBuilder<'a> {
         if !self.register_value_survives(site, head_entry, output) {
             return None;
         }
-        self.loop_writer_binding_name(output, site).or_else(|| {
-            self.sole_web_name(head_phi, value).filter(|name| {
-                !self.cover_proves_existing_name_claim_interferes(block_idx, op_idx, output, name)
+        self.loop_writer_binding_name(output, site)
+            .filter(|name| {
+                !self.cover_proves_other_storage_claim_interferes(block_idx, op_idx, output, name)
             })
-        })
+            .or_else(|| {
+                self.sole_web_name(head_phi, value).filter(|name| {
+                    !self.cover_proves_existing_name_claim_interferes(
+                        block_idx, op_idx, output, name,
+                    )
+                })
+            })
     }
 
     /// The value a write gives a whole register, when a phi that some real
@@ -146,6 +170,31 @@ impl<'a> PreviewBuilder<'a> {
         names.all(|other| other == name).then(|| name.clone())
     }
 
+    /// Whether some operation reads `value`, directly or through phis, as
+    /// part of a varnode wider than `size` bytes.
+    fn value_is_read_wider(&self, value: SsaValueId, size: u32) -> bool {
+        let flow = self.phi_flow();
+        let mut reached = BTreeSet::new();
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            if flow.read.get(&value).is_some_and(|&widest| widest > size) {
+                return true;
+            }
+            for &phi in flow.consumers.get(&value).into_iter().flatten() {
+                if reached.insert(phi) {
+                    pending.push(phi);
+                }
+            }
+        }
+        false
+    }
+
+    fn phi_flow(&self) -> &PhiFlow {
+        self.ssa_emission
+            .phi_flow
+            .get_or_init(|| PhiFlow::new(self.pcode, &self.scalar_ssa))
+    }
+
     /// The first phi `value` flows into, through any number of phis, that
     /// heads a loop holding `block_idx` and is itself read, with that head.
     fn read_loop_head_phi_fed_by(
@@ -153,14 +202,11 @@ impl<'a> PreviewBuilder<'a> {
         value: SsaValueId,
         block_idx: usize,
     ) -> Option<(SsaValueId, usize)> {
-        let flow = self
-            .ssa_emission
-            .phi_flow
-            .get_or_init(|| PhiFlow::new(&self.scalar_ssa));
+        let flow = self.phi_flow();
         let needed = self
             .phi_operand_values
             .get_or_init(|| Self::operands_of_needed_phis(&self.scalar_ssa));
-        let is_read = |phi: &SsaValueId| flow.read.contains(phi) || needed.contains(phi);
+        let is_read = |phi: &SsaValueId| flow.read.contains_key(phi) || needed.contains(phi);
         let mut reached = BTreeSet::new();
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
@@ -599,33 +645,394 @@ mod tests {
         LoweringSite { block_idx, op_idx }
     }
 
-    /// A call replaces a caller-saved register: the value written before it
-    /// does not reach the loop head in that register.
-    #[test]
-    fn a_value_a_call_replaces_does_not_take_the_loop_variables_name() {
-        let options = arm32_options();
-        let pcode = borrowed_counter_loop();
-        let builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
-        let head = at((1, 0));
-        assert!(builder.register_value_survives(at((11, 1)), head, &reg(R8)));
-        assert!(
-            !builder.register_value_survives(at((5, 0)), head, &reg(R8)),
-            "the next count overwrites the borrowed value"
-        );
+    const R3: u64 = 0x2c;
 
-        let mut with_call = borrowed_counter_loop();
-        let callee = Varnode::constant(0x2000, 8);
-        let call = PcodeOp {
-            seq_num: 100,
-            address: 0x1071,
-            ..op(PcodeOpcode::Call, None, vec![callee])
-        };
-        with_call.blocks[7].ops.insert(1, call);
-        let builder = PreviewBuilder::new_with_binary(&with_call, &options, None, None);
-        assert!(!builder.register_value_survives(at((4, 0)), head, &reg(R2)));
-        assert!(
-            builder.register_value_survives(at((11, 1)), head, &reg(R8)),
-            "r8 is callee-saved"
+    fn written(
+        builder: &PreviewBuilder<'_>,
+        pcode: &PcodeFunction,
+        at: (usize, usize),
+    ) -> Option<String> {
+        let op = &pcode.blocks[at.0].ops[at.1];
+        let output = op.output.as_ref().expect("a definition");
+        builder
+            .materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .cloned()
+    }
+
+    fn built<'p>(pcode: &'p PcodeFunction, options: &'p MlilPreviewOptions) -> PreviewBuilder<'p> {
+        let mut builder = PreviewBuilder::new_with_binary(pcode, options, None, None);
+        builder.build_hir("f", 0x1000).expect("build");
+        builder
+    }
+
+    fn rendered(pcode: &PcodeFunction, options: &MlilPreviewOptions) -> String {
+        render_mlil_preview(pcode, "f", 0x1000, options).expect("render")
+    }
+
+    /// `flag = value != 0`
+    fn non_zero(flag: Varnode, value: Varnode) -> PcodeOp {
+        let inputs = vec![value, Varnode::constant(0, 4)];
+        op(PcodeOpcode::IntNotEqual, Some(flag), inputs)
+    }
+
+    /// The borrowed counter loop, testing the saved value on the way to the
+    /// next count: `r6 = r8; flag = r8 != 0; r8 = r2; if (flag)`.
+    fn loop_testing_the_saved_value() -> PcodeFunction {
+        let mut blocks = loop_head_blocks();
+        blocks.extend(branch_blocks());
+        let mut borrowing = borrowing_blocks();
+        borrowing[2] = (
+            vec![7, 12],
+            vec![
+                copy(reg(R6), reg(R8)),
+                non_zero(uniq(0x9b0, 1), reg(R8)),
+                copy(reg(R8), reg(R2)),
+                branch_if(uniq(0x9b0, 1), to(7)),
+            ],
         );
+        borrowing.push((
+            vec![7],
+            vec![store(uniq(0x9c0, 4), Varnode::constant(1, 4)), jump(to(7))],
+        ));
+        blocks.extend(borrowing);
+        function(blocks)
+    }
+
+    /// The branch is rebuilt from the compare's operands unless the compare
+    /// keeps a statement, and `r8` then already holds the next count.
+    #[test]
+    fn a_branch_reads_a_register_as_it_was_before_the_block_rewrote_it() {
+        let pcode = loop_testing_the_saved_value();
+        let options = arm32_options();
+        let builder = built(&pcode, &options);
+        let count = written(&builder, &pcode, (0, 0)).expect("count");
+        assert_eq!(
+            written(&builder, &pcode, (11, 2)),
+            Some(count),
+            "the next count is written to the loop variable"
+        );
+        assert!(
+            written(&builder, &pcode, (11, 1)).is_some(),
+            "the compare keeps a statement"
+        );
+        let text = rendered(&pcode, &options);
+        assert!(
+            !text.contains("if (r8)") && !text.contains("if (!r8)"),
+            "no branch tests the next count:\n{text}"
+        );
+    }
+
+    /// The same without a borrowed register: a loop counted down in `r8` tests
+    /// it, overwrites it and branches, as a delay slot does.
+    fn count_tested_then_overwritten() -> PcodeFunction {
+        let mut blocks = loop_head_blocks();
+        blocks.truncate(1);
+        blocks.extend([
+            (
+                vec![6, 2],
+                vec![
+                    not_positive(uniq(0x910, 1), reg(R8)),
+                    branch_if(uniq(0x910, 1), to(6)),
+                ],
+            ),
+            (
+                vec![5, 3],
+                vec![
+                    add(reg(R8), reg(R8), Varnode::constant(0xffff_ffff, 4)),
+                    non_zero(uniq(0x920, 1), reg(R6)),
+                    branch_if(uniq(0x920, 1), to(5)),
+                ],
+            ),
+            (
+                vec![5, 4],
+                vec![
+                    non_zero(uniq(0x930, 1), reg(R8)),
+                    copy(reg(R8), reg(R2)),
+                    branch_if(uniq(0x930, 1), to(5)),
+                ],
+            ),
+            (
+                vec![5],
+                vec![store(uniq(0x940, 4), Varnode::constant(1, 4)), jump(to(5))],
+            ),
+            (vec![1], vec![store(uniq(0x950, 4), reg(R8)), jump(to(1))]),
+            (
+                Vec::new(),
+                vec![op(PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)])],
+            ),
+        ]);
+        function(blocks)
+    }
+
+    #[test]
+    fn a_compare_before_the_write_keeps_the_count_it_tested() {
+        let pcode = count_tested_then_overwritten();
+        let options = arm32_options();
+        let builder = built(&pcode, &options);
+        let count = written(&builder, &pcode, (0, 0)).expect("count");
+        assert!(
+            written(&builder, &pcode, (3, 0)).is_some(),
+            "the compare keeps a statement"
+        );
+        let text = rendered(&pcode, &options);
+        assert!(
+            !text.contains(&format!("if ({count})")) && !text.contains(&format!("if (!{count})")),
+            "the count is tested before it is overwritten:\n{text}"
+        );
+    }
+
+    /// The next count is written to the loop variable here; a claim of that
+    /// name by another register that is live across the write refuses it.
+    #[test]
+    fn another_registers_claim_of_the_loop_name_is_not_overridden() {
+        let pcode = borrowed_counter_loop();
+        let options = arm32_options();
+        let mut builder = built(&pcode, &options);
+        let count = written(&builder, &pcode, (0, 0)).expect("count");
+        let site = at((11, 1));
+        assert_eq!(
+            builder.loop_head_web_binding_name(site, &reg(R8)),
+            Some(count.clone())
+        );
+        // `r6`, given back just before, is live where the count is written.
+        let given_back = MaterializedVarnodeKey::new(&reg(R6), &pcode.blocks[11].ops[0]);
+        builder.materialized_vns.insert(given_back, count);
+        builder.invalidate_materialization_dependent_caches();
+        assert_eq!(builder.loop_head_web_binding_name(site, &reg(R8)), None);
+    }
+
+    /// A count in `r3`, which calls do not preserve. Every write of it in the
+    /// loop follows a borrow, so no write is proven loop-carried and the name
+    /// comes from the writes that reach the head.
+    fn count_in_a_caller_saved_register(call: Option<PcodeOpcode>) -> PcodeFunction {
+        let mut blocks = loop_head_blocks();
+        blocks.truncate(1);
+        let space = Varnode::constant(3, 8);
+        blocks[0].1[0] = op(
+            PcodeOpcode::Load,
+            Some(reg(R3)),
+            vec![space, uniq(0x900, 4)],
+        );
+        let mut body = vec![
+            copy(reg(R3), reg(R6)),
+            store(uniq(0x920, 4), reg(R3)),
+            copy(reg(R3), reg(R2)),
+        ];
+        if let Some(opcode) = call {
+            body.push(op(opcode, None, vec![Varnode::constant(0x2000, 8)]));
+        }
+        body.push(jump(to(1)));
+        blocks.extend([
+            (
+                vec![3, 2],
+                vec![
+                    not_positive(uniq(0x910, 1), reg(R3)),
+                    branch_if(uniq(0x910, 1), to(3)),
+                ],
+            ),
+            (vec![1], body),
+            (
+                Vec::new(),
+                vec![op(PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)])],
+            ),
+        ]);
+        function(blocks)
+    }
+
+    #[test]
+    fn a_write_after_a_borrow_takes_the_one_name_its_values_have() {
+        let pcode = count_in_a_caller_saved_register(None);
+        let options = arm32_options();
+        let mut builder = built(&pcode, &options);
+        let count = written(&builder, &pcode, (0, 0)).expect("count");
+        let site = at((2, 2));
+        assert_eq!(
+            builder.loop_writer_binding_name(&reg(R3), site),
+            None,
+            "no write of the loop is proven loop-carried"
+        );
+        assert_eq!(
+            builder.loop_head_web_binding_name(site, &reg(R3)),
+            Some(count)
+        );
+    }
+
+    #[test]
+    fn a_value_a_call_replaces_does_not_reach_the_loop_variable() {
+        let options = arm32_options();
+        for call in [PcodeOpcode::Call, PcodeOpcode::CallOther] {
+            let pcode = count_in_a_caller_saved_register(Some(call));
+            let mut builder = built(&pcode, &options);
+            assert_eq!(
+                builder.loop_head_web_binding_name(at((2, 2)), &reg(R3)),
+                None,
+                "{call:?}"
+            );
+        }
+    }
+
+    /// The next count is written and the loop may be left right after it: the
+    /// code after the loop reads the same variable.
+    #[test]
+    fn a_write_before_a_mid_loop_exit_is_what_the_exit_reads() {
+        let mut blocks = loop_head_blocks();
+        blocks.truncate(1);
+        blocks.extend([
+            (
+                vec![4, 2],
+                vec![
+                    not_positive(uniq(0x910, 1), reg(R8)),
+                    branch_if(uniq(0x910, 1), to(4)),
+                ],
+            ),
+            (
+                vec![4, 3],
+                vec![
+                    copy(reg(R8), reg(R6)),
+                    store(uniq(0x920, 4), reg(R8)),
+                    copy(reg(R8), reg(R2)),
+                    non_zero(uniq(0x930, 1), reg(R6)),
+                    branch_if(uniq(0x930, 1), to(4)),
+                ],
+            ),
+            (
+                vec![1],
+                vec![store(uniq(0x950, 4), Varnode::constant(2, 4)), jump(to(1))],
+            ),
+            (
+                Vec::new(),
+                vec![
+                    store(uniq(0x940, 4), reg(R8)),
+                    op(PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)]),
+                ],
+            ),
+        ]);
+        let pcode = function(blocks);
+        let options = arm32_options();
+        let builder = built(&pcode, &options);
+        let count = written(&builder, &pcode, (0, 0)).expect("count");
+        assert_eq!(written(&builder, &pcode, (2, 2)), Some(count.clone()));
+        let text = rendered(&pcode, &options);
+        assert!(
+            text.contains(&format!("*tmp_940 = {count};")),
+            "the exit reads the loop variable:\n{text}"
+        );
+    }
+
+    fn x86_options() -> MlilPreviewOptions {
+        let mut options = arm32_options();
+        options.calling_convention = CallingConvention::X86_32;
+        options.format = "PE32".to_string();
+        crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+        options
+    }
+
+    /// `pcode` with each register at a `from` offset moved to its `to` offset.
+    fn with_registers(mut pcode: PcodeFunction, registers: &[(u64, u64)]) -> PcodeFunction {
+        for op in pcode.blocks.iter_mut().flat_map(|block| &mut block.ops) {
+            for vn in op.output.iter_mut().chain(op.inputs.iter_mut()) {
+                if vn.space_id == RUST_SLEIGH_REGISTER_SPACE_ID
+                    && let Some(&(_, to)) = registers.iter().find(|(from, _)| *from == vn.offset)
+                {
+                    vn.offset = to;
+                }
+            }
+        }
+        pcode
+    }
+
+    /// The borrowed counter in `ebx`, `esi` and `edi`.
+    #[test]
+    fn a_borrowed_x86_register_writes_the_loop_variable_too() {
+        let (ebx, esi, edi) = (0x0c, 0x18, 0x1c);
+        let pcode = with_registers(borrowed_counter_loop(), &[(R8, ebx), (R6, esi), (R2, edi)]);
+        let options = x86_options();
+        let builder = built(&pcode, &options);
+        let count = written(&builder, &pcode, (0, 0)).expect("count");
+        assert_eq!(written(&builder, &pcode, (11, 1)), Some(count));
+    }
+
+    /// `eax` is counted on one path. On the other it is borrowed, and only its
+    /// second byte is written before the head reads all four.
+    #[test]
+    fn a_write_of_part_of_a_register_does_not_assign_the_whole_variable() {
+        let byte = |offset: u64| Varnode {
+            size: 1,
+            ..reg(offset)
+        };
+        let (eax, ecx, edx) = (0x00, 0x04, 0x08);
+        let mut blocks = loop_head_blocks();
+        blocks.truncate(1);
+        blocks[0].1[0].output = Some(reg(eax));
+        let zero = Varnode::constant(0, 4);
+        let is_zero = |flag: u64, value: Varnode| {
+            let inputs = vec![value, zero.clone()];
+            op(PcodeOpcode::IntEqual, Some(uniq(flag, 1)), inputs)
+        };
+        blocks.extend([
+            (
+                vec![6, 2],
+                vec![is_zero(0x910, reg(eax)), branch_if(uniq(0x910, 1), to(6))],
+            ),
+            (
+                vec![4, 3],
+                vec![is_zero(0x930, reg(ecx)), branch_if(uniq(0x930, 1), to(4))],
+            ),
+            (
+                vec![5],
+                vec![
+                    add(reg(eax), reg(eax), Varnode::constant(1, 4)),
+                    jump(to(5)),
+                ],
+            ),
+            (
+                vec![5],
+                vec![
+                    copy(reg(eax), reg(ecx)),
+                    store(uniq(0x920, 4), reg(eax)),
+                    copy(byte(eax), byte(edx)),
+                    copy(byte(eax + 1), byte(edx)),
+                    jump(to(5)),
+                ],
+            ),
+            (
+                vec![1],
+                vec![store(uniq(0x950, 4), Varnode::constant(1, 4)), jump(to(1))],
+            ),
+            (
+                Vec::new(),
+                vec![
+                    store(uniq(0x960, 4), reg(eax)),
+                    op(PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)]),
+                ],
+            ),
+        ]);
+        let pcode = function(blocks);
+        let options = x86_options();
+        let builder = built(&pcode, &options);
+        let count = written(&builder, &pcode, (0, 0)).expect("count");
+        assert_ne!(written(&builder, &pcode, (4, 3)), Some(count.clone()));
+        let text = rendered(&pcode, &options);
+        assert!(
+            !text.contains(&format!("{count} = dl;")),
+            "one byte does not replace the variable:\n{text}"
+        );
+    }
+
+    /// An accepted structuring fork's statements keep their names, so reads
+    /// lowered later can rely on them.
+    #[test]
+    fn a_committed_fork_keeps_the_names_its_statements_assign() {
+        use fission_midend_structuring::StructuringHost;
+        let pcode = borrowed_counter_loop();
+        let options = arm32_options();
+        let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+        builder
+            .lower_isolated(|fork| fork.lower_block_stmts(&pcode.blocks[5]).map(Some))
+            .expect("lower")
+            .expect("accepted");
+        let save = MaterializedVarnodeKey::new(&reg(R8), &pcode.blocks[5].ops[0]);
+        assert!(builder.ssa_emission.assigned_names.contains_key(&save));
     }
 }

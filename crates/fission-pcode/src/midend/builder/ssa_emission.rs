@@ -176,6 +176,19 @@ pub(super) struct SsaEmissionPlan {
     pub(super) phi_flow: std::rc::Rc<std::cell::OnceCell<super::materialize::PhiFlow>>,
 }
 
+impl PreviewBuilder<'_> {
+    /// Keeps the names an accepted structuring fork's statements assign, so a
+    /// later read can rely on the variable holding the value.
+    pub(in crate::midend) fn absorb_assigned_names(&mut self, fork: &PreviewBuilder<'_>) {
+        for (definition, name) in &fork.ssa_emission.assigned_names {
+            self.ssa_emission
+                .assigned_names
+                .entry(definition.clone())
+                .or_insert_with(|| name.clone());
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct SsaConditionalCopies {
     condition: PreHirExpr,
