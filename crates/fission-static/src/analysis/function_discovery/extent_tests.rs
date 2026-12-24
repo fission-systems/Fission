@@ -13,13 +13,13 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 use super::control_flow_scan::scan_executable_sections;
 use super::discover_functions_with_runtime;
 use super::extent::{
-    Extent, OpenReason, Walk, WalkContext, Walls, compute_extents, publish_extents,
-    publishes_sizes, walk_extent,
+    Extent, OpenReason, Walk, WalkContext, Walls, compute_extents, has_unreadable_dispatch,
+    publish_extents, publishes_sizes, walk_extent,
 };
 use super::ranges::executable_ranges;
 use super::targets::ThunkAbi;
 use super::tests::{pe64_executable_shell, sleigh_runtime_discovery_lock};
-use crate::analysis::jump_tables::FunctionDispatches;
+use crate::analysis::jump_tables::{FunctionDispatches, resolve_function_dispatches};
 
 /// Sweep `binary` and give `run` what a walk of it reads, and its text start.
 fn with_context<R>(
@@ -1343,6 +1343,58 @@ fn an_unresolved_relative_table_is_open() {
     assert_eq!(walk.extent, UNRESOLVED);
 }
 
+/// The base of a table of displacements must be a constant on every path. One
+/// path on which it is loaded, or left by a call, or the caller's, is enough to
+/// say so without lifting the function, and lifting it must agree.
+#[test]
+fn a_table_whose_base_no_path_fixes_is_not_resolved() {
+    let ret: (usize, &[u8]) = (0x40, &[0xc3]);
+    let unreadable = |code: &[u8]| {
+        let binary = x86_binary(&[(0, code), ret]);
+        with_context(&binary, &[0, 0x40], &[], |cx, text| {
+            let walk = walk_extent(cx, text, &BTreeSet::new(), None);
+            let [jump] = walk.awaited_jumps[..] else {
+                panic!("one jump awaited: {walk:?}");
+            };
+            let unreadable = has_unreadable_dispatch(cx, text, &walk);
+            if unreadable {
+                let registers = fission_cspec::RegisterNamer::from_options(
+                    &fission_cspec::seed_nir_render_options(cx.binary),
+                );
+                let known =
+                    resolve_function_dispatches(cx.binary, cx.frontend, &registers, text, 0x40)
+                        .expect("the function lifts");
+                assert!(!known.targets.contains_key(&jump) && !known.is_tail_call(jump));
+            }
+            unreadable
+        })
+    };
+    // movsxd rcx, [rax+rdi*4]; add rax, rcx; jmp rax
+    let dispatch = [0x48, 0x63, 0x0c, 0xb8, 0x48, 0x01, 0xc8, 0xff, 0xe0];
+    // test edi, edi; je over the dispatch, to a ret
+    let guarded = [&[0x85, 0xff, 0x74, 0x09], &dispatch[..], &[0xc3]].concat();
+    let after = |setup: &[u8], rest: &[u8]| unreadable(&[setup, rest].concat());
+    let load: &[u8] = &[0x48, 0x8b, 0x45, 0xf8]; // mov rax, [rbp-8]
+    let call: &[u8] = &[0xe8, 0x3b, 0x00, 0x00, 0x00]; // call 0x40
+    let constant: &[u8] = &[0x48, 0x8d, 0x05, 0x00, 0x10, 0x00, 0x00]; // lea rax, [rip+0x1000]
+    let add: &[u8] = &[0x48, 0x83, 0xc0, 0x10]; // add rax, 0x10
+
+    assert!(unreadable(&dispatch), "the caller's");
+    assert!(after(load, &dispatch) && after(load, &guarded), "loaded");
+    assert!(after(call, &guarded), "left by a call");
+    assert!(after(&[call, add].concat(), &guarded), "and moved");
+
+    assert!(!after(constant, &dispatch) && !after(constant, &guarded));
+    // The resolver reads the dispatch's own block past a call.
+    assert!(!after(call, &dispatch));
+    // mov rax, [rdi*8 + 0x402000]; jmp rax: no base to be unknown.
+    assert!(!unreadable(&[
+        0x48, 0x8b, 0x04, 0xfd, 0x00, 0x20, 0x40, 0x00, 0xff, 0xe0
+    ]));
+    // jmp rax: a tail call.
+    assert!(!unreadable(&[0xff, 0xe0]));
+}
+
 #[test]
 fn a_target_loaded_from_two_registers_is_open() {
     // mov rax, [rdx+rdi]; jmp rax
@@ -1676,7 +1728,7 @@ fn publish_writes_only_proven_sizes() {
         blocks: Vec::new(),
         calls: Vec::new(),
         may_return: true,
-        awaits_dispatches: false,
+        awaited_jumps: Vec::new(),
         extent,
     };
     let walks: BTreeMap<u64, Walk> = functions

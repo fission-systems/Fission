@@ -208,7 +208,7 @@ impl Walker<'_> {
     /// Whether a path read so far shows that the function may return. A jump
     /// nothing explains may be a tail call or lead to a return.
     fn shows_return(&self) -> bool {
-        self.may_return || self.unexplained_jump || self.open.is_some()
+        self.may_return || !self.unexplained_jumps.is_empty() || self.open.is_some()
     }
 
     /// Read on until some path shows that the function may return, or each

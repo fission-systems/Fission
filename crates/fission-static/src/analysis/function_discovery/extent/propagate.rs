@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use crate::analysis::jump_tables::{FunctionDispatches, resolve_function_dispatches};
 
 use super::super::discovery_diag_enabled;
+use super::unreadable::has_unreadable_dispatch;
 use super::verdicts::Verdicts;
 use super::{Walk, WalkContext, first_after, walk_extent};
 
@@ -32,8 +33,10 @@ pub(in super::super) fn compute_extents(
     });
 
     let awaiting: Vec<u64> = walks
-        .iter()
-        .filter(|(_, walk)| walk.awaits_dispatches)
+        .par_iter()
+        .filter(|(start, walk)| {
+            !walk.awaited_jumps.is_empty() && !has_unreadable_dispatch(cx, **start, walk)
+        })
         .map(|(&start, _)| start)
         .collect();
     if discovery_diag_enabled() {

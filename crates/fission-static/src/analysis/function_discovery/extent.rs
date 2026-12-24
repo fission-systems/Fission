@@ -14,6 +14,7 @@
 mod isa;
 mod propagate;
 mod trailer;
+mod unreadable;
 mod verdicts;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,8 @@ use crate::analysis::jump_tables::FunctionDispatches;
 
 use self::isa::Isa;
 pub(super) use self::propagate::compute_extents;
+#[cfg(test)]
+pub(super) use self::unreadable::has_unreadable_dispatch;
 use super::coverage_decode::{
     COVERAGE_WINDOW_BYTES, DecodeCache, SweptInstruction, is_resumable_trap, literal_words,
 };
@@ -211,10 +214,10 @@ pub(super) struct Walk {
     pub calls: Vec<u64>,
     /// Whether some path returns, or may.
     pub may_return: bool,
-    /// Whether an indirect jump the walk could not explain is all that leaves
-    /// the extent open so far. When code a path read does, following the jump
-    /// would only read more, so the function's dispatches cannot close it.
-    pub awaits_dispatches: bool,
+    /// The indirect jumps the walk could not explain, when they are all that
+    /// leaves the extent open so far. When code a path read does, following a
+    /// jump would only read more, so the function's dispatches cannot close it.
+    pub awaited_jumps: Vec<u64>,
     pub extent: Extent,
 }
 
@@ -240,9 +243,9 @@ pub(super) fn walk_extent(
     while let Some(start) = walker.pending.pop() {
         walker.follow(start);
     }
-    let awaits_dispatches = walker.unexplained_jump && walker.open.is_none();
+    let awaits_dispatches = walker.open.is_none();
     // Where another reason stands, dispatches nobody resolved are not one.
-    if walker.unexplained_jump && (awaits_dispatches || dispatches.is_some()) {
+    if !walker.unexplained_jumps.is_empty() && (awaits_dispatches || dispatches.is_some()) {
         walker.open(OpenReason::UnresolvedDispatch);
     }
     // Code past a call and padding is this function's only when another path
@@ -297,7 +300,11 @@ pub(super) fn walk_extent(
         // A table the reader cut short may have dropped the case that returns.
         may_return: walker.may_return || walker.followed_table || matches!(extent, Extent::Open(_)),
         calls: walker.calls.into_iter().collect(),
-        awaits_dispatches,
+        awaited_jumps: if awaits_dispatches {
+            walker.unexplained_jumps
+        } else {
+            Vec::new()
+        },
         blocks,
         extent,
     }
@@ -334,8 +341,8 @@ struct Walker<'a> {
     first_firm: Option<u64>,
     callees: Callees<'a>,
     dispatches: Option<&'a FunctionDispatches>,
-    /// Whether an indirect jump was met that nothing explains.
-    unexplained_jump: bool,
+    /// The indirect jumps met that nothing explains.
+    unexplained_jumps: Vec<u64>,
     /// Whether the targets of a resolved dispatch were followed.
     followed_table: bool,
     /// Start to end of each instruction read.
@@ -379,7 +386,7 @@ impl<'a> Walker<'a> {
             first_firm: first_after(cx.walls.firm, entry),
             callees,
             dispatches,
-            unexplained_jump: false,
+            unexplained_jumps: Vec::new(),
             followed_table: false,
             instructions: BTreeMap::new(),
             pending: vec![entry],
@@ -761,7 +768,7 @@ impl<'a> Walker<'a> {
                     self.after_tail_call.push(next);
                 }
             }
-            None => self.unexplained_jump = true,
+            None => self.unexplained_jumps.push(at),
         }
         conditional
     }
