@@ -235,7 +235,7 @@ fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
         (
             "decompile",
             arguments(
-                json!({"binary": "a.out", "address": "0x401000", "lang": "rust", "timeout_ms": 500}),
+                json!({"binary": "a.out", "address": "0x401000", "lang": "rust", "timeout_ms": 500, "details": true}),
             ),
         ),
         (
