@@ -156,10 +156,6 @@
           "description": "Resolved resource locations; `embedded:<path>` names data compiled into the binary, and null means not resolved.",
           "type": "object",
           "required": [
-            "die_corpus_present",
-            "die_dir",
-            "die_pe_json_present",
-            "die_pe_signatures_json",
             "functions_dir",
             "functions_present",
             "types_dir",
@@ -180,24 +176,6 @@
             "workspace_root"
           ],
           "properties": {
-            "die_corpus_present": {
-              "type": "boolean"
-            },
-            "die_dir": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "die_pe_json_present": {
-              "type": "boolean"
-            },
-            "die_pe_signatures_json": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "functions_dir": {
               "type": [
                 "string",

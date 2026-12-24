@@ -43,8 +43,8 @@ pub fn embedded_files() -> impl Iterator<Item = ResourceFile> {
 }
 
 /// The licence, notice and disclaimer files compiled into the binary with
-/// the third-party data they cover (Ghidra's for `ghidra-data/`, Detect It
-/// Easy's for `signatures/die/`), in path order. `fission_cli resources
+/// the third-party data they cover (Ghidra's for `ghidra-data/`, among
+/// others), in path order. `fission_cli resources
 /// notices` prints them, so a lone binary carries its own attribution.
 pub fn embedded_notice_files() -> Vec<ResourceFile> {
     embedded_files()
@@ -416,7 +416,7 @@ fn verify_digest_manifest(
     Ok(listed.len())
 }
 
-/// Process-global resource paths (DIE, patterns, Win32 typeinfo).
+/// Process-global resource paths (patterns, Win32 typeinfo).
 #[derive(Clone, Debug)]
 pub struct ResourceProvider {
     paths: PathConfig,
@@ -594,16 +594,6 @@ impl ResourceProvider {
     }
 
     #[must_use]
-    pub fn die_pe_signatures_json(&self) -> Option<PathBuf> {
-        self.paths.get_die_signatures_path()
-    }
-
-    #[must_use]
-    pub fn die_mirror_root(&self) -> Option<PathBuf> {
-        self.paths.die_mirror_root()
-    }
-
-    #[must_use]
     pub fn win_api_signatures_txt(&self) -> Option<PathBuf> {
         self.paths.get_win_api_signatures_path()
     }
@@ -672,7 +662,6 @@ mod tests {
             functions_dir: None,
             types_dir: None,
             gdt_dir: None,
-            die_dir: None,
             patterns_dir: None,
             workspace_root: None,
         }
@@ -717,7 +706,6 @@ mod tests {
         );
         expected.extend(unlace);
         expected.push("embedded:licenses/win32metadata/LICENSE".to_owned());
-        expected.push("embedded:signatures/die/detect-it-easy/LICENSE".to_owned());
         assert_eq!(paths, expected);
         for file in embedded_notice_files() {
             assert!(

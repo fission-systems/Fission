@@ -79,10 +79,9 @@ use script::execute_script;
 use std::fs;
 use std::io;
 
-/// Print a one-time stderr warning when the DIE detection engine
-/// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
-/// `fission-resources`) finds a Packer/Protector/SFX on this binary at Medium+
-/// confidence.
+/// Print a one-time stderr warning when the detectors (`fission_loader::detect`,
+/// which includes the loader's packing analysis) find a Packer/Protector/SFX on
+/// this binary at Medium+ confidence.
 ///
 /// This data was already being computed for every binary load (`fission_cli
 /// info --detections` has always been able to show it), but nothing

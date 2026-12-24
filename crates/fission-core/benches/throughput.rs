@@ -127,7 +127,6 @@ fn main() {
         functions_dir: Some(PathBuf::from("/synthetic/functions")),
         types_dir: Some(PathBuf::from("/synthetic/types")),
         gdt_dir: Some(PathBuf::from("/synthetic/typeinfo")),
-        die_dir: Some(PathBuf::from("/synthetic/die")),
         patterns_dir: Some(PathBuf::from("/synthetic/patterns")),
         workspace_root: Some(PathBuf::from("/synthetic/workspace")),
     };
@@ -198,7 +197,6 @@ fn main() {
             functions_dir: Some(PathBuf::from(format!("/{component}/functions"))),
             types_dir: Some(PathBuf::from(format!("/{component}/types"))),
             gdt_dir: Some(PathBuf::from(format!("/{component}/typeinfo"))),
-            die_dir: Some(PathBuf::from(format!("/{component}/die"))),
             patterns_dir: Some(PathBuf::from(format!("/{component}/patterns"))),
             workspace_root: Some(PathBuf::from(format!("/{component}/workspace"))),
         };

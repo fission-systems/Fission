@@ -775,21 +775,10 @@ impl LoadedBinary {
         let detection = crate::detector::detect(self);
         let is_pe = self.format.to_ascii_uppercase().starts_with("PE");
         detection.compiler().map(|d| {
-            // DIE's DetectIt Easy signature DB (compiled into the binary from `fission-resources`) recognizes
-            // ~50 distinct compilers/languages by name (see the `meta("compiler", ...)`
-            // declaration in each .sg detection script) -- this used to collapse
-            // everything outside msvc/gcc/clang straight to "default", silently
-            // discarding compiler_id values that downstream consumers
-            // (fission_signatures::load_ghidra_patterns's borlandcpp/borlanddelphi
-            // branches, in particular) already know how to use. The mapping below
-            // targets real Ghidra compiler-spec IDs where one exists
-            // (x86borland/x86delphi/x86-*-golang -- confirmed against the .cspec
-            // files Ghidra ships) and a plain lowercased language tag otherwise
-            // (rust/zig/nim/swift have no distinct Ghidra cspec -- they use the
-            // standard C ABI cspec for their target -- but the tag still lets
-            // e.g. a future GDT/struct-corpus selector match on it).
+            // These are names of the detector's compiler rules, mapped to the
+            // compiler IDs `fission_signatures::load_ghidra_patterns` knows.
             match d.name.to_lowercase().as_str() {
-                "microsoft visual c++" | "msvc" => "windows".to_string(),
+                "microsoft visual c++" => "windows".to_string(),
                 "gcc" | "mingw" => {
                     if is_pe {
                         "windows".to_string()
@@ -799,12 +788,7 @@ impl LoadedBinary {
                 }
                 "clang" => "clang".to_string(),
                 "borland c++" => "borlandcpp".to_string(),
-                "borland delphi" | "borland kylix" => "borlanddelphi".to_string(),
-                "go" => "golang".to_string(),
-                "rust" => "rust".to_string(),
-                "zig" => "zig".to_string(),
-                "nim" => "nim".to_string(),
-                "swift" => "swift".to_string(),
+                "borland delphi" => "borlanddelphi".to_string(),
                 _ => "default".to_string(),
             }
         })
@@ -893,7 +877,7 @@ impl std::ops::Deref for LoadedBinary {
 impl std::ops::DerefMut for LoadedBinary {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.inner)
+        self.inner_mut()
     }
 }
 

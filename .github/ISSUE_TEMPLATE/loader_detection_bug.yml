@@ -1,12 +1,12 @@
 name: Loader / detection bug
-description: Parsing, format detection, DIE signatures, or loader failures before/at lift.
+description: Parsing, format detection, detector results, or loader failures before/at lift.
 labels:
   - bug
 body:
   - type: markdown
     attributes:
       value: |
-        Use when **loading or detecting** format/features fails—or DIE-backed hints look wrong—before arguing about IR quality.
+        Use when **loading or detecting** format/features fails—or detector hints look wrong—before arguing about IR quality.
 
         **Samples:** No malware attachments on public issues; follow [`SECURITY.md`](SECURITY.md) and [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md).
 
@@ -37,7 +37,7 @@ body:
       options:
         - Loader refuses / unsupported format
         - Crash while parsing metadata
-        - Wrong DIE / detector classification (if observable)
+        - Wrong detector classification (if observable)
         - Missing sections / malformed-but-valid binary mishandled
         - Other
     validations:

@@ -15,12 +15,12 @@ That split is what makes this tree committable at all — 156M tracked instead o
 ## Release packaging
 
 - **SemVer releases** (`cd.yml`): platform archives hold `fission_cli` and its licence files, nothing from `utils/` (ADR 0022). Before 0.8.0 they also carried a resource bundle (`share/fission/`, `fission-resources.tar.gz`).
-- **CI**: [`.github/actions/setup-utils`](https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils) downloads nothing. It verifies the checkout (the `.slaspec` count in `crates/fission-sleigh/specs` and the packed DIE corpus), so a partially-missing tree fails loudly instead of degrading one capability in silence.
+- **CI**: [`.github/actions/setup-utils`](https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils) downloads nothing. It verifies the checkout (the `.slaspec` count in `crates/fission-sleigh/specs`), so a partially-missing tree fails loudly instead of degrading one capability in silence.
 - Policy detail: [`docs/CI_RELEASE_GATES.md`](CI_RELEASE_GATES.md) § Resource bundle (`utils/`) assets.
 
 ## Moved into the binary
 
-Type libraries (`typeinfo/`, 8.6M), ordinal tables (`ordinals/`, 5.4M), the packed Detect It Easy corpus (`die/`, 0.13M) and the function-start patterns (`patterns/`, 0.2M: Ghidra's per-processor pattern XML and the MSVC x64 CRT table) live in [`crates/fission-resources/data/signatures/`](https://github.com/fission-systems/Fission/tree/main/crates/fission-resources/data/signatures) and are compiled into `fission_cli` ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). A bundle on disk (`--resource-root`, an installed bundle) that carries one of these files still takes precedence; otherwise the embedded copy is used.
+Type libraries (`typeinfo/`, 8.6M), ordinal tables (`ordinals/`, 5.4M), and the function-start patterns (`patterns/`, 0.2M: Ghidra's per-processor pattern XML and the MSVC x64 CRT table) live in [`crates/fission-resources/data/signatures/`](https://github.com/fission-systems/Fission/tree/main/crates/fission-resources/data/signatures) and are compiled into `fission_cli` ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). A bundle on disk (`--resource-root`, an installed bundle) that carries one of these files still takes precedence; otherwise the embedded copy is used.
 
 The SLEIGH spec source (`sleigh-specs/`, 29M with its compiled `.sla`) moved to [`crates/fission-sleigh/specs/`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh/specs) and is compiled in as well, about 1.2M zstd. The 12M of compiled `.sla` left the repository: Fission's own SLEIGH compiler builds each language from the source on first use and checks it against the element-stream digests pinned in [`compiled.sha256`](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/compiled.sha256), which it reproduced byte for byte first. Release bundles no longer ship `sleigh-specs/`; a bundle that still has one (`--resource-root`, an older install) takes precedence.
 
@@ -39,4 +39,3 @@ Directory names are resolved in one place — [`crates/fission-core/src/core/res
 - Prefer **small, verifiable fixtures** over large opaque blobs.
 - New runtime data arrives as a `.fpk` with its inputs under `source/`, never as a loose corpus.
 - When importing upstream dumps, record **upstream URL + tag/commit** in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md) and bump **Last verified** here.
-- For DIE primitive gaps or unsupported detectors, coordinate metric naming with [`docs/QUALITY_METRICS.md`](QUALITY_METRICS.md) rather than inventing parallel JSON schemas.

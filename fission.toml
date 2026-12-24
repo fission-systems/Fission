@@ -50,5 +50,4 @@
  [paths]
  workspace_root = ""
  gdt_dir = ""
- die_dir = ""
  patterns_dir = ""

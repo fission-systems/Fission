@@ -104,6 +104,7 @@ impl SleighCompile {
     /// diagnostics have been printed.
     fn compile_source(&mut self, filein: &str) -> SlaResult<bool> {
         self.scanner_error = None;
+        self.errors = 0;
         // A parser error can leave the current source and nested include
         // frames on these stacks. They describe only the active parse, so a
         // later compile on the same compiler must start with an empty stack.
@@ -121,7 +122,13 @@ impl SleighCompile {
         let parseres = match parser.parse(self) {
             Ok(code) => code,
             Err(e) => {
-                self.emit(format!("Unrecoverable error: {}", e.explain()));
+                // the first error the parser cannot continue from, at the
+                // file and line being read
+                let near = String::from_utf8_lossy(parser.lexeme()).into_owned();
+                match near.is_empty() {
+                    true => self.report_error(e.explain()),
+                    false => self.report_error(&format!("{} (at `{near}`)", e.explain())),
+                }
                 return Ok(false);
             }
         };
@@ -217,9 +224,14 @@ impl SleighCompile {
 
     /// `reportError(msg)` (slgh_compile.cc:2430).
     pub fn report_error(&mut self, msg: &str) {
+        let mut file = self.filename.last().map(|f| f.as_slice()).unwrap_or(b"");
+        // every nested macro expansion appends the suffix again
+        while file.ends_with(b":macro:macro") {
+            file = &file[..file.len() - b":macro".len()];
+        }
         let line = format!(
             "{}:{} - ERROR {}",
-            String::from_utf8_lossy(self.filename.last().map(|f| f.as_slice()).unwrap_or(b"")),
+            String::from_utf8_lossy(file),
             self.lineno.last().copied().unwrap_or(0),
             msg
         );
