@@ -1743,7 +1743,17 @@ fn x64_return_join_copy_uses_edge_source_register() {
             }),
             vec![constant(9, 8)],
         ),
+        // It keeps every register, so only the effect guard sees it.
+        (
+            "ordered user operation",
+            PcodeOpcode::CallOther,
+            None,
+            vec![constant(7, 4)],
+        ),
     ];
+    let mut options = options;
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
     for (name, opcode, output, inputs) in exit_effects {
         let mut effectful_pcode = pcode.clone();
         effectful_pcode.blocks[2].ops.insert(

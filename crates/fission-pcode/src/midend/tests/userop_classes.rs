@@ -653,52 +653,6 @@ fn assert_before_every_return(code: &str, needle: &str) {
     }
 }
 
-/// An if/else whose arms store and set the return value, joining at a block
-/// that runs an ordered operation and returns: the operation is on the way to
-/// every return, not replaced with the edge into its block.
-#[test]
-fn an_ordered_user_operation_in_a_shared_return_block_is_on_every_path() {
-    for (name, output, args) in aarch64_ordered() {
-        let zero = uniq(0x500, 1);
-        let arm = |value: i64, offset: i64| {
-            vec![
-                add(uniq(0x508, 8), x(0), cst(offset, 8)),
-                store(uniq(0x508, 8), cst(value + 16, 4)),
-                copy(x(0), value),
-                (PcodeOpcode::Branch, None, vec![ram(block_at(3))]),
-            ]
-        };
-        let code = render_blocks(
-            CallingConvention::AArch64,
-            AARCH64,
-            &[(9, name)],
-            vec![
-                (
-                    vec![2, 1],
-                    vec![
-                        (
-                            PcodeOpcode::IntEqual,
-                            Some(zero.clone()),
-                            vec![x(1), cst(0, 8)],
-                        ),
-                        (PcodeOpcode::CBranch, None, vec![ram(block_at(2)), zero]),
-                    ],
-                ),
-                (vec![3], arm(1, 0)),
-                (vec![3], arm(2, 4)),
-                (
-                    vec![],
-                    vec![
-                        userop(9, output, args),
-                        (PcodeOpcode::Return, None, vec![reg(0x40f0, 8)]),
-                    ],
-                ),
-            ],
-        );
-        assert_before_every_return(&code, &format!("{name}("));
-    }
-}
-
 /// `lock cmpxchg [rdi], edx`, whose two ends meet at the `UNLOCK` in the
 /// block that returns: what is returned is the value compared with (`mov eax,
 /// esi` before it), or the flag (`sete al; movzx eax, al` after it).
