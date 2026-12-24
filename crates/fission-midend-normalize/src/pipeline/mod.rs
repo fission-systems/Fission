@@ -6,12 +6,15 @@ mod heritage_contracts;
 mod run;
 mod stages;
 
+pub(crate) use context::storage_calls_change;
 pub use context::{GLOBAL_SYMBOL_CONTEXT, PROTECTED_LSDA_LABELS};
 pub use context::{
     GlobalSymbolContext, NormalizeContext, NormalizeContextGuard, global_storage_names,
     string_literal_alternates,
 };
 pub use groups::{build_normalize_pipeline, run_normalize_pipeline};
+#[cfg(test)]
+pub(crate) use run::cleanup_func_stmt_list;
 pub use run::{
     is_large_hir_function, normalize_expr, normalize_function_body, normalize_hir_function,
     normalize_hir_function_with_facts, normalize_stmt,

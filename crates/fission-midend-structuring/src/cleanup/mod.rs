@@ -65,6 +65,18 @@ fn finalize_structured_body_with(
     body
 }
 
+/// Who has the last word on where the blocks of a body stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlockLayout {
+    /// The cleanup may copy, move and nest blocks to save jumps.
+    #[default]
+    Open,
+    /// The structurer chose every place and a checker accepted them (FCS,
+    /// ADR 0038 decision 5). Only jumps, labels and statements that do
+    /// nothing are removed.
+    Decided,
+}
+
 /// Run the builder-free layout cleanup that follows structuring.
 ///
 /// Candidate admission must use the same sequence as the emitted function:
@@ -73,8 +85,9 @@ fn finalize_structured_body_with(
 pub fn finalize_post_layout_body(
     protected: &HashSet<String>,
     body: Vec<PreHirStmt>,
+    layout: BlockLayout,
 ) -> Vec<PreHirStmt> {
-    finalize_post_layout_body_with(protected, body, &|_| false)
+    finalize_post_layout_body_with(protected, body, layout, &|_| false)
 }
 
 /// [`finalize_post_layout_body`], told which local calls never return.
@@ -85,6 +98,7 @@ pub fn finalize_post_layout_body(
 pub fn finalize_post_layout_body_with(
     protected: &HashSet<String>,
     body: Vec<PreHirStmt>,
+    layout: BlockLayout,
     proven_no_return: &dyn Fn(&str) -> bool,
 ) -> Vec<PreHirStmt> {
     // Each rewrite can expose the shape another one matches: the finalizer's
@@ -101,20 +115,30 @@ pub fn finalize_post_layout_body_with(
     for _ in 0..MAX_LAYOUT_ROUNDS {
         let before = crate::count_explicit_gotos(&body);
         let (next, _) = eliminate_nonfallthrough_label_aliases(body, protected);
-        let (next, _) =
-            tail_dup::duplicate_terminal_tails_within(next, protected, &mut tail_dup_budget);
-        let (next, _) = sink_span::sink_spans_into_if_arms(next, protected);
-        let (next, _) = invert_forward_guard_gotos(next, protected);
-        let (next, _) = relocate_jump_only_joins(next, protected);
-        let next = finalize_structured_body_retaining(protected, next);
-        let (next, _) =
-            tail_dup::duplicate_terminal_tails_within(next, protected, &mut tail_dup_budget);
+        let next = match layout {
+            BlockLayout::Open => rearrange_blocks(next, protected, &mut tail_dup_budget),
+            BlockLayout::Decided => next,
+        };
         body = finalize_structured_body_retaining(protected, next);
         if crate::count_explicit_gotos(&body) == before {
             break;
         }
     }
     settle_finished_body(body, proven_no_return)
+}
+
+/// The rewrites that change where blocks stand, or how often.
+fn rearrange_blocks(
+    body: Vec<PreHirStmt>,
+    protected: &HashSet<String>,
+    tail_dup_budget: &mut usize,
+) -> Vec<PreHirStmt> {
+    let (next, _) = tail_dup::duplicate_terminal_tails_within(body, protected, tail_dup_budget);
+    let (next, _) = sink_span::sink_spans_into_if_arms(next, protected);
+    let (next, _) = invert_forward_guard_gotos(next, protected);
+    let (next, _) = relocate_jump_only_joins(next, protected);
+    let next = finalize_structured_body_retaining(protected, next);
+    tail_dup::duplicate_terminal_tails_within(next, protected, tail_dup_budget).0
 }
 
 /// What the finished layout loses: statements nothing reaches, the check the
@@ -1753,6 +1777,76 @@ mod tests {
             !collect_referenced_labels(&finalized).contains("join"),
             "post-layout finalization should remove the nested fallthrough goto"
         );
+    }
+
+    /// One body per rewrite that moves or copies blocks. Each rewrite does
+    /// change its own, so leaving all four alone is not for lack of a match.
+    #[test]
+    fn a_decided_layout_keeps_every_block_where_it_stands() {
+        type Rewrite = fn(Vec<PreHirStmt>) -> usize;
+        let none = HashSet::<String>::default;
+        let act =
+            |name: &str| PreHirStmt::Expr(PreHirExpr::Var(name.to_string()), Default::default());
+        let when = |cond: &str, then_body: Vec<PreHirStmt>| PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var(cond.to_string()),
+            then_body: then_body.into(),
+            else_body: Vec::new().into(),
+        };
+        let jump = || PreHirStmt::Goto("L".to_string());
+        let label = || PreHirStmt::Label("L".to_string());
+        let ret = |name: &str| {
+            PreHirStmt::Return(Some(PreHirExpr::Var(name.to_string())), Default::default())
+        };
+        let shared_tail = vec![
+            when("a", vec![act("one"), jump()]),
+            when("b", vec![act("two"), jump()]),
+            ret("x"),
+            label(),
+            ret("y"),
+        ];
+        let cases: [(&str, Vec<PreHirStmt>, Rewrite); 4] = [
+            ("tail_dup", shared_tail.clone(), |body| {
+                duplicate_terminal_tails(body, &HashSet::default()).1
+            }),
+            ("join_layout", shared_tail, |body| {
+                relocate_jump_only_joins(body, &HashSet::default()).1
+            }),
+            (
+                "guard_invert",
+                vec![when("a", vec![jump()]), act("span"), label(), ret("y")],
+                |body| invert_forward_guard_gotos(body, &HashSet::default()).1,
+            ),
+            (
+                "sink_span",
+                vec![
+                    when("a", vec![act("inside"), when("b", vec![jump()])]),
+                    act("span"),
+                    label(),
+                    ret("y"),
+                ],
+                |body| sink_span::sink_spans_into_if_arms(body, &HashSet::default()).1,
+            ),
+        ];
+        for (name, body, rewrite) in cases {
+            assert!(rewrite(body.clone()) > 0, "{name} does not match its body");
+            let open = finalize_post_layout_body(&none(), body.clone(), BlockLayout::Open);
+            assert_ne!(open, body, "{name}");
+            let decided = finalize_post_layout_body(&none(), body.clone(), BlockLayout::Decided);
+            assert_eq!(decided, body, "{name}");
+        }
+    }
+
+    /// What does not move a block still happens.
+    #[test]
+    fn a_decided_layout_still_loses_jumps_and_labels_that_do_nothing() {
+        let body = vec![
+            PreHirStmt::Goto("L".to_string()),
+            PreHirStmt::Label("L".to_string()),
+            PreHirStmt::Return(None, Default::default()),
+        ];
+        let out = finalize_post_layout_body(&HashSet::default(), body, BlockLayout::Decided);
+        assert_eq!(out, [PreHirStmt::Return(None, Default::default())]);
     }
 
     #[test]

@@ -245,7 +245,7 @@ fn dispatch_head_without_its_target(
 /// `read_after_the_block` says no path out of the block reads it before
 /// writing it. The first statement that fails any of those ends the run, and
 /// it and everything before it are kept.
-fn statements_ahead_of_the_target_computation(
+pub(crate) fn statements_ahead_of_the_target_computation(
     head: &[PreHirStmt],
     selector: &PreHirExpr,
     read_after_the_block: &mut dyn FnMut(&str) -> Result<bool, MlilPreviewError>,
@@ -273,7 +273,7 @@ fn statements_ahead_of_the_target_computation(
 
 /// Whether evaluating `expr` only computes a value: it calls nothing, or
 /// calls one of the flag helpers on operands that call nothing.
-fn only_computes(expr: &PreHirExpr) -> bool {
+pub(crate) fn only_computes(expr: &PreHirExpr) -> bool {
     match expr {
         PreHirExpr::Call { target, args, .. } => {
             guarded_tail_call_target_is_known_pure_helper(target)

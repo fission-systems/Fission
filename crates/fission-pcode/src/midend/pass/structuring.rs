@@ -4,6 +4,7 @@ use crate::midend::structuring::irreducible::{compute_fas_virtual_gotos, compute
 use fission_midend_core::ir::{IrInvariant, IrInvariantSet, PassContract};
 use fission_midend_prehir::{PreHirStmt, pre_hir_body_expr_nodes_fit_budget};
 // ADR 0012: admission / SESE / collapse free-fns owned by midend-structuring.
+use fission_midend_structuring::cleanup::BlockLayout;
 use fission_midend_structuring::{
     StructuringAdmissionInput, StructuringAdmissionReason, StructuringHost,
     apply_blockgraph_collapse_admission_gate, blockgraph_collapse_admission_enabled,
@@ -421,7 +422,7 @@ fn try_alternative_structurings(
         normalized_seen.borrow_mut().push((body.clone(), quality));
         quality
     };
-    let post_layout = |body: &Vec<PreHirStmt>| {
+    let post_layout = |body: &Vec<PreHirStmt>, layout: BlockLayout| {
         let mut function = quality_shell.clone();
         function.body =
             crate::midend::structuring::finalize_structured_body(&protected, body.clone());
@@ -431,11 +432,12 @@ fn try_alternative_structurings(
         let cleaned = fission_midend_structuring::cleanup::finalize_post_layout_body(
             &protected,
             function.body,
+            layout,
         );
         measure(&cleaned)
     };
 
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum AlternativeDriver {
         MatchFold,
         Dream,
@@ -444,6 +446,16 @@ fn try_alternative_structurings(
         DreamHierarchicalVirtualGotos,
         RegionIdentifier,
         Sailr,
+        Fcs,
+    }
+
+    impl AlternativeDriver {
+        fn block_layout(self) -> BlockLayout {
+            match self {
+                Self::Fcs => BlockLayout::Decided,
+                _ => BlockLayout::Open,
+            }
+        }
     }
 
     let mut best_quality = baseline_quality;
@@ -496,19 +508,30 @@ fn try_alternative_structurings(
         // every regression and 88 of the gains with it.
         let quality = measure(&candidate.body);
         let raw_improves = quality.improves_on_axis(best_quality, axis);
+        // Research only (`FISSION_FCS` + `FISSION_FCS_TIES`, both default off):
+        // FCS's body also wins when it removes no goto but is worse on none of
+        // the measured axes. The established selection never takes a tie.
+        let tie = matches!(driver, AlternativeDriver::Fcs)
+            && fission_midend_structuring::fcs::host::fcs_ties_enabled()
+            && quality.ties_without_regression(best_quality);
         let forced = forced_driver().is_some_and(|want| want.eq_ignore_ascii_case(name));
         let max_guard_required =
             candidate.hierarchical || matches!(admission, AlternativeAdmission::LinearFallback);
-        if !forced && !raw_improves && !diag {
+        if !forced && !raw_improves && !tie && !diag {
             return;
         }
         let baseline_norm = *best_normalized.get_or_insert_with(|| normalized(best_body));
         let candidate_normalized = normalized(&candidate.body);
-        let improves = raw_improves && candidate_normalized.gotos <= baseline_norm.gotos;
+        let improves = (raw_improves || tie) && candidate_normalized.gotos <= baseline_norm.gotos;
         // Laying both bodies out runs normalize on each, so it is done only
         // when its answer can still decide the admission.
-        let post_layout_pair = (require_post_layout && improves)
-            .then(|| (post_layout(best_body), post_layout(&candidate.body)));
+        let post_layout_pair = (require_post_layout && improves).then(|| {
+            let best_layout = winner.map_or_else(Default::default, |best| best.block_layout());
+            (
+                post_layout(best_body, best_layout),
+                post_layout(&candidate.body, driver.block_layout()),
+            )
+        });
         let max_guard_admitted = !max_guard_required
             || (quality.has_proportional_max_guard_growth(best_quality)
                 && candidate_normalized.has_proportional_max_guard_growth(&baseline_norm));
@@ -530,6 +553,11 @@ fn try_alternative_structurings(
                         format!("; post-layout gotos {} -> {}", best.gotos, candidate.gotos)
                     })
                     .unwrap_or_default();
+                let post_layout_note = if tie && !raw_improves {
+                    format!("{post_layout_note}; on a tie")
+                } else {
+                    post_layout_note
+                };
                 eprintln!(
                     "[DIAG] {name} admitted: gotos {} -> {}, guards {} -> {} max {} -> {} (normalized gotos {} -> {}, guards {} -> {}, max {} -> {}{})",
                     best_quality.gotos,
@@ -734,6 +762,34 @@ fn try_alternative_structurings(
         );
     }
 
+    // FCS is a research candidate behind `FISSION_FCS=1` (off by default). It
+    // runs last, so under `FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS` (with
+    // the oracle on) its body is the one taken whenever it emits; otherwise it
+    // must strictly win on quality like any other driver, with the post-layout
+    // check SAILR uses.
+    if fission_midend_structuring::fcs::host::fcs_driver_enabled() {
+        let c = fission_midend_structuring::fcs::host::preview_by_fcs(
+            ir.builder,
+            &fission_midend_structuring::fcs::host::HostConfig::default(),
+        )
+        .map(|candidate| {
+            candidate.map(|body| OfferedCandidate {
+                body,
+                hierarchical: false,
+            })
+        });
+        consider(
+            AlternativeDriver::Fcs,
+            "FCS",
+            c,
+            &mut best_quality,
+            &mut best_normalized,
+            &mut best_body,
+            true,
+            &mut winner,
+        );
+    }
+
     let (name, committed) = match winner {
         Some(AlternativeDriver::MatchFold) => (
             "match-fold",
@@ -778,6 +834,13 @@ fn try_alternative_structurings(
             "SAILR",
             fission_midend_structuring::sailr_driver::structure_by_sailr(ir.builder),
         ),
+        Some(AlternativeDriver::Fcs) => (
+            "FCS",
+            fission_midend_structuring::fcs::host::structure_by_fcs(
+                ir.builder,
+                &fission_midend_structuring::fcs::host::HostConfig::default(),
+            ),
+        ),
         None => return baseline,
     };
     match committed {
@@ -785,6 +848,7 @@ fn try_alternative_structurings(
             if diag {
                 eprintln!("[DIAG] {name} committed after admission");
             }
+            ir.builder.block_layout = winner.map_or_else(Default::default, |by| by.block_layout());
             body
         }
         Ok(None) => {
@@ -1027,6 +1091,7 @@ impl NirPass for OrphanGotoRepairPass {
                 }
 
                 ir.set_structured_body(fallback_result);
+                ir.builder.block_layout = BlockLayout::Open;
                 return Ok(PassResult::Changed);
             } else {
                 return Ok(PassResult::NoChange);
