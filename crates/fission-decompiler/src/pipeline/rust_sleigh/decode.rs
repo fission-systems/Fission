@@ -457,6 +457,53 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
         }
         Err(first_err) => {
             let mut truncated_retry_failed = false;
+            // Lift only the bytes below a failing instruction.
+            let lift_below = |len: usize| {
+                lifter.lift_raw_pcode_function_with_context_and_memory_context(
+                    &bytes[..len],
+                    decode_entry_address,
+                    lift_contract,
+                    &memory_context,
+                    active_context_override,
+                )
+            };
+            let cut_result = |mut retry: DecodedPcodeFunction,
+                              failure: &LiftFailure,
+                              len: usize|
+             -> Result<_, DecodeFailure> {
+                if !discovered_edges.is_empty() {
+                    fission_sleigh::runtime::attach_inferred_indirect_edges(
+                        &mut retry.function,
+                        &discovered_edges,
+                    );
+                }
+                try_record_direct_call_targets(
+                    &binary.hash,
+                    active_context_override.is_some(),
+                    &retry.instructions,
+                    2,
+                )?;
+                let missing = format!(
+                    "only the code below 0x{:x} is lifted",
+                    decode_entry_address.saturating_add(len as u64)
+                );
+                let template_source_counts = retry.template_source_counts.clone();
+                Ok((
+                    retry.function,
+                    DecodeDiag {
+                        attempts: 2,
+                        stop_reason: "success_after_truncated_retry".into(),
+                        template_source_counts,
+                        single_pass_instructions: None,
+                        lift_stop: None,
+                        incomplete: Some(IncompleteLift::recovered(failure, &missing)),
+                    },
+                    build_userops(),
+                ))
+            };
+            // The shorter window can meet an earlier failure the worklist had
+            // not reached yet. Where to cut again if nothing else answers.
+            let mut recut: Option<(usize, LiftFailure)> = None;
             if retry_on_decode_error {
                 // An `unimpl` instruction decoded correctly and has no
                 // p-code; another language or mode could only misread it.
@@ -558,56 +605,18 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     }
                 }
 
-                // Lift only what comes before the failing instruction. The
-                // shorter window can meet an earlier failure the worklist had
-                // not reached yet; cut again there.
-                let mut failure = first_err.clone();
-                let mut prefix = prefix_before_failure(&failure, decode_entry_address, bytes.len());
-                while let Some(len) = prefix {
+                if let Some(len) =
+                    prefix_before_failure(&first_err, decode_entry_address, bytes.len())
+                {
                     check_decode_cancellation(1)?;
-                    match lifter.lift_raw_pcode_function_with_context_and_memory_context(
-                        &bytes[..len],
-                        decode_entry_address,
-                        lift_contract,
-                        &memory_context,
-                        active_context_override,
-                    ) {
-                        Ok(mut retry) => {
-                            if !discovered_edges.is_empty() {
-                                fission_sleigh::runtime::attach_inferred_indirect_edges(
-                                    &mut retry.function,
-                                    &discovered_edges,
-                                );
-                            }
-                            try_record_direct_call_targets(
-                                &binary.hash,
-                                active_context_override.is_some(),
-                                &retry.instructions,
-                                2,
-                            )?;
-                            let missing = format!(
-                                "only the code below 0x{:x} is lifted",
-                                decode_entry_address.saturating_add(len as u64)
-                            );
-                            let template_source_counts = retry.template_source_counts.clone();
-                            return Ok((
-                                retry.function,
-                                DecodeDiag {
-                                    attempts: 2,
-                                    stop_reason: "success_after_truncated_retry".into(),
-                                    template_source_counts,
-                                    single_pass_instructions: None,
-                                    lift_stop: None,
-                                    incomplete: Some(IncompleteLift::recovered(&failure, &missing)),
-                                },
-                                build_userops(),
-                            ));
-                        }
+                    match lift_below(len) {
+                        Ok(retry) => return cut_result(retry, &first_err, len),
                         Err(err) => {
                             truncated_retry_failed = true;
-                            failure =
+                            let failure =
                                 LiftFailure::new(format!("{err:#}"), FunctionLiftError::of(&err));
-                            prefix = prefix_before_failure(&failure, decode_entry_address, len);
+                            recut = prefix_before_failure(&failure, decode_entry_address, len)
+                                .map(|len| (len, failure));
                         }
                     }
                 }
@@ -757,6 +766,20 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     },
                     build_userops(),
                 ));
+            }
+            // Nothing else answers: cut again at each earlier failure rather
+            // than fail a function whose head lifts.
+            while let Some((len, failure)) = recut.take() {
+                check_decode_cancellation(1)?;
+                match lift_below(len) {
+                    Ok(retry) => return cut_result(retry, &failure, len),
+                    Err(err) => {
+                        let failure =
+                            LiftFailure::new(format!("{err:#}"), FunctionLiftError::of(&err));
+                        recut = prefix_before_failure(&failure, decode_entry_address, len)
+                            .map(|len| (len, failure));
+                    }
+                }
             }
             Err(DecodeFailure {
                 message: format!(
@@ -1642,8 +1665,9 @@ mod thumb_only_image_tests {
     /// point learned by re-lifting under the strict contract with the base
     /// memory context (which knows neither the entries nor the edges), but
     /// keep the seeded case at 0x1008 wired as the dispatch's successor.
-    #[test]
-    fn decode_error_after_good_fixpoint_round_keeps_discovered_edges() {
+    /// x86-64 ELF: 0x10 bytes of `.text` at 0x1000 and a two-entry jump
+    /// table at 0x2000.
+    fn jump_table_binary(text: &[u8], targets: [u64; 2]) -> fission_loader::loader::LoadedBinary {
         let load_spec = fission_core::architecture::BinaryLoadSpec {
             format: "ELF".to_string(),
             image_base: 0x1000,
@@ -1657,13 +1681,10 @@ mod thumb_only_image_tests {
             source: "test".to_string(),
         };
         let mut data = vec![0x90u8; 0x30];
-        // jmp qword ptr [rdi*8 + 0x2000]
-        data[..7].copy_from_slice(&[0xff, 0x24, 0xfd, 0x00, 0x20, 0x00, 0x00]);
-        data[8] = 0xc3; // 0x1008: ret
-        data[9] = 0x06; // 0x1009: invalid in 64-bit mode
-        data[0x20..0x28].copy_from_slice(&0x1008u64.to_le_bytes());
-        data[0x28..0x30].copy_from_slice(&0x1009u64.to_le_bytes());
-        let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        data[..text.len()].copy_from_slice(text);
+        data[0x20..0x28].copy_from_slice(&targets[0].to_le_bytes());
+        data[0x28..0x30].copy_from_slice(&targets[1].to_le_bytes());
+        fission_loader::loader::LoadedBinaryBuilder::new(
             "jt_decode_error_after_good_round.elf".to_string(),
             fission_loader::loader::DataBuffer::Heap(data),
         )
@@ -1691,7 +1712,17 @@ mod thumb_only_image_tests {
             is_writable: false,
         })
         .build()
-        .expect("build jump-table fixture");
+        .expect("build jump-table fixture")
+    }
+
+    #[test]
+    fn decode_error_after_good_fixpoint_round_keeps_discovered_edges() {
+        // jmp qword ptr [rdi*8 + 0x2000]
+        let mut text = [0x90u8; 0x10];
+        text[..7].copy_from_slice(&[0xff, 0x24, 0xfd, 0x00, 0x20, 0x00, 0x00]);
+        text[8] = 0xc3; // 0x1008: ret
+        text[9] = 0x06; // 0x1009: invalid in 64-bit mode
+        let binary = jump_table_binary(&text, [0x1008, 0x1009]);
 
         // Preconditions, so the test cannot pass by never reaching the path:
         // round 0 lifts, and the resolver finds both table entries in it.
@@ -1762,6 +1793,58 @@ mod thumb_only_image_tests {
             successor_starts.contains(&0x1008),
             "the resolved case must stay wired to the dispatch (stop={}, successors={successor_starts:x?})",
             diag.stop_reason
+        );
+    }
+
+    /// The first cut can meet an earlier failure. A round the fixed point
+    /// already lifted is then the answer: cutting again would drop the code
+    /// that direct flow reaches above the failing address.
+    #[test]
+    fn an_earlier_complete_round_is_preferred_over_cutting_again() {
+        let mut text = [0x90u8; 0x10];
+        text[..2].copy_from_slice(&[0x74, 0x0c]); // je 0x100e
+        // 0x1002: jmp qword ptr [rdi*8 + 0x2000]
+        text[2..9].copy_from_slice(&[0xff, 0x24, 0xfd, 0x00, 0x20, 0x00, 0x00]);
+        text[10] = 0x06; // 0x100a: invalid, after the `nop` case at 0x1009
+        text[12] = 0x06; // 0x100c: invalid case
+        text[14] = 0xc3; // 0x100e: ret
+        let binary = jump_table_binary(&text, [0x1009, 0x100c]);
+
+        // Preconditions: the table resolves, the first failure is the higher
+        // one, and the window below it fails again at the lower one.
+        let lifter = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("spec"))
+            .expect("lifter");
+        let bytes = binary.view_bytes(0x1000, 0x10).expect("bytes");
+        let mut seeded = decode_memory_context(&binary, 0x1000, 0x10);
+        seeded.additional_decode_entries.extend([0x1009, 0x100c]);
+        let failing_address = |len: usize| {
+            let error = lifter
+                .lift_raw_pcode_function_with_context_and_memory_context(
+                    &bytes[..len],
+                    0x1000,
+                    DecodeContract::decomp_function(64),
+                    &seeded,
+                    None,
+                )
+                .err()
+                .expect("an invalid case is reached");
+            FunctionLiftError::of(&error).map(|typed| typed.address)
+        };
+        assert_eq!(failing_address(0x10), Some(0x100c));
+        assert_eq!(failing_address(0x0c), Some(0x100a));
+
+        let (pcode, diag, _) =
+            decode_rust_sleigh_pcode(&binary, "dispatch", 0x1000, 0x10, 64, true, true, None)
+                .expect("the earlier round still answers");
+
+        assert_eq!(diag.stop_reason, "success_from_decode_fixpoint_fallback");
+        assert!(diag.incomplete.is_some(), "the result is still partial");
+        assert!(
+            pcode
+                .blocks
+                .iter()
+                .any(|block| block.start_address == 0x100e),
+            "the direct branch target must survive"
         );
     }
 }
