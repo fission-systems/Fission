@@ -11368,9 +11368,9 @@ define pcodeop aesdec;
 	local src2:32 = YmmReg2_m256;
 	local low:16 = aesdec(src1[0,128], src2[0,128]);
 	local high:16 = aesdec(src1[128,128], src2[128,128]);
-	local result:32;
-	result[0,128] = low;
-	result[128,128] = high;
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
 	ZmmReg1 = zext(result);
 }
 
@@ -11389,9 +11389,9 @@ define pcodeop aesdeclast;
 	local src2:32 = YmmReg2_m256;
 	local low:16 = aesdeclast(src1[0,128], src2[0,128]);
 	local high:16 = aesdeclast(src1[128,128], src2[128,128]);
-	local result:32;
-	result[0,128] = low;
-	result[128,128] = high;
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
 	ZmmReg1 = zext(result);
 }
 
@@ -11410,9 +11410,9 @@ define pcodeop aesenc;
 	local src2:32 = YmmReg2_m256;
 	local low:16 = aesenc(src1[0,128], src2[0,128]);
 	local high:16 = aesenc(src1[128,128], src2[128,128]);
-	local result:32;
-	result[0,128] = low;
-	result[128,128] = high;
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
 	ZmmReg1 = zext(result);
 }
 
@@ -11431,9 +11431,9 @@ define pcodeop aesenclast;
 	local src2:32 = YmmReg2_m256;
 	local low:16 = aesenclast(src1[0,128], src2[0,128]);
 	local high:16 = aesenclast(src1[128,128], src2[128,128]);
-	local result:32;
-	result[0,128] = low;
-	result[128,128] = high;
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
 	ZmmReg1 = zext(result);
 }
 

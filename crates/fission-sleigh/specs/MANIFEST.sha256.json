@@ -9549,8 +9549,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx2.sinc",
-      "sha256": "4ce17bc38542603c99633e71b37b65b320b6037f335d886c405146ed9daa2492",
-      "size": 58332,
+      "sha256": "829b9bd9e00362abe5be8db195d2a5d69864c8db18570d8a9b7a9631ec12aa45",
+      "size": 58664,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx2.sinc + local edits (apply_x86_vex_wide_crypto_ifma.py)"
     },
     {
@@ -9621,8 +9621,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/ia.sinc",
-      "sha256": "73a6fe87128ba710796042facf7ba263e6802333e6a4e44f6fd5794552ebc998",
-      "size": 589573,
+      "sha256": "9b2da907dc4556d21427224c8bb4b5c1ecc6ae9641c0e3a173a81c0078463f84",
+      "size": 589677,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc + local x87 stack state (scripts/sleigh/apply_x86_x87_stack_state.py) + local decode gaps (scripts/sleigh/apply_x86_decode_gaps.py) + local XOP prefix (scripts/sleigh/apply_x86_xop.py, apply_x86_vex_wide_crypto_ifma.py)"
     },
     {
@@ -9843,8 +9843,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/pclmulqdq.sinc",
-      "sha256": "78d1dc4d3a291e9899b526a8a7ce4f072eea817c3918dda2155d39874e003184",
-      "size": 5995,
+      "sha256": "ca79eb459eec5afe096c1e9abc5836764e8cb5cfaa790308bf4958d669420873",
+      "size": 6376,
       "source_path": "crates/fission-sleigh/specs/languages/x86/pclmulqdq.sinc + local edits (apply_x86_vex_wide_crypto_ifma.py)"
     },
     {

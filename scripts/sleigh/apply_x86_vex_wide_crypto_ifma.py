@@ -4,12 +4,16 @@
 1. VEX.256 `VAESENC`, `VAESENCLAST`, `VAESDEC`, `VAESDECLAST` (CPUID VAES): one AES round on
    each 128-bit lane, with the userops the 128-bit forms use.
 2. VEX.256 `VPCLMULQDQ` (CPUID VPCLMULQDQ): one carry-less multiply per lane; imm8[0] and
-   imm8[4] select the quadword of the lane in the first and second source.
+   imm8[4] select the quadword of the lane in the first and second source. One loop computes
+   both lanes.
 3. VEX `VPMADD52LUQ` and `VPMADD52HUQ` (CPUID AVX-IFMA), 128 and 256 bits: for each quadword,
    the low or high 52 bits of the 104-bit product of the sources' low 52 bits are added to the
    destination.
 
-All of them clear the destination register above the result.
+All of them clear the destination register above the result. Each result is built from whole
+values (`zext`, shift, or) rather than written into a temporary lane by lane: the decompiler
+drops a value that is written in parts and then read whole, and would print code that lacks
+the computation.
 
 Usage: apply_x86_vex_wide_crypto_ifma.py SPEC_X86_DIR
 It is idempotent. Recompile x86.slaspec and x86-64.slaspec with `fission-slacomp`, update their
@@ -29,9 +33,9 @@ AES = """
 	local src2:32 = YmmReg2_m256;
 	local low:16 = {userop}(src1[0,128], src2[0,128]);
 	local high:16 = {userop}(src1[128,128], src2[128,128]);
-	local result:32;
-	result[0,128] = low;
-	result[128,128] = high;
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
 	ZmmReg1 = zext(result);
 }}
 """
@@ -44,34 +48,47 @@ AES_FORMS = [
 
 CLMUL = """
 # VEX.256 form: one carry-less multiply per 128-bit lane, with the same quadword selectors
-# in each (apply_x86_vex_wide_crypto_ifma.py).
+# in each. One loop computes both, because the decompiler loses the second of two loops in
+# an instruction (apply_x86_vex_wide_crypto_ifma.py).
 :VPCLMULQDQ YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, imm8 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0x44; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; imm8 & imm8_4 & imm8_0
 {
 	local src1:32 = vexVVVV_YmmReg;
 	local src2:32 = YmmReg2_m256;
 	local shift1:4 = imm8_0 * 64;
 	local shift2:4 = imm8_4 * 64;
-	local result:32;
 
-	local lane1:16 = src1[0,128];
-	local lane2:16 = src2[0,128];
-	lane1 = lane1 >> shift1;
-	lane2 = lane2 >> shift2;
-	local a:16 = zext(lane1[0,64]);
-	local b:16 = zext(lane2[0,64]);
-	local product:16 = 0;
-	pclmul(a, b, product);
-	result[0,128] = product;
+	local lane:16 = src1[0,128];
+	lane = lane >> shift1;
+	local a0:16 = zext(lane[0,64]);
+	lane = src2[0,128];
+	lane = lane >> shift2;
+	local b0:16 = zext(lane[0,64]);
+	lane = src1[128,128];
+	lane = lane >> shift1;
+	local a1:16 = zext(lane[0,64]);
+	lane = src2[128,128];
+	lane = lane >> shift2;
+	local b1:16 = zext(lane[0,64]);
 
-	lane1 = src1[128,128];
-	lane2 = src2[128,128];
-	lane1 = lane1 >> shift1;
-	lane2 = lane2 >> shift2;
-	a = zext(lane1[0,64]);
-	b = zext(lane2[0,64]);
-	pclmul(a, b, product);
-	result[128,128] = product;
+	local i:4 = 0;
+	local product0:16 = 0;
+	local product1:16 = 0;
+	<start>
+	if (i > 63) goto <end>;
+		if ((a0 & (1 << i)) == 0) goto <skip0>;
+			product0 = product0 ^ (b0 << i);
+	<skip0>
+		if ((a1 & (1 << i)) == 0) goto <skip1>;
+			product1 = product1 ^ (b1 << i);
+	<skip1>
+		i = i + 1;
+		goto <start>;
+	<end>
 
+	local low:32 = zext(product0);
+	local upper:32 = zext(product1);
+	upper = upper << 128;
+	local result:32 = low | upper;
 	ZmmReg1 = zext(result);
 }
 """
@@ -108,14 +125,19 @@ def ifma(mnemonic: str, opcode: str, macro: str, bits: int) -> str:
         "{",
         f"\tlocal src1:{bits // 8} = vexVVVV_{reg}Reg;",
         f"\tlocal src2:{bits // 8} = {operand};",
-        f"\tlocal result:{bits // 8} = {reg}Reg1;",
+        f"\tlocal dest:{bits // 8} = {reg}Reg1;",
     ]
     for lane in range(lanes):
         at = lane * 64
         lines += [
-            f"\tlocal acc{lane}:8 = result[{at},64];",
+            f"\tlocal acc{lane}:8 = dest[{at},64];",
             f"\t{macro}(acc{lane}, src1[{at},64], src2[{at},64]);",
-            f"\tresult[{at},64] = acc{lane};",
+        ]
+    lines.append(f"\tlocal result:{bits // 8} = zext(acc0);")
+    for lane in range(1, lanes):
+        lines += [
+            f"\tlocal part{lane}:{bits // 8} = zext(acc{lane});",
+            f"\tresult = result | (part{lane} << {lane * 64});",
         ]
     lines += ["\tZmmReg1 = zext(result);", "}", ""]
     return "\n".join(lines)
@@ -142,8 +164,8 @@ def add_aes(text: str) -> str:
 
 
 def add_clmul(text: str) -> str:
-    if "\nmacro pclmul(src1, src2, dest) {" not in text:
-        sys.exit("pclmulqdq.sinc: the pclmul macro is missing")
+    if "\n:VPCLMULQDQ XmmReg1, vexVVVV_XmmReg, XmmReg2, imm8 " not in text:
+        sys.exit("pclmulqdq.sinc: the VEX.128 VPCLMULQDQ constructor is missing")
     return text.rstrip("\n") + "\n" + CLMUL
 
 

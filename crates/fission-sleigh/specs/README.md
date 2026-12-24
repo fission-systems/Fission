@@ -571,7 +571,7 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
 - `x86/ia.sinc`, `x86/pclmulqdq.sinc`, `x86/avx2.sinc` (and the compiled `x86.sla`, `x86-64.sla`):
   constructors for instructions that did not decode. VEX.256 `VAESENC`, `VAESENCLAST`,
   `VAESDEC` and `VAESDECLAST` run the 128-bit forms' userop on each lane; VEX.256
-  `VPCLMULQDQ` multiplies each lane with `pclmul`; the VEX (AVX-IFMA) `VPMADD52LUQ` and
+  `VPCLMULQDQ` multiplies both lanes in one loop; the VEX (AVX-IFMA) `VPMADD52LUQ` and
   `VPMADD52HUQ` (128 and 256 bits) add the low or high 52 bits of the 104-bit product to the
   destination (SDM Vol. 2C). All clear the register above the result. AES and carry-less
   multiply were compared with an x86-64 host run natively and the published vectors; no

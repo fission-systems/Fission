@@ -1337,13 +1337,14 @@ macro vpmadd52hi(acc, x, y) {
 {
 	local src1:16 = vexVVVV_XmmReg;
 	local src2:16 = XmmReg2_m128;
-	local result:16 = XmmReg1;
-	local acc0:8 = result[0,64];
+	local dest:16 = XmmReg1;
+	local acc0:8 = dest[0,64];
 	vpmadd52lo(acc0, src1[0,64], src2[0,64]);
-	result[0,64] = acc0;
-	local acc1:8 = result[64,64];
+	local acc1:8 = dest[64,64];
 	vpmadd52lo(acc1, src1[64,64], src2[64,64]);
-	result[64,64] = acc1;
+	local result:16 = zext(acc0);
+	local part1:16 = zext(acc1);
+	result = result | (part1 << 64);
 	ZmmReg1 = zext(result);
 }
 
@@ -1351,13 +1352,14 @@ macro vpmadd52hi(acc, x, y) {
 {
 	local src1:16 = vexVVVV_XmmReg;
 	local src2:16 = XmmReg2_m128;
-	local result:16 = XmmReg1;
-	local acc0:8 = result[0,64];
+	local dest:16 = XmmReg1;
+	local acc0:8 = dest[0,64];
 	vpmadd52hi(acc0, src1[0,64], src2[0,64]);
-	result[0,64] = acc0;
-	local acc1:8 = result[64,64];
+	local acc1:8 = dest[64,64];
 	vpmadd52hi(acc1, src1[64,64], src2[64,64]);
-	result[64,64] = acc1;
+	local result:16 = zext(acc0);
+	local part1:16 = zext(acc1);
+	result = result | (part1 << 64);
 	ZmmReg1 = zext(result);
 }
 
@@ -1365,19 +1367,22 @@ macro vpmadd52hi(acc, x, y) {
 {
 	local src1:32 = vexVVVV_YmmReg;
 	local src2:32 = YmmReg2_m256;
-	local result:32 = YmmReg1;
-	local acc0:8 = result[0,64];
+	local dest:32 = YmmReg1;
+	local acc0:8 = dest[0,64];
 	vpmadd52lo(acc0, src1[0,64], src2[0,64]);
-	result[0,64] = acc0;
-	local acc1:8 = result[64,64];
+	local acc1:8 = dest[64,64];
 	vpmadd52lo(acc1, src1[64,64], src2[64,64]);
-	result[64,64] = acc1;
-	local acc2:8 = result[128,64];
+	local acc2:8 = dest[128,64];
 	vpmadd52lo(acc2, src1[128,64], src2[128,64]);
-	result[128,64] = acc2;
-	local acc3:8 = result[192,64];
+	local acc3:8 = dest[192,64];
 	vpmadd52lo(acc3, src1[192,64], src2[192,64]);
-	result[192,64] = acc3;
+	local result:32 = zext(acc0);
+	local part1:32 = zext(acc1);
+	result = result | (part1 << 64);
+	local part2:32 = zext(acc2);
+	result = result | (part2 << 128);
+	local part3:32 = zext(acc3);
+	result = result | (part3 << 192);
 	ZmmReg1 = zext(result);
 }
 
@@ -1385,18 +1390,21 @@ macro vpmadd52hi(acc, x, y) {
 {
 	local src1:32 = vexVVVV_YmmReg;
 	local src2:32 = YmmReg2_m256;
-	local result:32 = YmmReg1;
-	local acc0:8 = result[0,64];
+	local dest:32 = YmmReg1;
+	local acc0:8 = dest[0,64];
 	vpmadd52hi(acc0, src1[0,64], src2[0,64]);
-	result[0,64] = acc0;
-	local acc1:8 = result[64,64];
+	local acc1:8 = dest[64,64];
 	vpmadd52hi(acc1, src1[64,64], src2[64,64]);
-	result[64,64] = acc1;
-	local acc2:8 = result[128,64];
+	local acc2:8 = dest[128,64];
 	vpmadd52hi(acc2, src1[128,64], src2[128,64]);
-	result[128,64] = acc2;
-	local acc3:8 = result[192,64];
+	local acc3:8 = dest[192,64];
 	vpmadd52hi(acc3, src1[192,64], src2[192,64]);
-	result[192,64] = acc3;
+	local result:32 = zext(acc0);
+	local part1:32 = zext(acc1);
+	result = result | (part1 << 64);
+	local part2:32 = zext(acc2);
+	result = result | (part2 << 128);
+	local part3:32 = zext(acc3);
+	result = result | (part3 << 192);
 	ZmmReg1 = zext(result);
 }

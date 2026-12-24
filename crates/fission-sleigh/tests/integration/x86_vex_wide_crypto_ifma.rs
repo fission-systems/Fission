@@ -7,6 +7,7 @@
 //! What the instructions compute is checked by execution in
 //! `fission-emulator`'s `vex_wide_crypto_ifma` tests.
 
+use fission_pcode_ir::space::is_unique_space_id;
 use fission_pcode_ir::{PcodeOp, PcodeOpcode};
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
@@ -19,7 +20,32 @@ fn lift(language: &str, bytes: &[u8]) -> Vec<PcodeOp> {
         .decode_and_lift_with_len(&window, 0x1000)
         .unwrap_or_else(|err| panic!("{language}: lift {bytes:02x?}: {err:#}"));
     assert_eq!(length as usize, bytes.len(), "{language}: {bytes:02x?}");
+    assert_temporaries_are_written_whole(&ops, bytes);
     ops
+}
+
+/// The decompiler drops a value that is written in parts and then read whole,
+/// so each temporary read must lie inside what one earlier op wrote.
+fn assert_temporaries_are_written_whole(ops: &[PcodeOp], bytes: &[u8]) {
+    let mut written: Vec<(u64, u64)> = Vec::new();
+    for op in ops {
+        for input in &op.inputs {
+            if !input.is_constant && is_unique_space_id(input.space_id) {
+                let end = input.offset + u64::from(input.size);
+                assert!(
+                    written
+                        .iter()
+                        .any(|&(start, to)| start <= input.offset && end <= to),
+                    "{bytes:02x?} reads {input:?}, which no single op wrote: {op:?}"
+                );
+            }
+        }
+        if let Some(out) = op.output.as_ref() {
+            if is_unique_space_id(out.space_id) {
+                written.push((out.offset, out.offset + u64::from(out.size)));
+            }
+        }
+    }
 }
 
 fn count(ops: &[PcodeOp], opcode: PcodeOpcode) -> usize {
