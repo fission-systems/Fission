@@ -93,7 +93,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
 | jump to `t` | `t` inferred, or `t` not a start and the first start after the jump up to `t` (the entry aside) is inferred: `ReachesInferredStart`. `t` firm, `t < entry`, or `t` at or past the first firm start after the entry: tail call, record `t`, path ends, `may_return` unless `t` is in `no_return`. Else follow |
 | conditional jump to `t` | `t` inferred, or `t` not a start and the first start after the jump up to `t` (the entry aside) is inferred: `ReachesInferredStart`. `t` firm: tail edge. Else follow. Always falls through too |
-| indirect jump | Task 1: `UnresolvedDispatch`. From Task 3: resolved targets follow the jump rules; a table dispatch without them, and a jump the function's lift never reached (or any jump of a lift cut short by its instruction budget), is `UnresolvedDispatch`; any other ends the path as a tail call, with `may_return`. A target may be followed no further than a stack slot, so such a jump, unless predicated, also has to be explained as a resumable trap is: past the padding run lies a firm start, code another path reads, a literal (ISAs with literal pools), zero fill or no instruction, or, on x86 only, a non-empty run ends on a function alignment boundary; else `UnresolvedDispatch` |
+| indirect jump | Task 1: `UnresolvedDispatch`. From Task 3: resolved targets follow the jump rules. `UnresolvedDispatch`: a table dispatch without them; a jump the function's lift never reached (or any jump of a lift cut short by its instruction budget); and, whatever follows it, a jump whose target is loaded from the stack or frame register plus or minus a constant (it may be a spilled label; the registers come from the register namer). Any other ends the path as a tail call, with `may_return`, and unless predicated has to be explained as a resumable trap is: past the padding run lies a firm start, code another path reads, a literal (ISAs with literal pools), zero fill or no instruction, or, on x86 only, a non-empty run ends on a function alignment boundary; else `UnresolvedDispatch`. An untraced non-stack target followed by an aligned label, by code another path reads, or by a literal pool can still close short. A function that followed a table always `may_return` |
 | fall-through onto another start | firm: `FallsIntoStart`; inferred: `ReachesInferredStart` |
 | fall-through from a call, over nops that end on a function alignment boundary (16 bytes on x86, 4 elsewhere), onto code no branch targets | `FallsPastFiller`. Nops include gas's i386 `lea`/`mov` forms and ARM `mov r8, r8` / `mov r0, r0`, not MSVC's forms (`8b ff` is a hot-patch prologue) |
 | fall-through from a call, past padding and zero bytes, onto a literal slot (ISAs with literal pools) | `FallsIntoLiteralPool` |
@@ -172,10 +172,11 @@ A tail call to a non-returning target is not a return. Seed `no_return` with cal
 pub(crate) struct FunctionDispatches {
     pub targets: BTreeMap<u64, Vec<u64>>, // indirect-jump site -> resolved targets
     pub table_like: BTreeSet<u64>,        // sites whose target comes from an indexed load
-    pub sites: BTreeSet<u64>,             // sites the lift reached; `table_like` says nothing of others
+    pub sites: BTreeSet<u64>,             // sites the lift reached; the other sets say nothing of others
+    pub frame_slot: BTreeSet<u64>,        // sites whose target is loaded from a stack or frame slot
 }
 pub(crate) fn resolve_function_dispatches(binary: &LoadedBinary, frontend: &RuntimeSleighFrontend,
-    entry_address: u64, max_bytes: usize) -> Option<FunctionDispatches>;
+    registers: &RegisterNamer, entry_address: u64, max_bytes: usize) -> Option<FunctionDispatches>;
 ```
 
 - Consumes: `resolve_indirect_branch_dispatches`, `readonly_windows_for`, `relative_address_bases`.

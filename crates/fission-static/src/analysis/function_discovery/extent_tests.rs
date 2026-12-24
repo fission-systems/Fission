@@ -1203,6 +1203,33 @@ fn a_spilled_computed_goto_is_open() {
     assert_eq!(walk.extent, UNRESOLVED);
 }
 
+/// A target loaded from the stack may be a label the function put there, so
+/// aligned code behind the jump does not make it a tail call.
+#[test]
+fn a_target_loaded_from_the_stack_is_open() {
+    let extents = [
+        // jmp [rsp + 8]
+        &[0xff, 0x64, 0x24, 0x08][..],
+        // mov rax, [rsp + 8]; jmp rax
+        &[0x48, 0x8b, 0x44, 0x24, 0x08, 0xff, 0xe0],
+        // mov rax, [rbp - 8]; test esi, esi; je 9; nop -- 9: jmp rax
+        &[
+            0x48, 0x8b, 0x45, 0xf8, 0x85, 0xf6, 0x74, 0x01, 0x90, 0xff, 0xe0,
+        ],
+    ]
+    .map(|jump| compute_first(&x86_binary(&[(0, jump), (16, &[0xc3])])).extent);
+    assert_eq!(extents, [UNRESOLVED, UNRESOLVED, UNRESOLVED]);
+}
+
+/// Only the target's own slot counts: a pointer reloaded from the stack and
+/// then read through is a virtual call's object.
+#[test]
+fn a_virtual_tail_call_on_a_reloaded_object_closes() {
+    // mov rax, [rsp + 8]; jmp [rax + 0x10]
+    let walk = compute_of(&[0x48, 0x8b, 0x44, 0x24, 0x08, 0xff, 0x60, 0x10]);
+    assert_eq!(walk.extent, closed(8));
+}
+
 /// A later write of some of the register's bytes leaves the rest loaded.
 #[test]
 fn a_partly_overwritten_table_entry_is_open() {
@@ -1309,6 +1336,23 @@ fn a_table_cut_short_does_not_close_the_switch() {
     assert_eq!(compute_text(&binary, &[0], &[17])[&0].extent, cut_short);
 }
 
+/// The reader may have dropped the one case that returns, so a function that
+/// followed a table is never taken to return nowhere.
+#[test]
+fn a_followed_switch_may_return() {
+    // [`SWITCH`] with a `ud2` for the default and for every case, and at 32 a
+    // caller: call 0; ret
+    let mut code = SWITCH[..14].to_vec();
+    code[4] = 0x09;
+    code.extend([0x0f, 0x0b].repeat(5));
+    let caller = [0xe8, 0xdb, 0xff, 0xff, 0xff, 0xc3];
+    let binary = x86_binary_with_table(&[(0, &code), (32, &caller)], &[16, 18, 20, 22]);
+    let walks = compute_text(&binary, &[0, 32], &[]);
+    assert_eq!(walks[&0].extent, closed(24));
+    assert!(walks[&0].may_return);
+    assert_eq!(walks[&32].extent, closed(38));
+}
+
 #[test]
 fn a_switch_before_a_firm_start_closes() {
     let binary = x86_binary_with_table(&[(0, SWITCH), (32, &[0xc3])], &CASES);
@@ -1370,6 +1414,13 @@ fn a_tail_call_through_a_vtable_closes_on_aarch64() {
     // ldr x1, [x0]; ldr x2, [x1, #16]; br x2
     let walk = compute_first(&aarch64_binary(&[0xf940_0001, 0xf940_0822, 0xd61f_0040]));
     assert_eq!(walk.extent, closed(12));
+}
+
+#[test]
+fn a_target_loaded_from_the_stack_is_open_on_aarch64() {
+    // ldr x16, [sp, #8]; br x16 -- 8, a firm start: ret
+    let binary = aarch64_binary(&[0xf940_07f0, 0xd61f_0200, 0xd65f_03c0]);
+    assert_eq!(compute_text(&binary, &[0, 8], &[])[&0].extent, UNRESOLVED);
 }
 
 #[test]

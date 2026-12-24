@@ -226,7 +226,8 @@ pub(super) fn walk_extent(
         None => walker.bounded_extent(&blocks),
     };
     Walk {
-        may_return: walker.may_return || matches!(extent, Extent::Open(_)),
+        // A table the reader cut short may have dropped the case that returns.
+        may_return: walker.may_return || walker.followed_table || matches!(extent, Extent::Open(_)),
         calls: walker.calls.into_iter().collect(),
         indirect: walker.indirect,
         blocks,

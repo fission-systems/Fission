@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fission_cspec::RegisterNamer;
 use fission_loader::LoadedBinary;
 use rayon::prelude::*;
 
@@ -27,6 +28,9 @@ pub(in super::super) fn compute_extents(
     let mut no_return = BTreeSet::new();
     // Who calls each target. A new key is a target not yet asked about.
     let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    // The names the cspec and calling convention give the stack and frame
+    // registers.
+    let registers = RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary));
     // Resolved once, for the entries whose walk met an indirect jump.
     let mut dispatches: BTreeMap<u64, Option<FunctionDispatches>> = BTreeMap::new();
     let mut pending = entries.to_vec();
@@ -44,7 +48,7 @@ pub(in super::super) fn compute_extents(
                 if !walk.indirect {
                     return (entry, walk, None);
                 }
-                let known = dispatches_of(cx, entry);
+                let known = dispatches_of(cx, &registers, entry);
                 let walk = walk_extent(cx, entry, &no_return, known.as_ref());
                 (entry, walk, Some(known))
             })
@@ -91,11 +95,15 @@ pub(in super::super) fn compute_extents(
 
 /// The dispatches of the function at `entry`, lifted up to the next firm
 /// start.
-fn dispatches_of(cx: &WalkContext<'_>, entry: u64) -> Option<FunctionDispatches> {
+fn dispatches_of(
+    cx: &WalkContext<'_>,
+    registers: &RegisterNamer,
+    entry: u64,
+) -> Option<FunctionDispatches> {
     let max_bytes = first_after(cx.walls.firm, entry).map_or(usize::MAX, |next| {
         usize::try_from(next - entry).unwrap_or(usize::MAX)
     });
-    resolve_function_dispatches(cx.binary, cx.frontend, entry, max_bytes)
+    resolve_function_dispatches(cx.binary, cx.frontend, registers, entry, max_bytes)
 }
 
 /// Whether what is known before any walk says `target` does not return: a

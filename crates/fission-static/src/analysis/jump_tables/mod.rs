@@ -12,7 +12,7 @@
 //! Design: `docs/audits/2026-12-16-jump-table-facts-design.md`.
 //!
 //! [`resolve_function_dispatches`] is the same pass over one function, for
-//! callers that also ask which of its unresolved jumps are table dispatches.
+//! callers that also ask which of its unresolved jumps may be tail calls.
 
 mod indexed_load;
 
@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use fission_cspec::RegisterNamer;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{
     DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedPcodeFunction,
@@ -215,22 +216,30 @@ pub(crate) struct FunctionDispatches {
     /// Sites whose target comes from an indexed load: table dispatches, whether
     /// or not their tables were read.
     pub table_like: BTreeSet<u64>,
-    /// The sites the lift reached. `table_like` says nothing of any other.
+    /// The sites the lift reached. The other sets say nothing of any other.
     pub sites: BTreeSet<u64>,
+    /// Sites whose target is loaded from a stack or frame slot, where the
+    /// function may have put one of its own labels.
+    pub frame_slot: BTreeSet<u64>,
 }
 
 impl FunctionDispatches {
-    /// Whether the jump at `site` is known to be no table dispatch.
+    /// Whether the jump at `site` may be taken for a tail call: it is known to
+    /// be no table dispatch, and its target comes from no stack slot.
     pub(crate) fn is_tail_call(&self, site: u64) -> bool {
-        self.sites.contains(&site) && !self.table_like.contains(&site)
+        self.sites.contains(&site)
+            && !self.table_like.contains(&site)
+            && !self.frame_slot.contains(&site)
     }
 }
 
 /// The dispatches of the function at `entry_address`, lifted from at most
-/// `max_bytes`. `None` when the function does not lift.
+/// `max_bytes`. `registers` names the image's stack and frame registers. `None`
+/// when the function does not lift.
 pub(crate) fn resolve_function_dispatches(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
+    registers: &RegisterNamer,
     entry_address: u64,
     max_bytes: usize,
 ) -> Option<FunctionDispatches> {
@@ -238,16 +247,16 @@ pub(crate) fn resolve_function_dispatches(
     let resolution = resolve(binary, frontend, &windows, entry_address, max_bytes, None)?;
     // A lift cut short by its budget has not seen all that leads to the sites
     // it did reach.
-    let (sites, table_like) =
-        if resolution.decoded.stop_reason == DecodeStopReason::InstructionLimit {
-            Default::default()
-        } else {
-            indexed_load::classify(&resolution.decoded.function, &resolution.edges)
-        };
+    let sites = if resolution.decoded.stop_reason == DecodeStopReason::InstructionLimit {
+        Default::default()
+    } else {
+        indexed_load::classify(&resolution.decoded.function, &resolution.edges, registers)
+    };
     Some(FunctionDispatches {
         targets: resolution.edges,
-        table_like,
-        sites,
+        table_like: sites.table_like,
+        sites: sites.reached,
+        frame_slot: sites.frame_slot,
     })
 }
 

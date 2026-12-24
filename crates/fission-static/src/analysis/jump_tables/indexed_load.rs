@@ -1,11 +1,14 @@
-//! Which indirect jumps of a lifted function go where an indexed load says: a
-//! table dispatch, whether or not its table can be read.
+//! Where the targets of a lifted function's indirect jumps come from, for those
+//! that cannot be tail calls: an indexed load, so a table dispatch whether or
+//! not its table can be read, or a stack or frame slot, where the function may
+//! have put one of its own labels.
 //!
 //! The target is followed back through its definitions, into predecessor blocks
 //! where its own block holds none, and a match on any path counts.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use fission_cspec::RegisterNamer;
 use fission_pcode_ir::block_cfg::{
     build_address_to_index_map, build_layout_fallthrough_map, build_predecessor_index_map,
     build_successor_index_map,
@@ -26,6 +29,27 @@ enum Role {
     Offset,
     /// Part of an address something on the way was loaded from.
     Address,
+    /// The address the target itself was loaded from, so far a register plus or
+    /// minus constants.
+    Slot,
+}
+
+/// Why a target rules out a tail call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    IndexedLoad,
+    FrameSlot,
+}
+
+/// The indirect jumps of one lifted function, by their sites.
+#[derive(Debug, Default)]
+pub(super) struct Sites {
+    /// Every one the lift reached.
+    pub reached: BTreeSet<u64>,
+    /// Those whose target is computed from an indexed load.
+    pub table_like: BTreeSet<u64>,
+    /// Those whose target is loaded from a stack or frame slot.
+    pub frame_slot: BTreeSet<u64>,
 }
 
 /// A varnode whose definition is looked for before op `end` of `block`.
@@ -51,15 +75,15 @@ impl Wanted<'_> {
     }
 }
 
-/// The indirect-jump sites of `function`, and those among them whose target is
-/// computed from an indexed load. `resolved` holds the targets of the
-/// dispatches already read, which are paths too.
+/// The indirect jumps of `function`. `resolved` holds the targets of the
+/// dispatches already read, which are paths too, and `registers` names the
+/// stack and frame registers.
 pub(super) fn classify(
     function: &PcodeFunction,
     resolved: &BTreeMap<u64, Vec<u64>>,
-) -> (BTreeSet<u64>, BTreeSet<u64>) {
-    let mut sites = BTreeSet::new();
-    let mut table_like = BTreeSet::new();
+    registers: &RegisterNamer,
+) -> Sites {
+    let mut sites = Sites::default();
     let mut predecessors = None;
     for (block, code) in function.blocks.iter().enumerate() {
         let Some(end) = code
@@ -70,7 +94,7 @@ pub(super) fn classify(
             continue;
         };
         let jump = &code.ops[end];
-        sites.insert(jump.address);
+        sites.reached.insert(jump.address);
         let predecessors = predecessors.get_or_insert_with(|| predecessor_map(function, resolved));
         if let Some(vn) = jump.inputs.first() {
             let target = Wanted {
@@ -79,12 +103,18 @@ pub(super) fn classify(
                 block,
                 end,
             };
-            if from_indexed_load(function, predecessors, target) {
-                table_like.insert(jump.address);
+            match source_of(function, predecessors, registers, target) {
+                Some(Source::IndexedLoad) => {
+                    sites.table_like.insert(jump.address);
+                }
+                Some(Source::FrameSlot) => {
+                    sites.frame_slot.insert(jump.address);
+                }
+                None => {}
             }
         }
     }
-    (sites, table_like)
+    sites
 }
 
 fn predecessor_map(
@@ -113,15 +143,18 @@ fn predecessor_map(
     build_predecessor_index_map(&successors)
 }
 
-/// Whether the definitions behind `target` scale a non-constant, load from an
-/// address that adds two non-constants, or do arithmetic on a loaded value. A
-/// call between a definition and its use is not seen to change the register,
-/// which can only find a load that is not there.
-fn from_indexed_load<'a>(
+/// What the definitions behind `target` show: an indexed load when they scale a
+/// non-constant, load from an address that adds two non-constants, or do
+/// arithmetic on a loaded value; a frame slot when the target is loaded from
+/// the stack or frame register plus or minus constants. A call between a
+/// definition and its use is not seen to change the register, which can only
+/// find a load that is not there.
+fn source_of<'a>(
     function: &'a PcodeFunction,
     predecessors: &[Vec<usize>],
+    registers: &RegisterNamer,
     target: Wanted<'a>,
-) -> bool {
+) -> Option<Source> {
     let mut seen = HashSet::new();
     // Level by level, each one block further back.
     let mut level = vec![target];
@@ -135,9 +168,19 @@ fn from_indexed_load<'a>(
                 end,
             } = wanted;
             if role == Role::Offset && is_memory(vn) {
-                return true;
+                return Some(Source::IndexedLoad);
             }
-            if vn.is_constant || !seen.insert(wanted.key()) {
+            if vn.is_constant {
+                continue;
+            }
+            // What the register holds is not asked: it names the frame.
+            if role == Role::Slot
+                && (registers.is_stack_pointer_varnode(vn)
+                    || registers.is_frame_pointer_varnode(vn))
+            {
+                return Some(Source::FrameSlot);
+            }
+            if !seen.insert(wanted.key()) {
                 continue;
             }
             let ops = &function.blocks[block].ops;
@@ -165,7 +208,7 @@ fn from_indexed_load<'a>(
             // Arithmetic makes what it reads an offset, except in an address,
             // where it leaves a loaded pointer a pointer.
             let computed = match role {
-                Role::Address => Role::Address,
+                Role::Address | Role::Slot => Role::Address,
                 Role::Target | Role::Offset => Role::Offset,
             };
             match op.opcode {
@@ -185,41 +228,58 @@ fn from_indexed_load<'a>(
                 PcodeOpcode::IntMult | PcodeOpcode::IntLeft
                     if op.inputs.iter().any(|input| !input.is_constant) =>
                 {
-                    return true;
+                    return Some(Source::IndexedLoad);
                 }
                 // The first input names the address space.
                 PcodeOpcode::Load => {
                     if role == Role::Offset {
-                        return true;
+                        return Some(Source::IndexedLoad);
                     }
                     if let Some(address) = op.inputs.get(1) {
-                        follow(address, Role::Address);
+                        let slot = match role {
+                            Role::Target => Role::Slot,
+                            _ => Role::Address,
+                        };
+                        follow(address, slot);
                     }
                 }
                 PcodeOpcode::IntAdd
-                    if role == Role::Address
+                    if matches!(role, Role::Address | Role::Slot)
                         && op.inputs.iter().all(|input| !input.is_constant) =>
                 {
-                    return true;
+                    return Some(Source::IndexedLoad);
+                }
+                // A register plus or minus a constant is still its slot.
+                PcodeOpcode::IntAdd
+                    if role == Role::Slot && op.inputs.iter().any(|input| input.is_constant) =>
+                {
+                    op.inputs.iter().for_each(|input| follow(input, role));
+                }
+                PcodeOpcode::IntSub
+                    if role == Role::Slot
+                        && op.inputs.get(1).is_some_and(|input| input.is_constant) =>
+                {
+                    op.inputs.iter().for_each(|input| follow(input, role));
                 }
                 _ => op.inputs.iter().for_each(|input| follow(input, computed)),
             }
         }
         if earlier.is_empty() {
-            return false;
+            return None;
         }
         level = earlier;
     }
     // Further back than the search goes: unclear, unless nothing in the
     // function writes what is still wanted.
-    level.iter().any(|wanted| {
+    let unclear = level.iter().any(|wanted| {
         !seen.contains(&wanted.key())
             && function
                 .blocks
                 .iter()
                 .flat_map(|block| &block.ops)
                 .any(|op| writes(op, wanted.vn))
-    })
+    });
+    unclear.then_some(Source::IndexedLoad)
 }
 
 /// Whether `vn` is memory read directly, as `jmp [rip+x]` reads it.
@@ -316,10 +376,11 @@ mod tests {
                 .collect(),
         };
 
-        let (_, alone) = classify(&function, &BTreeMap::new());
-        assert!(alone.is_empty(), "{alone:?}");
-        let (sites, reached) = classify(&function, &BTreeMap::from([(2, vec![16])]));
-        assert_eq!(sites, BTreeSet::from([2, 16]));
-        assert_eq!(reached, BTreeSet::from([16]));
+        let registers = RegisterNamer::from_options(&Default::default());
+        let alone = classify(&function, &BTreeMap::new(), &registers);
+        assert!(alone.table_like.is_empty(), "{alone:?}");
+        let sites = classify(&function, &BTreeMap::from([(2, vec![16])]), &registers);
+        assert_eq!(sites.reached, BTreeSet::from([2, 16]));
+        assert_eq!(sites.table_like, BTreeSet::from([16]));
     }
 }
