@@ -670,6 +670,19 @@ mod tests {
             .cloned()
     }
 
+    /// The variable the statement emitted for the definition at `at` assigns. A
+    /// name in `materialized_vns` alone may be one no statement writes.
+    fn assigned(
+        builder: &PreviewBuilder<'_>,
+        pcode: &PcodeFunction,
+        at: (usize, usize),
+    ) -> Option<String> {
+        let op = &pcode.blocks[at.0].ops[at.1];
+        let output = op.output.as_ref().expect("a definition");
+        let key = MaterializedVarnodeKey::new(output, op);
+        builder.ssa_emission.assigned_names.get(&key).cloned()
+    }
+
     fn built<'p>(pcode: &'p PcodeFunction, options: &'p MlilPreviewOptions) -> PreviewBuilder<'p> {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, None, None);
         builder.build_hir("f", 0x1000).expect("build");
@@ -723,7 +736,7 @@ mod tests {
             "the next count is written to the loop variable"
         );
         assert!(
-            written(&builder, &pcode, (11, 1)).is_some(),
+            assigned(&builder, &pcode, (11, 1)).is_some(),
             "the compare keeps a statement"
         );
         let text = rendered(&pcode, &options);
@@ -782,7 +795,7 @@ mod tests {
         let builder = built(&pcode, &options);
         let count = written(&builder, &pcode, (0, 0)).expect("count");
         assert!(
-            written(&builder, &pcode, (3, 0)).is_some(),
+            assigned(&builder, &pcode, (3, 0)).is_some(),
             "the compare keeps a statement"
         );
         let text = rendered(&pcode, &options);
@@ -790,6 +803,164 @@ mod tests {
             !text.contains(&format!("if ({count})")) && !text.contains(&format!("if (!{count})")),
             "the count is tested before it is overwritten:\n{text}"
         );
+    }
+
+    /// The names `expr` reads.
+    fn names(expr: &PreHirExpr, out: &mut Vec<String>) {
+        match expr {
+            PreHirExpr::Var(name) => out.push(name.clone()),
+            PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => names(expr, out),
+            PreHirExpr::Binary { lhs, rhs, .. } => {
+                names(lhs, out);
+                names(rhs, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// The count-down loop with `tested` as the block that tests the count and
+    /// overwrites it.
+    fn count_tested_by(tested: Vec<PcodeOp>) -> PcodeFunction {
+        let mut pcode = count_tested_then_overwritten();
+        let block = &mut pcode.blocks[3];
+        let (first_address, first_seq) = (block.start_address, block.ops[0].seq_num);
+        block.ops = tested;
+        for (step, op) in (0u32..).zip(block.ops.iter_mut()) {
+            op.address = first_address + 2 * u64::from(step);
+            op.seq_num = first_seq + 100 + step;
+        }
+        pcode
+    }
+
+    /// Lowers the blocks before block 3, then its branch and its statements in
+    /// the order given, and checks that the branch reads only names the block
+    /// assigns before it overwrites the count. The structurer takes either
+    /// order.
+    fn tested_value_fault(pcode: &PcodeFunction, branch_first: bool) -> Option<String> {
+        let options = arm32_options();
+        let mut builder = PreviewBuilder::new_with_binary(pcode, &options, None, None);
+        builder.run_incremental_heritage().expect("heritage");
+        builder.prime_call_result_bindings();
+        builder.prepare_ssa_emission();
+        assert!(builder.prepare_join_web_emission(), "join web plan");
+        builder.plan_exact_call_argument_merges();
+        for block in &pcode.blocks[..3] {
+            builder.lower_block_stmts(block).expect("an earlier block");
+        }
+        let count = written(&builder, pcode, (0, 0)).expect("count");
+        let early = branch_first.then(|| builder.lower_cbranch_condition_for_block(3));
+        let body = builder
+            .lower_block_stmts(&pcode.blocks[3])
+            .expect("block 3");
+        let (_, cond) = early
+            .unwrap_or_else(|| builder.lower_cbranch_condition_for_block(3))
+            .expect("the branch");
+        let assigned: Vec<&String> = body
+            .iter()
+            .filter_map(|stmt| match stmt {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } => Some(name),
+                _ => None,
+            })
+            .collect();
+        let overwrite = assigned.iter().position(|name| **name == count);
+        let mut read = Vec::new();
+        names(&cond, &mut read);
+        let in_time = |name: &String| {
+            let at = assigned.iter().position(|assigned| *assigned == name);
+            at.zip(overwrite)
+                .is_some_and(|(at, overwrite)| at < overwrite)
+        };
+        (read.is_empty() || !read.iter().all(in_time)).then(|| {
+            format!("branch first: {branch_first}; count {count}; cond {cond:?}; body {body:?}")
+        })
+    }
+
+    fn tested_value_faults(tested: &[PcodeOp]) -> Vec<String> {
+        let pcode = count_tested_by(tested.to_vec());
+        let faults = [true, false].map(|branch_first| tested_value_fault(&pcode, branch_first));
+        faults.into_iter().flatten().collect()
+    }
+
+    /// A one-byte register that is not an x86 status flag.
+    fn flag_reg(offset: u64) -> Varnode {
+        Varnode {
+            size: 1,
+            ..reg(offset)
+        }
+    }
+
+    /// The naming rules reserve names as they answer, and a name reserved by a
+    /// question alone can be read by code that never assigns it.
+    #[test]
+    fn asking_whether_a_write_takes_a_loop_variable_reserves_no_name() {
+        let pcode = count_tested_then_overwritten();
+        let options = arm32_options();
+        let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+        builder.run_incremental_heritage().expect("heritage");
+        builder.prime_call_result_bindings();
+        builder.prepare_ssa_emission();
+        assert!(builder.prepare_join_web_emission(), "join web plan");
+        builder.plan_exact_call_argument_merges();
+        let reserved = |builder: &PreviewBuilder<'_>| {
+            (
+                builder.materialized_vns.len(),
+                builder.temps.len(),
+                builder.explicit_merge_bindings.len(),
+            )
+        };
+        let before = reserved(&builder);
+        assert!(
+            builder.branch_condition_input_rewritten(&pcode.blocks[3], 0, Some(2)),
+            "the count is overwritten before the branch"
+        );
+        assert_eq!(reserved(&builder), before);
+    }
+
+    /// MIPS `slt` writes a general register, ARM `cmp` a flag register: the
+    /// compare's statement keeps its register's name, and a branch lowered
+    /// ahead of it needs a name that statement assigns.
+    #[test]
+    fn a_register_compare_is_read_where_it_was_computed() {
+        for flag in [reg(R3), flag_reg(0x66)] {
+            let faults = tested_value_faults(&[
+                non_zero(flag.clone(), reg(R8)),
+                copy(reg(R8), reg(R2)),
+                branch_if(flag, to(5)),
+            ]);
+            assert_eq!(faults, Vec::<String>::new());
+        }
+    }
+
+    /// The flag is copied on before the branch reads it, as `CY = tmpCY`.
+    #[test]
+    fn a_copied_register_compare_is_read_where_it_was_computed() {
+        let faults = tested_value_faults(&[
+            non_zero(flag_reg(0x66), reg(R8)),
+            copy(flag_reg(0x62), flag_reg(0x66)),
+            copy(reg(R8), reg(R2)),
+            branch_if(flag_reg(0x62), to(5)),
+        ]);
+        assert_eq!(faults, Vec::<String>::new());
+    }
+
+    /// The copy of the count has no reader but the compare the branch reads,
+    /// which alone would let its statement be dropped: the compare is rebuilt
+    /// at the branch, and reads the copy by name.
+    #[test]
+    fn a_saved_value_the_branch_reads_keeps_its_statement() {
+        let saved = || copy(uniq(0x938, 4), reg(R8));
+        let tested = || non_zero(uniq(0x93c, 1), uniq(0x938, 4));
+        let next = || copy(reg(R8), reg(R2));
+        let branch = || branch_if(uniq(0x93c, 1), to(5));
+        for block in [
+            [saved(), tested(), next(), branch()],
+            [saved(), next(), tested(), branch()],
+        ] {
+            assert_eq!(tested_value_faults(&block), Vec::<String>::new());
+        }
     }
 
     /// The next count is written to the loop variable here; a claim of that

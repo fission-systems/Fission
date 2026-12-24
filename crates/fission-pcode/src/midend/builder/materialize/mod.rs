@@ -1135,7 +1135,22 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The statement for `op`'s output, followed by the copy of it that a
+    /// branch lowered ahead of the block reads.
     fn maybe_materialize_output_stmt(
+        &mut self,
+        block_addr: u64,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+        op: &PcodeOp,
+    ) -> Result<Option<PreHirStmt>, MlilPreviewError> {
+        let statement =
+            self.materialize_output_stmt(block_addr, block, op_idx, terminator_index, op)?;
+        self.with_branch_copy(block_addr, op, statement)
+    }
+
+    fn materialize_output_stmt(
         &mut self,
         block_addr: u64,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1241,7 +1256,11 @@ impl<'a> PreviewBuilder<'a> {
                 use_op.opcode == PcodeOpcode::Store
                     && self.recovered_call_arg_needs_value_snapshot(block, use_idx)
             });
-        let snapshot_required = call_argument_snapshot_required
+        // A read lowered first has the name this statement assigns, or the
+        // branch reads it: no rule below may leave the statement out.
+        let read_by_name = self.statement_is_required(block, op_idx, terminator_index);
+        let snapshot_required = read_by_name
+            || call_argument_snapshot_required
             || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
@@ -1462,7 +1481,8 @@ impl<'a> PreviewBuilder<'a> {
                     &rhs,
                     suppression_enabled,
                 );
-                if merge_lhs_name.is_none()
+                if !read_by_name
+                    && merge_lhs_name.is_none()
                     && direct_successor_merge_lhs_name.is_none()
                     && merged_read_claim.is_none()
                 {

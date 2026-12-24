@@ -156,6 +156,12 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Definitions named by a read that arrived before their statement did (a
     /// terminator is lowered ahead of its block); the statement keeps the name.
     pub(crate) early_named_definitions: HashSet<MaterializedVarnodeKey>,
+    /// The name a branch lowered ahead of its block reads, by the definition
+    /// whose statement must assign it (`name_rewritten_condition_inputs`).
+    pub(crate) branch_copies: HashMap<MaterializedVarnodeKey, String>,
+    /// Whether the write at a (block, operation) takes its register's loop
+    /// variable, asked once so that a branch and its block agree.
+    pub(crate) loop_variable_writes: BuilderCacheMap<(usize, usize), bool>,
     /// Def-sites currently being expanded by
     /// `try_lower_materialized_output_rhs`. Predecessor-value recovery can
     /// route from a join back through a loop predecessor to the same
