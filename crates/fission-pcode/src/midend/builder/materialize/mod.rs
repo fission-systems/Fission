@@ -195,7 +195,8 @@ impl<'a> PreviewBuilder<'a> {
         let terminator_index = self.materialize_block_terminator_index(block);
         let diag = preview_builder_diag_enabled();
         let stage_started = diag.then(std::time::Instant::now);
-        let mut body = self.synthesize_explicit_merge_bindings_for_block(block)?;
+        let mut body = self.composed_entry_stmts(block_idx);
+        body.extend(self.synthesize_explicit_merge_bindings_for_block(block)?);
         if let Some(started) = stage_started {
             eprintln!(
                 "[DIAG] lower_block_stmts merge: block={} ops={} elapsed_ms={:.3}",
@@ -223,6 +224,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         body.extend(lowered);
+        body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         if let Some(started) = stage_started {
             eprintln!(
@@ -260,6 +262,7 @@ impl<'a> PreviewBuilder<'a> {
             stamped = body.len();
             stamp = StmtOrigin::at(op.address);
             let site = LoweringSite { block_idx, op_idx };
+            body.extend(self.composed_snapshot_stmt(site, &mut visiting));
 
             // A loop inside one instruction: `while (1) { .. }` over the
             // region its back edge closes (see `instruction_loops`).

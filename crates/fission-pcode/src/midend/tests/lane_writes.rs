@@ -1,0 +1,233 @@
+//! A register written in pieces and then read whole.
+//!
+//! Scalar SSA splits such a register at every access boundary, so the whole
+//! read has several reaching definitions, one per byte range. Every one of
+//! those ranges must reach the output: a read lowered as one of the writes
+//! alone silently loses the others.
+
+use super::unrolled_remainder_loop::{lift_code, lift_x86_64, locals_never_assigned};
+use super::*;
+
+const BASE: u64 = 0x1000;
+
+fn render(pcode: &PcodeFunction, abi: CallingConvention) -> String {
+    let mut options = preview_options_for(abi);
+    options.image_base = 0;
+    let code = render_mlil_preview(pcode, "lanes", BASE, &options).expect("renders");
+    eprintln!("{code}");
+    code
+}
+
+fn render_x86_64(code: &[u8]) -> String {
+    render(&lift_x86_64(code, BASE), CallingConvention::SystemVAmd64)
+}
+
+/// The statement that stores through the pointer, which is the whole read.
+fn store_line<'a>(code: &'a str) -> &'a str {
+    code.lines()
+        .map(str::trim)
+        .find(|line| (line.starts_with('*') || line.contains("->")) && line.contains(" = "))
+        .unwrap_or_else(|| panic!("no store through a pointer:\n{code}"))
+}
+
+fn assert_fully_recovered(code: &str) {
+    // A function with no locals has no declaration block to check.
+    let has_locals = code
+        .split_once("\n{\n")
+        .is_some_and(|(_, body)| body.contains("\n\n"));
+    let undefined = if has_locals {
+        locals_never_assigned(code)
+    } else {
+        Vec::new()
+    };
+    assert!(
+        undefined.is_empty(),
+        "locals read but never assigned: {undefined:?}\n{code}"
+    );
+    assert!(!code.contains("UNRECOVERED"), "{code}");
+}
+
+/// `movsd xmm0, [rsi]; movhps xmm0, [rsi+8]; movdqu [rdi], xmm0` copies 16
+/// bytes. The store used to print only one half.
+#[test]
+fn a_vector_loaded_in_halves_is_stored_whole() {
+    let code = render_x86_64(&[
+        0xf2, 0x0f, 0x10, 0x06, // movsd xmm0, qword ptr [rsi]
+        0x0f, 0x16, 0x46, 0x08, // movhps xmm0, qword ptr [rsi + 8]
+        0xf3, 0x0f, 0x7f, 0x07, // movdqu xmmword ptr [rdi], xmm0
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(store.contains("<< 64") && store.contains('|'), "{code}");
+    assert!(
+        code.contains("+ 8") || code.contains("[1]"),
+        "the upper half is loaded from rsi + 8:\n{code}"
+    );
+}
+
+/// `movq xmm0, rdi; movq xmm1, rsi; punpcklqdq xmm0, xmm1` puts both integer
+/// arguments in one vector.
+#[test]
+fn a_vector_built_from_two_integers_keeps_both() {
+    let code = render_x86_64(&[
+        0x66, 0x48, 0x0f, 0x6e, 0xc7, // movq xmm0, rdi
+        0x66, 0x48, 0x0f, 0x6e, 0xce, // movq xmm1, rsi
+        0x66, 0x0f, 0x6c, 0xc1, // punpcklqdq xmm0, xmm1
+        0xf3, 0x0f, 0x7f, 0x02, // movdqu xmmword ptr [rdx], xmm0
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(store.contains("<< 64") && store.contains('|'), "{code}");
+    assert!(
+        store.contains("param_1") && store.contains("param_2"),
+        "{code}"
+    );
+}
+
+/// The halves are written in different blocks, so the read merges them across
+/// a branch.
+#[test]
+fn a_vector_half_written_on_each_arm_of_a_branch_keeps_both_halves() {
+    let code = render_x86_64(&[
+        0x31, 0xc0, // xor eax, eax
+        0x66, 0x48, 0x0f, 0x6e, 0xc7, // movq xmm0, rdi
+        0x48, 0x85, 0xf6, // test rsi, rsi
+        0x74, 0x05, // je else
+        0x0f, 0x16, 0x06, // movhps xmm0, qword ptr [rsi]
+        0xeb, 0x03, // jmp done
+        0x0f, 0x16, 0x02, // else: movhps xmm0, qword ptr [rdx]
+        0xf3, 0x0f, 0x7f, 0x02, // done: movdqu xmmword ptr [rdx], xmm0
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(store.contains("<< 64") && store.contains('|'), "{code}");
+}
+
+/// Each iteration rewrites both halves through different instructions.
+#[test]
+fn a_vector_rewritten_in_halves_inside_a_loop_keeps_both() {
+    let code = render_x86_64(&[
+        0x66, 0x0f, 0xef, 0xc0, // pxor xmm0, xmm0
+        0x0f, 0x16, 0x06, // loop: movhps xmm0, qword ptr [rsi]
+        0xf2, 0x0f, 0x10, 0x4e, 0x08, // movsd xmm1, qword ptr [rsi + 8]
+        0xf2, 0x0f, 0x10, 0xc1, // movsd xmm0, xmm1
+        0xf3, 0x0f, 0x7f, 0x07, // movdqu xmmword ptr [rdi], xmm0
+        0x48, 0x83, 0xc6, 0x10, // add rsi, 16
+        0x48, 0x83, 0xc7, 0x10, // add rdi, 16
+        0x48, 0xff, 0xca, // dec rdx
+        0x75, 0xe3, // jne loop
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(store.contains("<< 64") && store.contains('|'), "{code}");
+}
+
+/// `mov eax, [rdi]; and ah, 0x0f` changes byte 1 only. The store used to
+/// print the `and` of byte 1 as the whole 32-bit value.
+#[test]
+fn a_byte_updated_inside_a_loaded_word_keeps_the_other_bytes() {
+    let code = render_x86_64(&[
+        0x8b, 0x07, // mov eax, dword ptr [rdi]
+        0x80, 0xe4, 0x0f, // and ah, 0x0f
+        0x89, 0x06, // mov dword ptr [rsi], eax
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    for part in ["<< 8", "<< 16"] {
+        assert!(store.contains(part), "byte range missing ({part}):\n{code}");
+    }
+}
+
+/// `mov rax, rsi; test rdi, rdi; je done; mov al, 5` merges the low byte only.
+/// A guard: the builder already kept the other bytes here.
+#[test]
+fn a_byte_overwritten_on_one_path_keeps_the_rest_of_the_register() {
+    let code = render_x86_64(&[
+        0x48, 0x89, 0xf0, // mov rax, rsi
+        0x48, 0x85, 0xff, // test rdi, rdi
+        0x74, 0x02, // je done
+        0xb0, 0x05, // mov al, 5
+        0x48, 0x89, 0x02, // done: mov qword ptr [rdx], rax
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(store.contains("<< 8"), "{code}");
+}
+
+/// AArch64 `fmov d0, x0; mov v0.d[1], x1; str q0, [x2]`.
+#[test]
+fn a_neon_vector_filled_per_lane_is_stored_whole() {
+    let code = render(
+        &lift_code(
+            "AARCH64:LE:64:v8A",
+            &[
+                0x00, 0x00, 0x67, 0x9e, // fmov d0, x0
+                0x20, 0x1c, 0x18, 0x4e, // mov v0.d[1], x1
+                0x40, 0x00, 0x80, 0x3d, // str q0, [x2]
+                0xc0, 0x03, 0x5f, 0xd6, // ret
+            ],
+            BASE,
+        ),
+        CallingConvention::AArch64,
+    );
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(store.contains("<< 64") && store.contains('|'), "{code}");
+}
+
+/// AArch64 `add v0.4s, v0.4s, v1.4s` updates `v0` in place, lane by lane, so
+/// each lane is read after the lanes below it were written. Every lane adds the
+/// two loaded values; none may add to the sum of the lane below.
+#[test]
+fn a_vector_updated_in_place_per_lane_reads_the_loaded_lanes() {
+    let code = render(
+        &lift_code(
+            "AARCH64:LE:64:v8A",
+            &[
+                0x20, 0x00, 0xc0, 0x3d, // ldr q0, [x1]
+                0x41, 0x00, 0xc0, 0x3d, // ldr q1, [x2]
+                0x00, 0x84, 0xa1, 0x4e, // add v0.4s, v0.4s, v1.4s
+                0x00, 0x00, 0x80, 0x3d, // str q0, [x0]
+                0xc0, 0x03, 0x5f, 0xd6, // ret
+            ],
+            BASE,
+        ),
+        CallingConvention::AArch64,
+    );
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    for lane in ["<< 32", "<< 64", "<< 96"] {
+        assert!(store.contains(lane), "lane missing ({lane}):\n{code}");
+    }
+    // A lane sum is 32 bits: taking a higher lane out of one is the chain.
+    let sums = code.lines().filter_map(|line| {
+        let (name, value) = line.trim().split_once(" = ")?;
+        (value.contains(" + ") && !name.contains(['*', '-'])).then_some(name)
+    });
+    for sum in sums {
+        for shifted in [format!("{sum} >> "), format!("{sum} / ")] {
+            assert!(!code.contains(&shifted), "lane read from a sum:\n{code}");
+        }
+    }
+}
+
+/// `addps xmm0, xmm1; movups [rdi], xmm0` writes four float lanes. PreHIR has
+/// no way to read the bits of a float-typed lane back into the whole value, so
+/// the store says it could not be recovered instead of printing one lane.
+#[test]
+fn a_vector_of_float_lanes_that_cannot_be_reassembled_says_so() {
+    let code = render_x86_64(&[
+        0x0f, 0x10, 0x06, // movups xmm0, xmmword ptr [rsi]
+        0x0f, 0x10, 0x0a, // movups xmm1, xmmword ptr [rdx]
+        0x0f, 0x58, 0xc1, // addps xmm0, xmm1
+        0x0f, 0x11, 0x07, // movups xmmword ptr [rdi], xmm0
+        0xc3,
+    ]);
+    assert!(store_line(&code).contains("UNRECOVERED_VALUE"), "{code}");
+}

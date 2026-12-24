@@ -37,6 +37,7 @@ mod entry_param_promotion;
 mod guarded_loop_update;
 mod instruction_storage_loops;
 mod lane_web;
+mod lane_writes;
 mod line_provenance;
 mod movw_movt_pair;
 mod noreturn_else_unwrap;

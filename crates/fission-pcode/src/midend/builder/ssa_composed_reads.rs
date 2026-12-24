@@ -1,0 +1,1077 @@
+//! A read of register storage that several writes make up.
+//!
+//! Scalar SSA splits register and temporary storage at every access boundary,
+//! so a read of a register written in pieces (a vector written per lane, a
+//! byte written over a loaded word) has one reaching definition per byte
+//! range. The rest of the builder looks up one definition for a varnode, which
+//! silently drops the other pieces, or takes a later write of one piece for
+//! the value of another. This module rebuilds such a read from all of them:
+//!
+//! - a piece written by an operation is read from a copy of that operation's
+//!   value, assigned where the operation is;
+//! - a piece merged at a join is carried by a variable that every predecessor
+//!   assigns (Sreedhar et al., method I, which needs no interference check);
+//! - a piece the caller supplied is read from the parameter at entry.
+//!
+//! A read that cannot be rebuilt prints as an unrecovered value rather than as
+//! one of the writes.
+//!
+//! The plan is made once from scalar SSA, before any block is lowered, so that
+//! every definition knows whether a later read needs its value.
+
+use super::ssa_checked::ScalarSsaChecked;
+use super::*;
+use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
+use fission_midend_core::labels::{CONCATENATION, UNRECOVERED_VALUE};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct ComposedReads {
+    uses: BTreeMap<SsaUseSite, ComposedUse>,
+    /// Operation whose value some composed read takes a piece of.
+    snapshots: BTreeMap<SsaOpSite, String>,
+    phi_variables: BTreeMap<SsaValueId, String>,
+    /// Block to the `(joined, incoming)` copies made where it starts.
+    phi_copies: BTreeMap<u32, Vec<(String, String)>>,
+    /// Predecessor to the `(incoming, value)` copies made where it ends.
+    edge_copies: BTreeMap<u32, Vec<(String, Segment)>>,
+    entry_variables: BTreeMap<SsaValueId, String>,
+    entry_copies: Vec<(String, Segment)>,
+    /// Every variable the plan assigns.
+    variables: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
+enum ComposedUse {
+    Segments(Vec<Segment>),
+    Unrecovered,
+}
+
+/// `width` bytes of the value read, `position` bytes above its least
+/// significant byte.
+#[derive(Debug, Clone)]
+struct Segment {
+    position: u32,
+    width: u32,
+    source: Source,
+}
+
+#[derive(Debug, Clone)]
+enum Source {
+    Constant(u64),
+    /// Bytes of a variable of `size` bytes, starting `shift` bytes above its
+    /// least significant byte.
+    Variable {
+        name: String,
+        size: u32,
+        shift: u32,
+    },
+}
+
+/// Why a piece cannot be read back from here.
+#[derive(Debug, Clone, Copy)]
+enum Refused {
+    /// Another owner names this value: a call's result, a guarded write, or a
+    /// loop inside one instruction.
+    Elsewhere,
+    /// Nothing here can spell the value.
+    Unexpressible,
+}
+
+fn unsigned(bits: u32) -> NirType {
+    NirType::Int {
+        bits,
+        signed: false,
+    }
+}
+
+/// The type a composed value of `size` bytes is computed in.
+fn composed_type(size: u32) -> NirType {
+    match size {
+        3 | 5 | 6 | 7 => unsigned(64),
+        _ => type_from_size(size, false),
+    }
+}
+
+fn byte_count(count: u32) -> PreHirExpr {
+    PreHirExpr::Const(i64::from(count) * 8, unsigned(64))
+}
+
+fn low_mask(width: u32) -> u64 {
+    if width >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (width * 8)) - 1
+    }
+}
+
+fn unrecovered_value(ty: NirType) -> PreHirExpr {
+    PreHirExpr::Call {
+        origin: None,
+        target: UNRECOVERED_VALUE.to_string(),
+        args: Vec::new(),
+        ty,
+    }
+}
+
+fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+    PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var(name.to_string()),
+        rhs,
+    }
+}
+
+/// The bytes of one segment, as a value of its own width.
+fn segment_value(segment: &Segment) -> PreHirExpr {
+    match &segment.source {
+        Source::Constant(value) => {
+            PreHirExpr::Const(*value as i64, composed_type(segment.width.min(8)))
+        }
+        Source::Variable { name, size, shift } => {
+            let mut value = PreHirExpr::Var(name.clone());
+            if *shift > 0 {
+                value = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Shr,
+                    lhs: Box::new(value),
+                    rhs: Box::new(byte_count(*shift)),
+                    ty: composed_type(*size),
+                };
+            }
+            if segment.width >= *size {
+                return value;
+            }
+            if matches!(segment.width, 1 | 2 | 4 | 8 | 16) {
+                return PreHirExpr::Cast {
+                    ty: composed_type(segment.width),
+                    expr: Box::new(value),
+                };
+            }
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: unsigned(64),
+                    expr: Box::new(value),
+                }),
+                rhs: Box::new(PreHirExpr::Const(
+                    low_mask(segment.width) as i64,
+                    unsigned(64),
+                )),
+                ty: unsigned(64),
+            }
+        }
+    }
+}
+
+/// The segments, lowest first, as one value of `size` bytes.
+fn composed_expression(segments: &[Segment], size: u32) -> PreHirExpr {
+    if size > 16 {
+        // No integer type holds it: name the concatenation, high part first.
+        return PreHirExpr::Call {
+            origin: None,
+            target: CONCATENATION.to_string(),
+            args: segments.iter().rev().map(segment_value).collect(),
+            ty: type_from_size(size, false),
+        };
+    }
+    let ty = composed_type(size);
+    let mut combined: Option<PreHirExpr> = None;
+    for segment in segments {
+        if matches!(segment.source, Source::Constant(0)) {
+            continue;
+        }
+        let mut value = segment_value(segment);
+        if segment.width != size {
+            // Widen through the segment's unsigned type: a variable retyped
+            // as signed must not extend into the bytes above it.
+            if matches!(segment.width, 1 | 2 | 4 | 8) {
+                value = PreHirExpr::Cast {
+                    ty: composed_type(segment.width),
+                    expr: Box::new(value),
+                };
+            }
+            value = PreHirExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(value),
+            };
+        }
+        if segment.position > 0 {
+            value = PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(value),
+                rhs: Box::new(byte_count(segment.position)),
+                ty: ty.clone(),
+            };
+        }
+        combined = Some(match combined {
+            None => value,
+            Some(lower) => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Or,
+                lhs: Box::new(lower),
+                rhs: Box::new(value),
+                ty: ty.clone(),
+            },
+        });
+    }
+    combined.unwrap_or(PreHirExpr::Const(0, ty))
+}
+
+/// Join neighbouring segments that are neighbouring bytes of one source.
+fn merge_segments(mut segments: Vec<Segment>) -> Vec<Segment> {
+    segments.sort_by_key(|segment| segment.position);
+    let mut merged: Vec<Segment> = Vec::with_capacity(segments.len());
+    for segment in segments {
+        if let Some(last) = merged.last_mut()
+            && last.position + last.width == segment.position
+        {
+            match (&mut last.source, &segment.source) {
+                (
+                    Source::Variable { name, shift, .. },
+                    Source::Variable {
+                        name: next_name,
+                        shift: next_shift,
+                        ..
+                    },
+                ) if name == next_name && *shift + last.width == *next_shift => {
+                    last.width += segment.width;
+                    continue;
+                }
+                (Source::Constant(low), Source::Constant(high))
+                    if last.width + segment.width <= 8 =>
+                {
+                    *low |= *high << (last.width * 8);
+                    last.width += segment.width;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        merged.push(segment);
+    }
+    merged
+}
+
+impl<'a> PreviewBuilder<'a> {
+    /// Plan every operand that is read whole but written in pieces.
+    pub(super) fn plan_composed_reads(&mut self, _checked: ScalarSsaChecked) {
+        let pcode = self.pcode;
+        let sites: Vec<(SsaUseSite, Varnode, Vec<SsaAccessPiece>)> = self
+            .scalar_ssa
+            .operation_inputs
+            .iter()
+            .filter_map(|(&site, pieces)| {
+                let vn = pcode
+                    .blocks
+                    .get(site.block as usize)?
+                    .ops
+                    .get(site.op as usize)?
+                    .inputs
+                    .get(site.input as usize)?;
+                (!vn.is_constant
+                    && (is_register_space_id(vn.space_id) || is_unique_space_id(vn.space_id))
+                    && (self.has_several_writers(pieces)
+                        || self.is_overwritten_around(site, vn, pieces)))
+                .then(|| (site, vn.clone(), pieces.clone()))
+            })
+            .collect();
+        for (site, root, pieces) in sites {
+            let consumer = (site.block, site.op);
+            let mut seen = BTreeSet::new();
+            let checked = pieces.iter().try_for_each(|piece| {
+                self.check_composed_value(&root, piece.value, consumer, &mut seen)
+            });
+            let plan = match checked {
+                Ok(()) => ComposedUse::Segments(self.composed_segments(&root, &pieces)),
+                // One write makes the value up, and another owner names it.
+                Err(Refused::Elsewhere) if !self.has_several_writers(&pieces) => continue,
+                // Rules that look up one definition would take the later write.
+                Err(Refused::Unexpressible) if !self.has_several_writers(&pieces) => {
+                    ComposedUse::Unrecovered
+                }
+                // Whole reads wider than a register word have no other
+                // reader; narrower ones keep theirs unless it would have to
+                // pick among several written values.
+                Err(_) if root.size > 8 => ComposedUse::Unrecovered,
+                Err(Refused::Unexpressible) if self.written_values_in(&pieces) >= 2 => {
+                    ComposedUse::Unrecovered
+                }
+                Err(_) => continue,
+            };
+            self.composed_reads.uses.insert(site, plan);
+        }
+    }
+
+    /// Whether the pieces of a read come from more than one write.
+    fn has_several_writers(&self, pieces: &[SsaAccessPiece]) -> bool {
+        if pieces.len() < 2 {
+            return false;
+        }
+        let mut definitions = pieces
+            .iter()
+            .filter_map(|piece| self.scalar_ssa.value(piece.value))
+            .map(|value| value.definition);
+        match definitions.next() {
+            Some(first @ (SsaValueDefinition::Operation(_) | SsaValueDefinition::Input)) => {
+                !definitions.all(|definition| definition == first)
+            }
+            Some(SsaValueDefinition::Phi { .. }) => true,
+            None => false,
+        }
+    }
+
+    /// Whether the read takes part of what one operation wrote, and another
+    /// write to the rest of it can lie between the two: the in-place update of
+    /// a vector, lane by lane, reads each lane after the lanes below it were
+    /// written.
+    fn is_overwritten_around(
+        &self,
+        site: SsaUseSite,
+        read: &Varnode,
+        pieces: &[SsaAccessPiece],
+    ) -> bool {
+        if !is_register_space_id(read.space_id) {
+            return false;
+        }
+        let Some(SsaValueDefinition::Operation(written_at)) = pieces
+            .first()
+            .and_then(|piece| self.scalar_ssa.value(piece.value))
+            .map(|value| value.definition)
+        else {
+            return false;
+        };
+        let Some(written) = self
+            .operation_at(written_at)
+            .and_then(|op| op.output.as_ref())
+        else {
+            return false;
+        };
+        if written.offset == read.offset && written.size == read.size {
+            return false;
+        }
+        self.any_op_between(
+            (written_at.block, written_at.op + 1),
+            (site.block, site.op),
+            |op| {
+                op.output.as_ref().is_some_and(|output| {
+                    output.space_id == written.space_id
+                        && output.offset < written.offset + u64::from(written.size)
+                        && written.offset < output.offset + u64::from(output.size)
+                })
+            },
+        )
+    }
+
+    /// How many distinct non-zero values some write put into these pieces.
+    fn written_values_in(&self, pieces: &[SsaAccessPiece]) -> usize {
+        let mut written = Vec::new();
+        for piece in pieces {
+            let Some(value) = self.scalar_ssa.value(piece.value) else {
+                continue;
+            };
+            let zero = matches!(value.definition, SsaValueDefinition::Operation(site)
+                if self.constant_piece(site, &value.storage) == Some(0));
+            if !zero
+                && value.definition != SsaValueDefinition::Input
+                && !written.contains(&value.definition)
+            {
+                written.push(value.definition);
+            }
+        }
+        written.len()
+    }
+
+    /// How many bytes `storage` starts above the least significant byte of
+    /// the `size` bytes at `offset` that contain it.
+    fn bytes_above_low_end(&self, storage: &SsaStorageKey, offset: u64, size: u32) -> u32 {
+        let above = if self.options.is_big_endian {
+            (offset + u64::from(size)) - (storage.offset + u64::from(storage.size))
+        } else {
+            storage.offset - offset
+        };
+        above as u32
+    }
+
+    fn operation_at(&self, site: SsaOpSite) -> Option<&'a PcodeOp> {
+        let pcode = self.pcode;
+        pcode
+            .blocks
+            .get(site.block as usize)?
+            .ops
+            .get(site.op as usize)
+    }
+
+    /// The value of a piece the writing operation fixes: a cleared register, a
+    /// copied constant, or a byte above a zero-extended value.
+    fn constant_piece(&self, site: SsaOpSite, storage: &SsaStorageKey) -> Option<u64> {
+        let op = self.operation_at(site)?;
+        let output = op.output.as_ref()?;
+        if storage.offset < output.offset
+            || storage.offset + u64::from(storage.size) > output.offset + u64::from(output.size)
+        {
+            return None;
+        }
+        let shift = self.bytes_above_low_end(storage, output.offset, output.size);
+        if Self::is_register_clear_def(op, output) {
+            return Some(0);
+        }
+        if op.opcode == PcodeOpcode::Copy
+            && output.size <= 8
+            && storage.size <= 8
+            && let Some(input) = op.inputs.first()
+            && input.is_constant
+        {
+            return Some(((input.constant_val as u64) >> (shift * 8)) & low_mask(storage.size));
+        }
+        let lowering_site = LoweringSite {
+            block_idx: site.block as usize,
+            op_idx: site.op as usize,
+        };
+        self.significant_bytes_of_definition(op, lowering_site, 4)
+            .is_some_and(|bytes| bytes <= u64::from(shift))
+            .then_some(0)
+    }
+
+    /// Whether `value` can be read back just before `consumer`.
+    fn check_composed_value(
+        &mut self,
+        root: &Varnode,
+        value: SsaValueId,
+        consumer: (u32, u32),
+        seen: &mut BTreeSet<SsaValueId>,
+    ) -> Result<(), Refused> {
+        let value = self
+            .scalar_ssa
+            .value(value)
+            .ok_or(Refused::Unexpressible)?
+            .clone();
+        let storage = value.storage;
+        if storage.space_id != root.space_id
+            || storage.offset < root.offset
+            || storage.offset + u64::from(storage.size) > root.offset + u64::from(root.size)
+        {
+            return Err(Refused::Unexpressible);
+        }
+        let defined_at = match value.definition {
+            SsaValueDefinition::Input => {
+                // Only a parameter has a name for what the caller left there,
+                // and only an entry that no branch returns to reads it once.
+                if !is_register_space_id(root.space_id)
+                    || root.size > 8
+                    || !self
+                        .heritage_predecessors
+                        .first()
+                        .is_some_and(Vec::is_empty)
+                    || self.register_param(root).is_none()
+                {
+                    return Err(Refused::Unexpressible);
+                }
+                (0, 0)
+            }
+            SsaValueDefinition::Operation(site) => {
+                let op = self.operation_at(site).ok_or(Refused::Unexpressible)?;
+                let output = op.output.as_ref().ok_or(Refused::Unexpressible)?;
+                if storage.offset < output.offset
+                    || storage.offset + u64::from(storage.size)
+                        > output.offset + u64::from(output.size)
+                {
+                    return Err(Refused::Unexpressible);
+                }
+                if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                    return Err(Refused::Elsewhere);
+                }
+                let pcode = self.pcode;
+                let block = &pcode.blocks[site.block as usize];
+                if self.op_is_inside_same_block_forward_cmov_body(block, site.op as usize)
+                    || self
+                        .instruction_loop(site.block as usize, op.address)
+                        .is_some_and(|found| {
+                            (found.head..=found.back).contains(&(site.op as usize))
+                        })
+                {
+                    return Err(Refused::Elsewhere);
+                }
+                if self.constant_piece(site, &storage).is_none()
+                    && (op.opcode == PcodeOpcode::CallOther
+                        || matches!(
+                            pcode_output_type_from_size(op.opcode, output.size),
+                            NirType::Float { .. }
+                        )
+                        || (output.size > 16 && storage.size != output.size))
+                {
+                    return Err(Refused::Unexpressible);
+                }
+                (site.block, site.op + 1)
+            }
+            SsaValueDefinition::Phi { block } => {
+                if seen.insert(value.id) {
+                    let operands = self
+                        .scalar_ssa
+                        .phis
+                        .get(&block)
+                        .and_then(|phis| phis.iter().find(|phi| phi.output == value.id))
+                        .ok_or(Refused::Unexpressible)?
+                        .operands
+                        .clone();
+                    for operand in operands {
+                        let predecessor = operand.predecessor;
+                        if predecessor == SSA_ENTRY_PREDECESSOR {
+                            return Err(Refused::Unexpressible);
+                        }
+                        let end = self
+                            .pcode
+                            .blocks
+                            .get(predecessor as usize)
+                            .ok_or(Refused::Unexpressible)?
+                            .ops
+                            .len() as u32;
+                        self.check_composed_value(root, operand.value, (predecessor, end), seen)?;
+                    }
+                }
+                (block, 0)
+            }
+        };
+        if self.call_intervenes(defined_at, consumer, &storage) {
+            return Err(Refused::Elsewhere);
+        }
+        Ok(())
+    }
+
+    /// Whether a call that clobbers `storage` lies between two points.
+    fn call_intervenes(&self, from: (u32, u32), to: (u32, u32), storage: &SsaStorageKey) -> bool {
+        if !is_register_space_id(storage.space_id) {
+            return false;
+        }
+        let register = Varnode {
+            space_id: storage.space_id,
+            offset: storage.offset,
+            size: storage.size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        self.any_op_between(from, to, |op| {
+            self.call_clobbers_register_varnode(&register, op)
+        })
+    }
+
+    /// Whether an operation `found` accepts lies on a path from the point
+    /// `from` to the point `to`, each a block and the op it is just before.
+    fn any_op_between(
+        &self,
+        from: (u32, u32),
+        to: (u32, u32),
+        found: impl Fn(&PcodeOp) -> bool,
+    ) -> bool {
+        let in_block = |block: usize, start: usize, end: usize| {
+            let ops = &self.pcode.blocks[block].ops;
+            ops[start.min(ops.len())..end.min(ops.len())]
+                .iter()
+                .any(&found)
+        };
+        let (from_block, from_op) = (from.0 as usize, from.1 as usize);
+        let (to_block, to_op) = (to.0 as usize, to.1 as usize);
+        if from_block == to_block && from_op <= to_op {
+            return in_block(from_block, from_op, to_op);
+        }
+        if in_block(from_block, from_op, usize::MAX) || in_block(to_block, 0, to_op) {
+            return true;
+        }
+        // The blocks between: reachable from `from_block`, reaching
+        // `to_block`, and not passing the start again.
+        let reach = |edges: &[Vec<usize>], start: usize| {
+            let mut reached = vec![false; edges.len()];
+            let mut work = vec![start];
+            while let Some(block) = work.pop() {
+                for &next in &edges[block] {
+                    if next != from_block && !std::mem::replace(&mut reached[next], true) {
+                        work.push(next);
+                    }
+                }
+            }
+            reached
+        };
+        let after = reach(&self.heritage_successors, from_block);
+        let before = reach(&self.heritage_predecessors, to_block);
+        (0..self.pcode.blocks.len())
+            .any(|block| after[block] && before[block] && in_block(block, 0, usize::MAX))
+    }
+
+    fn composed_variable(&mut self, size: u32) -> String {
+        let ty = composed_type(size);
+        let name = self.next_unused_temp_binding_name(&ty);
+        self.temps.insert(
+            name.clone(),
+            PreHirBinding {
+                name: name.clone(),
+                ty,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: None,
+            },
+        );
+        self.composed_reads.variables.insert(name.clone());
+        name
+    }
+
+    /// The segments of a read every piece of which passed the check.
+    fn composed_segments(&mut self, root: &Varnode, pieces: &[SsaAccessPiece]) -> Vec<Segment> {
+        let mut segments = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            let Some(storage) = self
+                .scalar_ssa
+                .value(piece.value)
+                .map(|value| value.storage)
+            else {
+                continue;
+            };
+            segments.push(Segment {
+                position: self.bytes_above_low_end(&storage, root.offset, root.size),
+                width: storage.size,
+                source: self.composed_source(root, piece.value),
+            });
+        }
+        merge_segments(segments)
+    }
+
+    /// Where the bytes of one SSA value are read from, adding the copies that
+    /// put them there.
+    fn composed_source(&mut self, root: &Varnode, value: SsaValueId) -> Source {
+        let Some(value) = self.scalar_ssa.value(value).cloned() else {
+            return Source::Constant(0);
+        };
+        let storage = value.storage;
+        let variable = |name: String| Source::Variable {
+            name,
+            size: storage.size,
+            shift: 0,
+        };
+        match value.definition {
+            SsaValueDefinition::Input => {
+                if let Some(name) = self.composed_reads.entry_variables.get(&value.id) {
+                    return variable(name.clone());
+                }
+                let Some(param) = self.register_param(root) else {
+                    return Source::Constant(0);
+                };
+                let name = self.composed_variable(storage.size);
+                let held = Segment {
+                    position: 0,
+                    width: storage.size,
+                    source: Source::Variable {
+                        name: param,
+                        size: root.size,
+                        shift: self.bytes_above_low_end(&storage, root.offset, root.size),
+                    },
+                };
+                self.composed_reads.entry_copies.push((name.clone(), held));
+                self.composed_reads
+                    .entry_variables
+                    .insert(value.id, name.clone());
+                variable(name)
+            }
+            SsaValueDefinition::Operation(site) => {
+                if let Some(constant) = self.constant_piece(site, &storage) {
+                    return Source::Constant(constant);
+                }
+                let Some(output) = self.operation_at(site).and_then(|op| op.output.as_ref()) else {
+                    return Source::Constant(0);
+                };
+                let name = match self.composed_reads.snapshots.get(&site) {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = self.composed_variable(output.size);
+                        self.composed_reads.snapshots.insert(site, name.clone());
+                        name
+                    }
+                };
+                Source::Variable {
+                    name,
+                    size: output.size,
+                    shift: self.bytes_above_low_end(&storage, output.offset, output.size),
+                }
+            }
+            SsaValueDefinition::Phi { block } => {
+                if let Some(name) = self.composed_reads.phi_variables.get(&value.id) {
+                    return variable(name.clone());
+                }
+                let joined = self.composed_variable(storage.size);
+                let incoming = self.composed_variable(storage.size);
+                // Recorded before the operands, which may lead back here.
+                self.composed_reads
+                    .phi_variables
+                    .insert(value.id, joined.clone());
+                self.composed_reads
+                    .phi_copies
+                    .entry(block)
+                    .or_default()
+                    .push((joined.clone(), incoming.clone()));
+                let operands = self
+                    .scalar_ssa
+                    .phis
+                    .get(&block)
+                    .and_then(|phis| phis.iter().find(|phi| phi.output == value.id))
+                    .map(|phi| phi.operands.clone())
+                    .unwrap_or_default();
+                for operand in operands {
+                    let held = Segment {
+                        position: 0,
+                        width: storage.size,
+                        source: self.composed_source(root, operand.value),
+                    };
+                    self.composed_reads
+                        .edge_copies
+                        .entry(operand.predecessor)
+                        .or_default()
+                        .push((incoming.clone(), held));
+                }
+                variable(joined)
+            }
+        }
+    }
+
+    /// The operand at the current lowering site that `vn` names.
+    fn current_use_of(&self, key: &VarnodeKey) -> Option<SsaUseSite> {
+        let site = self.current_lowering_site?;
+        let op = self
+            .pcode
+            .blocks
+            .get(site.block_idx)?
+            .ops
+            .get(site.op_idx)?;
+        let input = op
+            .inputs
+            .iter()
+            .position(|input| VarnodeKey::from(input) == *key)?;
+        Some(SsaUseSite {
+            block: u32::try_from(site.block_idx).ok()?,
+            op: u32::try_from(site.op_idx).ok()?,
+            input: u32::try_from(input).ok()?,
+        })
+    }
+
+    /// Whether the plan owns the read of `vn` at op `op_idx` of `block_idx`,
+    /// so no rule that follows one definition may answer it.
+    pub(super) fn is_planned_composed_read(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        vn: &Varnode,
+    ) -> bool {
+        let Some(op) = self
+            .pcode
+            .blocks
+            .get(block_idx)
+            .and_then(|block| block.ops.get(op_idx))
+        else {
+            return false;
+        };
+        op.inputs.iter().enumerate().any(|(input, candidate)| {
+            VarnodeKey::from(candidate) == VarnodeKey::from(vn)
+                && self.composed_reads.uses.contains_key(&SsaUseSite {
+                    block: block_idx as u32,
+                    op: op_idx as u32,
+                    input: input as u32,
+                })
+        })
+    }
+
+    /// The value of a read the plan owns.
+    pub(super) fn composed_read(
+        &mut self,
+        vn: &Varnode,
+        key: &VarnodeKey,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if self.composed_reads.uses.is_empty() {
+            return Ok(None);
+        }
+        let Some(use_site) = self.current_use_of(key) else {
+            return Ok(None);
+        };
+        if !self.composed_reads.uses.contains_key(&use_site) {
+            return Ok(None);
+        }
+        // Lanes written in the reading block with nothing between keep the
+        // shorter spelling.
+        if let Some(expr) = self.try_lower_scalar_ssa_piece_reassembly(vn, key, visiting)? {
+            return Ok(Some(expr));
+        }
+        Ok(self
+            .composed_reads
+            .uses
+            .get(&use_site)
+            .map(|plan| match plan {
+                ComposedUse::Segments(segments) => composed_expression(segments, vn.size),
+                ComposedUse::Unrecovered => unrecovered_value(composed_type(vn.size)),
+            }))
+    }
+
+    /// Copies made where `block` starts: the caller's values, then the joins.
+    pub(super) fn composed_entry_stmts(&self, block: usize) -> Vec<PreHirStmt> {
+        let plan = &self.composed_reads;
+        let mut stmts = Vec::new();
+        if block == 0 {
+            stmts.extend(
+                plan.entry_copies
+                    .iter()
+                    .map(|(name, value)| assign(name, segment_value(value))),
+            );
+        }
+        stmts.extend(
+            plan.phi_copies
+                .get(&(block as u32))
+                .into_iter()
+                .flatten()
+                .map(|(joined, incoming)| assign(joined, PreHirExpr::Var(incoming.clone()))),
+        );
+        stmts
+    }
+
+    /// Copies made where `block` ends, for the joins it leads to.
+    pub(super) fn composed_exit_stmts(&self, block: usize) -> Vec<PreHirStmt> {
+        self.composed_reads
+            .edge_copies
+            .get(&(block as u32))
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| assign(name, segment_value(value)))
+            .collect()
+    }
+
+    /// The value the operation at `site` writes, kept for a composed read. It
+    /// goes ahead of the operation, while its operands still hold.
+    pub(super) fn composed_snapshot_stmt(
+        &mut self,
+        site: LoweringSite,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Option<PreHirStmt> {
+        let name = self
+            .composed_reads
+            .snapshots
+            .get(&SsaOpSite {
+                block: site.block_idx as u32,
+                op: site.op_idx as u32,
+            })?
+            .clone();
+        let op = self
+            .pcode
+            .blocks
+            .get(site.block_idx)?
+            .ops
+            .get(site.op_idx)?;
+        let size = op.output.as_ref()?.size;
+        visiting.clear();
+        let value = match self.lower_def_op_at(site, op, visiting) {
+            Ok(value) if !matches!(expr_type(&value), NirType::Float { .. }) => value,
+            _ => unrecovered_value(composed_type(size)),
+        };
+        Some(assign(&name, value))
+    }
+
+    /// Drop the copies no surviving read needs, and mark any variable that is
+    /// read with no copy left to assign it.
+    pub(super) fn finish_composed_reads(&mut self, body: &mut Vec<PreHirStmt>) {
+        let owned = self.composed_reads.variables.clone();
+        if owned.is_empty() {
+            return;
+        }
+        // Live: read by a statement the plan does not own, or by the copy
+        // into a live variable.
+        let mut live = BTreeSet::new();
+        let mut copies: Vec<(String, BTreeSet<String>)> = Vec::new();
+        for_each_stmt(body, &mut |stmt| {
+            let mut reads = BTreeSet::new();
+            stmt_reads(stmt, &mut reads);
+            reads.retain(|name| owned.contains(name));
+            match stmt {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } if owned.contains(name) => copies.push((name.clone(), reads)),
+                _ => live.extend(reads),
+            }
+        });
+        loop {
+            let before = live.len();
+            for (name, reads) in &copies {
+                if live.contains(name) {
+                    live.extend(reads.iter().cloned());
+                }
+            }
+            if live.len() == before {
+                break;
+            }
+        }
+        remove_assignments(body, &|name| owned.contains(name) && !live.contains(name));
+        let assigned: BTreeSet<&String> = copies.iter().map(|(name, _)| name).collect();
+        let missing: Vec<PreHirStmt> = live
+            .iter()
+            .filter(|name| !assigned.contains(name))
+            .map(|name| {
+                let ty = self
+                    .temps
+                    .get(name)
+                    .map(|binding| binding.ty.clone())
+                    .unwrap_or(NirType::Unknown);
+                assign(name, unrecovered_value(ty))
+            })
+            .collect();
+        body.splice(0..0, missing);
+        for name in owned.difference(&live) {
+            self.temps.remove(name);
+        }
+    }
+}
+
+fn for_each_stmt(stmts: &[PreHirStmt], visit: &mut impl FnMut(&PreHirStmt)) {
+    for stmt in stmts {
+        visit(stmt);
+        match stmt {
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. } => for_each_stmt(body, visit),
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                for part in init.iter().chain(update) {
+                    for_each_stmt(std::slice::from_ref(part.as_ref()), visit);
+                }
+                for_each_stmt(body, visit);
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                for_each_stmt(then_body, visit);
+                for_each_stmt(else_body, visit);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    for_each_stmt(&case.body, visit);
+                }
+                for_each_stmt(default, visit);
+            }
+            PreHirStmt::Assign { .. }
+            | PreHirStmt::Expr(..)
+            | PreHirStmt::VaStart { .. }
+            | PreHirStmt::Label(_)
+            | PreHirStmt::Goto(_)
+            | PreHirStmt::Return(..)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue => {}
+        }
+    }
+}
+
+/// The variables a statement's own expressions read; nested bodies are not
+/// entered.
+fn stmt_reads(stmt: &PreHirStmt, reads: &mut BTreeSet<String>) {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                PreHirLValue::Var(_) => {}
+                PreHirLValue::Deref { ptr, .. } => expr_reads(ptr, reads),
+                PreHirLValue::Index { base, index, .. } => {
+                    expr_reads(base, reads);
+                    expr_reads(index, reads);
+                }
+                PreHirLValue::FieldAccess { base, .. } => expr_reads(base, reads),
+            }
+            expr_reads(rhs, reads);
+        }
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => expr_reads(expr, reads),
+        PreHirStmt::VaStart { va_list, .. } => expr_reads(va_list, reads),
+        PreHirStmt::While { cond, .. }
+        | PreHirStmt::DoWhile { cond, .. }
+        | PreHirStmt::If { cond, .. } => expr_reads(cond, reads),
+        PreHirStmt::For { cond, .. } => {
+            if let Some(cond) = cond {
+                expr_reads(cond, reads);
+            }
+        }
+        PreHirStmt::Switch { expr, .. } => expr_reads(expr, reads),
+        PreHirStmt::Block(_)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(None, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => {}
+    }
+}
+
+fn expr_reads(expr: &PreHirExpr, reads: &mut BTreeSet<String>) {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
+            reads.insert(name.clone());
+        }
+        PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. } => expr_reads(expr, reads),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_reads(lhs, reads);
+            expr_reads(rhs, reads);
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            expr_reads(base, reads);
+            expr_reads(index, reads);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_reads(cond, reads);
+            expr_reads(then_expr, reads);
+            expr_reads(else_expr, reads);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                expr_reads(arg, reads);
+            }
+        }
+    }
+}
+
+/// Remove, at any depth, the plain assignments to the variables `dead` names.
+fn remove_assignments(stmts: &mut Vec<PreHirStmt>, dead: &impl Fn(&str) -> bool) {
+    use std::rc::Rc;
+    let nested = |body: &mut Rc<Vec<PreHirStmt>>| remove_assignments(Rc::make_mut(body), dead);
+    stmts.retain(|stmt| {
+        !matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if dead(name))
+    });
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. }
+            | PreHirStmt::For { body, .. } => nested(body),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                nested(then_body);
+                nested(else_body);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    nested(&mut case.body);
+                }
+                nested(default);
+            }
+            PreHirStmt::Assign { .. }
+            | PreHirStmt::Expr(..)
+            | PreHirStmt::VaStart { .. }
+            | PreHirStmt::Label(_)
+            | PreHirStmt::Goto(_)
+            | PreHirStmt::Return(..)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue => {}
+        }
+    }
+}

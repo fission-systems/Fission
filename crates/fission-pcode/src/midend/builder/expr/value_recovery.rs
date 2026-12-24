@@ -294,7 +294,7 @@ impl<'a> PreviewBuilder<'a> {
         Some(definition)
     }
 
-    pub(super) fn try_lower_scalar_ssa_piece_reassembly(
+    pub(in crate::midend::builder) fn try_lower_scalar_ssa_piece_reassembly(
         &mut self,
         vn: &Varnode,
         key: &VarnodeKey,
@@ -725,7 +725,7 @@ impl<'a> PreviewBuilder<'a> {
     /// How many low bytes of `def_op`'s output can be non-zero, following
     /// zero-extensions and copies back through their inputs' reaching
     /// definitions. `None` when nothing narrower is known.
-    fn significant_bytes_of_definition(
+    pub(in crate::midend::builder) fn significant_bytes_of_definition(
         &self,
         def_op: &PcodeOp,
         site: LoweringSite,
@@ -1610,7 +1610,10 @@ impl<'a> PreviewBuilder<'a> {
     /// - `mov reg, 0`
     /// - `xor reg, reg` / `sub reg, reg` (x86 zeroing idioms used before setcc)
     /// - `and reg, 0`
-    fn is_register_clear_def(op: &PcodeOp, output: &Varnode) -> bool {
+    pub(in crate::midend::builder) fn is_register_clear_def(
+        op: &PcodeOp,
+        output: &Varnode,
+    ) -> bool {
         if Self::is_zero_copy(op) {
             return true;
         }

@@ -457,6 +457,7 @@ impl<'a> PreviewBuilder<'a> {
             heritage_idom,
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
+            composed_reads: super::ssa_composed_reads::ComposedReads::default(),
             join_web: super::join_web::JoinWebState::default(),
             successors,
             predecessors,
