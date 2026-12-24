@@ -1358,9 +1358,7 @@ fn a_table_whose_base_no_path_fixes_is_not_resolved() {
             };
             let unreadable = has_unreadable_dispatch(cx, text, &walk);
             if unreadable {
-                let registers = fission_cspec::RegisterNamer::from_options(
-                    &fission_cspec::seed_nir_render_options(cx.binary),
-                );
+                let registers = fission_cspec::register_namer_for_binary(cx.binary);
                 let known =
                     resolve_function_dispatches(cx.binary, cx.frontend, &registers, text, 0x40)
                         .expect("the function lifts");
@@ -1686,9 +1684,7 @@ fn read_near_and_whole(
         let walk = walk_extent(cx, text, &nothing, None);
         assert!(!walk.awaited_jumps.is_empty(), "{walk:?}");
         let near = nearby_dispatches(cx, text, &walk, &nothing, usize::MAX);
-        let registers = fission_cspec::RegisterNamer::from_options(
-            &fission_cspec::seed_nir_render_options(cx.binary),
-        );
+        let registers = fission_cspec::register_namer_for_binary(cx.binary);
         let whole =
             resolve_function_dispatches(cx.binary, cx.frontend, &registers, text, usize::MAX)
                 .expect("the function lifts");

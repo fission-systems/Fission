@@ -63,11 +63,8 @@ pub(in super::super) fn compute_extents(
         });
         let known = nearby_dispatches(cx, start, &walks[&start], verdicts.no_return(), max_bytes)
             .or_else(|| {
-                let registers = registers.get_or_init(|| {
-                    fission_cspec::RegisterNamer::from_options(
-                        &fission_cspec::seed_nir_render_options(cx.binary),
-                    )
-                });
+                let registers =
+                    registers.get_or_init(|| fission_cspec::register_namer_for_binary(cx.binary));
                 resolve_function_dispatches(cx.binary, cx.frontend, registers, start, max_bytes)
             });
         dispatches.extend(known.map(|known| (start, known)));
