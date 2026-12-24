@@ -807,6 +807,20 @@ fn a_callee_with_a_nop_after_its_trap_does_not_cut_the_caller() {
     assert!(walks[&0].may_return);
 }
 
+/// Where every instruction is on a function boundary, padding that ends on one
+/// says nothing.
+#[test]
+fn a_nop_after_a_brk_explains_nothing_on_aarch64() {
+    // brk #0; nop; ret
+    let binary = aarch64_binary(&[0xd420_0000, 0xd503_201f, 0xd65f_03c0]);
+    let walk = walk_text(&binary, &[], &[], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::TrapMayResume));
+    assert!(walk.may_return);
+    // The run is still passed: a start past it explains it.
+    let walk = walk_text(&binary, &[8], &[], &[]);
+    assert_eq!(walk.extent, closed(4));
+}
+
 /// Code cannot fall into data: a call just before a literal pool did not
 /// return, whether or not the walk knows its target.
 #[test]

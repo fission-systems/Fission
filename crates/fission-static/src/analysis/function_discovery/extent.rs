@@ -472,9 +472,9 @@ impl<'a> Walker<'a> {
 
     /// Whether a path stopping short of `from` leaves nothing unexplained.
     /// Past any padding there is a firm start, code the walk read, a literal,
-    /// zero fill or no instruction at all, or the padding ran up to a function
-    /// boundary. A scan-inferred start explains nothing: it may be where the
-    /// path resumes.
+    /// zero fill or no instruction at all, or, on x86, the padding ran up to a
+    /// function boundary. A scan-inferred start explains nothing: it may be
+    /// where the path resumes.
     fn nothing_follows(&self, from: u64) -> bool {
         let mut at = from;
         loop {
@@ -489,7 +489,7 @@ impl<'a> Walker<'a> {
                 None => break,
             }
         }
-        (at > from && at % self.isa.function_alignment == 0)
+        (self.isa.boundary_ends_trap && at > from && at % self.isa.function_alignment == 0)
             // Zero all through: an instruction may begin with a zero byte.
             || self.decode(at).is_none_or(|instruction| {
                 (at..at + u64::from(instruction.length)).all(|at| self.is_zero(at))

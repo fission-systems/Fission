@@ -24,7 +24,7 @@
 
 ## Review Focus
 
-1. A function ending in a trap right before an unlisted function: with `ud2` (or `ud0`, `ud1`, `udf`) the size stops at the trap. `int3`, `hlt` and `brk` can resume, so the size stops there only when, past any padding, there is a firm start, code the walk reads, a literal, zero fill or nothing, or the padding reaches a function boundary, and is unknown otherwise (Task 1).
+1. A function ending in a trap right before an unlisted function: with `ud2` (or `ud0`, `ud1`, `udf`) the size stops at the trap. `int3`, `hlt` and `brk` can resume, so the size stops there only when, past any padding, there is a firm start, code the walk reads, a literal, zero fill or nothing, or, on x86, the padding reaches a function boundary, and is unknown otherwise (Task 1).
 2. A call that never returns, then padding, then an unlisted function: unknown size or an end at the call, never one covering both (Tasks 1, 2).
 3. A switch whose table is not resolved: unknown size (Task 3).
 4. A delay-slot ISA (MIPS, SPARC): no size published (Task 4).
@@ -87,7 +87,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 |---|---|
 | no decode, rejected mnemonic, outside executable ranges | `DecodeFailure` |
 | trap (`ud0`, `ud1`, `ud2`, `udf`) | path ends, not a return. The trap flag wins over the decoded flow kind (SLEIGH spells `hlt` as a jump and `int3` as a return) |
-| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when what lies past the whole padding run (`nop`, `int3`) is a firm start, code another path reads, a literal (ISAs with literal pools), zero fill or no instruction, or when a non-empty run ends on a function alignment boundary; else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`, `int3; nop; ret`). A scan-inferred start explains nothing: it may be where the trap resumes |
+| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when what lies past the whole padding run (`nop`, `int3`) is a firm start, code another path reads, a literal (ISAs with literal pools), zero fill or no instruction, or, on x86 only, when a non-empty run ends on a function alignment boundary (on AArch64 and ARM every instruction is on one); else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`, `int3; nop; ret`, `brk; nop; ret`). A scan-inferred start explains nothing: it may be where the trap resumes |
 | return | path ends; `may_return` |
 | call to the next instruction | plain fall-through, not recorded |
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |

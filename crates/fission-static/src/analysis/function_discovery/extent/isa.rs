@@ -37,6 +37,10 @@ const ARM_NOPS: &[&[u8]] = &[&[0xc0, 0x46], &[0x00, 0x00, 0xa0, 0xe1]];
 pub(super) struct Isa {
     /// The boundary a function after nop padding starts on.
     pub(super) function_alignment: u64,
+    /// That boundary is coarser than an instruction's own, so nop padding that
+    /// reaches it after a trap says the function ended. Where the two are the
+    /// same, every instruction is on one.
+    pub(super) boundary_ends_trap: bool,
     /// ARM: IT blocks predicate the instructions after them, and a conditional
     /// jump may load its destination.
     pub(super) predication: bool,
@@ -65,6 +69,7 @@ impl Isa {
         let i386 = processor == "x86" && size == Some("32");
         Self {
             function_alignment: if processor == "x86" { 16 } else { 4 },
+            boundary_ends_trap: processor == "x86",
             predication: processor == "ARM",
             conditional_flow: !matches!(processor, "x86" | "AARCH64"),
             literal_pools: processor != "x86",
