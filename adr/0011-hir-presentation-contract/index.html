@@ -1921,6 +1921,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#8-positional-variable-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Positional variable names
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2126,6 +2137,36 @@ dead <code>x</code>).</p>
 <li>Optional readability proxies may track HIR (<code>goto</code> count, <code>while (1)</code>, residual
   homes/temps).</li>
 <li>Do <strong>not</strong> retarget semantic case scores or official rankings onto HIR text.</li>
+</ul>
+<h3 id="8-positional-variable-names">8. Positional variable names<a class="headerlink" href="#8-positional-variable-names" title="Permanent link">&para;</a></h3>
+<p>A parameter or local that no symbol, debug record or user named is printed by
+position: parameters <code>a1</code>, <code>a2</code>, ... and locals <code>v1</code>, <code>v2</code>, ... in
+declaration order. Readers pay for <code>param_1</code> and <code>uVar3</code> by the token and learn
+nothing from them that the declaration does not say.</p>
+<ul>
+<li><strong>Where.</strong> Last, on the printed tree, after every pass that reads a name
+  (<code>fission-presentation/src/positional_names.rs</code>). Passes in normalize,
+  structuring and presentation branch on spellings such as <code>param_</code> and <code>uVar</code>,
+  so none of them sees the new names. The tree <code>verify</code> evaluates keeps the
+  builder's names; its reports are translated to the printed ones.</li>
+<li><strong>What it may change.</strong> A relabelling: declarations, reads, writes, <code>&amp;name</code>
+  and variables spelled inside a call target change together, all at once, and
+  nothing else does. No new name is one the function already spells for a kept
+  variable, a global, a call target, a member, a label or a type, and none is a
+  symbol of the binary.</li>
+<li><strong>What stays.</strong> Names from debug information, symbols and the user (signature
+  or sidecar), globals, functions, types, members and labels. Locals that
+  presentation named after their use (<code>i</code>, <code>len</code>, <code>ptr</code>) stay; a parameter
+  named that way does not, so that a parameter's name always says its position.
+  A name a local copied from a callee's library signature (<code>__stream</code>,
+  <code>__format</code>) is none of these and is replaced.</li>
+<li><strong>A variable spelled like a symbol.</strong> A binary may name a function or a
+  global like a register. The printed tree spells that object and a variable of
+  the same name alike, so renaming one would rename the other: the name is
+  kept. The same holds for any function the tree calls by name (a call through
+  a variable is opaque or a <code>((code *)...)</code> cast, never a bare name).</li>
+<li><strong>What reads the names.</strong> <code>code</code>, <code>variables</code>, <code>line_mappings</code>, <code>frame</code> and
+  <code>verify</code> reports use one spelling. <code>--prehir</code> output keeps the builder's.</li>
 </ul>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
 <p><strong>Positive</strong></p>

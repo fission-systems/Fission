@@ -4403,6 +4403,11 @@ runtime wrapper so batch throughput reflects user-facing functions rather than C
 </span></code></pre></div>
 <h4 id="-verbose"><code>--verbose</code><a class="headerlink" href="#-verbose" title="Permanent link">&para;</a></h4>
 <p>Emits extra progress and setup detail.</p>
+<h4 id="variable-names">Variable names<a class="headerlink" href="#variable-names" title="Permanent link">&para;</a></h4>
+<p>A parameter or local that no symbol, debug record or user named is printed by
+position: parameters <code>a1</code>, <code>a2</code>, ... and locals <code>v1</code>, <code>v2</code>, ... .
+<code>variables</code>, <code>frame</code> and <code>verify</code> reports spell them as <code>code</code> does (ADR 0011 §8).
+A variable whose name a function or global of the binary also has keeps it.</p>
 <h4 id="what-json-carries-per-function">What <code>--json</code> carries per function<a class="headerlink" href="#what-json-carries-per-function" title="Permanent link">&para;</a></h4>
 <p>Besides <code>code</code>, each record has <code>variables</code> (recovered locals and parameters,
 with types), <code>line_mappings</code> (which instructions each output line came from),
