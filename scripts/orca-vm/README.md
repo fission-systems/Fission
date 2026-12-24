@@ -14,6 +14,8 @@ clone of this repository at `/home/orca/Fission`.
 A cloud machine bills while it exists. Suspending an Azure or Google VM stops
 the compute charge but not the disk (or, on Azure, the public IP). Vultr bills
 a halted instance like a running one, so only destroying it stops the charge.
+Vultr's halt also cuts the power, so suspend first syncs and shuts the guest
+down over SSH, and fails without halting a guest it cannot reach.
 
 `scripts.setup` (`scripts/orca/setup.sh`) installs the FID resources and fetches
 crates. It does not build.

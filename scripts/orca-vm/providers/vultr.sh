@@ -165,10 +165,30 @@ p_start() {
   vultr POST "/instances/$id/start" >/dev/null
 }
 
+# Vultr's halt cuts the power, and what the guest has not written to disk by
+# then is lost. So run COMMAND, flush and shut the guest down over SSH first.
+# Vultr still reports "running" after that: wait, then halt to record it.
+shut_down_guest() { # [COMMAND]
+  local out
+  out=$(remote_ssh "$ENV_HOST" "$ENV_PORT" \
+    "${1:-true} && sync && echo flushed && sudo systemctl poweroff") || true
+  case "$out" in
+    *flushed*) ;;
+    *) die "could not flush the disk of $ENV_HOST, so it was not halted" ;;
+  esac
+  sleep 30
+}
+
 p_stop() {
-  local id
+  local id out
   id=$(instance_id "$1") || exit 1
-  vultr POST "/instances/$id/halt" >/dev/null
+  out=$(vultr GET "/instances/$id") || die "cannot read instance $id"
+  if [ "$(jq -r '.instance.power_status' <<<"$out")" != stopped ]; then
+    p_connect "$1"
+    shut_down_guest
+    vultr POST "/instances/$id/halt" >/dev/null || die "cannot halt $1"
+    wait_instance "$id" '.power_status == "stopped"' stopped
+  fi
   log "note: Vultr bills a halted instance like a running one; destroy it to stop the charge"
 }
 
@@ -200,9 +220,8 @@ p_connect() {
 # Snapshot instance NAME as orca-fission-base, then drop older ones.
 p_capture() { # NAME
   local id out new old i=0
-  remote_ssh "$ENV_HOST" "$ENV_PORT" \
-    'rm -f ~/.ssh/authorized_keys && sudo cloud-init clean --logs && sudo rm -f /etc/ssh/ssh_host_* && sudo truncate -s 0 /etc/machine-id'
   id=$(instance_id "$1") || exit 1
+  shut_down_guest 'rm -f ~/.ssh/authorized_keys && sudo cloud-init clean --logs && sudo rm -f /etc/ssh/ssh_host_* && sudo truncate -s 0 /etc/machine-id'
   vultr POST "/instances/$id/halt" >/dev/null
   wait_instance "$id" '.power_status == "stopped"' stopped
   old=$(snapshot_ids) || exit 1
