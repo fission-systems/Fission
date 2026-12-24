@@ -117,7 +117,8 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_test_sources_still_run_the_lanes_that_run_them(self):
         for path, job in (
-            ("crates/fission-dynamic/tests/compatibility/macos_live.rs", "run_platform_debugger"),
+            ("crates/fission-debug-native/tests/compatibility/macos_live.rs", "run_platform_debugger"),
+            ("crates/fission-debug-native/src/linux/debugger.rs", "run_platform_debugger"),
             ("crates/fission-solver/tests/differential.rs", "run_solver_diff"),
             ("crates/fission-emulator/tests/native_differential/main.rs", "run_native_diff"),
             ("crates/fission-sleigh/tests/integration/decode_differential/mod.rs", "run_decode_diff"),

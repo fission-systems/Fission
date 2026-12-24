@@ -4,7 +4,7 @@
 # Needs `sudo DevToolsSecurity -enable` once (see sign-debugger.sh).
 set -eu
 cd "$(dirname "$0")/../.."
-out="$(cargo test -p fission-dynamic --features interactive_runtime --test compatibility --no-run 2>&1)"
+out="$(cargo test -p fission-debug-native --test compatibility --no-run 2>&1)"
 bin="$(printf '%s\n' "$out" | sed -n 's/.*(\(target[^)]*compatibility-[^)]*\)).*/\1/p' | tail -1)"
 [ -n "$bin" ] || { echo "could not find the compatibility test binary" >&2; exit 1; }
 signed="$(mktemp -d)/compatibility"
