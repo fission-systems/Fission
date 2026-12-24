@@ -120,13 +120,17 @@ jobs:
 
       # Without this, the first input of each language compiles its SLEIGH
       # spec inside the instrumented fuzzer and out of the time budget: 89 s
-      # for the four languages locally, 0.6 s from a filled cache.
+      # for the four languages locally, 0.6 s from a cache that also held the
+      # runtime artifacts. Only the `.sla` images are cached: each is checked
+      # against its pinned digest on load, while a runtime artifact is keyed by
+      # spec and format constants, so a restored one can hide the output of
+      # the current compiler from the fuzzer.
       - name: Cache compiled SLEIGH specs
         if: matrix.target == 'fuzz_sleigh_decode' || matrix.target == 'fuzz_decompile_raw'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .sleigh-cache
-          key: fuzz-sleigh-${{ matrix.target }}-${{ hashFiles('crates/fission-sleigh/specs/**', 'crates/fission-slacomp/src/**') }}
+          path: .sleigh-cache/sla
+          key: fuzz-sla-${{ matrix.target }}-${{ hashFiles('crates/fission-sleigh/specs/**', 'crates/fission-slacomp/src/**') }}
 
       - name: Run fuzzer — ${{ matrix.target }}
         working-directory: ${{ matrix.crate_dir }}

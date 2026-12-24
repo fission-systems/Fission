@@ -36,7 +36,7 @@ SHARDING_METHOD = "round-robin"
 SHARDS_PER_RUN = 4
 # High enough that a shard keeps the target size in any week so far: a capped
 # shard of 696 mutants could not finish in a job (about 360 do), so every run
-# failed (run 50606357175, 33,408 mutants).
+# failed (run 50606357175, 33,384 mutants).
 MAX_SHARDS_PER_COHORT = 1000
 TARGET_MUTANTS_PER_SHARD = 120
 MAX_ACTIVE_COHORTS = 3
