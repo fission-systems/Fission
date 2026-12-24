@@ -23,7 +23,7 @@ libc = "0.2"
 # Child-tree kill on timeout: kill-on-close Job Object (same pattern as
 # fission-decompiler workers; windows-sys is already in the workspace lockfile).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",

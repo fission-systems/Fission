@@ -271,6 +271,19 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_magic_after_a_header_does_not_hide_it() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&synth_header(
+            [13, 9, 2, 8],
+            [1, 2, 100, 50, 300],
+            [0, 0, 0],
+        ));
+        data.extend_from_slice(b"junk UPX! junk");
+        data.extend_from_slice(&[0; 40]);
+        assert_eq!(locate_pack_header(&data).map(|found| found.offset), Some(0));
+    }
+
+    #[test]
     fn last_valid_header_wins() {
         let a = synth_header([13, 9, 2, 8], [1, 2, 100, 50, 300], [0, 0, 0]);
         let b = synth_header([13, 9, 14, 8], [1, 2, 200, 60, 300], [0, 0, 0]);
