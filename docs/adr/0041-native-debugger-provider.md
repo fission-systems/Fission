@@ -1,6 +1,6 @@
 # ADR 0041: The native live debuggers become a bundled `debug/1` provider
 
-**Status:** Proposed
+**Status:** Accepted, 2026-12-25 (see "Decisions by the owner")
 **Last verified:** 2026-12-24, against `origin/main` at `69deed4f4`
 **Related:** [ADR 0001](0001-cli-first-external-surface.md) (the CLI is the
 surface), [ADR 0022](0022-one-binary-embedded-resources.md) (one binary),
@@ -8,18 +8,17 @@ surface), [ADR 0022](0022-one-binary-embedded-resources.md) (one binary),
 [`docs/VERSIONING.md`](../VERSIONING.md), fission-systems/fission-plugin-api
 RFC 0001 (`docs/rfcs/0001-general-extension-protocol.md`)
 
-On acceptance this supersedes ADR 0025 section 5 for ptrace, Mach, Win32 and
-rr: they are no longer in-tree transports of `fission-dynamic`. The rest of
-ADR 0025 stands, including the debug-ISA table, `ExecutionBackend` as the only
-public debugging trait, and `gdb-remote` inside `fission-dynamic`.
+This supersedes ADR 0025 section 5 for ptrace, Mach, Win32 and rr: they are no
+longer in-tree transports of `fission-dynamic`. The rest of ADR 0025 stands,
+including the debug-ISA table, `ExecutionBackend` as the only public debugging
+trait, and `gdb-remote` inside `fission-dynamic`.
 
-## Open decisions for the owner
+## Decisions by the owner
 
-1. **One executable or two?** Recommended: one. `fission_cli` starts a second
-   copy of itself as the provider (approach C below).
-2. **Commit to all three phases now?** Phase 1 alone takes the OS code out of
-   the core library and can be a stopping point. Recommended: accept all
-   three, and re-check the cost after Phase 1.
+1. **One executable.** `fission_cli` starts a second copy of itself as the
+   provider (approach C below).
+2. **All three phases are accepted.** The cost is re-checked after Phase 1,
+   which can also be a stopping point.
 
 ## Title
 
@@ -109,7 +108,7 @@ stable API, and every protocol addition would need two coordinated changes.
 | B | Ship a second executable as the provider | A real plugin; the CLI no longer compiles OS code | A second file in every release channel, which the bare binary asset cannot carry; macOS users sign a different file; version skew; discovery that RFC 0001 forbids |
 | C | The provider is `fission_cli` started again with a hidden subcommand | A process boundary and `debug/1` with no packaging, signing, discovery or skew changes; the same crate can later build a standalone binary | The CLI still compiles the OS code, so its size and build time do not improve |
 
-**Chosen (pending decision 1): C, reached through A.** A is Phase 1. B's only
+**Chosen: C, reached through A.** A is Phase 1. B's only
 extra gain over C is CLI build time and about 2% of size, which does not pay
 for a second file in every channel.
 
