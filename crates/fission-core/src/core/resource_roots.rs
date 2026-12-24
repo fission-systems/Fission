@@ -134,7 +134,7 @@ pub fn signatures_base_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
         return Some(nested);
     }
     // Tolerate layouts where the bundle root already points at the signatures tree.
-    if bundle_root.join("typeinfo").is_dir() || bundle_root.join("die").is_dir() {
+    if bundle_root.join("typeinfo").is_dir() {
         return Some(bundle_root.to_path_buf());
     }
     None
@@ -534,12 +534,8 @@ pub struct ResourceAvailability {
     pub functions_present: bool,
     pub types_dir: Option<String>,
     pub types_present: bool,
-    pub die_dir: Option<String>,
-    pub die_corpus_present: bool,
     pub patterns_dir: Option<String>,
     pub patterns_present: bool,
-    pub die_pe_signatures_json: Option<String>,
-    pub die_pe_json_present: bool,
     pub win_api_pipe_text: Option<String>,
     pub win_api_pipe_text_present: bool,
     pub generic_clib_pipe_text: Option<String>,
@@ -625,12 +621,6 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
             .map(|p| path_display(&p))
             .or_else(|| provider.signature_file(rel).map(|f| f.describe()))
     };
-    let die_pe = either(cfg.get_die_signatures_path(), "die/pe_signatures.json");
-    let die_corpus_present = cfg.die_dir.as_ref().is_some_and(|p| p.exists())
-        || die_pe.is_some()
-        || provider
-            .signature_file("die/detect-it-easy/die_signatures.fpk")
-            .is_some();
     let win_api = either(
         cfg.get_win_api_signatures_path(),
         "typeinfo/win32/win_api_signatures.fpk",
@@ -663,12 +653,8 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         functions_present: cfg.functions_dir.as_ref().is_some_and(|p| p.exists()),
         types_dir: cfg.types_dir.as_ref().map(path_display),
         types_present: cfg.types_dir.as_ref().is_some_and(|p| p.exists()),
-        die_dir: cfg.die_dir.as_ref().map(path_display),
-        die_corpus_present,
         patterns_present: patterns_dir.is_some(),
         patterns_dir,
-        die_pe_json_present: die_pe.is_some(),
-        die_pe_signatures_json: die_pe,
         win_api_pipe_text_present: win_api.is_some(),
         win_api_pipe_text: win_api,
         generic_clib_pipe_text_present: clib.is_some(),
@@ -948,7 +934,7 @@ mod resource_bundle_tests {
         let cwd = fission_util::tempdir::tempdir().unwrap();
         let legacy = legacy_workspace_signatures_dir(cwd.path());
         let direct = cwd.path().join("signatures");
-        for kind in ["die", "patterns", "typeinfo/win32"] {
+        for kind in ["patterns", "typeinfo/win32"] {
             fs::create_dir_all(legacy.join(kind)).unwrap();
         }
         // Pattern files planted where the old search lists looked.
@@ -957,7 +943,6 @@ mod resource_bundle_tests {
             fs::create_dir_all(&dir).unwrap();
             touch(&dir, &["ARM_LE_patterns.xml"]);
         }
-        touch(&legacy.join("die"), &["pe_signatures.json"]);
         touch(&legacy.join("typeinfo/win32"), &["windows_vs12_64.gdt"]);
 
         let previous = std::env::current_dir().unwrap();
@@ -982,9 +967,7 @@ mod resource_bundle_tests {
             ),
             "a bundle without patterns falls back to the binary, not the cwd: {pattern:?}"
         );
-        assert_eq!(cfg.die_dir, None);
         assert_eq!(cfg.patterns_dir, None);
-        assert_eq!(cfg.get_die_signatures_path(), None);
     }
 
     #[test]

@@ -43,7 +43,7 @@ libc = "0.2"
 # Worker supervision on Windows: kill-on-close Job Object for the worker tree
 # (already in the lockfile via fission-cli; no new crate).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",

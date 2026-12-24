@@ -40,9 +40,7 @@ const SHIPPED: &[Setting] = &[
     ("ordinals.fpk", Class::Content, P0, ORDINALS_BLOCK, false),
     ("go.fn.fpk", Class::Content, P0, BLOCK, true),
     ("go.ty.fpk", Class::Content, P0, BLOCK, true),
-    // zlib. `die_signatures` holds JSON records but is packed as pipe text
-    // (kind 1), keyed by everything before the first `|`.
-    ("die_signatures.fpk", Class::Bytes, P0, BLOCK, false),
+    // zlib
     (
         "generic_clib_64_signatures.fpk",
         Class::Bytes,
@@ -143,7 +141,6 @@ fn embedded_pack(name: &str) -> (&'static str, &'static [u8]) {
 #[test]
 fn text_pack_reproduces_the_shipped_pipe_text_packs() {
     for name in [
-        "die_signatures.fpk",
         "generic_clib_64_signatures.fpk",
         "generic_clib_signatures.fpk",
         "mac_osx_signatures.fpk",

@@ -37,8 +37,6 @@ pub struct PathsConfig {
     pub workspace_root: String,
     /// Override for the GDT resource directory.
     pub gdt_dir: String,
-    /// Override for the DIE resource directory.
-    pub die_dir: String,
     /// Override for the function-start patterns directory.
     pub patterns_dir: String,
 }

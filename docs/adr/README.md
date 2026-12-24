@@ -7,7 +7,7 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0001](0001-cli-first-external-surface.md) | CLI-first external surface |
 | [0002](0002-fission-pcode-canonical-semantics.md) | `fission-pcode` owns canonical semantics |
 | [0003](0003-fail-closed-loader-policy.md) | Fail-closed loader policy |
-| [0004](0004-die-as-detector-resource.md) | DIE as detector resource, not semantic oracle |
+| [0004](0004-die-as-detector-resource.md) | DIE as detector resource, not semantic oracle (superseded: DIE removed) |
 | [0005](0005-ghidra-reference-boundary.md) | Ghidra reference boundary / shipped semantics |
 | [0006](0006-decompiler-quality-change-gate.md) | Decompiler quality change gate |
 | [0007](0007-ai-overfit-and-validation-firewall.md) | AI overfit and validation firewall |
