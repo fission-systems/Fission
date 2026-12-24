@@ -1,0 +1,2574 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-20-fcs-selection-on-ties/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Decompiler Change Proposal: FCS selection on ties - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#decompiler-change-proposal-fcs-selection-on-ties" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Decompiler Change Proposal: FCS selection on ties
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#0-the-change-in-one-paragraph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0. The change in one paragraph
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#1-baseline-row-anchor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Baseline Row Anchor
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-owner-proof" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Owner Proof
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-generality-invariant-proof" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Generality / Invariant Proof
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-risk-and-ownership-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Risk And Ownership Check
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-validation-matrix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Validation Matrix
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-ai-review-prompt-firewall" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. AI Review / Prompt Firewall
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-review-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Review Notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-what-this-proposal-does-not-decide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. What this proposal does not decide
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-stage-1-result-research-flag-fission_fcs_ties-measured-2026-12-21" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Stage 1 result (research flag FISSION_FCS_TIES, measured 2026-12-21)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-whole-m1-corpus-measured-2026-12-21-github-runners" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. Whole M1 corpus (measured 2026-12-21, GitHub runners)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-forced-fcs-on-the-whole-m1-corpus-measured-2026-12-22" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. Forced FCS on the whole M1 corpus (measured 2026-12-22)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="11. Forced FCS on the whole M1 corpus (measured 2026-12-22)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CPU
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="decompiler-change-proposal-fcs-selection-on-ties">Decompiler Change Proposal: FCS selection on ties<a class="headerlink" href="#decompiler-change-proposal-fcs-selection-on-ties" title="Permanent link">&para;</a></h1>
+<p>Status: <strong>proposal; stage 1 (the research flag) is implemented and measured, and its
+stop gate fired (section 9).</strong> No production selection change is written until the
+owner approves it and its prerequisites (section 4) are met. Follows
+<code>docs/templates/DECOMPILER_CHANGE_PROPOSAL.md</code> (ADR 0006). The experiment it
+belongs to is <code>docs/proposals/2026-12-19-fcs-p0a-formal-spec.md</code> (section 12,
+item 15).</p>
+<p><strong>What is in <code>main</code>:</strong> the research flag <code>FISSION_FCS_TIES</code>. The
+<code>fission-midend-normalize</code> changes of section 9's later update, their three
+proposals (<code>2026-12-21-return-type-arm-order.md</code>,
+<code>2026-12-21-return-var-reaching-type.md</code>,
+<code>2026-12-21-extended-int-not-address-root.md</code>) and the <code>structuring_arm</code> sweep
+input used in sections 10 and 11 are <strong>not merged</strong>: they are in PR #2689. So
+in <code>main</code> the order dependences of section 4 are still open.</p>
+<h2 id="0-the-change-in-one-paragraph">0. The change in one paragraph<a class="headerlink" href="#0-the-change-in-one-paragraph" title="Permanent link">&para;</a></h2>
+<p>The owner's end goal is that FCS replaces the existing structuring. Today FCS
+is offered only as one more alternative driver in
+<code>try_alternative_structurings</code>, and an alternative wins only if
+<code>StructuringQuality::improves_on_axis</code> says it removes gotos
+(<code>self.gotos &lt; baseline.gotos</code>, <code>structuring_quality.rs</code>). A function the
+baseline already structures without a goto can therefore never be taken by any
+alternative driver. The proposal is to let FCS (and only FCS, and only behind
+<code>FISSION_FCS=1</code>, default off) win when its body is <strong>no worse than the
+baseline on every axis</strong> the quality function already measures (a tie), in
+addition to winning when it strictly improves. It changes <strong>which body is
+selected</strong>, not what FCS emits.</p>
+<h2 id="1-baseline-row-anchor">1. Baseline Row Anchor<a class="headerlink" href="#1-baseline-row-anchor" title="Permanent link">&para;</a></h2>
+<p>There is no single row: the symptom is a population one, so the anchors are
+counts, each from a run recorded in RFC section 12 item 15.</p>
+<ul>
+<li>Binary / corpus: 12 x86-64 binaries of the pinned FreshBench M1 sample set
+  (13,224 functions; dataset revision
+  <code>15b6f2c52c379cf9361f22edaa75886602e5e1ff</code>), and the pinned M1 sample set
+  L2 (910 rows, 48 builds, 4 ISAs).</li>
+<li>Command: <code>FISSION_FCS=1 FISSION_PREVIEW_DIAG=1
+  FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 fission_cli verify &lt;binary&gt; --all
+  --tier concrete --runs 1</code> (decline census); <code>freshbench sample run ... --tool
+  fission</code> per arm (sample); <code>fission_cli verify --all --tier ground-truth
+  --runs 32</code> (semantics).</li>
+<li>Current output summary:</li>
+<li>FCS was asked on 6,897 functions. <strong>1,829 (26.5%) were rejected by the
+    quality function; 1,781 of those with <code>worse on []</code></strong> (no axis worse, none
+    better: a tie the baseline wins). The rest were declined by FCS's own
+    admission (switch/indirect 23.4%, value-carrying shared <code>return</code> 20.0%,
+    loops 20.0%, size 5.4%, budget 4.2%, virtual/irreducible 0.5%).</li>
+<li>As a candidate (<code>FISSION_FCS=1</code>) FCS was selected on <strong>0 of 910</strong> sample
+    rows; the 910 outputs equal the control byte for byte.</li>
+<li>Forced (<code>FORCE=FCS</code>: its body is taken whenever it emits) it changed 77 of
+    910 outputs (-57 total GED of 59,565, 5 rows regressed, 8 improved, 3
+    uncertain, 888 unchanged); 2 of the 5 regressions lost a <code>switch</code>.</li>
+<li>Semantic cases passed / total: forced FCS on the 12 binaries,
+  <code>verify --tier ground-truth --runs 32</code>, 13,224 functions: 15 verdicts changed
+  against the control; <strong>3 <code>equivalent</code> -&gt; <code>diverged</code></strong>, each also diverging
+  under a forced existing driver (DREAM) and <code>equivalent</code> under forced
+  match-fold, so the cause is downstream of structuring (section 4). The other
+  12 changes are not claimed as improvements (7 <code>diverged</code> -&gt; <code>inconclusive</code>,
+  2 -&gt; <code>suspect</code>, 1 -&gt; <code>unsupported</code>, 1 -&gt; <code>equivalent</code>, 1 <code>inconclusive</code> -&gt;
+  <code>equivalent</code>). The control itself reports many <code>diverged</code> (134 of 393 in one
+  binary).</li>
+<li>Failure category: selection, not emission. FCS emits a checked body on 26.5%
+  of the functions it is asked about and the selection function discards it
+  because nothing improves, not because anything is worse.</li>
+<li>Relevant observations: the forced differences are shape differences
+  (condition polarity, <code>else</code> versus a trailing <code>return</code>, a lost <code>switch</code>,
+  variable naming by definition order); where <code>verify</code> could decide (two
+  x86-64 functions) both arms are <code>Equivalent</code> 64/64. A tie-break among
+  equal-cost certificates was tried to explain the polarity and refuted (0 of
+  1,200 random CFGs). <strong>No readability or similarity claim is made or implied.</strong></li>
+</ul>
+<h2 id="2-owner-proof">2. Owner Proof<a class="headerlink" href="#2-owner-proof" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[x] Structuring: selection among drivers lives in
+      <code>try_alternative_structurings</code>
+      (<code>crates/fission-pcode/src/midend/pass/structuring.rs</code>) and the quality
+      predicate in <code>crates/fission-midend-structuring/src/structuring_quality.rs</code>.</li>
+<li>[ ] SLEIGH/raw p-code</li>
+<li>[ ] Builder/materialize</li>
+<li>[ ] Normalize (the prerequisites in section 4 live here)</li>
+<li>[ ] Type/data recovery</li>
+<li>[ ] Printer</li>
+<li>[ ] Benchmark/automation</li>
+</ul>
+<p>Evidence:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>structuring_quality.rs  improves_on_axis (Jumps axis):
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    self.gotos &lt; baseline.gotos &amp;&amp; switches &gt;= &amp;&amp; empty_if_shells &lt;= &amp;&amp; ...
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>-&gt; an alternative with equal gotos is never an "improvement".
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>[DIAG] FCS rejected: gotos N -&gt; N, guards N -&gt; N max N -&gt; N, worse on []      1,781
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>[DIAG] FCS rejected: ... worse on a non-empty list (45 name switches)           48
+</span></code></pre></div>
+<h2 id="3-generality-invariant-proof">3. Generality / Invariant Proof<a class="headerlink" href="#3-generality-invariant-proof" title="Permanent link">&para;</a></h2>
+<p>Generalized rule:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>Selection among structuring bodies is a function of the bodies' measured
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>quality (gotos, switches, empty-if shells, nesting depth, guard size, statement
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>count) and of nothing else. FCS's body may be selected when it is not worse than
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>the baseline's on every one of those axes ("a tie"), provided its post-layout
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>goto count is not higher. The rule names no function, address, binary or ISA.
+</span></code></pre></div>
+<p>Why "tie" is the condition and why it is not "better":</p>
+<ul>
+<li>It is the weakest condition under which replacing the baseline cannot lower
+  any measured axis. It does <strong>not</strong> claim the output reads better. The reason
+  to prefer FCS on a tie is structural, not aesthetic: FCS's body comes with a
+  certificate checked by an independent checker and an optimum under a stated
+  cost <code>(G, D, A, h)</code> (RFC sections 3-7), while the baseline is a heuristic
+  cascade. A tie is the case where that guarantee is free.</li>
+<li>The test "state why the output is better without mentioning the metric"
+  <strong>cannot be passed for a tie</strong> and this proposal does not try to. If the owner
+  requires an output-quality reason, this proposal should be rejected.</li>
+</ul>
+<p>ISA-agnostic check (<a href="../../adr/0009-isa-agnostic-semantic-rules/">ADR 0009</a>):</p>
+<ul>
+<li>[x] Production condition is not gated on a calling convention / ISA enum.</li>
+<li>[x] ISA-specific data lives where it already does; the rule reads only the
+      quality record.</li>
+<li>[x] Synthetic test states the CFG shape (a goto-free diamond the baseline
+      already structures) without a compiler tuple or function name.</li>
+</ul>
+<p>Comparable coverage:</p>
+<ul>
+<li>Similar shape 1: the 1,781 <code>worse on []</code> rejections across 12 binaries (9
+  projects, both gcc and clang builds; all x86-64).</li>
+<li>Similar shape 2: on the sample set the forced arm changed 77 rows in all four
+  ISAs (x86-64 17, i686 20, aarch64 16, armv7 24); how many of them are ties
+  versus strict changes is <strong>not measured</strong>.</li>
+<li>Synthetic invariant test: a goto-free two-way diamond; the baseline and FCS
+  emit different but equal-quality bodies; the selection takes FCS on the tie
+  and the baseline when FCS is worse on any axis (a <code>switch</code> lost; deeper
+  nesting). The test must fail with the tie rule removed.</li>
+</ul>
+<h2 id="4-risk-and-ownership-check">4. Risk And Ownership Check<a class="headerlink" href="#4-risk-and-ownership-check" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Existing pass/owner that might already own this behavior: the selection in
+  <code>try_alternative_structurings</code> and <code>improves_on_axis</code>. Extending it is
+  sufficient; no new pass, no new metric.</li>
+<li>Shared analysis/substrate candidate: [x] None; owner-local rule is
+  justified (it reads the existing quality record).</li>
+<li>Possible interaction: taking a tie changes the printed code of every function
+  FCS emits on. Downstream order-dependent passes then see a different arm
+  order. <strong>Measured consequences in the forced arm, which this change would
+  expose on ties:</strong></li>
+<li>Return-type recovery in <code>fission-midend-normalize</code>
+    (<code>types/type_infer/return_type.rs</code>) depends on return order in two
+    different places, each in one of the two functions: <code>rederive_return_type</code>
+    falls back to the first textual candidate (<code>i32</code> -&gt; <code>u64</code>), and a returned
+    variable is typed by its textually first definition, which changes the
+    candidate set and lets a later pass lift <code>u8</code> to <code>i32</code>. Both change
+    <code>hir.return_type</code> and with it <code>verify</code> (<code>equivalent</code> -&gt; <code>diverged</code>).
+    Corrected 2026-12-21; measured in
+    <code>docs/proposals/2026-12-21-return-type-arm-order.md</code>.</li>
+<li>A <code>(int)</code> cast of a 32-bit register read is dropped after FCS's lowering in
+    one function (<code>equivalent</code> -&gt; <code>diverged</code>; the dropping pass is not
+    identified).</li>
+<li>Variable names follow the order definitions are first seen.</li>
+<li><strong>Prerequisites (blocking).</strong> Taking ties before the first two are fixed at
+  their owner adds <code>diverged</code> results (3 of 13,224 in the forced run, the
+  forced run being a superset of the ties). They need their own proposals under
+  ADR 0006 in <code>fission-midend-normalize</code>; this one does not touch them (the
+  return-type one is <code>2026-12-21-return-type-arm-order.md</code>; it covers one of
+  its two order dependences). Until
+  they land, the rule can be measured behind a research flag but not shipped.</li>
+<li>New or changed owner-to-owner dependency: [x] None.</li>
+<li>Telemetry impact: the existing <code>[DIAG] FCS ...</code> lines; no new counter.</li>
+<li>Known cases that must not change: every function FCS declines or is worse
+  on; every run without <code>FISSION_FCS=1</code> (default output byte-identical).</li>
+</ul>
+<h2 id="5-validation-matrix">5. Validation Matrix<a class="headerlink" href="#5-validation-matrix" title="Permanent link">&para;</a></h2>
+<p>Stages, each a stop gate:</p>
+<ol>
+<li><strong>Measure before any production selection change</strong> (research flag only,
+   default off, no behaviour without it): add <code>FISSION_FCS_TIES=1</code> beside
+   <code>FISSION_FCS</code>, run the three sample arms (control, candidate with ties,
+   forced) and report how many ties exist per ISA and what moves. Stop if the
+   tie arm regresses any <code>verify</code> verdict that the control has <code>equivalent</code>.</li>
+<li><strong>Prerequisites</strong> (section 4) land under their own proposals.</li>
+<li>
+<p><strong>Ship behind the flag</strong> only after 1 and 2; whether it ever becomes default
+   is a separate owner decision and needs the whole M1 corpus, not a slice.</p>
+</li>
+<li>
+<p>[ ] Targeted invariant test:</p>
+</li>
+<li>Command: <code>cargo test -p fission-midend-structuring</code> and
+    <code>cargo test -p fission-pcode --lib structuring</code></li>
+<li>Expected signal: the synthetic diamond test in section 3 passes with the
+    tie rule and fails with it removed; the default-off test still shows no
+    change without the flag.</li>
+<li>[ ] Crate-level gate:</li>
+<li>Command: <code>cargo nextest run -p fission-pcode</code> and the touched
+    <code>fission-midend-*</code> crate (nextest is not installed in the authoring
+    container, so <code>cargo test</code> stands in there)</li>
+<li>Expected signal: green.</li>
+<li>[ ] Focused benchmark row: none. A row-level improvement is <strong>not</strong> expected
+      and is not the acceptance criterion.</li>
+<li>[ ] Smoke or automation sample:</li>
+<li>Command: <code>freshbench sample run</code> on the L2 sample, per arm, then
+    <code>freshbench sample diff</code> against the control.</li>
+<li>Expected signal: go/stop only. Output hashes first, then GED, perfect
+    count and failures; <strong>no improvement is claimed from this sample.</strong></li>
+<li>[ ] Correctness:</li>
+<li>Command: <code>fission_cli verify --all --tier ground-truth --runs 32</code> on the
+    same 12 binaries, control versus the tie arm.</li>
+<li>Expected signal: no <code>equivalent</code> -&gt; <code>diverged</code>/<code>inconclusive</code>. A negative
+    control (swap the emitted arms) must still make <code>verify</code> report <code>diverged</code>.</li>
+<li>[ ] Boundary audit: not applicable (no new pass/helper/dependency).</li>
+</ol>
+<h2 id="6-ai-review-prompt-firewall">6. AI Review / Prompt Firewall<a class="headerlink" href="#6-ai-review-prompt-firewall" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Was an AI model asked for implementation advice?</li>
+<li>[x] No (this proposal was written by the same agent that ran the
+        measurements; no other model was consulted)</li>
+<li>Redaction: nothing was sent to an outside model. The anchors above are
+  corpus-level counts, not row ids; the two quoted source-level facts name
+  files and symbols of this repository only.</li>
+<li>Ghidra guidance confirmed:</li>
+<li>[x] No Ghidra output was used as a reference for any result here.</li>
+<li>Unseen or synthetic validation evidence:</li>
+<li>Patch validation pool: none yet (stage 1 produces it).</li>
+<li>Synthetic invariant test: section 3, not yet written.</li>
+</ul>
+<h2 id="7-review-notes">7. Review Notes<a class="headerlink" href="#7-review-notes" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Production code contains no hardcoded binary/function/address/corpus guards:</li>
+<li>[x] Confirmed (none exists; none is proposed)</li>
+<li>The change does not claim semantic improvement from dashboard or
+  benchmark-only edits:</li>
+<li>[x] Confirmed. It claims none.</li>
+<li>Any new metric/pass/helper does not duplicate an existing owner:</li>
+<li>[x] Confirmed (no new metric).</li>
+</ul>
+<h2 id="8-what-this-proposal-does-not-decide">8. What this proposal does not decide<a class="headerlink" href="#8-what-this-proposal-does-not-decide" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Whether FCS's output reads better than the baseline's. Not measured, not claimed.</li>
+<li>Coverage (loops, <code>switch</code>, value-carrying shared <code>return</code>: together 63% of
+  the 6,897 functions FCS was asked about). That is the other half of replacement and a separate proposal.</li>
+<li>Anything about the whole M1 corpus (285,875 rows), which a similarity claim
+  needs and which has not been run.</li>
+</ul>
+<h2 id="9-stage-1-result-research-flag-fission_fcs_ties-measured-2026-12-21">9. Stage 1 result (research flag <code>FISSION_FCS_TIES</code>, measured 2026-12-21)<a class="headerlink" href="#9-stage-1-result-research-flag-fission_fcs_ties-measured-2026-12-21" title="Permanent link">&para;</a></h2>
+<p><code>FISSION_FCS=1 FISSION_FCS_TIES=1</code> (both default off) lets FCS's body win when
+<code>StructuringQuality::ties_without_regression</code> holds (equal gotos, no axis
+worse). Same <code>fission_cli</code> build for every arm (quick-release at <code>d9b11c71</code>);
+the control is <code>FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1</code> alone.</p>
+<ul>
+<li><strong>Default off, checked:</strong> with <code>FISSION_FCS=1</code> and no <code>FISSION_FCS_TIES</code>, all
+  910 sample rows equal the control byte for byte.</li>
+<li><strong>Sample set (L2, 910 rows; go/stop evidence only):</strong> output changed on 57
+  rows (6.3%; x86-64 12, i686 12, aarch64 16, armv7 17; 41 of them with no
+  metric moving). Total GED over the 904 rows scored in both went
+  59,519 -&gt; 59,508 (-11), perfect 183 -&gt; 183, types-perfect 277 -&gt; 278. <code>ged</code>:
+  2 regressed, 3 improved, 1 uncertain, 898 unchanged; <code>status.strict</code> and
+  <code>status.recompile</code>: 0 moved. No <code>switch</code> is lost (a tie cannot lose one).
+  The two regressions: one is among the five forced-arm regressions already
+  recorded (a lost early <code>return</code>), the other is a third function.
+  This is noise-level. No improvement is claimed.</li>
+<li><strong>Correctness (the gate):</strong> <code>verify --all --tier ground-truth --runs 32</code>, 12
+  binaries, 13,224 functions, control against the tie arm. FCS was admitted on
+  a tie on 1,163 functions. Verdicts changed on <strong>10</strong>:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>change</th>
+<th style="text-align: right;">count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>equivalent</code> -&gt; <code>diverged</code></td>
+<td style="text-align: right;"><strong>2</strong></td>
+</tr>
+<tr>
+<td><code>diverged</code> -&gt; <code>inconclusive</code></td>
+<td style="text-align: right;">6</td>
+</tr>
+<tr>
+<td><code>diverged</code> -&gt; <code>suspect</code></td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>diverged</code> -&gt; <code>equivalent</code></td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The stop gate of section 5 ("stop if the tie arm regresses a verdict the
+  control has <code>equivalent</code>") fired.</strong> The two functions are the same two that
+  diverge in the forced arm (a 32-bit-returning function in a TinyPKI build, and
+  a byte-returning one in a gcc-O1 fceumm build), whose cause was measured
+  there: for one, <code>rederive_return_type</code> takes the first textual return
+  candidate; for the other, a returned variable is typed by its first
+  definition (see section 4). Both were re-measured in the tie arm on
+  2026-12-21 (candidate lists printed); <code>verify</code> was not repeated. The third
+  forced-arm regression (a dropped <code>(int)</code> cast) did not appear. The
+  eight <code>diverged</code> -&gt; other changes are not claimed as improvements (the
+  control reports many <code>diverged</code>; one of them also changed recovered struct
+  types in the forced arm).
+- <strong>Conclusion for the proposal:</strong> taking ties <strong>cannot ship</strong> while
+  return-type recovery depends on arm order (prerequisite 1, section 4). That
+  prerequisite has its own ADR 0006 proposal in <code>fission-midend-normalize</code>
+  (<code>2026-12-21-return-type-arm-order.md</code>), which fixes only the fallback; the
+  second dependence stays open.
+  Section 5 stage 2 is therefore the next step, not a further FCS change.
+- <strong>Update 2026-12-21 (later, on the branch of PR #2689; not merged):</strong> all
+  three were addressed in
+  <code>fission-midend-normalize</code>, each by its own ADR 0006 proposal: the
+  fallback (<code>2026-12-21-return-type-arm-order.md</code>), the first-definition
+  reading (<code>2026-12-21-return-var-reaching-type.md</code>) and the dropped <code>(int)</code>
+  cast (<code>2026-12-21-extended-int-not-address-root.md</code>). On the same 12
+  binaries (<code>--runs 32</code>): the tie arm against the control, 719 functions
+  whose output differs, has no <code>equivalent</code> -&gt; <code>diverged</code>; the forced FCS
+  arm, 1,260 functions, has none either (it had 3). Not run: the sample set
+  and the whole M1 corpus for either arm, so the "cannot ship" above now
+  waits on that measurement, not on a known regression.
+- <strong>Not shown:</strong> whether the 1,163 tie admissions are mostly identical bodies
+  (the count includes any), per-ISA tie counts on the whole corpus, and
+  anything on the whole M1 corpus.</p>
+<h2 id="10-whole-m1-corpus-measured-2026-12-21-github-runners">10. Whole M1 corpus (measured 2026-12-21, GitHub runners)<a class="headerlink" href="#10-whole-m1-corpus-measured-2026-12-21-github-runners" title="Permanent link">&para;</a></h2>
+<p>Three dispatches of <code>freshbench-sweep.yml</code> on this branch at <code>21c0db30</code>
+(285,875 rows, 48 builds, 4 ISAs, the pinned scorer), one per arm
+(<code>structuring_arm</code> input): <code>default</code> run 50919237573, <code>fcs-ties</code> run
+50919242043, and a third meant as the forced arm, run 50919246477. That third
+run set <code>FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS</code> without
+<code>FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1</code>, and a forced driver is ignored
+without the oracle (<code>forced_driver_from</code>), so it measured <strong>FCS offered as a
+candidate</strong>, not forced; it is reported as that. The arm was fixed in
+<code>2f3f04ff</code>; the forced arm and its oracle control are a later run.</p>
+<p>The per-row result files could not be fetched into the session that wrote
+this (the artifact host is outside its network allowance), so the numbers
+below are the per-build totals each run's report job printed, subtracted
+build by build. That gives totals, not a count of changed outputs.</p>
+<table>
+<thead>
+<tr>
+<th>arm against <code>default</code></th>
+<th style="text-align: right;">perfect</th>
+<th style="text-align: right;">total distance</th>
+<th style="text-align: right;">types perfect</th>
+<th style="text-align: right;">scored</th>
+<th style="text-align: right;">failed calls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>default</code> (absolute)</td>
+<td style="text-align: right;">110,126</td>
+<td style="text-align: right;">8,568,059</td>
+<td style="text-align: right;">94,668</td>
+<td style="text-align: right;">285,683</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>fcs-ties</code></td>
+<td style="text-align: right;">+2</td>
+<td style="text-align: right;">-39</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>FCS as candidate</td>
+<td style="text-align: right;">-1</td>
+<td style="text-align: right;">-8</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Tie arm by ISA:</strong> x86-64 +3 perfect, -31 distance (clang-O0 +3 perfect,
+  -10; gcc-O2 -10; gcc-O3 -10); i686 -1 perfect, 0 distance (i686-clang-O3
+  -1 perfect, +5; i686-gcc-O1 +4; others -1 to -4); aarch64 -3; armv7 -5.
+  17 of 48 builds changed at all. Against the same Dec 17 main baseline the
+  tie run changed 46 more outputs than <code>default</code> did (156,453 against
+  156,407); that is a difference of two counts, not a count of the rows the
+  arms differ on.</li>
+<li><strong>Candidate arm:</strong> 9 builds changed, -18 distance on x86-64, +6 on i686
+  (one perfect lost on i686-clang-O3), +4 on armv7. The sample set had shown
+  0 of 910 rows selected; the whole corpus has a few.</li>
+<li><strong>Scale:</strong> both are about 0.0005% of the total distance, and 2 perfect rows
+  of 110,126. Not a quality claim either way; an earlier review of forced
+  output found most such changes to be shape and naming, not readability.</li>
+<li><strong>Correctness</strong> is not decided here: <code>verify</code> on the 12 x86-64 binaries
+  (section 9 and the later update) had no <code>equivalent</code> -&gt; <code>diverged</code> in the
+  tie arm.</li>
+<li><strong>Run-to-run noise:</strong> a repeat of <code>default</code> (run 50925953343) compared row by
+  row with run 50919237573 changed 1 output of 285,875 and no score.</li>
+<li><strong>Not shown:</strong> row-level changed-output counts for these two arms and per-row
+  identities.</li>
+</ul>
+<p>What this means for the proposal: the tie arm moves the whole corpus by
+very small amounts. Taking ties is not a lever for replacing the existing
+structuring. The forced arm (section 11) is the one that shows what FCS's
+bodies do where it has them, and the coverage proposal
+(<code>2026-12-21-fcs-coverage-extension.md</code>) is about where it has none.</p>
+<h2 id="11-forced-fcs-on-the-whole-m1-corpus-measured-2026-12-22">11. Forced FCS on the whole M1 corpus (measured 2026-12-22)<a class="headerlink" href="#11-forced-fcs-on-the-whole-m1-corpus-measured-2026-12-22" title="Permanent link">&para;</a></h2>
+<p><code>oracle</code> (run 50925940946: every existing driver asked, FCS off) is the
+control; <code>fcs-forced</code> (run 50932139336: the same, and FCS's body taken wherever
+it emits one) was compared with it row by row by the report job. Same
+<code>crates/</code> as section 10. All 48 builds are present: one shard first failed on
+Hugging Face rate limiting (HTTP 429 while downloading truth files, not FCS) and
+was re-run.</p>
+<table>
+<thead>
+<tr>
+<th>forced against <code>oracle</code></th>
+<th style="text-align: right;">changed outputs</th>
+<th style="text-align: right;">perfect gained</th>
+<th style="text-align: right;">perfect lost</th>
+<th style="text-align: right;">distance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>x86-64</td>
+<td style="text-align: right;">4,897</td>
+<td style="text-align: right;">273</td>
+<td style="text-align: right;">70</td>
+<td style="text-align: right;">-3,024</td>
+</tr>
+<tr>
+<td>i686</td>
+<td style="text-align: right;">5,217</td>
+<td style="text-align: right;">267</td>
+<td style="text-align: right;">63</td>
+<td style="text-align: right;">-2,770</td>
+</tr>
+<tr>
+<td>armv7</td>
+<td style="text-align: right;">7,256</td>
+<td style="text-align: right;">210</td>
+<td style="text-align: right;">93</td>
+<td style="text-align: right;">-5,755</td>
+</tr>
+<tr>
+<td>aarch64</td>
+<td style="text-align: right;">4,750</td>
+<td style="text-align: right;">154</td>
+<td style="text-align: right;">132</td>
+<td style="text-align: right;">-1,123</td>
+</tr>
+<tr>
+<td><strong>all</strong></td>
+<td style="text-align: right;"><strong>22,120</strong></td>
+<td style="text-align: right;"><strong>904</strong></td>
+<td style="text-align: right;"><strong>358</strong></td>
+<td style="text-align: right;"><strong>-12,672</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>44 of 48 builds have a lower distance; the four that do not are
+  aarch64-clang O1 (+37), O2 (+16), O2-noinline (+31) and Os (+45). Why is not
+  known.</li>
+<li><code>oracle</code> against <code>default</code>, row by row: 980 changed outputs, 58 perfect
+  gained, 83 lost, distance -1,421.</li>
+<li>Forced against the shipped <code>default</code> (per-build totals subtracted): perfect
+  110,126 -&gt; 110,647 (+521), distance 8,568,059 -&gt; 8,553,993 (-14,066,
+  -0.16%), types perfect +46.</li>
+<li><strong>Correctness</strong>, on the 12 x86-64 binaries only: 1,260 functions differ, no
+  <code>equivalent</code> -&gt; <code>diverged</code> (<code>verify --runs 32</code>). Other ISAs: not verified.</li>
+<li><strong>This is a similarity result, not a readability one.</strong> On those 1,260
+  functions: lines 37,081 -&gt; 35,611, <code>goto</code> 20 -&gt; 10, <code>return</code> 3,151 -&gt; 3,023,
+  and <strong><code>switch</code> 32 -&gt; 0</strong>: the control recovers a <code>switch</code> in 32 functions that
+  FCS, with none in its grammar, prints as nested <code>if</code>s. Of four diffs read,
+  one merged a duplicated <code>return -1</code> but printed a longer equivalent
+  expression, one dropped a temporary but put an <code>else</code> after a <code>return</code>, two
+  only swapped the arms of an <code>if</code>. How much of the distance is shape that GED
+  prices and a reader does not is not known.</li>
+</ul>
+<h3 id="cpu">CPU<a class="headerlink" href="#cpu" title="Permanent link">&para;</a></h3>
+<p>Forcing FCS does not measure FCS alone: the existing path and every other
+driver still run first. CPU summed from the shard logs (shared runners): two
+<code>default</code> runs 45,601 s and 48,182 s, <code>oracle</code> 47,789 s, forced 55,586 s.</p>
+<p>One machine, 4 x86-64 binaries (conserver, TinyPKI, apulse, razer gcc-O2),
+<code>decomp --all</code>, two repeats in opposite order, <code>quick-release</code> build:</p>
+<table>
+<thead>
+<tr>
+<th>configuration</th>
+<th style="text-align: right;">user CPU (s)</th>
+<th style="text-align: right;">summed <code>structuring_duration_ms</code> (s)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>default</code></td>
+<td style="text-align: right;">91.0 / 82.5</td>
+<td style="text-align: right;">28.1 / 25.9</td>
+</tr>
+<tr>
+<td>existing path only (other drivers off)</td>
+<td style="text-align: right;">80.8 / 78.9</td>
+<td style="text-align: right;">21.7 / 22.2</td>
+</tr>
+<tr>
+<td><code>oracle</code></td>
+<td style="text-align: right;">90.5 / 83.6</td>
+<td style="text-align: right;">29.4 / 25.2</td>
+</tr>
+<tr>
+<td><code>oracle</code> + forced FCS</td>
+<td style="text-align: right;">107.4 / 106.5</td>
+<td style="text-align: right;">47.4 / 47.2</td>
+</tr>
+<tr>
+<td>existing path + forced FCS</td>
+<td style="text-align: right;">102.4 / 99.8</td>
+<td style="text-align: right;">42.2 / 41.3</td>
+</tr>
+</tbody>
+</table>
+<p>The other drivers cost about 5 s of the 27 s spent structuring; adding FCS
+costs about 20 s, nearly as much as the existing path (22 s), and that while it
+declines loops, <code>switch</code> and value-carrying returns. So dropping the other
+drivers saves little by itself, and FCS as it stands would not be clearly
+faster as the only structurer. Not known: how the 20 s splits between planning
+and the candidate evaluation every driver pays (lower, normalize, measure).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

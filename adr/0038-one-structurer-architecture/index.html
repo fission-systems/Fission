@@ -1,0 +1,2511 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/adr/0038-one-structurer-architecture/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>ADR 0038: One structurer: the FCS architecture - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#adr-0038-one-structurer-the-fcs-architecture" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              ADR 0038: One structurer: the FCS architecture
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-has-landed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What has landed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Context
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decision
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Decision">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1-one-rule-everything-else-follows-from" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. One rule everything else follows from
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-five-stages-one-direction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Five stages, one direction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-several-searches-one-meaning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Several searches, one meaning
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#4-it-always-answers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. It always answers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#5-nothing-restructures-afterwards-accepted-by-the-owner-2026-12-22" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Nothing restructures afterwards (accepted by the owner 2026-12-22)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#roadmap-owner-2026-12-22" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Roadmap (owner, 2026-12-22)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#when-the-existing-drivers-go" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the existing drivers go
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-this-engine-does-not-decide-owner-2026-12-22" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What this engine does not decide (owner, 2026-12-22)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="adr-0038-one-structurer-the-fcs-architecture">ADR 0038: One structurer: the FCS architecture<a class="headerlink" href="#adr-0038-one-structurer-the-fcs-architecture" title="Permanent link">&para;</a></h1>
+<p><strong>Status:</strong> Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
+removal conditions and decision 5)<br />
+<strong>Last verified:</strong> 2026-12-24, against the change that lands the structurer
+behind <code>FISSION_FCS</code> on its own (see "What has landed" below)<br />
+<strong>Related:</strong> <a href="../0006-decompiler-quality-change-gate/">ADR 0006</a>,
+<a href="../0009-isa-agnostic-semantic-rules/">ADR 0009</a>,
+<a href="../0011-hir-presentation-contract/">ADR 0011</a>,
+<a href="../0021-dir-is-a-verification-tool/">ADR 0021</a>;
+<code>docs/proposals/2026-12-19-fcs-p0a-formal-spec.md</code> (the FCS rules),
+<code>docs/proposals/2026-12-21-fcs-coverage-extension.md</code> (the constructs in detail;
+the roadmap below sets the order)</p>
+<h2 id="what-has-landed">What has landed<a class="headerlink" href="#what-has-landed" title="Permanent link">&para;</a></h2>
+<p>The FCS module, its <code>StructuringHost</code> adapter, the <code>FISSION_FCS</code> hook (default
+off, default output unchanged), per-edge <code>return</code>, tail jumps, <code>switch</code>,
+decision 5 below, and the global-storage condition fold, applied only to a body
+FCS nested.</p>
+<p>FCS was built on the branch of PR #2689, which also carries repairs to the
+default path: in the host builder (edge copies, selects at a merge, carriers,
+stale reads, the whole-register per-edge return and two branch-condition and
+return reads) and in <code>fission-midend-normalize</code> (keeping simultaneously live
+variables apart, the global-storage condition fold on the default path, return
+types, extended integers as address roots). <strong>Those are not merged</strong>; they stay
+in #2689. The
+<code>verify</code> and FreshBench numbers in this ADR and in the FCS proposals were
+measured on that branch, with them, and are not results of the code in <code>main</code>.</p>
+<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
+<p>Control flow is structured today by several drivers (SESE, match-fold, DREAM
+variants, RegionIdentifier, SAILR). Each builds a body, the bodies are scored,
+and the best one is lowered a second time. Afterwards another layer
+(<code>finalize_post_layout_body</code>) rewrites the structure again. No single place
+decides the shape of the output.</p>
+<p>The owner's goal is one structurer of our own, better than what it replaces.
+FCS has the property we want to keep: it places every block once, and a checker
+that shares no code with the planner refuses anything else. It cannot be the
+only structurer in its present form. What was measured (twelve x86-64 binaries,
+<code>decomp --all</code>; 6,813 functions with more than one block reach structuring):</p>
+<table>
+<thead>
+<tr>
+<th>Fact</th>
+<th style="text-align: right;">Number</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Functions FCS can plan as one flat problem (no loop, at most 12 blocks)</td>
+<td style="text-align: right;">4,484 (66%)</td>
+</tr>
+<tr>
+<td>Functions with a loop</td>
+<td style="text-align: right;">1,711</td>
+</tr>
+<tr>
+<td>Loops / loops with more than one exit</td>
+<td style="text-align: right;">4,266 / 1,434</td>
+</tr>
+<tr>
+<td>Functions over 64 blocks (largest: 418)</td>
+<td style="text-align: right;">198</td>
+</tr>
+</tbody>
+</table>
+<p>The flat limit is not a constant to raise. The chart is a dense table over block
+sets, <code>2^n</code> entries, and 289 functions of 12 blocks or fewer already run out of
+the Exact budget. Adding loops and <code>switch</code> to a flat planner would leave every
+large function to a fallback, which is the arrangement we want to end.</p>
+<p>Splitting the function first changes the picture. Loops become one node each,
+innermost first; what remains is cut into single-entry pieces of at most 12
+nodes:</p>
+<table>
+<thead>
+<tr>
+<th>Every piece fits in 12 nodes</th>
+<th style="text-align: right;">Functions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>no splitting</td>
+<td style="text-align: right;">4,484 (66%)</td>
+</tr>
+<tr>
+<td>loops + pieces with at most one exit</td>
+<td style="text-align: right;">6,314 (93%)</td>
+</tr>
+<tr>
+<td>loops + pieces with several exits</td>
+<td style="text-align: right;">6,746 (99%)</td>
+</tr>
+<tr>
+<td>still too large</td>
+<td style="text-align: right;">67 (1%)</td>
+</tr>
+</tbody>
+</table>
+<p>This counts sizes in a script; no code was structured this way yet.</p>
+<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
+<h3 id="1-one-rule-everything-else-follows-from">1. One rule everything else follows from<a class="headerlink" href="#1-one-rule-everything-else-follows-from" title="Permanent link">&para;</a></h3>
+<p><strong>Every block is placed once, and every edge of the function's CFG is realized
+exactly once, in one of a closed list of ways:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Realization</th>
+<th>Printed as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Flow</td>
+<td>falling through, or being nested in an arm</td>
+</tr>
+<tr>
+<td>Jump</td>
+<td><code>goto</code></td>
+</tr>
+<tr>
+<td>Leave</td>
+<td>a <code>return</code> for that edge, or a tail jump</td>
+</tr>
+<tr>
+<td>Break / Continue</td>
+<td>leaving or repeating the innermost loop</td>
+</tr>
+<tr>
+<td>Case</td>
+<td>entering a <code>switch</code> arm</td>
+</tr>
+</tbody>
+</table>
+<p>A new construct is a new row: how the edge is printed, what it costs, and one
+checker clause. It is never a second planner or a special case after the fact.</p>
+<h3 id="2-five-stages-one-direction">2. Five stages, one direction<a class="headerlink" href="#2-five-stages-one-direction" title="Permanent link">&para;</a></h3>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>host CFG -&gt; View -&gt; Partition -&gt; Plan -&gt; Emit -&gt; Check -&gt; body
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Owns</th>
+<th>Does not do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>View</strong></td>
+<td>the abstract graph, and every question put to the host: terminators, bodies, the value each edge into a shared <code>return</code> carries, tail jumps, jump tables</td>
+<td>choose a shape</td>
+</tr>
+<tr>
+<td><strong>Partition</strong></td>
+<td>the region tree: loops, then single-entry pieces; the irreducible edges that must be jumps</td>
+<td>look at statements</td>
+</tr>
+<tr>
+<td><strong>Plan</strong></td>
+<td>the best form of one region, from the FCS rules</td>
+<td>know which function, loop or ISA it is in</td>
+</tr>
+<tr>
+<td><strong>Emit</strong></td>
+<td>statements from the certificate tree</td>
+<td>decide anything</td>
+</tr>
+<tr>
+<td><strong>Check</strong></td>
+<td>the whole function against the <em>original</em> CFG, by the rule in 1</td>
+<td>share code with the stages above</td>
+</tr>
+</tbody>
+</table>
+<p>Regions compose through the interface FCS candidates already have: an entry, one
+block that must come next, and the set of jumps still open. A planned region
+is one node of its parent with that interface. Lowering happens once, on one
+isolated fork, and commits only if Check accepts.</p>
+<h3 id="3-several-searches-one-meaning">3. Several searches, one meaning<a class="headerlink" href="#3-several-searches-one-meaning" title="Permanent link">&para;</a></h3>
+<p>How FCS looks for a form may differ from region to region. What a form means may
+not. Every strategy produces the same certificate grammar and goes through the
+same checker, so a new strategy needs no new verification:</p>
+<table>
+<thead>
+<tr>
+<th>Strategy</th>
+<th>Used for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Exact</td>
+<td>small regions: the best form there is</td>
+</tr>
+<tr>
+<td>Restricted</td>
+<td>medium regions: the best form within a chosen family</td>
+</tr>
+<tr>
+<td>Bounded</td>
+<td>large regions: the best found within a budget counted in rule applications, never in time</td>
+</tr>
+<tr>
+<td>Hierarchical</td>
+<td>a function split into regions, each planned by one of the above</td>
+</tr>
+<tr>
+<td>Certified fallback</td>
+<td>nothing better was found: every edge a jump, still with a certificate and still checked</td>
+</tr>
+</tbody>
+</table>
+<h3 id="4-it-always-answers">4. It always answers<a class="headerlink" href="#4-it-always-answers" title="Permanent link">&para;</a></h3>
+<p>FCS stops declining. An edge that has no better form is a <code>goto</code>, which is always
+legal:</p>
+<ul>
+<li>an irreducible edge is cut in Partition. The node splitting done today before
+  structuring copies blocks, so it does not run in front of FCS;</li>
+<li>a region over the limit is planned under a budget, at worst as all gotos;</li>
+<li>a jump with no resolved targets is a leaf that prints what the host says.</li>
+</ul>
+<p>The certified fallback is what makes this safe: it is not a second path but the
+worst certificate. If Check refuses a body, that is a bug in FCS and is reported
+as one; the user then gets the existing linear output.</p>
+<h3 id="5-nothing-restructures-afterwards-accepted-by-the-owner-2026-12-22">5. Nothing restructures afterwards (accepted by the owner 2026-12-22)<a class="headerlink" href="#5-nothing-restructures-afterwards-accepted-by-the-owner-2026-12-22" title="Permanent link">&para;</a></h3>
+<p><code>tail_dup</code>, <code>guard_invert</code>, <code>join_layout</code> and <code>sink_span</code> do not run on an FCS
+body. If one of them does something a reader wants, it becomes a rule or a cost
+in Plan, where the checker sees it.</p>
+<p>This is where the copies left in FCS output come from. On ten of the binaries
+(495 functions whose output FCS changes), turning only <code>tail_dup</code> off:</p>
+<table>
+<thead>
+<tr>
+<th>Repeats of an instruction already printed</th>
+<th style="text-align: right;">Default output</th>
+<th style="text-align: right;">FCS today</th>
+<th style="text-align: right;">FCS, <code>tail_dup</code> off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>calls</td>
+<td style="text-align: right;">55</td>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;"><strong>4</strong></td>
+</tr>
+<tr>
+<td>all lines</td>
+<td style="text-align: right;">875</td>
+<td style="text-align: right;">413</td>
+<td style="text-align: right;"><strong>257</strong></td>
+</tr>
+<tr>
+<td>gotos</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">7</td>
+</tr>
+</tbody>
+</table>
+<p>The other 257 lines are not traced. <code>tail_dup</code> buys three gotos with 26 copied
+calls here; which of the two is worth more belongs in one cost function, not in a
+pass that cannot see the alternative.</p>
+<p><strong>Implemented 2026-12-22</strong> as <code>BlockLayout::Decided</code>, which the structuring pass
+sets when an FCS body is the one committed. Removing jumps, labels and
+statements that do nothing still runs; the <code>else</code> around code that needs none is
+still unwrapped. Twelve x86-64 binaries, forced FCS, the four rewrites on against
+off: 655 functions differ, no <code>equivalent</code> -&gt; <code>diverged</code> (one <code>diverged</code> and one
+<code>inconclusive</code> became <code>equivalent</code>; 303 of the 655 are <code>unsupported</code> or <code>harness</code>
+and say nothing). Default output is byte-identical on all twelve.</p>
+<table>
+<thead>
+<tr>
+<th>On those 655 functions</th>
+<th style="text-align: right;">Rewrites on</th>
+<th style="text-align: right;">Rewrites off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>lines</td>
+<td style="text-align: right;">12,503</td>
+<td style="text-align: right;">11,163</td>
+</tr>
+<tr>
+<td>summed indentation</td>
+<td style="text-align: right;">8,376</td>
+<td style="text-align: right;">4,864</td>
+</tr>
+<tr>
+<td>calls printed</td>
+<td style="text-align: right;">2,754</td>
+<td style="text-align: right;">2,151</td>
+</tr>
+<tr>
+<td><code>return</code></td>
+<td style="text-align: right;">1,575</td>
+<td style="text-align: right;">847</td>
+</tr>
+<tr>
+<td><strong>gotos</strong></td>
+<td style="text-align: right;"><strong>8</strong></td>
+<td style="text-align: right;"><strong>122</strong></td>
+</tr>
+</tbody>
+</table>
+<p>The gotos are the price, in 87 functions: a tail that two unrelated arms share
+and that no nesting reaches. Copying a short one reads better than a jump in some
+of them. That choice is now visible to one engine and belongs in Plan's cost
+(P5). Counts, not a readability claim.</p>
+<h2 id="roadmap-owner-2026-12-22">Roadmap (owner, 2026-12-22)<a class="headerlink" href="#roadmap-owner-2026-12-22" title="Permanent link">&para;</a></h2>
+<p>Each step stays behind <code>FISSION_FCS</code>, changes no default output, and stops on any
+<code>equivalent</code> -&gt; <code>diverged</code> under <code>verify</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Goal</th>
+<th>Done when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P0</td>
+<td>the loop-free FCS that exists is stable</td>
+<td>the known failures have tests; no checker refusal on the twelve binaries</td>
+</tr>
+<tr>
+<td>P1 (<code>return</code> half landed; PHI half in #2689)</td>
+<td>per-edge <code>return</code> and PHI semantics</td>
+<td>an edge's value reaches the reader on that edge only; View is its own module</td>
+</tr>
+<tr>
+<td>P2 (done 2026-12-23)</td>
+<td><code>switch</code> and jump tables</td>
+<td>the Case row; no <code>switch</code> recovered today is lost</td>
+</tr>
+<tr>
+<td>P3</td>
+<td>loops, SCCs, irreducible CFGs</td>
+<td>Break and Continue; irreducible edges cut in Partition, no node splitting in front</td>
+</tr>
+<tr>
+<td>P4</td>
+<td>hierarchical search and a sparse chart</td>
+<td>no size limit; the dense <code>2^n</code> table is gone</td>
+</tr>
+<tr>
+<td>P5</td>
+<td>the cost function and output quality</td>
+<td>whole-M1 distance, copies and gotos below the existing engine</td>
+</tr>
+<tr>
+<td>P6</td>
+<td>the checker's soundness proved in Lean</td>
+<td>a theorem over the checker's specification, under <a href="../0034-formal-verification-of-core-algorithms/">ADR 0034</a></td>
+</tr>
+<tr>
+<td>P7</td>
+<td>the existing drivers removed</td>
+<td>the conditions below</td>
+</tr>
+</tbody>
+</table>
+<p>P3 needs one part of P4 early: a loop has to become one node of its parent, so
+the certificate learns to nest regions in P3. Searching over regions stays in P4.
+Recovering <code>while (c)</code>, <code>do</code> and <code>for</code> from <code>while (1)</code> stays in normalize.</p>
+<h2 id="when-the-existing-drivers-go">When the existing drivers go<a class="headerlink" href="#when-the-existing-drivers-go" title="Permanent link">&para;</a></h2>
+<p>Until then they are the comparison group for differential testing, not a
+destination for new work. All of these, on the whole M1 corpus unless stated:</p>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th>Condition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CFGs covered</td>
+<td>at least the existing engine's</td>
+</tr>
+<tr>
+<td>Semantic regressions</td>
+<td>no confirmed new one</td>
+</tr>
+<tr>
+<td>FreshBench distance (GED)</td>
+<td>below the existing engine</td>
+</tr>
+<tr>
+<td>Copied code and gotos</td>
+<td>both below the existing engine</td>
+</tr>
+<tr>
+<td>Structuring time</td>
+<td>at most today's total for structuring</td>
+</tr>
+<tr>
+<td>Runaway search</td>
+<td>bounded by a deterministic budget</td>
+</tr>
+<tr>
+<td>Verification</td>
+<td>every body taken has a certificate the checker accepted</td>
+</tr>
+</tbody>
+</table>
+<p>A similar distance alone is not a reason to replace anything: correctness, reach
+and speed have to hold together. Standing on 2026-12-22: only the budget and the
+verification rows hold. Distance is lower with FCS forced (-0.19%, with the
+existing engine still covering what FCS declines), copies and gotos are lower on
+the functions measured, reach and time are behind. On 2026-12-23, after P2,
+no <code>switch</code> of the default output is lost on the twelve binaries, but gotos are
+higher there (61 -&gt; 165 on the functions that differ), so that row no longer holds.</p>
+<h2 id="what-this-engine-does-not-decide-owner-2026-12-22">What this engine does not decide (owner, 2026-12-22)<a class="headerlink" href="#what-this-engine-does-not-decide-owner-2026-12-22" title="Permanent link">&para;</a></h2>
+<p>Three separate questions, and FCS answers one of them:</p>
+<table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Answered by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Is it correct?</td>
+<td><code>verify</code>, the checkers, proofs</td>
+</tr>
+<tr>
+<td>Is it well structured?</td>
+<td>FCS</td>
+</tr>
+<tr>
+<td>Is it at the level a person would write?</td>
+<td>types, idioms, data structures, library knowledge (FKB)</td>
+</tr>
+</tbody>
+</table>
+<p>Equivalence is a constraint on every candidate, not the thing to maximise. It
+cannot pick between <code>(x &lt;&lt; 3) + x</code>, <code>x * 9</code> and <code>count * sizeof(Record)</code>: all
+three pass. The same holds inside structuring: until P2, forced FCS turned 32 recovered
+<code>switch</code>es into nested <code>if</code>s, which <code>verify</code> cannot object to. So P2 repaired a
+loss, and the conditions above ask for quality and correctness separately.</p>
+<p>Choosing between correct candidates by level of abstraction belongs to a later
+layer, and it needs evidence: a form that claims more than the binary, its debug
+data or a matched library supports (a <code>Record</code> nobody identified) is not a better
+candidate but an invented fact. FCS's part is to leave that layer something to
+choose from, by offering forms with a cost instead of fixing one early.</p>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>One place decides structure, one checker covers all of it, and a new construct
+  has one place to go.</li>
+<li>Large functions get the same treatment as small ones instead of a different
+  algorithm.</li>
+<li><strong>The result is no longer the best over the whole function</strong>, only within each
+  region. Cutting only at complete dominator subtrees, 649 random loop-free CFGs
+  of 5 to 8 blocks lost one goto in 3 cases and none in the rest. Cutting
+  anywhere lost in 9 of 772, so where to cut matters. Real functions are larger
+  and were not tested. These are sums of region costs, not emitted bodies, and one
+  sum came out below the true optimum, so a region's open jumps have to be
+  carried into its parent. P4 repeats the comparison on real output.</li>
+<li>Pieces with several exits need jumps the plan cannot avoid: 3,140 in 481
+  functions in the count above, before loops turn some into <code>break</code>. They are the
+  last resort, after single-exit pieces.</li>
+<li>Loops are the largest risk: a value copied on the wrong side of a back edge is
+  wrong code that looks right.</li>
+<li>Until P7 the old and new paths both exist, and the code base is larger.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

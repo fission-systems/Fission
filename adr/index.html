@@ -1992,6 +1992,10 @@
 <td>Experimental textual LLVM IR output target: syntax-only view of the final HIR tree, no libLLVM link, <code>llvm-as</code>/<code>opt -passes=verify</code> only as external oracles (Accepted 2026-12-21; experimental)</td>
 </tr>
 <tr>
+<td><a href="0038-one-structurer-architecture/">0038</a></td>
+<td>One structurer: FCS as View, Partition, Plan, Emit, Check; every block placed once and every CFG edge realized once; regions instead of one flat plan; several search strategies over one certificate grammar and checker; no decline; roadmap P0-P7 and the conditions for removing the existing drivers (Accepted 2026-12-22; the structurer is behind <code>FISSION_FCS</code>)</td>
+</tr>
+<tr>
 <td><a href="0039-persistent-analysis-cache/">0039</a></td>
 <td>Derived analysis results (discovery, no-return set, control-flow facts, <code>decomp</code> rows, <code>xrefs</code>/<code>callgraph</code> output) are kept between runs under a key covering the tool, its environment, the whole loaded program and the question; what a key cannot see turns the cache off, a measurement never reads it, the CLI host enables it, failure is a miss (Proposed 2026-12-21; default-on and a <code>--no-cache</code> flag are open for the owner)</td>
 </tr>
