@@ -54,6 +54,7 @@ pub(in super::super) fn compute_extents(
     // Names the stack and frame registers.
     let registers = OnceCell::new();
     let mut dispatches: BTreeMap<u64, FunctionDispatches> = BTreeMap::new();
+    let mut followed: BTreeMap<u64, Walk> = BTreeMap::new();
     // One function at a time: a lifted function is large, and several at once
     // would be the peak of the whole analysis. There are few.
     for start in awaiting {
@@ -61,21 +62,26 @@ pub(in super::super) fn compute_extents(
         let max_bytes = first_after(cx.walls.firm, start).map_or(usize::MAX, |next| {
             usize::try_from(next - start).unwrap_or(usize::MAX)
         });
-        let known = nearby_dispatches(cx, start, &walks[&start], verdicts.no_return(), max_bytes)
-            .or_else(|| {
+        let no_return = verdicts.no_return();
+        let read =
+            nearby_dispatches(cx, start, &walks[&start], no_return, max_bytes).or_else(|| {
                 let registers =
                     registers.get_or_init(|| fission_cspec::register_namer_for_binary(cx.binary));
-                resolve_function_dispatches(cx.binary, cx.frontend, registers, start, max_bytes)
+                let known = resolve_function_dispatches(
+                    cx.binary,
+                    cx.frontend,
+                    registers,
+                    start,
+                    max_bytes,
+                )?;
+                let walk = walk_extent(cx, start, no_return, Some(&known));
+                Some((known, walk))
             });
-        dispatches.extend(known.map(|known| (start, known)));
+        if let Some((known, walk)) = read {
+            dispatches.insert(start, known);
+            followed.insert(start, walk);
+        }
     }
-    let mut followed: BTreeMap<u64, Walk> = dispatches
-        .par_iter()
-        .map(|(&start, known)| {
-            let walk = walk_extent(cx, start, verdicts.no_return(), Some(known));
-            (start, walk)
-        })
-        .collect();
     cut_at_calls(&mut followed, &mut verdicts, |start, no_return| {
         walk_extent(cx, start, no_return, dispatches.get(&start))
     });

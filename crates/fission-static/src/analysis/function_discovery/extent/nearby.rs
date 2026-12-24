@@ -28,23 +28,23 @@ struct Source {
 /// The dispatches of the function at `entry`, whose `walk` waits for them, when
 /// the code just before each says enough: either all of them, or as many as lead
 /// to code that leaves the extent open anyway. `max_bytes` bounds the function.
-/// The answer covers the jumps a walk with it meets.
+/// The answer covers the jumps a walk with it meets, and comes with that walk.
 pub(in super::super) fn nearby_dispatches(
     cx: &WalkContext<'_>,
     entry: u64,
     walk: &Walk,
     no_return: &BTreeSet<u64>,
     max_bytes: usize,
-) -> Option<FunctionDispatches> {
+) -> Option<(FunctionDispatches, Walk)> {
     let walker = Walker::new(cx, entry, Callees::Known(no_return), None);
     if walker.isa.predication || walker.isa.conditional_flow {
         return None;
     }
     let mut known = FunctionDispatches::default();
     let mut sources: BTreeMap<u64, Source> = BTreeMap::new();
-    let mut followed;
-    let mut walk = walk;
+    let mut followed: Option<Walk> = None;
     for _ in 0..MAX_ROUNDS {
+        let walk = followed.as_ref().unwrap_or(walk);
         let code = Code::of(&walker, walk, &known.targets)?;
         let mut read_any = false;
         for &jump in &walk.awaited_jumps {
@@ -69,25 +69,25 @@ pub(in super::super) fn nearby_dispatches(
         if !read_any {
             return None;
         }
-        followed = walk_extent(cx, entry, no_return, Some(&known));
-        walk = &followed;
-        if walk.awaited_jumps.is_empty() {
+        let next = followed.insert(walk_extent(cx, entry, no_return, Some(&known)));
+        if next.awaited_jumps.is_empty() {
             break;
         }
     }
+    let walk = followed?;
     match walk.extent {
         // Code the tables lead to does, whatever the resolver makes of them.
-        Extent::Open(_) if walk.awaited_jumps.is_empty() => return Some(known),
+        Extent::Open(_) if walk.awaited_jumps.is_empty() => return Some((known, walk)),
         Extent::Open(_) => return None,
         Extent::Closed { .. } => {}
     }
     // The cases may lead back to a dispatch, by a way not seen before.
-    let code = Code::of(&walker, walk, &known.targets)?;
+    let code = Code::of(&walker, &walk, &known.targets)?;
     let holds = !code.overlaps()
         && sources.iter().all(|(&jump, source)| {
             let block = code.block_start(jump);
             block == source.block
                 && (source.guard.is_none() || code.only_way_in(block) == source.guard)
         });
-    holds.then_some(known)
+    holds.then_some((known, walk))
 }

@@ -1688,7 +1688,10 @@ fn read_near_and_whole(
         let whole =
             resolve_function_dispatches(cx.binary, cx.frontend, &registers, text, usize::MAX)
                 .expect("the function lifts");
-        (near.map(|known| known.targets), whole.targets)
+        if let Some((known, followed)) = &near {
+            assert_eq!(*followed, walk_extent(cx, text, &nothing, Some(known)));
+        }
+        (near.map(|(known, _)| known.targets), whole.targets)
     })
 }
 
@@ -1758,7 +1761,7 @@ fn a_case_that_opens_the_extent_settles_it_for_the_other_dispatches() {
             let walk = walk_extent(cx, text, &nothing, None);
             assert_eq!(walk.awaited_jumps.len(), 2);
             nearby_dispatches(cx, text, &walk, &nothing, usize::MAX)
-                .map(|known| known.targets.into_keys().map(|jump| jump - text).collect())
+                .map(|(known, _)| known.targets.into_keys().map(|jump| jump - text).collect())
         })
     };
     assert_eq!(read(&[0x20]), Some(vec![4]));
