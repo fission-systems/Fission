@@ -52,13 +52,17 @@ Generalized rule:
 ```text
 An operand of register or temporary storage is composed from its reaching
 definitions when
-  (a) its byte ranges have more than one definition, or
-  (b) it is a proper part of one operation's output, and another write to that
-      output can lie between the operation and the read.
+  (a) its byte ranges come from more than one write. A join whose every path
+      brings all the ranges from one write is still one value and is not
+      composed (scalar SSA splits its phis at every access boundary), or
+  (b) it is a proper part of one operation's output, and a write to the rest of
+      that output can lie between the operation and the read.
 Each range is read from a copy of its defining operation's value made before
 that operation, from the variable a join carries (Sreedhar method I), from a
 constant, or from the parameter that holds the caller's bytes. A range none of
-these can spell makes the whole read an unrecovered value.
+these can spell makes the whole read an unrecovered value. Bytes above a narrow
+write that zero-extends, where the p-code leaves the extension implicit, are
+zero, as the builder already rules elsewhere (`register_key_zero_extends`).
 ```
 
 ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
@@ -92,8 +96,9 @@ Comparable coverage:
   already holds (`builder/ssa_composed_reads.rs`), so each definition knows
   whether a later read needs its value. No new analysis and no second fact map.
 - Possible interaction with existing normalize/structuring/materialize passes:
-  the copies are ordinary assignments; normalize may inline them. Rules that
-  follow one definition must not answer a planned read (aggregate store
+  the copies are ordinary assignments; normalize may inline them. A block that
+  gains a copy is no longer empty, so structuring may fold it differently. Rules
+  that follow one definition must not answer a planned read (aggregate store
   recovery now checks this).
 - New or changed owner-to-owner dependency:
   - [x] None

@@ -255,6 +255,15 @@ impl<'a> PreviewBuilder<'a> {
     /// Plan every operand that is read whole but written in pieces.
     pub(super) fn plan_composed_reads(&mut self, _checked: ScalarSsaChecked) {
         let pcode = self.pcode;
+        // The distinct register ranges anything writes.
+        let written: BTreeSet<(u64, u64, u32)> = pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .filter_map(|op| op.output.as_ref())
+            .filter(|output| is_register_space_id(output.space_id))
+            .map(|output| (output.space_id, output.offset, output.size))
+            .collect();
         let sites: Vec<(SsaUseSite, Varnode, Vec<SsaAccessPiece>)> = self
             .scalar_ssa
             .operation_inputs
@@ -270,53 +279,97 @@ impl<'a> PreviewBuilder<'a> {
                 (!vn.is_constant
                     && (is_register_space_id(vn.space_id) || is_unique_space_id(vn.space_id))
                     && (self.has_several_writers(pieces)
-                        || self.is_overwritten_around(site, vn, pieces)))
+                        || self.is_overwritten_around(site, vn, pieces, &written)))
                 .then(|| (site, vn.clone(), pieces.clone()))
             })
             .collect();
         for (site, root, pieces) in sites {
             let consumer = (site.block, site.op);
             let mut seen = BTreeSet::new();
-            let checked = pieces.iter().try_for_each(|piece| {
-                self.check_composed_value(&root, piece.value, consumer, &mut seen)
-            });
+            let zeroed = self.zeroed_above_a_narrow_write(&root, &pieces, consumer);
+            let checked = pieces
+                .iter()
+                .filter(|piece| !zeroed.contains(&piece.value))
+                .try_for_each(|piece| {
+                    self.check_composed_value(&root, piece.value, consumer, &mut seen)
+                });
             let plan = match checked {
-                Ok(()) => ComposedUse::Segments(self.composed_segments(&root, &pieces)),
-                // One write makes the value up, and another owner names it.
-                Err(Refused::Elsewhere) if !self.has_several_writers(&pieces) => continue,
-                // Rules that look up one definition would take the later write.
+                Ok(()) => ComposedUse::Segments(self.composed_segments(&root, &pieces, &zeroed)),
+                // One write makes the value up: the rules that follow one
+                // definition would take the later write to the rest of it.
                 Err(Refused::Unexpressible) if !self.has_several_writers(&pieces) => {
                     ComposedUse::Unrecovered
                 }
-                // Whole reads wider than a register word have no other
-                // reader; narrower ones keep theirs unless it would have to
-                // pick among several written values.
-                Err(_) if root.size > 8 => ComposedUse::Unrecovered,
-                Err(Refused::Unexpressible) if self.written_values_in(&pieces) >= 2 => {
-                    ComposedUse::Unrecovered
+                // Another owner names the value, or at most one write put
+                // anything into these bytes, so those rules lose none.
+                Err(_)
+                    if !self.has_several_writers(&pieces)
+                        || self.written_values_in(&pieces) < 2 =>
+                {
+                    continue;
                 }
-                Err(_) => continue,
+                // A call's result or a guarded write no wider than a register
+                // word keeps its owner too.
+                Err(Refused::Elsewhere) if root.size <= 8 => continue,
+                Err(_) => ComposedUse::Unrecovered,
             };
             self.composed_reads.uses.insert(site, plan);
         }
     }
 
-    /// Whether the pieces of a read come from more than one write.
+    /// Whether the pieces of a read come from more than one write. A join of
+    /// whole values is still one value: scalar SSA splits its phis at every
+    /// access boundary, but each path brings all the pieces from one write.
     fn has_several_writers(&self, pieces: &[SsaAccessPiece]) -> bool {
         if pieces.len() < 2 {
             return false;
         }
-        let mut definitions = pieces
-            .iter()
-            .filter_map(|piece| self.scalar_ssa.value(piece.value))
-            .map(|value| value.definition);
-        match definitions.next() {
-            Some(first @ (SsaValueDefinition::Operation(_) | SsaValueDefinition::Input)) => {
-                !definitions.all(|definition| definition == first)
+        let mut work = vec![pieces.iter().map(|piece| piece.value).collect::<Vec<_>>()];
+        let mut seen = BTreeSet::new();
+        while let Some(values) = work.pop() {
+            if !seen.insert(values.clone()) {
+                continue;
             }
-            Some(SsaValueDefinition::Phi { .. }) => true,
-            None => false,
+            let definition =
+                |value: &SsaValueId| self.scalar_ssa.value(*value).map(|value| value.definition);
+            let first = values.first().and_then(definition);
+            if values.iter().any(|value| definition(value) != first) {
+                return true;
+            }
+            let Some(SsaValueDefinition::Phi { block }) = first else {
+                continue;
+            };
+            let Some(phis) = self.scalar_ssa.phis.get(&block) else {
+                return true;
+            };
+            let operands: Option<Vec<_>> = values
+                .iter()
+                .map(|value| {
+                    phis.iter()
+                        .find(|phi| phi.output == *value)
+                        .map(|phi| &phi.operands)
+                })
+                .collect();
+            let Some(operands) = operands else {
+                return true;
+            };
+            for incoming in operands.first().into_iter().flat_map(|first| first.iter()) {
+                let values: Option<Vec<SsaValueId>> = operands
+                    .iter()
+                    .map(|operands| {
+                        operands
+                            .iter()
+                            .find(|operand| operand.predecessor == incoming.predecessor)
+                            .map(|operand| operand.value)
+                    })
+                    .collect();
+                match values {
+                    Some(values) => work.push(values),
+                    None => return true,
+                }
+            }
         }
+        false
     }
 
     /// Whether the read takes part of what one operation wrote, and another
@@ -328,6 +381,7 @@ impl<'a> PreviewBuilder<'a> {
         site: SsaUseSite,
         read: &Varnode,
         pieces: &[SsaAccessPiece],
+        register_writes: &BTreeSet<(u64, u64, u32)>,
     ) -> bool {
         if !is_register_space_id(read.space_id) {
             return false;
@@ -345,20 +399,72 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return false;
         };
-        if written.offset == read.offset && written.size == read.size {
-            return false;
-        }
-        self.any_op_between(
-            (written_at.block, written_at.op + 1),
-            (site.block, site.op),
-            |op| {
-                op.output.as_ref().is_some_and(|output| {
-                    output.space_id == written.space_id
-                        && output.offset < written.offset + u64::from(written.size)
-                        && written.offset < output.offset + u64::from(output.size)
-                })
-            },
-        )
+        // A write to any byte read would be that byte's definition, so only
+        // a write to the rest of the output can be in the way.
+        let in_the_way = |space_id: u64, offset: u64, size: u32| {
+            let overlaps = |other: &Varnode| {
+                offset < other.offset + u64::from(other.size)
+                    && other.offset < offset + u64::from(size)
+            };
+            space_id == written.space_id && overlaps(written) && !overlaps(read)
+        };
+        register_writes
+            .iter()
+            .any(|&(space_id, offset, size)| in_the_way(space_id, offset, size))
+            && self.any_op_between(
+                (written_at.block, written_at.op + 1),
+                (site.block, site.op),
+                |op| {
+                    op.output.as_ref().is_some_and(|output| {
+                        in_the_way(output.space_id, output.offset, output.size)
+                    })
+                },
+            )
+    }
+
+    /// The pieces that are zero because a narrower write below them
+    /// zero-extends. SLEIGH spells the extension out as an operation; p-code
+    /// that leaves it implicit gets the builder's one rule for it.
+    fn zeroed_above_a_narrow_write(
+        &self,
+        root: &Varnode,
+        pieces: &[SsaAccessPiece],
+        consumer: (u32, u32),
+    ) -> BTreeSet<SsaValueId> {
+        let root_key = VarnodeKey::from(root);
+        let narrow_write = pieces.iter().find_map(|piece| {
+            let SsaValueDefinition::Operation(site) =
+                self.scalar_ssa.value(piece.value)?.definition
+            else {
+                return None;
+            };
+            let output = self.operation_at(site)?.output.as_ref()?;
+            self.register_key_zero_extends(&VarnodeKey::from(output), &root_key)
+                .then_some((site, output))
+        });
+        let Some((written_at, written)) = narrow_write else {
+            return BTreeSet::new();
+        };
+        pieces
+            .iter()
+            .filter_map(|piece| self.scalar_ssa.value(piece.value))
+            .filter(|value| value.storage.offset >= written.offset + u64::from(written.size))
+            // Zero unless something wrote these bytes after the narrow write.
+            .filter(|value| match value.definition {
+                SsaValueDefinition::Input => true,
+                SsaValueDefinition::Operation(site) => {
+                    self.operation_at(site).is_some_and(|definition| {
+                        !self.any_op_between(
+                            (written_at.block, written_at.op + 1),
+                            consumer,
+                            |op| std::ptr::eq(op, definition),
+                        )
+                    })
+                }
+                SsaValueDefinition::Phi { .. } => false,
+            })
+            .map(|value| value.id)
+            .collect()
     }
 
     /// How many distinct non-zero values some write put into these pieces.
@@ -431,6 +537,23 @@ impl<'a> PreviewBuilder<'a> {
             .then_some(0)
     }
 
+    /// Whether the operation at `site` has run every time the point
+    /// `consumer` is reached. A write that a branch inside its own
+    /// instruction can skip has only when the read is skipped with it.
+    fn runs_whenever(&self, site: SsaOpSite, consumer: (u32, u32)) -> bool {
+        let Some(block) = self.pcode.blocks.get(site.block as usize) else {
+            return false;
+        };
+        self.same_block_forward_cmov_spans(block)
+            .iter()
+            .filter(|&&(branch, target)| branch < site.op as usize && (site.op as usize) < target)
+            .all(|&(branch, target)| {
+                consumer.0 == site.block
+                    && branch < consumer.1 as usize
+                    && (consumer.1 as usize) < target
+            })
+    }
+
     /// Whether `value` can be read back just before `consumer`.
     fn check_composed_value(
         &mut self,
@@ -481,7 +604,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 let pcode = self.pcode;
                 let block = &pcode.blocks[site.block as usize];
-                if self.op_is_inside_same_block_forward_cmov_body(block, site.op as usize)
+                if !self.runs_whenever(site, consumer)
                     || self
                         .instruction_loop(site.block as usize, op.address)
                         .is_some_and(|found| {
@@ -612,8 +735,14 @@ impl<'a> PreviewBuilder<'a> {
         name
     }
 
-    /// The segments of a read every piece of which passed the check.
-    fn composed_segments(&mut self, root: &Varnode, pieces: &[SsaAccessPiece]) -> Vec<Segment> {
+    /// The segments of a read every piece of which passed the check or is
+    /// `zeroed`.
+    fn composed_segments(
+        &mut self,
+        root: &Varnode,
+        pieces: &[SsaAccessPiece],
+        zeroed: &BTreeSet<SsaValueId>,
+    ) -> Vec<Segment> {
         let mut segments = Vec::with_capacity(pieces.len());
         for piece in pieces {
             let Some(storage) = self
@@ -626,7 +755,11 @@ impl<'a> PreviewBuilder<'a> {
             segments.push(Segment {
                 position: self.bytes_above_low_end(&storage, root.offset, root.size),
                 width: storage.size,
-                source: self.composed_source(root, piece.value),
+                source: if zeroed.contains(&piece.value) {
+                    Source::Constant(0)
+                } else {
+                    self.composed_source(root, piece.value)
+                },
             });
         }
         merge_segments(segments)

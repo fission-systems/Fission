@@ -231,3 +231,51 @@ fn a_vector_of_float_lanes_that_cannot_be_reassembled_says_so() {
     ]);
     assert!(store_line(&code).contains("UNRECOVERED_VALUE"), "{code}");
 }
+
+/// `mov rax, rsi; test rdi, rdi; je done; mov rax, rdx; done: mov [rcx], rax;
+/// mov [rdi], ah`. The `ah` read splits RAX into byte ranges everywhere, but
+/// each path still brings all of them from one write: the store is the joined
+/// value, not an assembly of its bytes.
+#[test]
+fn a_join_of_whole_values_is_not_taken_apart() {
+    let code = render_x86_64(&[
+        0x48, 0x89, 0xf0, // mov rax, rsi
+        0x48, 0x85, 0xff, // test rdi, rdi
+        0x74, 0x03, // je done
+        0x48, 0x89, 0xd0, // mov rax, rdx
+        0x48, 0x89, 0x01, // done: mov qword ptr [rcx], rax
+        0x88, 0x27, // mov byte ptr [rdi], ah
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    assert!(!code.contains("<< 8"), "{code}");
+}
+
+/// `fld tbyte ptr [rsi]; fstp tbyte ptr [rdi]`. The x87 stack-fault path
+/// builds its 10-byte indefinite value from two writes inside the same guarded
+/// region as the read, so both have run whenever it is read.
+#[test]
+fn a_value_built_inside_a_guarded_region_is_read_there() {
+    let code = render_x86_64(&[
+        0xdb, 0x2e, // fld tbyte ptr [rsi]
+        0xdb, 0x3f, // fstp tbyte ptr [rdi]
+        0xc3,
+    ]);
+    assert!(!code.contains("UNRECOVERED"), "{code}");
+}
+
+/// `pxor xmm0, xmm0; cvtsi2sd xmm0, rdi; movdqa xmm1, xmm0; movsd [rsi], xmm1`.
+/// Only one write put a value into the register, so copying it whole loses
+/// nothing and must not be reported as unrecovered.
+#[test]
+fn a_cleared_register_holding_one_scalar_is_copied_whole() {
+    let code = render_x86_64(&[
+        0x66, 0x0f, 0xef, 0xc0, // pxor xmm0, xmm0
+        0xf2, 0x48, 0x0f, 0x2a, 0xc7, // cvtsi2sd xmm0, rdi
+        0x66, 0x0f, 0x6f, 0xc8, // movdqa xmm1, xmm0
+        0xf2, 0x0f, 0x11, 0x0e, // movsd qword ptr [rsi], xmm1
+        0xc3,
+    ]);
+    assert!(!code.contains("UNRECOVERED"), "{code}");
+    assert!(code.contains("param_1"), "{code}");
+}
