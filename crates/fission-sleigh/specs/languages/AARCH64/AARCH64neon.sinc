@@ -5355,10 +5355,10 @@ fcmla_rotate: "#"^val is b_15=1 & b_1112 [ val = 90 * b_1112; ] { export *[const
 # NOTE: if size == '01' and H == '1' && Q == '0' then ReservedValue();
 
 :fcmla Rd_VPR64.4H, Rn_VPR64.4H, Re_VPR128.H.vIndexHL, fcmla_rotate
-is b_31=0 & b_30=0 & b_2429=0b101111 & b_2223=0b01 & b_15=0 & b_12=1 & b_11=0 & b_10=0 & fcmla_rotate & Rd_VPR64.4H & Rn_VPR64.4H & Re_VPR128.H.vIndexHL & Re_VPR128.H & vIndexHL & Zd
+is b_31=0 & b_30=0 & b_2429=0b101111 & b_2223=0b01 & b_15=0 & b_12=1 & b_11=0 & b_10=0 & fcmla_rotate & Rd_VPR64.4H & Rn_VPR64.4H & Re_VPR128.H.vIndexHL & Re_VPR128.S & vIndexHL & Zd
 {
-	local tmp1:2 = SIMD_PIECE(Re_VPR128.H, vIndexHL:1);
-	Rd_VPR64.4H = NEON_fcmla(Rn_VPR64.4H, tmp1, fcmla_rotate, 2:1);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndexHL:1);
+	Rd_VPR64.4H = NEON_fcmla(Rd_VPR64.4H, Rn_VPR64.4H, tmp1, fcmla_rotate, 2:1);
 }
 
 # C7.2.62 FCMLA (by element) page C7-2154 line 125620 MATCH x2f001000/mask=xbf009400
@@ -5368,10 +5368,10 @@ is b_31=0 & b_30=0 & b_2429=0b101111 & b_2223=0b01 & b_15=0 & b_12=1 & b_11=0 & 
 # 8H variant when size = 01 , Q = 1 T=VPR128.8H imm=Re_VPR128.H.vIndexHL i1=Re_VPR128.H i2=vIndexHL
 
 :fcmla Rd_VPR128.8H, Rn_VPR128.8H, Re_VPR128.H.vIndexHL, fcmla_rotate
-is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b01 & b_15=0 & b_12=1 & b_10=0 & fcmla_rotate & Rd_VPR128.8H & Rn_VPR128.8H & Re_VPR128.H.vIndexHL & Re_VPR128.H & vIndexHL & Zd
+is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b01 & b_15=0 & b_12=1 & b_10=0 & fcmla_rotate & Rd_VPR128.8H & Rn_VPR128.8H & Re_VPR128.H.vIndexHL & Re_VPR128.S & vIndexHL & Zd
 {
-	local tmp1:2 = SIMD_PIECE(Re_VPR128.H, vIndexHL:1);
-	Rd_VPR128.8H = NEON_fcmla(Rn_VPR128.8H, tmp1, fcmla_rotate, 2:1);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndexHL:1);
+	Rd_VPR128.8H = NEON_fcmla(Rd_VPR128.8H, Rn_VPR128.8H, tmp1, fcmla_rotate, 2:1);
 }
 
 # C7.2.62 FCMLA (by element) page C7-2154 line 125620 MATCH x2f001000/mask=xbf009400
@@ -5381,11 +5381,11 @@ is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b01 & b_15=0 & b_12=1 & b_10=0 & 
 # 4S variant when size = 10 , Q = 1 T=VPR128.4S imm=Re_VPR128.S.vIndex i1=Re_VPR128.S i2=vIndex
 # NOTE: if size == '10' and (L == '1' || Q == '0') then ReservedValue();
 
-:fcmla Rd_VPR128.4S, Rn_VPR128.4S, Re_VPR128.S.vIndex, fcmla_rotate
-is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b10 & b_21=0 & b_15=0 & b_12=1 & b_10=0 & fcmla_rotate & Rd_VPR128.4S & Rn_VPR128.4S & Re_VPR128.S.vIndex & Re_VPR128.S & vIndex & Zd
+:fcmla Rd_VPR128.4S, Rn_VPR128.4S, Re_VPR128.S^"["^vIndexHL^"]", fcmla_rotate
+is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b10 & b_21=0 & b_15=0 & b_12=1 & b_10=0 & fcmla_rotate & Rd_VPR128.4S & Rn_VPR128.4S & Re_VPR128.S & Re_VPR128.D & vIndexHL & Zd
 {
-	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
-	Rd_VPR128.4S = NEON_fcmla(Rn_VPR128.4S, tmp1, fcmla_rotate, 4:1);
+	local tmp1:8 = SIMD_PIECE(Re_VPR128.D, vIndexHL:1);
+	Rd_VPR128.4S = NEON_fcmla(Rd_VPR128.4S, Rn_VPR128.4S, tmp1, fcmla_rotate, 4:1);
 }
 
 # C7.2.63 FCMLA page C7-2157 line 125798 MATCH x2e00c400/mask=xbf20e400
@@ -5397,7 +5397,7 @@ is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b10 & b_21=0 & b_15=0 & b_12=1 & 
 :fcmla Rd_VPR64.4H, Rn_VPR64.4H, Rm_VPR64.4H, fcmla_rotate
 is b_31=0 & b_30=0 & b_2429=0b101110 & b_2223=0b01 & b_21=0 & b_1315=0b110 & b_10=1 & fcmla_rotate & Rd_VPR64.4H & Rn_VPR64.4H & Rm_VPR64.4H & Zd
 {
-	Rd_VPR64.4H = NEON_fcmla(Rn_VPR64.4H, Rm_VPR64.4H, fcmla_rotate, 4:1);
+	Rd_VPR64.4H = NEON_fcmla(Rd_VPR64.4H, Rn_VPR64.4H, Rm_VPR64.4H, fcmla_rotate, 2:1);
 }
 
 # C7.2.63 FCMLA page C7-2157 line 125798 MATCH x2e00c400/mask=xbf20e400
@@ -5409,7 +5409,7 @@ is b_31=0 & b_30=0 & b_2429=0b101110 & b_2223=0b01 & b_21=0 & b_1315=0b110 & b_1
 :fcmla Rd_VPR128.8H, Rn_VPR128.8H, Rm_VPR128.8H, fcmla_rotate
 is b_31=0 & b_30=1 & b_2429=0b101110 & b_2223=0b01 & b_21=0 & b_1315=0b110 & b_10=1 & fcmla_rotate & Rd_VPR128.8H & Rn_VPR128.8H & Rm_VPR128.8H & Zd
 {
-	Rd_VPR128.8H = NEON_fcmla(Rn_VPR128.8H, Rm_VPR128.8H, fcmla_rotate, 4:1);
+	Rd_VPR128.8H = NEON_fcmla(Rd_VPR128.8H, Rn_VPR128.8H, Rm_VPR128.8H, fcmla_rotate, 2:1);
 }
 
 # C7.2.63 FCMLA page C7-2157 line 125798 MATCH x2e00c400/mask=xbf20e400
@@ -5421,7 +5421,7 @@ is b_31=0 & b_30=1 & b_2429=0b101110 & b_2223=0b01 & b_21=0 & b_1315=0b110 & b_1
 :fcmla Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S, fcmla_rotate
 is b_31=0 & b_30=0 & b_2429=0b101110 & b_2223=0b10 & b_21=0 & b_1315=0b110 & b_10=1 & fcmla_rotate & Rd_VPR64.2S & Rn_VPR64.2S & Rm_VPR64.2S & Zd
 {
-	Rd_VPR64.2S = NEON_fcmla(Rn_VPR64.2S, Rm_VPR64.2S, fcmla_rotate, 4:1);
+	Rd_VPR64.2S = NEON_fcmla(Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S, fcmla_rotate, 4:1);
 }
 
 # C7.2.63 FCMLA page C7-2157 line 125798 MATCH x2e00c400/mask=xbf20e400
@@ -5433,7 +5433,7 @@ is b_31=0 & b_30=0 & b_2429=0b101110 & b_2223=0b10 & b_21=0 & b_1315=0b110 & b_1
 :fcmla Rd_VPR128.4S, Rn_VPR128.4S, Rm_VPR128.4S, fcmla_rotate
 is b_31=0 & b_30=1 & b_2429=0b101110 & b_2223=0b10 & b_21=0 & b_1315=0b110 & b_10=1 & fcmla_rotate & Rd_VPR128.4S & Rn_VPR128.4S & Rm_VPR128.4S & Zd
 {
-	Rd_VPR128.4S = NEON_fcmla(Rn_VPR128.4S, Rm_VPR128.4S, fcmla_rotate, 4:1);
+	Rd_VPR128.4S = NEON_fcmla(Rd_VPR128.4S, Rn_VPR128.4S, Rm_VPR128.4S, fcmla_rotate, 4:1);
 }
 
 # C7.2.63 FCMLA page C7-2157 line 125798 MATCH x2e00c400/mask=xbf20e400
@@ -5445,7 +5445,7 @@ is b_31=0 & b_30=1 & b_2429=0b101110 & b_2223=0b10 & b_21=0 & b_1315=0b110 & b_1
 :fcmla Rd_VPR128.2D, Rn_VPR128.2D, Rm_VPR128.2D, fcmla_rotate
 is b_31=0 & b_30=1 & b_2429=0b101110 & b_2223=0b11 & b_21=0 & b_1315=0b110 & b_10=1 & fcmla_rotate & Rd_VPR128.2D & Rn_VPR128.2D & Rm_VPR128.2D & Zd
 {
-	Rd_VPR128.2D = NEON_fcmla(Rn_VPR128.2D, Rm_VPR128.2D, fcmla_rotate, 4:1);
+	Rd_VPR128.2D = NEON_fcmla(Rd_VPR128.2D, Rn_VPR128.2D, Rm_VPR128.2D, fcmla_rotate, 8:1);
 }
 
 # C7.2.64 FCMLE (zero) page C7-2160 line 125952 MATCH x2ea0d800/mask=xbfbffc00
@@ -11629,7 +11629,7 @@ is b_31=0 & b_30=1 & b_1029=0b00111000110000110010 & Rd_FPR16 & Rn_VPR128.8H & Z
 :fmaxp Rd_FPR64, Rn_VPR128.2D
 is b_3031=1 & u=1 & b_2428=0x1e & b_23=0 & b_1722=0x38 & b_1216=0xf & b_1011=2 & Rn_VPR128.2D & Rd_FPR64 & Zd
 {
-	Rd_FPR64 = NEON_fmaxnmv(Rn_VPR128.2D, 8:1);
+	Rd_FPR64 = NEON_fmaxp(Rn_VPR128.2D, 8:1);
 }
 
 # C7.2.108 FMAXP (scalar) page C7-2262 line 132280 MATCH x7e30f800/mask=xffbffc00
@@ -17635,7 +17635,7 @@ is b_31=0 & b_30=1 & b_2329=0b1011101 & b_22=1 & b_1021=0b100001110110 & Rd_VPR1
 :frsqrts Rd_FPR16, Rn_FPR16, Rm_FPR16
 is b_31=0 & b_30=1 & b_2329=0b0111101 & b_22=1 & b_21=0 & b_1015=0b001111 & Rd_FPR16 & Rn_FPR16 & Rm_FPR16 & Zd
 {
-	Rd_FPR16 = NEON_frsqrts(Rn_FPR16);
+	Rd_FPR16 = NEON_frsqrts(Rn_FPR16, Rm_FPR16);
 }
 
 # C7.2.170 FRSQRTS page C7-2400 line 140259 MATCH x5ea0fc00/mask=xffa0fc00
@@ -22745,7 +22745,7 @@ is sf=1 & b_3030=0 & s=0 & b_2428=0x1e & ftype=0 & b_2121=1 & rmode=0 & fpOpcode
 is b_31=0 & b_30=0 & b_2429=0b001111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd_VPR64.2S & Rn_VPR64.8B & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & Zd
 {
 	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
-	Rd_VPR64.2S = NEON_sdot(Rn_VPR64.8B, tmp1, 1:1);
+	Rd_VPR64.2S = NEON_sdot(Rd_VPR64.2S, Rn_VPR64.8B, tmp1, 1:1);
 }
 
 # C7.2.237 SDOT (by element) page C7-2558 line 149653 MATCH x0f00e000/mask=xbf00f400
@@ -22758,7 +22758,7 @@ is b_31=0 & b_30=0 & b_2429=0b001111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd
 is b_31=0 & b_30=1 & b_2429=0b001111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd_VPR128.4S & Rn_VPR128.16B & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & Zd
 {
 	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
-	Rd_VPR128.4S = NEON_sdot(Rn_VPR128.16B, tmp1, 1:1);
+	Rd_VPR128.4S = NEON_sdot(Rd_VPR128.4S, Rn_VPR128.16B, tmp1, 1:1);
 }
 
 # C7.2.238 SDOT (vector) page C7-2560 line 149755 MATCH x0e009400/mask=xbf20fc00
@@ -22770,7 +22770,7 @@ is b_31=0 & b_30=1 & b_2429=0b001111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd
 :sdot Rd_VPR64.2S, Rn_VPR64.8B, Rm_VPR64.8B
 is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b10 & b_21=0 & b_1015=0b100101 & Rd_VPR64.2S & Rn_VPR64.8B & Rm_VPR64.8B & Zd
 {
-	Rd_VPR64.2S = NEON_sdot(Rn_VPR64.8B, Rm_VPR64.8B, 1:1);
+	Rd_VPR64.2S = NEON_sdot(Rd_VPR64.2S, Rn_VPR64.8B, Rm_VPR64.8B, 1:1);
 }
 
 # C7.2.238 SDOT (vector) page C7-2560 line 149755 MATCH x0e009400/mask=xbf20fc00
@@ -22782,7 +22782,7 @@ is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b10 & b_21=0 & b_1015=0b100101 & 
 :sdot Rd_VPR128.4S, Rn_VPR128.16B, Rm_VPR128.16B
 is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b10 & b_21=0 & b_1015=0b100101 & Rd_VPR128.4S & Rn_VPR128.16B & Rm_VPR128.16B & Zd
 {
-	Rd_VPR128.4S = NEON_sdot(Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
+	Rd_VPR128.4S = NEON_sdot(Rd_VPR128.4S, Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
 }
 
 # C7.2.239 SHA1C page C7-2562 line 149854 MATCH x5e000000/mask=xffe0fc00
@@ -23789,7 +23789,7 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=1 & b_2121=1 & Rm_VPR128.8H
 :smaxp Rd_VPR128.16B, Rn_VPR128.16B, Rm_VPR128.16B
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.16B & b_1115=0x14 & b_1010=1 & Rn_VPR128.16B & Rd_VPR128.16B & Zd
 {
-	Rd_VPR128.16B = NEON_smax(Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
+	Rd_VPR128.16B = NEON_smaxp(Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
 }
 
 # C7.2.269 SMAXP page C7-2614 line 152611 MATCH x0e20a400/mask=xbf20fc00
@@ -27439,7 +27439,7 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & b_1115=0x13 & 
 :sqrshrn Rd_VPR64.8B, Rn_VPR128.8H, Imm_shr_imm8
 is b_3131=0 & q=0 & u=0 & b_2428=0xf & b_1923=0x1 & Imm_shr_imm8 & b_1115=0x13 & b_1010=1 & Rn_VPR128.8H & Rd_VPR64.8B & Zd
 {
-	Rd_VPR64.8B = NEON_sqrshrn2(Rd_VPR64.8B, Rn_VPR128.8H, Imm_shr_imm8:1, 2:1);
+	Rd_VPR64.8B = NEON_sqrshrn(Rd_VPR64.8B, Rn_VPR128.8H, Imm_shr_imm8:1, 2:1);
 }
 
 # C7.2.300 SQRSHRN, SQRSHRN2 page C7-2692 line 157131 MATCH x0f009c00/mask=xbf80fc00
@@ -28034,10 +28034,10 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2023=0x1 & Imm_shr_imm16 & b_1115=0x12 
 # AUNIT --inst x5f089400/mask=xfff8fc00 --status nopcodeop --comment "nointsat"
 # Scalar variant when immh=0001 Va=FPR16 Vb=FPR8 imm=Imm_shr_imm8 bb=b_1922 aa=0b0001
 
-:sqshrn Rd_FPR8, Rd_FPR16, Imm_shr_imm8
-is b_2331=0b010111110 & b_1922=0b0001 & b_1015=0b100101 & Rd_FPR8 & Rd_FPR16 & Imm_shr_imm8 & Zd
+:sqshrn Rd_FPR8, Rn_FPR16, Imm_shr_imm8
+is b_2331=0b010111110 & b_1922=0b0001 & b_1015=0b100101 & Rd_FPR8 & Rn_FPR16 & Imm_shr_imm8 & Zd
 {
-	Rd_FPR8 = NEON_sqshrn(Rd_FPR8, Rd_FPR16, Imm_shr_imm8:1);
+	Rd_FPR8 = NEON_sqshrn(Rd_FPR8, Rn_FPR16, Imm_shr_imm8:1);
 }
 
 # C7.2.305 SQSHRN, SQSHRN2 page C7-2706 line 157972 MATCH x5f009400/mask=xff80fc00
@@ -28046,10 +28046,10 @@ is b_2331=0b010111110 & b_1922=0b0001 & b_1015=0b100101 & Rd_FPR8 & Rd_FPR16 & I
 # AUNIT --inst x5f109400/mask=xfff0fc00 --status nopcodeop --comment "nointsat"
 # Scalar variant when immh=001x Va=FPR32 Vb=FPR16 imm=Imm_shr_imm16 bb=b_2022 aa=0b001
 
-:sqshrn Rd_FPR16, Rd_FPR32, Imm_shr_imm16
-is b_2331=0b010111110 & b_2022=0b001 & b_1015=0b100101 & Rd_FPR16 & Rd_FPR32 & Imm_shr_imm16 & Zd
+:sqshrn Rd_FPR16, Rn_FPR32, Imm_shr_imm16
+is b_2331=0b010111110 & b_2022=0b001 & b_1015=0b100101 & Rd_FPR16 & Rn_FPR32 & Imm_shr_imm16 & Zd
 {
-	Rd_FPR16 = NEON_sqshrn(Rd_FPR16, Rd_FPR32, Imm_shr_imm16:1);
+	Rd_FPR16 = NEON_sqshrn(Rd_FPR16, Rn_FPR32, Imm_shr_imm16:1);
 }
 
 # C7.2.305 SQSHRN, SQSHRN2 page C7-2706 line 157972 MATCH x5f009400/mask=xff80fc00
@@ -28058,10 +28058,10 @@ is b_2331=0b010111110 & b_2022=0b001 & b_1015=0b100101 & Rd_FPR16 & Rd_FPR32 & I
 # AUNIT --inst x5f209400/mask=xffe0fc00 --status nopcodeop --comment "nointsat"
 # Scalar variant when immh=01xx Va=FPR64 Vb=FPR32 imm=Imm_shr_imm32 bb=b_2122 aa=0b01
 
-:sqshrn Rd_FPR32, Rd_FPR64, Imm_shr_imm32
-is b_2331=0b010111110 & b_2122=0b01 & b_1015=0b100101 & Rd_FPR32 & Rd_FPR64 & Imm_shr_imm32 & Zd
+:sqshrn Rd_FPR32, Rn_FPR64, Imm_shr_imm32
+is b_2331=0b010111110 & b_2122=0b01 & b_1015=0b100101 & Rd_FPR32 & Rn_FPR64 & Imm_shr_imm32 & Zd
 {
-	Rd_FPR32 = NEON_sqshrn(Rd_FPR32, Rd_FPR64, Imm_shr_imm32:1);
+	Rd_FPR32 = NEON_sqshrn(Rd_FPR32, Rn_FPR64, Imm_shr_imm32:1);
 }
 
 # C7.2.306 SQSHRUN, SQSHRUN2 page C7-2709 line 158157 MATCH x2f008400/mask=xbf80fc00
@@ -28136,10 +28136,10 @@ is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2023=0x1 & Imm_shr_imm16 & b_1115=0x10 
 # AUNIT --inst x7f088400/mask=xfff8fc00 --status nopcodeop --comment "nointsat"
 # Scalar variant when immh=0001 Va=FPR16 Vb=FPR8 imm=Imm_shr_imm8 bb=b_1922 aa=0b0001
 
-:sqshrun Rd_FPR8, Rd_FPR16, Imm_shr_imm8
-is b_2331=0b011111110 & b_1922=0b0001 & b_1015=0b100001 & Rd_FPR8 & Rd_FPR16 & Imm_shr_imm8 & Zd
+:sqshrun Rd_FPR8, Rn_FPR16, Imm_shr_imm8
+is b_2331=0b011111110 & b_1922=0b0001 & b_1015=0b100001 & Rd_FPR8 & Rn_FPR16 & Imm_shr_imm8 & Zd
 {
-	Rd_FPR8 = NEON_sqshrun(Rd_FPR8, Rd_FPR16, Imm_shr_imm8:1);
+	Rd_FPR8 = NEON_sqshrun(Rd_FPR8, Rn_FPR16, Imm_shr_imm8:1);
 }
 
 # C7.2.306 SQSHRUN, SQSHRUN2 page C7-2709 line 158157 MATCH x7f008400/mask=xff80fc00
@@ -28148,10 +28148,10 @@ is b_2331=0b011111110 & b_1922=0b0001 & b_1015=0b100001 & Rd_FPR8 & Rd_FPR16 & I
 # AUNIT --inst x7f108400/mask=xfff0fc00 --status nopcodeop --comment "nointsat"
 # Scalar variant when immh=001x Va=FPR32 Vb=FPR16 imm=Imm_shr_imm16 bb=b_2022 aa=0b001
 
-:sqshrun Rd_FPR16, Rd_FPR32, Imm_shr_imm16
-is b_2331=0b011111110 & b_2022=0b001 & b_1015=0b100001 & Rd_FPR16 & Rd_FPR32 & Imm_shr_imm16 & Zd
+:sqshrun Rd_FPR16, Rn_FPR32, Imm_shr_imm16
+is b_2331=0b011111110 & b_2022=0b001 & b_1015=0b100001 & Rd_FPR16 & Rn_FPR32 & Imm_shr_imm16 & Zd
 {
-	Rd_FPR16 = NEON_sqshrun(Rd_FPR16, Rd_FPR32, Imm_shr_imm16:1);
+	Rd_FPR16 = NEON_sqshrun(Rd_FPR16, Rn_FPR32, Imm_shr_imm16:1);
 }
 
 # C7.2.306 SQSHRUN, SQSHRUN2 page C7-2709 line 158157 MATCH x7f008400/mask=xff80fc00
@@ -28160,10 +28160,10 @@ is b_2331=0b011111110 & b_2022=0b001 & b_1015=0b100001 & Rd_FPR16 & Rd_FPR32 & I
 # AUNIT --inst x7f208400/mask=xffe0fc00 --status nopcodeop --comment "nointsat"
 # Scalar variant when immh=01xx Va=FPR64 Vb=FPR32 imm=Imm_shr_imm32 bb=b_2122 aa=0b01
 
-:sqshrun Rd_FPR32, Rd_FPR64, Imm_shr_imm32
-is b_2331=0b011111110 & b_2122=0b01 & b_1015=0b100001 & Rd_FPR32 & Rd_FPR64 & Imm_shr_imm32 & Zd
+:sqshrun Rd_FPR32, Rn_FPR64, Imm_shr_imm32
+is b_2331=0b011111110 & b_2122=0b01 & b_1015=0b100001 & Rd_FPR32 & Rn_FPR64 & Imm_shr_imm32 & Zd
 {
-	Rd_FPR32 = NEON_sqshrun(Rd_FPR32, Rd_FPR64, Imm_shr_imm32:1);
+	Rd_FPR32 = NEON_sqshrun(Rd_FPR32, Rn_FPR64, Imm_shr_imm32:1);
 }
 
 # C7.2.307 SQSUB page C7-2712 line 158339 MATCH x5e202c00/mask=xff20fc00
@@ -28502,7 +28502,7 @@ is b_31=0 & b_30=1 & b_2429=0b101110 & b_2223=0b10 & b_1021=0b100001001010 & Rd_
 :srhadd Rd_VPR128.16B, Rn_VPR128.16B, Rm_VPR128.16B
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.16B & b_1115=0x2 & b_1010=1 & Rn_VPR128.16B & Rd_VPR128.16B & Zd
 {
-	Rn_VPR128.16B = NEON_srhadd(Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
+	Rd_VPR128.16B = NEON_srhadd(Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
 }
 
 # C7.2.310 SRHADD page C7-2720 line 158773 MATCH x0e201400/mask=xbf20fc00
@@ -28513,7 +28513,7 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.16
 :srhadd Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S
 is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR64.2S & b_1115=0x2 & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
 {
-	Rn_VPR64.2S = NEON_srhadd(Rn_VPR64.2S, Rm_VPR64.2S, 4:1);
+	Rd_VPR64.2S = NEON_srhadd(Rn_VPR64.2S, Rm_VPR64.2S, 4:1);
 }
 
 # C7.2.310 SRHADD page C7-2720 line 158773 MATCH x0e201400/mask=xbf20fc00
@@ -28524,7 +28524,7 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR64.2S 
 :srhadd Rd_VPR64.4H, Rn_VPR64.4H, Rm_VPR64.4H
 is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=1 & b_2121=1 & Rm_VPR64.4H & b_1115=0x2 & b_1010=1 & Rn_VPR64.4H & Rd_VPR64.4H & Zd
 {
-	Rn_VPR64.4H = NEON_srhadd(Rn_VPR64.4H, Rm_VPR64.4H, 2:1);
+	Rd_VPR64.4H = NEON_srhadd(Rn_VPR64.4H, Rm_VPR64.4H, 2:1);
 }
 
 # C7.2.310 SRHADD page C7-2720 line 158773 MATCH x0e201400/mask=xbf20fc00
@@ -28535,7 +28535,7 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=1 & b_2121=1 & Rm_VPR64.4H 
 :srhadd Rd_VPR128.4S, Rn_VPR128.4S, Rm_VPR128.4S
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR128.4S & b_1115=0x2 & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
 {
-	Rn_VPR128.4S = NEON_srhadd(Rn_VPR128.4S, Rm_VPR128.4S, 4:1);
+	Rd_VPR128.4S = NEON_srhadd(Rn_VPR128.4S, Rm_VPR128.4S, 4:1);
 }
 
 # C7.2.310 SRHADD page C7-2720 line 158773 MATCH x0e201400/mask=xbf20fc00
@@ -28546,7 +28546,7 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR128.4S
 :srhadd Rd_VPR64.8B, Rn_VPR64.8B, Rm_VPR64.8B
 is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR64.8B & b_1115=0x2 & b_1010=1 & Rn_VPR64.8B & Rd_VPR64.8B & Zd
 {
-	Rn_VPR64.8B = NEON_srhadd(Rn_VPR64.8B, Rm_VPR64.8B, 1:1);
+	Rd_VPR64.8B = NEON_srhadd(Rn_VPR64.8B, Rm_VPR64.8B, 1:1);
 }
 
 # C7.2.310 SRHADD page C7-2720 line 158773 MATCH x0e201400/mask=xbf20fc00
@@ -28557,7 +28557,7 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR64.8B 
 :srhadd Rd_VPR128.8H, Rn_VPR128.8H, Rm_VPR128.8H
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=1 & b_2121=1 & Rm_VPR128.8H & b_1115=0x2 & b_1010=1 & Rn_VPR128.8H & Rd_VPR128.8H & Zd
 {
-	Rn_VPR128.8H = NEON_srhadd(Rn_VPR128.8H, Rm_VPR128.8H, 2:1);
+	Rd_VPR128.8H = NEON_srhadd(Rn_VPR128.8H, Rm_VPR128.8H, 2:1);
 }
 
 # C7.2.311 SRI page C7-2722 line 158861 MATCH x2f004400/mask=xbf80fc00
@@ -33365,7 +33365,7 @@ is sf=1 & b_3030=0 & s=0 & b_2428=0x1e & ftype=0 & b_2121=1 & rmode=0 & fpOpcode
 is b_31=0 & b_30=0 & b_2429=0b101111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd_VPR64.2S & Rn_VPR64.8B & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & Zd
 {
 	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
-	Rd_VPR64.2S = NEON_udot(Rn_VPR64.8B, tmp1, 1:1);
+	Rd_VPR64.2S = NEON_udot(Rd_VPR64.2S, Rn_VPR64.8B, tmp1, 1:1);
 }
 
 # C7.2.356 UDOT (by element) page C7-2837 line 165760 MATCH x2f00e000/mask=xbf00f400
@@ -33378,7 +33378,7 @@ is b_31=0 & b_30=0 & b_2429=0b101111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd
 is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd_VPR128.4S & Rn_VPR128.16B & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & Zd
 {
 	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
-	Rd_VPR128.4S = NEON_udot(Rn_VPR128.16B, tmp1, 1:1);
+	Rd_VPR128.4S = NEON_udot(Rd_VPR128.4S, Rn_VPR128.16B, tmp1, 1:1);
 }
 
 # C7.2.357 UDOT (vector) page C7-2839 line 165862 MATCH x2e009400/mask=xbf20fc00
@@ -33390,7 +33390,7 @@ is b_31=0 & b_30=1 & b_2429=0b101111 & b_2223=0b10 & b_1215=0b1110 & b_10=0 & Rd
 :udot Rd_VPR64.2S, Rn_VPR64.8B, Rm_VPR64.8B
 is b_31=0 & b_30=0 & b_2429=0b101110 & b_2223=0b10 & b_21=0 & b_1015=0b100101 & Rd_VPR64.2S & Rn_VPR64.8B & Rm_VPR64.8B & Zd
 {
-	Rd_VPR64.2S = NEON_udot(Rn_VPR64.8B, Rm_VPR64.8B, 1:1);
+	Rd_VPR64.2S = NEON_udot(Rd_VPR64.2S, Rn_VPR64.8B, Rm_VPR64.8B, 1:1);
 }
 
 # C7.2.357 UDOT (vector) page C7-2839 line 165862 MATCH x2e009400/mask=xbf20fc00
@@ -33402,7 +33402,7 @@ is b_31=0 & b_30=0 & b_2429=0b101110 & b_2223=0b10 & b_21=0 & b_1015=0b100101 & 
 :udot Rd_VPR128.4S, Rn_VPR128.16B, Rm_VPR128.16B
 is b_31=0 & b_30=1 & b_2429=0b101110 & b_2223=0b10 & b_21=0 & b_1015=0b100101 & Rd_VPR128.4S & Rn_VPR128.16B & Rm_VPR128.16B & Zd
 {
-	Rd_VPR128.4S = NEON_udot(Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
+	Rd_VPR128.4S = NEON_udot(Rd_VPR128.4S, Rn_VPR128.16B, Rm_VPR128.16B, 1:1);
 }
 
 # C7.2.358 UHADD page C7-2841 line 165961 MATCH x2e200400/mask=xbf20fc00
@@ -35069,7 +35069,7 @@ is b_3131=0 & q=1 & u=1 & b_2428=0xe & advSIMD3.size=1 & b_2121=1 & Rm_VPR128.8H
 :uqrshrn2 Rd_VPR128.16B, Rn_VPR128.8H, Imm_shr_imm8
 is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_1923=0x1 & Imm_shr_imm8 & b_1115=0x13 & b_1010=1 & Rn_VPR128.8H & Rd_VPR128.16B & Zd
 {
-	Rd_VPR128.16B = NEON_uqrshrn2(Rn_VPR128.8H, Imm_shr_imm8:1, 2:1);
+	Rd_VPR128.16B = NEON_uqrshrn2(Rd_VPR128.16B, Rn_VPR128.8H, Imm_shr_imm8:1, 2:1);
 }
 
 # C7.2.376 UQRSHRN, UQRSHRN2 page C7-2879 line 168091 MATCH x2f009c00/mask=xbf80fc00
@@ -35102,7 +35102,7 @@ is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_2023=0x1 & Imm_shr_imm16 & b_1115=0x13 
 :uqrshrn2 Rd_VPR128.4S, Rn_VPR128.2D, Imm_shr_imm32
 is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & b_1115=0x13 & b_1010=1 & Rn_VPR128.2D & Rd_VPR128.4S & Zd
 {
-	Rd_VPR128.4S = NEON_uqrshrn(Rn_VPR128.2D, Imm_shr_imm32:1, 8:1);
+	Rd_VPR128.4S = NEON_uqrshrn2(Rd_VPR128.4S, Rn_VPR128.2D, Imm_shr_imm32:1, 8:1);
 }
 
 # C7.2.376 UQRSHRN, UQRSHRN2 page C7-2879 line 168091 MATCH x2f009c00/mask=xbf80fc00
@@ -35124,7 +35124,7 @@ is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_1923=0x1 & Imm_shr_imm8 & b_1115=0x13 &
 :uqrshrn2 Rd_VPR128.8H, Rn_VPR128.4S, Imm_shr_imm16
 is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2023=0x1 & Imm_shr_imm16 & b_1115=0x13 & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.8H & Zd
 {
-	Rd_VPR128.8H = NEON_uqrshrn2(Rn_VPR128.4S, Imm_shr_imm16:1, 4:1);
+	Rd_VPR128.8H = NEON_uqrshrn2(Rd_VPR128.8H, Rn_VPR128.4S, Imm_shr_imm16:1, 4:1);
 }
 
 # C7.2.376 UQRSHRN, UQRSHRN2 page C7-2879 line 168091 MATCH x7f009c00/mask=xff80fc00
@@ -35783,7 +35783,7 @@ is b_3131=0 & q=1 & u=1 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.16
 :urhadd Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S
 is b_3131=0 & q=0 & u=1 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR64.2S & b_1115=0x2 & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
 {
-	Rd_VPR64.2S = NEON_urhadd(Rn_VPR64.2S, Rm_VPR64.2S, 2:1);
+	Rd_VPR64.2S = NEON_urhadd(Rn_VPR64.2S, Rm_VPR64.2S, 4:1);
 }
 
 # C7.2.383 URHADD page C7-2896 line 169117 MATCH x2e201400/mask=xbf20fc00
@@ -36001,10 +36001,10 @@ is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2023=0x1 & Imm_shr_imm16 & b_1115=0x4 &
 # AUNIT --inst x7f402400/mask=xffc0fc00 --status nopcodeop --comment "nointround"
 # Scalar variant
 
-:urshr Rd_FPR64, Rn_FPR64, Imm_shr_imm32
-is b_2331=0b011111110 & b_22=1 & b_1015=0b001001 & Rd_FPR64 & Rn_FPR64 & Imm_shr_imm32 & Zd
+:urshr Rd_FPR64, Rn_FPR64, Imm_shr_imm64
+is b_2331=0b011111110 & b_22=1 & b_1015=0b001001 & Rd_FPR64 & Rn_FPR64 & Imm_shr_imm64 & Zd
 {
-	Rd_FPR64 = NEON_urshr(Rn_FPR64, Imm_shr_imm32:1);
+	Rd_FPR64 = NEON_urshr(Rn_FPR64, Imm_shr_imm64:1);
 }
 
 # C7.2.386 URSQRTE page C7-2903 line 169492 MATCH x2ea1c800/mask=xbfbffc00
@@ -38247,19 +38247,21 @@ is b_3131=0b0 & Q=1 & b_1029=0b00111010100001011010 & Rn_VPR128.4S & Rd_VPR128.8
 # x0f40f000/mask=xbfc0f400 NOT MATCHED BY ANY CONSTRUCTOR
 # b_0031=0.00111101......1111.0..........
 
-:bfdot Rd_VPR128.2S, Rn_VPR128.4H, , Re_VPR128.H.vIndexHL
-is b_3131=0b0 & Q=0 & b_2229=0b00111101 & Re_VPR128.H.vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.4H & Rd_VPR128.2S
+:bfdot Rd_VPR64.2S, Rn_VPR64.4H, Re_VPR128.H.vIndexHL
+is b_3131=0b0 & Q=0 & b_2229=0b00111101 & Re_VPR128.H.vIndexHL & Re_VPR128.S & vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR64.4H & Rd_VPR64.2S & Zd
 {
-	Rd_VPR128.2S = NEON_bfdot(Rn_VPR128.4H, Re_VPR128.H.vIndexHL);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndexHL:1);
+	Rd_VPR64.2S = NEON_bfdot(Rd_VPR64.2S, Rn_VPR64.4H, tmp1);
 }
 
 # C7.2.15 BFDOT (by element) page C7-2039 line 119080 MATCH x0f40f000/mask=xbfc0f400
 # CONSTRUCT x4f40f000/mask=xffc0f400 MATCHED 1 DOCUMENTED OPCODES
 
 :bfdot Rd_VPR128.4S, Rn_VPR128.8H, Re_VPR128.H.vIndexHL
-is b_3131=0b0 & Q=1 & b_2229=0b00111101 & Re_VPR128.H.vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.8H & Rd_VPR128.4S
+is b_3131=0b0 & Q=1 & b_2229=0b00111101 & Re_VPR128.H.vIndexHL & Re_VPR128.S & vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.8H & Rd_VPR128.4S & Zd
 {
-	Rd_VPR128.4S = NEON_bfdot(Rn_VPR128.8H, Re_VPR128.H.vIndexHL);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndexHL:1);
+	Rd_VPR128.4S = NEON_bfdot(Rd_VPR128.4S, Rn_VPR128.8H, tmp1);
 }
 
 # C7.2.16 BFDOT (vector) page C7-2041 line 119201 MATCH x2e40fc00/mask=xbfe0fc00
@@ -38267,10 +38269,10 @@ is b_3131=0b0 & Q=1 & b_2229=0b00111101 & Re_VPR128.H.vIndexHL & b_1215=0b1111 &
 # x2e40fc00/mask=xbfe0fc00 NOT MATCHED BY ANY CONSTRUCTOR
 # b_0031=0.101110010.....111111..........
 
-:bfdot Rd_VPR128.2S, Rn_VPR128.4H, Rm_VPR128.4H
-is b_3131=0b0 & Q=0 & b_2129=0b101110010 & Rm_VPR128.4H & b_1015=0b111111 & Rn_VPR128.4H & Rd_VPR128.2S
+:bfdot Rd_VPR64.2S, Rn_VPR64.4H, Rm_VPR64.4H
+is b_3131=0b0 & Q=0 & b_2129=0b101110010 & Rm_VPR64.4H & b_1015=0b111111 & Rn_VPR64.4H & Rd_VPR64.2S & Zd
 {
-	Rd_VPR128.2S = NEON_bfdot(Rn_VPR128.4H, Rm_VPR128.4H);
+	Rd_VPR64.2S = NEON_bfdot(Rd_VPR64.2S, Rn_VPR64.4H, Rm_VPR64.4H);
 }
 
 # C7.2.16 BFDOT (vector) page C7-2041 line 119201 MATCH x2e40fc00/mask=xbfe0fc00
@@ -38279,7 +38281,7 @@ is b_3131=0b0 & Q=0 & b_2129=0b101110010 & Rm_VPR128.4H & b_1015=0b111111 & Rn_V
 :bfdot Rd_VPR128.4S, Rn_VPR128.8H, Rm_VPR128.8H
 is b_3131=0b0 & Q=1 & b_2129=0b101110010 & Rm_VPR128.8H & b_1015=0b111111 & Rn_VPR128.8H & Rd_VPR128.4S
 {
-	Rd_VPR128.4S = NEON_bfdot(Rn_VPR128.8H, Rm_VPR128.8H);
+	Rd_VPR128.4S = NEON_bfdot(Rd_VPR128.4S, Rn_VPR128.8H, Rm_VPR128.8H);
 }
 
 # C7.2.17 BFMLALB, BFMLALT (by element) page C7-2043 line 119316 MATCH x0fc0f000/mask=xbfc0f400
@@ -38889,19 +38891,21 @@ is b_2131=0b01001110100 & Rm_VPR128.16B & b_1015=0b101001  & Rn_VPR128.16B & Rd_
 # x0f00f000/mask=xbfc0f400 NOT MATCHED BY ANY CONSTRUCTOR
 # b_0031=0.00111100......1111.0..........
 
-:sudot Rd_VPR128.2S, Rn_VPR128.8B, Re_VPR128.H.vIndexHL
-is b_3131=0b0 & Q=0 & b_2229=0b00111100 & Re_VPR128.H.vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.8B & Rd_VPR128.2S
+:sudot Rd_VPR64.2S, Rn_VPR64.8B, Re_VPR128.B.vIndex
+is b_3131=0b0 & Q=0 & b_2229=0b00111100 & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & b_1215=0b1111 & b_1010=0b0 & Rn_VPR64.8B & Rd_VPR64.2S & Zd
 {
-	Rd_VPR128.2S = NEON_sudot(Rd_VPR128.2S, Rn_VPR128.8B, Re_VPR128.H.vIndexHL);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
+	Rd_VPR64.2S = NEON_sudot(Rd_VPR64.2S, Rn_VPR64.8B, tmp1);
 }
 
 # C7.2.336 SUDOT (by element) page C7-2795 line 163341 MATCH x0f00f000/mask=xbfc0f400
 # CONSTRUCT x4f00f000/mask=xffc0f400 MATCHED 1 DOCUMENTED OPCODES
 
-:sudot Rd_VPR128.4S, Rn_VPR128.16B, Re_VPR128.H.vIndexHL
-is b_3131=0b0 & Q=1 & b_2229=0b00111100 & Re_VPR128.H.vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.16B & Rd_VPR128.4S
+:sudot Rd_VPR128.4S, Rn_VPR128.16B, Re_VPR128.B.vIndex
+is b_3131=0b0 & Q=1 & b_2229=0b00111100 & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.16B & Rd_VPR128.4S & Zd
 {
-	Rd_VPR128.4S = NEON_sudot(Rd_VPR128.4S, Rn_VPR128.16B, Re_VPR128.H.vIndexHL);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
+	Rd_VPR128.4S = NEON_sudot(Rd_VPR128.4S, Rn_VPR128.16B, tmp1);
 }
 
 # C7.2.370 UMMLA (vector) page C7-2867 line 167357 MATCH x6e80a400/mask=xffe0fc00
@@ -38920,10 +38924,10 @@ is b_2131=0b01101110100 & Rm_VPR128.16B & b_1015=0b101001 & Rn_VPR128.16B & Rd_V
 # x0e809c00/mask=xbfe0fc00 NOT MATCHED BY ANY CONSTRUCTOR
 # b_0031=0.001110100.....100111..........
 
-:usdot Rd_VPR128.2S, Rn_VPR128.8B, Rm_VPR128.8B
-is b_3131=0b0 & Q=0 & b_2129=0b001110100 & Rm_VPR128.8B & b_1015=0b100111 & Rn_VPR128.8B & Rd_VPR128.2S
+:usdot Rd_VPR64.2S, Rn_VPR64.8B, Rm_VPR64.8B
+is b_3131=0b0 & Q=0 & b_2129=0b001110100 & Rm_VPR64.8B & b_1015=0b100111 & Rn_VPR64.8B & Rd_VPR64.2S & Zd
 {
-	Rd_VPR128.2S = NEON_usdot(Rd_VPR128.2S, Rn_VPR128.8B, Rm_VPR128.8B);
+	Rd_VPR64.2S = NEON_usdot(Rd_VPR64.2S, Rn_VPR64.8B, Rm_VPR64.8B);
 }
 
 # C7.2.388 USDOT (vector) page C7-2907 line 169709 MATCH x0e809c00/mask=xbfe0fc00
@@ -38940,19 +38944,21 @@ is b_3131=0b0 & Q=1 & b_2129=0b001110100 & Rn_VPR128.16B & b_1015=0b100111 & Rm_
 # x0f80f000/mask=xbfc0f400 NOT MATCHED BY ANY CONSTRUCTOR
 # b_0031=0.00111110......1111.0..........
 
-:usdot Rd_VPR128.2S, Rn_VPR128.8B, Re_VPR128.H.vIndexHL
-is b_3131=0b0 & Q=0 & b_2229=0b00111110 & Re_VPR128.H.vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.8B & Rd_VPR128.2S
+:usdot Rd_VPR64.2S, Rn_VPR64.8B, Re_VPR128.B.vIndex
+is b_3131=0b0 & Q=0 & b_2229=0b00111110 & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & b_1215=0b1111 & b_1010=0b0 & Rn_VPR64.8B & Rd_VPR64.2S & Zd
 {
-	Rd_VPR128.2S = NEON_usdot(Rd_VPR128.2S, Rn_VPR128.8B, Re_VPR128.H.vIndexHL);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
+	Rd_VPR64.2S = NEON_usdot(Rd_VPR64.2S, Rn_VPR64.8B, tmp1);
 }
 
 # C7.2.389 USDOT (by element) page C7-2909 line 169795 MATCH x0f80f000/mask=xbfc0f400
 # CONSTRUCT x4f80f000/mask=xffc0f400 MATCHED 1 DOCUMENTED OPCODES
 
-:usdot Rd_VPR128.4S, Rn_VPR128.16B, Re_VPR128.H.vIndexHL
-is b_3131=0b0 & Q=1 & b_2229=0b00111110 & Re_VPR128.H.vIndexHL & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.16B & Rd_VPR128.4S
+:usdot Rd_VPR128.4S, Rn_VPR128.16B, Re_VPR128.B.vIndex
+is b_3131=0b0 & Q=1 & b_2229=0b00111110 & Re_VPR128.B.vIndex & Re_VPR128.S & vIndex & b_1215=0b1111 & b_1010=0b0 & Rn_VPR128.16B & Rd_VPR128.4S & Zd
 {
-	Rd_VPR128.4S = NEON_usdot(Rd_VPR128.4S, Rn_VPR128.16B, Re_VPR128.H.vIndexHL);
+	local tmp1:4 = SIMD_PIECE(Re_VPR128.S, vIndex:1);
+	Rd_VPR128.4S = NEON_usdot(Rd_VPR128.4S, Rn_VPR128.16B, tmp1);
 }
 
 # C7.2.393 USMMLA (vector) page C7-2919 line 170338 MATCH x4e80ac00/mask=xffe0fc00

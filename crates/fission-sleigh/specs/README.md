@@ -163,6 +163,7 @@ and logged here.
 | 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
+| 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Advanced SIMD user ops pass the operands the instruction reads (accumulator, lane size, complex pair, the source of a scalar narrow) and name the right operation and destination; the by-element SUDOT/USDOT/BFDOT forms lift; control: the unchanged source passed all digests first and no other digest moved | `apply_aarch64_neon_operands.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -504,6 +505,18 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   sizes of `DUP` and of every `LD1*` (and the `LD1W` gather and `.D` forms) keep their
   old-destination argument; the other `WHILE*`
   families (`WHILEGE`, SVE2) do not exist in 12.2.
+- `AARCH64/AARCH64neon.sinc` (and the three `AARCH64*` digests in `compiled.sha256`):
+  Advanced SIMD user ops have no p-code body, so their operand list is the only record of
+  what the instruction reads (Arm ARM C7.2). `SDOT`, `UDOT`, `FCMLA`, `BFDOT` and the
+  `.8H`/`.4S` `UQRSHRN2` read `Vd`; `SUDOT`, `USDOT` and `BFDOT` by element pass the
+  4-byte element group (upstream passed a subtable with no export, so they did not lift)
+  and their Q=0 forms write 64 bits; `FCMLA` passes its arrangement's lane size, and by
+  element the whole complex pair; `URHADD .2S` passes 4; `UQRSHRN2 .4S`, `SQRSHRN .8B`,
+  `SMAXP .16B` and `FMAXP Dd, Vn.2D` call their own user op; `SRHADD` writes `Vd`, not
+  `Vn`; `FRSQRTS Hd` reads `Hm`; the scalar `SQSHRN`/`SQSHRUN` forms read `Vn`, not `Vd`;
+  `URSHR Dd` takes the 64-bit shift immediate, so the emulator's `shift + 64` workaround
+  is gone. Upstream has these too; the declarations of the user ops are unchanged.
+  Re-apply with `scripts/sleigh/apply_aarch64_neon_operands.py`.
 - `ARM/ARM.sinc`, `ARMinstructions.sinc`, `ARMTHUMBinstructions.sinc`, `ARMneon.sinc` (and the
   sixteen compiled `ARM*.sla`): `VCMP`/`VCMPE` set C for unordered operands (FPCompare gives
   NZCV = 0011; upstream's `op2 f<= op1` is false for a NaN); scalar `VCVT` from a signed or

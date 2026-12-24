@@ -633,8 +633,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64neon.sinc",
-      "sha256": "a360cf0537fd71abb247b0226cbdea19892401f89121ade082adb2121c5ca055",
-      "size": 1726078,
+      "sha256": "0dbb7a7a904b0905f76eac7d419e5779b0ee84e8ad0c7cf03616d2f753700f2d",
+      "size": 1726747,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc"
     },
     {

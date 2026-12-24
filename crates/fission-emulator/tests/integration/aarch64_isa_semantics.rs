@@ -251,3 +251,35 @@ fn rmif_preserves_unselected_flags() {
     assert_eq!(emu.read_register_u64("CY").unwrap(), 1);
     assert_eq!(emu.read_register_u64("OV").unwrap(), 1);
 }
+
+fn u64x2(low: u64, high: u64) -> [u8; 16] {
+    (u128::from(high) << 64 | u128::from(low)).to_le_bytes()
+}
+
+fn hex16(text: &str) -> [u8; 16] {
+    u128::from_str_radix(text, 16)
+        .expect("32 hex digits")
+        .to_be_bytes()
+}
+
+/// `smaxp` takes the maximum of adjacent pairs of `Vn:Vm`, not of matching
+/// lanes (Arm ARM C7.2 SMAXP); result recorded from `qemu-aarch64`.
+#[test]
+fn smaxp_16b_is_pairwise() {
+    let mut emu = machine(&0x4e22_a420_u32.to_le_bytes());
+    set_q(
+        &mut emu,
+        "q1",
+        u64x2(0x7f80_0506_0481_0203, 0x3344_5566_10f0_1122),
+    );
+    set_q(
+        &mut emu,
+        "q2",
+        u64x2(0xff00_0102_0102_0304, 0x5060_7080_20e0_3040),
+    );
+    emu.run().expect("run");
+    assert_eq!(
+        get_q(&mut emu, "q0"),
+        hex16("0304067f221066440402020040207060")
+    );
+}

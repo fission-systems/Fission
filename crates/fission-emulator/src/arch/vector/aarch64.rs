@@ -204,14 +204,7 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 return false;
             };
             let (esize, shift) = if nargs == 2 {
-                // Scalar `urshr Rd_FPR64, Rn_FPR64, Imm_shr_imm32` in AArch64neon.sinc
-                // passes `(true_shift - 64) as u8` because it used Imm_shr_imm32 instead of imm64.
-                let s = if name == "NEON_urshr" {
-                    u32::from((shift_raw as u8).wrapping_add(64))
-                } else {
-                    shift_raw as u32
-                };
-                (out.size as usize, s)
+                (out.size as usize, shift_raw as u32)
             } else {
                 let Some(e) = read_const_u64(op, 3) else {
                     return false;
