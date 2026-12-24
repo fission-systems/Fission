@@ -863,3 +863,69 @@ fn extents_do_not_depend_on_the_thread_count() {
     assert_eq!(one[&0].extent, closed(5));
     assert_eq!(walks(4), one);
 }
+
+/// An inferred start may be wrong, and then a jump past it stays in the
+/// function: the extent is open, not cut there.
+#[test]
+fn a_jump_past_an_inferred_start_is_open() {
+    for (branch, firm) in [
+        // jne 16; ret -- and jmp 16
+        (&[0x75, 0x0e, 0xc3][..], &[][..]),
+        (&[0xeb, 0x0e], &[]),
+        // jne 32; ret -- and jmp 32: past a firm start too, but second
+        (&[0x75, 0x1e, 0xc3], &[16]),
+        (&[0xeb, 0x1e], &[16]),
+    ] {
+        // 8: the inferred start -- 16: ret -- 32: ret
+        let code = [(0, branch), (8, &[0xc3]), (16, &[0xc3]), (32, &[0xc3])];
+        let walk = walk_of(&code, firm, &[8]);
+        assert_eq!(
+            walk.extent,
+            Extent::Open(OpenReason::ReachesInferredStart),
+            "{branch:x?}"
+        );
+    }
+}
+
+/// A jump that lands on a firm start, or passes one first, leaves the function
+/// whatever an inferred start says.
+#[test]
+fn a_firm_start_still_makes_a_jump_a_tail_call() {
+    for (firm, inferred) in [(&[32][..], &[8][..]), (&[8], &[16])] {
+        // jmp 32 -- 32: ret
+        let walk = walk_of(&[(0, &[0xeb, 0x1e]), (32, &[0xc3])], firm, inferred);
+        assert_eq!(walk.extent, closed(2), "{firm:?} {inferred:?}");
+        assert_eq!(walk.calls, [32]);
+    }
+}
+
+/// The branch to 48 passes a firm start first, yet what it reaches lies past
+/// the inferred start at 40: it is neither left out of the end nor a tail call.
+#[test]
+fn code_read_past_an_inferred_start_is_not_left_out() {
+    // jne 48, and jmp 48
+    for branch in [&[0x75, 0x2e, 0xc3][..], &[0xeb, 0x2e]] {
+        // 0: the branch -- 32: jne 0; ret -- 40: ret -- 48: ret
+        let binary = x86_binary(&[
+            (0, branch),
+            (32, &[0x75, 0xde, 0xc3]),
+            (40, &[0xc3]),
+            (48, &[0xc3]),
+        ]);
+        let walks = compute_text(&binary, &[16, 32], &[40]);
+        assert_eq!(
+            walks[&32].extent,
+            Extent::Open(OpenReason::ReachesInferredStart),
+            "{branch:x?}"
+        );
+    }
+}
+
+/// A pattern can match inside a literal pool.
+#[test]
+fn a_literal_pool_across_an_inferred_start_is_open() {
+    // ldr r0, [pc, #0]; bx lr; .word 0x12345678, an inferred start on it
+    let code = [0x00, 0x48, 0x70, 0x47, 0x78, 0x56, 0x34, 0x12];
+    let walk = walk_text(&arm_binary(&code, true), &[], &[4], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::ReachesInferredStart));
+}

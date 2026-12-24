@@ -37,7 +37,8 @@ const INSTRUCTION_LIMIT: usize = 16_384;
 pub(super) struct Walls<'a> {
     /// Starts taken as given.
     pub firm: &'a [u64],
-    /// Starts a scan inferred, which may be wrong: any path to one is open.
+    /// Starts a scan inferred, which may be wrong: a path to one is open, and
+    /// so is an extent that one of them would bound.
     pub inferred: &'a [u64],
 }
 
@@ -77,10 +78,16 @@ impl Walls<'_> {
     fn next_after(&self, address: u64) -> Option<u64> {
         [self.firm, self.inferred]
             .into_iter()
-            .filter_map(|starts| starts.get(starts.partition_point(|&start| start <= address)))
+            .filter_map(|starts| first_after(starts, address))
             .min()
-            .copied()
     }
+}
+
+/// The first of the sorted `starts` past `address`.
+fn first_after(starts: &[u64], address: u64) -> Option<u64> {
+    starts
+        .get(starts.partition_point(|&start| start <= address))
+        .copied()
 }
 
 /// Why an extent is open. With more than one reason, the first listed is kept.
@@ -139,6 +146,7 @@ pub(super) fn walk_extent(cx: &WalkContext<'_>, entry: u64, no_return: &BTreeSet
         entry,
         context: decode_context_for_address(cx.binary, cx.frontend, entry, None),
         first_wall: cx.walls.next_after(entry),
+        first_firm: first_after(cx.walls.firm, entry),
         no_return,
         instructions: BTreeMap::new(),
         pending: vec![entry],
@@ -272,6 +280,8 @@ struct Walker<'a> {
     context: Option<PackedContextOverride>,
     /// The first other start past the entry.
     first_wall: Option<u64>,
+    /// The first firm one, which alone bounds the function.
+    first_firm: Option<u64>,
     no_return: &'a BTreeSet<u64>,
     /// Start to end of each instruction read.
     instructions: BTreeMap<u64, u64>,
@@ -612,21 +622,26 @@ impl<'a> Walker<'a> {
             if target == next && (conditional || self.wall_at(next).is_none()) {
                 goes_on = true;
             } else if target != at {
-                self.edge(target, conditional);
+                self.edge(at, target, conditional);
             }
         }
         goes_on
     }
 
-    /// A jump to `target`: within the function, a tail call, or unexplained.
-    fn edge(&mut self, target: u64, conditional: bool) {
+    /// A jump at `at` to `target`: within the function, a tail call, or
+    /// unexplained.
+    fn edge(&mut self, at: u64, target: u64, conditional: bool) {
         match self.wall_at(target) {
             Some(Wall::Inferred) => self.open(OpenReason::ReachesInferredStart),
             Some(Wall::Firm) => self.tail_call(target),
+            // Were the start it passes wrong, this would stay in the function.
+            None if self.passes_inferred_start(at, target) => {
+                self.open(OpenReason::ReachesInferredStart);
+            }
             // An unconditional jump back before the entry, or on past the next
-            // start, leaves the function.
+            // firm start, leaves the function.
             None if !conditional
-                && (target < self.entry || self.first_wall.is_some_and(|wall| target >= wall)) =>
+                && (target < self.entry || self.first_firm.is_some_and(|wall| target >= wall)) =>
             {
                 if is_in_executable_ranges(target, self.cx.executable_ranges) {
                     self.tail_call(target);
@@ -638,21 +653,45 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Whether the first other start past `from` is inferred and at or short
+    /// of `to`.
+    fn passes_inferred_start(&self, from: u64, to: u64) -> bool {
+        let walls = &self.cx.walls;
+        let mut first = walls.next_after(from);
+        if first == Some(self.entry) {
+            first = walls.next_after(self.entry);
+        }
+        let passed = first
+            .filter(|&start| start <= to)
+            .and_then(|start| self.wall_at(start));
+        matches!(passed, Some(Wall::Inferred))
+    }
+
     fn tail_call(&mut self, target: u64) {
         self.calls.insert(target);
         self.may_return |= !self.no_return.contains(&target);
     }
 
-    /// The extent of a walk that explained every path: closed, unless code it
-    /// read is still past the end and before the next start. A gap nothing
-    /// explains never shortens a function.
+    /// The extent of a walk that explained every path. Only a firm start bounds
+    /// it: when the end, or code read short of that start, lies past an
+    /// inferred one, it is open, since that one may be wrong. Nor is it closed
+    /// with code still past the end: a gap nothing explains never shortens a
+    /// function.
     fn bounded_extent(&self, blocks: &[(u64, u64)]) -> Extent {
-        let end = self.closed_end(blocks);
-        let wall = self.first_wall.unwrap_or(u64::MAX);
-        if blocks
-            .iter()
-            .any(|&(start, block_end)| block_end > end && start < wall)
+        let bound = self.first_firm.unwrap_or(u64::MAX);
+        let end = self.closed_end(blocks, bound);
+        let reaches_past = |address: u64| {
+            blocks
+                .iter()
+                .any(|&(start, block_end)| block_end > address && start < bound)
+        };
+        // The first start of either kind, when it is not the bound, is inferred.
+        if self
+            .first_wall
+            .is_some_and(|wall| wall < bound && (end > wall || reaches_past(wall)))
         {
+            Extent::Open(OpenReason::ReachesInferredStart)
+        } else if reaches_past(end) {
             Extent::Open(OpenReason::CodePastGap)
         } else {
             Extent::Closed { end }
@@ -660,14 +699,13 @@ impl<'a> Walker<'a> {
     }
 
     /// Where the function ends: the block at the entry, each next one that
-    /// only padding separates from it, then the literal pool, all short of the
-    /// next start.
-    fn closed_end(&self, blocks: &[(u64, u64)]) -> u64 {
-        let wall = self.first_wall.unwrap_or(u64::MAX);
+    /// only padding separates from it, then the literal pool, all short of
+    /// `bound`.
+    fn closed_end(&self, blocks: &[(u64, u64)], bound: u64) -> u64 {
         let entry_block = blocks.partition_point(|&(_, end)| end <= self.entry);
         let mut end = blocks[entry_block].1;
         for &(start, block_end) in &blocks[entry_block + 1..] {
-            if start >= wall || !self.is_padding(end, start) {
+            if start >= bound || !self.is_padding(end, start) {
                 break;
             }
             end = block_end;
@@ -675,7 +713,7 @@ impl<'a> Walker<'a> {
         if self.isa.literal_pools {
             let mut slot = end.next_multiple_of(4);
             if self.is_padding(end, slot) {
-                while self.is_literal(slot) && slot + 4 <= wall {
+                while self.is_literal(slot) && slot + 4 <= bound {
                     slot += 4;
                     end = slot;
                 }

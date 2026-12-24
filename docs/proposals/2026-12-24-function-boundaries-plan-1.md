@@ -91,8 +91,8 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | return | path ends; `may_return` |
 | call to the next instruction | plain fall-through, not recorded |
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
-| jump to `t` | `t` inferred: `ReachesInferredStart`. `t` firm, `t < entry`, or `t` at or past the first wall after the entry: tail call, record `t`, path ends, `may_return` unless `t` is in `no_return`. Else follow |
-| conditional jump to `t` | `t` inferred: `ReachesInferredStart`. `t` firm: tail edge. Else follow. Always falls through too |
+| jump to `t` | `t` inferred, or `t` not a start and the first start after the jump up to `t` (the entry aside) is inferred: `ReachesInferredStart`. `t` firm, `t < entry`, or `t` at or past the first firm start after the entry: tail call, record `t`, path ends, `may_return` unless `t` is in `no_return`. Else follow |
+| conditional jump to `t` | `t` inferred, or `t` not a start and the first start after the jump up to `t` (the entry aside) is inferred: `ReachesInferredStart`. `t` firm: tail edge. Else follow. Always falls through too |
 | indirect jump | Task 1: `UnresolvedDispatch` |
 | fall-through onto another start | firm: `FallsIntoStart`; inferred: `ReachesInferredStart` |
 | fall-through from a call, over nops that end on a function alignment boundary (16 bytes on x86, 4 elsewhere), onto code no branch targets | `FallsPastFiller`. Nops include gas's i386 `lea`/`mov` forms and ARM `mov r8, r8` / `mov r0, r0`, not MSVC's forms (`8b ff` is a hot-patch prologue) |
@@ -106,7 +106,7 @@ A wall is a start other than the walk's own entry: a jump back to the entry is a
 
 Predication (ARM only) has two forms. A condition field: lift that one instruction with `DecodeCache::lift_one` and look for a branch to the next address. A Thumb IT block: after a mnemonic `it`, `itt`, `ite`, ..., the next (mnemonic length - 1) instructions are predicated.
 
-**End of a closed extent:** start with the block at `entry`; absorb the next block while the gap is filler (zero bytes, `nop`, `int3`, the assembler and MSVC no-op forms) or literal slots; append literal slots that follow (4-byte aligned, every word of a wider literal); never pass the next wall. x86 has no literal pools: what its PC-relative operands name may be code. If code the walk read still lies past that end and before the next wall, the extent is `Open(CodePastGap)`: a gap the walk cannot explain never shortens a function. Code past a wall (a cold fragment) does not count.
+**End of a closed extent:** start with the block at `entry`; absorb the next block while the gap is filler (zero bytes, `nop`, `int3`, the assembler and MSVC no-op forms) or literal slots; append literal slots that follow (4-byte aligned, every word of a wider literal); never pass the next firm start. If that end, or code the walk read short of that firm start, lies past a scan-inferred start, the extent is `Open(ReachesInferredStart)`: an inferred start never bounds an extent. x86 has no literal pools: what its PC-relative operands name may be code. If code the walk read still lies past the end and before the next firm start, the extent is `Open(CodePastGap)`: a gap the walk cannot explain never shortens a function. Code past a firm start (a cold fragment) does not count.
 
 - [ ] **Step 1: Write the failing tests** in `extent_tests.rs`. Helper: `walk_of(code: &[(usize, &[u8])], firm: &[u64], inferred: &[u64]) -> Walk` places each slice at its offset in an x86-64 PE text filled with `0xCC` (start from `pe64_executable_shell`), takes `sleigh_runtime_discovery_lock`, sweeps with `scan_executable_sections`, walks offset 0; offsets and `end` are relative to the text start.
 
