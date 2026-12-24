@@ -59,10 +59,19 @@ definitions when
       that output can lie between the operation and the read.
 Each range is read from a copy of its defining operation's value made before
 that operation, from the variable a join carries (Sreedhar method I), from a
-constant, or from the parameter that holds the caller's bytes. A range none of
-these can spell makes the whole read an unrecovered value. Bytes above a narrow
-write that zero-extends, where the p-code leaves the extension implicit, are
-zero, as the builder already rules elsewhere (`register_key_zero_extends`).
+constant, or from the parameter that holds the caller's bytes. A range in the
+low part of an extension wider than 16 bytes (the zero extension of a vector to
+its full register) is read from a copy of the extension's source. Bytes above a
+narrow write that zero-extends, where the p-code leaves the extension implicit,
+are zero, as the builder already rules elsewhere (`register_key_zero_extends`).
+A write that a branch inside its own instruction can skip is readable only by a
+read in the same guarded region.
+
+A range none of these can spell makes the whole read an unrecovered value,
+except where the rules that follow one definition keep answering as before:
+several writes make up the read but at most one of them put a non-zero value
+there, or a call result or guarded write no wider than a register word is named
+by its own owner.
 ```
 
 ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
@@ -111,8 +120,10 @@ Comparable coverage:
 
 - [x] Targeted invariant test:
   - Command: `cargo nextest run -p fission-pcode lane_writes`
-  - Expected signal: each composed read keeps every written byte; the tests fail
-    on the previous tree.
+  - Expected signal: each composed read keeps every written byte. The tests of
+    the fix fail on the previous tree; the tests of its limits (joins, guarded
+    regions, one scalar in a cleared register, sub-range reads, extension
+    sources) each fail when their rule is removed.
 - [x] Crate-level gate:
   - Command: `cargo nextest run -p fission-pcode -p fission-midend-core -p fission-midend-prehir`
   - Expected signal: pass.
@@ -145,8 +156,12 @@ Comparable coverage:
 
 - Return values and call arguments built from several writes are recovered
   elsewhere and can still drop a partial write.
-- A range written by a floating-point operation, or by an opaque userop and read
-  through a later write, prints as unrecovered: PreHIR has no bit
-  reinterpretation to take a lane of a float-typed value.
+- A range written by a floating-point operation prints as unrecovered: PreHIR
+  has no bit reinterpretation to take a lane of a float-typed value.
+- A lane of an opaque userop result read after other lanes of it were rewritten
+  prints as unrecovered. The earlier rules spelled some of these correctly and
+  chained the lanes in others.
+- A register holding one float value and zeros, stored whole, still prints a
+  numeric conversion into the wide store (wrong before and after this change).
 - Aggregate-typed 16-byte values are still printed as `struct` in integer
   expressions.

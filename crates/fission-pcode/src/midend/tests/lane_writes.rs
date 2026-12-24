@@ -22,6 +22,18 @@ fn render_x86_64(code: &[u8]) -> String {
     render(&lift_x86_64(code, BASE), CallingConvention::SystemVAmd64)
 }
 
+/// Which reads the composed-read plan takes over: how many it composes and
+/// how many it gives up on. The printed code cannot show this where another
+/// owner answers the read first.
+fn planned_x86_64(code: &[u8]) -> (usize, usize) {
+    let pcode = lift_x86_64(code, BASE);
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.image_base = 0;
+    PreviewBuilder::new(&pcode, &options, None)
+        .composed_read_counts()
+        .expect("plans")
+}
+
 /// The statement that stores through the pointer, which is the whole read.
 fn store_line<'a>(code: &'a str) -> &'a str {
     code.lines()
@@ -238,7 +250,7 @@ fn a_vector_of_float_lanes_that_cannot_be_reassembled_says_so() {
 /// value, not an assembly of its bytes.
 #[test]
 fn a_join_of_whole_values_is_not_taken_apart() {
-    let code = render_x86_64(&[
+    let function = [
         0x48, 0x89, 0xf0, // mov rax, rsi
         0x48, 0x85, 0xff, // test rdi, rdi
         0x74, 0x03, // je done
@@ -246,7 +258,9 @@ fn a_join_of_whole_values_is_not_taken_apart() {
         0x48, 0x89, 0x01, // done: mov qword ptr [rcx], rax
         0x88, 0x27, // mov byte ptr [rdi], ah
         0xc3,
-    ]);
+    ];
+    assert_eq!(planned_x86_64(&function), (0, 0));
+    let code = render_x86_64(&function);
     assert_fully_recovered(&code);
     assert!(!code.contains("<< 8"), "{code}");
 }
@@ -256,11 +270,13 @@ fn a_join_of_whole_values_is_not_taken_apart() {
 /// region as the read, so both have run whenever it is read.
 #[test]
 fn a_value_built_inside_a_guarded_region_is_read_there() {
-    let code = render_x86_64(&[
+    let function = [
         0xdb, 0x2e, // fld tbyte ptr [rsi]
         0xdb, 0x3f, // fstp tbyte ptr [rdi]
         0xc3,
-    ]);
+    ];
+    assert_eq!(planned_x86_64(&function).1, 0, "no read is given up on");
+    let code = render_x86_64(&function);
     assert!(!code.contains("UNRECOVERED"), "{code}");
 }
 
@@ -269,13 +285,52 @@ fn a_value_built_inside_a_guarded_region_is_read_there() {
 /// nothing and must not be reported as unrecovered.
 #[test]
 fn a_cleared_register_holding_one_scalar_is_copied_whole() {
-    let code = render_x86_64(&[
+    let function = [
         0x66, 0x0f, 0xef, 0xc0, // pxor xmm0, xmm0
         0xf2, 0x48, 0x0f, 0x2a, 0xc7, // cvtsi2sd xmm0, rdi
         0x66, 0x0f, 0x6f, 0xc8, // movdqa xmm1, xmm0
         0xf2, 0x0f, 0x11, 0x0e, // movsd qword ptr [rsi], xmm1
         0xc3,
-    ]);
+    ];
+    assert_eq!(planned_x86_64(&function).1, 0, "no read is given up on");
+    let code = render_x86_64(&function);
     assert!(!code.contains("UNRECOVERED"), "{code}");
     assert!(code.contains("param_1"), "{code}");
+}
+
+/// `vmovdqu xmm0, [rdi]; pinsrq xmm0, rsi, 0; movhps [rdx], xmm0`. The VEX
+/// load zero-extends to the full 64-byte register, so the upper half of XMM0
+/// is read out of an extension no integer holds: it is the loaded value's.
+#[test]
+fn the_upper_half_of_a_vex_load_survives_a_write_to_the_lower_half() {
+    let code = render_x86_64(&[
+        0xc5, 0xfa, 0x6f, 0x07, // vmovdqu xmm0, xmmword ptr [rdi]
+        0x66, 0x48, 0x0f, 0x3a, 0x22, 0xc6, 0x00, // pinsrq xmm0, rsi, 0
+        0x0f, 0x17, 0x02, // movhps qword ptr [rdx], xmm0
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(
+        store.contains(">> 64"),
+        "the upper half is the load's:\n{code}"
+    );
+}
+
+/// The same register then stored whole: both the inserted lower half and the
+/// loaded upper half.
+#[test]
+fn a_vex_load_with_one_half_replaced_is_stored_whole() {
+    let code = render_x86_64(&[
+        0xc5, 0xfa, 0x6f, 0x07, // vmovdqu xmm0, xmmword ptr [rdi]
+        0x66, 0x48, 0x0f, 0x3a, 0x22, 0xc6, 0x00, // pinsrq xmm0, rsi, 0
+        0xf3, 0x0f, 0x7f, 0x02, // movdqu xmmword ptr [rdx], xmm0
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    let store = store_line(&code);
+    assert!(
+        store.contains("<< 64") && store.contains(">> 64") && store.contains("param_2"),
+        "{code}"
+    );
 }

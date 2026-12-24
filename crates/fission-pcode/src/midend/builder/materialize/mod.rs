@@ -262,7 +262,7 @@ impl<'a> PreviewBuilder<'a> {
             stamped = body.len();
             stamp = StmtOrigin::at(op.address);
             let site = LoweringSite { block_idx, op_idx };
-            body.extend(self.composed_snapshot_stmt(site, &mut visiting));
+            body.extend(self.composed_snapshot_stmts(site, &mut visiting));
 
             // A loop inside one instruction: `while (1) { .. }` over the
             // region its back edge closes (see `instruction_loops`).

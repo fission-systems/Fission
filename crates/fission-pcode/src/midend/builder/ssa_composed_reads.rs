@@ -30,6 +30,8 @@ pub(super) struct ComposedReads {
     uses: BTreeMap<SsaUseSite, ComposedUse>,
     /// Operation whose value some composed read takes a piece of.
     snapshots: BTreeMap<SsaOpSite, String>,
+    /// Wide extension whose source some composed read takes a piece of.
+    extension_sources: BTreeMap<SsaOpSite, String>,
     phi_variables: BTreeMap<SsaValueId, String>,
     /// Block to the `(joined, incoming)` copies made where it starts.
     phi_copies: BTreeMap<u32, Vec<(String, String)>>,
@@ -467,6 +469,26 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
+    /// Where a piece of a wide extension starts in the extension's source.
+    /// No integer holds an extension wider than 16 bytes (the zero extension
+    /// of a vector to its full register), but the low bytes it writes are the
+    /// source's, so such a piece is read from a copy of the source.
+    fn offset_in_extension_source(&self, site: SsaOpSite, storage: &SsaStorageKey) -> Option<u32> {
+        let op = self.operation_at(site)?;
+        let output = op.output.as_ref()?;
+        let input = op.inputs.first()?;
+        if !matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+            || output.size <= 16
+            || storage.size == output.size
+            || input.size > 16
+            || input.is_constant
+        {
+            return None;
+        }
+        let position = self.bytes_above_low_end(storage, output.offset, output.size);
+        (position + storage.size <= input.size).then_some(position)
+    }
+
     /// How many distinct non-zero values some write put into these pieces.
     fn written_values_in(&self, pieces: &[SsaAccessPiece]) -> usize {
         let mut written = Vec::new();
@@ -614,6 +636,7 @@ impl<'a> PreviewBuilder<'a> {
                     return Err(Refused::Elsewhere);
                 }
                 if self.constant_piece(site, &storage).is_none()
+                    && self.offset_in_extension_source(site, &storage).is_none()
                     && (op.opcode == PcodeOpcode::CallOther
                         || matches!(
                             pcode_output_type_from_size(op.opcode, output.size),
@@ -805,6 +828,24 @@ impl<'a> PreviewBuilder<'a> {
                 if let Some(constant) = self.constant_piece(site, &storage) {
                     return Source::Constant(constant);
                 }
+                if let Some(shift) = self.offset_in_extension_source(site, &storage)
+                    && let Some(size) = self
+                        .operation_at(site)
+                        .and_then(|op| op.inputs.first())
+                        .map(|input| input.size)
+                {
+                    let name = match self.composed_reads.extension_sources.get(&site) {
+                        Some(name) => name.clone(),
+                        None => {
+                            let name = self.composed_variable(size);
+                            self.composed_reads
+                                .extension_sources
+                                .insert(site, name.clone());
+                            name
+                        }
+                    };
+                    return Source::Variable { name, size, shift };
+                }
                 let Some(output) = self.operation_at(site).and_then(|op| op.output.as_ref()) else {
                     return Source::Constant(0);
                 };
@@ -970,34 +1011,63 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
-    /// The value the operation at `site` writes, kept for a composed read. It
-    /// goes ahead of the operation, while its operands still hold.
-    pub(super) fn composed_snapshot_stmt(
+    /// The copies taken ahead of the operation at `site`, while its operands
+    /// still hold: of the value it writes, and of the source it extends.
+    pub(super) fn composed_snapshot_stmts(
         &mut self,
         site: LoweringSite,
         visiting: &mut HashSet<VarnodeKey>,
-    ) -> Option<PreHirStmt> {
-        let name = self
-            .composed_reads
-            .snapshots
-            .get(&SsaOpSite {
-                block: site.block_idx as u32,
-                op: site.op_idx as u32,
-            })?
-            .clone();
-        let op = self
-            .pcode
-            .blocks
-            .get(site.block_idx)?
-            .ops
-            .get(site.op_idx)?;
-        let size = op.output.as_ref()?.size;
-        visiting.clear();
-        let value = match self.lower_def_op_at(site, op, visiting) {
+    ) -> Vec<PreHirStmt> {
+        let at = SsaOpSite {
+            block: site.block_idx as u32,
+            op: site.op_idx as u32,
+        };
+        let value_name = self.composed_reads.snapshots.get(&at).cloned();
+        let source_name = self.composed_reads.extension_sources.get(&at).cloned();
+        let mut stmts = Vec::new();
+        if value_name.is_none() && source_name.is_none() {
+            return stmts;
+        }
+        let Some(op) = self.operation_at(at) else {
+            return stmts;
+        };
+        let held = |value: Result<PreHirExpr, MlilPreviewError>, size: u32| match value {
             Ok(value) if !matches!(expr_type(&value), NirType::Float { .. }) => value,
             _ => unrecovered_value(composed_type(size)),
         };
-        Some(assign(&name, value))
+        if let Some(name) = value_name
+            && let Some(output) = op.output.as_ref()
+        {
+            visiting.clear();
+            let value = self.lower_def_op_at(site, op, visiting);
+            stmts.push(assign(&name, held(value, output.size)));
+        }
+        if let Some(name) = source_name
+            && let Some(input) = op.inputs.first()
+        {
+            visiting.clear();
+            let value = self.with_lowering_site(site, |this| this.lower_varnode(input, visiting));
+            stmts.push(assign(&name, held(value, input.size)));
+        }
+        stmts
+    }
+
+    /// The plan alone, for tests of which reads it takes over: how many it
+    /// composes and how many it gives up on.
+    #[cfg(test)]
+    pub(in crate::midend) fn composed_read_counts(
+        &mut self,
+    ) -> Result<(usize, usize), MlilPreviewError> {
+        let checked = self.run_incremental_heritage()?;
+        self.prime_call_result_bindings();
+        self.prepare_checked_ssa_emission(checked);
+        self.plan_composed_reads(checked);
+        let uses = &self.composed_reads.uses;
+        let given_up = uses
+            .values()
+            .filter(|plan| matches!(plan, ComposedUse::Unrecovered))
+            .count();
+        Ok((uses.len() - given_up, given_up))
     }
 
     /// Drop the copies no surviving read needs, and mark any variable that is
