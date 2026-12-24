@@ -800,6 +800,64 @@ fn a_thumb_pattern_hit_in_a_stripped_mixed_image_is_found_and_recorded_as_thumb(
 }
 
 #[test]
+fn a_stripped_thumb_entry_image_finds_its_other_functions_as_thumb() {
+    // An ARMv7-A image with a Thumb entry and no symbols: nothing marks its
+    // other functions. Read as ARM, the calls between them are never seen.
+    const TEXT: u64 = 0x10000;
+    let mut code = [0u16; 32];
+    // 0x10000: push {r4,lr}; bl 0x10010; b .
+    code[0..4].copy_from_slice(&[0xb510, 0xf000, 0xf805, 0xe7fe]);
+    // 0x10010: push {r4,lr}; bl 0x10020; movs r0,#0; pop {r4,pc}
+    code[8..13].copy_from_slice(&[0xb510, 0xf000, 0xf805, 0x2000, 0xbd10]);
+    // 0x10020: movs r0,#7; movs r1,#1; adds r0,r0,r1; bx lr
+    code[16..20].copy_from_slice(&[0x2007, 0x2101, 0x1840, 0x4770]);
+    let bytes: Vec<u8> = code.iter().flat_map(|half| half.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let mut binary =
+        LoadedBinaryBuilder::new("thumb-entry.bin".to_string(), DataBuffer::Heap(bytes))
+            .format("ELF")
+            .entry_point(TEXT | 1)
+            .arch_spec("ARM:LE:32:v8")
+            .architecture(fission_core::architecture::ArchitectureDescriptor {
+                processor: "ARM".into(),
+                endian: "little".into(),
+                bitness: 32,
+                variant: "v8".into(),
+                abi: None,
+                raw_machine: "EM_ARM".into(),
+            })
+            .add_section(SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: TEXT,
+                virtual_size: size,
+                file_offset: 0,
+                file_size: size,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("synthetic ARM binary");
+
+    let _guard = sleigh_runtime_discovery_lock();
+    discover_functions_with_runtime(&mut binary);
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("ARM runtime");
+    let found: Vec<u64> = binary.functions.iter().map(|f| f.address).collect();
+    for address in [TEXT + 0x10, TEXT + 0x20] {
+        assert!(
+            found.contains(&address),
+            "{address:#x} was not discovered: {found:x?}"
+        );
+        assert_eq!(
+            crate::analysis::decode_context_for_address(&binary, &frontend, address, None),
+            frontend.low_bit_code_mode_override(),
+            "{address:#x} does not decode as Thumb"
+        );
+    }
+}
+
+#[test]
 fn a_symbol_marked_thumb_function_decodes_as_thumb_not_as_arm() {
     // thumb_a at 0x20188: the same bytes read as ARM are nonsense (this is what
     // decompiled to calls into unmapped addresses before the mode was kept).

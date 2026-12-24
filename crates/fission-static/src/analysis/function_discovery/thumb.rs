@@ -22,8 +22,9 @@ use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
 ///
 /// One primitive on the static side, so a path cannot be written that
 /// forgets it. The rule itself is the loader's
-/// ([`LoadedBinary::decodes_in_low_bit_mode`]), which the emulator applies
-/// directly, without depending on this crate.
+/// ([`LoadedBinary::defaults_to_low_bit_mode`]). Its facts
+/// ([`LoadedBinary::decodes_in_low_bit_mode`]) are what the emulator applies,
+/// without depending on this crate.
 pub fn decode_context_for_address(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
@@ -33,11 +34,12 @@ pub fn decode_context_for_address(
     // What the address itself says always wins: a mode switch encoded in the
     // stream is more specific than a whole-image guess. Otherwise a function
     // the loader or discovery knows runs in the alternate mode, or any
-    // address of a Thumb image, decodes in it.
+    // address of a Thumb image, decodes in it; and in an image with a Thumb
+    // entry, so does an address nothing is known about.
     if from_address.is_some() {
         return from_address;
     }
-    if binary.decodes_in_low_bit_mode(address) {
+    if binary.defaults_to_low_bit_mode(address) {
         return frontend.low_bit_code_mode_override();
     }
     None
@@ -66,7 +68,9 @@ pub fn decided_low_bit_mode(
 ) -> Option<bool> {
     // A language without a low-bit mode (x86, AArch64) has nothing to decide.
     frontend.low_bit_code_mode_override()?;
-    if decode_context_for_address(binary, frontend, address, from_address).is_some() {
+    // Facts only: the default `decode_context_for_address` tries first must
+    // not forbid the retry in the other mode.
+    if from_address.is_some() || binary.decodes_in_low_bit_mode(address) {
         return Some(true);
     }
     // ARM instructions are 4-byte aligned: an address that is not cannot be
@@ -200,8 +204,9 @@ mod tests {
 
 /// The processor context a sweep or validation decode should start from.
 ///
-/// `None` everywhere except a Thumb image, whose addresses cannot say what
-/// mode they are in once the ABI's bit-0 marker is gone with the symbols.
+/// `None` everywhere except a Thumb image or one with a Thumb entry point,
+/// whose addresses cannot say what mode they are in once the ABI's bit-0
+/// marker is gone with the symbols.
 /// Cheap enough to ask per candidate: it reads the vector table's first
 /// words and the language's context-field layout, against validation's own
 /// budget of up to four thousand decoded instructions.
