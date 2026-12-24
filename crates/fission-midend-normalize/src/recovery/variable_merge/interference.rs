@@ -20,14 +20,20 @@
 //! copy joins them.
 //!
 //! A temporary holds no value until something assigns it, so before that it cannot
-//! be overwritten either. A register or a stack slot does hold one: the caller's.
-//! A declaration with a value assigns it before the body runs.
+//! be overwritten either. Every other name, a register of any processor or a
+//! stack slot, may hold one: the caller's. A declaration with a value assigns it
+//! before the body runs.
 
 use super::copy_aliases::sorted_var_pair;
-use super::merge_eligibility::is_hardware_register_variable;
+use super::merge_eligibility::is_numbered_temporary_name;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
+
+/// Rounds over one body. A chain of `n` backward `goto`s needs `n + 1`; the
+/// longest one measured needed 29, and one function of 13,166 needed more than
+/// 32.
+const MAX_WALKS: usize = 64;
 
 /// A square bit relation over the names of one group.
 #[derive(Clone, PartialEq, Eq)]
@@ -422,7 +428,7 @@ fn empty_at_entry(locals: &[PreHirBinding]) -> HashSet<&str> {
         matches!(
             local.origin,
             Some(NirBindingOrigin::Temp | NirBindingOrigin::TempPreserved)
-        ) && !is_hardware_register_variable(&local.name)
+        ) && is_numbered_temporary_name(&local.name)
     };
     (locals.iter())
         .filter(is_temporary)
@@ -467,13 +473,24 @@ impl<'a> Interference<'a> {
     }
 
     /// Walks the body until the labels settle: a `goto` back to one already
-    /// passed needs another round.
+    /// passed needs another round. Each round costs the whole body, so a body
+    /// that has not settled after [`MAX_WALKS`] keeps all its names apart.
     fn walk(&mut self, stmts: &'a [PreHirStmt], entry: State) {
-        loop {
+        for _ in 0..MAX_WALKS {
             let before = self.labels.clone();
             self.list(stmts, entry.clone());
             if self.labels == before {
                 return;
+            }
+        }
+        self.part_every_pair();
+    }
+
+    fn part_every_pair(&mut self) {
+        for group in &self.groups {
+            for (i, a) in group.iter().enumerate() {
+                let later = group[i + 1..].iter();
+                self.found.extend(later.map(|b| sorted_var_pair(a, b)));
             }
         }
     }

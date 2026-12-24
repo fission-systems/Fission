@@ -1,8 +1,10 @@
 //! Merging names must not change what a function does.
 
 use super::super::apply_variable_merge_pass;
-use crate::HashMap;
+use super::super::copy_aliases::transitive_copy_aliases;
 use crate::prelude::*;
+use crate::{HashMap, HashSet};
+use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
 
 const INT: NirType = NirType::Int {
     bits: 32,
@@ -74,12 +76,173 @@ fn function(names: &[&str], body: Vec<PreHirStmt>) -> PreHirFunction {
     }
 }
 
-#[derive(PartialEq)]
-enum Flow {
-    On,
-    Break,
-    Continue,
-    Stop,
+/// One step of a body laid out flat, so that `goto` can go anywhere.
+enum Step<'a> {
+    Set(&'a str, &'a PreHirExpr),
+    See(&'a PreHirExpr),
+    Return(&'a PreHirExpr),
+    /// Goes to the target when the next choice is not taken.
+    Unless(usize),
+    /// Goes to the target when the next choice is taken.
+    If(usize),
+    /// Goes to the case two choices pick, or to the last target.
+    Switch(Vec<usize>),
+    Jump(usize),
+}
+
+/// The layout of a body: the steps, then where each label and pending jump is.
+#[derive(Default)]
+struct Layout<'a> {
+    steps: Vec<Step<'a>>,
+    labels: HashMap<&'a str, usize>,
+    gotos: Vec<(usize, &'a str)>,
+    /// Jumps of the innermost loop or switch still waiting for its end, and of
+    /// the innermost loop for its next turn.
+    breaks: Vec<Vec<usize>>,
+    continues: Vec<Vec<usize>>,
+}
+
+impl<'a> Layout<'a> {
+    fn here(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Adds a jump whose target is filled in later.
+    fn pending(&mut self, step: Step<'a>) -> usize {
+        self.steps.push(step);
+        self.steps.len() - 1
+    }
+
+    fn aim(&mut self, at: usize, target: usize) {
+        match &mut self.steps[at] {
+            Step::Unless(to) | Step::If(to) | Step::Jump(to) => *to = target,
+            _ => panic!("not a jump"),
+        }
+    }
+
+    fn list(&mut self, stmts: &'a [PreHirStmt]) {
+        stmts.iter().for_each(|stmt| self.stmt(stmt));
+    }
+
+    fn stmt(&mut self, stmt: &'a PreHirStmt) {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } => self.steps.push(Step::Set(name, rhs)),
+            PreHirStmt::Expr(value, _) => self.steps.push(Step::See(value)),
+            PreHirStmt::Return(Some(value), _) => self.steps.push(Step::Return(value)),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let to_else = self.pending(Step::Unless(0));
+                self.list(then_body);
+                let to_end = self.pending(Step::Jump(0));
+                self.aim(to_else, self.here());
+                self.list(else_body);
+                self.aim(to_end, self.here());
+            }
+            PreHirStmt::While { body, .. } => self.repeat(true, body, None, false),
+            PreHirStmt::DoWhile { body, .. } => self.repeat(false, body, None, true),
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                if let Some(init) = init {
+                    self.stmt(init);
+                }
+                self.repeat(true, body, update.as_deref(), false);
+            }
+            PreHirStmt::Switch { cases, default, .. } => self.switch(cases, default),
+            PreHirStmt::Label(label) => {
+                self.labels.insert(label, self.here());
+            }
+            PreHirStmt::Goto(label) => {
+                let at = self.pending(Step::Jump(0));
+                self.gotos.push((at, label));
+            }
+            PreHirStmt::Break => {
+                let at = self.pending(Step::Jump(0));
+                self.breaks.last_mut().expect("in a loop").push(at);
+            }
+            PreHirStmt::Continue => {
+                let at = self.pending(Step::Jump(0));
+                self.continues.last_mut().expect("in a loop").push(at);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A loop: tested on the way in, at the end, or both ways round.
+    fn repeat(
+        &mut self,
+        before: bool,
+        body: &'a [PreHirStmt],
+        update: Option<&'a PreHirStmt>,
+        after: bool,
+    ) {
+        let head = self.here();
+        let test = before.then(|| self.pending(Step::Unless(0)));
+        self.breaks.push(Vec::new());
+        self.continues.push(Vec::new());
+        self.list(body);
+        let next = self.here();
+        if let Some(update) = update {
+            self.stmt(update);
+        }
+        self.steps.push(if after {
+            Step::If(head)
+        } else {
+            Step::Jump(head)
+        });
+        let end = self.here();
+        for at in test
+            .into_iter()
+            .chain(self.breaks.pop().unwrap_or_default())
+        {
+            self.aim(at, end);
+        }
+        for at in self.continues.pop().unwrap_or_default() {
+            self.aim(at, next);
+        }
+    }
+
+    /// A case runs into the next one only when it ends with the fall-through
+    /// marker, as the printer writes it.
+    fn switch(&mut self, cases: &'a [PreHirSwitchCase], default: &'a [PreHirStmt]) {
+        let dispatch = self.pending(Step::Switch(Vec::new()));
+        let mut targets = Vec::new();
+        self.breaks.push(Vec::new());
+        for body in cases.iter().map(|case| &case.body[..]).chain([default]) {
+            targets.push(self.here());
+            let falls = matches!(
+                body.last(),
+                Some(PreHirStmt::Goto(label)) if label == SWITCH_FALLTHROUGH_SENTINEL
+            );
+            self.list(&body[..body.len() - usize::from(falls)]);
+            if !falls {
+                let at = self.pending(Step::Jump(0));
+                self.breaks.last_mut().expect("in a switch").push(at);
+            }
+        }
+        let end = self.here();
+        for at in self.breaks.pop().unwrap_or_default() {
+            self.aim(at, end);
+        }
+        self.steps[dispatch] = Step::Switch(targets);
+    }
+}
+
+fn layout(body: &[PreHirStmt]) -> Vec<Step<'_>> {
+    let mut layout = Layout::default();
+    layout.list(body);
+    for (at, label) in std::mem::take(&mut layout.gotos) {
+        let target = layout.labels[label];
+        layout.aim(at, target);
+    }
+    layout.steps
 }
 
 /// Runs a body, taking branch `i` by bit `i` of `choices` and no branch once
@@ -107,72 +270,52 @@ impl Run {
         }
     }
 
-    fn list(&mut self, stmts: &[PreHirStmt]) -> Flow {
-        for stmt in stmts {
-            let flow = self.stmt(stmt);
-            if flow != Flow::On {
-                return flow;
-            }
-        }
-        Flow::On
-    }
-
-    fn stmt(&mut self, stmt: &PreHirStmt) -> Flow {
-        match stmt {
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Var(name),
-                rhs,
-                ..
-            } => {
-                let value = self.eval(rhs);
-                self.values.insert(name.clone(), value);
-            }
-            PreHirStmt::Expr(value, _) => self.seen.push(self.eval(value)),
-            PreHirStmt::Return(Some(value), _) => {
-                self.seen.push(self.eval(value));
-                return Flow::Stop;
-            }
-            PreHirStmt::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                return match self.choose() {
-                    true => self.list(then_body),
-                    false => self.list(else_body),
-                };
-            }
-            PreHirStmt::While { body, .. } => {
-                while self.choose() {
-                    match self.list(body) {
-                        Flow::Break => break,
-                        Flow::Stop => return Flow::Stop,
-                        _ => {}
-                    }
+    /// Runs until a return, the end, or `goto`s have gone back often enough.
+    fn steps(&mut self, steps: &[Step<'_>]) {
+        let (mut at, mut backward) = (0, 0);
+        while let Some(step) = steps.get(at) {
+            let target = match step {
+                Step::Set(name, rhs) => {
+                    let value = self.eval(rhs);
+                    self.values.insert(name.to_string(), value);
+                    None
                 }
+                Step::See(value) => {
+                    self.seen.push(self.eval(value));
+                    None
+                }
+                Step::Return(value) => return self.seen.push(self.eval(value)),
+                Step::Unless(to) => (!self.choose()).then_some(*to),
+                Step::If(to) => self.choose().then_some(*to),
+                Step::Switch(to) => {
+                    let pick = usize::from(self.choose()) + 2 * usize::from(self.choose());
+                    Some(to[pick.min(to.len() - 1)])
+                }
+                Step::Jump(to) => Some(*to),
+            };
+            let next = target.unwrap_or(at + 1);
+            backward += usize::from(next <= at);
+            if backward > 12 {
+                return;
             }
-            PreHirStmt::Break => return Flow::Break,
-            PreHirStmt::Continue => return Flow::Continue,
-            other => panic!("unexpected {other:?}"),
+            at = next;
         }
-        Flow::On
     }
 }
 
 fn effects(func: &PreHirFunction, choices: u32) -> Vec<i64> {
-    let declared = func
-        .locals
-        .iter()
-        .filter_map(|local| match &local.initializer {
-            Some(PreHirExpr::Const(value, _)) => Some((local.name.clone(), *value)),
-            _ => None,
-        });
     let mut run = Run {
-        values: declared.collect(),
+        values: HashMap::default(),
         choices,
         seen: Vec::new(),
     };
-    run.list(&func.body);
+    for local in &func.locals {
+        if let Some(value) = &local.initializer {
+            let value = run.eval(value);
+            run.values.insert(local.name.clone(), value);
+        }
+    }
+    run.steps(&layout(&func.body));
     run.seen
 }
 
@@ -367,36 +510,104 @@ fn next(rng: &mut u64) -> usize {
 
 const NAMES: [&str; 5] = ["rax", "xVar1", "xVar2", "xVar3", "xVar4"];
 
-fn random_body(rng: &mut u64, depth: usize, in_loop: bool) -> Vec<PreHirStmt> {
+const LABELS: [&str; 3] = ["L0", "L1", "L2"];
+
+/// What a random body may hold where it is being written.
+#[derive(Clone, Copy)]
+struct Around {
+    depth: usize,
+    in_loop: bool,
+}
+
+/// A random body. Each label is placed at most once, where `labels` says it is
+/// still free; a `goto` may name one that is placed later.
+fn random_body(rng: &mut u64, around: Around, labels: &mut Vec<&str>) -> Vec<PreHirStmt> {
     let mut out = Vec::new();
     for _ in 0..2 + next(rng) % 4 {
-        let (a, b) = (NAMES[next(rng) % 5], NAMES[next(rng) % 5]);
-        out.push(match next(rng) % 10 {
-            0..=3 => set(a, var(b)),
-            4 => set(a, constant(next(rng) as i64 % 100)),
-            5 => set(a, plus(b, 1)),
-            6 | 7 => see(a),
-            8 if depth > 0 => when(
-                random_body(rng, depth - 1, in_loop),
-                random_body(rng, depth - 1, in_loop),
-            ),
-            9 if depth > 0 => PreHirStmt::While {
-                origin: Default::default(),
-                cond: choice(),
-                body: random_body(rng, depth - 1, true).into(),
-            },
-            _ => see(b),
-        });
+        out.push(random_stmt(rng, around, labels));
     }
-    out.extend(random_exit(rng, in_loop));
+    out.extend(random_exit(rng, around.in_loop));
     out
 }
 
+fn random_stmt(rng: &mut u64, around: Around, labels: &mut Vec<&str>) -> PreHirStmt {
+    let (a, b) = (NAMES[next(rng) % 5], NAMES[next(rng) % 5]);
+    let inner = Around {
+        depth: around.depth.saturating_sub(1),
+        ..around
+    };
+    match next(rng) % 12 {
+        0..=3 => set(a, var(b)),
+        4 => set(a, constant(next(rng) as i64 % 100)),
+        5 => set(a, plus(b, 1)),
+        6 => see(a),
+        7 if !labels.is_empty() => PreHirStmt::Label(labels.pop().expect("one left").into()),
+        8 | 9 if around.depth > 0 => random_loop(rng, inner, labels),
+        10 if around.depth > 0 => when(
+            random_body(rng, inner, labels),
+            random_body(rng, inner, labels),
+        ),
+        11 if around.depth > 0 => random_switch(rng, inner, labels),
+        _ => see(b),
+    }
+}
+
+fn random_loop(rng: &mut u64, around: Around, labels: &mut Vec<&str>) -> PreHirStmt {
+    let inside = Around {
+        in_loop: true,
+        ..around
+    };
+    let body = random_body(rng, inside, labels).into();
+    let (a, b) = (NAMES[next(rng) % 5], NAMES[next(rng) % 5]);
+    match next(rng) % 3 {
+        0 => PreHirStmt::While {
+            origin: Default::default(),
+            cond: choice(),
+            body,
+        },
+        1 => PreHirStmt::DoWhile {
+            origin: Default::default(),
+            cond: choice(),
+            body,
+        },
+        _ => PreHirStmt::For {
+            origin: Default::default(),
+            init: Some(Box::new(set(a, var(b)))),
+            cond: Some(choice()),
+            update: Some(Box::new(set(b, plus(a, 1)))),
+            body,
+        },
+    }
+}
+
+fn random_switch(rng: &mut u64, around: Around, labels: &mut Vec<&str>) -> PreHirStmt {
+    let mut case = |rng: &mut u64| {
+        let mut body = random_body(rng, around, labels);
+        if next(rng) % 3 == 0 {
+            body.push(PreHirStmt::Goto(SWITCH_FALLTHROUGH_SENTINEL.into()));
+        }
+        body.into()
+    };
+    let cases = (0..2)
+        .map(|value| PreHirSwitchCase {
+            values: vec![value],
+            body: case(rng),
+        })
+        .collect();
+    PreHirStmt::Switch {
+        origin: Default::default(),
+        expr: choice(),
+        cases,
+        default: case(rng),
+    }
+}
+
 fn random_exit(rng: &mut u64, in_loop: bool) -> Option<PreHirStmt> {
-    match next(rng) % 8 {
+    match next(rng) % 10 {
         0 => Some(give(NAMES[next(rng) % 5])),
         1 if in_loop => Some(PreHirStmt::Break),
         2 if in_loop => Some(PreHirStmt::Continue),
+        3 => Some(PreHirStmt::Goto(LABELS[next(rng) % 3].into())),
         _ => None,
     }
 }
@@ -406,12 +617,130 @@ fn random_exit(rng: &mut u64, in_loop: bool) -> Option<PreHirStmt> {
 fn merging_never_changes_what_a_random_body_does() {
     let mut rng = 0x2545_f491_4f6c_dd1du64;
     let mut merged = 0;
-    for _ in 0..1500 {
+    for _ in 0..3000 {
         let starts = NAMES.iter().zip(1000..);
         let mut body: Vec<_> = starts.map(|(n, v)| set(n, constant(v))).collect();
-        body.extend(random_body(&mut rng, 2, false));
+        let mut labels = LABELS.to_vec();
+        let around = Around {
+            depth: 2,
+            in_loop: false,
+        };
+        body.extend(random_body(&mut rng, around, &mut labels));
+        // Every label a `goto` may name is somewhere.
+        body.extend(labels.iter().flat_map(|&label| {
+            [
+                PreHirStmt::Label(label.into()),
+                see(NAMES[next(&mut rng) % 5]),
+            ]
+        }));
         merged += (assert_same_effects(function(&NAMES, body)) < NAMES.len()) as usize;
     }
-    eprintln!("{merged} of 1500 bodies had names merged");
+    eprintln!("{merged} of 3000 bodies had names merged");
     assert!(merged >= 300, "only {merged} bodies had names merged");
+}
+
+/// A name reached through its address is written without being named.
+#[test]
+fn a_local_written_through_its_address_keeps_its_own_variable() {
+    let address = PreHirExpr::AddressOfLocal("local_18".into());
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "give".into(),
+        args: vec![address],
+        ty: INT,
+    };
+    let body = vec![
+        set("local_18", constant(1)),
+        set("xVar1", var("local_18")),
+        PreHirStmt::Expr(call, Default::default()),
+        give("xVar1"),
+    ];
+    let mut func = function(&["local_18", "xVar1"], body);
+    func.locals[0].origin = Some(NirBindingOrigin::StackOffset(-0x18));
+    apply_variable_merge_pass(&mut func);
+    assert_eq!(func.locals.len(), 2, "{:#?}", func.body);
+}
+
+/// The declaration that stays must be wide enough for the name it takes in.
+#[test]
+fn a_declared_value_does_not_narrow_the_name_merged_into_it() {
+    let body = vec![set("total", var("xVar1")), give("total")];
+    let mut func = function(&["xVar1", "total"], body);
+    func.locals[0].initializer = Some(constant(5));
+    func.locals[1].ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    assert_eq!(assert_same_effects(func), 2);
+}
+
+/// `rax = xVar1` with `xVar1` declared as `rax`: one name would be declared as
+/// itself.
+#[test]
+fn a_declared_value_does_not_come_to_read_its_own_name() {
+    let body = vec![set("rax", var("xVar1")), give("rax")];
+    let mut func = function(&["xVar1", "rax"], body);
+    func.locals[0].initializer = Some(var("rax"));
+    let mut merged = func.clone();
+    apply_variable_merge_pass(&mut merged);
+    assert_eq!(merged.locals.len(), 2, "{:#?}", merged.locals);
+}
+
+/// A register holds the caller's value whatever its processor calls it.
+#[test]
+fn a_register_of_any_processor_holds_the_callers_value() {
+    for register in ["r4", "w19", "a0", "s3", "lr"] {
+        let body = vec![
+            set("xVar1", constant(1)),
+            when(vec![see("xVar1"), give(register)], vec![]),
+            set(register, var("xVar1")),
+            give(register),
+        ];
+        let mut func = function(&[register, "xVar1"], body);
+        apply_variable_merge_pass(&mut func);
+        assert_eq!(func.locals.len(), 2, "{register}: {:#?}", func.body);
+    }
+}
+
+/// Each label is reached only from the one after it, so every round of the walk
+/// carries the write one `goto` further back. Past its cap the pass keeps the
+/// names apart rather than go on.
+#[test]
+fn a_long_chain_of_backward_gotos_is_not_followed_without_bound() {
+    let goto = |i: usize| PreHirStmt::Goto(format!("L{i}"));
+    let label = |i: usize| PreHirStmt::Label(format!("L{i}"));
+    let chain = |links: usize| {
+        let mut body = vec![set("xVar1", constant(1)), set("xVar2", var("xVar1"))];
+        body.push(goto(links));
+        for i in 0..links {
+            body.extend([label(i), see("xVar2")]);
+            body.push(if i == 0 { give("xVar1") } else { goto(i - 1) });
+        }
+        body.extend([label(links), goto(links - 1)]);
+        let mut func = function(&["xVar1", "xVar2"], body);
+        apply_variable_merge_pass(&mut func);
+        func.locals.len()
+    };
+    assert_eq!(chain(8), 1, "a short chain is followed to its end");
+    assert_eq!(chain(80), 2, "a long one is not");
+}
+
+/// Which copies join depends on the order they are tried in, which is by name.
+#[test]
+fn copies_are_joined_in_the_order_of_their_names() {
+    for base in 0..24 {
+        let [a, b, c] = [0, 1, 2].map(|i| format!("xVar{}", base * 3 + i + 100));
+        let copies: HashSet<(String, String)> = [(&a, &b), (&b, &a), (&b, &c), (&c, &b)]
+            .into_iter()
+            .map(|(x, y)| (x.clone(), y.clone()))
+            .collect();
+        let blocked = [(a.clone(), c.clone())].into_iter().collect();
+        let func = function(&[&a, &b, &c], Vec::new());
+        let aliases = transitive_copy_aliases(&copies, &func.locals, &HashSet::default(), &blocked);
+        assert_eq!(aliases.len(), 1, "{aliases:?}");
+        assert!(
+            !aliases.contains_key(&c) && !aliases.values().any(|keep| keep == &c),
+            "`{a}` and `{b}` join first: {aliases:?}"
+        );
+    }
 }
