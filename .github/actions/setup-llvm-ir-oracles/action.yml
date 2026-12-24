@@ -53,7 +53,7 @@ runs:
         esac
     - name: Restore the packages
       id: cache
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.dir }}/debs
         key: llvm-ir-oracles-${{ inputs.version }}-20261221-${{ runner.os }}-${{ runner.arch }}
@@ -146,7 +146,7 @@ runs:
         echo "opt=$DIR/bin/opt" >> "$GITHUB_OUTPUT"
     - name: Save the packages
       if: steps.cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.dir }}/debs
         key: llvm-ir-oracles-${{ inputs.version }}-20261221-${{ runner.os }}-${{ runner.arch }}

@@ -236,10 +236,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// site and the register varnode.
     pub(crate) register_param_consumed_cache:
         std::cell::RefCell<HashMap<(usize, usize, u64, u64, u32), bool>>,
-    /// Reverse def-use over `scalar_ssa` for width-evidence queries, built on
-    /// first use.
-    pub(crate) register_param_use_index:
+    /// Reverse def-use over `scalar_ssa`, built on first use and shared by
+    /// forks.
+    pub(crate) register_param_use_index: std::rc::Rc<
         std::cell::OnceCell<std::rc::Rc<super::memory::param_width_evidence::SsaUseIndex>>,
+    >,
     /// `scalar_ssa.operation_inputs` laid out by position, for the inputs
     /// that read one whole value; built on first use and shared by forks.
     pub(in crate::midend::builder) sole_input_pieces:
