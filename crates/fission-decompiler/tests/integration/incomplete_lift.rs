@@ -123,6 +123,70 @@ fn an_unimpl_instruction_heads_the_code_with_a_warning() {
     assert!(incomplete.message.contains("unimpl"), "{incomplete:?}");
 }
 
+/// `lea rbx,[table]; cmp edi,1; ja default; mov eax,edi;
+/// movsxd rax,[rbx+rax*4]; add rax,rbx; jmp rax; case0: (invalid at 0x1017);
+/// case1: ret; default: ret`
+const X86_SWITCH_INVALID_CASE: &[u8] = &[
+    0x48, 0x8d, 0x1d, 0xf9, 0x0f, 0x00, 0x00, 0x83, 0xff, 0x01, 0x77, 0x0d, 0x89, 0xf8, 0x48, 0x63,
+    0x04, 0x83, 0x48, 0x01, 0xd8, 0xff, 0xe0, 0x06, 0xc3, 0xc3,
+];
+
+/// The table base is set outside the dispatch block, so the table is checked
+/// again on the finished CFG and dropped when there is none. The cases are
+/// then missing from the output.
+#[test]
+fn a_case_that_does_not_lift_is_reported() {
+    let table: Vec<u8> = [0x1017_i32, 0x1018]
+        .iter()
+        .flat_map(|case| (case - 0x2000).to_le_bytes())
+        .collect();
+    let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+        "ELF",
+        BASE,
+        "x86:LE:64:default",
+        "gcc",
+        "test",
+    );
+    let mut data = X86_SWITCH_INVALID_CASE.to_vec();
+    data.resize(0x40, 0);
+    data.extend_from_slice(&table);
+    let binary = LoadedBinaryBuilder::new("switch.elf".to_string(), DataBuffer::Heap(data))
+        .format("ELF")
+        .is_64bit(true)
+        .entry_point(BASE)
+        .load_spec(load_spec)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: BASE,
+            virtual_size: X86_SWITCH_INVALID_CASE.len() as u64,
+            file_offset: 0,
+            file_size: X86_SWITCH_INVALID_CASE.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_section(SectionInfo {
+            name: ".rodata".to_string(),
+            virtual_address: 0x2000,
+            virtual_size: table.len() as u64,
+            file_offset: 0x40,
+            file_size: table.len() as u64,
+            is_executable: false,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("fixture");
+
+    let result = decompile(&binary);
+    let incomplete = result
+        .incomplete_lift
+        .unwrap_or_else(|| panic!("incomplete:\n{}", result.code));
+    assert_eq!(incomplete.cause, IncompleteLiftCause::DecodeError);
+    assert_eq!(incomplete.address, Some(0x1017), "{incomplete:?}");
+    assert!(result.code.starts_with(WARNING), "{}", result.code);
+}
+
 #[test]
 fn a_whole_function_has_no_warning() {
     let result = decompile(&x86(X86_WHOLE));

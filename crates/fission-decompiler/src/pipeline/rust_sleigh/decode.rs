@@ -89,6 +89,13 @@ fn limit_record(lifted: &DecodedPcodeFunction) -> Option<IncompleteLift> {
         .then(|| IncompleteLift::instruction_limit(lifted.decoded_instructions))
 }
 
+fn dropped_dispatch_record(failure: &LiftFailure) -> IncompleteLift {
+    IncompleteLift::recovered(
+        failure,
+        "the cases of the jump table that reaches it are not lifted",
+    )
+}
+
 /// The decoder context a lift at `entry_address` starts in.
 pub(crate) fn entry_context_override(
     binary: &LoadedBinary,
@@ -416,7 +423,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
         initial_override_lifted = Some(thumb_first);
     }
 
-    let (result, last_good, discovered_edges) = run_indirect_branch_fixpoint(
+    let (result, last_good, discovered_edges, skipped) = run_indirect_branch_fixpoint(
         lifter,
         binary.is_little_endian(),
         bytes,
@@ -431,7 +438,9 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
 
     match result {
         Ok(lifted) => {
-            let incomplete = limit_record(&lifted);
+            let incomplete = skipped
+                .map(|failure| dropped_dispatch_record(&failure))
+                .or_else(|| limit_record(&lifted));
             let template_source_counts = lifted.template_source_counts.clone();
             let single_pass_instructions = discovered_edges
                 .is_empty()
@@ -645,7 +654,8 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             lift_stop: None,
                             incomplete: Some(IncompleteLift::recovered(
                                 &first_err,
-                                "the code reached only through indirect branches is not lifted",
+                                "some code reached only through indirect branches is not \
+                                 lifted",
                             )),
                         },
                         build_userops(),
@@ -667,20 +677,23 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     && let Some(forced_override) = lifter.low_bit_code_mode_override()
                 {
                     let mut forced_memory_context = base_memory_context.clone();
-                    let (forced_result, forced_last_good, _) = run_indirect_branch_fixpoint(
-                        lifter,
-                        binary.is_little_endian(),
-                        bytes,
-                        decode_entry_address,
-                        lift_contract,
-                        continue_past_indirect_branch,
-                        Some(forced_override),
-                        &mut forced_memory_context,
-                        None,
-                    );
+                    let (forced_result, forced_last_good, _, forced_skipped) =
+                        run_indirect_branch_fixpoint(
+                            lifter,
+                            binary.is_little_endian(),
+                            bytes,
+                            decode_entry_address,
+                            lift_contract,
+                            continue_past_indirect_branch,
+                            Some(forced_override),
+                            &mut forced_memory_context,
+                            None,
+                        );
                     let forced = match forced_result {
                         Ok(retry) => {
-                            let incomplete = limit_record(&retry);
+                            let incomplete = forced_skipped
+                                .map(|failure| dropped_dispatch_record(&failure))
+                                .or_else(|| limit_record(&retry));
                             Some((retry, incomplete))
                         }
                         Err(failure) => forced_last_good.map(|retry| {
@@ -732,7 +745,8 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                         lift_stop: None,
                         incomplete: Some(IncompleteLift::recovered(
                             &first_err,
-                            "the code reached only through indirect branches is not lifted",
+                            "some code reached only through indirect branches is not \
+                                 lifted",
                         )),
                     },
                     build_userops(),
@@ -819,6 +833,9 @@ fn run_indirect_branch_fixpoint(
     Result<DecodedPcodeFunction, LiftFailure>,
     Option<fission_sleigh::runtime::DecodedPcodeFunction>,
     std::collections::BTreeMap<u64, Vec<u64>>,
+    // The failure of a round that the final lift went around by dropping the
+    // dispatch it came from: that dispatch's cases are not in the result.
+    Option<LiftFailure>,
 ) {
     // ── Decode/analyse fixed point ────────────────────────────────────────
     // Recursive descent cannot enumerate the successors of a computed jump, so
@@ -932,6 +949,7 @@ fn run_indirect_branch_fixpoint(
             result = next;
         }
     }
+    let mut skipped = None;
     let mut dropped = std::collections::BTreeSet::new();
     if !cfg_dependent.is_empty() {
         dropped = fission_sleigh::runtime::confirm_cfg_dependent_dispatches(
@@ -974,6 +992,7 @@ fn run_indirect_branch_fixpoint(
                 .map_err(|err| LiftFailure::new(format!("{err:#}"), FunctionLiftError::of(&err)));
             if let Ok(better) = &next {
                 last_good = Some(better.clone());
+                skipped = result.err();
             }
             result = next;
         }
@@ -994,7 +1013,7 @@ fn run_indirect_branch_fixpoint(
             fission_sleigh::runtime::detach_indirect_edges(&mut good.function, &dropped);
         }
     }
-    (result, last_good, discovered_edges)
+    (result, last_good, discovered_edges, skipped)
 }
 
 #[cfg(test)]
