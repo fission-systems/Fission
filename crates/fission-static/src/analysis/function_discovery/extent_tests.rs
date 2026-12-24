@@ -87,13 +87,27 @@ fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &
 /// Sweep `binary` and walk the functions at the `firm` and `inferred` starts
 /// together.
 fn compute_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64]) -> BTreeMap<u64, Walk> {
+    let starts: Vec<u64> = firm.iter().chain(inferred).copied().collect();
+    compute_starts(binary, &starts, firm, inferred)
+}
+
+/// [`compute_text`], for the functions at `starts` alone: the others are read
+/// only as far as these depend on them.
+fn compute_starts(
+    binary: &LoadedBinary,
+    starts: &[u64],
+    firm: &[u64],
+    inferred: &[u64],
+) -> BTreeMap<u64, Walk> {
     with_context(binary, firm, inferred, |context, text| {
-        let entries: Vec<u64> = firm
+        let starts: Vec<u64> = starts.iter().map(|offset| text + offset).collect();
+        let mut functions: Vec<u64> = firm
             .iter()
             .chain(inferred)
             .map(|offset| text + offset)
             .collect();
-        compute_extents(context, &entries)
+        functions.sort_unstable();
+        compute_extents(context, &starts, &functions)
             .into_iter()
             .map(|(entry, walk)| (entry - text, rebased(walk, text)))
             .collect()
@@ -993,6 +1007,98 @@ fn not_returning_propagates_through_calls_and_tail_calls() {
     assert!(walks.values().all(|walk| !walk.may_return), "{walks:?}");
 }
 
+/// What a start's extent depends on is found from it alone, through calls and
+/// tail calls, and nothing else is walked.
+#[test]
+fn a_callee_read_on_demand_still_cuts_its_caller() {
+    // call 16; ret -- 16: jmp 32 -- 32: jmp 32 -- 48: ret
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xeb, 0x0e]),
+        (32, &[0xeb, 0xfe]),
+        (48, &[0xc3]),
+    ]);
+    let walks = compute_starts(&binary, &[0], &[0, 16, 32, 48], &[]);
+    assert_eq!(walks.keys().collect::<Vec<_>>(), [&0]);
+    assert_eq!(walks[&0].extent, closed(5));
+    assert!(!walks[&0].may_return);
+}
+
+/// The only return of 16 is past a call to 32, whose only return is past a call
+/// back to 16. No path shows that either returns, and neither is proven not to.
+#[test]
+fn callees_that_wait_for_each_other_may_return() {
+    // call 16; ret -- 16: call 32; ret -- 32: call 16; ret
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (32, &[0xe8, 0xeb, 0xff, 0xff, 0xff, 0xc3]),
+    ]);
+    let walks = compute_starts(&binary, &[0], &[0, 16, 32], &[]);
+    assert_eq!(walks[&0].extent, closed(6));
+    assert!(walks[&0].may_return);
+}
+
+/// A callee is read past the calls that return, however many it takes, and one
+/// that does not return on one path may on another.
+#[test]
+fn a_callee_that_returns_past_its_calls_keeps_the_fall_through() {
+    // call 16; ret -- 16: je 23; call 64 -- 23: call 48; call 48; ret
+    // 48: ret -- 64: jmp 64
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0x74, 0x05, 0xe8, 0x29, 0x00, 0x00, 0x00]),
+        (23, &[0xe8, 0x14, 0x00, 0x00, 0x00]),
+        (28, &[0xe8, 0x0f, 0x00, 0x00, 0x00, 0xc3]),
+        (48, &[0xc3]),
+        (64, &[0xeb, 0xfe]),
+    ]);
+    let walks = compute_starts(&binary, &[0], &[0, 16, 48, 64], &[]);
+    assert_eq!(walks[&0].extent, closed(6));
+}
+
+/// An indirect jump may return wherever it goes, so the callee's dispatches are
+/// not asked for.
+#[test]
+fn a_callee_that_leaves_through_an_indirect_jump_may_return() {
+    // call 16; ret -- 16: jmp rax
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xff, 0xe0]),
+    ]);
+    let walks = compute_starts(&binary, &[0], &[0, 16], &[]);
+    assert_eq!(walks[&0].extent, closed(6));
+}
+
+/// Each start asked for alone gets what it gets with all of them.
+#[test]
+fn an_extent_does_not_depend_on_the_other_starts_asked_for() {
+    // 0: call 16; ret -- 16: call 32; ret -- 32: je 0; call 48; nops up to 48
+    // 48: call 64; jmp 0 -- 64: jmp 80 -- 80: jmp 80 -- 96: call 80; call 0; ret
+    // 112: call 32; int3
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (32, &[0x74, 0xde, 0xe8, 0x09, 0x00, 0x00, 0x00]),
+        (39, &[0x90; 9]),
+        (48, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xeb, 0xc9]),
+        (64, &[0xeb, 0x0e]),
+        (80, &[0xeb, 0xfe]),
+        (96, &[0xe8, 0xeb, 0xff, 0xff, 0xff]),
+        (101, &[0xe8, 0x96, 0xff, 0xff, 0xff, 0xc3]),
+        (112, &[0xe8, 0xab, 0xff, 0xff, 0xff]),
+    ]);
+    let starts = [0, 16, 32, 48, 64, 80, 96, 112];
+    let together = compute_text(&binary, &starts, &[]);
+    // 48 stops at its call, and so does 96.
+    assert_eq!(together[&48].extent, closed(53));
+    assert_eq!(together[&96].extent, closed(101));
+    for start in starts {
+        let alone = compute_starts(&binary, &[start], &starts, &[]);
+        assert_eq!(alone[&start], together[&start], "{start}");
+    }
+}
+
 /// Open until the callee is known: the code past the padding is unlisted, so
 /// the caller's end is at the call, not past it.
 #[test]
@@ -1570,7 +1676,7 @@ fn publish_writes_only_proven_sizes() {
         blocks: Vec::new(),
         calls: Vec::new(),
         may_return: true,
-        indirect: false,
+        awaits_dispatches: false,
         extent,
     };
     let walks: BTreeMap<u64, Walk> = functions
@@ -1645,6 +1751,25 @@ fn discovery_gives_a_called_function_its_size() {
         .expect("called function");
     assert_eq!(callee.size, 5);
     assert!(report.extent_closed_count > 0, "{report:?}");
+}
+
+/// Its end is known, and nothing that takes a size calls it.
+#[test]
+fn a_function_whose_size_is_stated_is_not_walked() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let walked = |caller_size: u64| {
+        let mut binary = x86_caller_and_callee();
+        binary.functions.push(FunctionInfo {
+            name: "caller".to_string(),
+            address: 0x40_1000,
+            size: caller_size,
+            ..Default::default()
+        });
+        binary.rebuild_function_indices();
+        let report = discover_functions_with_runtime(&mut binary);
+        report.extent_closed_count + report.extent_open_count
+    };
+    assert_eq!(walked(0), walked(6) + 1);
 }
 
 #[test]

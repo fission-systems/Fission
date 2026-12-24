@@ -12,7 +12,7 @@ use super::coverage_decode::DecodeCache;
 use super::data_references::scan_data_code_pointers;
 use super::discovery_diag_enabled;
 use super::extent::{
-    WalkContext, Walls, compute_extents, may_take_size, publish_extents, publishes_sizes,
+    StatedExtents, WalkContext, Walls, compute_extents, publish_extents, publishes_sizes,
 };
 use super::ghidra_patterns::scan_ghidra_patterns;
 use super::instruction_boundaries::{
@@ -559,8 +559,9 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
     report
 }
 
-/// Walk every function for where its control flow ends and publish the sizes
-/// that are proven. Returns how many walks closed and how many stayed open.
+/// Walk the functions that may take a size for where their control flow ends
+/// and publish the sizes that are proven. Returns how many walks closed and how
+/// many stayed open.
 fn publish_function_sizes(
     binary: &mut LoadedBinary,
     frontend: &RuntimeSleighFrontend,
@@ -568,10 +569,24 @@ fn publish_function_sizes(
     executable_ranges: &[(u64, u64)],
 ) -> (usize, usize) {
     let isa_verified = publishes_sizes(binary);
-    if !isa_verified || !binary.functions.iter().any(may_take_size) {
+    if !isa_verified {
         return (0, 0);
     }
-    let mut entries = Vec::new();
+    let stated = StatedExtents::of(&binary.functions);
+    let mut starts: Vec<u64> = binary
+        .functions
+        .iter()
+        .filter(|function| {
+            stated.may_take_size(function) && has_settled_mode(binary, frontend, function.address)
+        })
+        .map(|function| function.address)
+        .collect();
+    if starts.is_empty() {
+        return (0, 0);
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let mut walkable = Vec::new();
     let (mut firm, mut inferred) = (Vec::new(), Vec::new());
     for function in &binary.functions {
         if function.is_scan_inferred() {
@@ -580,11 +595,12 @@ fn publish_function_sizes(
             firm.push(function.address);
         }
         if !function.is_import && has_settled_mode(binary, frontend, function.address) {
-            entries.push(function.address);
+            walkable.push(function.address);
         }
     }
     firm.sort_unstable();
     inferred.sort_unstable();
+    walkable.sort_unstable();
     let walks = compute_extents(
         &WalkContext {
             binary,
@@ -596,7 +612,8 @@ fn publish_function_sizes(
                 inferred: &inferred,
             },
         },
-        &entries,
+        &starts,
+        &walkable,
     );
     publish_extents(&mut binary.functions, &walks, isa_verified)
 }

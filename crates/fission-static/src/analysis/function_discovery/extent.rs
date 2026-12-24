@@ -7,13 +7,14 @@
 //! explain is never guessed at. An indirect jump goes where its table says, or,
 //! when no indexed load computes its target, leaves like a tail call.
 //!
-//! [`compute_extents`] walks a whole image's functions and learns from the walks
-//! which of them never return; [`publish_extents`] writes the proven ends as
-//! function sizes.
+//! [`compute_extents`] walks the starts that may take a size, asking of the
+//! functions they call only whether each returns; [`publish_extents`] writes the
+//! proven ends as function sizes.
 
 mod isa;
 mod propagate;
 mod trailer;
+mod verdicts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,15 +102,49 @@ pub(super) fn publishes_sizes(binary: &LoadedBinary) -> bool {
     Isa::of(binary).publishes_sizes
 }
 
-/// Whether a walk's end may become `function`'s size: the file states none,
-/// and its start is more than a scan's guess.
-pub(super) fn may_take_size(function: &FunctionInfo) -> bool {
-    function.size == 0 && !function.is_import && !function.is_scan_inferred()
+/// The extents the file states.
+pub(super) struct StatedExtents {
+    /// By start, each with the furthest end of those starting at or before it.
+    reach: Vec<(u64, u64)>,
 }
 
-/// Give each function that [`may_take_size`] the size its walk proves, unless
-/// another function's stated extent already covers its start. Returns how many
-/// of the walks closed and how many stayed open.
+impl StatedExtents {
+    pub(super) fn of(functions: &[FunctionInfo]) -> Self {
+        let mut reach: Vec<(u64, u64)> = functions
+            .iter()
+            .filter(|function| function.size > 0)
+            .map(|function| {
+                (
+                    function.address,
+                    function.address.saturating_add(function.size),
+                )
+            })
+            .collect();
+        reach.sort_unstable();
+        let mut furthest = 0;
+        for (_, end) in &mut reach {
+            furthest = furthest.max(*end);
+            *end = furthest;
+        }
+        Self { reach }
+    }
+
+    /// Whether a walk's end may become `function`'s size: the file states none,
+    /// its start is more than a scan's guess, and no stated extent covers it.
+    pub(super) fn may_take_size(&self, function: &FunctionInfo) -> bool {
+        if function.size > 0 || function.is_import || function.is_scan_inferred() {
+            return false;
+        }
+        let before = self
+            .reach
+            .partition_point(|&(start, _)| start <= function.address);
+        before == 0 || self.reach[before - 1].1 <= function.address
+    }
+}
+
+/// Give each function that [may take one](StatedExtents::may_take_size) the
+/// size its walk proves. Returns how many of the walks closed and how many
+/// stayed open.
 ///
 /// A closed extent holds no other start, so no published size covers one.
 pub(super) fn publish_extents(
@@ -125,24 +160,8 @@ pub(super) fn publish_extents(
     if !isa_verified {
         return counts;
     }
-    // Stated extents by start, each with the furthest end at or before it.
-    let mut stated: Vec<(u64, u64)> = functions
-        .iter()
-        .filter(|function| function.size > 0)
-        .map(|function| {
-            (
-                function.address,
-                function.address.saturating_add(function.size),
-            )
-        })
-        .collect();
-    stated.sort_unstable();
-    let mut reach = 0;
-    for (_, end) in &mut stated {
-        reach = reach.max(*end);
-        *end = reach;
-    }
-    for function in functions.iter_mut().filter(|f| may_take_size(f)) {
+    let stated = StatedExtents::of(functions);
+    for function in functions.iter_mut().filter(|f| stated.may_take_size(f)) {
         let Some(&Walk {
             extent: Extent::Closed { end },
             ..
@@ -150,10 +169,6 @@ pub(super) fn publish_extents(
         else {
             continue;
         };
-        let before = stated.partition_point(|&(start, _)| start <= function.address);
-        if before > 0 && function.address < stated[before - 1].1 {
-            continue;
-        }
         function.size = end.saturating_sub(function.address);
     }
     counts
@@ -196,9 +211,10 @@ pub(super) struct Walk {
     pub calls: Vec<u64>,
     /// Whether some path returns, or may.
     pub may_return: bool,
-    /// Whether some path met an indirect jump, which the function's
-    /// dispatches say more about.
-    pub indirect: bool,
+    /// Whether an indirect jump the walk could not explain is all that leaves
+    /// the extent open so far. When code a path read does, following the jump
+    /// would only read more, so the function's dispatches cannot close it.
+    pub awaits_dispatches: bool,
     pub extent: Extent,
 }
 
@@ -220,30 +236,14 @@ pub(super) fn walk_extent(
     no_return: &BTreeSet<u64>,
     dispatches: Option<&FunctionDispatches>,
 ) -> Walk {
-    let mut walker = Walker {
-        cx,
-        isa: Isa::of(cx.binary),
-        entry,
-        context: decode_context_for_address(cx.binary, cx.frontend, entry, None),
-        first_wall: cx.walls.next_after(entry),
-        first_firm: first_after(cx.walls.firm, entry),
-        no_return,
-        dispatches,
-        indirect: false,
-        followed_table: false,
-        instructions: BTreeMap::new(),
-        pending: vec![entry],
-        after_padding: Vec::new(),
-        after_trap: Vec::new(),
-        after_tail_call: Vec::new(),
-        after_call: Vec::new(),
-        calls: BTreeSet::new(),
-        literals: BTreeSet::new(),
-        may_return: false,
-        open: None,
-    };
+    let mut walker = Walker::new(cx, entry, Callees::Known(no_return), dispatches);
     while let Some(start) = walker.pending.pop() {
         walker.follow(start);
+    }
+    let awaits_dispatches = walker.unexplained_jump && walker.open.is_none();
+    // Where another reason stands, dispatches nobody resolved are not one.
+    if walker.unexplained_jump && (awaits_dispatches || dispatches.is_some()) {
+        walker.open(OpenReason::UnresolvedDispatch);
     }
     // Code past a call and padding is this function's only when another path
     // reads it too.
@@ -297,7 +297,7 @@ pub(super) fn walk_extent(
         // A table the reader cut short may have dropped the case that returns.
         may_return: walker.may_return || walker.followed_table || matches!(extent, Extent::Open(_)),
         calls: walker.calls.into_iter().collect(),
-        indirect: walker.indirect,
+        awaits_dispatches,
         blocks,
         extent,
     }
@@ -312,6 +312,15 @@ enum Destinations {
     Unread,
 }
 
+/// What a walk knows of the functions it calls.
+enum Callees<'a> {
+    /// These do not return, and every other does.
+    Known(&'a BTreeSet<u64>),
+    /// Nothing yet: a path stops at each call whose return it needs, listed as
+    /// the callee and where the call returns to. A tail call returns nowhere.
+    Awaited(Vec<(u64, Option<u64>)>),
+}
+
 /// The state of one walk.
 struct Walker<'a> {
     cx: &'a WalkContext<'a>,
@@ -323,10 +332,10 @@ struct Walker<'a> {
     first_wall: Option<u64>,
     /// The first firm one, which alone bounds the function.
     first_firm: Option<u64>,
-    no_return: &'a BTreeSet<u64>,
+    callees: Callees<'a>,
     dispatches: Option<&'a FunctionDispatches>,
-    /// Whether an indirect jump was met.
-    indirect: bool,
+    /// Whether an indirect jump was met that nothing explains.
+    unexplained_jump: bool,
     /// Whether the targets of a resolved dispatch were followed.
     followed_table: bool,
     /// Start to end of each instruction read.
@@ -355,6 +364,36 @@ fn usable(instruction: &SweptInstruction, window: &[u8]) -> bool {
 }
 
 impl<'a> Walker<'a> {
+    fn new(
+        cx: &'a WalkContext<'a>,
+        entry: u64,
+        callees: Callees<'a>,
+        dispatches: Option<&'a FunctionDispatches>,
+    ) -> Self {
+        Self {
+            cx,
+            isa: Isa::of(cx.binary),
+            entry,
+            context: decode_context_for_address(cx.binary, cx.frontend, entry, None),
+            first_wall: cx.walls.next_after(entry),
+            first_firm: first_after(cx.walls.firm, entry),
+            callees,
+            dispatches,
+            unexplained_jump: false,
+            followed_table: false,
+            instructions: BTreeMap::new(),
+            pending: vec![entry],
+            after_padding: Vec::new(),
+            after_trap: Vec::new(),
+            after_tail_call: Vec::new(),
+            after_call: Vec::new(),
+            calls: BTreeSet::new(),
+            literals: BTreeSet::new(),
+            may_return: false,
+            open: None,
+        }
+    }
+
     fn open(&mut self, reason: OpenReason) {
         self.open = Some(self.open.map_or(reason, |kept| kept.min(reason)));
     }
@@ -589,7 +628,14 @@ impl<'a> Walker<'a> {
         }
         if let Some(target) = target {
             self.calls.insert(target);
-            if self.no_return.contains(&target) && !self.may_be_skipped(at, next, in_it_block) {
+            let may_not_return = match &self.callees {
+                Callees::Known(no_return) => no_return.contains(&target),
+                Callees::Awaited(_) => true,
+            };
+            if may_not_return && !self.may_be_skipped(at, next, in_it_block) {
+                if let Callees::Awaited(awaited) = &mut self.callees {
+                    awaited.push((target, Some(next)));
+                }
                 return false;
             }
         }
@@ -598,7 +644,13 @@ impl<'a> Walker<'a> {
         }
         match self.past_padding(next) {
             Some(resume) => {
-                self.after_padding.push(resume);
+                match self.callees {
+                    Callees::Known(_) => self.after_padding.push(resume),
+                    // Either another path reads it or the extent is open, and
+                    // then the function may return: no less than reading on
+                    // here can show.
+                    Callees::Awaited(_) => self.pending.push(resume),
+                }
                 false
             }
             None => true,
@@ -692,7 +744,6 @@ impl<'a> Walker<'a> {
     /// Take an indirect jump: to its table's targets, or out of the function
     /// when it is no table dispatch.
     fn indirect_jump(&mut self, at: u64, next: u64, conditional: bool) -> bool {
-        self.indirect = true;
         let dispatches = self.dispatches;
         match dispatches.and_then(|known| known.targets.get(&at)) {
             Some(targets) => {
@@ -710,7 +761,7 @@ impl<'a> Walker<'a> {
                     self.after_tail_call.push(next);
                 }
             }
-            None => self.open(OpenReason::UnresolvedDispatch),
+            None => self.unexplained_jump = true,
         }
         conditional
     }
@@ -772,7 +823,10 @@ impl<'a> Walker<'a> {
 
     fn tail_call(&mut self, target: u64) {
         self.calls.insert(target);
-        self.may_return |= !self.no_return.contains(&target);
+        match &mut self.callees {
+            Callees::Known(no_return) => self.may_return |= !no_return.contains(&target),
+            Callees::Awaited(awaited) => awaited.push((target, None)),
+        }
     }
 
     /// The extent of a walk that explained every path. Only a firm start bounds

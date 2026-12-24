@@ -1,100 +1,97 @@
-//! What the walks of one image learn from each other: which functions never
-//! return. A walk that meets an indirect jump is made again with the function's
-//! dispatches resolved.
+//! The extents of an image's functions, each walk knowing which of the
+//! functions it calls return. A walk that waits for its dispatches is made again
+//! with them resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use fission_cspec::RegisterNamer;
-use fission_loader::LoadedBinary;
 use rayon::prelude::*;
 
 use crate::analysis::jump_tables::{FunctionDispatches, resolve_function_dispatches};
 
-use super::super::ranges::is_in_executable_ranges;
-use super::super::targets::is_target_no_return;
+use super::super::discovery_diag_enabled;
+use super::verdicts::Verdicts;
 use super::{Walk, WalkContext, first_after, walk_extent};
 
-/// Walk the functions at `entries`. One whose walk finds no way back does not
-/// return, so whoever calls it is walked again, until nothing more is learnt.
-///
-/// A verdict stands: a later walk reads no more than the one that gave it, so a
-/// return that one did not find is not there. The later extent may still be
-/// open, when what it no longer reads was what explained a path.
+/// Walk the functions at `starts`. Of the others, `functions` lists the starts
+/// that can be walked, sorted; one is read only when a walk calls it, and only
+/// as far as it takes to say whether it returns.
 pub(in super::super) fn compute_extents(
     cx: &WalkContext<'_>,
-    entries: &[u64],
+    starts: &[u64],
+    functions: &[u64],
 ) -> BTreeMap<u64, Walk> {
-    let mut walks = BTreeMap::new();
-    let mut no_return = BTreeSet::new();
-    // Who calls each target. A new key is a target not yet asked about.
-    let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    // The names the cspec and calling convention give the stack and frame
-    // registers, read only when a walk meets an indirect jump.
-    let registers = OnceLock::new();
-    // Resolved once, for the entries whose walk met an indirect jump.
-    let mut dispatches: BTreeMap<u64, Option<FunctionDispatches>> = BTreeMap::new();
-    let mut pending = entries.to_vec();
-    pending.sort_unstable();
-    pending.dedup();
-    while !pending.is_empty() {
-        let walked: Vec<_> = pending
-            .par_iter()
-            .map(|&entry| {
-                if let Some(known) = dispatches.get(&entry) {
-                    let walk = walk_extent(cx, entry, &no_return, known.as_ref());
-                    return (entry, walk, None);
-                }
-                let walk = walk_extent(cx, entry, &no_return, None);
-                if !walk.indirect {
-                    return (entry, walk, None);
-                }
-                let registers = registers.get_or_init(|| {
-                    RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary))
-                });
-                let known = dispatches_of(cx, registers, entry);
-                let walk = walk_extent(cx, entry, &no_return, known.as_ref());
-                (entry, walk, Some(known))
-            })
-            .collect();
-        let mut round = Vec::with_capacity(walked.len());
-        for (entry, walk, resolved) in walked {
-            dispatches.extend(resolved.map(|known| (entry, known)));
-            round.push((entry, walk));
-        }
-        let mut unasked = Vec::new();
-        for (entry, walk) in &round {
-            for &target in &walk.calls {
-                callers
-                    .entry(target)
-                    .or_insert_with(|| {
-                        unasked.push(target);
-                        BTreeSet::new()
-                    })
-                    .insert(*entry);
-            }
-        }
-        let mut learnt: Vec<u64> = unasked
-            .into_par_iter()
-            .filter(|&target| named_no_return(cx, target))
-            .collect();
-        learnt.extend(
-            round
-                .iter()
-                .filter(|(_, walk)| !walk.may_return)
-                .map(|&(entry, _)| entry),
+    let mut verdicts = Verdicts::new(cx, functions);
+    let nothing = BTreeSet::new();
+    let mut walks: BTreeMap<u64, Walk> = starts
+        .par_iter()
+        .map(|&start| (start, walk_extent(cx, start, &nothing, None)))
+        .collect();
+    cut_at_calls(&mut walks, &mut verdicts, |start, no_return| {
+        walk_extent(cx, start, no_return, None)
+    });
+
+    let awaiting: Vec<u64> = walks
+        .iter()
+        .filter(|(_, walk)| walk.awaits_dispatches)
+        .map(|(&start, _)| start)
+        .collect();
+    if discovery_diag_enabled() {
+        eprintln!(
+            "DISCOVERY_DIAG: extent_starts={} callees_asked={} dispatches_resolved={}",
+            walks.len(),
+            verdicts.len(),
+            awaiting.len()
         );
-        learnt.retain(|&target| no_return.insert(target));
-        walks.extend(round);
-        let affected: BTreeSet<u64> = learnt
-            .iter()
-            .filter_map(|target| callers.get(target))
-            .flatten()
-            .copied()
-            .collect();
-        pending = affected.into_iter().collect();
     }
+    if awaiting.is_empty() {
+        return walks;
+    }
+    // The names the cspec and calling convention give the stack and frame
+    // registers.
+    let registers = RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary));
+    let dispatches: BTreeMap<u64, FunctionDispatches> = awaiting
+        .into_par_iter()
+        .filter_map(|start| Some((start, dispatches_of(cx, &registers, start)?)))
+        .collect();
+    let mut followed: BTreeMap<u64, Walk> = dispatches
+        .par_iter()
+        .map(|(&start, known)| {
+            let walk = walk_extent(cx, start, verdicts.no_return(), Some(known));
+            (start, walk)
+        })
+        .collect();
+    cut_at_calls(&mut followed, &mut verdicts, |start, no_return| {
+        walk_extent(cx, start, no_return, dispatches.get(&start))
+    });
+    walks.extend(followed);
     walks
+}
+
+/// Ask whether what `walks` call returns, and make those again that call
+/// something just learnt not to. A walk that stops at more calls reads no
+/// others, so once is enough.
+fn cut_at_calls(
+    walks: &mut BTreeMap<u64, Walk>,
+    verdicts: &mut Verdicts<'_>,
+    walk: impl Fn(u64, &BTreeSet<u64>) -> Walk + Sync,
+) {
+    let known = verdicts.no_return().clone();
+    let calls: BTreeSet<u64> = walks
+        .values()
+        .flat_map(|walk| walk.calls.iter().copied())
+        .collect();
+    verdicts.ask(calls);
+    let no_return = verdicts.no_return();
+    walks.par_iter_mut().for_each(|(&start, made)| {
+        if made
+            .calls
+            .iter()
+            .any(|call| no_return.contains(call) && !known.contains(call))
+        {
+            *made = walk(start, no_return);
+        }
+    });
 }
 
 /// The dispatches of the function at `entry`, lifted up to the next firm
@@ -108,28 +105,4 @@ fn dispatches_of(
         usize::try_from(next - entry).unwrap_or(usize::MAX)
     });
     resolve_function_dispatches(cx.binary, cx.frontend, registers, entry, max_bytes)
-}
-
-/// Whether what is known before any walk says `target` does not return: a
-/// function or import slot so named, or a thunk into such an import.
-fn named_no_return(cx: &WalkContext<'_>, target: u64) -> bool {
-    if is_in_executable_ranges(target, cx.executable_ranges) {
-        cx.decodes
-            .is_no_return_target(cx.binary, cx.frontend, target)
-    } else {
-        // Outside executable code only what the loader declares an import is
-        // named: naming another address reads what a data slot holds now, and
-        // the program may write another pointer there.
-        declares_import(cx.binary, target) && is_target_no_return(cx.binary, target)
-    }
-}
-
-/// Whether the loader declares `address` an import: a slot it fills with an
-/// imported address, or the stand-in it gives an external symbol of a
-/// relocatable object.
-fn declares_import(binary: &LoadedBinary, address: u64) -> bool {
-    binary.iat_symbols.contains_key(&address)
-        || binary
-            .function_at_exact(address)
-            .is_some_and(|function| function.is_import)
 }
