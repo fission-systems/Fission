@@ -322,7 +322,7 @@ impl<'a> PreviewBuilder<'a> {
     /// closed only upward would let a leaf shared with a phi outside the class
     /// (a loop head, a later join) be renamed while that phi keeps its old
     /// name, so every guard runs on the union.
-    fn join_web_class(
+    pub(in crate::midend::builder) fn join_web_class(
         &self,
         root: SsaValueId,
         graph: &JoinWebGraph<'_>,
@@ -392,7 +392,10 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The name `value`'s defining write was materialized under, from either
     /// table the lowering names definitions in.
-    fn join_web_value_emitted_name(&self, value: SsaValueId) -> Option<&String> {
+    pub(in crate::midend::builder) fn join_web_value_emitted_name(
+        &self,
+        value: SsaValueId,
+    ) -> Option<&String> {
         let site = self.join_web_leaf_site(value)?;
         let op = self
             .pcode

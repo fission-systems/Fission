@@ -1476,6 +1476,13 @@ impl<'a> PreviewBuilder<'a> {
             .current_lowering_site
             .is_some_and(|site| self.has_prior_local_def_for_varnode(vn, site));
         if !has_prior_local_def && let Some(name) = self.loop_body_carried_register_read_name(vn) {
+            // Between the loop's writes the register can hold another value,
+            // written in an earlier block of this iteration.
+            if let Some(own) = self.name_of_reaching_write(vn)
+                && own != name
+            {
+                return Ok(PreHirExpr::Var(own));
+            }
             let name = self.ensure_live_register_binding(&name, vn.size);
             return Ok(PreHirExpr::Var(name));
         }

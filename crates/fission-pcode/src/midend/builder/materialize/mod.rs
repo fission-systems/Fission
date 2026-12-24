@@ -32,7 +32,9 @@ pub(crate) use instruction_loops::InstructionLoop;
 pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
 pub(in crate::midend::builder) use self::cross_block::ForwardDistances;
-pub(in crate::midend::builder) use self::loop_carried::{BlockKeyScan, LoopCarriedDefinitionProof};
+pub(in crate::midend::builder) use self::loop_carried::{
+    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow,
+};
 pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
 pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
 use self::scans::DefinitionReachesReturnProof;
@@ -1710,6 +1712,17 @@ impl<'a> PreviewBuilder<'a> {
                 preserve_materialization,
             );
             name
+        } else if let Some(name) = block_idx_for_rhs
+            .and_then(|block_idx| self.loop_head_web_binding_name(block_idx, op_idx, output))
+        {
+            lhs_name_is_proven_loop_carried = true;
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
         } else {
             let fallback_name = self
                 .ensure_temp_binding_for_output(op, output, preserve_materialization)
@@ -1811,6 +1824,8 @@ impl<'a> PreviewBuilder<'a> {
             }
             _ => rhs,
         };
+        self.assigned_names
+            .insert(MaterializedVarnodeKey::new(output, op), lhs_name.clone());
         let assign = PreHirStmt::Assign {
             origin: Default::default(),
             lhs: PreHirLValue::Var(lhs_name.clone()),

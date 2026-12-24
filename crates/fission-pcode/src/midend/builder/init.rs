@@ -441,6 +441,7 @@ impl<'a> PreviewBuilder<'a> {
             def_sites,
             use_counts,
             materialized_output_names: HashMap::default(),
+            assigned_names: HashMap::default(),
             merged_read_name_claims: HashMap::default(),
             block_defs,
             lookup_site_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -581,6 +582,7 @@ impl<'a> PreviewBuilder<'a> {
             varnode_redirect_depth: 0,
             varnode_lowering_work: 0,
             phi_operand_values: Default::default(),
+            phi_flow: Default::default(),
             explicit_def_sites: None,
             diamond_select_depth: 0,
         };
