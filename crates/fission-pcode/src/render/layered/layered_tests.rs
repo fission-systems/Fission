@@ -1238,7 +1238,14 @@ fn distinct_stack_slots_are_printed_with_distinct_names() {
     ];
     let options = MlilPreviewOptions::default();
     let mut prepared = prepare_print(&hir, &options);
-    let surface = positional_surface(&hir, &hir, &mut prepared, &[], &slots, &options, None);
+    let input = SurfaceInput {
+        hir: &hir,
+        printed: &hir,
+        semantic: &[],
+        slots: &slots,
+        type_context: None,
+    };
+    let surface = positional_surface(&input, &mut prepared, &options);
     assert_ne!(surface.names["local_8_2"], surface.names["local_8"]);
     assert_eq!(surface.names["local_18"], surface.names["count"]);
 }

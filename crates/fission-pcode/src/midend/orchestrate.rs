@@ -826,13 +826,15 @@ fn render_mlil_preview_with_binary_and_context_output(
     // code, its variables and its line mappings spell them; `printed_hir`
     // keeps the builder's names for verification.
     let surface = crate::render::positional_surface(
-        &hir,
-        &printed_hir,
+        &crate::render::SurfaceInput {
+            hir: &hir,
+            printed: &printed_hir,
+            semantic: &semantic_names,
+            slots: &builder.stack_slot_offsets(),
+            type_context,
+        },
         &mut prepared_print,
-        &semantic_names,
-        &builder.stack_slot_offsets(),
         options,
-        type_context,
     );
     // The types reported beside the code are spelled the way the code spells
     // them: a function's same-sized layouts that cannot share a definition

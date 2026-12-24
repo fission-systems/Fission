@@ -571,12 +571,7 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             // The report names variables as the printed code does.
             surface_names = pair.surface_names.clone();
-            let mut reads = fission_dir::undefined_reads(&pair.hir);
-            for read in reads.iter_mut().flatten() {
-                if let Some(spelled) = surface_names.get(&read.name) {
-                    read.name.clone_from(spelled);
-                }
-            }
+            let reads = printed_undefined_reads(&pair);
             totals.undefined_reads.add(reads.as_deref());
             if !batch && !args.json {
                 println!(
@@ -771,6 +766,20 @@ pub(super) fn verify_function_value(
         out.insert("seed".into(), args.seed.into());
     }
     Ok(out)
+}
+
+/// `fission_dir::undefined_reads` of `pair`, naming variables as the printed
+/// code does.
+fn printed_undefined_reads(
+    pair: &fission_dir::PreHirHirPair,
+) -> Option<Vec<fission_dir::UndefinedRead>> {
+    let mut reads = fission_dir::undefined_reads(&pair.hir)?;
+    for read in &mut reads {
+        if let Some(spelled) = pair.surface_names.get(&read.name) {
+            read.name.clone_from(spelled);
+        }
+    }
+    Some(reads)
 }
 
 /// `text` with every `'name'` that `surface_names` spells differently in the

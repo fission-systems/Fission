@@ -46,15 +46,16 @@ pub fn apply_positional_names<'a>(
         next_local: 1,
         is_file_scope,
     };
-    for (position, binding) in func.params.iter().enumerate() {
-        if !kept.params.contains(&binding.name) {
-            names.name_param(&binding.name, position + 1);
-        }
+    let params = func.params.iter().enumerate();
+    for (position, binding) in params.filter(|(_, b)| !kept.params.contains(&b.name)) {
+        names.name_param(&binding.name, position + 1);
     }
-    for binding in &func.locals {
-        if !kept.locals.contains(&binding.name) {
-            names.name_local(&binding.name);
-        }
+    for binding in func
+        .locals
+        .iter()
+        .filter(|b| !kept.locals.contains(&b.name))
+    {
+        names.name_local(&binding.name);
     }
     rename_variables(func, &names.renames);
     names
@@ -113,41 +114,44 @@ impl PositionalNames<'_> {
 
 fn names_in_use(func: &mut HirFunction, kept: &KeptNames) -> HashSet<String> {
     let declared: HashSet<String> = bindings(func).map(|b| b.name.clone()).collect();
+    let nothing = HashSet::new();
     let mut taken: HashSet<String> = kept.params.iter().chain(&kept.locals).cloned().collect();
-    // Reading a declared variable does not reserve its name: the name is free
-    // once the variable has its new one.
-    let mut reserve = |text: &str, reads_variables: bool| {
-        for (from, to, is_variable) in identifiers(text) {
-            let word = &text[from..to];
-            if !(reads_variables && is_variable && declared.contains(word)) {
-                taken.insert(word.to_string());
-            }
-        }
-        if !(reads_variables && declared.contains(text)) {
-            taken.insert(sanitize_c_identifier(text));
-        }
-    };
-    reserve(&func.name, false);
-    if let Some(ty) = &func.surface_return_type_name {
-        reserve(ty, false);
+    let types = bindings(func).filter_map(|b| b.surface_type_name.as_deref());
+    let spelled_outside_the_body = std::iter::once(func.name.as_str())
+        .chain(func.surface_return_type_name.as_deref())
+        .chain(types);
+    for text in spelled_outside_the_body {
+        reserve(&mut taken, text, &nothing);
     }
-    for ty in bindings(func).filter_map(|b| b.surface_type_name.as_deref()) {
-        reserve(ty, false);
-    }
-    for_each_name_mut(func, &mut |site, name| match site {
-        NameSite::Variable => {
-            if !declared.contains(name.as_str()) {
-                reserve(name, false);
+    for_each_name_mut(func, &mut |site, name| {
+        // Reading a declared variable, by itself or inside a call through it,
+        // does not reserve its name: the name is free once the variable has
+        // its new one.
+        let freed = match site {
+            NameSite::Variable if declared.contains(name.as_str()) => return,
+            NameSite::CallTarget
+                if declared.contains(name.as_str()) || name.starts_with("((code *)") =>
+            {
+                &declared
             }
-        }
-        NameSite::CallTarget => {
-            let through_variable =
-                declared.contains(name.as_str()) || name.starts_with("((code *)");
-            reserve(name, through_variable);
-        }
-        NameSite::Global | NameSite::Field | NameSite::Label => reserve(name, false),
+            _ => &nothing,
+        };
+        reserve(&mut taken, name, freed);
     });
     taken
+}
+
+/// Add to `taken` the identifiers `text` spells, and `text` itself as one,
+/// except the variables in `freed`.
+fn reserve(taken: &mut HashSet<String>, text: &str, freed: &HashSet<String>) {
+    let words = identifiers(text)
+        .into_iter()
+        .map(|(from, to, is_variable)| (&text[from..to], is_variable))
+        .filter(|&(word, is_variable)| !(is_variable && freed.contains(word)));
+    taken.extend(words.map(|(word, _)| word.to_string()));
+    if !freed.contains(text) {
+        taken.insert(sanitize_c_identifier(text));
+    }
 }
 
 fn bindings(func: &HirFunction) -> impl Iterator<Item = &NirBinding> {
@@ -181,37 +185,56 @@ fn rename_in_call_target(target: &mut String, renames: &BTreeMap<String, String>
 /// whether it can name a variable (a member or a `struct` tag cannot).
 fn identifiers(text: &str) -> Vec<(usize, usize, bool)> {
     let bytes = text.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut found: Vec<(usize, usize, bool)> = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         let byte = bytes[at];
         if byte == b'"' || byte == b'\'' {
-            at += 1;
-            while at < bytes.len() && bytes[at] != byte {
-                at += if bytes[at] == b'\\' { 2 } else { 1 };
-            }
-            at += 1;
-        } else if word(byte) {
+            at = after_literal(bytes, at);
+        } else if is_word(byte) {
             let start = at;
-            while at < bytes.len() && word(bytes[at]) {
-                at += 1;
+            at = after_word(bytes, at);
+            if !byte.is_ascii_digit() {
+                found.push((start, at, can_name_variable(text, &found, start)));
             }
-            if byte.is_ascii_digit() {
-                continue;
-            }
-            let before = text[..start].trim_end();
-            let member = before.ends_with('.') || before.ends_with("->");
-            let tag = found.last().is_some_and(|&(from, to, _)| {
-                matches!(&text[from..to], "struct" | "union" | "enum")
-                    && text[to..start].trim().is_empty()
-            });
-            found.push((start, at, !member && !tag));
         } else {
             at += 1;
         }
     }
     found
+}
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Where the word starting at `at` ends.
+fn after_word(bytes: &[u8], at: usize) -> usize {
+    bytes[at..]
+        .iter()
+        .position(|&byte| !is_word(byte))
+        .map_or(bytes.len(), |length| at + length)
+}
+
+/// Past the closing quote of the literal opening at `at`.
+fn after_literal(bytes: &[u8], at: usize) -> usize {
+    let quote = bytes[at];
+    let mut at = at + 1;
+    while at < bytes.len() && bytes[at] != quote {
+        at += if bytes[at] == b'\\' { 2 } else { 1 };
+    }
+    at + 1
+}
+
+/// A member and a `struct` tag are not variables. `earlier` holds the
+/// identifiers before the one at `start`.
+fn can_name_variable(text: &str, earlier: &[(usize, usize, bool)], start: usize) -> bool {
+    let before = text[..start].trim_end();
+    let member = before.ends_with('.') || before.ends_with("->");
+    let tag = earlier.last().is_some_and(|&(from, to, _)| {
+        matches!(&text[from..to], "struct" | "union" | "enum") && text[to..start].trim().is_empty()
+    });
+    !member && !tag
 }
 
 #[cfg(test)]

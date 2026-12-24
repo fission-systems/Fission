@@ -52,7 +52,7 @@ pub(crate) use self::externs::*;
 pub(crate) use self::global_decls::*;
 pub use self::globals_printed::PrintedGlobal;
 pub(crate) use self::globals_printed::*;
-pub(crate) use self::positional::positional_surface;
+pub(crate) use self::positional::{SurfaceInput, positional_surface};
 pub(crate) use self::print::*;
 pub(crate) use self::surface_types::*;
 use self::type_prelude::{TypePrelude, ordinary_names};
