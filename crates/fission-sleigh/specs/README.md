@@ -723,8 +723,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   from the user operation `vsetvl(avl, vtype)`, and what `vtype` reads back (`vill` for an
   unsupported setting) from `vsetvl_vtype(vtype)`; the emulator answers as QEMU does
   (`vl = min(AVL, VLMAX)`, VLEN of the 256-bit vector registers, ELEN 64). The CSRs `vstart`, `vl`,
-  `vtype` and `vlenb` are named. Checked against the ISA manuals and QEMU 8.2.2
-  (`risc_isa_semantics`, `qemu_differential::riscv64`). Not changed: every other vector instruction
+  `vtype` and `vlenb` are named. Checked against QEMU 8.2.2 (`qemu_differential::riscv64`;
+  `risc_isa_semantics` holds the expected values); the manual was read from memory, not the PDF. Not changed: every other vector instruction
   is still `unimpl`; `riscv.rv32q.sinc` belongs to no language (every entry has `FPSIZE` 64) and
   does not compile with `FPSIZE` 128, so the two Q constructors are unchecked in context; only
   `fclass.s` among the single-precision instructions reads NaN boxing. Re-apply with
