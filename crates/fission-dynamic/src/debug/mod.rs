@@ -17,7 +17,7 @@
 //! ├── traits.rs    # Debugger + TimeTravelDebugger traits
 //! ├── types.rs     # Shared types (DebugEvent, RegisterState, etc.)
 //! ├── memory.rs    # Cross-platform memory helpers over PlatformMemory
-//! ├── timeline.rs  # Timeline façade over `fission-ttd` (+ RR on Linux)
+//! ├── timeline.rs  # Timeline façade over `fission-ttd` or a replayer
 //! └── rr/          # RR debugger integration (Linux only)
 //! ```
 
@@ -170,8 +170,6 @@ pub struct DebugSessionBuilder {
     emulator_ttd_interval: u64,
     /// Emulator only: the bytes the guest reads from standard input.
     emulator_stdin: Option<Vec<u8>>,
-    #[cfg(target_os = "linux")]
-    rr: Option<crate::debug::rr::RRDebugger>,
 }
 
 #[cfg(all(
@@ -208,24 +206,6 @@ impl DebugSessionBuilder {
     /// Use the emulator backend instead of the native platform debugger.
     pub fn with_emulator(mut self) -> Self {
         self.use_emulator = true;
-        #[cfg(target_os = "linux")]
-        {
-            self.rr = None;
-        }
-        self
-    }
-
-    /// Use an already-opened Mozilla RR replay as the session timeline.
-    ///
-    /// RR owns process replay rather than live ptrace execution, so selecting
-    /// it also selects the native debugger session and cannot be combined with
-    /// [`Self::with_emulator`].  Call [`crate::debug::rr::RRDebugger::replay`]
-    /// before passing the debugger here so replay errors remain explicit.
-    #[cfg(target_os = "linux")]
-    pub fn with_rr(mut self, rr: crate::debug::rr::RRDebugger) -> Self {
-        self.rr = Some(rr);
-        self.use_emulator = false;
-        self.with_timeline = true;
         self
     }
 
@@ -245,12 +225,6 @@ impl DebugSessionBuilder {
             };
         }
 
-        #[cfg(target_os = "linux")]
-        let timeline = self
-            .rr
-            .map(|rr| Arc::new(Mutex::new(Timeline::new_rr(rr))))
-            .or_else(|| make_timeline(self.with_timeline));
-        #[cfg(not(target_os = "linux"))]
         let timeline = make_timeline(self.with_timeline);
         let mut debugger = PlatformDebugger::default();
         if let Some(arc) = &timeline {
@@ -300,8 +274,6 @@ impl DebugSession {
             use_emulator: false,
             emulator_ttd_interval: 0,
             emulator_stdin: None,
-            #[cfg(target_os = "linux")]
-            rr: None,
         }
     }
 
