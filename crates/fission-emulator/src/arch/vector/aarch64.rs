@@ -21,8 +21,6 @@ pub(super) fn is_known(name: &str) -> bool {
             | "NEON_fmaxnm"
             | "NEON_fpmuladd"
             | "NEON_fpmulsub"
-            | "NEON_scvtf"
-            | "NEON_ucvtf"
             | "NEON_sqadd"
             | "NEON_uqadd"
             | "NEON_sqsub"
@@ -126,8 +124,6 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 .filter(|r| r.len() == out.size as usize)
                 .is_some_and(|r| write_neon_result(emu, out, &r))
         }
-        "NEON_scvtf" => answer_scvtf(emu, op, out, nargs),
-        "NEON_ucvtf" => answer_ucvtf(emu, op, out, nargs),
         "NEON_fmov" => answer_fmov(emu, op, out),
         "NEON_fcvtxn" => answer_fcvtxn(emu, op, out),
         "NEON_bfcvt" => answer_bfcvt(emu, op, out),
@@ -810,112 +806,6 @@ fn answer_fjcvtzs(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
     write_neon_result(emu, out, &pair)
 }
 
-fn answer_scvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, nargs: usize) -> bool {
-    let Ok(rn) = read_bytes(emu, op, 1) else {
-        return false;
-    };
-    let (fbits, esize) = match nargs {
-        2 => {
-            let Some(vn2) = op.inputs.get(2) else {
-                return false;
-            };
-            let Some(val) = read_const_u64(op, 2) else {
-                return false;
-            };
-            if vn2.size == 1 {
-                (0u32, val as usize)
-            } else {
-                (val as u32, out.size as usize)
-            }
-        }
-        3 => {
-            let (Some(fb), Some(es)) = (read_const_u64(op, 2), read_const_u64(op, 3)) else {
-                return false;
-            };
-            let esize = es as usize;
-            // Fixed-point 4H/8H uses Imm_shr_imm32 (64 - immh:immb), adding 32 to fracbits.
-            let fbits = if esize == 2 && fb > 32 {
-                (fb - 32) as u32
-            } else {
-                fb as u32
-            };
-            (fbits, esize)
-        }
-        _ => return false,
-    };
-    neon_cvtf(&rn, esize, fbits, true)
-        .filter(|r| r.len() == out.size as usize)
-        .is_some_and(|r| write_neon_result(emu, out, &r))
-}
-
-fn answer_ucvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, nargs: usize) -> bool {
-    let Ok(rn) = read_bytes(emu, op, 1) else {
-        return false;
-    };
-    let (fbits, esize) = match nargs {
-        1 => (0u32, out.size as usize),
-        2 => {
-            let Some(val) = read_const_u64(op, 2) else {
-                return false;
-            };
-            if out.size == 16 || (out.size == 8 && (val == 2 || val == 4)) {
-                (0u32, val as usize)
-            } else {
-                (val as u32, out.size as usize)
-            }
-        }
-        3 => {
-            let (Some(fb), Some(es)) = (read_const_u64(op, 2), read_const_u64(op, 3)) else {
-                return false;
-            };
-            let esize = es as usize;
-            let fbits = if esize == 2 && fb > 32 {
-                (fb - 32) as u32
-            } else {
-                fb as u32
-            };
-            (fbits, esize)
-        }
-        _ => return false,
-    };
-    neon_cvtf(&rn, esize, fbits, false)
-        .filter(|r| r.len() == out.size as usize)
-        .is_some_and(|r| write_neon_result(emu, out, &r))
-}
-
-fn neon_cvtf(rn: &[u8], esize: usize, fbits: u32, signed: bool) -> Option<Vec<u8>> {
-    if rn.is_empty() || rn.len() % esize != 0 || !matches!(esize, 2 | 4 | 8) {
-        return None;
-    }
-    let scale = if fbits == 0 {
-        1.0
-    } else {
-        2.0f64.powi(-(fbits as i32))
-    };
-    let lanes = rn.len() / esize;
-    let mut out = vec![0u8; rn.len()];
-    for i in 0..lanes {
-        let raw = read_elem_u64(rn, i, esize);
-        let float_val = if signed {
-            (sign_extend_esize(raw, esize) as f64) * scale
-        } else {
-            let unsigned = match esize {
-                2 => raw as u16 as u64,
-                4 => raw as u32 as u64,
-                _ => raw,
-            };
-            (unsigned as f64) * scale
-        };
-        let encoded = match esize {
-            2 => u64::from(f64_to_f16(float_val)),
-            4 => u64::from((float_val as f32).to_bits()),
-            _ => float_val.to_bits(),
-        };
-        write_elem_u64(&mut out, i, esize, encoded);
-    }
-    Some(out)
-}
-
 fn neon_sat_add_sub(
     a: &[u8],
     b: &[u8],
@@ -1462,7 +1352,7 @@ mod tests {
             0x7ff8_0000_0000_0000
         );
 
-        // FP16 carry into next binade (f64_to_f16 q == 0x0800): scvtf/ucvtf 32767 -> 32768 (0x7800),
+        // FP16 carry into next binade (f64_to_f16 q == 0x0800): 32767 -> 32768 (0x7800),
         // and fmls -0.125 - (2^-24) * (-small) rounding up into -0.125 (0xb000).
         assert_eq!(f64_to_f16(32767.0), 0x7800);
         let fmls_binade = neon_fp_muladd(

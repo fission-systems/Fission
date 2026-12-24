@@ -296,3 +296,8 @@ args = ["x86"]
 id = "aarch64_neon_operands"
 form = "in-out"
 args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_neon_sat_abs_int_to_fp"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64instructions.sinc"]

@@ -167,9 +167,9 @@ fn sla_unimpl_constructors_decode_as_empty_runtime_ready_templates() {
         .expect("native instruction subtable");
 
     let unimplemented = [
-        ("AARCH64instructions.sinc", 3996),
-        ("AARCH64instructions.sinc", 4000),
-        ("AARCH64instructions.sinc", 4004),
+        ("AARCH64instructions.sinc", 4002),
+        ("AARCH64instructions.sinc", 4006),
+        ("AARCH64instructions.sinc", 4010),
         ("AARCH64sve.sinc", 5525),
     ];
     for (source_file, line) in unimplemented {

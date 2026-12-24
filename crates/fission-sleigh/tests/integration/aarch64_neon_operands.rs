@@ -320,3 +320,54 @@ fn pairwise_halving_and_reciprocal_step_forms_call_their_own_operation() {
         (0x7e70_f820, "fmaxp d0, v1.2d", &["d0 = NEON_fmaxp(q1, 8)"]),
     ]);
 }
+
+/// `UCVTF`/`SCVTF` from a SIMD&FP source and `SQABS` have p-code
+/// equivalents, so they must not lift to a userop: the general-register
+/// forms of the conversions already are `INT2FLOAT` (Arm ARM C7.2 UCVTF,
+/// SCVTF, SQABS).
+#[test]
+fn conversions_and_saturating_abs_are_plain_pcode() {
+    check(&[
+        (0x5e20_7820, "sqabs b0, b1", &[]),
+        (0x5e60_7820, "sqabs h0, h1", &[]),
+        (0x5ea0_7820, "sqabs s0, s1", &[]),
+        (0x5ee0_7820, "sqabs d0, d1", &[]),
+        (0x0e20_7820, "sqabs v0.8b, v1.8b", &[]),
+        (0x4e20_7820, "sqabs v0.16b, v1.16b", &[]),
+        (0x0e60_7820, "sqabs v0.4h, v1.4h", &[]),
+        (0x4e60_7820, "sqabs v0.8h, v1.8h", &[]),
+        (0x0ea0_7820, "sqabs v0.2s, v1.2s", &[]),
+        (0x4ea0_7820, "sqabs v0.4s, v1.4s", &[]),
+        (0x4ee0_7820, "sqabs v0.2d, v1.2d", &[]),
+        (0x7e21_d820, "ucvtf s0, s1", &[]),
+        (0x5e21_d820, "scvtf s0, s1", &[]),
+        (0x7e61_d820, "ucvtf d0, d1", &[]),
+        (0x5e61_d820, "scvtf d0, d1", &[]),
+        (0x7e79_d820, "ucvtf h0, h1", &[]),
+        (0x5e79_d820, "scvtf h0, h1", &[]),
+        (0x2e21_d820, "ucvtf v0.2s, v1.2s", &[]),
+        (0x0e21_d820, "scvtf v0.2s, v1.2s", &[]),
+        (0x6e21_d820, "ucvtf v0.4s, v1.4s", &[]),
+        (0x4e21_d820, "scvtf v0.4s, v1.4s", &[]),
+        (0x7f3d_e420, "ucvtf s0, s1, #3", &[]),
+        (0x5f20_e420, "scvtf s0, s1, #32", &[]),
+        (0x2f3d_e420, "ucvtf v0.2s, v1.2s, #3", &[]),
+        (0x4f3d_e420, "scvtf v0.4s, v1.4s, #3", &[]),
+        (0x6e61_d820, "ucvtf v0.2d, v1.2d", &[]),
+        (0x4e61_d820, "scvtf v0.2d, v1.2d", &[]),
+        (0x6f7d_e420, "ucvtf v0.2d, v1.2d, #3", &[]),
+        (0x4f40_e420, "scvtf v0.2d, v1.2d, #64", &[]),
+        (0x7f40_e420, "ucvtf d0, d1, #64", &[]),
+        (0x5f7f_e420, "scvtf d0, d1, #1", &[]),
+        (0x2e79_d820, "ucvtf v0.4h, v1.4h", &[]),
+        (0x0e79_d820, "scvtf v0.4h, v1.4h", &[]),
+        (0x6e79_d820, "ucvtf v0.8h, v1.8h", &[]),
+        (0x4e79_d820, "scvtf v0.8h, v1.8h", &[]),
+        (0x7f10_e420, "ucvtf h0, h1, #16", &[]),
+        (0x5f1d_e420, "scvtf h0, h1, #3", &[]),
+        (0x2f1d_e420, "ucvtf v0.4h, v1.4h, #3", &[]),
+        (0x0f1d_e420, "scvtf v0.4h, v1.4h, #3", &[]),
+        (0x6f10_e420, "ucvtf v0.8h, v1.8h, #16", &[]),
+        (0x4f1f_e420, "scvtf v0.8h, v1.8h, #1", &[]),
+    ]);
+}

@@ -274,17 +274,15 @@ pub fn describe_vector_op(name: &str, out_size: usize) -> Option<VectorOpContrac
             })
         }
         "NEON_fmin" | "NEON_fmax" | "NEON_fminnm" | "NEON_fmaxnm" | "NEON_fpmuladd"
-        | "NEON_fpmulsub" | "NEON_scvtf" | "NEON_ucvtf" | "NEON_sqadd" | "NEON_uqadd"
-        | "NEON_sqsub" | "NEON_uqsub" | "NEON_sshl" | "NEON_ushl" | "NEON_urshr" | "NEON_srshr"
-        | "NEON_sqrdmulh" | "NEON_sqdmulh" | "NEON_uaddlv" | "NEON_saddlv" => {
-            Some(VectorOpContract {
-                name: canonical_static_name(name),
-                isa: VectorIsa::AArch64,
-                allowed_total_bytes: &[1, 2, 4, 8, 16],
-                policy: UpperBitsPolicy::ZeroUpperTo { full_reg_bytes: 16 },
-                supports_src_dst_alias: true,
-            })
-        }
+        | "NEON_fpmulsub" | "NEON_sqadd" | "NEON_uqadd" | "NEON_sqsub" | "NEON_uqsub"
+        | "NEON_sshl" | "NEON_ushl" | "NEON_urshr" | "NEON_srshr" | "NEON_sqrdmulh"
+        | "NEON_sqdmulh" | "NEON_uaddlv" | "NEON_saddlv" => Some(VectorOpContract {
+            name: canonical_static_name(name),
+            isa: VectorIsa::AArch64,
+            allowed_total_bytes: &[1, 2, 4, 8, 16],
+            policy: UpperBitsPolicy::ZeroUpperTo { full_reg_bytes: 16 },
+            supports_src_dst_alias: true,
+        }),
         "NEON_sqxtn" | "NEON_uqxtn" | "NEON_sqxtun" | "NEON_rshrn" => Some(VectorOpContract {
             name: canonical_static_name(name),
             isa: VectorIsa::AArch64,
@@ -395,8 +393,6 @@ fn canonical_static_name(name: &str) -> &'static str {
         "NEON_fmaxnm" => "NEON_fmaxnm",
         "NEON_fpmuladd" => "NEON_fpmuladd",
         "NEON_fpmulsub" => "NEON_fpmulsub",
-        "NEON_scvtf" => "NEON_scvtf",
-        "NEON_ucvtf" => "NEON_ucvtf",
         "NEON_sqadd" => "NEON_sqadd",
         "NEON_uqadd" => "NEON_uqadd",
         "NEON_sqsub" => "NEON_sqsub",

@@ -262,6 +262,296 @@ fn hex16(text: &str) -> [u8; 16] {
         .to_be_bytes()
 }
 
+/// Saturating absolute value and conversions from SIMD&FP sources, executed
+/// against results recorded from `qemu-aarch64 -cpu max` (QEMU 8.2): `Vd`
+/// starts as `0xaa` over the whole Z register.
+#[test]
+fn saturating_abs_int_to_float_and_narrow_writes_match_the_architecture() {
+    // Little-endian lanes of `V1`; `V2` is the fixed pattern of `ext`.
+    let wide = u64x2(0xffff_ffff_ffff_ffff, 0x8000_0000_0000_0401);
+    let words = u64x2(0x8000_0000_ffff_ffff, 0x0000_0007_0100_0001);
+    let halves = u64x2(0x0007_0801_8000_ffff, 0x1001_0001_7fff_fff0);
+    let second: [u8; 16] = std::array::from_fn(|i| 0x93 + 0x07 * i as u8);
+    let cases: &[(u32, &str, [u8; 16], &str)] = &[
+        (
+            0x5e20_7820,
+            "sqabs b0, b1",
+            u64x2(0x8080_8080_8080_8080, 0),
+            "7f000000000000000000000000000000",
+        ),
+        (
+            0x5e60_7820,
+            "sqabs h0, h1",
+            u64x2(0x8080_8080_8080_8080, 0),
+            "807f0000000000000000000000000000",
+        ),
+        (
+            0x5ea0_7820,
+            "sqabs s0, s1",
+            u64x2(0x8000_0000, 0),
+            "ffffff7f000000000000000000000000",
+        ),
+        (
+            0x5ee0_7820,
+            "sqabs d0, d1",
+            u64x2(0x8000_0000_0000_0000, 0),
+            "ffffffffffffff7f0000000000000000",
+        ),
+        (
+            0x0e20_7820,
+            "sqabs v0.8b, v1.8b",
+            u64x2(0x807f_81ff_0001_7ffe, 0x80fb_0580_007f_8180),
+            "027f0100017f7f7f0000000000000000",
+        ),
+        (
+            0x4e20_7820,
+            "sqabs v0.16b, v1.16b",
+            u64x2(0x807f_81ff_0001_7ffe, 0x80fb_0580_007f_8180),
+            "027f0100017f7f7f7f7f7f007f05057f",
+        ),
+        (
+            0x0e60_7820,
+            "sqabs v0.4h, v1.4h",
+            u64x2(0x8000_7fff_8001_ffff, 0x0001_8000_0005_8000),
+            "0100ff7fff7fff7f0000000000000000",
+        ),
+        (
+            0x4e60_7820,
+            "sqabs v0.8h, v1.8h",
+            u64x2(0x8000_7fff_8001_ffff, 0x0001_8000_0005_8000),
+            "0100ff7fff7fff7fff7f0500ff7f0100",
+        ),
+        (
+            0x0ea0_7820,
+            "sqabs v0.2s, v1.2s",
+            u64x2(0xffff_fffb_8000_0000, 0x8000_0001_7fff_ffff),
+            "ffffff7f050000000000000000000000",
+        ),
+        (
+            0x4ea0_7820,
+            "sqabs v0.4s, v1.4s",
+            u64x2(0xffff_fffb_8000_0000, 0x8000_0001_7fff_ffff),
+            "ffffff7f05000000ffffff7fffffff7f",
+        ),
+        (
+            0x4ee0_7820,
+            "sqabs v0.2d, v1.2d",
+            u64x2(0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff),
+            "ffffffffffffff7f0100000000000000",
+        ),
+        (
+            0x7e21_d820,
+            "ucvtf s0, s1",
+            wide,
+            "0000804f000000000000000000000000",
+        ),
+        (
+            0x5e21_d820,
+            "scvtf s0, s1",
+            wide,
+            "000080bf000000000000000000000000",
+        ),
+        (
+            0x7e61_d820,
+            "ucvtf d0, d1",
+            wide,
+            "000000000000f0430000000000000000",
+        ),
+        (
+            0x5e61_d820,
+            "scvtf d0, d1",
+            wide,
+            "000000000000f0bf0000000000000000",
+        ),
+        (
+            0x7e79_d820,
+            "ucvtf h0, h1",
+            wide,
+            "007c0000000000000000000000000000",
+        ),
+        (
+            0x5e79_d820,
+            "scvtf h0, h1",
+            wide,
+            "00bc0000000000000000000000000000",
+        ),
+        (
+            0x2e21_d820,
+            "ucvtf v0.2s, v1.2s",
+            words,
+            "0000804f0000004f0000000000000000",
+        ),
+        (
+            0x0e21_d820,
+            "scvtf v0.2s, v1.2s",
+            words,
+            "000080bf000000cf0000000000000000",
+        ),
+        (
+            0x6e21_d820,
+            "ucvtf v0.4s, v1.4s",
+            words,
+            "0000804f0000004f0000804b0000e040",
+        ),
+        (
+            0x4e21_d820,
+            "scvtf v0.4s, v1.4s",
+            words,
+            "000080bf000000cf0000804b0000e040",
+        ),
+        (
+            0x7f3d_e420,
+            "ucvtf s0, s1, #3",
+            words,
+            "0000004e000000000000000000000000",
+        ),
+        (
+            0x5f20_e420,
+            "scvtf s0, s1, #32",
+            words,
+            "000080af000000000000000000000000",
+        ),
+        (
+            0x2f3d_e420,
+            "ucvtf v0.2s, v1.2s, #3",
+            words,
+            "0000004e0000804d0000000000000000",
+        ),
+        (
+            0x4f3d_e420,
+            "scvtf v0.4s, v1.4s, #3",
+            words,
+            "000000be000080cd0000004a0000603f",
+        ),
+        (
+            0x6e61_d820,
+            "ucvtf v0.2d, v1.2d",
+            wide,
+            "000000000000f043010000000000e043",
+        ),
+        (
+            0x4e61_d820,
+            "scvtf v0.2d, v1.2d",
+            wide,
+            "000000000000f0bfffffffffffffdfc3",
+        ),
+        (
+            0x6f7d_e420,
+            "ucvtf v0.2d, v1.2d, #3",
+            wide,
+            "000000000000c043010000000000b043",
+        ),
+        (
+            0x4f40_e420,
+            "scvtf v0.2d, v1.2d, #64",
+            wide,
+            "000000000000f0bbffffffffffffdfbf",
+        ),
+        (
+            0x7f40_e420,
+            "ucvtf d0, d1, #64",
+            wide,
+            "000000000000f03f0000000000000000",
+        ),
+        (
+            0x5f7f_e420,
+            "scvtf d0, d1, #1",
+            wide,
+            "000000000000e0bf0000000000000000",
+        ),
+        (
+            0x2e79_d820,
+            "ucvtf v0.4h, v1.4h",
+            halves,
+            "007c0078006800470000000000000000",
+        ),
+        (
+            0x0e79_d820,
+            "scvtf v0.4h, v1.4h",
+            halves,
+            "00bc00f8006800470000000000000000",
+        ),
+        (
+            0x6e79_d820,
+            "ucvtf v0.8h, v1.8h",
+            halves,
+            "007c007800680047007c0078003c006c",
+        ),
+        (
+            0x4e79_d820,
+            "scvtf v0.8h, v1.8h",
+            halves,
+            "00bc00f80068004700cc0078003c006c",
+        ),
+        (
+            0x7f10_e420,
+            "ucvtf h0, h1, #16",
+            halves,
+            "003c0000000000000000000000000000",
+        ),
+        (
+            0x5f1d_e420,
+            "scvtf h0, h1, #3",
+            halves,
+            "00b00000000000000000000000000000",
+        ),
+        (
+            0x2f1d_e420,
+            "ucvtf v0.4h, v1.4h, #3",
+            halves,
+            "0070006c005c003b0000000000000000",
+        ),
+        (
+            0x0f1d_e420,
+            "scvtf v0.4h, v1.4h, #3",
+            halves,
+            "00b000ec005c003b0000000000000000",
+        ),
+        (
+            0x6f10_e420,
+            "ucvtf v0.8h, v1.8h, #16",
+            halves,
+            "003c003800280007003c00380001002c",
+        ),
+        (
+            0x4f1f_e420,
+            "scvtf v0.8h, v1.8h, #1",
+            halves,
+            "00b800f40064004300c8007400380068",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for &(word, text, source, expected) in cases {
+        let mut emu = machine(&word.to_le_bytes());
+        write_reg(&mut emu, "z0", &[0xaa; 32]);
+        set_q(&mut emu, "q1", source);
+        set_q(&mut emu, "q2", second);
+        if let Err(e) = emu.run() {
+            wrong.push(format!("{text}: {e:#}"));
+            continue;
+        }
+        let z0 = read_reg(&mut emu, "z0", 32);
+        if z0[..16] != hex16(expected) {
+            wrong.push(format!("{text}: {:02x?}, want {expected}", &z0[..16]));
+        }
+        // A Q-form's SVE bytes are not asserted here: the spec does not
+        // clear them for every 128-bit write yet.
+        let operand = text.split_whitespace().nth(1).expect("destination");
+        let narrow = !["16b,", "8h,", "4s,", "2d,"]
+            .iter()
+            .any(|q| operand.ends_with(q));
+        if narrow && z0[16..] != [0; 16] {
+            wrong.push(format!("{text}: SVE bytes of Z0 kept: {:02x?}", &z0[16..]));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong results:\n  {}",
+        wrong.len(),
+        wrong.join("\n  ")
+    );
+}
+
 /// `smaxp` takes the maximum of adjacent pairs of `Vn:Vm`, not of matching
 /// lanes (Arm ARM C7.2 SMAXP); result recorded from `qemu-aarch64`.
 #[test]
