@@ -327,17 +327,27 @@ fn a_landing_pad_past_the_end_is_open() {
     // ret -- mov rbx,rax; call 16 -- and `ret` in place of the mov
     let pad: &[u8] = &[0xc3, 0x48, 0x89, 0xc3, 0xe8, 0x07, 0x00, 0x00, 0x00];
     let after_a_return: &[u8] = &[0xc3, 0xc3, 0xe8, 0x09, 0x00, 0x00, 0x00];
-    for (code, slot, extent) in [
-        (pad, "libgcc_s.so.1!_Unwind_Resume", open),
-        (pad, "libc.so.6!puts", closed(1)),
-        (after_a_return, "libgcc_s.so.1!_Unwind_Resume", closed(1)),
+    // ret -- add al,al, which begins with a zero byte; call 16
+    let zero_led: &[u8] = &[0xc3, 0x00, 0xc0, 0xe8, 0x08, 0x00, 0x00, 0x00];
+    let resume = "libgcc_s.so.1!_Unwind_Resume";
+    for (code, slot, firm, inferred, extent) in [
+        (pad, resume, &[][..], &[][..], open),
+        (pad, "libc.so.6!puts", &[], &[], closed(1)),
+        (after_a_return, resume, &[], &[], closed(1)),
+        (zero_led, resume, &[], &[], open),
+        // A start a scan inferred on the pad explains nothing; a firm one does.
+        (pad, resume, &[], &[1], open),
+        (pad, resume, &[1], &[], closed(1)),
     ] {
         // 16: jmp [rip+0xfea], whose slot is at 4096, in .data
         let thunk: &[u8] = &[0xff, 0x25, 0xea, 0x0f, 0x00, 0x00];
         let mut binary = x86_binary_with_data(&[(0, code), (16, thunk)], &[]);
         binary.iat_symbols.insert(0x40_2000, slot.to_string());
-        let walk = walk_text(&binary, &[], &[], &[]);
-        assert_eq!(walk.extent, extent, "{code:x?} {slot}");
+        let walk = walk_text(&binary, firm, inferred, &[]);
+        assert_eq!(
+            walk.extent, extent,
+            "{code:x?} {slot} {firm:?} {inferred:?}"
+        );
     }
 }
 

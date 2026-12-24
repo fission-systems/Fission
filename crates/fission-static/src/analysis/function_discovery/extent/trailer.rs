@@ -4,7 +4,7 @@ use fission_sleigh::runtime::DecodedFlowKind;
 
 use super::super::ranges::is_in_executable_ranges;
 use super::super::targets::normalize_target;
-use super::{Destinations, Walker};
+use super::{Destinations, Walker, Wall};
 
 /// Most instructions and padding steps read past an end.
 const TRAILER_LIMIT: usize = 512;
@@ -26,25 +26,35 @@ impl Walker<'_> {
     /// it jumps back into the body, or makes a call only a landing pad makes.
     /// An extent ending before it would be short.
     ///
-    /// The code is read straight on up to a return, an indirect jump, another
+    /// The code is read straight on up to a return, an indirect jump, a firm
     /// start or bytes that do not decode: past those it is not this function's
-    /// to claim.
+    /// to claim. A start a scan inferred does not end the reading, since it may
+    /// be where the function's own code goes on.
     pub(super) fn own_code_follows(&self, end: u64) -> bool {
         let mut at = end;
         for _ in 0..TRAILER_LIMIT {
-            if self.wall_at(at).is_some() {
+            if matches!(self.wall_at(at), Some(Wall::Firm)) {
                 return false;
             }
             if self.is_literal(at) {
                 at += 4;
             } else if let Some(length) = self.padding_length(at, self.isa.nops) {
                 at += length;
-            } else if self.is_zero(at) {
-                at += 1;
             } else {
                 let Some(instruction) = self.decode(at) else {
-                    return false;
+                    if !self.is_zero(at) {
+                        return false;
+                    }
+                    at += 1;
+                    continue;
                 };
+                let next = at + u64::from(instruction.length);
+                // Zero all through is fill; an instruction may begin with a
+                // zero byte.
+                if (at..next).all(|at| self.is_zero(at)) {
+                    at = next;
+                    continue;
+                }
                 match instruction.flow_kind {
                     DecodedFlowKind::Return => return false,
                     DecodedFlowKind::Call => {
@@ -69,7 +79,7 @@ impl Walker<'_> {
                     }
                     _ => {}
                 }
-                at += u64::from(instruction.length);
+                at = next;
             }
         }
         false

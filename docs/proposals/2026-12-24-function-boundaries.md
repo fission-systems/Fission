@@ -138,10 +138,10 @@ decode. Only a closed extent publishes `size`; an open one publishes 0, and cons
 behave as they do today.
 
 It is also open when the code right after it is the function's own though no path reads
-it: read straight on, up to a return, an indirect jump or the next start, it jumps back
-into the body or calls what only a landing pad calls (`_Unwind_Resume` and the
-`__cxa_*catch` runtime). Without unwind tables nothing else leads to a C++ landing pad,
-or to what is left after a call that does not return.
+it: read straight on, up to a return, an indirect jump or the next start that a scan did
+not merely infer, it jumps back into the body or calls what only a landing pad calls
+(`_Unwind_Resume` and the `__cxa_*catch` runtime). Without unwind tables nothing else
+leads to a C++ landing pad, or to what is left after a call that does not return.
 
 The bytes after an open function, up to the next Stated or Called start, may belong to
 it. A Referenced candidate there is demoted to Guessed. This is what keeps jump-table
