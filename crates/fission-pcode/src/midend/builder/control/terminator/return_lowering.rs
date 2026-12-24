@@ -272,15 +272,7 @@ impl<'a> PreviewBuilder<'a> {
             .ops
             .iter()
             .take(return_term_idx)
-            .rposition(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call
-                        | PcodeOpcode::CallInd
-                        | PcodeOpcode::CallOther
-                        | PcodeOpcode::Store
-                )
-            })
+            .rposition(|op| self.clobbers_call_registers(op) || op.opcode == PcodeOpcode::Store)
             .map_or(0, |idx| idx + 1);
 
         return_block

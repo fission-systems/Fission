@@ -1,10 +1,12 @@
 //! The user operations that only compute a value (Fission's extended p-code
-//! set, fused arithmetic, rounding), in a form no analysis takes for a call.
+//! set, fused arithmetic, rounding, and those a processor family classes
+//! [`UseropClass::Value`]), in a form no analysis takes for a call.
 
 use std::collections::HashMap;
 
 use super::*;
 use fission_pcode_ir::ExtendedOp;
+use fission_pcode_ir::UseropClass;
 use fission_pcode_ir::block_cfg::instruction_local_branch_target_seq;
 use fission_pcode_ir::space::{RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID, is_register_space_id};
 
@@ -14,9 +16,10 @@ pub(super) fn rounds_to_integral(name: &str) -> bool {
     matches!(name, "roundeven" | "round_to_integral")
 }
 
-/// Whether the user operation `name` only computes a value from its operands.
-/// It touches no memory, status or register but its output, and transfers no
-/// control. Any other user operation may do what a call does.
+/// Whether the user operation `name` of Fission's own set only computes a
+/// value from its operands. It touches no memory, status or register but its
+/// output, and transfers no control. A processor's own user operations are
+/// classed in `userop_classes`; any other may do what a call does.
 fn computes_only_a_value(name: &str) -> bool {
     rounds_to_integral(name)
         || matches!(name, "fused_multiply_add" | "fused_multiply_sub")
@@ -33,14 +36,18 @@ enum Rewrite {
 }
 
 impl Rewrite {
-    fn of(op: &PcodeOp, userops: &HashMap<u32, String>) -> Option<Self> {
+    fn of(
+        op: &PcodeOp,
+        userops: &HashMap<u32, String>,
+        classes: &HashMap<u32, UseropClass>,
+    ) -> Option<Self> {
         let (index, out) = (op.inputs.first()?, op.output.as_ref()?);
         if op.opcode != PcodeOpcode::CallOther || !index.is_constant {
             return None;
         }
         let index = u32::try_from(index.constant_val).ok()?;
         let name = userops.get(&index)?.as_str();
-        if !computes_only_a_value(name) {
+        if !computes_only_a_value(name) && classes.get(&index) != Some(&UseropClass::Value) {
             return None;
         }
         let combine = match name {
@@ -113,11 +120,15 @@ struct Renumbering {
 }
 
 impl Renumbering {
-    fn of(pcode: &PcodeFunction, userops: &HashMap<u32, String>) -> Self {
+    fn of(
+        pcode: &PcodeFunction,
+        userops: &HashMap<u32, String>,
+        classes: &HashMap<u32, UseropClass>,
+    ) -> Self {
         let ops = pcode.blocks.iter().flat_map(|block| &block.ops);
         let mut sequence: Vec<(u32, u32)> = ops
             .map(|op| {
-                let added = Rewrite::of(op, userops).map_or(0, Rewrite::added_ops);
+                let added = Rewrite::of(op, userops, classes).map_or(0, Rewrite::added_ops);
                 (op.seq_num, added)
             })
             .collect();
@@ -158,15 +169,17 @@ impl Renumbering {
 /// Call recovery and the ABI analyses take a `CallOther` for a call: it
 /// clobbers the caller-saved registers, ends the argument scan and hides the
 /// return value set before it. They must be given this form instead, with
-/// `userops` naming the language's user operations.
+/// `userops` naming the language's user operations and `classes` classing
+/// them.
 /// C spells the fused operation with the two operators: a compiler that emits
 /// a fused instruction for them contracts them the same way.
 pub fn with_plain_pure_userops(
     pcode: &PcodeFunction,
     userops: &HashMap<u32, String>,
+    classes: &HashMap<u32, UseropClass>,
 ) -> Option<PcodeFunction> {
     let ops = || pcode.blocks.iter().flat_map(|block| &block.ops);
-    if !ops().any(|op| Rewrite::of(op, userops).is_some()) {
+    if !ops().any(|op| Rewrite::of(op, userops, classes).is_some()) {
         return None;
     }
 
@@ -177,25 +190,28 @@ pub fn with_plain_pure_userops(
         .max()
         .unwrap_or(0)
         .next_multiple_of(16);
-    let mut temporary = |size| {
+    let mut temporary = |size: u32| {
         unique += 16;
+        let offset = unique;
+        // A vector value may be wider than the 16 bytes each temporary gets.
+        unique += u64::from(size.max(16) - 16).next_multiple_of(16);
         Varnode {
             space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
-            offset: unique,
+            offset,
             size,
             is_constant: false,
             constant_val: 0,
         }
     };
 
-    let numbers = Renumbering::of(pcode, userops);
+    let numbers = Renumbering::of(pcode, userops, classes);
     let mut plain = pcode.clone();
     for block in &mut plain.blocks {
         let old = std::mem::take(&mut block.ops);
         for mut op in old {
             let seq_num = numbers.moved(op.seq_num);
             numbers.retarget(&mut op);
-            let rewrite = Rewrite::of(&op, userops).zip(op.output.as_ref());
+            let rewrite = Rewrite::of(&op, userops, classes).zip(op.output.as_ref());
             let Some((rewrite, out)) = rewrite else {
                 op.seq_num = seq_num;
                 block.ops.push(op);
@@ -284,7 +300,8 @@ mod tests {
     #[test]
     fn a_fused_subtraction_is_a_product_and_a_difference() {
         let (func, userops) = function("fused_multiply_sub", double(24));
-        let plain = with_plain_pure_userops(&func, &userops).expect("a fused operation");
+        let plain =
+            with_plain_pure_userops(&func, &userops, &HashMap::new()).expect("a fused operation");
         let ops = &plain.blocks[0].ops;
         let product = ops[1].output.clone().expect("the product");
         assert_eq!(
@@ -312,7 +329,8 @@ mod tests {
         let mut single = double(24);
         single.size = 4;
         let (func, userops) = function("fused_multiply_add", single.clone());
-        let plain = with_plain_pure_userops(&func, &userops).expect("a fused operation");
+        let plain =
+            with_plain_pure_userops(&func, &userops, &HashMap::new()).expect("a fused operation");
         let ops = &plain.blocks[0].ops;
         assert_eq!(ops[2].opcode, PcodeOpcode::FloatAdd);
         assert_eq!(ops[3].opcode, PcodeOpcode::FloatFloat2Float);
@@ -331,7 +349,8 @@ mod tests {
     fn is_a_value(name: &str) {
         // A register takes the value by a copy.
         let (func, userops) = function(name, double(24));
-        let plain = with_plain_pure_userops(&func, &userops).expect("a pure operation");
+        let plain =
+            with_plain_pure_userops(&func, &userops, &HashMap::new()).expect("a pure operation");
         let ops = &plain.blocks[0].ops;
         assert_eq!(ops[1].opcode, PcodeOpcode::ValueUserOp);
         assert!(!ops[1].opcode.is_call() && !ops[1].opcode.is_control_flow());
@@ -347,7 +366,8 @@ mod tests {
             ..double(0x900)
         };
         let (func, userops) = function(name, unique);
-        let plain = with_plain_pure_userops(&func, &userops).expect("a pure operation");
+        let plain =
+            with_plain_pure_userops(&func, &userops, &HashMap::new()).expect("a pure operation");
         let (old, new) = (&func.blocks[0].ops, &plain.blocks[0].ops);
         let mut renamed = old[1].clone();
         renamed.opcode = PcodeOpcode::ValueUserOp;
@@ -358,6 +378,33 @@ mod tests {
     #[test]
     fn other_user_operations_are_left_alone() {
         let (func, userops) = function("sqrt_estimate", double(24));
-        assert!(with_plain_pure_userops(&func, &userops).is_none());
+        assert!(with_plain_pure_userops(&func, &userops, &HashMap::new()).is_none());
+        // An ordered operation stays where it is, as the call it was.
+        let ordered = HashMap::from([(3, UseropClass::Ordered)]);
+        assert!(with_plain_pure_userops(&func, &userops, &ordered).is_none());
+    }
+
+    #[test]
+    fn a_classed_value_is_rewritten_and_wide_temporaries_do_not_overlap() {
+        let (mut func, userops) = function("vpaddd_avx2", double(24));
+        let classes = HashMap::from([(3, UseropClass::Value)]);
+        let mut wide = double(24);
+        wide.size = 32;
+        let mut second = func.blocks[0].ops[1].clone();
+        func.blocks[0].ops[1].output = Some(wide.clone());
+        second.seq_num = 4;
+        second.output = Some(wide);
+        func.blocks[0].ops.push(second);
+        let plain = with_plain_pure_userops(&func, &userops, &classes).expect("a value");
+        let temporaries: Vec<Varnode> = plain.blocks[0]
+            .ops
+            .iter()
+            .filter(|op| op.opcode == PcodeOpcode::ValueUserOp)
+            .map(|op| op.output.clone().expect("the value"))
+            .collect();
+        let [first, next] = &temporaries[..] else {
+            panic!("two values: {temporaries:?}");
+        };
+        assert!(first.offset + u64::from(first.size) <= next.offset);
     }
 }

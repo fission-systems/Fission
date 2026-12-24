@@ -168,7 +168,7 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         op: &PcodeOp,
     ) -> bool {
-        op.opcode.is_call()
+        self.clobbers_call_registers(op)
             && !self.is_callee_saved_register_varnode(vn)
             && !self.call_preserves_argument_register(vn, op)
     }

@@ -1,5 +1,6 @@
 use crate::{PcodeFunction, Varnode};
 use fission_loader::loader::LoadedBinary;
+use fission_pcode::UseropClass;
 use fission_sleigh::runtime::{DecodeContract, DecodeMemoryContext, RuntimeSleighFrontend};
 use fission_static::analysis::control_flow_facts::decode_memory_context_for;
 use fission_static::analysis::function_discovery::{
@@ -103,17 +104,47 @@ pub(crate) fn entry_context_override(
 pub(crate) fn language_userops(
     binary: &LoadedBinary,
 ) -> std::sync::Arc<std::collections::HashMap<u32, String>> {
-    type Table = std::sync::Arc<std::collections::HashMap<u32, String>>;
-    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Table>>> =
-        std::sync::LazyLock::new(Default::default);
-    if let Some(table) = CACHE
+    language_userop_tables(binary).0
+}
+
+/// Which of [`language_userops`] are not calls, computed once per binary.
+pub(crate) fn language_userop_classes(
+    binary: &LoadedBinary,
+) -> std::sync::Arc<std::collections::HashMap<u32, UseropClass>> {
+    language_userop_tables(binary).1
+}
+
+/// Give render options the userop table of their language, classed.
+pub(crate) fn set_userops(
+    options: &mut fission_pcode::NirRenderOptions,
+    userops: std::collections::HashMap<u32, String>,
+) {
+    options.userop_classes = options
+        .language_id
+        .as_deref()
+        .map(|language| fission_sleigh::runtime::userop_classes(language, &userops))
+        .unwrap_or_default()
+        .into();
+    options.userops = userops.into();
+}
+
+type UseropTables = (
+    std::sync::Arc<std::collections::HashMap<u32, String>>,
+    std::sync::Arc<std::collections::HashMap<u32, UseropClass>>,
+);
+
+fn language_userop_tables(binary: &LoadedBinary) -> UseropTables {
+    static CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, UseropTables>>,
+    > = std::sync::LazyLock::new(Default::default);
+    if let Some(tables) = CACHE
         .lock()
         .ok()
         .and_then(|cache| cache.get(&binary.hash).cloned())
     {
-        return table;
+        return tables;
     }
-    let table: Table = std::sync::Arc::new(
+    let names: std::sync::Arc<std::collections::HashMap<u32, String>> = std::sync::Arc::new(
         binary
             .load_spec()
             .and_then(|spec| RuntimeSleighFrontend::new_for_load_spec(spec).ok())
@@ -127,10 +158,15 @@ pub(crate) fn language_userops(
             })
             .unwrap_or_default(),
     );
+    let classes = binary
+        .load_spec()
+        .map(|spec| fission_sleigh::runtime::userop_classes(spec.pair.language_id.as_str(), &names))
+        .unwrap_or_default();
+    let tables = (names, std::sync::Arc::new(classes));
     if let Ok(mut cache) = CACHE.lock() {
-        cache.insert(binary.hash.clone(), table.clone());
+        cache.insert(binary.hash.clone(), tables.clone());
     }
-    table
+    tables
 }
 
 pub(crate) fn pcode_op_count(pcode: &PcodeFunction) -> usize {

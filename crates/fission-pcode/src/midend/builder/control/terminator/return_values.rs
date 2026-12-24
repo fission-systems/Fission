@@ -15,10 +15,7 @@ impl<'a> PreviewBuilder<'a> {
             .enumerate()
             .take(term_idx)
             .rposition(|(idx, op)| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                ) && !self.call_is_return_target_artifact(block, idx)
+                self.clobbers_call_registers(op) && !self.call_is_return_target_artifact(block, idx)
             })
             .map_or(0, |idx| idx + 1);
         let mut low = None;
@@ -527,10 +524,8 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|carrier| is_register_space_id(carrier.space_id))
             .collect();
         block.ops.iter().enumerate().take(end).any(|(op_idx, op)| {
-            let is_call = matches!(
-                op.opcode,
-                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-            ) && !self.call_is_return_target_artifact(block, op_idx);
+            let is_call = self.clobbers_call_registers(op)
+                && !self.call_is_return_target_artifact(block, op_idx);
             is_call
                 || op.output.as_ref().is_some_and(|output| {
                     (self.register_namer().is_primary_return_register(output)

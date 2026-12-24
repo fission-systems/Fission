@@ -84,7 +84,7 @@ impl<'a> PreviewBuilder<'a> {
                 .any(|op| {
                     // A call in between rewrites what it does not preserve
                     // without saying so in p-code.
-                    if op.opcode.is_call() && Some(op.address) != call_address {
+                    if self.clobbers_call_registers(op) && Some(op.address) != call_address {
                         return self.call_clobbers_register_varnode(register, op);
                     }
                     op.output.as_ref().is_some_and(|output| {

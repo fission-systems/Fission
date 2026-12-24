@@ -7,6 +7,8 @@ use crate::{
 };
 use fission_loader::loader::LoadedBinary;
 use fission_midend_normalize::prelude::pre_hir_function_expr_nodes_fit_budget;
+use fission_pcode::UseropClass;
+use fission_pcode::ir::{clobbers_call_registers, userop_class};
 use fission_signatures::pointer_surface_type_name_is_specific;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -187,9 +189,14 @@ fn build_preview_callee_summaries_uncached(
     // Callee decodes leave the language's userop names out; the supervisor
     // calls among them are looked up once per binary.
     let userops = crate::pipeline::rust_sleigh::language_userops(binary);
-    let (mut summary, detail) = summarize_preview_callee_effects(pcode);
-    summary.modified_argument_register_slots =
-        summarize_modified_argument_register_slots(pcode, &register_namer, complete_decode);
+    let classes = &options.userop_classes;
+    let (mut summary, detail) = summarize_preview_callee_effects(pcode, classes);
+    summary.modified_argument_register_slots = summarize_modified_argument_register_slots(
+        pcode,
+        &register_namer,
+        classes,
+        complete_decode,
+    );
     trace_preview_callee_effect_detail(
         target_name,
         target_addr,
@@ -512,6 +519,7 @@ pub(super) struct PreviewCalleeEffectDetail {
 
 pub(super) fn summarize_preview_callee_effects(
     pcode: &PcodeFunction,
+    userop_classes: &std::collections::HashMap<u32, UseropClass>,
 ) -> (NirCallEffectSummary, PreviewCalleeEffectDetail) {
     let mut reads_memory = Some(false);
     let mut writes_memory = Some(false);
@@ -556,8 +564,19 @@ pub(super) fn summarize_preview_callee_effects(
                         .get_or_insert((op.address, None, op.opcode));
                 }
                 PcodeOpcode::CallOther => {
-                    may_call_unknown = Some(true);
-                    may_exit = Some(true);
+                    match userop_class(op, userop_classes) {
+                        // It neither calls on nor ends the function, but it
+                        // may read or write memory.
+                        Some(UseropClass::Ordered) => {
+                            reads_memory = Some(true);
+                            writes_memory = Some(true);
+                        }
+                        Some(UseropClass::Value) => {}
+                        None => {
+                            may_call_unknown = Some(true);
+                            may_exit = Some(true);
+                        }
+                    }
                     detail.callother_count += 1;
                     detail
                         .first_callother
@@ -609,6 +628,7 @@ pub(super) fn summarize_preview_callee_effects(
 pub(super) fn summarize_modified_argument_register_slots(
     pcode: &PcodeFunction,
     register_namer: &RegisterNamer,
+    userop_classes: &std::collections::HashMap<u32, UseropClass>,
     complete_decode: bool,
 ) -> Option<Vec<usize>> {
     if !complete_decode || pcode.blocks.is_empty() {
@@ -668,7 +688,7 @@ pub(super) fn summarize_modified_argument_register_slots(
         }
 
         for (op_index, op) in block.ops.iter().enumerate() {
-            if op.opcode.is_call()
+            if clobbers_call_registers(op, userop_classes)
                 || op.opcode == PcodeOpcode::BranchInd
                 || (op.opcode == PcodeOpcode::Return && op_index != last_op_index)
             {

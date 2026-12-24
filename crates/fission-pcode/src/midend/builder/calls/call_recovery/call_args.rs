@@ -233,7 +233,7 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         };
         let clobbers = |op: &PcodeOp| {
-            op.opcode.is_call()
+            self.clobbers_call_registers(op)
                 || op.output.as_ref().is_some_and(|output| {
                     is_register_varnode(output)
                         && output.offset < vn.offset + u64::from(vn.size)
@@ -417,7 +417,7 @@ impl<'a> PreviewBuilder<'a> {
         for (scan_block, scan_limit) in scan_blocks {
             for prev_idx in (0..scan_limit).rev() {
                 let prev = &scan_block.ops[prev_idx];
-                if prev.opcode.is_control_flow() {
+                if self.leaves_straight_line(prev) {
                     if prev.opcode == PcodeOpcode::CallOther
                         && prev.output.is_none()
                         && Some(prev.address) == call_address
@@ -791,8 +791,13 @@ impl<'a> PreviewBuilder<'a> {
             // none of them reach this call site. Reading them anyway hands a
             // previous call's arguments to this one: `setutent()`, which takes
             // none, came out carrying the preceding `sigaction`'s.
-            if pred.ops.get(end).is_some_and(|op| op.opcode.is_call())
-                || pred.ops[..end].iter().any(|op| op.opcode.is_call())
+            if pred
+                .ops
+                .get(end)
+                .is_some_and(|op| self.clobbers_call_registers(op))
+                || pred.ops[..end]
+                    .iter()
+                    .any(|op| self.clobbers_call_registers(op))
             {
                 continue;
             }

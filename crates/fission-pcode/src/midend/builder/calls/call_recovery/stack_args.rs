@@ -112,7 +112,7 @@ impl<'a> PreviewBuilder<'a> {
                     def_idx = Some(idx);
                     break;
                 }
-                if op.opcode.is_control_flow() {
+                if self.leaves_straight_line(op) {
                     break;
                 }
             }
@@ -222,7 +222,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut recovered = std::collections::BTreeMap::<usize, PreHirExpr>::new();
         for prev_idx in (0..scan_end).rev() {
             let prev = &block.ops[prev_idx];
-            if prev.opcode.is_control_flow() {
+            if self.leaves_straight_line(prev) {
                 if prev.opcode == PcodeOpcode::CallOther
                     && prev.output.is_none()
                     && Some(prev.address) == call_address
@@ -445,7 +445,7 @@ impl<'a> PreviewBuilder<'a> {
             if Some(prev.address) == call_address {
                 continue;
             }
-            if prev.opcode.is_control_flow() {
+            if self.leaves_straight_line(prev) {
                 if self.call_is_terminal_branchind_artifact(block, prev_idx) {
                     continue;
                 }
@@ -1001,7 +1001,7 @@ impl<'a> PreviewBuilder<'a> {
                 crossed_reach = Some(crossed_reach.map_or(reach, |seen| seen.max(reach)));
                 continue;
             }
-            if prev.opcode.is_control_flow() {
+            if self.leaves_straight_line(prev) {
                 break;
             }
             if prev

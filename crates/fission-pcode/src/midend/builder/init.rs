@@ -43,6 +43,30 @@ pub(super) fn op_is_supervisor_call(
             .is_some_and(|name| fission_pcode_ir::is_supervisor_call_userop(name))
 }
 
+impl PreviewBuilder<'_> {
+    /// Whether `op` may overwrite the registers a call may overwrite, and so
+    /// ends a scan for the values a call takes or a `ret` hands back: every
+    /// call, and every user operation that is not classed
+    /// (`options.userop_classes`).
+    pub(in crate::midend) fn clobbers_call_registers(&self, op: &PcodeOp) -> bool {
+        fission_pcode_ir::clobbers_call_registers(op, &self.options.userop_classes)
+    }
+
+    /// Whether `op` is a user operation that keeps every register but its
+    /// output. It is still a `CALLOTHER`: it may touch memory or order
+    /// accesses, so a memory barrier is one for it.
+    pub(in crate::midend) fn is_ordered_userop(&self, op: &PcodeOp) -> bool {
+        fission_pcode_ir::is_ordered_userop(op, &self.options.userop_classes)
+    }
+
+    /// Whether `op` hands control elsewhere or may, so a scan along the
+    /// straight line before a use stops at it. An ordered user operation
+    /// always continues.
+    pub(in crate::midend) fn leaves_straight_line(&self, op: &PcodeOp) -> bool {
+        op.opcode.is_control_flow() && !self.is_ordered_userop(op)
+    }
+}
+
 /// The registers a call's result is defined in: the primary integer return
 /// register (one spelling), and separately every seen width of the
 /// floating-point return register. Floating-point views are a call's result
@@ -139,6 +163,7 @@ pub(super) fn call_result_definition_varnodes(
 /// read the integer call instead (`return x0`).
 fn call_result_read_as_float(
     pcode: &PcodeFunction,
+    userop_classes: &std::collections::HashMap<u32, fission_pcode_ir::UseropClass>,
     block_idx: usize,
     op_idx: usize,
     float_views: &[Varnode],
@@ -167,7 +192,7 @@ fn call_result_read_as_float(
             if op.inputs.iter().any(|input| overlaps(input, float_views)) {
                 return true;
             }
-            if op.opcode.is_call()
+            if fission_pcode_ir::clobbers_call_registers(op, userop_classes)
                 || op.inputs.iter().any(|input| overlaps(input, primary))
                 || op
                     .output
@@ -258,6 +283,7 @@ impl<'a> PreviewBuilder<'a> {
                 {
                     let float_result = call_result_read_as_float(
                         pcode,
+                        &options.userop_classes,
                         block_idx,
                         op_idx,
                         &float_result_registers,
@@ -359,8 +385,11 @@ impl<'a> PreviewBuilder<'a> {
         let declared_variadic_fixed_arity = type_context
             .and_then(|context| context.function_hints.as_ref())
             .and_then(|hints| hints.variadic_fixed_arity);
-        let mut register_param_aliases =
-            entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
+        let mut register_param_aliases = entry_analysis::collect_entry_register_param_aliases(
+            pcode,
+            &register_namer,
+            &options.userop_classes,
+        );
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
         let mut stack_pointer_walk_gated =
             entry_analysis::unproven_call_pop_reaches_stack_pointer_with_namer(

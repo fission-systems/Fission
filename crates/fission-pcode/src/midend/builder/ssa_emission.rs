@@ -1048,7 +1048,10 @@ impl<'a> PreviewBuilder<'a> {
         match block.ops[op_idx].opcode {
             PcodeOpcode::Call | PcodeOpcode::CallInd => true,
             // Return-target bookkeeping does not clobber ABI slots.
-            PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, op_idx),
+            PcodeOpcode::CallOther => {
+                self.clobbers_call_registers(&block.ops[op_idx])
+                    && !self.call_is_return_target_artifact(block, op_idx)
+            }
             _ => false,
         }
     }
@@ -1140,6 +1143,7 @@ impl<'a> PreviewBuilder<'a> {
             &self.heritage_predecessors,
             &values,
             &|phi| operand_live.contains(&phi),
+            &self.options.userop_classes,
         )
         .into_iter()
         .map(|value| self.scalar_ssa.values[value.0 as usize].storage)

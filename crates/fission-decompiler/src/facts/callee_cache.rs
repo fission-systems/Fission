@@ -368,10 +368,12 @@ pub(super) fn cached_preview_render_options_and_namer(
     }
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
-    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
-        .as_ref()
-        .clone()
-        .into();
+    crate::pipeline::rust_sleigh::set_userops(
+        &mut options,
+        crate::pipeline::rust_sleigh::language_userops(binary)
+            .as_ref()
+            .clone(),
+    );
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
     let arc_opts = Arc::new(options);
@@ -575,7 +577,8 @@ pub(super) fn callee_context_key(
 /// the language's userop names out, so they are looked up here.
 pub(super) fn with_value_userops(binary: &LoadedBinary, pcode: PcodeFunction) -> PcodeFunction {
     let userops = crate::pipeline::rust_sleigh::language_userops(binary);
-    fission_pcode::with_plain_pure_userops(&pcode, &userops).unwrap_or(pcode)
+    let classes = crate::pipeline::rust_sleigh::language_userop_classes(binary);
+    fission_pcode::with_plain_pure_userops(&pcode, &userops, &classes).unwrap_or(pcode)
 }
 
 /// Decode a direct callee's whole body, through the process-wide p-code cache.

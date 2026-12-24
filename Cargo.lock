@@ -831,6 +831,7 @@ version = "1.2.0"
 dependencies = [
  "fission-core",
  "fission-loader",
+ "fission-pcode-ir",
  "indexmap",
  "rustc-hash",
  "serde",

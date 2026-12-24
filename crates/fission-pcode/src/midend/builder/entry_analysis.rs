@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 pub(super) fn collect_entry_register_param_aliases(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
+    userop_classes: &std::collections::HashMap<u32, fission_pcode_ir::UseropClass>,
 ) -> HashMap<u64, usize> {
     let mut aliases = HashMap::default();
     let Some(entry) = pcode.blocks.first() else {
@@ -15,6 +16,10 @@ pub(super) fn collect_entry_register_param_aliases(
     };
 
     for op in &entry.ops {
+        // It keeps every register, so the copies after it still hold.
+        if fission_pcode_ir::is_ordered_userop(op, userop_classes) {
+            continue;
+        }
         match op.opcode {
             PcodeOpcode::Call
             | PcodeOpcode::CallInd
@@ -1993,11 +1998,14 @@ pub(super) fn stack_pointer_constant_adjustment(
 /// caller cleaning up the arguments it pushed. A `pop` also raises the stack
 /// pointer, but it restores a register as often as it discards an argument,
 /// so it is not counted; a push or `sub esp` is no release. A user-defined
-/// op (`CallOther`) ends the scan: what it does to the stack is not known.
+/// op (`CallOther`) ends the scan, since what it does to the stack is not
+/// known, unless it is an ordered one (`is_ordered`), which writes no
+/// register it does not declare.
 pub(super) fn x86_caller_cleanup_after(
     block: &crate::pcode::PcodeBasicBlock,
     call_idx: usize,
     is_stack_pointer: impl Fn(&Varnode) -> bool,
+    is_ordered: impl Fn(&PcodeOp) -> bool,
 ) -> Option<(i64, usize)> {
     let call = block.ops.get(call_idx)?;
     let mut first = call_idx + 1;
@@ -2017,11 +2025,10 @@ pub(super) fn x86_caller_cleanup_after(
                 .count();
         let instruction = &block.ops[first..end];
         first = end;
-        if instruction.iter().any(|op| {
-            op.opcode == PcodeOpcode::CallOther
-                || op.opcode.is_call()
-                || op.opcode.is_control_flow()
-        }) {
+        if instruction
+            .iter()
+            .any(|op| op.opcode.is_control_flow() && !is_ordered(op))
+        {
             return None;
         }
         let Some(write) = instruction

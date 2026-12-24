@@ -176,7 +176,7 @@ impl<'a> PreviewBuilder<'a> {
     /// numbering, at a mapped address -- the two lifter numberings give id 3
     /// to RAM in one and to unique space in the other. Only calls in a later
     /// instruction than the definition count: no instruction stores a global
-    /// and then calls.
+    /// and then calls. An ordered user operation counts wherever it is.
     pub(in crate::midend::builder) fn call_may_write_global_between(
         &self,
         vn: &Varnode,
@@ -195,9 +195,12 @@ impl<'a> PreviewBuilder<'a> {
         let Some(def_address) = def_ops.ops.get(definition.op_idx).map(|op| op.address) else {
             return true;
         };
+        // An ordered user operation is not a call, but it may write memory,
+        // within the defining instruction too (`lock xadd`).
         let is_call = |op: &PcodeOp| {
             matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
                 && op.address != def_address
+                || self.is_ordered_userop(op)
         };
         if def_block == use_block && definition.op_idx < use_site.op_idx {
             return def_ops.ops[definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len())]
@@ -1048,7 +1051,11 @@ impl<'a> PreviewBuilder<'a> {
         if self.register_namer().is_primary_return_register(vn)
             && pred_block.ops[def_idx + 1..term_idx.min(pred_block.ops.len())]
                 .iter()
-                .any(|op| op.output.is_none() && op.opcode == PcodeOpcode::CallOther)
+                .any(|op| {
+                    op.output.is_none()
+                        && op.opcode == PcodeOpcode::CallOther
+                        && self.clobbers_call_registers(op)
+                })
             && let Some(name) =
                 self.live_call_result_binding_in_block_for_return_register(vn, pred_idx, term_idx)
         {

@@ -49,8 +49,8 @@ use fission_midend_core::ir::{
     NirScalarSsa, SsaCoverBlock, SsaHighVariableId, SsaOpSite, SsaUseSite, SsaValueId,
 };
 use fission_pcode_ir::pcode::optimizer::passes::ByteOrder;
-use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode};
-use std::collections::BTreeSet;
+use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, UseropClass, clobbers_call_registers};
+use std::collections::{BTreeSet, HashMap};
 
 use super::scalar_ssa::{scalar_ssa_value_covers, scalar_ssa_value_covers_of};
 use super::ssa_value_numbering::SsaAvailability;
@@ -205,7 +205,7 @@ pub(crate) fn compute_ssa_live_ranges(
         })
         .collect();
 
-    let barriers = barrier_sites(pcode);
+    let barriers = barrier_sites(pcode, SsaAvailability::is_barrier);
     let crossings = value_covers
         .iter()
         .map(|cover| cover_crossings(cover, &barriers))
@@ -230,8 +230,8 @@ pub(crate) fn compute_ssa_live_ranges(
     })
 }
 
-/// Barrier operations (calls and user ops) by block, in program order.
-fn barrier_sites(pcode: &PcodeFunction) -> Vec<Vec<u32>> {
+/// The operations of each block that `is_barrier` picks, in program order.
+fn barrier_sites(pcode: &PcodeFunction, is_barrier: impl Fn(&PcodeOp) -> bool) -> Vec<Vec<u32>> {
     pcode
         .blocks
         .iter()
@@ -240,7 +240,7 @@ fn barrier_sites(pcode: &PcodeFunction) -> Vec<Vec<u32>> {
                 .ops
                 .iter()
                 .enumerate()
-                .filter(|(_, op)| SsaAvailability::is_barrier(op))
+                .filter(|(_, op)| is_barrier(op))
                 .map(|(index, _)| index as u32)
                 .collect()
         })
@@ -269,9 +269,10 @@ fn cover_crossings(cover: &[SsaCoverBlock], barriers: &[Vec<u32>]) -> Vec<SsaOpS
     crossed
 }
 
-/// The members of `values` that are live across a call or user op, by the
-/// same covers and the same crossing test as [`SsaLiveRanges::crossed_barriers`],
-/// computed for these values only. A phi operand is a use only when
+/// The members of `values` that are live across a call or a user op that may
+/// clobber registers (one `userop_classes` does not class), by the same covers
+/// and the same crossing test as [`SsaLiveRanges::crossed_barriers`], computed
+/// for these values only. A phi operand is a use only when
 /// `phi_is_read(phi output)`: heritage places phis by dominance frontier, not
 /// by use, and an operand of a phi nobody reads is not read after a call.
 pub fn values_crossing_barriers(
@@ -281,8 +282,9 @@ pub fn values_crossing_barriers(
     predecessors: &[Vec<usize>],
     values: &BTreeSet<SsaValueId>,
     phi_is_read: &dyn Fn(SsaValueId) -> bool,
+    userop_classes: &HashMap<u32, UseropClass>,
 ) -> BTreeSet<SsaValueId> {
-    let barriers = barrier_sites(pcode);
+    let barriers = barrier_sites(pcode, |op| clobbers_call_registers(op, userop_classes));
     if barriers.iter().all(Vec::is_empty) {
         return BTreeSet::new();
     }

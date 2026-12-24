@@ -23,10 +23,8 @@ impl<'a> PreviewBuilder<'a> {
                 .take(term_idx)
                 .rev()
                 .find(|(idx, op)| {
-                    matches!(
-                        op.opcode,
-                        PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                    ) && !self.call_is_return_target_artifact(block, *idx)
+                    self.clobbers_call_registers(op)
+                        && !self.call_is_return_target_artifact(block, *idx)
                 })
         else {
             return false;
@@ -64,10 +62,8 @@ impl<'a> PreviewBuilder<'a> {
         end: usize,
     ) -> Option<bool> {
         for (op_idx, op) in block.ops.iter().enumerate().take(end).rev() {
-            if matches!(
-                op.opcode,
-                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-            ) && !self.call_is_return_target_artifact(block, op_idx)
+            if self.clobbers_call_registers(op)
+                && !self.call_is_return_target_artifact(block, op_idx)
             {
                 let Some(block_idx) = self.block_position(block) else {
                     return Some(false);
@@ -489,10 +485,7 @@ impl<'a> PreviewBuilder<'a> {
             .enumerate()
             .take(term_idx)
             .rposition(|(idx, op)| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                ) && !self.call_is_return_target_artifact(block, idx)
+                self.clobbers_call_registers(op) && !self.call_is_return_target_artifact(block, idx)
             })
     }
 

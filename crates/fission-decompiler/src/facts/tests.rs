@@ -24,6 +24,7 @@ use fission_midend_normalize::prelude::{
     NirBindingOrigin, NirType, PreHirBinding, PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt,
     pre_hir_function_expr_nodes_fit_budget,
 };
+use fission_pcode::UseropClass;
 use fission_pcode::midend::cspec::register_namer_for_abi;
 use fission_signatures::win_types::WindowsStructures;
 use fission_static::analysis::decomp::facts::FactStore;
@@ -832,7 +833,7 @@ fn test_pcode(ops: Vec<PcodeOp>) -> PcodeFunction {
 #[test]
 fn preview_callee_effect_summary_marks_leaf_return_as_non_exiting() {
     let pcode = test_pcode(vec![op(0, PcodeOpcode::Copy), op(1, PcodeOpcode::Return)]);
-    let (summary, detail) = summarize_preview_callee_effects(&pcode);
+    let (summary, detail) = summarize_preview_callee_effects(&pcode, &Default::default());
     assert_eq!(summary.reads_memory, Some(false));
     assert_eq!(summary.writes_memory, Some(false));
     assert_eq!(summary.may_call_unknown, Some(false));
@@ -848,7 +849,7 @@ fn preview_callee_effect_summary_marks_store_and_nested_call_as_unsafe() {
         constant_call_op(2, 0x500000),
         op(3, PcodeOpcode::Return),
     ]);
-    let (summary, detail) = summarize_preview_callee_effects(&pcode);
+    let (summary, detail) = summarize_preview_callee_effects(&pcode, &Default::default());
     assert_eq!(summary.reads_memory, Some(true));
     assert_eq!(summary.writes_memory, Some(true));
     assert_eq!(summary.may_call_unknown, Some(true));
@@ -860,6 +861,52 @@ fn preview_callee_effect_summary_marks_store_and_nested_call_as_unsafe() {
         detail.first_call,
         Some((0x401002, Some(0x500000), PcodeOpcode::Call))
     );
+}
+
+fn userop(seq_num: u32, index: u32) -> PcodeOp {
+    let mut userop = op(seq_num, PcodeOpcode::CallOther);
+    userop.inputs = vec![Varnode::constant(index.into(), 4)];
+    userop
+}
+
+#[test]
+fn preview_callee_effect_summary_reads_an_ordered_user_operation_as_a_memory_access() {
+    let pcode = test_pcode(vec![userop(0, 3), op(1, PcodeOpcode::Return)]);
+
+    let classes = HashMap::from([(3, UseropClass::Ordered)]);
+    let (summary, _) = summarize_preview_callee_effects(&pcode, &classes);
+    assert_eq!(summary.reads_memory, Some(true));
+    assert_eq!(summary.writes_memory, Some(true));
+    assert_eq!(summary.may_call_unknown, Some(false));
+    assert_eq!(summary.may_exit, Some(false));
+
+    let (summary, _) = summarize_preview_callee_effects(&pcode, &Default::default());
+    assert_eq!(summary.may_call_unknown, Some(true));
+    assert_eq!(summary.may_exit, Some(true));
+}
+
+#[test]
+fn preview_callee_register_effect_survives_an_ordered_user_operation() {
+    let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
+    register_namer.int_param_offsets = vec![0x08, 0x10];
+    let mut rcx_write = op(0, PcodeOpcode::Copy);
+    rcx_write.output = Some(Varnode {
+        space_id: 1,
+        offset: 0x08,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    });
+    let leaf = test_pcode(vec![rcx_write, userop(1, 3), op(2, PcodeOpcode::Return)]);
+    let slots = |classes: &HashMap<u32, UseropClass>| {
+        summarize_modified_argument_register_slots(&leaf, &register_namer, classes, true)
+    };
+
+    assert_eq!(
+        slots(&HashMap::from([(3, UseropClass::Ordered)])),
+        Some(vec![0])
+    );
+    assert_eq!(slots(&HashMap::new()), None);
 }
 
 #[test]
@@ -885,11 +932,21 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
     let leaf = test_pcode(vec![rcx_write, r8_write, op(2, PcodeOpcode::Return)]);
 
     assert_eq!(
-        summarize_modified_argument_register_slots(&leaf, &register_namer, true),
+        summarize_modified_argument_register_slots(
+            &leaf,
+            &register_namer,
+            &Default::default(),
+            true
+        ),
         Some(vec![0, 2])
     );
     assert_eq!(
-        summarize_modified_argument_register_slots(&leaf, &register_namer, false),
+        summarize_modified_argument_register_slots(
+            &leaf,
+            &register_namer,
+            &Default::default(),
+            false
+        ),
         None,
         "a truncated or recovery decode cannot claim an exact write set"
     );
@@ -932,6 +989,7 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         summarize_modified_argument_register_slots(
             &intra_instruction_branch,
             &register_namer,
+            &Default::default(),
             true,
         ),
         Some(vec![0]),
@@ -963,7 +1021,12 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         ],
     };
     assert_eq!(
-        summarize_modified_argument_register_slots(&fallthrough, &register_namer, true),
+        summarize_modified_argument_register_slots(
+            &fallthrough,
+            &register_namer,
+            &Default::default(),
+            true
+        ),
         Some(vec![0]),
         "a non-control block with one forward edge to the next block is a complete fallthrough"
     );
@@ -991,7 +1054,12 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         ],
     };
     assert_eq!(
-        summarize_modified_argument_register_slots(&ambiguous_fallthrough, &register_namer, true,),
+        summarize_modified_argument_register_slots(
+            &ambiguous_fallthrough,
+            &register_namer,
+            &Default::default(),
+            true,
+        ),
         None,
         "an unterminated block with multiple successors cannot prove a write set"
     );
@@ -1001,7 +1069,12 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         op(1, PcodeOpcode::Return),
     ]);
     assert_eq!(
-        summarize_modified_argument_register_slots(&nested_call, &register_namer, true),
+        summarize_modified_argument_register_slots(
+            &nested_call,
+            &register_namer,
+            &Default::default(),
+            true
+        ),
         None,
         "nested calls can modify any caller-saved argument slot"
     );
@@ -1742,13 +1815,18 @@ fn a_value_user_operation_is_not_a_call_in_a_callee_summary() {
     let leaf =
         super::with_value_userops(&binary, test_pcode(vec![lanes, op(1, PcodeOpcode::Return)]));
 
-    let (summary, _) = summarize_preview_callee_effects(&leaf);
+    let (summary, _) = summarize_preview_callee_effects(&leaf, &Default::default());
     assert_eq!(summary.may_call_unknown, Some(false));
     assert_eq!(summary.may_exit, Some(false));
     let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
     register_namer.int_param_offsets = vec![0x00, 0x08];
     assert_eq!(
-        summarize_modified_argument_register_slots(&leaf, &register_namer, true),
+        summarize_modified_argument_register_slots(
+            &leaf,
+            &register_namer,
+            &Default::default(),
+            true
+        ),
         Some(vec![1])
     );
 }
@@ -1812,7 +1890,12 @@ fn summarize_modified_argument_register_slots_accepts_intra_instruction_relative
     };
     let pcode = test_pcode(vec![rel_cbranch, rcx_write, target_nop, ret]);
     assert_eq!(
-        summarize_modified_argument_register_slots(&pcode, &register_namer, true),
+        summarize_modified_argument_register_slots(
+            &pcode,
+            &register_namer,
+            &Default::default(),
+            true
+        ),
         Some(vec![0]),
         "intra-instruction space-0 constant relative branch must not fail slot summary"
     );
