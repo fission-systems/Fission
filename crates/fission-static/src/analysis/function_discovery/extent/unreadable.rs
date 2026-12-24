@@ -14,6 +14,7 @@ use fission_sleigh::runtime::DecodedFlowKind;
 use rustc_hash::FxHashMap;
 
 use super::super::targets::is_memory_varnode;
+use super::code::Code;
 use super::{Callees, Walk, WalkContext, Walker};
 
 /// Most instructions of a path to a dispatch that are looked at.
@@ -30,58 +31,18 @@ pub(in super::super) fn has_unreadable_dispatch(
     entry: u64,
     walk: &Walk,
 ) -> bool {
-    let nothing = Default::default();
+    let (nothing, nothing_followed) = Default::default();
     let walker = Walker::new(cx, entry, Callees::Known(&nothing), None);
     // Whether an instruction there runs is one more thing to know.
     if walker.isa.predication || walker.isa.conditional_flow {
         return false;
     }
-    let Some(code) = Code::of(&walker, walk) else {
+    let Some(code) = Code::of(&walker, walk, &nothing_followed) else {
         return false;
     };
     walk.awaited_jumps
         .iter()
         .any(|&jump| Path::to(&walker, &code, jump).adds_unknown_base())
-}
-
-/// The instructions a walk read.
-struct Code {
-    flow: FxHashMap<u64, DecodedFlowKind>,
-    /// By address, where control arrives there from.
-    arrivals: FxHashMap<u64, Vec<u64>>,
-}
-
-impl Code {
-    fn of(walker: &Walker<'_>, walk: &Walk) -> Option<Self> {
-        let mut code = Self {
-            flow: FxHashMap::default(),
-            arrivals: FxHashMap::default(),
-        };
-        for &(start, end) in &walk.blocks {
-            let mut at = start;
-            while at < end {
-                let instruction = walker.decode(at)?;
-                let next = at + u64::from(instruction.length);
-                let flow = instruction.flow_kind;
-                code.flow.insert(at, flow);
-                if matches!(
-                    flow,
-                    DecodedFlowKind::Jump | DecodedFlowKind::ConditionalJump
-                ) && let Some(target) = instruction.direct_target
-                {
-                    code.arrivals.entry(target).or_default().push(at);
-                }
-                // The resolver's lift goes on past every call too.
-                if !instruction.trap
-                    && !matches!(flow, DecodedFlowKind::Jump | DecodedFlowKind::Return)
-                {
-                    code.arrivals.entry(next).or_default().push(at);
-                }
-                at = next;
-            }
-        }
-        Some(code)
-    }
 }
 
 /// What a value rests on.
@@ -113,11 +74,11 @@ impl<'a> Path<'a> {
             first = at;
             if at == walker.entry
                 || length == PATH_LIMIT
-                || code.flow.get(&at) == Some(&DecodedFlowKind::Call)
+                || code.flow(at) == Some(DecodedFlowKind::Call)
             {
                 break;
             }
-            for &before in code.arrivals.get(&at).into_iter().flatten() {
+            for &before in code.arrivals(at) {
                 if before != jump && !onward.contains_key(&before) {
                     onward.insert(before, at);
                     queue.push_back((before, length + 1));
@@ -270,12 +231,9 @@ impl<'a> Path<'a> {
     /// Whether a branch lies between the path's `index`th instruction and the
     /// jump, so that the two are in different blocks.
     fn branches_before(&self, index: usize) -> bool {
-        self.addresses[1..index.max(1)].iter().any(|at| {
-            matches!(
-                self.code.flow.get(at),
-                Some(DecodedFlowKind::Jump | DecodedFlowKind::ConditionalJump)
-            )
-        })
+        self.addresses[1..index.max(1)]
+            .iter()
+            .any(|&at| self.code.jumps(at))
     }
 }
 

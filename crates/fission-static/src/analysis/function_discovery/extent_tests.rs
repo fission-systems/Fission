@@ -14,7 +14,7 @@ use super::control_flow_scan::scan_executable_sections;
 use super::discover_functions_with_runtime;
 use super::extent::{
     Extent, OpenReason, Walk, WalkContext, Walls, compute_extents, has_unreadable_dispatch,
-    publish_extents, publishes_sizes, walk_extent,
+    nearby_dispatches, publish_extents, publishes_sizes, walk_extent,
 };
 use super::ranges::executable_ranges;
 use super::targets::ThunkAbi;
@@ -1674,6 +1674,181 @@ fn a_tail_call_through_a_vtable_closes_on_arm() {
     let code = arm_words(&[0xe590_3000, 0xe593_3008, 0xe12f_ff13]);
     let walk = compute_first(&arm_binary(&code, false));
     assert_eq!(walk.extent, closed(12));
+}
+
+/// What the code near the dispatches of the function at `.text`'s start says
+/// their targets are, and what lifting the whole function does.
+fn read_near_and_whole(
+    binary: &LoadedBinary,
+) -> (Option<BTreeMap<u64, Vec<u64>>>, BTreeMap<u64, Vec<u64>>) {
+    with_context(binary, &[0], &[], |cx, text| {
+        let nothing = BTreeSet::new();
+        let walk = walk_extent(cx, text, &nothing, None);
+        assert!(!walk.awaited_jumps.is_empty(), "{walk:?}");
+        let near = nearby_dispatches(cx, text, &walk, &nothing, usize::MAX);
+        let registers = fission_cspec::RegisterNamer::from_options(
+            &fission_cspec::seed_nir_render_options(cx.binary),
+        );
+        let whole =
+            resolve_function_dispatches(cx.binary, cx.frontend, &registers, text, usize::MAX)
+                .expect("the function lifts");
+        (near.map(|known| known.targets), whole.targets)
+    })
+}
+
+/// The second dispatch is in a case of the first, so it is met only once the
+/// first is read.
+#[test]
+fn tables_named_in_their_own_blocks_are_read_without_the_function() {
+    // jmp [rdi*8 + 0x402000]; cases: jmp [rsi*8 + 0x402020], ret, ret
+    let code = [
+        0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00, 0xff, 0x24, 0xf5, 0x20, 0x20, 0x40, 0x00, 0xc3,
+        0xc3,
+    ];
+    let mut tables = [0u64; 6];
+    (tables[0], tables[1]) = (0x40_1007, 0x40_100e);
+    (tables[4], tables[5]) = (0x40_100e, 0x40_100f);
+    let tables: Vec<u8> = tables.iter().flat_map(|case| case.to_le_bytes()).collect();
+    let binary = x86_binary_with_section(&[(0, &code)], ".rodata", &tables, false);
+    let (near, whole) = read_near_and_whole(&binary);
+    assert_eq!(whole.len(), 2);
+    assert_eq!(near, Some(whole));
+}
+
+/// A table read past its end leads into the middle of an instruction. What the
+/// resolver makes of code read twice is for it to say.
+#[test]
+fn a_table_that_leads_into_an_instruction_takes_the_whole_function() {
+    // jmp [rdi*8 + 0x402000]; mov eax, 1; ret; ret
+    let code = [
+        0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xc3,
+    ];
+    let read = |cases| read_near_and_whole(&x86_binary_with_table(&[(0, &code)], cases));
+    let (near, whole) = read(&[7, 13, 0x1800]);
+    assert_eq!(near, Some(whole));
+    // 9 is `add [rax], al`, inside the `mov`.
+    let (near, whole) = read(&[7, 13, 9, 0x1800]);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(near, None);
+}
+
+/// `lea rdx, [rip+table]` before a branch into the dispatch: its own block does
+/// not name the table, and another way in might bring another.
+#[test]
+fn a_table_named_further_back_takes_the_whole_function() {
+    // lea rdx, [rip+0xff9]; L: test esi, esi; je D; dec esi; jmp L;
+    // D: jmp [rdx+rdi*8]; ret; ret
+    let code = [
+        0x48, 0x8d, 0x15, 0xf9, 0x0f, 0x00, 0x00, 0x85, 0xf6, 0x74, 0x04, 0xff, 0xce, 0xeb, 0xf8,
+        0xff, 0x24, 0xfa, 0xc3, 0xc3,
+    ];
+    let (near, whole) = read_near_and_whole(&x86_binary_with_table(&[(0, &code)], &[18, 19]));
+    assert_eq!(whole.len(), 1);
+    assert_eq!(near, None);
+}
+
+/// A start only a scan found may be wrong, and a case on one leaves the extent
+/// open whatever the function's other dispatches do.
+#[test]
+fn a_case_that_opens_the_extent_settles_it_for_the_other_dispatches() {
+    // test esi, esi; je B; jmp [rdi*8 + 0x402000]; B: jmp [rdx+rdi*8]; ret
+    let code = [
+        0x85, 0xf6, 0x74, 0x07, 0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00, 0xff, 0x24, 0xfa, 0xc3,
+    ];
+    let binary = x86_binary_with_table(&[(0, &code), (0x20, &[0xc3])], &[14, 0x20, 0x1800]);
+    let read = |inferred: &[u64]| {
+        with_context(&binary, &[0], inferred, |cx, text| {
+            let nothing = BTreeSet::new();
+            let walk = walk_extent(cx, text, &nothing, None);
+            assert_eq!(walk.awaited_jumps.len(), 2);
+            nearby_dispatches(cx, text, &walk, &nothing, usize::MAX)
+                .map(|known| known.targets.into_keys().map(|jump| jump - text).collect())
+        })
+    };
+    assert_eq!(read(&[0x20]), Some(vec![4]));
+    assert_eq!(read(&[]), None);
+}
+
+/// A byte table is read against the bound the block before the dispatch puts on
+/// its index, as long as that block is the only way in.
+#[test]
+fn a_narrow_table_is_read_with_the_block_that_bounds_it() {
+    const RET: u32 = 0xd65f_03c0;
+    let read = |words: &[u32]| {
+        let code = arm_words(words);
+        let size = code.len() as u64;
+        let mut bytes = code;
+        bytes.resize(0x1000, 0);
+        bytes.extend([0, 1, 2, 3]);
+        let binary =
+            LoadedBinaryBuilder::new("extent-a64.bin".to_string(), DataBuffer::Heap(bytes))
+                .format("ELF")
+                .entry_point(0x1000)
+                .arch_spec("AARCH64:LE:64:v8A")
+                .is_64bit(true)
+                .add_section(section(0x1000, size))
+                .add_section(SectionInfo {
+                    name: ".rodata".to_string(),
+                    virtual_address: 0x2000,
+                    virtual_size: 4,
+                    file_offset: 0x1000,
+                    file_size: 4,
+                    is_executable: false,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .build()
+                .expect("synthetic AArch64 binary");
+        read_near_and_whole(&binary)
+    };
+    let mut words = [
+        0x7100_0c1f, // cmp w0, #3
+        0x5400_0148, // b.hi 0x2c
+        0x1000_00a9, // adr x9, 0x1c
+        0x1000_7fa8, // adr x8, 0x1000 past the text start
+        0x3860_490a, // ldrb w10, [x8, w0, uxtw]
+        0x8b0a_0929, // add x9, x9, x10, lsl #2
+        0xd61f_0120, // br x9
+        RET,
+        RET,
+        RET,
+        RET,
+        RET,
+    ];
+    let (near, whole) = read(&words);
+    assert_eq!(whole[&0x1018], [0x101c, 0x1020, 0x1024, 0x1028]);
+    assert_eq!(near, Some(whole));
+
+    // b 0x8: the first case comes back past the bound.
+    words[7] = 0x17ff_fffb;
+    let (near, whole) = read(&words);
+    assert!(whole.is_empty());
+    assert_eq!(near, None);
+
+    // The dispatch is where the bound's branch goes, not what follows it.
+    let mut apart = [
+        0x7100_0c1f, // cmp w0, #3
+        0x5400_0069, // b.ls 0x10
+        RET,
+        RET,
+        0x1000_00a9, // adr x9, 0x24
+        0x1000_7f68, // adr x8, 0x1000 past the text start
+        0x3860_490a, // ldrb w10, [x8, w0, uxtw]
+        0x8b0a_0929, // add x9, x9, x10, lsl #2
+        0xd61f_0120, // br x9
+        RET,
+        RET,
+        RET,
+        RET,
+    ];
+    let (near, whole) = read(&apart);
+    assert_eq!(whole[&0x1020], [0x1024, 0x1028, 0x102c, 0x1030]);
+    assert_eq!(near, Some(whole));
+    // b.hi 0x10: what goes there is what the bound keeps out.
+    apart[1] = 0x5400_0068;
+    let (near, whole) = read(&apart);
+    assert!(whole.is_empty());
+    assert_eq!(near, None);
 }
 
 /// A table jump a condition skips goes on to the default case too.

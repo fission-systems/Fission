@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use crate::analysis::jump_tables::{FunctionDispatches, resolve_function_dispatches};
 
 use super::super::discovery_diag_enabled;
+use super::nearby::nearby_dispatches;
 use super::unreadable::has_unreadable_dispatch;
 use super::verdicts::Verdicts;
 use super::{Walk, WalkContext, first_after, walk_extent};
@@ -39,24 +40,50 @@ pub(in super::super) fn compute_extents(
         })
         .map(|(&start, _)| start)
         .collect();
+    let max_bytes = |start: u64| {
+        first_after(cx.walls.firm, start).map_or(usize::MAX, |next| {
+            usize::try_from(next - start).unwrap_or(usize::MAX)
+        })
+    };
+    let no_return = verdicts.no_return();
+    let mut dispatches: BTreeMap<u64, FunctionDispatches> = awaiting
+        .par_iter()
+        .filter_map(|&start| {
+            let walk = &walks[&start];
+            let known = nearby_dispatches(cx, start, walk, no_return, max_bytes(start))?;
+            Some((start, known))
+        })
+        .collect();
+    // The rest take the whole function, lifted up to the next firm start.
+    let unread: Vec<u64> = awaiting
+        .iter()
+        .copied()
+        .filter(|start| !dispatches.contains_key(start))
+        .collect();
     if discovery_diag_enabled() {
         eprintln!(
-            "DISCOVERY_DIAG: extent_starts={} callees_asked={} dispatches_resolved={}",
+            "DISCOVERY_DIAG: extent_starts={} callees_asked={} dispatches_resolved={} lifted={}",
             walks.len(),
             verdicts.len(),
-            awaiting.len()
+            awaiting.len(),
+            unread.len()
         );
     }
     if awaiting.is_empty() {
         return walks;
     }
-    // The names the cspec and calling convention give the stack and frame
-    // registers.
-    let registers = RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary));
-    let dispatches: BTreeMap<u64, FunctionDispatches> = awaiting
-        .into_par_iter()
-        .filter_map(|start| Some((start, dispatches_of(cx, &registers, start)?)))
-        .collect();
+    if !unread.is_empty() {
+        // The names the cspec and calling convention give the stack and frame
+        // registers.
+        let registers =
+            RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary));
+        dispatches.par_extend(unread.into_par_iter().filter_map(|start| {
+            let bytes = max_bytes(start);
+            let known =
+                resolve_function_dispatches(cx.binary, cx.frontend, &registers, start, bytes)?;
+            Some((start, known))
+        }));
+    }
     let mut followed: BTreeMap<u64, Walk> = dispatches
         .par_iter()
         .map(|(&start, known)| {
@@ -95,17 +122,4 @@ fn cut_at_calls(
             *made = walk(start, no_return);
         }
     });
-}
-
-/// The dispatches of the function at `entry`, lifted up to the next firm
-/// start.
-fn dispatches_of(
-    cx: &WalkContext<'_>,
-    registers: &RegisterNamer,
-    entry: u64,
-) -> Option<FunctionDispatches> {
-    let max_bytes = first_after(cx.walls.firm, entry).map_or(usize::MAX, |next| {
-        usize::try_from(next - entry).unwrap_or(usize::MAX)
-    });
-    resolve_function_dispatches(cx.binary, cx.frontend, registers, entry, max_bytes)
 }

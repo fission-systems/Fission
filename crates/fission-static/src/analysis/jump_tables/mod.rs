@@ -18,10 +18,12 @@ mod indexed_load;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fission_cspec::RegisterNamer;
 use fission_loader::loader::LoadedBinary;
+use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode};
 use fission_sleigh::runtime::{
     DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedPcodeFunction,
     InstructionRecords, InstructionReuse, RuntimeSleighFrontend, confirm_cfg_dependent_dispatches,
@@ -258,6 +260,99 @@ pub(crate) fn resolve_function_dispatches(
         sites: sites.reached,
         frame_slot: sites.frame_slot,
     })
+}
+
+/// The targets of the table dispatch at `jump`, which ends `block`, read from
+/// that block and from `guard`, the only one that leads to it, and whether they
+/// rest on more than the jump's own block. Nothing is known where the first of
+/// the two starts. The function is the one at `entry_address`, of at most
+/// `max_bytes`. `None` when the table is not read so.
+pub(crate) fn read_dispatch_alone(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    entry_address: u64,
+    max_bytes: usize,
+    guard: Option<Range<u64>>,
+    block: Range<u64>,
+    jump: u64,
+) -> Option<(Vec<u64>, bool)> {
+    let address_state = frontend.normalize_low_bit_code_address(entry_address);
+    let context_override = super::decode_context_for_address(
+        binary,
+        frontend,
+        entry_address,
+        address_state.context_override,
+    );
+    let lift = |code: Range<u64>| {
+        let size = usize::try_from(code.end.checked_sub(code.start)?).ok()?;
+        frontend
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                binary.view_bytes(code.start, size)?.get(..size)?,
+                code.start,
+                DecodeContract::decomp_function(INSTRUCTION_LIMIT),
+                &DecodeMemoryContext::default(),
+                context_override,
+            )
+            .ok()
+            .map(|decoded| decoded.function)
+    };
+    let function = match guard {
+        None => lift(block)?,
+        Some(guard) if guard.end == block.start => lift(guard.start..block.end)?,
+        Some(guard) => {
+            let elsewhere = guard.end;
+            branched_apart(lift(guard)?, elsewhere, lift(block)?)
+        }
+    };
+    let memory_context = DecodeMemoryContext {
+        readonly_windows: readonly_windows_for(binary),
+        ..Default::default()
+    };
+    let mut dispatch = resolve_indirect_branch_dispatches(
+        &function,
+        address_state.address,
+        binary.view_bytes(address_state.address, max_bytes)?,
+        &memory_context,
+        binary.is_little_endian(),
+    )
+    .remove(&jump)?;
+    dispatch.targets.sort_unstable();
+    dispatch.targets.dedup();
+    Some((dispatch.targets, dispatch.depends_on_cfg))
+}
+
+/// `from` and the code `to` it branches to as one function. Where `from` goes
+/// otherwise, `elsewhere`, is a block that only returns, so that falling through
+/// does not lead to `to`.
+fn branched_apart(mut from: PcodeFunction, elsewhere: u64, mut to: PcodeFunction) -> PcodeFunction {
+    let ops = |function: &PcodeFunction| -> usize {
+        function.blocks.iter().map(|block| block.ops.len()).sum()
+    };
+    let (first_seq, first_index) = (ops(&from) as u32, from.blocks.len() as u32);
+    from.blocks.push(PcodeBasicBlock {
+        index: first_index,
+        start_address: elsewhere,
+        successors: Vec::new(),
+        ops: vec![PcodeOp {
+            seq_num: first_seq,
+            opcode: PcodeOpcode::Return,
+            address: elsewhere,
+            output: None,
+            inputs: Vec::new(),
+            asm_mnemonic: None,
+        }],
+    });
+    for block in &mut to.blocks {
+        block.index += first_index + 1;
+        for successor in &mut block.successors {
+            *successor += first_index + 1;
+        }
+        for op in &mut block.ops {
+            op.seq_num += first_seq + 1;
+        }
+    }
+    from.blocks.append(&mut to.blocks);
+    from
 }
 
 /// One function lifted until its tables add nothing.

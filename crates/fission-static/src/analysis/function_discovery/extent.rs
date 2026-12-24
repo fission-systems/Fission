@@ -11,7 +11,9 @@
 //! functions they call only whether each returns; [`publish_extents`] writes the
 //! proven ends as function sizes.
 
+mod code;
 mod isa;
+mod nearby;
 mod propagate;
 mod trailer;
 mod unreadable;
@@ -30,7 +32,7 @@ use crate::analysis::jump_tables::FunctionDispatches;
 use self::isa::Isa;
 pub(super) use self::propagate::compute_extents;
 #[cfg(test)]
-pub(super) use self::unreadable::has_unreadable_dispatch;
+pub(super) use self::{nearby::nearby_dispatches, unreadable::has_unreadable_dispatch};
 use super::coverage_decode::{
     COVERAGE_WINDOW_BYTES, DecodeCache, SweptInstruction, is_resumable_trap, literal_words,
 };
