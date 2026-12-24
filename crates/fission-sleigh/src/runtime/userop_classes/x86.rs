@@ -724,6 +724,5 @@ pub(super) const ORDERED: &[&str] = &[
     "serialize",
     "umonitor",
     "urdmsr",
-    "vstmxcsr_avx",
     "xinuse",
 ];

@@ -138,6 +138,8 @@ fn operations_that_act_like_calls_are_not_classed() {
                 "x87CheckPending",
                 "xsave",
                 "vmovdqa32_avx512f",
+                // `VSTMXCSR` stores MXCSR, which its use does not pass.
+                "vstmxcsr_avx",
             ][..],
         ),
         (
