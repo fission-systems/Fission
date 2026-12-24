@@ -748,7 +748,7 @@ without anyone being able to see it.
 
 | Asset | How it is published | Who uses it |
 |-------|---------------------|-------------|
-| **Compiled into `fission_cli`** | `crates/fission-resources/data/` (Ghidra data, patterns, typeinfo, ordinals, DIE) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022) | Every channel; no `share/fission`, no separate resource bundle |
+| **Compiled into `fission_cli`** | `crates/fission-resources/data/` (Ghidra data, patterns, typeinfo, ordinals) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022) | Every channel; no `share/fission`, no separate resource bundle |
 | **The `utils/` tree itself** | Committed; changed like any other source | CI — [`.github/actions/setup-utils`](https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils) verifies the checkout rather than downloading anything |
 
 Rules:

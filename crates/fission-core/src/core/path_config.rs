@@ -9,16 +9,6 @@ use std::sync::LazyLock;
 /// Global path configuration instance
 pub static PATHS: LazyLock<PathConfig> = LazyLock::new(PathConfig::detect);
 
-/// Search directories for DIE signatures
-const DIE_SEARCH_DIRS: &[&str] = &[
-    "./signatures/die/",
-    "../signatures/die/",
-    "../../signatures/die/",
-    "./utils/signatures/die/",
-    "../utils/signatures/die/",
-    "../../utils/signatures/die/",
-];
-
 /// Search directories for GDT files
 const GDT_SEARCH_PREFIXES: &[&str] = &[
     "../../signatures/typeinfo/win32/",
@@ -63,8 +53,6 @@ pub struct PathConfig {
     pub types_dir: Option<PathBuf>,
     /// GDT (type info) directory
     pub gdt_dir: Option<PathBuf>,
-    /// DIE signatures directory
-    pub die_dir: Option<PathBuf>,
     /// Pattern signatures directory
     pub patterns_dir: Option<PathBuf>,
     /// Workspace root (detected or from env)
@@ -116,22 +104,6 @@ fn workspace_gdt_dir(workspace_root: &PathBuf) -> Option<PathBuf> {
     None
 }
 
-fn workspace_die_mirror(workspace_root: &PathBuf) -> Option<PathBuf> {
-    let direct = workspace_root
-        .join("signatures")
-        .join("die")
-        .join("detect-it-easy");
-    if direct.is_dir() {
-        return Some(direct);
-    }
-    let legacy = workspace_root
-        .join("utils")
-        .join("signatures")
-        .join("die")
-        .join("detect-it-easy");
-    legacy.is_dir().then_some(legacy)
-}
-
 /// A relative search directory, only when no bundle resolved.
 fn legacy_dir(legacy: bool, candidates: &[&str]) -> Option<PathBuf> {
     legacy
@@ -163,7 +135,6 @@ impl PathConfig {
             functions_dir,
             types_dir,
             gdt_dir,
-            die_dir,
             patterns_dir,
             workspace_root,
         } = self;
@@ -173,7 +144,6 @@ impl PathConfig {
             functions_dir,
             types_dir,
             gdt_dir,
-            die_dir,
             patterns_dir,
         ]
         .into_iter()
@@ -216,7 +186,7 @@ impl PathConfig {
 
         // The relative search lists are for a tree with no bundle at all. Once a
         // bundle resolved, a kind it lacks is absent: falling back to
-        // `./utils/signatures/die/` and friends made the answer depend on the
+        // `./utils/signatures/` and friends made the answer depend on the
         // working directory, mixed two bundles under one `--resource-root`, and
         // let files beside an analysed sample stand in for the bundle's.
         let legacy = signatures_base.is_none();
@@ -266,12 +236,6 @@ impl PathConfig {
             })
             .or_else(|| legacy_dir(legacy, GDT_SEARCH_PREFIXES));
 
-        let die_dir = signatures_base
-            .as_ref()
-            .map(|base| base.join("die"))
-            .filter(|p| p.exists())
-            .or_else(|| legacy_dir(legacy, DIE_SEARCH_DIRS));
-
         // Patterns are compiled into the binary (ADR 0022): a bundle's copy
         // overrides them, and there is no working-directory search to fall
         // back to (`ResourceProvider::pattern_file`).
@@ -286,7 +250,6 @@ impl PathConfig {
             functions_dir,
             types_dir,
             gdt_dir,
-            die_dir,
             patterns_dir,
             workspace_root,
         }
@@ -585,33 +548,6 @@ impl PathConfig {
     ///
     /// Resolution uses resolved DIE paths and workspace layout only — no cwd upward walks.
     #[must_use]
-    pub fn die_mirror_root(&self) -> Option<PathBuf> {
-        if let Some(die_json) = self.get_die_signatures_path() {
-            let candidate = die_json.parent()?.join("detect-it-easy");
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-        }
-        if let Some(ref dd) = self.die_dir {
-            let candidate = dd.join("detect-it-easy");
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-        }
-        if let Some(ref sb) = self.signatures_base {
-            let candidate = sb.join("die").join("detect-it-easy");
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-        }
-        self.workspace_root.as_ref().and_then(workspace_die_mirror)
-    }
-
-    /// Find a file within search paths
-    fn find_file_in_dirs(dirs: &[&str], filename: &str) -> Option<PathBuf> {
-        crate::core::utils::find_file_in_dirs(dirs, filename)
-    }
-
     /// The IDA FLIRT signature files (`*.sig`) in the user's own signature
     /// directories (`--signature-path`, `FISSION_SIGNATURE_PATH`). There is no
     /// bundle copy: Fission ships none, so a `.sig` is only ever the user's.
@@ -838,27 +774,6 @@ impl PathConfig {
     }
 
     // ========================================================================
-    // DIE Signatures Resolution
-    // ========================================================================
-
-    /// Get DIE signature database path
-    pub fn get_die_signatures_path(&self) -> Option<PathBuf> {
-        let filename = "pe_signatures.json";
-
-        if let Some(ref die_dir) = self.die_dir {
-            let path = die_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-
-        if !self.uses_legacy_search() {
-            return None;
-        }
-        Self::find_file_in_dirs(DIE_SEARCH_DIRS, filename)
-    }
-
-    // ========================================================================
     // Pattern Signatures Resolution
     // ========================================================================
 
@@ -876,7 +791,7 @@ impl PathConfig {
 
     /// Check if paths are properly configured
     pub fn is_configured(&self) -> bool {
-        self.gdt_dir.is_some() || self.die_dir.is_some()
+        self.gdt_dir.is_some()
     }
 
     /// Get summary of configured paths
@@ -884,7 +799,6 @@ impl PathConfig {
         let mut lines = Vec::new();
         lines.push(format!("Workspace: {:?}", self.workspace_root));
         lines.push(format!("GDT Dir:   {:?}", self.gdt_dir));
-        lines.push(format!("DIE Dir:   {:?}", self.die_dir));
         lines.push(format!("Patterns:  {:?}", self.patterns_dir));
         lines.join("\n")
     }
@@ -957,7 +871,6 @@ mod tests {
             functions_dir: Some(functions.clone()),
             types_dir: None,
             gdt_dir: None,
-            die_dir: None,
             patterns_dir: None,
             workspace_root: None,
         };
@@ -981,7 +894,6 @@ mod tests {
             functions_dir: None,
             types_dir: Some(types.clone()),
             gdt_dir: None,
-            die_dir: None,
             patterns_dir: None,
             workspace_root: None,
         };
@@ -1011,7 +923,6 @@ mod tests {
             functions_dir: resolved("functions"),
             types_dir: resolved("types"),
             gdt_dir: resolved("gdt"),
-            die_dir: resolved("die"),
             patterns_dir: resolved("patterns"),
             workspace_root: Some(PathBuf::from("/work")),
         };
@@ -1022,7 +933,6 @@ mod tests {
             "/bundle/functions",
             "/bundle/types",
             "/bundle/gdt",
-            "/bundle/die",
             "/bundle/patterns",
             "/work/utils",
             "/work/signatures",
@@ -1046,7 +956,6 @@ mod tests {
             functions_dir: None,
             types_dir: None,
             gdt_dir: None,
-            die_dir: None,
             patterns_dir: None,
             workspace_root: None,
         };
@@ -1056,7 +965,7 @@ mod tests {
             .map(|dir| plain(dir))
             .collect();
         assert_eq!(searched_from.len(), 2 * LEGACY_SEARCH_ROOTS.len());
-        let lists = [DIE_SEARCH_DIRS, GDT_SEARCH_PREFIXES];
+        let lists = [GDT_SEARCH_PREFIXES];
         for searched in lists.into_iter().flatten() {
             let searched = plain(Path::new(searched));
             assert!(

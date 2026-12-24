@@ -79,10 +79,9 @@ use script::execute_script;
 use std::fs;
 use std::io;
 
-/// Print a one-time stderr warning when the DIE detection engine
-/// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
-/// `fission-resources`) finds a Packer/Protector/SFX on this binary at Medium+
-/// confidence.
+/// Print a one-time stderr warning when the detectors (`fission_loader::detect`)
+/// or the loader's packing analysis find a Packer/Protector/SFX on this binary
+/// at Medium+ confidence.
 ///
 /// This data was already being computed for every binary load (`fission_cli
 /// info --detections` has always been able to show it), but nothing
@@ -110,28 +109,10 @@ fn command_needs_packer_warning(cli: &OneShotArgs) -> bool {
 
 fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::DetectionResult {
     let detection = fission_loader::detect(binary);
-    let hits: Vec<&fission_loader::Detection> = detection
-        .detections
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.detection_type,
-                fission_loader::DetectionType::Packer
-                    | fission_loader::DetectionType::Protector
-                    | fission_loader::DetectionType::Sfx
-            ) && d.confidence >= fission_loader::Confidence::Medium
-        })
-        .collect();
-    if hits.is_empty() {
+    let names = packer_warning_names(binary, &detection);
+    if names.is_empty() {
         return detection;
     }
-    let names: Vec<String> = hits
-        .iter()
-        .map(|d| match &d.version {
-            Some(v) => format!("{} {v}", d.name),
-            None => d.name.clone(),
-        })
-        .collect();
     eprintln!(
         "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
         names.join(", ")
@@ -149,6 +130,41 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::Detecti
         );
     }
     detection
+}
+
+/// The packers and protectors the warning names. The loader's packing analysis
+/// reads the packer's own structures, so it also finds a packed file whose
+/// section names give nothing away.
+fn packer_warning_names(
+    binary: &LoadedBinary,
+    detection: &fission_loader::DetectionResult,
+) -> Vec<String> {
+    let mut names: Vec<String> = detection
+        .detections
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.detection_type,
+                fission_loader::DetectionType::Packer
+                    | fission_loader::DetectionType::Protector
+                    | fission_loader::DetectionType::Sfx
+            ) && d.confidence >= fission_loader::Confidence::Medium
+        })
+        .map(|d| match &d.version {
+            Some(v) => format!("{} {v}", d.name),
+            None => d.name.clone(),
+        })
+        .collect();
+    let packing = binary.packing.as_ref().and_then(|r| r.packer.as_ref());
+    if let Some(packer) = packing {
+        if !names.iter().any(|n| n.starts_with(&packer.name)) {
+            names.push(match &packer.version {
+                Some(v) => format!("{} {v}", packer.name),
+                None => packer.name.clone(),
+            });
+        }
+    }
+    names
 }
 
 /// Entry point for one-shot CLI mode

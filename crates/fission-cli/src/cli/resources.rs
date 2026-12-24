@@ -75,16 +75,8 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         res.types_dir, res.types_present
     );
     println!(
-        "  die_dir: {:?} (die_corpus_present={})",
-        res.die_dir, res.die_corpus_present
-    );
-    println!(
         "  patterns_dir: {:?} (present={})",
         res.patterns_dir, res.patterns_present
-    );
-    println!(
-        "  die_pe_signatures_json: {:?} (present={})",
-        res.die_pe_signatures_json, res.die_pe_json_present
     );
     println!(
         "  win_api_pipe_text: {:?} (present={})",
@@ -206,7 +198,6 @@ mod tests {
                 "embedded:licenses/phnt/LICENSE",
                 "embedded:licenses/retdec/LICENSE",
                 "embedded:licenses/win32metadata/LICENSE",
-                "embedded:signatures/die/detect-it-easy/LICENSE",
             ]
         );
         // Every text is the checked-in file, byte for byte.

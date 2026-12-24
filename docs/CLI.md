@@ -82,7 +82,7 @@ A command that asks what an earlier run already answered, about the same program
 
 ## Runtime resources
 
-Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
+Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
 
 The SLEIGH specs are compiled into the binary as well, together with the SHA-256 that `compiled.sha256` pins for each language's compiled `.sla` (its decode tables and p-code semantics).
 
@@ -1789,7 +1789,7 @@ fission_cli --library-path ./libs --library-path ./other decomp app.exe --addr 0
 
 ### Detection (`--detections`)
 
-Add `--detections` on the base metadata path (without `--sections`, `--imports`, or `--exports`) to run integrated binary identification: loader rules plus Detect It Easy-style signatures mirrored under `utils/signatures`. Human output appends a **Detections** block; with `--json`, the payload gains a `detections` array (`detection_type`, `name`, `version`, `details`, `confidence`).
+Add `--detections` on the base metadata path (without `--sections`, `--imports`, or `--exports`) to run integrated binary identification: the loader rules. Human output appends a **Detections** block; with `--json`, the payload gains a `detections` array (`detection_type`, `name`, `version`, `details`, `confidence`).
 
 ```bash
 fission_cli info app.exe --detections

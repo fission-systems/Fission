@@ -654,10 +654,6 @@ pub struct LoadedBinaryInner {
 #[derive(Debug, Clone)]
 pub struct LoadedBinary {
     inner: Arc<LoadedBinaryInner>,
-    /// What the DIE signatures matched, kept so that the loader and a later
-    /// report do not each scan the whole image. It is a function of `inner`
-    /// alone, so every mutable borrow of `inner` drops it.
-    die_matches: Arc<std::sync::OnceLock<Vec<crate::detector::Detection>>>,
     /// DWARF debug information for functions (params, locals, return types).
     /// Keyed by function address for O(1) lookup during post-processing.
     /// Not serialized — rebuilt on each load from debug sections. Shared
@@ -734,7 +730,6 @@ impl LoadedBinary {
             dwarf_lines: Arc::new(Vec::new()),
             eh_lsda: Arc::new(std::collections::HashMap::new()),
             external_debug_binary: None,
-            die_matches: Arc::default(),
         }
     }
 
@@ -848,22 +843,7 @@ impl LoadedBinary {
     /// Clones the inner data only if there are other references
     #[inline]
     pub fn inner_mut(&mut self) -> &mut LoadedBinaryInner {
-        self.forget_die_matches();
         Arc::make_mut(&mut self.inner)
-    }
-
-    fn forget_die_matches(&mut self) {
-        if self.die_matches.get().is_some() {
-            self.die_matches = Arc::default();
-        }
-    }
-
-    /// The DIE matches for this binary, computed by `scan` at most once.
-    pub(crate) fn die_matches(
-        &self,
-        scan: impl FnOnce() -> Vec<crate::detector::Detection>,
-    ) -> &[crate::detector::Detection] {
-        self.die_matches.get_or_init(scan)
     }
 
     /// Check if this is the only reference (for debugging)

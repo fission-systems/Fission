@@ -33,9 +33,8 @@ binds a native tool. Program-wide typed facts belong to `fission-analysis-db`
   split debug files) and `loader/pdb_sidecar.rs` (PDB types and symbols).
   `loader/analyzers/` adds C++ RTTI, Go pclntab and Rust vtable facts after
   the load.
-- `detect` (re-exported from `detector`) and the DIE-compatible signature
-  engine (`detector::die_engine`, whose rules resolve through
-  `fission_core::PATHS`); `analyze_binary_identity` returns an
+- `detect` (re-exported from `detector`): section, import, string,
+  entry-point and symbol checks; `analyze_binary_identity` returns an
   evidence-backed `BinaryIdentityReport` under `IdentityScanLimits`.
 
 Used by `fission-cli`, `fission-decompiler`, `fission-static`,
@@ -64,9 +63,7 @@ cargo bench --profile quick-release -p fission-loader
   and a panic hook, so these tests do not share a binary with others.
 - `fixtures/` holds the compiled images (ELF, PE with PDB, Mach-O, COFF and
   ELF objects, `ar` archives) at its top level, with the sources and build
-  lines beside them. The DiE identity tests (`src/detector/die_engine.rs`,
-  `src/loader/identity/die_compat.rs`) load every top-level file and skip
-  the subdirectories. Other crates read these files too: `fission-cli` (CLI
+  lines beside them. Other crates read these files too: `fission-cli` (CLI
   and JSON contract tests, `scripts/ci/check_contract_schemas.py`),
   `fission-static`, `fission-decompiler`, `fission-emulator`, `fission-dir`,
   `fission-pcode` (a comment names the source), the `fission-wasm` Node

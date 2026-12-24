@@ -107,7 +107,6 @@ impl StateIdentity {
         let LoadedBinary {
             inner,
             // a cache of `inner`, not state
-            die_matches: _,
             dwarf_functions,
             dwarf_function_types,
             dwarf_pointer_types,
@@ -351,7 +350,6 @@ impl LoadedBinary {
         let LoadedBinary {
             inner,
             // a cache of `inner`, not state
-            die_matches: _,
             dwarf_functions,
             dwarf_function_types,
             dwarf_pointer_types,

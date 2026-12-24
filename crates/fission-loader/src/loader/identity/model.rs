@@ -2,7 +2,6 @@
 
 use crate::detector::Confidence;
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 /// Conservative scan budgets for identity analysis (full-binary scans can be abused on huge inputs).
 #[derive(Debug, Clone, Copy)]
@@ -26,7 +25,7 @@ impl Default for IdentityScanLimits {
     }
 }
 
-pub const IDENTITY_SCHEMA_VERSION: u32 = 3;
+pub const IDENTITY_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -57,7 +56,6 @@ pub enum IdentitySource {
     DebugInfo,
     Entropy,
     Overlay,
-    DieRule,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,56 +97,13 @@ pub struct IdentityDetection {
     pub negative_evidence: Vec<NegativeIdentityEvidence>,
 }
 
-/// DIE subset primitive hit recorded before Fission promotion gates (`die_raw_matches`).
-#[derive(Debug, Clone, Serialize)]
-pub struct DieRawMatch {
-    pub rule_id: String,
-    pub rule_name: String,
-    pub category: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub matched_primitives: Vec<String>,
-    pub unsupported_primitives_ignored: usize,
-    pub matched_primitive_count: usize,
-    pub total_primitive_slots: usize,
-    #[serde(default)]
-    pub raw_score_bonus: u32,
-    pub details: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SuppressedDetection {
-    pub name: String,
-    pub kind: IdentityKind,
-    pub reason: String,
-    pub raw_score: u32,
-}
-
 /// Presence and counts for `/utils`-backed corpora resolved via [`fission_core::PATHS`].
 #[derive(Debug, Clone, Serialize)]
 pub struct IdentityResourceSummary {
-    pub die_corpus_present: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub die_corpus_root: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub die_sg_file_count: Option<usize>,
-    pub die_pe_json_present: bool,
     pub patterns_present: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern_json_count: Option<usize>,
     pub win_typeinfo_present: bool,
-}
-
-/// DIE JSON rule corpus indexed against the Phase 2 supported primitive subset.
-#[derive(Debug, Clone, Serialize)]
-pub struct DieCompatSummary {
-    pub rules_seen: usize,
-    pub rules_supported: usize,
-    pub rules_skipped: usize,
-    pub signatures_seen: usize,
-    pub signatures_with_supported_rules: usize,
-    pub signatures_matched: usize,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub unsupported_primitives: BTreeMap<String, usize>,
 }
 
 /// Extra PE facts from a bounded raw-byte parse (failure yields `None` on the report field).
@@ -345,18 +300,12 @@ pub struct BinaryIdentitySummary {
 pub struct BinaryIdentityReport {
     pub schema_version: u32,
     pub detections: Vec<IdentityDetection>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub die_raw_matches: Vec<DieRawMatch>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub suppressed_detections: Vec<SuppressedDetection>,
     pub section_entropy: Vec<SectionEntropy>,
     pub entropy_coverage: EntropyScanCoverage,
     pub overlay: Option<OverlayInfo>,
     pub rich_header: Option<PeRichHeaderSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<IdentityResourceSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub die_compat: Option<DieCompatSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pe: Option<PeIdentitySummary>,
     #[serde(skip_serializing_if = "Option::is_none")]

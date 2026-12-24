@@ -16,7 +16,7 @@
 //! ```
 //!
 //! Only the packed tables and their sources moved. `sleigh-specs/`,
-//! `ghidra-data/`, `signatures/die` and the rest stayed: their paths reach into
+//! `ghidra-data/`, the rest stayed: their paths reach into
 //! build scripts and a dozen call sites, and moving them buys nothing the
 //! bundle needs, since none of them has a packed form to be confused with.
 //!

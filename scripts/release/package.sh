@@ -4,7 +4,7 @@
 #   package.sh binary <target> <path/to/fission_cli[.exe]> <out_dir>
 #
 # fission_cli carries every resource its default pipeline reads (SLEIGH spec
-# source, Ghidra data, patterns, typeinfo, ordinals, DIE; ADR 0022), so the
+# source, Ghidra data, patterns, typeinfo, ordinals; ADR 0022), so the
 # archive is the binary and its paperwork:
 #
 #   fission-<target>/

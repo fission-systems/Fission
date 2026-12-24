@@ -6,15 +6,13 @@
 //! "appears packed/protected" warning (Medium and up).
 //!
 //! The negative fixture is a hand-assembled PE32+ whose `.rdata` holds every
-//! literal of every wrapper signature in the compiled-in DIE corpus, plus the
-//! loader-stub imports (`LoadLibraryA`, `GetProcAddress`, `VirtualProtect`,
+//! packer and protector names below, plus the loader-stub imports (`LoadLibraryA`, `GetProcAddress`, `VirtualProtect`,
 //! ...) that nearly every PE imports anyway. Its code is `xor eax, eax; ret`
 //! and it has no overlay. The positive control is the real UPX fixtures of
 //! `upx_unpack.rs`, which must still be called UPX at Medium or above.
 
-use fission_loader::detector::die_engine::{SignatureDatabase, SignatureRule};
 use fission_loader::loader::packers::{PackingVerdict, detect_packing};
-use fission_loader::{Confidence, Detection, DetectionType, LoadedBinary, detect};
+use fission_loader::{Confidence, Detection, LoadedBinary, detect};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -72,27 +70,25 @@ fn align(value: usize, to: usize) -> usize {
     value.div_ceil(to) * to
 }
 
-/// Every literal of every wrapper-type signature in the compiled-in corpus,
-/// plus the names the built-in string detector looks for.
+/// Names of packers and protectors, as a detector or its documentation holds
+/// them, plus the ones the built-in string detector looks for.
 fn wrapper_literals() -> BTreeSet<String> {
-    let db = SignatureDatabase::default_shared().expect("the DIE corpus is compiled in");
-    let mut names: BTreeSet<String> = db
-        .signatures
-        .iter()
-        .filter(|sig| {
-            matches!(
-                sig.sig_type.as_str(),
-                "packer" | "protector" | "sfx" | "installer"
-            )
-        })
-        .flat_map(|sig| &sig.rules)
-        .filter_map(|rule| match rule {
-            SignatureRule::StringMatch { value } => Some(value.clone()),
-            _ => None,
-        })
-        .collect();
-    names.extend(STRING_DETECTOR_NAMES.iter().map(|s| (*s).to_string()));
-    names
+    [
+        "UPX!",
+        "UPX0",
+        "Themida",
+        "VMProtect",
+        "ASPack",
+        "Enigma protector",
+        "PECompact2",
+        "MPRESS1",
+        "NullsoftInst",
+        "Inno Setup",
+    ]
+    .iter()
+    .chain(STRING_DETECTOR_NAMES)
+    .map(|s| (*s).to_string())
+    .collect()
 }
 
 /// A PE32+ console program whose code returns 0 and whose `.rdata` holds an
@@ -204,12 +200,10 @@ fn packer_names_as_data_are_not_evidence_of_packing() {
     );
 
     let detections = detect(&binary).detections;
-    // Not vacuous: the strings are seen, and a packer claim is listed...
+    // Not vacuous: the string detector sees the names and lists a claim...
     assert!(
-        detections
-            .iter()
-            .any(|d| d.detection_type == DetectionType::Packer && d.name == "UPX"),
-        "the UPX literal must still be listed as a (weak) UPX detection: {detections:#?}"
+        detections.iter().any(|d| d.detection_type.is_wrapper()),
+        "a weak wrapper claim must still be listed: {detections:#?}"
     );
     // ...but none reaches the confidence the packed warning acts on.
     let claims = wrappers_at_or_above(&detections, Confidence::Medium);
@@ -236,15 +230,10 @@ fn upx_packed_fixtures_are_still_detected_as_packed() {
                 None => format!("{original}.{method}.upx"),
             };
             let binary = LoadedBinary::from_file(upx_fixture(&name)).unwrap();
-            let detections = detect(&binary).detections;
+            let packer = binary.packing.as_ref().and_then(|r| r.packer.as_ref());
             assert!(
-                detections
-                    .iter()
-                    .any(|d| d.detection_type == DetectionType::Packer
-                        && d.name.contains("UPX")
-                        && d.confidence >= Confidence::Medium),
-                "{name}: UPX at Medium+ expected, got {:#?}",
-                detections
+                packer.is_some_and(|p| p.name == "UPX"),
+                "{name}: the packing analysis must name UPX, got {packer:?}"
             );
             checked += 1;
         }
