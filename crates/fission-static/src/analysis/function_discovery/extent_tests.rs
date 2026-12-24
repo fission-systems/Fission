@@ -1,0 +1,509 @@
+//! The extent walk on synthetic code. Every address given to a walk and
+//! returned by it is an offset from the start of `.text`, where it begins.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use fission_core::architecture::ArchitectureDescriptor;
+use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
+use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+use super::control_flow_scan::scan_executable_sections;
+use super::extent::{Extent, OpenReason, Walk, WalkContext, Walls, walk_extent};
+use super::ranges::executable_ranges;
+use super::tests::{pe64_executable_shell, sleigh_runtime_discovery_lock};
+
+/// Sweep `binary` and walk the function at its text start.
+fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &[u64]) -> Walk {
+    let _guard = sleigh_runtime_discovery_lock();
+    let text = binary.sections[0].virtual_address;
+    let rebase = |offsets: &[u64]| {
+        offsets
+            .iter()
+            .map(|offset| text + offset)
+            .collect::<Vec<_>>()
+    };
+    let (firm, inferred) = (rebase(firm), rebase(inferred));
+    let no_return: BTreeSet<u64> = rebase(no_return).into_iter().collect();
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("frontend");
+    let sweep = scan_executable_sections(binary, &frontend);
+    let ranges = executable_ranges(binary);
+    let context = WalkContext {
+        binary,
+        frontend: &frontend,
+        decodes: &sweep.decodes,
+        executable_ranges: &ranges,
+        walls: Walls {
+            firm: &firm,
+            inferred: &inferred,
+        },
+    };
+    let mut walk = walk_extent(&context, text, &no_return);
+    for block in &mut walk.blocks {
+        *block = (block.0 - text, block.1 - text);
+    }
+    for call in &mut walk.calls {
+        *call = call.wrapping_sub(text);
+    }
+    if let Extent::Closed { end } = &mut walk.extent {
+        *end -= text;
+    }
+    walk
+}
+
+/// An x86-64 image whose `.text` is `int3` except where `code` places bytes.
+fn x86_binary(code: &[(usize, &[u8])]) -> LoadedBinary {
+    let mut binary = pe64_executable_shell();
+    let text = Arc::make_mut(&mut binary.data).to_mut_vec();
+    for &(offset, bytes) in code {
+        text[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+    binary
+}
+
+fn walk_of(code: &[(usize, &[u8])], firm: &[u64], inferred: &[u64]) -> Walk {
+    walk_text(&x86_binary(code), firm, inferred, &[])
+}
+
+fn section(virtual_address: u64, size: u64) -> SectionInfo {
+    SectionInfo {
+        name: ".text".to_string(),
+        virtual_address,
+        virtual_size: size,
+        file_offset: 0,
+        file_size: size,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    }
+}
+
+/// An ARMv8-A image holding `code`, entered in Thumb state when `thumb`.
+fn arm_binary(code: &[u8], thumb: bool) -> LoadedBinary {
+    const TEXT: u64 = 0x1_0000;
+    LoadedBinaryBuilder::new(
+        "extent-arm.bin".to_string(),
+        DataBuffer::Heap(code.to_vec()),
+    )
+    .format("ELF")
+    .entry_point(TEXT | u64::from(thumb))
+    .arch_spec("ARM:LE:32:v8")
+    .architecture(ArchitectureDescriptor {
+        processor: "ARM".into(),
+        endian: "little".into(),
+        bitness: 32,
+        variant: "v8".into(),
+        abi: None,
+        raw_machine: "EM_ARM".into(),
+    })
+    .add_section(section(TEXT, code.len() as u64))
+    .build()
+    .expect("synthetic ARM binary")
+}
+
+fn walk_arm(code: &[u8], thumb: bool, no_return: &[u64]) -> Walk {
+    walk_text(&arm_binary(code, thumb), &[], &[], no_return)
+}
+
+fn arm_words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+fn closed(end: u64) -> Extent {
+    Extent::Closed { end }
+}
+
+#[test]
+fn a_return_closes() {
+    let walk = walk_of(&[(0, &[0xc3])], &[], &[]);
+    assert_eq!(walk.extent, closed(1));
+    assert!(walk.may_return);
+}
+
+#[test]
+fn filler_between_blocks_is_bridged() {
+    // test eax,eax; jne +8; ret; ... ret
+    let walk = walk_of(
+        &[(0, &[0x85, 0xc0, 0x75, 0x08, 0xc3]), (12, &[0xc3])],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, closed(13));
+    assert_eq!(walk.blocks, [(0, 5), (12, 13)]);
+}
+
+#[test]
+fn code_in_a_gap_is_not_bridged() {
+    let walk = walk_of(
+        &[
+            (0, &[0x85, 0xc0, 0x75, 0x08, 0xc3]),
+            (5, &[0x11; 7]),
+            (12, &[0xc3]),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, closed(5));
+}
+
+#[test]
+fn a_jump_to_a_start_is_a_tail_call() {
+    let walk = walk_of(&[(0, &[0xeb, 0x10]), (18, &[0xc3])], &[18], &[]);
+    assert_eq!(walk.extent, closed(2));
+    assert!(walk.may_return);
+    assert_eq!(walk.calls, [18]);
+}
+
+#[test]
+fn falling_into_a_start_is_open() {
+    let walk = walk_of(&[(0, &[0x90]), (1, &[0xc3])], &[1], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::FallsIntoStart));
+    assert!(walk.may_return);
+}
+
+#[test]
+fn an_edge_to_an_inferred_start_is_open() {
+    let walk = walk_of(&[(0, &[0x75, 0x0e, 0xc3]), (16, &[0xc3])], &[], &[16]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::ReachesInferredStart));
+}
+
+#[test]
+fn an_undecodable_byte_is_open() {
+    let walk = walk_of(&[(0, &[0x06])], &[], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::DecodeFailure));
+}
+
+#[test]
+fn an_endless_loop_closes() {
+    let walk = walk_of(&[(0, &[0xeb, 0xfe])], &[], &[]);
+    assert_eq!(walk.extent, closed(2));
+    assert!(!walk.may_return);
+}
+
+#[test]
+fn a_trap_ends_the_path() {
+    let walk = walk_of(&[(0, &[0x0f, 0x0b, 0xc3])], &[], &[]);
+    assert_eq!(walk.extent, closed(2));
+    assert!(!walk.may_return);
+}
+
+#[test]
+fn falling_past_nops_after_a_call_is_open() {
+    let walk = walk_of(
+        &[
+            (0, &[0xe8, 0xfb, 0x00, 0x00, 0x00]),
+            (5, &[0x90; 11]),
+            (16, &[0xc3]),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, Extent::Open(OpenReason::FallsPastFiller));
+}
+
+#[test]
+fn a_branch_target_after_nops_is_not() {
+    let walk = walk_of(
+        &[
+            (0, &[0x75, 0x0e, 0xe8, 0xf9, 0x00, 0x00, 0x00]),
+            (7, &[0x90; 9]),
+            (16, &[0xc3]),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, closed(17));
+}
+
+#[test]
+fn a_nop_before_an_epilogue_is_code() {
+    // call; nop; leave; ret
+    let walk = walk_of(
+        &[(0, &[0xe8, 0xfb, 0x00, 0x00, 0x00, 0x90, 0xc9, 0xc3])],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, closed(8));
+}
+
+#[test]
+fn a_rep_prefix_is_not_a_jump() {
+    // rep movsb; ret
+    let walk = walk_of(&[(0, &[0xf3, 0xa4, 0xc3])], &[], &[]);
+    assert_eq!(walk.extent, closed(3));
+}
+
+#[test]
+fn a_get_pc_call_is_not_a_call() {
+    let walk = walk_of(&[(0, &[0xe8, 0x00, 0x00, 0x00, 0x00, 0xc3])], &[], &[]);
+    assert_eq!(walk.extent, closed(6));
+    assert!(walk.calls.is_empty(), "{:?}", walk.calls);
+}
+
+#[test]
+fn a_cold_fragment_is_not_in_the_extent() {
+    let walk = walk_of(
+        &[(0, &[0x75, 0x1e, 0xc3]), (16, &[0xc3]), (32, &[0xeb, 0xe0])],
+        &[16],
+        &[],
+    );
+    assert_eq!(walk.extent, closed(3));
+}
+
+/// `jmp [rip+x]` decodes with its memory slot as the direct target.
+#[test]
+fn an_indirect_jump_is_open() {
+    for jump in [&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00][..], &[0xff, 0xe0]] {
+        let walk = walk_of(&[(0, jump)], &[], &[]);
+        assert_eq!(
+            walk.extent,
+            Extent::Open(OpenReason::UnresolvedDispatch),
+            "{jump:x?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_to_a_non_returning_target_ends_the_path() {
+    let binary = x86_binary(&[(0, &[0xe8, 0xfb, 0x00, 0x00, 0x00, 0xc3])]);
+    let walk = walk_text(&binary, &[], &[], &[256]);
+    assert_eq!(walk.extent, closed(5));
+    assert!(!walk.may_return);
+    assert_eq!(walk.calls, [256]);
+}
+
+/// A call through memory records the slot it reads, so an import that does not
+/// return is named by its slot.
+#[test]
+fn a_call_through_a_non_returning_slot_ends_the_path() {
+    // call [rip+0xfa]; ret
+    let binary = x86_binary(&[(0, &[0xff, 0x15, 0xfa, 0x00, 0x00, 0x00, 0xc3])]);
+    let walk = walk_text(&binary, &[], &[], &[256]);
+    assert_eq!(walk.extent, closed(6));
+    assert_eq!(walk.calls, [256]);
+}
+
+#[test]
+fn a_conditional_jump_to_a_start_is_a_tail_call() {
+    let walk = walk_of(&[(0, &[0x75, 0x0e, 0xc3]), (16, &[0xc3])], &[16], &[]);
+    assert_eq!(walk.extent, closed(3));
+    assert_eq!(walk.calls, [16]);
+}
+
+#[test]
+fn a_jump_past_the_next_start_is_a_tail_call() {
+    let walk = walk_of(
+        &[(0, &[0xeb, 0x1e]), (16, &[0xc3]), (32, &[0xc3])],
+        &[16],
+        &[],
+    );
+    assert_eq!(walk.extent, closed(2));
+    assert_eq!(walk.calls, [32]);
+}
+
+#[test]
+fn a_start_inside_an_instruction_is_open() {
+    let walk = walk_of(&[(0, &[0xe8, 0xfb, 0x00, 0x00, 0x00, 0xc3])], &[2], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::FallsIntoStart));
+}
+
+/// Only the code past the padding branches to itself, so nothing vouches for
+/// it being part of this function.
+#[test]
+fn a_loop_head_after_padding_does_not_vouch_for_itself() {
+    let walk = walk_of(
+        &[
+            (0, &[0xe8, 0xfb, 0x00, 0x00, 0x00]),
+            (5, &[0x90; 11]),
+            (16, &[0x75, 0xfe, 0xc3]),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, Extent::Open(OpenReason::FallsPastFiller));
+}
+
+/// x86 has no literal pools: an address taken right after a function (a
+/// callback, say) is not the function's data.
+#[test]
+fn data_an_x86_function_points_at_is_not_a_literal_pool() {
+    // lea rax,[rip+1]; ret; the address loaded is the byte after the `ret`.
+    let walk = walk_of(
+        &[(0, &[0x48, 0x8d, 0x05, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xc3])],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, closed(8));
+}
+
+fn i386_binary(code: Vec<u8>) -> LoadedBinary {
+    let size = code.len() as u64;
+    LoadedBinaryBuilder::new("extent-i386.bin".to_string(), DataBuffer::Heap(code))
+        .format("PE")
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .arch_spec("x86:LE:32:default")
+        .is_64bit(false)
+        .add_section(section(0x401000, size))
+        .build()
+        .expect("synthetic i386 binary")
+}
+
+/// What gas pads 32-bit x86 with besides `nop`: `mov esi, esi` and `lea`
+/// forms that leave their register as it was.
+const I386_PADDING: [&[u8]; 9] = [
+    &[0x89, 0xf6],
+    &[0x8d, 0x76, 0x00],
+    &[0x8d, 0x74, 0x26, 0x00],
+    &[0x2e, 0x8d, 0x74, 0x26, 0x00],
+    &[0x8d, 0xb6, 0x00, 0x00, 0x00, 0x00],
+    &[0x8d, 0xbf, 0x00, 0x00, 0x00, 0x00],
+    &[0x8d, 0xb4, 0x26, 0x00, 0x00, 0x00, 0x00],
+    &[0x8d, 0xbc, 0x27, 0x00, 0x00, 0x00, 0x00],
+    &[0x2e, 0x8d, 0xb4, 0x26, 0x00, 0x00, 0x00, 0x00],
+];
+
+#[test]
+fn i386_padding_between_blocks_is_bridged() {
+    for padding in I386_PADDING {
+        // test eax,eax; jne over the padding; ret; <padding>; ret
+        let mut code = vec![0x85, 0xc0, 0x75, 1 + padding.len() as u8, 0xc3];
+        code.extend_from_slice(padding);
+        code.push(0xc3);
+        let end = code.len() as u64;
+        let walk = walk_text(&i386_binary(code), &[], &[], &[]);
+        assert_eq!(walk.extent, closed(end), "{padding:x?}");
+    }
+}
+
+#[test]
+fn falling_past_i386_padding_after_a_call_is_open() {
+    // call; 11 bytes of padding up to the boundary; ret
+    let mut code = vec![0xe8, 0xfb, 0x00, 0x00, 0x00];
+    code.extend_from_slice(I386_PADDING[6]);
+    code.extend_from_slice(I386_PADDING[2]);
+    code.push(0xc3);
+    let walk = walk_text(&i386_binary(code), &[], &[], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::FallsPastFiller));
+}
+
+#[test]
+fn a_function_past_the_instruction_limit_is_open() {
+    let mut bytes = vec![0x90; 0x5000];
+    bytes[0x4fff] = 0xc3;
+    let binary = LoadedBinaryBuilder::new("long.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("PE")
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .add_section(section(0x401000, 0x5000))
+        .build()
+        .expect("synthetic binary");
+    let walk = walk_text(&binary, &[], &[], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::InstructionLimit));
+}
+
+#[test]
+fn a_thumb_literal_pool_is_in_the_extent() {
+    // ldr r0, [pc, #0]; bx lr; .word 0x12345678
+    let code = [0x00, 0x48, 0x70, 0x47, 0x78, 0x56, 0x34, 0x12];
+    let walk = walk_arm(&code, true, &[]);
+    assert_eq!(walk.extent, closed(8));
+    assert_eq!(walk.blocks, [(0, 4)]);
+}
+
+/// Thumb-1 has no `nop`: the assembler aligns a pool with `mov r8, r8`.
+#[test]
+fn a_thumb_pool_after_mov_r8_r8_is_in_the_extent() {
+    // ldr r0, [pc, #4]; adds r0, #0; bx lr; mov r8, r8; .word 0x12345678
+    let code = [
+        0x01, 0x48, 0x00, 0x30, 0x70, 0x47, 0xc0, 0x46, 0x78, 0x56, 0x34, 0x12,
+    ];
+    let walk = walk_arm(&code, true, &[]);
+    assert_eq!(walk.extent, closed(12));
+}
+
+/// The sweep reads this image in ARM state, so only the walk sees the Thumb
+/// function's literal load.
+#[test]
+fn a_thumb_pool_is_found_in_an_arm_image() {
+    // ldr r0, [pc, #0]; bx lr; .word 0x12345678
+    let mut binary = arm_binary(&[0x00, 0x48, 0x70, 0x47, 0x78, 0x56, 0x34, 0x12], false);
+    let text = binary.sections[0].virtual_address;
+    binary.mark_low_bit_mode_start(text);
+    let walk = walk_text(&binary, &[], &[], &[]);
+    assert_eq!(walk.extent, closed(8));
+}
+
+#[test]
+fn a_predicated_return_falls_through() {
+    // cmp r0, #0; bxeq lr; mov r0, #1; bx lr
+    let code = arm_words(&[0xe350_0000, 0x012f_ff1e, 0xe3a0_0001, 0xe12f_ff1e]);
+    let walk = walk_arm(&code, false, &[]);
+    assert_eq!(walk.extent, closed(16));
+}
+
+#[test]
+fn a_return_in_an_it_block_falls_through() {
+    // cmp r0, #0; it eq; bxeq lr; movs r0, #1; bx lr
+    let code = [0x00, 0x28, 0x08, 0xbf, 0x70, 0x47, 0x01, 0x20, 0x70, 0x47];
+    let walk = walk_arm(&code, true, &[]);
+    assert_eq!(walk.extent, closed(10));
+}
+
+#[test]
+fn a_trap_in_an_it_block_falls_through() {
+    // cmp r0, #0; it eq; udfeq #0; bx lr
+    let code = [0x00, 0x28, 0x08, 0xbf, 0x00, 0xde, 0x70, 0x47];
+    let walk = walk_arm(&code, true, &[]);
+    assert_eq!(walk.extent, closed(8));
+    assert!(walk.may_return);
+}
+
+#[test]
+fn a_predicated_non_returning_call_falls_through() {
+    // cmp r0, #0; bleq +0x100; bx lr
+    let code = arm_words(&[0xe350_0000, 0x0b00_003d, 0xe12f_ff1e]);
+    let walk = walk_arm(&code, false, &[256]);
+    assert_eq!(walk.extent, closed(12));
+    assert_eq!(walk.calls, [256]);
+}
+
+#[test]
+fn a_conditional_return_falls_through_on_powerpc() {
+    const TEXT: u64 = 0x1000;
+    // cmpwi r3, 0; beqlr; li r3, 1; blr
+    let code: Vec<u8> = [0x2c03_0000u32, 0x4d82_0020, 0x3860_0001, 0x4e80_0020]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+    let binary = LoadedBinaryBuilder::new("extent-ppc.bin".to_string(), DataBuffer::Heap(code))
+        .format("ELF")
+        .entry_point(TEXT)
+        .arch_spec("PowerPC:BE:32:default")
+        .architecture(ArchitectureDescriptor {
+            processor: "PowerPC".into(),
+            endian: "big".into(),
+            bitness: 32,
+            variant: "default".into(),
+            abi: None,
+            raw_machine: "EM_PPC".into(),
+        })
+        .add_section(section(TEXT, 16))
+        .build()
+        .expect("synthetic PowerPC binary");
+    let walk = walk_text(&binary, &[], &[], &[]);
+    assert_eq!(walk.extent, closed(16));
+}
+
+/// `ldreq pc, [pc]` is a conditional jump whose decoded target is the slot it
+/// loads, not where it goes.
+#[test]
+fn a_conditional_load_into_pc_is_indirect() {
+    // ldreq pc, [pc]; bx lr; .word (reads as `bx lr`)
+    let code = arm_words(&[0x059f_f000, 0xe12f_ff1e, 0xe12f_ff1e]);
+    let walk = walk_arm(&code, false, &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::UnresolvedDispatch));
+}

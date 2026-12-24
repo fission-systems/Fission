@@ -525,8 +525,9 @@ impl RamSpace {
 }
 
 /// A varnode naming a location in memory rather than a register, a
-/// temporary or a constant: a write to one is an effect a thunk cannot have.
-fn is_memory_varnode(varnode: &Varnode) -> bool {
+/// temporary or a constant: a write to one is an effect a thunk cannot have,
+/// and a branch to one names its destination.
+pub(super) fn is_memory_varnode(varnode: &Varnode) -> bool {
     !varnode.is_constant
         && varnode.space_id != 0
         && varnode.space_id != RUST_SLEIGH_UNIQUE_SPACE_ID

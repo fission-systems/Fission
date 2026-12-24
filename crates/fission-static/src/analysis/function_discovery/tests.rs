@@ -12,14 +12,14 @@ use crate::analysis::function_discovery::targets::{
 
 /// Serialize tests that construct `RuntimeSleighFrontend`; parallel harness runs have flaked
 /// when multiple threads initialize/use the same x86-64 decode path concurrently.
-fn sleigh_runtime_discovery_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn sleigh_runtime_discovery_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn pe64_executable_shell() -> fission_loader::LoadedBinary {
+pub(super) fn pe64_executable_shell() -> fission_loader::LoadedBinary {
     LoadedBinaryBuilder::new("unit.bin".to_string(), DataBuffer::Heap(vec![0xcc; 0x1000]))
         .format("PE")
         .image_base(0x400000)

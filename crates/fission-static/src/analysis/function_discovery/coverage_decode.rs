@@ -77,13 +77,69 @@ fn mnemonic_rejected(mnemonic: &str) -> bool {
         || !mnemonic.is_ascii() && mnemonic.to_lowercase() == "invalid"
 }
 
-/// What candidate validation and the coverage walk read from one decoded
-/// instruction.
+/// Mnemonics of instructions that stop execution rather than pass it on.
+/// SLEIGH gives them assorted flow kinds (`hlt` is a jump, `int3` a return),
+/// so the name decides.
+const TRAP_MNEMONICS: [&str; 7] = ["hlt", "ud0", "ud1", "ud2", "int3", "udf", "brk"];
+
+/// Condition suffixes a Thumb `udf` takes inside an IT block (`udfeq`).
+const ARM_CONDITIONS: [&str; 16] = [
+    "eq", "ne", "cs", "cc", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le",
+];
+
+/// Mnemonics compilers pad with between functions and between blocks.
+const FILLER_MNEMONICS: [&str; 3] = ["nop", "nop.w", "int3"];
+
+fn is_trap(mnemonic: &str) -> bool {
+    let is = |name: &&str| mnemonic.eq_ignore_ascii_case(name);
+    TRAP_MNEMONICS.iter().any(is)
+        || mnemonic
+            .split_at_checked(3)
+            .is_some_and(|(name, condition)| {
+                name.eq_ignore_ascii_case("udf")
+                    && ARM_CONDITIONS
+                        .iter()
+                        .any(|known| condition.eq_ignore_ascii_case(known))
+            })
+}
+
+fn is_filler(mnemonic: &str) -> bool {
+    FILLER_MNEMONICS
+        .iter()
+        .any(|name| mnemonic.eq_ignore_ascii_case(name))
+}
+
+/// How many following instructions a Thumb `it`, `itt`, `ite`, ... predicates.
+fn it_block_length(mnemonic: &str) -> u8 {
+    match mnemonic.as_bytes() {
+        [i, t, rest @ ..]
+            if i.eq_ignore_ascii_case(&b'i')
+                && t.eq_ignore_ascii_case(&b't')
+                && rest.len() <= 3
+                && rest
+                    .iter()
+                    .all(|then| matches!(then.to_ascii_lowercase(), b't' | b'e')) =>
+        {
+            1 + rest.len() as u8
+        }
+        _ => 0,
+    }
+}
+
+/// What candidate validation, the coverage walk and the extent walk read from
+/// one decoded instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SweptInstruction {
     pub(super) length: u32,
     pub(super) mnemonic_rejected: bool,
     pub(super) flow_kind: DecodedFlowKind,
+    /// Stops execution ([`TRAP_MNEMONICS`]), whatever its flow kind says.
+    pub(super) trap: bool,
+    /// Padding between code ([`FILLER_MNEMONICS`]).
+    pub(super) filler: bool,
+    /// For a Thumb IT instruction, how many following instructions it
+    /// predicates; zero for every other instruction.
+    pub(super) it_block: u8,
     pub(super) direct_target: Option<u64>,
     /// For a call, the first call-target or RIP-relative reference; for a
     /// conditional jump, the first branch-target or RIP-relative reference.
@@ -99,10 +155,19 @@ impl SweptInstruction {
                     .then_some(reference.target)
             })
         };
+        // An IT instruction transfers nowhere; its packed row relies on it.
+        let it_block = if inst.flow_kind == DecodedFlowKind::None && inst.direct_target.is_none() {
+            it_block_length(&inst.mnemonic)
+        } else {
+            0
+        };
         Some(Self {
             length: u32::try_from(inst.length).ok()?,
             mnemonic_rejected: mnemonic_rejected(&inst.mnemonic),
             flow_kind: inst.flow_kind,
+            trap: is_trap(&inst.mnemonic),
+            filler: is_filler(&inst.mnemonic),
+            it_block,
             direct_target: inst.direct_target,
             reference_target: match inst.flow_kind {
                 DecodedFlowKind::Call => reference(DecodedReferenceKind::CallTarget),
@@ -156,9 +221,16 @@ pub(super) const MAX_SWEPT_ROWS: usize = 8 << 20;
 pub(super) const MAX_RUN_BYTES: usize = 1 << 16;
 
 const FLOW_MASK: u8 = 0b0111;
+/// The flow code of an IT instruction, which has no flow of its own, so that a
+/// row needs no extra byte: the [`TRAP`] and [`FILLER`] bits, which it cannot
+/// have, hold its block length less one.
+const IT_BLOCK: u8 = 0b0111;
 const MNEMONIC_REJECTED: u8 = 1 << 3;
 const HAS_DIRECT_TARGET: u8 = 1 << 4;
 const HAS_REFERENCE_TARGET: u8 = 1 << 5;
+const TRAP: u8 = 1 << 6;
+const FILLER: u8 = 1 << 7;
+const IT_LENGTH_SHIFT: u8 = 6;
 
 fn flow_code(kind: DecodedFlowKind) -> u8 {
     match kind {
@@ -253,7 +325,14 @@ impl SweptRun {
         else {
             return;
         };
-        let mut flags = flow_code(instruction.flow_kind);
+        let mut flags = match instruction.it_block {
+            0 => {
+                flow_code(instruction.flow_kind)
+                    | if instruction.trap { TRAP } else { 0 }
+                    | if instruction.filler { FILLER } else { 0 }
+            }
+            length => IT_BLOCK | ((length - 1) << IT_LENGTH_SHIFT),
+        };
         if instruction.mnemonic_rejected {
             flags |= MNEMONIC_REJECTED;
         }
@@ -304,10 +383,19 @@ impl SweptRun {
         } else {
             [0, 0]
         };
+        let it_block = if row.flags & FLOW_MASK == IT_BLOCK {
+            (row.flags >> IT_LENGTH_SHIFT) + 1
+        } else {
+            0
+        };
+        let marks = if it_block == 0 { row.flags } else { 0 };
         Some(SweptInstruction {
             length: u32::from(row.length),
             mnemonic_rejected: row.flags & MNEMONIC_REJECTED != 0,
             flow_kind: flow_kind(row.flags),
+            trap: marks & TRAP != 0,
+            filler: marks & FILLER != 0,
+            it_block,
             direct_target: (row.flags & HAS_DIRECT_TARGET != 0).then_some(direct),
             reference_target: (row.flags & HAS_REFERENCE_TARGET != 0).then_some(reference),
         })
