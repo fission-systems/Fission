@@ -22,8 +22,16 @@ crates. It does not build.
 
 1. `jq` and `curl` on `PATH`.
 2. Git push from an environment uses your forwarded ssh-agent; fetch needs no
-   credential. Register an SSH key with GitHub and load it: `ssh-add
-   ~/.ssh/id_ed25519`.
+   credential. A key used only for this can be revoked on its own:
+
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/orca_fission_github
+   ssh-add ~/.ssh/orca_fission_github     # again after a reboot
+   ```
+
+   Register `~/.ssh/orca_fission_github.pub` at
+   <https://github.com/settings/ssh/new>. A GitHub SSH key reaches every
+   repository your account can.
 3. Orca reads agent forwarding from `~/.ssh/config`. Add:
 
    ```
