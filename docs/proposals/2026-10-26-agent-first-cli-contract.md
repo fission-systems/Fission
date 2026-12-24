@@ -134,7 +134,7 @@ them.
 | 1 | `failed` | The invocation ran but produced no usable result (for example every requested function failed). |
 | 2 | `usage` | Invalid arguments or option combination. Matches clap's existing usage-error code. |
 | 3 | `input` | Input missing, unreadable or unsupported. |
-| 4 | `partial` | Some items succeeded and some failed, and the caller asked for strictness with `--fail-on-partial`; `data` has both. |
+| 4 | `partial` | Some items succeeded and some failed, or a function was only partly lifted (`lift_incomplete`), and the caller asked for strictness with `--fail-on-partial`; `data` has both. |
 | 5 | `timeout` | A configured time limit was reached and no result was produced. |
 | 6 | `environment` | Required resources unavailable (resource root, signatures, runtime). |
 | 70 | `internal` | Unexpected internal failure or panic caught at the boundary. |

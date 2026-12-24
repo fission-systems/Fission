@@ -28,7 +28,10 @@ use fission_decompiler::{
     IndirectControlClassification, NirBuildStats, NirHintStats, PcodeFunction,
 };
 use fission_decompiler::{RustSleighDecompileConfig, select_nir_output_from_prebuilt_pcode};
-use fission_sleigh::runtime::{DecodeContract, DecodeMemoryContext, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{
+    DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedPcodeFunction,
+    RuntimeSleighFrontend,
+};
 
 fn select_inventory_functions<'a>(
     cli: &OneShotArgs,
@@ -317,7 +320,7 @@ fn decode_rust_sleigh_pcode(
     instruction_limit: usize,
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
-) -> Result<PcodeFunction, String> {
+) -> Result<(PcodeFunction, Option<String>), String> {
     let load_spec = binary.load_spec().ok_or_else(|| {
         format!(
             "rust_sleigh: missing Ghidra load spec for '{}'",
@@ -356,8 +359,16 @@ fn decode_rust_sleigh_pcode(
         &memory_context,
         context_override,
     );
+    // What the returned p-code leaves out of the function, in words.
+    let limit_reached = |lifted: &DecodedPcodeFunction| {
+        (lifted.stop_reason == DecodeStopReason::InstructionLimit)
+            .then(|| format!("the decode stopped at the {instruction_limit}-instruction limit"))
+    };
     match result {
-        Ok(lifted) => Ok(lifted.function),
+        Ok(lifted) => {
+            let missing = limit_reached(&lifted);
+            Ok((lifted.function, missing))
+        }
         Err(first_err) => {
             if retry_on_decode_error {
                 let err_str = format!("{first_err:#}");
@@ -372,7 +383,11 @@ fn decode_rust_sleigh_pcode(
                                 context_override,
                             )
                         {
-                            return Ok(retry.function);
+                            let missing = format!(
+                                "only the code below 0x{:x} is lifted: {err_str}",
+                                decode_address + safe as u64
+                            );
+                            return Ok((retry.function, Some(missing)));
                         }
                     }
                 }
@@ -388,7 +403,7 @@ fn decode_inventory_pcode(
     binary: &LoadedBinary,
     func: &FunctionInfo,
     config: &RustSleighDecompileConfig,
-) -> Result<PcodeFunction, String> {
+) -> Result<(PcodeFunction, Option<String>), String> {
     let entry_address = func.address;
     let function_size = usize::try_from(func.size).unwrap_or(0);
     let max_bytes_limit = config
@@ -418,7 +433,7 @@ fn decode_inventory_pcode(
         .max(1)
         .min(config.instruction_budget_cap.max(1));
 
-    decode_rust_sleigh_pcode(
+    let (pcode, missing) = decode_rust_sleigh_pcode(
         binary,
         &func.name,
         entry_address,
@@ -426,7 +441,15 @@ fn decode_inventory_pcode(
         instruction_limit,
         config.continue_past_indirect_branch,
         config.retry_on_decode_error,
-    )
+    )?;
+    let missing = missing.or_else(|| {
+        (function_size > max_bytes_limit).then(|| {
+            format!(
+                "the function is {function_size} bytes and the decode limit is {max_bytes_limit}"
+            )
+        })
+    });
+    Ok((pcode, missing))
 }
 
 fn classify_decode_error(err: &str) -> (&'static str, &'static str) {
@@ -590,8 +613,11 @@ fn build_inventory_candidate_entry_rust(
     let mut recovery_hint_surface_before = None;
     let mut recovery_hint_surface_after = None;
 
+    let mut incomplete_lift = None;
+
     match decode_inventory_pcode(binary, func, &config) {
-        Ok(pcode) => {
+        Ok((pcode, missing)) => {
+            incomplete_lift = missing;
             let metrics = pcode_metrics(&pcode);
             pcode_block_count = metrics.0;
             pcode_op_count = metrics.1;
@@ -665,6 +691,15 @@ fn build_inventory_candidate_entry_rust(
             preview_fallback_kind_refined = Some(refined.to_string());
             preview_fallback_reason = Some(err);
         }
+    }
+
+    // A preview of part of a function is not a direct preview of it, however
+    // well the part rendered.
+    if let Some(missing) = incomplete_lift {
+        preview_direct_success = false;
+        preview_fallback_kind = Some("lift_incomplete".to_string());
+        preview_fallback_kind_refined = Some("lift_incomplete".to_string());
+        preview_fallback_reason = Some(format!("incomplete function: {missing}"));
     }
 
     let indirect_classification = canonical_indirect_classification(nir_build_stats.as_ref());
@@ -1011,9 +1046,13 @@ mod tests {
     use std::path::PathBuf;
 
     fn two_function_binary() -> LoadedBinary {
-        let mut code = vec![0x90; 0x30];
         // func_a at 0x1000: mov eax, 1; ret
-        code[0..6].copy_from_slice(&[0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]);
+        two_function_binary_with(&[0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3])
+    }
+
+    fn two_function_binary_with(func_a: &[u8]) -> LoadedBinary {
+        let mut code = vec![0x90; 0x30];
+        code[..func_a.len()].copy_from_slice(func_a);
         // func_b at 0x1020: mov eax, 2; ret
         code[0x20..0x26].copy_from_slice(&[0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3]);
 
@@ -1043,7 +1082,7 @@ mod tests {
                 FunctionInfo {
                     name: "func_a".into(),
                     address: 0x1000,
-                    size: 6,
+                    size: func_a.len() as u64,
                     ..Default::default()
                 },
                 FunctionInfo {
@@ -1167,6 +1206,39 @@ mod tests {
         let err = emit_function_facts_inventory(&cli, &binary, binary.data.as_slice()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_to_string(&output_path).unwrap(), "keep-me\n");
+    }
+
+    #[test]
+    fn a_partly_lifted_function_is_not_a_direct_preview() {
+        // func_a: mov eax, 1; (no instruction in 64-bit mode); ret
+        let binary = two_function_binary_with(&[0xb8, 0x01, 0x00, 0x00, 0x00, 0x06, 0xc3]);
+        let facts = FactStore::from_binary(&binary);
+        let row = |index: usize| {
+            build_inventory_candidate_entry_rust(
+                &OneShotArgs::default(),
+                &binary,
+                &facts,
+                "sample.elf",
+                &binary.functions[index],
+            )
+        };
+
+        let partial = row(0);
+        assert!(!partial.preview_direct_success);
+        assert_eq!(partial.row_status, "preview_failure");
+        assert_eq!(partial.row_error_kind.as_deref(), Some("lift_incomplete"));
+        assert!(
+            partial
+                .row_error_message
+                .as_deref()
+                .is_some_and(|message| message.contains("below 0x1005")),
+            "{:?}",
+            partial.row_error_message
+        );
+
+        let whole = row(1);
+        assert!(whole.preview_direct_success);
+        assert_eq!(whole.row_status, "ok");
     }
 
     #[test]

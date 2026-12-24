@@ -325,6 +325,14 @@ has fails with `function_not_found`; a name that stands for several addresses
 fails with `function_ambiguous` and lists them, and you pass one with `--addr`.
 Stripped binaries have no names to select by; use `list` and `--addr`.
 
+A function that only partly lifts (an instruction does not decode or has no
+p-code semantics, or a decode limit ran out) still prints what was lifted, and
+says so everywhere: a `WARNING: incomplete function` comment heads the code, a
+warning goes to stderr, the `--json` row carries `incomplete_lift` (`cause`,
+`address` when one instruction is to blame, `message`), and `--contract v1`
+adds a `lift_incomplete` warning, which `--fail-on-partial` turns into
+`partial_failure`. `verify` reports no tier of such a function as equivalent.
+
 Common variants:
 
 ```bash
@@ -2675,7 +2683,7 @@ fission_cli schema --error-codes   # stable error codes, kinds, exit codes
 | 1 | failed | No usable result (for example every batch item failed: `all_items_failed`). |
 | 2 | usage | Invalid arguments or `--contract` value. |
 | 3 | input | Input missing, unreadable or unsupported. |
-| 4 | partial | Some batch items failed and `--fail-on-partial` was given. |
+| 4 | partial | Some batch items failed, or a function was only partly lifted, and `--fail-on-partial` was given. |
 | 5 | timeout | A time limit was reached. |
 | 6 | environment | Required resources unavailable. |
 | 70 | internal | The command crashed or panicked. |

@@ -48,6 +48,7 @@ mod fuzz_snapshot_cli;
 mod host_file_and_output_safety;
 mod identify_flirt_cli;
 mod ignored_flags_cli;
+mod incomplete_lift_cli;
 mod json_contract_cli;
 mod landing_pad_registers_cli;
 mod llvm_ir_cli;

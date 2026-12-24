@@ -96,7 +96,7 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         code: "partial_failure",
         kind: ErrorKind::Partial,
         retryable: false,
-        summary: "Some batch items failed and --fail-on-partial was given (or skill installation failed in part); data has all.",
+        summary: "Some batch items failed, or a function was only partly lifted, and --fail-on-partial was given (or skill installation failed in part); data has all.",
     },
     CodeInfo {
         code: "output_not_json",

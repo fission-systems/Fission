@@ -39,6 +39,8 @@ fission_cli --contract v1 list ./target.bin --json
   `[fission] Loaded config` line go to stderr, so do not merge the streams.
 - Branch on `ok`, `error.code` and the exit code. `error.message` and `error.hint`
   are for reading. `error.retryable` says whether the same call can work later.
+- A `decomp` or `verify` row with `incomplete_lift` (and a `lift_incomplete`
+  warning) covers only part of its function. Do not reason from it as the whole.
 - `data` is the command's normal JSON (arrays stay arrays). Per-command shapes are
   not typed yet, so read a first result before writing a parser.
 - `fission_cli schema` prints the envelope schema, `fission_cli schema --error-codes`
@@ -50,7 +52,7 @@ fission_cli --contract v1 list ./target.bin --json
 | 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unclassified`) | Read `error.message` and the item `error` fields. |
 | 2 | Bad arguments (`usage_error`, `json_required`) | Fix the call; `--help` on the subcommand. |
 | 3 | Input missing, unreadable or unsupported (`input_not_found`, `input_unsupported_format`), a `--name` that did not resolve or an address no function covers (`function_not_found`, `function_ambiguous`), or an address no section stores bytes for (`address_unmapped`) | Check the path and the file type; for names, `list` and pass `--addr`; for addresses, `info --sections`. |
-| 4 | Some items failed and `--fail-on-partial` was given (`partial_failure`) | Retry the failed addresses one by one. |
+| 4 | Some items failed, or a function was only partly lifted, and `--fail-on-partial` was given (`partial_failure`) | Retry failed addresses one by one. A partly lifted one stays partial: read its `incomplete_lift`. |
 | 5 | Time limit hit (`function_timeout`, retryable) | Raise `--timeout-ms` or narrow the scope. |
 | 6 | Resources missing (`resource_root_missing`) | Set `--resource-root` or `FISSION_RESOURCE_ROOT`; `fission_cli resources status` shows what resolved. |
 | 70 | The command crashed | Record the command and report it; try another address. |
