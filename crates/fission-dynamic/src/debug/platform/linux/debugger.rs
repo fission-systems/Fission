@@ -110,15 +110,7 @@ impl LinuxDebugger {
             FissionError::debug(format!("Failed to read memory at 0x{:x}: {}", address, e))
         })?;
         let patched = (word & !0xFF) | i64::from(byte);
-        // SAFETY: `address` is an address in the tracee, written through ptrace.
-        unsafe {
-            ptrace::write(
-                pid,
-                address as *mut std::ffi::c_void,
-                patched as *mut std::ffi::c_void,
-            )
-        }
-        .map_err(|e| {
+        ptrace::write(pid, address as *mut std::ffi::c_void, patched).map_err(|e| {
             FissionError::debug(format!("Failed to write memory at 0x{:x}: {}", address, e))
         })
     }
@@ -1060,24 +1052,17 @@ impl ExecutionBackend for LinuxDebugger {
 
         // Write INT3 (0xCC) using ptrace POKEDATA
         let new_word = (original_word & !0xFF) | i64::from(BREAKPOINT_BYTE);
-        // SAFETY: `ptrace::write` is `unsafe` because its data argument is a pointer-typed word.
-        // Here `new_word` is the integer word to poke (`PTRACE_POKEDATA`), cast to a pointer and
-        // never dereferenced, and `address` is an address in the tracee, which the kernel checks.
-        // `pid` is `target_pid`, the process this debugger is attached to; if it is gone or not
-        // stopped the call returns an error, not undefined behaviour.
-        unsafe {
-            ptrace::write(
-                Pid::from_raw(pid as i32),
-                address as *mut std::ffi::c_void,
-                new_word as *mut std::ffi::c_void,
-            )
-            .map_err(|e| {
-                FissionError::debug(format!(
-                    "Failed to write breakpoint at 0x{:x}: {}",
-                    address, e
-                ))
-            })?;
-        }
+        ptrace::write(
+            Pid::from_raw(pid as i32),
+            address as *mut std::ffi::c_void,
+            new_word,
+        )
+        .map_err(|e| {
+            FissionError::debug(format!(
+                "Failed to write breakpoint at 0x{:x}: {}",
+                address, e
+            ))
+        })?;
 
         let bp = Breakpoint {
             address,
@@ -1116,23 +1101,17 @@ impl ExecutionBackend for LinuxDebugger {
 
         // Restore original byte
         let new_word = (current_word & !0xFF) | (bp.original_byte as i64);
-        // SAFETY: As in `set_sw_breakpoint`: `new_word` is the integer word to poke, cast to a
-        // pointer and never dereferenced; `address` is an address in the tracee, checked by the
-        // kernel; `pid` is `target_pid`. A tracee that is gone or running makes the call return an
-        // error.
-        unsafe {
-            ptrace::write(
-                Pid::from_raw(pid as i32),
-                address as *mut std::ffi::c_void,
-                new_word as *mut std::ffi::c_void,
-            )
-            .map_err(|e| {
-                FissionError::debug(format!(
-                    "Failed to restore breakpoint at 0x{:x}: {}",
-                    address, e
-                ))
-            })?;
-        }
+        ptrace::write(
+            Pid::from_raw(pid as i32),
+            address as *mut std::ffi::c_void,
+            new_word,
+        )
+        .map_err(|e| {
+            FissionError::debug(format!(
+                "Failed to restore breakpoint at 0x{:x}: {}",
+                address, e
+            ))
+        })?;
 
         self.state.breakpoints.remove(&address);
         self.state.last_event = Some(format!("Breakpoint removed at 0x{:016x}", address));
