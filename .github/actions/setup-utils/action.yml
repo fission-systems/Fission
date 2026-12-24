@@ -1,5 +1,5 @@
 name: Setup Utils
-description: "Verify the committed resource sources are present and install the pinned FID packs"
+description: "Verify the committed resource sources are present"
 
 # The resources are committed (crates/fission-sleigh/specs,
 # crates/fission-resources/data), so a checkout already has them and there is
@@ -37,46 +37,3 @@ runs:
           echo "ERROR: expected >100 .slaspec, found ${slaspec_count}"; exit 1; }
         test "${die_packed}" -eq 1 || {
           echo "ERROR: expected crates/fission-resources/data/signatures/die/detect-it-easy/die_signatures.fpk, found ${die_packed}"; exit 1; }
-
-    # FID databases are not in the repository (ADR 0022). They are an optional
-    # resource pinned in resources.lock (the default install skips them), so CI
-    # names fid to install it into the per-user bundle every fission_cli and
-    # test binary on this runner finds.
-    # The archive is cached by the lock's hash; saved only from main or a PR
-    # (a merge-queue ref is deleted after the merge, nothing could restore it).
-    - name: Restore the FID archive
-      id: fid-cache
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-      with:
-        path: ~/.fission-resources-cache
-        key: fission-resources-${{ runner.os }}-${{ hashFiles('resources.lock') }}
-    - name: Install FID databases
-      if: runner.os != 'Windows'
-      shell: bash
-      run: |
-        set -euo pipefail
-        FISSION_RESOURCES_CACHE="$HOME/.fission-resources-cache" sh scripts/install-resources.sh fid
-    - name: Install FID databases (Windows)
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        $env:FISSION_RESOURCES_CACHE = Join-Path $HOME '.fission-resources-cache'
-        ./scripts/install-resources.ps1 fid
-    - name: Check the installed FID databases
-      shell: bash
-      run: |
-        set -euo pipefail
-        case "$RUNNER_OS" in
-          macOS) dest="$HOME/Library/Application Support/fission/resources" ;;
-          Windows) dest="$(cygpath -u "$LOCALAPPDATA")/fission/resources" ;;
-          *) dest="${XDG_DATA_HOME:-$HOME/.local/share}/fission/resources" ;;
-        esac
-        n=$(find "$dest/signatures/fid" -name '*.fpk' | wc -l | tr -d ' ')
-        echo "installed FID: $n packs in $dest"
-        test "$n" -eq 228 || { echo "ERROR: expected 228 installed FID packs, found $n"; exit 1; }
-    - name: Save the FID archive
-      if: steps.fid-cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-      with:
-        path: ~/.fission-resources-cache
-        key: fission-resources-${{ runner.os }}-${{ hashFiles('resources.lock') }}

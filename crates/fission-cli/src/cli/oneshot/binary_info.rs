@@ -323,11 +323,10 @@ pub(super) fn print_binary_info(
                 if let Some(ref r) = rep.resources {
                     writeln!(
                         stdout,
-                        "  identity.resources: die_pe_json={} patterns={} win_api_txt={} fid_bf_count={:?}",
+                        "  identity.resources: die_pe_json={} patterns={} win_api_txt={}",
                         r.die_pe_json_present,
                         r.pattern_json_count.unwrap_or(0),
-                        r.win_typeinfo_present,
-                        r.fid_bf_count
+                        r.win_typeinfo_present
                     )?;
                 }
                 if let Some(ref dc) = rep.die_compat {

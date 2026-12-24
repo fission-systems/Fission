@@ -501,44 +501,6 @@ impl RuntimeSleighFrontend {
         Ok((ops, len))
     }
 
-    /// Ghidra-compatible FID (Function ID) full and specific hashes for a
-    /// function's instruction extent (e.g. `DecodedPcodeFunction.instructions`).
-    ///
-    /// See `compiled_table::fid_hash` for the algorithm and its current
-    /// limitations (no relocation-awareness yet).
-    /// `resolve_register_offset` resolves a Ghidra-style register name (as
-    /// carried by a decoded `BoundOperand::NamedVarnode`) to its SLEIGH
-    /// register-space offset -- typically
-    /// `fission_pcode_ir::midend::cspec::RegisterModel::lookup_name`, supplied
-    /// by the caller rather than depended on directly (`fission-pcode`
-    /// depends on `fission-sleigh`, not the other way around).
-    ///
-    /// Returns `None` if the extent is too short to hash reliably (fewer
-    /// than `compiled_table::fid_hash::FID_SHORT_CODE_UNIT_LIMIT` code
-    /// units after skipping alignment padding) or if this frontend has no
-    /// compiled-table engine available. On success, returns
-    /// `(full_count, full_hash, specific_count, specific_hash)` mirroring
-    /// Ghidra's `FidHashQuad` field order.
-    pub fn fid_hashes(
-        &self,
-        extent: &[DecodedInstruction],
-        resolve_register_offset: &dyn Fn(&str) -> Option<i64>,
-    ) -> Option<(u16, u64, u8, u64)> {
-        let compiled = self.compiled.as_ref()?;
-        let _binding_scope = spine::compiled_table::FidBindingScope::enter(compiled);
-        let hashes = spine::compiled_table::fid_hash::compute_fid_hashes(
-            compiled,
-            extent,
-            resolve_register_offset,
-        )?;
-        Some((
-            hashes.full_count,
-            hashes.full_hash,
-            hashes.specific_count,
-            hashes.specific_hash,
-        ))
-    }
-
     pub fn decode_window(
         &self,
         bytes: &[u8],

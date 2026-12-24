@@ -22,7 +22,6 @@ WIN_EXE = "crates/fission-emulator/fixtures/win_x64_write.exe"
 SEH_EXE = "crates/fission-loader/fixtures/x64_seh_guarded_test.exe"
 HLE_MISS = "crates/fission-fuzz/fixtures/hle_miss_x64.elf"
 SEGV_GRANT = "crates/fission-causal/fixtures/x64_segv_grant.elf"
-FID_DIR = "crates/fission-decompiler/fixtures"
 LIST_IMPORTS = "crates/fission-script/examples/list_imports.rhai"
 DWARF5 = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf"
 DYN_ELF = "crates/fission-loader/fixtures/x64_dyn_puts.elf"
@@ -101,10 +100,6 @@ def check_more(cli: str, scratch: Path) -> None:
     """The commands whose schemas came with the B1 checklist item: one case
     per output form, a CLI error where the command takes an input file, and
     a rejected mutation."""
-    fid = scratch / "fid"
-    invoke(cli, "fid", "build", f"{FID_DIR}/fid_library.a", "-o", str(fid), "--name", "fidtest",
-           "--library", "fixture-lib", "--version", "1", "--json")
-    program = f"{FID_DIR}/fid_program_stripped.elf"
     index = str(scratch / "similar-index.json")
     every_field = scratch / "every_field.rhai"
     every_field.write_text('emit(#{ kind: "note", message: "m", severity: "info", address: 0x10414, '
@@ -125,7 +120,6 @@ def check_more(cli: str, scratch: Path) -> None:
     probe = subprocess.run([cli, "--contract", "v1", "fuzz", HLE_MISS, "--stdin", "--execs", "1", "--json"],
                            capture_output=True, text=True, cwd=ROOT, timeout=60)
     fuzz_built = json.loads(probe.stdout)["ok"]
-    sig = ("--signature-path", str(fid))
     # (command, success cases as full argv after `--contract v1`, argv of a
     # missing-input failure or None)
     table = (
@@ -145,8 +139,7 @@ def check_more(cli: str, scratch: Path) -> None:
                   ("call", CONCOLIC, "--addr", "0x400078"),
                   ("call", CONCOLIC, "--addr", "0x400078", "--stub-calls", "0")],
          ("call", "missing-fission-fixture.elf", "--addr", "0x0")),
-        ("identify", [("identify", SHARED), (*sig, "identify", program),
-                      (*sig, "identify", program, "--function", "0x2011e0"),
+        ("identify", [("identify", SHARED), ("identify", ELF),
                       ("identify", ELF, "--function", "0x201510"),
                       ("identify", SHARED, "--function", "0x103dc")],
          ("identify", "missing-fission-fixture.elf")),
@@ -188,10 +181,6 @@ def check_more(cli: str, scratch: Path) -> None:
         ("whatis", [("whatis", DWARF5, "--addr", "0x201140"), ("whatis", ELF, "--addr", "0x202698"),
                     ("whatis", DYN_ELF, "--addr", "0x1001128")],
          ("whatis", "missing-fission-fixture.elf", "--addr", "0x0")),
-        ("fid", [("fid", "build", f"{FID_DIR}/fid_library.a", "-o", str(scratch / "fid-a"), "--name", "a",
-                  "--library", "fixture-lib", "--version", "1"),
-                 ("fid", "build", f"{FID_DIR}/fid_library.a", "Cargo.toml", "-o", str(scratch / "fid-b"))],
-         ("fid", "build", "missing-fission-fixture.elf", "-o", str(scratch / "fid-c"))),
         ("evidence", [("evidence", "import", INDIRECT, traces[0], "--store", store),
                       ("evidence", "import", INDIRECT, *traces, "--store", store),
                       ("evidence", "explain", INDIRECT, "--addr", dispatch, "--store", store),

@@ -336,7 +336,7 @@ mod tests {
         facts.ingest_name_fact(
             0x401000,
             "RenamedTarget".to_string(),
-            fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+            fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb,
         );
 
         let context = build_nir_type_context_from_facts(&binary, &facts, 0x401000);

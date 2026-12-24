@@ -416,7 +416,7 @@ fn verify_digest_manifest(
     Ok(listed.len())
 }
 
-/// Process-global resource paths (FID, DIE, patterns, Win32 typeinfo).
+/// Process-global resource paths (DIE, patterns, Win32 typeinfo).
 #[derive(Clone, Debug)]
 pub struct ResourceProvider {
     paths: PathConfig,
@@ -669,10 +669,8 @@ mod tests {
         PathConfig {
             utils_root: None,
             signatures_base: None,
-            fid_dir: None,
             functions_dir: None,
             types_dir: None,
-            fidb_java_dir: None,
             gdt_dir: None,
             die_dir: None,
             patterns_dir: None,

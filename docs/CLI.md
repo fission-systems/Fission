@@ -13,7 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
-| Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar`, `fid` |
+| Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
@@ -82,7 +82,7 @@ A command that asks what an earlier run already answered, about the same program
 
 ## Runtime resources
 
-FID databases, Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`), and FID databases are installed (below). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
+Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
 
 The SLEIGH specs are compiled into the binary as well, together with the SHA-256 that `compiled.sha256` pins for each language's compiled `.sla` (its decode tables and p-code semantics).
 
@@ -98,48 +98,32 @@ So `fission_cli` runs on its own ([ADR 0022](adr/0022-one-binary-embedded-resour
 
 On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore the previous generation, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files (custom files a user kept under an older release's `<prefix>/share/fission` are preserved), or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
 
-### Installing FID databases
-
-FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They are the legacy Ghidra-derived corpus from the [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) `fid-1` release, which that repository no longer builds or ships but keeps published, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock). They are an **optional** resource: the installer's default run skips them and says so, so name `fid` to install them:
-
-```sh
-scripts/install-resources.sh fid             # checkout; archives ship it as bin/fission-install-resources
-```
-
-```powershell
-scripts\install-resources.ps1 fid            # Windows; archives ship bin\fission-install-resources.ps1
-```
-
-Without FID, `identify` reports that it searched nothing (`fid_no_databases`, see [FID Build Command](#fid-build-command)); FunctionDB, TypeDB and the embedded resources work the same.
-
-The installer downloads the pinned archive, refuses it unless its SHA-256 matches the lock and every pack matches the archive's own sums, and unpacks it into the per-user bundle (`~/Library/Application Support/fission/resources` on macOS, `${XDG_DATA_HOME:-~/.local/share}/fission/resources` on Linux, `%LOCALAPPDATA%\fission\resources` on Windows). `--dest DIR` installs elsewhere, `--archive FILE` installs an archive you already downloaded (still hash-checked), and a second run with the same pin is a no-op. When the resolved bundle has no `signatures/fid`, FID databases are taken from an installed bundle, never from the working directory.
-
 ### Overrides
 
 | Mechanism | Notes |
 |-----------|--------|
 | **`--resource-root <DIR>`** | Global CLI flag (may appear **before** the subcommand). Stored via `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parsing. Must be applied **before the first read of `PATHS`** in-process (`PATHS` is lazily initialized once). |
 | **`FISSION_RESOURCE_ROOT`** | Environment variable pointing at a bundle root directory (typically containing a `signatures` subdirectory). |
-| **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) and IDA FLIRT `*.sig` files searched **after** the bundle; the language check still decides which apply to the program. |
+| **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of IDA FLIRT `*.sig` files; the processor check still decides which apply to the program. |
 | **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal). |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
-A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases and of IDA FLIRT `.sig` files found in it. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
+A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of IDA FLIRT `.sig` files found in it.
 
 #### IDA FLIRT signatures
 
 A `*.sig` file (extension compared without case) in a `--signature-path` or `FISSION_SIGNATURE_PATH` directory is read as an IDA FLIRT signature file, versions 5 to 10, compressed or not. Fission ships none: they are yours or IDA's, and `fission-data` carries no FLIRT data ([ADR 0033](adr/0033-flirt-signatures-from-user-paths.md)).
 
-They name functions in whole-program runs (`decomp --all`, `inventory`), the same runs that apply FID, not in a single-function `decomp --addr`. What a `.sig` may and may not do:
+They name functions in whole-program runs (`decomp --all`, `inventory`), not in a single-function `decomp --addr`. What a `.sig` may and may not do:
 
-- **Only functions nothing has named.** A function with a symbol, an export or a PDB name keeps it, and so does one a FID match named; the loader's address-made `FUN_0x…` / `sub_…` name does not count as a name. The FLIRT name ranks below every symbol-backed source.
+- **Only functions nothing has named.** A function with a symbol, an export or a PDB name keeps it, and so does one a FunctionDB or FKB match named; the loader's address-made `FUN_0x…` / `sub_…` name does not count as a name. The FLIRT name ranks below every symbol-backed source.
 - **x86 and x86-64 programs only.** A file for another processor is ignored.
 - **One answer or none.** A function is named when the modules that match its start agree on one name, the module fits in the function (its length is at most the function's extent) and the signature maker did not mark the name as an unresolved collision. Two modules that disagree, or the placeholder name `?`, give no name: a prefix and a short CRC leave room for look-alikes, and the shortest library stubs share their bytes with unrelated ones. A module that is told apart from its siblings only by a global variable it reads cannot be checked (no name is known for the variable), so it is never accepted -- but it still counts: if it would match the function under a different name than the confirmed modules give, the function stays unnamed.
 - **Referenced functions are confirmed, not assumed.** Some modules are told apart from their siblings only by what they call. Every reference is read from a decoded instruction (a byte pattern that merely looks like a `call`, such as the `E8` of `81 E8 imm32`, or a displacement followed by an immediate, is not one), so without a SLEIGH decoder for the program no reference is confirmed. Such a module matches when the `call rel32` / `jmp rel32` at each reference lands on a function that already carries exactly the name the module gives it (a demangled loader name counts as the decorated one), so naming runs in rounds (a callee named in one round confirms its callers in the next, at most eight rounds). A reference through an import slot (`call [mem]` / `jmp [mem]`, `FF 15` / `FF 25` with a 32-bit displacement) is confirmed against the loader's import table: the slot, read as an absolute address in 32-bit code and relative to the next instruction in 64-bit code, must be an import whose name is the one the module gives (`GetLastError`, or `__imp_GetLastError` as 64-bit signatures spell it). A reference to a global variable (`mov reg, [addr]`, `lea`, `push offset`) is confirmed only for the security cookie, whose address a PE declares in its load configuration: the module must say `___security_cookie` (32-bit signatures) or `__security_cookie` (64-bit ones) and the instruction must read that address, and a module that says the cookie while the instruction reads another variable, or says another variable while it reads the cookie, is rejected. A reference to any other variable, to a function nothing has named yet (it may be named in a later round), or to an import by ordinal is not confirmed, and that module does not match.
 - **Applied last, within limits.** FLIRT runs after symbols, PDB names, ELF `main` recovery and user renames. A module's other public names label other functions only where every matching module agrees, the name is not `?`, and it lies inside the module; two sources that disagree about one address leave it unnamed. A `.sig` larger than 256 MiB (or inflating past it) is refused.
 - **Names are as the file spells them**, decorated (`_strlen`, `?f@@YAXXZ`).
 - **A file that cannot be read is reported**, as a `warn` log line naming the file and the reason; it is not skipped silently.
-- **`identify` reports FLIRT in its own block.** With at least one readable `.sig` for the binary, `identify --json` adds `flirt: {signature_files, functions_matched, matches: [{address, fission_name, name, library, module_length, module_offset}]}` and `identify --function ADDR --json` adds `flirt: {matched, name, library, module_length, module_offset}` (`{matched: false}` when no `.sig` names it); the text output gains matching `flirt:` lines. It is what the `.sig` files name, independent of the FID answer, and only for functions nothing else has named, so the FID counters (`functions_matched`, `matched`) keep meaning FID. A `module_offset` other than 0 is a module's inner public name, at that many bytes from the function start. `fission_name` is the name Fission shows (`sub_<addr>` for an unnamed function). The FID `fid_no_databases` warning is unchanged by a `.sig`: FLIRT is a separate search, so with no FID database it is still given, and says the `.sig` files were searched separately. Without a readable `.sig` there is no `flirt` key and the output is unchanged.
+- **`identify` reports FLIRT in its own block.** With at least one readable `.sig` for the binary, `identify --json` adds `flirt: {signature_files, functions_matched, matches: [{address, fission_name, name, library, module_length, module_offset}]}` and `identify --function ADDR --json` adds `flirt: {matched, name, library, module_length, module_offset}` (`{matched: false}` when no `.sig` names it); the text output gains matching `flirt:` lines. It is what the `.sig` files name, only for functions neither a symbol nor a FunctionDB match has named, and it is counted apart from the `functiondb_*` fields. A `module_offset` other than 0 is a module's inner public name, at that many bytes from the function start. `fission_name` is the name Fission shows (`sub_<addr>` for an unnamed function). Without a readable `.sig` there is no `flirt` key.
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
@@ -173,7 +157,7 @@ bundle resolved, compares that with its `fission-resources.json`:
 
 | `state` | Meaning |
 |---|---|
-| `embedded` | No bundle resolved: the binary reads the resources compiled into it. The normal state since ADR 0022, also with FID packs installed: a directory with only `signatures/` is not a bundle |
+| `embedded` | No bundle resolved: the binary reads the resources compiled into it. The normal state since ADR 0022: a directory with only `signatures/` is not a bundle |
 | `match` | The manifest names this version, and the same tag and commit where both sides record them |
 | `mismatch` | The bundle is from another version, tag or commit (`detail` says which) |
 | `missing` | A bundle resolved but it has no manifest (custom resources, an old bundle) |
@@ -557,11 +541,6 @@ written beside each image, with and without the PDB present at load time.
 
 `disasm --json` rows carry `source: {file, line}` wherever a DWARF line table
 covers the instruction; a binary without one gets no `source` key at all.
-
-`identify --function ADDR --json` without a match reports the function's FID
-hashes (`full_hash`, `specific_hash`, `code_unit_count`), or `hashed: false`
-when the function could not be hashed (too short, an unsupported operand
-shape, or a failed decode) -- the two causes of "no match" are different.
 
 ---
 
@@ -957,27 +936,31 @@ before main; it does not implement full module TLS. Stack-check failure halts
 with conventional status 134 without simulating guest SIGABRT delivery. See the
 measured [crackme workflow](CRACKME_WORKFLOW.md) for a complete solve and replay.
 
-## FID Build Command
+## Identify Command
 
-The FID databases that ship are Ghidra's (el6/el7-era glibc, 2012-2019 MSVC),
-so they name little of a binary linked against anything newer. `fid build`
-makes a database from the library the binary was actually linked with:
+`identify` names library functions that were statically linked into a binary:
 
 ```bash
-fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41
+fission_cli identify ./static_app --json
+fission_cli identify ./static_app --function 0x401130
 fission_cli --signature-path sigs identify ./static_app --json
 ```
 
-`identify` also consumes native FunctionDB FPK tables (header kind `20`) found
+It reports two sources: FunctionDB tables and, in a separate `flirt` block,
+IDA FLIRT `.sig` files you supply ([above](#ida-flirt-signatures)). It does not
+consult the Fission knowledge base (FKB, `FISSION_FKB_GENERATION`); FKB names
+appear in `decomp` and the other views that build the fact store.
+
+`identify` reads native FunctionDB FPK tables (header kind `20`) found
 under `databases/functions/` in a resource root (`--resource-root` or the
-resolved bundle). Its additive output fields are `functiondb_considered`,
+resolved bundle). Its output fields are `functiondb_considered`,
 `functiondb_matched`, `functiondb_matches`, `functiondb_databases` and
 `functiondb_functions`; `--function` reports `functiondb_matched` and
 `functiondb_matches`. Matching compares raw and relocation-normalized SHA-256
 fingerprints against each record's `relocations` mask.
 
 `decomp` uses the same FunctionDB tables automatically: matching names become
-`StrongFunctionDb` facts (below `StrongFid` and above loader symbols), so
+`StrongFunctionDb` facts (above loader symbols), so
 decompiled code and `decomp --json` records show restored names even in
 stripped binaries when function sizes are known. Addresses whose bytes match
 several different FunctionDB names are left with their loader names.
@@ -990,44 +973,9 @@ Prototype records supply function-signature hints for known symbol names
 records supply aggregate field names during type recovery. TypeDB hints are
 applied by the same `decomp` pipeline without loading any extra tables.
 
-`identify` with no usable FID database for the binary (`resources status` shows
-`fid_dir: None`, or the databases there are for other languages or cannot be
-read) has nothing to search, so `functions_matched: 0` says nothing about the
-binary. It says so (when no FunctionDB table is loaded either): one
-`warning: no usable FID database was found ...` line
-on stderr and, under `--contract v1`, a `{"code": "fid_no_databases", ...}` entry
-in the envelope's `warnings`. The result and the exit code are unchanged. A
-database that is loaded for this binary's language but holds nothing for it (as
-the shipped ones usually do for newer glibc, above) is not warned about.
-
-Inputs are static libraries (`ar` archives: each object member is read),
-relocatable objects, and unstripped executables or shared objects. Every
-function a symbol table names is hashed by the same code `identify` uses and
-written as `<stem>.fn.fpk`, `.lib.fpk`, `.rel.fpk` and `.dom.fpk`; the stem
-defaults to the first input's file stem, and an existing database under it is
-replaced only with `--force`. `--json` reports per input how many functions
-were named, recorded and declined (too short, or an operand shape the hasher
-does not support), plus the relations written and the collisions flagged.
-
-- **Static linking only.** FID matches code the binary contains. A
-  dynamically linked program calls its libraries and holds none of their
-  code, so nothing of the library can match there.
-- **Same build.** Compiler, version and optimisation level change the hashes:
-  build from the exact library the program was linked against.
-- **Relations.** A call between two recorded functions is stored as a
-  relation, resolved by symbol name across all inputs as a linker would
-  (a definition in the same object first, then the one global definition).
-- **Collisions.** When two different names share a full hash -- thin
-  wrappers that differ only in their callee, ifunc resolvers -- the records
-  are marked `force_specific` if the specific hash tells them apart and
-  `auto_fail` otherwise, so the database never reports a name it cannot stand
-  behind.
-
-Measured on glibc 2.41 (Debian `libc6-dev-amd64-cross` 2.41-11) linked
-statically into a small program with `x86_64-linux-gnu-gcc` 14.2 and
-stripped: the bundled databases match 38 functions (36 correct); a database
-built from that `libc.a` matches 670 of 1,228 symbol addresses, 669 of them
-with the exact name `nm` gives for the address.
+A run with no table to search also succeeds with zero matches and no warning:
+`functiondb_databases: 0` says nothing was searched, which is not the same as
+the binary holding no known library code.
 
 ## Evidence Command
 
@@ -2647,7 +2595,7 @@ until it is classified. `--tools all` is the default.
 
 Not tools, by design: `debug` (native process control and stateful sessions),
 `script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`,
-`fid build` and `evidence import` (they write host files),
+`evidence import` (it writes host files),
 the editing `db` subcommands, `inventory function-facts` and `preview-candidates`
 (batch writers), `nir-stats` and `pcode-topology` (developer telemetry), and the
 TTD record and replay options of `sandbox`.

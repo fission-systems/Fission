@@ -49,10 +49,6 @@
           "die_dir": "string",
           "die_pe_json_present": "bool",
           "die_pe_signatures_json": "string",
-          "fid_dir": "string",
-          "fid_present": "bool",
-          "fidb_java_dir": "null",
-          "fidb_java_present": "bool",
           "generic_clib_64_pipe_text": "string",
           "generic_clib_64_pipe_text_present": "bool",
           "generic_clib_pipe_text": "string",
@@ -73,7 +69,6 @@
         "array": {
           "object": {
             "exists": "bool",
-            "fid_databases": "number",
             "flirt_signatures": "number",
             "path": "string"
           }

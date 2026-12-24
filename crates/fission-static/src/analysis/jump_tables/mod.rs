@@ -191,9 +191,8 @@ fn compute(binary: &LoadedBinary, record: bool) -> (JumpTableScan, Option<Instru
                         contract,
                         memory_context,
                         context_override,
-                        false,
                     )
-                    .map(|(decoded, _seed, records)| {
+                    .map(|(decoded, records)| {
                         lifted.push(records);
                         decoded
                     })

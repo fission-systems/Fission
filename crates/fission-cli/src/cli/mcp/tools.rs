@@ -574,7 +574,7 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
         tool(
             "identify",
             "Identify library functions",
-            "Match functions against the bundled Ghidra FID signature databases and name the library functions that were statically linked in. x86-64 only; a missed identification is more likely than a wrong one.",
+            "Match functions against the FunctionDB tables and any IDA FLIRT `.sig` files and name the library functions that were statically linked in. A missed identification is more likely than a wrong one.",
             vec![
                 ("binary", b()),
                 (

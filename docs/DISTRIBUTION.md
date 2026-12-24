@@ -8,8 +8,7 @@ from it. None of them rebuilds `fission_cli`.
 `fission_cli` carries every resource its default pipeline reads
 ([ADR 0022](adr/0022-one-binary-embedded-resources.md)), so every channel
 installs the binary and its licence files, nothing else. There is no
-`share/fission` and no separate resource bundle; FID databases stay an
-optional per-user install (`fission-install-resources fid`, `resources.lock`).
+`share/fission` and no separate resource bundle.
 Each channel has an install smoke that runs from an unrelated directory with
 no `FISSION_*` environment (`scripts/release/smoke_installed.sh`):
 `--version`, `resources status` reporting the embedded resources, and

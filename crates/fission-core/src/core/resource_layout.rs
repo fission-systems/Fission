@@ -35,10 +35,6 @@ use std::path::{Path, PathBuf};
 /// list extensions and pair each source with the `.fpk` that replaces it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
-    /// `.fidbf` databases, read by `bin/pack_fid`.
-    SourceFid,
-    /// Ghidra's Java-packed `.fidb`, unreachable at runtime.
-    SourceFidbJava,
     /// `.gdt` archives, read by the extractors under `scripts/`.
     SourceGdt,
     /// `*_ordinals.json`, read by `repack_signatures pack-ordinals`.
@@ -53,8 +49,6 @@ impl ResourceKind {
     pub fn dir(self, root: &Path) -> PathBuf {
         let source = root.join("source");
         match self {
-            Self::SourceFid => source.join("fid"),
-            Self::SourceFidbJava => source.join("fidb_java"),
             Self::SourceGdt => source.join("gdt"),
             Self::SourceOrdinals => source.join("ordinals"),
             Self::SourceTypeinfo => source.join("typeinfo"),
@@ -79,8 +73,6 @@ mod tests {
         // anywhere else would be shipped by accident.
         let root = Path::new("/utils");
         for kind in [
-            ResourceKind::SourceFid,
-            ResourceKind::SourceFidbJava,
             ResourceKind::SourceGdt,
             ResourceKind::SourceOrdinals,
             ResourceKind::SourceTypeinfo,

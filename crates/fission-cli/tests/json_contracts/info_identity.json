@@ -85,8 +85,6 @@
               "die_corpus_root": "string",
               "die_pe_json_present": "bool",
               "die_sg_file_count": "number",
-              "fid_bf_count": "number",
-              "fid_present": "bool",
               "pattern_json_count": "number",
               "patterns_present": "bool",
               "win_typeinfo_present": "bool"

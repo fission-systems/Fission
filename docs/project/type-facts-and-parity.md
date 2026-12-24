@@ -1,6 +1,8 @@
 # Type facts, signatures and Ghidra parity investigations
 
 [Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+Entries about Function ID (FID) describe code that has since been removed
+([ADR 0040](../adr/0040-remove-function-id.md)).
 
 - **DWARF/PDB struct field layouts wired into aggregate field naming,
   2026-07-20** (found while auditing Fission against Ghidra for

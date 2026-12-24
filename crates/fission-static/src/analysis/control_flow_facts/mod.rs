@@ -19,10 +19,8 @@ use fission_util::lru::LruCache;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::noreturn::{DecodeSeeds, no_return_functions_with_seeds};
-use crate::analysis::xrefs::{
-    IndexedCodeScan, Xref, XrefType, visit_code_flow_xrefs_indexing, visit_code_flow_xrefs_reusing,
-};
+use crate::analysis::noreturn::no_return_functions_reusing;
+use crate::analysis::xrefs::{Xref, XrefType, visit_code_flow_xrefs_reusing};
 
 pub use decode_context::{
     decode_memory_context_for, function_control_flow_facts_batch, function_max_bytes,
@@ -116,9 +114,8 @@ fn facts_cache()
 
 /// Return cached control-flow facts for `binary`, assembling on first use.
 ///
-/// FID signature matching (`ingest_signature_matches_with_databases`) calls
-/// this once per candidate function, in parallel across every rayon worker,
-/// for the SAME binary -- so the very first call after a cache miss used to
+/// Per-function passes call this once per function, in parallel across every
+/// rayon worker, for the SAME binary -- so the very first call after a cache miss used to
 /// be a thundering herd: the lock was released between the miss check and
 /// the `assemble` call, so every one of those parallel callers independently
 /// saw "not cached yet" and each ran the full whole-binary xref/no-return
@@ -137,35 +134,6 @@ pub fn control_flow_facts_for(binary: &LoadedBinary) -> ControlFlowFacts {
 /// Project immutable cached facts while retaining their initialization slot.
 fn with_control_flow_facts<R>(
     binary: &LoadedBinary,
-    project: impl FnOnce(AssembledControlFlowFacts<'_>) -> R,
-) -> R {
-    with_control_flow_facts_capturing(binary, None, project)
-}
-
-/// What a cold assembly of the facts decoded on its way, for the FID
-/// preparation that asked for the facts. Owned by that one caller: nothing in
-/// here enters the global cache.
-#[derive(Default)]
-pub(in crate::analysis) struct FidPreparation {
-    /// Decode traces of the functions the no-return pass lifted.
-    pub(in crate::analysis) seeds: DecodeSeeds,
-    /// The full xref index's reading of the executable-section sweep, so that
-    /// FID's relation context does not sweep the sections again.
-    pub(in crate::analysis) code_scan: Option<IndexedCodeScan>,
-}
-
-/// Capture only in the winning cold initializer; no traces enter the global
-/// cache. Facts that were already assembled, or that the store held, decode
-/// nothing, and the preparation is empty.
-pub(in crate::analysis) fn prepare_fid(binary: &LoadedBinary) -> FidPreparation {
-    let mut prepared = FidPreparation::default();
-    with_control_flow_facts_capturing(binary, Some(&mut prepared), |_| ());
-    prepared
-}
-
-fn with_control_flow_facts_capturing<R>(
-    binary: &LoadedBinary,
-    capture: Option<&mut FidPreparation>,
     project: impl FnOnce(AssembledControlFlowFacts<'_>) -> R,
 ) -> R {
     // The file's hash does not change when discovery adds functions, but the
@@ -189,7 +157,7 @@ fn with_control_flow_facts_capturing<R>(
     let cached = slot.get_or_init(|| {
         let storage = binary.storage_token();
         CachedControlFlowFacts {
-            facts: assemble_or_restore(fission_core::analysis_cache::active(), binary, capture),
+            facts: assemble_or_restore(fission_core::analysis_cache::active(), binary),
             storage,
         }
     });
@@ -204,13 +172,9 @@ const PERSISTED: (&str, u32) = ("control-flow-facts", 1);
 
 /// The facts for `binary`: read from `store` when it holds them for this
 /// exact program state, assembled (and then stored) otherwise.
-///
-/// Facts read from the store are a warm hit: nothing is decoded, so `capture`
-/// stays empty, as it does when the in-process cache answers.
 fn assemble_or_restore(
     store: Option<std::sync::Arc<fission_core::analysis_cache::Store>>,
     binary: &LoadedBinary,
-    capture: Option<&mut FidPreparation>,
 ) -> ControlFlowFacts {
     let entry = store.and_then(|store| {
         crate::analysis::persisted::slot_in(store, binary, PERSISTED.0, PERSISTED.1)
@@ -224,7 +188,7 @@ fn assemble_or_restore(
     let frontend = binary
         .load_spec()
         .and_then(|load_spec| RuntimeSleighFrontend::new_for_load_spec(load_spec).ok());
-    let facts = ControlFlowFacts::assemble_capturing(binary, frontend.as_ref(), capture);
+    let facts = ControlFlowFacts::assemble(binary, frontend.as_ref());
     if let Some(entry) = &entry {
         entry.store(|out| facts.encode(out));
     }
@@ -268,16 +232,6 @@ impl ControlFlowFacts {
     }
 
     pub fn assemble(binary: &LoadedBinary, frontend: Option<&RuntimeSleighFrontend>) -> Self {
-        Self::assemble_capturing(binary, frontend, None)
-    }
-
-    /// [`Self::assemble`]; with `capture`, what the assembly decoded is left
-    /// there. The facts do not depend on whether anything is captured.
-    fn assemble_capturing(
-        binary: &LoadedBinary,
-        frontend: Option<&RuntimeSleighFrontend>,
-        capture: Option<&mut FidPreparation>,
-    ) -> Self {
         let lsda_landing_pads = collect_lsda_landing_pads(binary);
         let mut label_leaders = collect_label_leaders(binary);
         label_leaders.extend(lsda_landing_pads.iter().copied());
@@ -297,12 +251,7 @@ impl ControlFlowFacts {
             // the no-return pass has just lifted function by function. It
             // takes those instructions where the bytes and context agree.
             let mut reuse = InstructionReuse::new(frontend);
-            let (seeds, code_scan) = match capture {
-                Some(capture) => (Some(&mut capture.seeds), Some(&mut capture.code_scan)),
-                None => (None, None),
-            };
-            let computed_no_return =
-                no_return_functions_with_seeds(binary, seeds, Some(&mut reuse));
+            let computed_no_return = no_return_functions_reusing(binary, Some(&mut reuse));
             let mut no_return_by_target = FxHashMap::default();
             let visit = |xref: Xref| match xref.xref_type {
                 XrefType::Jump => {
@@ -331,18 +280,7 @@ impl ControlFlowFacts {
                 }
                 XrefType::Data | XrefType::DataRead | XrefType::DataWrite => {}
             };
-            match code_scan {
-                // The same sweep, read a second way as it goes.
-                Some(code_scan) => {
-                    *code_scan = Some(visit_code_flow_xrefs_indexing(
-                        binary,
-                        frontend,
-                        Some(&reuse),
-                        visit,
-                    ));
-                }
-                None => visit_code_flow_xrefs_reusing(binary, frontend, Some(&reuse), visit),
-            }
+            visit_code_flow_xrefs_reusing(binary, frontend, Some(&reuse), visit);
         }
 
         flow_edges.sort_unstable();
@@ -1051,7 +989,7 @@ mod tests {
         let label = "persisted-facts-fixture";
         let (_dir, store) = temp_store();
         let first = seed_fixture(label);
-        let assembled = assemble_or_restore(Some(store.clone()), &first, None);
+        let assembled = assemble_or_restore(Some(store.clone()), &first);
         let frontend = first
             .load_spec()
             .and_then(|load_spec| RuntimeSleighFrontend::new_for_load_spec(load_spec).ok());
@@ -1072,15 +1010,10 @@ mod tests {
 
         // A fresh load of the same program, as another process holds it.
         let second = seed_fixture(label);
-        let mut prepared = FidPreparation::default();
         assert_eq!(
-            assemble_or_restore(Some(store.clone()), &second, Some(&mut prepared)),
+            assemble_or_restore(Some(store.clone()), &second),
             planted,
             "read from the store, not assembled"
-        );
-        assert!(
-            prepared.seeds.is_empty() && prepared.code_scan.is_none(),
-            "a restore decodes nothing"
         );
 
         // One more function: another program state, so its own assembly.
@@ -1092,15 +1025,12 @@ mod tests {
             ..Default::default()
         });
         grown.rebuild_function_indices();
-        let fresh = assemble_or_restore(Some(store.clone()), &grown, None);
+        let fresh = assemble_or_restore(Some(store.clone()), &grown);
         assert!(!fresh.label_leaders.contains(&0xdead_0000));
         assert!(fresh.function_extents.contains_key(&0x401010));
 
         // No store: assembled every time, and equal to the first assembly.
-        assert_eq!(
-            assemble_or_restore(None, &seed_fixture(label), None),
-            assembled
-        );
+        assert_eq!(assemble_or_restore(None, &seed_fixture(label)), assembled);
     }
 
     #[test]
@@ -1211,114 +1141,6 @@ mod tests {
             read_reloc_target_at_use_site(&binary, 0x403000, true),
             Some(0x401050)
         );
-    }
-
-    #[test]
-    fn transient_decode_seeds_are_cold_transaction_owned_and_warm_preparation_is_empty() {
-        let binary = seed_fixture("transient-cold-cf-seed-fixture");
-        let seeds = prepare_fid(&binary).seeds;
-        assert!(seeds.contains_key(&0x401000));
-        let facts = control_flow_facts_for(&binary);
-        assert!(prepare_fid(&binary).seeds.is_empty());
-        drop(seeds);
-        assert_eq!(control_flow_facts_for(&binary), facts);
-    }
-
-    #[test]
-    fn transient_decode_seeds_do_not_recompute_warm_no_return_or_ordinary_cf() {
-        let binary = seed_fixture("transient-warm-noret-seed-fixture");
-        let known = crate::analysis::noreturn::no_return_functions_for(&binary);
-        assert!(prepare_fid(&binary).seeds.is_empty());
-        assert_eq!(
-            crate::analysis::noreturn::no_return_functions_for(&binary),
-            known
-        );
-        let other = seed_fixture("transient-ordinary-cf-seed-fixture");
-        let _ = control_flow_facts_for(&other);
-        assert!(prepare_fid(&other).seeds.is_empty());
-    }
-
-    /// The facts do not depend on whether the assembly also keeps the full
-    /// index's reading of its sweep, and an index built from that reading is
-    /// the one a sweep of its own builds, whether the instructions came from
-    /// the no-return pass's lifts or were decoded for the sweep.
-    #[test]
-    fn capturing_the_sweep_changes_no_fact_and_yields_the_swept_index() {
-        use crate::analysis::xrefs::XrefDatabase;
-        use crate::analysis::xrefs::shared_sweep_tests::{
-            assert_same_index, code_sweeps, mixed_code_fixture,
-        };
-
-        let binary = mixed_code_fixture("capturing-assembly-fixture");
-        let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().unwrap())
-            .expect("x86-64 runtime frontend");
-
-        // First, while the no-return pass is cold, so that the sweep is served
-        // by what it lifted.
-        let mut prepared = FidPreparation::default();
-        let before = code_sweeps();
-        let captured =
-            ControlFlowFacts::assemble_capturing(&binary, Some(&frontend), Some(&mut prepared));
-        assert_eq!(code_sweeps() - before, 1, "one sweep, read both ways");
-        assert!(!prepared.seeds.is_empty(), "the no-return pass lifted");
-        assert!(!captured.flow_edges.is_empty());
-
-        assert_eq!(
-            captured,
-            ControlFlowFacts::assemble(&binary, Some(&frontend))
-        );
-
-        let scan = prepared.code_scan.expect("the assembly kept its sweep");
-        let before = code_sweeps();
-        let from_scan = XrefDatabase::build_from_binary_or_scan(&binary, Some(scan));
-        assert_eq!(code_sweeps(), before, "no second sweep");
-        assert_same_index(&from_scan, &XrefDatabase::build_from_binary(&binary));
-    }
-
-    /// Only the assembly that sweeps has a sweep to hand over: facts that are
-    /// already assembled leave the FID preparation without one.
-    #[test]
-    fn only_a_cold_assembly_hands_fid_its_sweep() {
-        use crate::analysis::xrefs::shared_sweep_tests::mixed_code_fixture;
-
-        let binary = mixed_code_fixture("cold-sweep-capture-fixture");
-        assert!(prepare_fid(&binary).code_scan.is_some());
-        assert!(prepare_fid(&binary).code_scan.is_none());
-
-        let other = mixed_code_fixture("ordinary-first-use-fixture");
-        let _ = control_flow_facts_for(&other);
-        assert!(prepare_fid(&other).code_scan.is_none());
-    }
-
-    #[test]
-    #[ignore = "local real-input diagnostic; not a timing control or CI fixture"]
-    fn transient_decode_seed_local_window_probe() {
-        let input = std::env::var("FISSION_SEED_PROBE_INPUT").expect("explicit local input");
-        let binary = fission_loader::loader::LoadedBinary::from_file(input).unwrap();
-        let seeds = prepare_fid(&binary).seeds;
-        let frontend =
-            RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().unwrap()).unwrap();
-        let mut exact_windows = 0;
-        for func in binary.functions.iter().filter(|f| !f.is_import) {
-            let address = frontend
-                .normalize_low_bit_code_address(func.address)
-                .address;
-            let old_limit =
-                super::super::noreturn::no_return_scan_max_bytes(&binary, address, 4096);
-            let new_limit = function_max_bytes(&binary, address, 4096);
-            if binary.view_bytes(address, old_limit) == binary.view_bytes(address, new_limit) {
-                exact_windows += 1;
-            }
-        }
-        eprintln!(
-            "captured_functions={} exact_windows={} candidate_functions={}",
-            seeds.len(),
-            exact_windows,
-            binary.functions.iter().filter(|f| !f.is_import).count()
-        );
-        for seed in seeds.values() {
-            eprintln!("{seed:?}");
-        }
     }
 
     #[test]

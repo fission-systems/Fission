@@ -2446,13 +2446,13 @@ mod tests {
     fn resource_roots_keep_the_outermost_directories_and_name_the_absent_ones() {
         let dir = fission_util::tempdir::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        std::fs::create_dir_all(root.join("bundle").join("signatures").join("fid")).unwrap();
+        std::fs::create_dir_all(root.join("bundle").join("signatures").join("typeinfo")).unwrap();
         std::fs::create_dir_all(root.join("other")).unwrap();
         std::fs::write(root.join("file"), b"not a directory").unwrap();
 
         let roots = classify_roots(
             [
-                root.join("bundle").join("signatures").join("fid"),
+                root.join("bundle").join("signatures").join("typeinfo"),
                 root.join("other"),
                 root.join("bundle").join("signatures"),
                 root.join("bundle"),

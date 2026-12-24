@@ -570,8 +570,6 @@ mod tests {
         fs::write(sig.join("die").join("pe_signatures.json"), b"{}\n").expect("write");
         fs::create_dir_all(sig.join("patterns")).expect("mkdir");
         fs::write(sig.join("patterns").join("a.json"), b"{}\n").expect("write");
-        fs::create_dir_all(sig.join("fid")).expect("mkdir");
-        fs::write(sig.join("fid").join("x.fidbf"), []).expect("write");
         fs::create_dir_all(sig.join("typeinfo").join("win32")).expect("mkdir");
         fs::write(
             sig.join("typeinfo")
@@ -593,10 +591,8 @@ mod tests {
             workspace_root: Some(tmp.path().to_path_buf()),
             utils_root: sig.parent().map(std::path::Path::to_path_buf),
             signatures_base: Some(sig.clone()),
-            fid_dir: Some(sig.join("fid")),
             functions_dir: None,
             types_dir: None,
-            fidb_java_dir: None,
             gdt_dir: Some(sig.join("typeinfo").join("win32")),
             die_dir: Some(sig.join("die")),
             patterns_dir: Some(sig.join("patterns")),
@@ -606,8 +602,6 @@ mod tests {
         assert!(r.patterns_present);
         assert_eq!(r.pattern_json_count, Some(1));
         assert!(r.win_typeinfo_present);
-        assert!(r.fid_present);
-        assert_eq!(r.fid_bf_count, Some(1));
         assert!(r.die_sg_file_count.unwrap_or(0) >= 1);
     }
 

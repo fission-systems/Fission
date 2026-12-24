@@ -136,9 +136,6 @@ pub struct IdentityResourceSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern_json_count: Option<usize>,
     pub win_typeinfo_present: bool,
-    pub fid_present: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fid_bf_count: Option<usize>,
 }
 
 /// DIE JSON rule corpus indexed against the Phase 2 supported primitive subset.
