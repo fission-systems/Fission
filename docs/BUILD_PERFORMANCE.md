@@ -271,11 +271,15 @@ the same reason library code may not bake `env!("CARGO_MANIFEST_DIR")` in
 
 Machine-wide, so not part of any branch:
 
-1. Wait until `pgrep -fl 'cargo|rustc'` prints nothing: every session shares
-   one server, and stopping it can fail builds in flight.
-2. `sccache --stop-server`
-3. `cargo install sccache --version 0.23.0 --locked` (this machine's binary is
-   in `~/.cargo/bin`), then check `sccache --version`.
+1. Wait until `pgrep -lx 'cargo|rustc'` prints nothing: every session shares
+   one server, and stopping it can fail builds in flight. (`pgrep -f` would
+   also match the server itself, whose path contains `.cargo`.)
+2. `RUSTC_WRAPPER= cargo install sccache --version 0.23.0 --locked` (this
+   machine's binary is in `~/.cargo/bin`). The empty variable builds without
+   the wrapper that `~/.cargo/config.toml` sets; otherwise the install compiles
+   through the old sccache and leaves its server running.
+3. `sccache --stop-server`, so that the next build starts the new server, and
+   check `sccache --version`.
 4. No setting has to change. `SCCACHE_CACHE_PROC_MACROS = "1"` in the `[env]`
    of `~/.cargo/config.toml` also caches proc macros.
 5. After ordinary builds in two worktrees, `sccache --show-stats` should count

@@ -284,13 +284,23 @@ class ManifestDirTests(unittest.TestCase):
         self.assertEqual(self.found({"src/lib.rs": text}), [])
 
     def test_the_fallback_of_a_run_time_read_is_accepted(self):
-        text = (
-            "fn d() -> std::path::PathBuf {\n"
-            '    std::env::var_os("CARGO_MANIFEST_DIR")\n'
-            '        .map_or_else(|| env!("CARGO_MANIFEST_DIR").into(), Into::into)\n'
-            "}\n"
-        )
-        self.assertEqual(self.found({"src/lib.rs": text}), [])
+        for chain in (
+            '.map_or_else(|| env!("CARGO_MANIFEST_DIR").into(), Into::into)',
+            '.map(PathBuf::from)\n        .unwrap_or_else(|| {\n            env!("CARGO_MANIFEST_DIR").into()\n        })',
+        ):
+            text = f'fn d() -> PathBuf {{\n    std::env::var_os("CARGO_MANIFEST_DIR")\n        {chain}\n}}\n'
+            self.assertEqual(self.found({"src/lib.rs": text}), [], chain)
+
+    def test_a_fallback_that_does_not_hold_the_baked_path_does_not_excuse_it(self):
+        read = 'var_os("CARGO_MANIFEST_DIR")'
+        bake = 'env!("CARGO_MANIFEST_DIR")'
+        for body in (
+            f"    join({read}.unwrap_or(OsString::new()), {bake});\n",
+            f"    let _ = {read}.map(PathBuf::from).unwrap_or_else(PathBuf::new).join({bake});\n",
+            f"    let _ = {read}.map_or_else(OsString::new, |_| {bake}.into());\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.found({"src/lib.rs": f"fn d() {{\n{body}}}\n"}), ["src/lib.rs:2"])
 
     def test_a_run_time_read_elsewhere_does_not_excuse_a_baked_path(self):
         read = 'let _ = std::env::var_os("CARGO_MANIFEST_DIR");'

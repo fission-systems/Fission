@@ -450,27 +450,45 @@ def crate_targets(package, manifest):
     return (lib if lib.is_file() else None), bins
 
 
-def is_run_time_fallback(source, offset, name):
-    """Is the `env!` at `offset` the fallback of a run-time read of `name` in the same expression?"""
-    depth, i = 0, offset - 1
-    while i >= 0:
-        char = source.masked[i]
+def first_argument(masked, opening):
+    """The span of the first argument of the call whose `(` is at `opening`."""
+    end, depth = closing(masked, opening), 0
+    for i in range(opening + 1, end):
+        depth += (masked[i] in BRACKETS) - (masked[i] in BRACKETS.values())
+        if masked[i] == "," and depth == 0:
+            return range(opening + 1, i)
+    return range(opening + 1, end)
+
+
+def expression_start(masked, offset):
+    """Where the expression that reaches `offset` begins: after a `;` or the edge of a block."""
+    depth = 0
+    for i in range(offset - 1, -1, -1):
+        char = masked[i]
         if char in BRACKETS.values():
             if char == "}" and depth == 0:
-                break
+                return i + 1
             depth += 1
         elif char in BRACKETS:
             if depth:
                 depth -= 1
             elif char == "{":
-                break
+                return i + 1
         elif char == ";" and depth == 0:
-            break
-        i -= 1
-    return any(
-        re.match(rf'\s*"{name}"', source.text[m.end() :]) and FALLBACK.search(source.masked, m.end(), offset)
-        for m in RUN_TIME_ENV.finditer(source.masked, i + 1, offset)
-    )
+            return i + 1
+    return 0
+
+
+def is_run_time_fallback(source, offset, name):
+    """Is the `env!` at `offset` inside the fallback argument of a run-time read of `name`?"""
+    for call in FALLBACK.finditer(source.masked, 0, offset):
+        if offset not in first_argument(source.masked, call.end() - 1):
+            continue
+        start = expression_start(source.masked, call.start())
+        reads = RUN_TIME_ENV.finditer(source.masked, start, call.start())
+        if any(re.match(rf'\s*"{name}"', source.text[m.end() :]) for m in reads):
+            return True
+    return False
 
 
 def baked_paths(source):
