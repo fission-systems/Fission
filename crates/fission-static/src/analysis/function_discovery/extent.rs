@@ -168,6 +168,7 @@ pub(super) fn walk_extent(
         pending: vec![entry],
         after_padding: Vec::new(),
         after_trap: Vec::new(),
+        after_tail_call: Vec::new(),
         after_call: Vec::new(),
         calls: BTreeSet::new(),
         literals: BTreeSet::new(),
@@ -193,6 +194,15 @@ pub(super) fn walk_extent(
         .any(|&address| !walker.nothing_follows(address))
     {
         walker.open(OpenReason::TrapMayResume);
+    }
+    // So does an indirect jump taken for a tail call: it may be a jump within
+    // the function whose target was not followed (one reloaded from the stack).
+    if walker
+        .after_tail_call
+        .iter()
+        .any(|&address| !walker.nothing_follows(address))
+    {
+        walker.open(OpenReason::UnresolvedDispatch);
     }
     // Code cannot fall into data: a call just before a literal pool did not
     // return.
@@ -249,6 +259,8 @@ struct Walker<'a> {
     after_padding: Vec<u64>,
     /// What follows each trap that can resume.
     after_trap: Vec<u64>,
+    /// What follows each indirect tail call that cannot be skipped.
+    after_tail_call: Vec<u64>,
     /// Where calls return to, on ISAs with literal pools.
     after_call: Vec<u64>,
     calls: BTreeSet<u64>,
@@ -597,6 +609,9 @@ impl<'a> Walker<'a> {
             // A virtual or callback tail call.
             None if dispatches.is_some_and(|known| known.is_tail_call(at)) => {
                 self.may_return = true;
+                if !conditional {
+                    self.after_tail_call.push(next);
+                }
             }
             None => self.open(OpenReason::UnresolvedDispatch),
         }

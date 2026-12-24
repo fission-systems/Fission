@@ -1190,6 +1190,19 @@ fn a_target_loaded_from_two_registers_is_open() {
     assert_eq!(walk.extent, UNRESOLVED);
 }
 
+/// A target stored and loaded again is not followed back to its table, so only
+/// what lies after the jump can say that it left the function.
+#[test]
+fn a_spilled_computed_goto_is_open() {
+    // mov rbp, rsp; mov rax, [rdi*8 + 0x402000]; mov [rbp-8], rax;
+    // mov rax, [rbp-8]; jmp rax; then the two labels, ret and ret
+    let walk = compute_of(&[
+        0x48, 0x89, 0xe5, 0x48, 0x8b, 0x04, 0xfd, 0x00, 0x20, 0x40, 0x00, 0x48, 0x89, 0x45, 0xf8,
+        0x48, 0x8b, 0x45, 0xf8, 0xff, 0xe0, 0xc3, 0xc3,
+    ]);
+    assert_eq!(walk.extent, UNRESOLVED);
+}
+
 /// A later write of some of the register's bytes leaves the rest loaded.
 #[test]
 fn a_partly_overwritten_table_entry_is_open() {

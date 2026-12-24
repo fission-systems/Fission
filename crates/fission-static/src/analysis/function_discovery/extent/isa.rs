@@ -38,8 +38,8 @@ pub(super) struct Isa {
     /// The boundary a function after nop padding starts on.
     pub(super) function_alignment: u64,
     /// That boundary is coarser than an instruction's own, so nop padding that
-    /// reaches it after a trap says the function ended. Where the two are the
-    /// same, every instruction is on one.
+    /// reaches it after a trap or an indirect tail call says the function
+    /// ended. Where the two are the same, every instruction is on one.
     pub(super) boundary_ends_trap: bool,
     /// ARM: IT blocks predicate the instructions after them, and a conditional
     /// jump may load its destination.
