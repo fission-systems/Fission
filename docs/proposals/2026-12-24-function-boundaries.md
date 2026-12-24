@@ -77,7 +77,7 @@ new source of the same evidence side by side. Cutting a function short on a gues
 | Stated | every entry the loader lists (symbols with or without size, exports, unwind records, PLT stubs, entry point, C++ RTTI, PE exception and load-config tables, COFF symbols) and the runtime `main` | yes |
 | Called | direct call target, or the target of a tail call, read from a Stated or Called function | yes |
 | Referenced | a code address taken by explained code; a data or `init_array` pointer that is not part of a recognised table | yes |
-| Guessed | the first non-filler instruction after an explained region, or a signature pattern | see the open question |
+| Guessed | the first non-filler instruction after an explained region, or a signature pattern | yes when its extent is closed (see below) |
 
 Two rules hold everywhere:
 
@@ -141,6 +141,14 @@ The bytes after an open function, up to the next Stated or Called start, may bel
 it. A Referenced candidate there is demoted to Guessed. This is what keeps jump-table
 entries from becoming functions when a table is not resolved.
 
+### What the decompiler sees
+
+Stated, Called and Referenced starts are in the `decomp` view. A Guessed start is in it
+when its extent is closed and it does not lie in the bytes after an open function
+(owner decision, 2026-12-24): such a function cannot cut a stronger one short, and a
+wrong one prints as an extra function. Other Guessed starts, demoted ones included,
+appear in `list` only.
+
 ### Order, conflicts, determinism
 
 Levels are processed strongest first. Within a level, starts are walked in parallel
@@ -155,8 +163,9 @@ view. Because later levels only see unexplained bytes, they cannot cut earlier o
   changed. A size the loader inferred itself (the Mach-O distance to the next start) is
   not stated and may be replaced.
 - Loader `origin` strings are never rewritten (`loader/code_mode.rs` reads them).
-  Discovered functions get new origin strings, and Guessed keeps the existing
-  scan-inferred one. `analysis-db` rates any unknown origin as a loader fact today, so
+  Discovered functions get new origin strings. A Guessed start left out of the `decomp`
+  view keeps the existing scan-inferred one, so `without_scan_inferred_functions` keeps
+  its meaning. `analysis-db` rates any unknown origin as a loader fact today, so
   its rating learns the new strings in the same step.
 - `analysis-db` stays the canonical metadata (ADR 0010). No new fact map.
 - The persisted discovery payload version is raised.
@@ -205,7 +214,7 @@ would ships together with the step that restores them.
 
 ## Targets
 
-For binaries without unwind tables, after step 4:
+For binaries without unwind tables, on the `decomp` view, after step 4:
 
 - x86-64, i686, AArch64: start recall at least 95%; precision at least 90% outside the
   dominant family and no lower than today anywhere.
@@ -220,15 +229,3 @@ A step that misses a target is reported, not tuned to the corpus.
 
 Data structures, the parallel batching, how jump tables are recognised, whether the
 linear sweep survives, and the split of each step into commits.
-
-## Open question for the owner
-
-Most missed starts in the dominant family are functions nothing references (3,905 of
-5,544 x86-64 misses in the random sample; 505 of 5,892 in the large one). Only Guessed
-can find them. Should `decomp` see them?
-
-- **Yes, when the extent is closed (recommended).** A closed walk over bytes no other
-  function explains cannot cut a stronger function short. A false start would print as
-  an extra function.
-- **No.** `decomp` keeps the three stronger levels; `list` shows the rest. The recall
-  target then applies to `list` only.
