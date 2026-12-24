@@ -44,7 +44,23 @@ crates. It does not build.
    (`ssh-add -c` asks before each use).
 4. Orca started from the Dock does not see your shell's exports. Put settings in
    `~/.config/orca-fission/env`, a shell file that the scripts source, and keep
-   it `chmod 600` if it holds a key.
+   it `chmod 600`.
+5. Claude Code in an environment signs in with a token of its own. Run
+   `claude setup-token` once and add the result to that file:
+
+   ```bash
+   FISSION_ENV_CLAUDE_OAUTH_TOKEN='sk-ant-oat...'
+   ```
+
+   The token lasts a year, can only spend your Claude subscription (no
+   connectors or files) and serves every provider. `create` and `resume` send it
+   over SSH into the environment's `~/.claude/settings.json`; no image, recipe
+   result or log holds it. Anything running in an environment can read it, so
+   revoke it in your claude.ai settings if one is compromised.
+
+   A `/login` session saved into an image does not work instead: its refresh
+   token changes at each renewal, so environments created from that image are
+   signed out after the first one renews it.
 
 ## Provider setup
 
@@ -60,19 +76,15 @@ looked up at `api.ipify.org`; set `FISSION_ENV_SSH_SOURCE_IP` to override.
 
 ## Images
 
-Each provider needs its images once. The sign-in is interactive and is saved in
-an image that stays yours: never push or share it.
+Each provider needs its toolchain image once. It holds no credential.
 
 ```bash
-scripts/orca-vm/image.sh <docker|azure|gcp|vultr> build        # toolchain
-scripts/orca-vm/image.sh <provider> auth-start                 # prints the sign-in command
-scripts/orca-vm/image.sh <provider> auth-commit                # verifies, saves, cleans up
+scripts/orca-vm/image.sh <docker|azure|gcp|vultr> build
 scripts/orca-vm/image.sh <provider> status
-scripts/orca-vm/image.sh <provider> abort                      # delete a half-done machine
+scripts/orca-vm/image.sh <provider> abort     # delete a half-done builder
 ```
 
-Sign in again (`auth-start`, `auth-commit`) when the session expires. Rebuild
-with `build` to pick up a newer toolchain or `main`.
+Rebuild with `build` to pick up a newer toolchain or `main`.
 
 ## Check
 
@@ -81,6 +93,9 @@ orca vm recipe doctor <recipe-id> --json               # static, free
 orca vm recipe doctor <recipe-id> --provision --json   # creates and destroys one
 orca vm env doctor --run-setup --json                  # inside the environment
 ```
+
+Claude Code asks once in each new environment whether to trust the repository
+folder. The recipes leave that answer to you.
 
 The new-workspace composer lists recipes from the primary checkout's
 `orca.yaml`, so a recipe on a branch does not appear there until it is merged.
@@ -106,8 +121,8 @@ error; pick another with `FISSION_ENV_AZURE_LOCATION`.
 
 Destroy the workspaces first; then delete the images and shared resources.
 
-- Docker: `docker rmi orca-fission-auth orca-fission-base`
+- Docker: `docker rmi orca-fission-base`
 - Azure: `az group delete -n orca-fission-images`
-- Google Cloud: delete the images `orca-fission-base` and `orca-fission-auth`,
-  the firewall rule `orca-fission-ssh` and the network `orca-fission`
-- Vultr: delete the snapshots and firewall group described `orca-fission*`
+- Google Cloud: delete the image `orca-fission-base`, the firewall rule
+  `orca-fission-ssh` and the network `orca-fission`
+- Vultr: delete the snapshot and firewall group described `orca-fission*`

@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # common.sh defines the shared variables
 # A Vultr Cloud Compute instance, through API v2. Billed while it exists,
-# halted or not: only destroy stops the charge. Images are snapshots whose
-# description is orca-fission-base or orca-fission-auth.
+# halted or not: only destroy stops the charge. The image is a snapshot whose
+# description is orca-fission-base.
 
 VULTR_API=https://api.vultr.com/v2
 REGION=${FISSION_ENV_VULTR_REGION:-icn}
@@ -49,18 +49,18 @@ instance_id() {
     '[.instances[] | select(.label == $n and (.tags | index("orca-fission")))][0].id // empty' <<<"$out"
 }
 
-# Ids of our snapshots of one kind, oldest first.
-snapshot_ids() { # KIND [STATUS]
+# Ids of our image snapshots, oldest first.
+snapshot_ids() { # [STATUS]
   local out
   out=$(vultr GET "/snapshots?per_page=500") || die "cannot list Vultr snapshots: $out"
-  jq -r --arg d "$NAME_PREFIX-$1" --arg s "${2:-}" \
+  jq -r --arg d "$NAME_PREFIX-base" --arg s "${1:-}" \
     '[.snapshots[] | select(.description == $d and ($s == "" or .status == $s))]
      | sort_by(.date_created) | .[].id' <<<"$out"
 }
 
 p_image_exists() {
   local ids
-  ids=$(snapshot_ids "$1" complete) || exit 1
+  ids=$(snapshot_ids complete) || exit 1
   [ -n "$ids" ]
 }
 
@@ -113,14 +113,14 @@ allow_ssh() {
     >/dev/null || die "cannot add the firewall rule"
 }
 
-p_create() { # NAME base|auth|ubuntu
+p_create() { # NAME base|ubuntu
   local group dir user_data body out id
   if [ "$2" = ubuntu ]; then
     body=$(jq -cn --argjson os "$UBUNTU_OS_ID" '{os_id: $os}')
   else
-    out=$(snapshot_ids "$2" complete) || exit 1
+    out=$(snapshot_ids complete) || exit 1
     id=$(printf '%s\n' "$out" | tail -n1)
-    [ -n "$id" ] || die "no $2 snapshot"
+    [ -n "$id" ] || die "no image snapshot"
     body=$(jq -cn --arg s "$id" '{snapshot_id: $s}')
   fi
   group=$(firewall_group) || exit 1
@@ -196,16 +196,16 @@ p_connect() {
   remote_ssh "$ENV_HOST" "$ENV_PORT" 'cloud-init status --wait >/dev/null 2>&1 || true'
 }
 
-# Snapshot instance NAME as orca-fission-KIND, then drop older ones.
-p_capture() { # NAME KIND
+# Snapshot instance NAME as orca-fission-base, then drop older ones.
+p_capture() { # NAME
   local id out new old i=0
   remote_ssh "$ENV_HOST" "$ENV_PORT" \
     'rm -f ~/.ssh/authorized_keys && sudo cloud-init clean --logs && sudo rm -f /etc/ssh/ssh_host_* && sudo truncate -s 0 /etc/machine-id'
   id=$(instance_id "$1") || exit 1
   vultr POST "/instances/$id/halt" >/dev/null
   wait_instance "$id" '.power_status == "stopped"' stopped
-  old=$(snapshot_ids "$2") || exit 1
-  out=$(vultr_post /snapshots "{\"instance_id\":\"$id\",\"description\":\"$NAME_PREFIX-$2\"}") ||
+  old=$(snapshot_ids) || exit 1
+  out=$(vultr_post /snapshots "{\"instance_id\":\"$id\",\"description\":\"$NAME_PREFIX-base\"}") ||
     die "could not start the snapshot: $out"
   new=$(jq -r '.snapshot.id' <<<"$out")
   log "waiting for snapshot $new (this can take tens of minutes)"

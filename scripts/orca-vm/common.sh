@@ -22,7 +22,6 @@ ENV_USER=orca
 PROJECT_ROOT=/home/orca/Fission
 NAME_PREFIX=orca-fission
 BUILD_NAME=$NAME_PREFIX-build
-AUTH_NAME=$NAME_PREFIX-auth-setup
 
 log() { echo "orca-vm: $*" >&2; }
 die() { log "$*"; exit 1; }
@@ -65,7 +64,7 @@ resource_name() {
     name="$NAME_PREFIX-$(printf %s "$instance" | cut -c1-36 | sed 's/-*$//')"
   fi
   case "$name" in
-    "$BUILD_NAME" | "$AUTH_NAME") die "resource name $name is reserved" ;;
+    "$BUILD_NAME") die "resource name $name is reserved" ;;
     "$NAME_PREFIX"-*[!a-z0-9-]*) die "unsafe resource name" ;;
     "$NAME_PREFIX"-?*) printf '%s\n' "$name" ;;
     *) die "resource name $name is not one of ours" ;;
@@ -100,13 +99,15 @@ trust_host() { # HOST PORT "ssh-ed25519 AAAA..."
   printf '%s %s\n' "$(known_hosts_entry "$1" "$2")" "$3" >>"$file"
 }
 
-remote_ssh() { # HOST PORT COMMAND...
+remote_pipe() { # HOST PORT COMMAND... (stdin goes to the command)
   local host=$1 port=$2
   shift 2
-  ssh -n -i "$SSH_KEY" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes \
+  ssh -i "$SSH_KEY" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o ForwardAgent=no -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
     -o ServerAliveInterval=15 "$ENV_USER@$host" "$@"
 }
+
+remote_ssh() { remote_pipe "$@" </dev/null; } # HOST PORT COMMAND...
 
 wait_for_ssh() { # HOST PORT
   local i=0
@@ -137,6 +138,44 @@ sync_repo() { # HOST PORT
     fi'
   remote_ssh "$1" "$2" "$(printf 'name=%q email=%q root=%q ref=%q bash -c %q' \
     "$name" "$email" "$PROJECT_ROOT" "$REPO_REF" "$script")"
+}
+
+require_claude_token() {
+  [ -n "${FISSION_ENV_CLAUDE_OAUTH_TOKEN:-}" ] ||
+    die "no Claude token: run 'claude setup-token', then set FISSION_ENV_CLAUDE_OAUTH_TOKEN in $CONFIG_DIR/env"
+}
+
+# Sign Claude Code in with the desktop's `claude setup-token` token, sent over
+# stdin so that it stays out of argv and logs. A /login session cannot be baked
+# into an image instead: its refresh token changes at every renewal, so only the
+# first environment to renew it would stay signed in.
+install_claude_token() { # HOST PORT
+  local script
+  script='import json, os, sys
+token = sys.stdin.read().strip()
+
+def merge(path, change):
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        data = {}
+    change(data)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(data, handle, indent=2)
+    os.replace(path + ".tmp", path)
+
+home = os.path.expanduser("~")
+os.makedirs(home + "/.claude", mode=0o700, exist_ok=True)
+merge(home + "/.claude/settings.json",
+      lambda data: data.setdefault("env", {}).update(CLAUDE_CODE_OAUTH_TOKEN=token))
+# With a token but no finished first run, Claude Code still asks to log in.
+merge(home + "/.claude.json", lambda data: data.update(hasCompletedOnboarding=True))
+'
+  printf %s "$FISSION_ENV_CLAUDE_OAUTH_TOKEN" |
+    remote_pipe "$1" "$2" "$(printf 'python3 -c %q' "$script")" ||
+    die "could not write the Claude token into the environment"
 }
 
 # Pushing from an environment needs the desktop's ssh-agent forwarded. A missing

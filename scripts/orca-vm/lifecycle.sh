@@ -18,8 +18,9 @@ need curl
 case "$verb" in
   create)
     p_preflight
-    p_image_exists auth ||
-      die "no signed-in image; build it: scripts/orca-vm/image.sh $PROVIDER build, auth-start, auth-commit (scripts/orca-vm/README.md)"
+    require_claude_token
+    p_image_exists ||
+      die "no image; build it: scripts/orca-vm/image.sh $PROVIDER build (scripts/orca-vm/README.md)"
     name=$(resource_name)
     ensure_key
     created=""
@@ -28,9 +29,10 @@ case "$verb" in
       p_start "$name"
     else
       created=1
-      p_create "$name" auth
+      p_create "$name" base
     fi
     p_connect "$name"
+    install_claude_token "$ENV_HOST" "$ENV_PORT"
     sync_repo "$ENV_HOST" "$ENV_PORT"
     check_forwarding
     emit_result "$name"
@@ -49,6 +51,8 @@ case "$verb" in
     ensure_key
     p_start "$name"
     p_connect "$name" # also re-opens SSH if this machine's address changed
+    # A replaced token reaches an existing environment here.
+    [ -z "${FISSION_ENV_CLAUDE_OAUTH_TOKEN:-}" ] || install_claude_token "$ENV_HOST" "$ENV_PORT"
     check_forwarding
     emit_result "$name"
     ;;

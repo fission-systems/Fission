@@ -21,7 +21,7 @@ p_preflight() {
     die "cannot use Compute Engine in $GCP_PROJECT (signed in? compute.googleapis.com enabled?)"
 }
 
-p_image_exists() { gce compute images describe "$NAME_PREFIX-$1" >/dev/null 2>&1; }
+p_image_exists() { gce compute images describe "$NAME_PREFIX-base" >/dev/null 2>&1; }
 
 p_exists() {
   local found
@@ -44,12 +44,12 @@ ensure_network() {
     gce compute networks create "$NETWORK" --subnet-mode=auto >/dev/null
 }
 
-p_create() { # NAME base|auth|ubuntu
+p_create() { # NAME base|ubuntu
   local source
   if [ "$2" = ubuntu ]; then
     source=(--image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud)
   else
-    source=(--image "$NAME_PREFIX-$2")
+    source=(--image "$NAME_PREFIX-base")
   fi
   ensure_network
   gce compute instances create "$1" --zone "$ZONE" --machine-type "$MACHINE" \
@@ -100,14 +100,14 @@ p_connect() {
   wait_for_ssh "$ENV_HOST" "$ENV_PORT"
 }
 
-# Save VM NAME's disk as the image orca-fission-KIND.
-p_capture() { # NAME KIND
+# Save VM NAME's disk as the image orca-fission-base.
+p_capture() { # NAME
   remote_ssh "$ENV_HOST" "$ENV_PORT" \
     'rm -f ~/.ssh/authorized_keys && sudo cloud-init clean --logs && sudo rm -f /etc/ssh/ssh_host_* && sudo truncate -s 0 /etc/machine-id'
   gce compute instances stop "$1" --zone "$ZONE" >/dev/null
-  if p_image_exists "$2"; then
-    gce compute images delete "$NAME_PREFIX-$2" >/dev/null
+  if p_image_exists; then
+    gce compute images delete "$NAME_PREFIX-base" >/dev/null
   fi
-  gce compute images create "$NAME_PREFIX-$2" --source-disk "$1" --source-disk-zone "$ZONE" \
+  gce compute images create "$NAME_PREFIX-base" --source-disk "$1" --source-disk-zone "$ZONE" \
     --labels owner=orca-fission >/dev/null
 }

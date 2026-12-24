@@ -14,9 +14,9 @@ p_preflight() {
   az account show -o none >/dev/null 2>&1 || die "az is not signed in (run: az login)"
 }
 
-image_id() { az image show -g "$IMAGE_RG" -n "$NAME_PREFIX-$1" --query id -o tsv 2>/dev/null; }
+image_id() { az image show -g "$IMAGE_RG" -n "$NAME_PREFIX-base" --query id -o tsv 2>/dev/null; }
 
-p_image_exists() { image_id "$1" >/dev/null; }
+p_image_exists() { image_id >/dev/null; }
 
 p_exists() {
   local found
@@ -31,10 +31,10 @@ ours() {
   [ "$owner" = orca-fission ] || die "resource group $1 is not tagged owner=orca-fission; leaving it alone"
 }
 
-p_create() { # NAME base|auth|ubuntu
+p_create() { # NAME base|ubuntu
   local image=$UBUNTU_IMAGE
   if [ "$2" != ubuntu ]; then
-    image=$(image_id "$2") || die "no $2 image"
+    image=$(image_id) || die "no image"
   fi
   az group create -n "$1" -l "$LOCATION" --tags owner=orca-fission -o none
   # Standard security type: a Trusted Launch VM cannot be captured as a
@@ -75,8 +75,8 @@ p_connect() {
   wait_for_ssh "$ENV_HOST" "$ENV_PORT"
 }
 
-# Generalize VM NAME into the managed image orca-fission-KIND.
-p_capture() { # NAME KIND
+# Generalize VM NAME into the managed image orca-fission-base.
+p_capture() { # NAME
   local id
   remote_ssh "$ENV_HOST" "$ENV_PORT" \
     'rm -f ~/.ssh/authorized_keys && sudo cloud-init clean --logs && sudo waagent -deprovision -force'
@@ -85,9 +85,9 @@ p_capture() { # NAME KIND
   id=$(az vm show -g "$1" -n "$1" --query id -o tsv)
   az group create -n "$IMAGE_RG" -l "$LOCATION" --tags owner=orca-fission -o none
   ours "$IMAGE_RG"
-  if p_image_exists "$2"; then
-    az image delete -g "$IMAGE_RG" -n "$NAME_PREFIX-$2" -o none
+  if p_image_exists; then
+    az image delete -g "$IMAGE_RG" -n "$NAME_PREFIX-base" -o none
   fi
-  az image create -g "$IMAGE_RG" -n "$NAME_PREFIX-$2" -l "$LOCATION" --source "$id" \
+  az image create -g "$IMAGE_RG" -n "$NAME_PREFIX-base" -l "$LOCATION" --source "$id" \
     --hyper-v-generation V2 -o none
 }

@@ -8,15 +8,15 @@ p_preflight() {
   docker info >/dev/null 2>&1 || die "Docker is not running (OrbStack: orbctl start)"
 }
 
-p_image_exists() { docker image inspect "$NAME_PREFIX-$1" >/dev/null 2>&1; }
+p_image_exists() { docker image inspect "$NAME_PREFIX-base" >/dev/null 2>&1; }
 
 p_exists() { docker container inspect "$1" >/dev/null 2>&1; }
 
-p_create() { # NAME base|auth
+p_create() { # NAME
   docker run -d --name "$1" --label owner=orca-fission \
     --cpus "${FISSION_ENV_CPUS:-4}" --memory "${FISSION_ENV_MEMORY:-8g}" \
     -p 127.0.0.1::22 -e "ORCA_SSH_PUBLIC_KEY=$(cat "$SSH_KEY.pub")" \
-    "$NAME_PREFIX-$2" >/dev/null
+    "$NAME_PREFIX-base" >/dev/null
 }
 
 p_start() { docker start "$1" >/dev/null; }
@@ -49,11 +49,4 @@ p_connect() {
 
 p_build_base() {
   docker build --pull -t "$NAME_PREFIX-base" -f "$SCRIPT_DIR/docker/Dockerfile" "$SCRIPT_DIR"
-}
-
-# Save the signed-in container as an image, without host keys or authorized keys.
-p_capture() { # NAME KIND
-  docker exec "$1" sh -c "rm -f /etc/ssh/ssh_host_* /home/$ENV_USER/.ssh/authorized_keys"
-  docker commit --change='ENTRYPOINT ["/usr/local/bin/orca-docker-ssh-entrypoint"]' \
-    "$1" "$NAME_PREFIX-$2" >/dev/null
 }
