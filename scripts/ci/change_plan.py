@@ -127,6 +127,16 @@ CLI_SMOKE = (
     ".github/actions/download-shared-debug-cli/", "scripts/ci/shared_debug_cli.py",
 )
 WASM = (".github/workflows/ci.yml", ".github/actions/setup-sccache/")
+# What the Sentry telemetry tests depend on: the telemetry module, every file
+# with `cfg(feature = "sentry")` (test_change_plan.py finds them), the manifests
+# and lock that pick the Sentry SDK, the fission-core logging hook the module
+# installs, and the suite's own command. CI Heavy runs them nightly.
+SENTRY = tuple(sorted(SHARED)) + (
+    "crates/fission-cli/Cargo.toml", "crates/fission-cli/src/telemetry",
+    "crates/fission-cli/src/lib.rs", "crates/fission-cli/src/bin/fission_cli.rs",
+    "crates/fission-cli/src/cli/contract/capabilities.rs",
+    "crates/fission-core/src/core/logging.rs", "scripts/ci/feature_suite.sh",
+)
 
 
 DOC_CHECKS = (
@@ -271,6 +281,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "test_lane_match": any(path.startswith(TEST_LANE) or is_xtask_input(path) for path in paths),
         "cli_smoke_match": any(path.startswith(CLI_SMOKE) for path in paths),
         "wasm_match": any(path.startswith(WASM) for path in paths),
+        "sentry_match": any(path.startswith(SENTRY) for path in paths),
         "security": security,
         "dependency_change": dependency_change,
         "non_docs": lane != "docs",

@@ -3,7 +3,7 @@
 | Gate | Trigger | Required evidence |
 |---|---|---|
 | Fast Gate | All PR targets, GitHub merge candidates and pushes to main | Change plan from event SHAs, with affected Linux tests, CLI smoke and pre-merge lanes when selected |
-| Heavy | Nightly or workflow dispatch | Linux workspace tests, Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory |
+| Heavy | Nightly or workflow dispatch | Linux workspace tests with the feature suites (interactive runtime, script emulator, Sentry telemetry), Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory |
 | FreshBench full sweep | Nightly or workflow dispatch | One shard per M1 build (48), per-function results, and comparison with a compatible passing main sweep |
 | Release PR | `Prepare Release PR` dispatch | Version bump, drafted notes and the pinned candidate; never tags |
 | Release E2E and packages | Intentional release dispatch or SemVer tag push | L0 and L1 on the exact SHA, which must be the merged Release PR on top of its candidate; release CLI E2E and five unpacked platform packages |
@@ -23,6 +23,18 @@ are selected, and as one job otherwise (`scripts/ci/select_affected_crates.py`).
 Two jobs build the same packages and run half of the tests each. Three jobs each
 build and run their own packages (`scripts/ci/split_packages.py`), which keeps
 packages that turn on each other's features in one job.
+
+Each test suite runs once per change:
+
+| Suite | Where Fast Gate runs it |
+|---|---|
+| nextest and doctests of the selected packages | the core jobs; doctests follow nextest in the same job, on what it built. A job that divides the tests (`K/2`) runs all the doctests in part 1; one that divides the packages runs its own packages' doctests |
+| `fission-dynamic` with `interactive_runtime`, `fission-script` with `emulator` | the core jobs when `fission-cli` is selected, because its default features turn both on; otherwise their own steps in the extras job |
+| emulator softfloat check, alternate CLI feature checks | the extras job, when the owner is selected |
+| Sentry telemetry tests | the extras job when their inputs change (`SENTRY` in `scripts/ci/change_plan.py`); Heavy runs them nightly |
+| Linux debugger job (`test-linux-debugger`) | only when the change selects the debugger and the core jobs do not build both `fission-cli` and `fission-dynamic`, for example a change to only `crates/fission-dynamic/tests/` |
+
+The extras job is not started when none of its steps would run.
 
 CodeQL is not a required check. Pull requests analyse the workflows only; the
 Rust analysis runs on main pushes and weekly, so its findings appear after the

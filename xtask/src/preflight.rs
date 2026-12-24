@@ -28,7 +28,7 @@ pub const TEST_ENV_KEYS: [&str; 2] = ["FISSION_REQUIRE_TEST_INPUTS", "RUST_BACKT
 
 /// Optional-feature suites: the selector flag that enables each, the
 /// `scripts/ci/feature_suite.sh` argument, and the test-workflow step.
-pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
+pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
     (
         "run_interactive_runtime_tests",
         "interactive_runtime",
@@ -48,6 +48,11 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
         "run_cli_alt_feature_checks",
         "cli_alt",
         "Check alternate CLI feature configurations",
+    ),
+    (
+        "run_sentry_tests",
+        "sentry",
+        "Test optional features (Sentry telemetry)",
     ),
 ];
 
@@ -91,10 +96,11 @@ const NOT_LOCAL: [(&str, &str); 23] = [
 
 /// `change_plan.py` flags that [`plan`] turns into checks.
 #[cfg(test)]
-pub const PLANNED_FLAGS: [&str; 4] = [
+pub const PLANNED_FLAGS: [&str; 5] = [
     "run_lint",
     "run_pass_gate",
     "run_script_checks",
+    "run_sentry_tests",
     "run_tests",
 ];
 
@@ -500,11 +506,12 @@ fn script_checks() -> Vec<Check> {
     checks
 }
 
-/// The optional-feature suites the selector turned on.
+/// The optional-feature suites CI's classifiers turned on: package flags from
+/// the selector, path flags from `change_plan.py`.
 fn feature_suite_checks(ci: &CiConfig, selection: &Selection) -> Vec<Check> {
     let mut checks = Vec::new();
     for (flag, suite, step) in FEATURE_SUITES {
-        if selection.suites.get(flag).copied().unwrap_or(false) {
+        if selection.suites.get(flag).copied().unwrap_or(false) || selection.job(flag) {
             checks.push(
                 Check::new(suite, "bash", &["scripts/ci/feature_suite.sh", suite])
                     .envs(&ci.test_env)
@@ -678,6 +685,8 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
                 .env("CRATES", &crates)
                 .env("FEATURES", "")
                 .env("PROFILE", profile)
+                // Empty runs every package's doctests, as an unsplit job does.
+                .env("PARTITION", "")
                 .in_ci(TEST_WORKFLOW, "Run Doctests (Specific Crates)"),
         );
         checks.extend(feature_suite_checks(ci, selection));
@@ -881,6 +890,12 @@ fn select(root: &Path, paths: &[String], event: &str) -> Result<Selection, Strin
     if selection.job("run_tests") {
         let out = python(root, &["scripts/ci/select_affected_crates.py"], Some(&list))?;
         let (crates, suites) = parse_crates(&out)?;
+        // ci.yml turns these path-selected jobs off on the same answer.
+        for (flag, skipped) in &suites {
+            if let (Some(job), true) = (flag.strip_suffix("_skipped"), *skipped) {
+                selection.jobs.insert(job.to_string(), false);
+            }
+        }
         selection.crates = crates;
         selection.suites = suites;
     }
@@ -1536,6 +1551,27 @@ mod tests {
         assert_eq!(me.crates, vec!["xtask"]);
     }
 
+    /// ci.yml skips the Linux debugger job when the core jobs build both
+    /// debugger crates, and runs the Sentry tests only for their inputs.
+    #[test]
+    fn real_classifiers_switch_suites_as_ci_does() {
+        let root = root();
+        let run = |path: &str| select(&root, &[path.into()], "pull_request").unwrap();
+        let planned = |sel: &Selection| names(&plan(&options(), &ci_config(), sel, "x"));
+
+        let both = run("crates/fission-dynamic/src/lib.rs");
+        assert!(!both.job("run_debugger_tests"), "{:?}", both.crates);
+        assert!(!planned(&both).contains(&"interactive_runtime"));
+        assert!(!planned(&both).contains(&"sentry"));
+        // A test-only change does not select fission-cli.
+        let dynamic = run("crates/fission-dynamic/tests/integration/main.rs");
+        assert_eq!(dynamic.crates, ["fission-dynamic"]);
+        assert!(dynamic.job("run_debugger_tests"));
+        assert!(planned(&dynamic).contains(&"interactive_runtime"));
+        let telemetry = run("crates/fission-cli/src/telemetry.rs");
+        assert!(planned(&telemetry).contains(&"sentry"));
+    }
+
     // --- command list -------------------------------------------------------
 
     #[test]
@@ -2007,7 +2043,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 25, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 26, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

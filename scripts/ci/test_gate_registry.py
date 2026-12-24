@@ -1,6 +1,7 @@
 """Registry coverage, selector parity and workflow contract regression tests."""
 
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from change_plan import classify_facts, explain, plan
 from gate_registry import FACTS, GATES, PACKAGE_FLAGS, PATH_FLAGS, package_flags, path_flags, resolve
 
 ROOT = Path("/repo")
+REPO = Path(__file__).resolve().parents[2]
 
 
 def package(name, deps=()):
@@ -74,8 +76,50 @@ class GateRegistryTests(unittest.TestCase):
         flags = package_flags({"fission-cli", "fission-dynamic"})
         self.assertEqual(set(flags), PACKAGE_FLAGS)
         self.assertEqual({flag for flag, enabled in flags.items() if enabled},
-                         {"run_cli_smoke", "run_cli_alt_feature_checks",
-                          "run_interactive_runtime_tests"})
+                         {"run_cli_smoke", "run_cli_alt_feature_checks"})
+
+    def test_a_job_the_core_jobs_cover_is_not_required(self):
+        _, facts = classify_facts(["Cargo.lock"], "merge_group")
+        self.assertIn("test-linux-debugger", resolve(facts, {"fission-cli"})["required_jobs"])
+        both = resolve(facts, {"fission-cli", "fission-dynamic"})
+        self.assertNotIn("test-linux-debugger", both["required_jobs"])
+        self.assertIn("test-linux", both["required_jobs"])
+        record = next(r for r in both["gates"] if r["flag"] == "run_debugger_tests")
+        self.assertTrue(record["skipped"] and not record["selected"])
+
+    def test_ci_switches_off_a_covered_job_with_the_selectors_answer(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        switched = [gate.flag for gate in GATES if gate.covered_by]
+        self.assertEqual(switched, ["run_debugger_tests"])
+        for flag in switched:
+            # The job and CI Summary both read this output.
+            self.assertIn(
+                f"      {flag}: ${{{{ steps.filter.outputs.{flag} == 'true' "
+                f"&& steps.impact.outputs.{flag}_skipped != 'true' }}}}\n",
+                workflow,
+            )
+
+    def test_fission_cli_defaults_enable_what_its_selection_replaces(self):
+        # `unless_package` and `covered_by` rest on this: with fission-cli in a
+        # command, Cargo builds these features anyway.
+        manifest = tomllib.loads((REPO / "crates/fission-cli/Cargo.toml").read_text())
+        enabled, pending = set(), ["default"]
+        while pending:
+            feature = pending.pop()
+            if feature not in enabled:
+                enabled.add(feature)
+                pending += manifest["features"].get(feature, [])
+        self.assertLessEqual({"debugger", "dep:fission-dynamic", "fission-script/emulator"}, enabled)
+        self.assertIn("interactive_runtime", manifest["dependencies"]["fission-dynamic"]["features"])
+        self.assertEqual({gate.flag for gate in GATES if gate.unless_package == "fission-cli"},
+                         {"run_interactive_runtime_tests", "run_script_emulator_tests"})
+        # The debugger job asks for nothing more than that.
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  test-linux-debugger:\n", 1)[1].split("\n  cli-smoke-linux:\n", 1)[0]
+        covered = next(gate.covered_by for gate in GATES if gate.flag == "run_debugger_tests")
+        self.assertIn('crates: "fission-dynamic,fission-cli"', job)
+        self.assertEqual(set(covered), {"fission-dynamic", "fission-cli"})
+        self.assertIn('features: "fission-dynamic/interactive_runtime,fission-cli/debugger"', job)
 
     def test_explanation_combines_path_and_reverse_dependency_impact(self):
         result = explain(["crates/leaf/src/lib.rs"], "merge_group", METADATA, ROOT)

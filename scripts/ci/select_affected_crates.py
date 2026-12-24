@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from change_plan import PREMERGE, TEST_LANE, is_test_source, is_xtask_input
-from gate_registry import package_flags
+from gate_registry import package_flags, skipped_flags
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -173,6 +173,8 @@ def main() -> int:
     print(f"test_partitions={test_partitions(selected)}")
     for flag, enabled in package_flags(selected).items():
         print(f"{flag}={str(enabled).lower()}")
+    for flag, skipped in skipped_flags(selected).items():
+        print(f"{flag}_skipped={str(skipped).lower()}")
     print(f"Selected affected packages: {', '.join(ordered)}", file=sys.stderr)
     return 0
 

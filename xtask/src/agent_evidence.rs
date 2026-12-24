@@ -164,13 +164,25 @@ fn classify_changes(paths: &[String]) -> Result<Vec<(String, Json)>, Error> {
     let (mut fields, tests) = read_plan(plan)?;
     if tests {
         let input = paths.join("\n") + "\n";
-        fields.extend(read_selection(script(
-            "scripts/ci/select_affected_crates.py",
-            &[],
-            Some(&input),
-        )?)?);
+        let mut selection = script("scripts/ci/select_affected_crates.py", &[], Some(&input))?;
+        switch_off(&mut fields, &mut selection);
+        fields.extend(read_selection(selection)?);
     }
     Ok(fields)
+}
+
+/// ci.yml does not run a path-selected job that the selector reports as
+/// skipped (`<job>_skipped=true`), so the report does not list it either.
+fn switch_off(fields: &mut [(String, Json)], selection: &mut BTreeMap<String, String>) {
+    for (_, value) in fields.iter_mut().filter(|(key, _)| key == "jobs") {
+        let Json::Object(jobs) = value else { continue };
+        for (job, on) in jobs {
+            if selection.get(&format!("{job}_skipped")).map(String::as_str) == Some("true") {
+                *on = Json::Bool(false);
+            }
+        }
+    }
+    selection.retain(|key, _| !key.ends_with("_skipped"));
 }
 
 /// The report body for the commits compared; `classified` overrides the
@@ -1115,6 +1127,20 @@ mod tests {
             assert_eq!(changed(&a, &b), ["default"], "{before} -> {after}");
             assert_ne!(serialized(&parse(&a)), serialized(&parse(&b)));
         }
+    }
+
+    /// The core test jobs run the Linux debugger tests when they build both
+    /// debugger crates, so CI switches that job off; the report agrees.
+    #[test]
+    fn a_job_ci_switches_off_is_not_reported_as_selected() {
+        let fields = classify_changes(&["crates/fission-dynamic/src/lib.rs".to_string()])
+            .unwrap_or_else(|e| panic!("{}", String::from(e)));
+        let get = |key: &str| &fields.iter().find(|(k, _)| k == key).unwrap().1;
+        assert_eq!(
+            get("jobs").get("run_debugger_tests"),
+            Some(&Json::Bool(false))
+        );
+        assert!(get("suites").get("run_debugger_tests_skipped").is_none());
     }
 
     #[test]

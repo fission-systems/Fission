@@ -1,8 +1,14 @@
+import contextlib
+import io
 import json
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import select_affected_crates
+from change_plan import plan
+from gate_registry import package_flags, skipped_flags
 from select_affected_crates import (
     CORE_FALLBACK,
     THREE_WAY_MIN_PACKAGES,
@@ -11,6 +17,30 @@ from select_affected_crates import (
 )
 
 ROOT = Path("/repo")
+REPO = Path(__file__).resolve().parents[2]
+
+
+def workflow(name):
+    return (REPO / ".github/workflows" / name).read_text(encoding="utf-8")
+
+
+def matrix(**inputs):
+    """The test jobs reusable-run-tests.yml starts for these inputs.
+
+    Its `include` expression, evaluated: `&&`, `||` and `!` give operands the
+    way Python's `and`, `or` and `not` do.
+    """
+    expression = re.search(r"include: >-\n\s+\$\{\{ fromJSON\((.*?)\) \}\}\n",
+                           workflow("reusable-run-tests.yml"), re.S)[1]
+    expression = " ".join(expression.split())
+    for old, new in (("&&", " and "), ("||", " or "), ("format(", "text_format("), ("inputs.", "")):
+        expression = expression.replace(old, new)
+    values = {"parallel_lanes": True, "partitions": 1, "crates": "fission-pcode",
+              "run_interactive_runtime_tests": False, "run_script_emulator_tests": False,
+              "run_emulator_softfloat_check": False, "run_cli_alt_feature_checks": False,
+              "run_sentry_tests": False, **inputs,
+              "text_format": lambda template, *args: template.format(*args)}
+    return json.loads(eval(re.sub(r"!(?!=)", "not ", expression), {"__builtins__": {}}, values))
 
 
 def package(name, directory, deps=()):
@@ -39,6 +69,69 @@ METADATA = {
 
 def select(*paths):
     return affected_packages(list(paths), METADATA, ROOT)
+
+
+# The crates that own an optional-feature suite, wired as in the workspace.
+FEATURE_METADATA = {
+    "packages": [
+        package("fission-core", "crates/fission-core"),
+        package("fission-dynamic", "crates/fission-dynamic", ["fission-core"]),
+        package("fission-script", "crates/fission-script", ["fission-core"]),
+        package("fission-cli", "crates/fission-cli", ["fission-dynamic", "fission-script"]),
+    ]
+}
+
+
+def feature_select(*paths):
+    return affected_packages(list(paths), FEATURE_METADATA, ROOT)
+
+
+class FeatureSuiteSelectionTests(unittest.TestCase):
+    def test_feature_suites_skip_when_cli_selected(self):
+        # fission-cli's default features turn both suites' features on, and
+        # Cargo unifies them over the core jobs' one build, which therefore
+        # already runs those tests.
+        selected = feature_select("crates/fission-dynamic/src/lib.rs", "crates/fission-script/src/lib.rs")
+        self.assertIn("fission-cli", selected)
+        flags = package_flags(selected)
+        self.assertFalse(flags["run_interactive_runtime_tests"])
+        self.assertFalse(flags["run_script_emulator_tests"])
+        # Positive control: without fission-cli the suite is the only run.
+        flags = package_flags({"fission-dynamic", "fission-script"})
+        self.assertTrue(flags["run_interactive_runtime_tests"])
+        self.assertTrue(flags["run_script_emulator_tests"])
+
+    def test_feature_suite_runs_for_test_only_dynamic_change(self):
+        path = "crates/fission-dynamic/tests/integration/main.rs"
+        selected = feature_select(path)
+        self.assertEqual(selected, {"fission-dynamic"})
+        self.assertTrue(package_flags(selected)["run_interactive_runtime_tests"])
+
+    def test_debugger_job_skipped_only_when_both_crates_selected(self):
+        for path in (
+            # A test-only change selects fission-dynamic but not fission-cli.
+            "crates/fission-dynamic/tests/integration/main.rs",
+            # The CLI's debugger commands select fission-cli but not fission-dynamic.
+            "crates/fission-cli/src/cli/oneshot/debug.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(plan([path], "pull_request")[1]["run_debugger_tests"])
+                selected = feature_select(path)
+                self.assertEqual(len(selected), 1, selected)
+                self.assertFalse(skipped_flags(selected)["run_debugger_tests"])
+        selected = feature_select("crates/fission-dynamic/src/lib.rs")
+        self.assertLessEqual({"fission-cli", "fission-dynamic"}, selected)
+        self.assertTrue(skipped_flags(selected)["run_debugger_tests"])
+
+    def test_the_selector_reports_the_jobs_the_selection_switches_off(self):
+        out = io.StringIO()
+        with mock.patch.object(select_affected_crates, "affected_packages",
+                               return_value={"fission-cli", "fission-dynamic"}), \
+                mock.patch("sys.stdin", io.StringIO("crates/fission-dynamic/src/lib.rs\n")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(select_affected_crates.main(), 0)
+        self.assertIn("run_debugger_tests_skipped=true\n", out.getvalue())
+        self.assertIn("run_interactive_runtime_tests=false\n", out.getvalue())
 
 
 class AffectedPackagesTests(unittest.TestCase):
@@ -135,26 +228,50 @@ class AffectedPackagesTests(unittest.TestCase):
     def test_the_workflow_runs_every_part_of_every_split(self):
         # A split the matrix does not know would run one job, and a part
         # missing from the matrix would drop its tests from CI.
-        root = Path(__file__).resolve().parents[2]
-        text = (root / ".github/workflows/reusable-run-tests.yml").read_text(encoding="utf-8")
-        rows = re.findall(r"inputs\.partitions == (\d+) && '(\[.*?\])'", text)
-        parts = {
-            int(count): [job.get("part") for job in json.loads(jobs) if job["lane"] == "core"]
-            for count, jobs in rows
-        }
-        self.assertEqual(parts, {2: [1, 2], 3: [1, 2, 3]})
-        # Only large sets are split by package (split_packages.py).
-        by = {int(count): {job.get("by") for job in json.loads(jobs) if job["lane"] == "core"} for count, jobs in rows}
-        self.assertEqual(by, {2: {None}, 3: {"packages:"}})
-        self.assertIn(
-            "PARTITION: ${{ matrix.part && format('{0}{1}/{2}', matrix.by, matrix.part, inputs.partitions) || '' }}",
-            text,
-        )
+        for partitions, parts, by in ((1, [None], None), (2, [1, 2], None), (3, [1, 2, 3], "packages:")):
+            core = [job for job in matrix(partitions=partitions) if job["lane"] == "core"]
+            self.assertEqual([job.get("part") for job in core], parts)
+            # Only large sets are split by package (split_packages.py).
+            self.assertEqual({job.get("by") for job in core}, {by})
+        self.assertEqual(matrix(parallel_lanes=False), [{"lane": "all"}])
+        text = workflow("reusable-run-tests.yml")
+        # nextest and the doctests that follow it in the same job run the same part.
+        partition = "PARTITION: ${{ matrix.part && format('{0}{1}/{2}', matrix.by, matrix.part, inputs.partitions) || '' }}"
+        self.assertEqual(text.count(partition), 2)
+        self.assertIn("if: ${{ !cancelled() && inputs.crates != '' && matrix.lane != 'extras' }}", text)
         # The parts build different dependencies. Only part 1, which has
         # fission-cli, may save the cache the others restore.
         self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part || 1) == 1 }}", text)
-        caller = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn("partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}", caller)
+        self.assertIn("partitions: ${{ fromJSON(needs.changes.outputs.test_partitions || '1') }}",
+                      workflow("ci.yml"))
+
+    def test_the_extras_lane_runs_exactly_when_it_has_a_step(self):
+        conditions = re.findall(r"if: \$\{\{ (inputs\.[^}]+?) && matrix\.lane != 'core' \}\}",
+                                workflow("reusable-run-tests.yml"))
+        self.assertEqual(len(conditions), 6, conditions)
+        for partitions in (1, 2, 3):
+            self.assertNotIn({"lane": "extras"}, matrix(partitions=partitions))
+            for condition in conditions:
+                on = ({"crates": ""} if condition == "inputs.crates == ''"
+                      else {condition.removeprefix("inputs."): True})
+                self.assertIn({"lane": "extras"}, matrix(partitions=partitions, **on), condition)
+
+    def test_each_feature_suite_that_runs_nextest_installs_it_and_runs_nightly(self):
+        text = workflow("reusable-run-tests.yml")
+        suites = dict(re.findall(r"if: \$\{\{ inputs\.(run_\w+) && matrix\.lane != 'core' \}\}\n"
+                                 r"        shell: bash\n"
+                                 r"        run: bash scripts/ci/feature_suite\.sh (\w+)", text))
+        self.assertEqual(len(suites), 5, suites)
+        script = (REPO / "scripts/ci/feature_suite.sh").read_text(encoding="utf-8")
+        cases = dict(re.findall(r"^  (\w+)\)\n(.*?);;", script, re.M | re.S))
+        install = re.search(r"- name: Install cargo-nextest\n(?:        #.*\n)*        if: (.*)\n", text)[1]
+        heavy = workflow("ci-heavy.yml").split("\n  test-linux-full:\n", 1)[1].split("\n\n  ", 1)[0]
+        nextest = {flag for flag, suite in suites.items() if "cargo nextest" in cases[suite]}
+        self.assertEqual(nextest, {"run_interactive_runtime_tests", "run_script_emulator_tests",
+                                   "run_sentry_tests"})
+        for flag in nextest:
+            self.assertIn(f"inputs.{flag} ", install, flag)
+            self.assertIn(f"{flag}: true", heavy, flag)
 
 
 if __name__ == "__main__":
