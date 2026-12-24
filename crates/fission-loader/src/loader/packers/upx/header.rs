@@ -193,8 +193,19 @@ pub fn locate_pack_header(data: &[u8]) -> Option<LocatedHeader> {
     found
 }
 
+/// First position of `needle` in `hay`. This runs over the whole image on
+/// every load, so blocks without the first byte are skipped with a loop the
+/// compiler vectorizes, not compared window by window.
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
+    const BLOCK: usize = 64;
+    let first = *needle.first()?;
+    hay.chunks(BLOCK).enumerate().find_map(|(index, block)| {
+        if !block.iter().fold(false, |any, &byte| any | (byte == first)) {
+            return None;
+        }
+        let start = index * BLOCK;
+        (start..start + block.len()).find(|&at| hay[at..].starts_with(needle))
+    })
 }
 
 #[cfg(test)]
@@ -214,6 +225,25 @@ pub(crate) fn synth_header(fields: [u8; 4], lens: [u32; 5], filter: [u8; 3]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_matches_a_window_scan_across_block_boundaries() {
+        for len in [0, 3, 4, 63, 64, 65, 130] {
+            for at in 0..len {
+                // A lone first byte before the match, and a match that may be
+                // cut off by the end of the input.
+                let mut hay = vec![0u8; len];
+                for (slot, byte) in hay[at..].iter_mut().zip(UPX_MAGIC) {
+                    *slot = *byte;
+                }
+                if at >= 2 {
+                    hay[at - 2] = UPX_MAGIC[0];
+                }
+                let expected = hay.windows(UPX_MAGIC.len()).position(|w| w == UPX_MAGIC);
+                assert_eq!(find(&hay, UPX_MAGIC), expected, "len {len}, at {at}");
+            }
+        }
+    }
 
     #[test]
     fn parses_valid_header_and_rejects_bad_checksum() {

@@ -1719,11 +1719,13 @@ fn loader_cache_dir() -> Option<PathBuf> {
 
 /// Detect using DIE signatures
 pub fn detect_with_die(binary: &LoadedBinary, result: &mut DetectionResult) {
-    if let Some(prepared) = PreparedSignatures::default_shared() {
-        let mut matcher = DieMatcher::from_prepared(prepared);
-        for detection in matcher.match_binary(binary) {
-            result.add(detection);
-        }
+    let matches = binary.die_matches(|| {
+        PreparedSignatures::default_shared()
+            .map(|prepared| DieMatcher::from_prepared(prepared).match_binary(binary))
+            .unwrap_or_default()
+    });
+    for detection in matches {
+        result.add(detection.clone());
     }
 }
 
@@ -1749,6 +1751,34 @@ mod tests {
             })
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn die_matches_are_kept_until_the_binary_is_modified() {
+        let mut binary = literal_fixture(b"plain".to_vec());
+        let kept = |binary: &LoadedBinary| {
+            let marker = vec![Detection::new(
+                DetectionType::Compiler,
+                "rescanned",
+                None,
+                Confidence::Low,
+            )];
+            binary.die_matches(|| marker)[0].name.clone()
+        };
+        binary.die_matches(|| {
+            vec![Detection::new(
+                DetectionType::Compiler,
+                "first",
+                None,
+                Confidence::Low,
+            )]
+        });
+        assert_eq!(kept(&binary), "first");
+
+        let clone = binary.clone();
+        binary.patch_bytes(0, b"other").expect("patch in range");
+        assert_eq!(kept(&binary), "rescanned");
+        assert_eq!(kept(&clone), "first", "the unpatched clone keeps its own");
     }
 
     fn literal_database(values: &[&str]) -> SignatureDatabase {
