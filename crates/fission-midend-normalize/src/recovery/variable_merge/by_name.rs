@@ -182,9 +182,21 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
     // then changed and the other side is read, the names carry distinct live
     // values and must not be globally renamed into one storage identity.
     copy_merge_blocked_pairs.extend(collect_copy_merge_conflicts(&func.body, &direct_copies));
+    copy_merge_blocked_pairs.extend(super::interference::collect_interfering_pairs(
+        &func.body,
+        &direct_copies,
+        &func.locals,
+    ));
+    let declared: HashSet<String> = func
+        .locals
+        .iter()
+        .filter(|binding| binding.initializer.is_some())
+        .map(|binding| binding.name.clone())
+        .collect();
     let copy_aliases = transitive_copy_aliases(
         &direct_copies,
         &local_names,
+        &declared,
         &copy_merge_barriers,
         &copy_merge_blocked_pairs,
     );
