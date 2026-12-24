@@ -1,3 +1,12 @@
 macro conditionalAssign(dest, cond, trueVal, falseVal) {
     dest = zext(cond) * trueVal | zext(!cond) * falseVal;	
 }
+
+# One element of an EVEX memory destination under an opmask: stored only when its mask bit is
+# set, so that a disabled element is neither read nor written and cannot fault (Intel SDM
+# Vol. 1, 15.6.1).
+macro maskedStore(cond, ptr, value) {
+    if (!cond) goto <disabled>;
+    *ptr = value;
+    <disabled>
+}

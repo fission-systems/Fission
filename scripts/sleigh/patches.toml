@@ -291,3 +291,8 @@ args = ["x86"]
 id = "x86_xop"
 form = "in-place"
 args = ["x86"]
+
+[[patch]]
+id = "x86_evex_masked_stores"
+form = "in-place"
+args = ["x86"]

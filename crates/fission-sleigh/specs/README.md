@@ -163,6 +163,7 @@ and logged here.
 | 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
+| 2026-12-25 | `x86/x86`, `x86/x86-64` | EVEX memory destinations under an opmask store the enabled elements only, and the register forms and compressed displacements of those families that were wrong (`scripts/sleigh/apply_x86_evex_masked_stores.py`); control: unchanged source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_evex_masked_stores.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -551,6 +552,21 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `x86/avx512.sinc`, `x86/avx512_manual.sinc`, `x86/macros.sinc` (and the compiled `x86.sla`,
+  `x86-64.sla`): EVEX memory destinations under an opmask write the enabled elements only (SDM
+  Vol. 1, 15.6.1). Upstream stored every element of `VMOVDQ{A,U}*`, `VMOVS{D,H}`,
+  `VPCOMPRESS*` and `VPMOVUSQD` destinations (or a userop's result, or what memory held), and
+  merged the others by reading and rewriting the whole destination. Each of the 120
+  constructors with an opmask and a memory destination is split: with `k0` it is what it was
+  (except `VMOVSD`, `VPMOVUSQD m64` and `VPMOVQD xmm`, which were wrong), with a mask it is
+  one `maskedStore` per element, so a disabled element is neither read nor written. Both memory
+  forms say `mod!=3`, because the split makes them overlap the register form of the opcode
+  otherwise. The same script corrects the compressed displacements of `VPCOMPRESSB/W`,
+  `VMOVSH` and `VEXTRACT*32X4/32X8/64X4`, and the register forms of these families that ignored
+  the mask, decoded ZMM as XMM or wrote the wrong register or width. Truncations, compresses
+  into registers, extracts and `VCVTPS2PH` still take their value from the userop. No AVX-512
+  hardware was available: the evidence is the SDM and the emulator tests `evex_masked_store`.
+  Re-apply with `scripts/sleigh/apply_x86_evex_masked_stores.py`.
 - `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
   compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
   logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)

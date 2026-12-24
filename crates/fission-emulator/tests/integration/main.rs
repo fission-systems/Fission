@@ -38,6 +38,7 @@ mod diag_sections;
 mod direct_memory_observation;
 mod elf32_dyn;
 mod emulated_unpack;
+mod evex_masked_store;
 mod float_varnodes;
 mod formal_pcode;
 mod formal_pcode_paths;
