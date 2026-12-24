@@ -152,10 +152,12 @@ CLI_SMOKE = (
 )
 WASM = (".github/workflows/ci.yml", ".github/actions/setup-sccache/")
 # What the Sentry telemetry tests depend on: the telemetry module, every file
-# with `cfg(feature = "sentry")` (test_change_plan.py finds them), the manifests
+# with `cfg(feature = "sentry")` (test_gate_inputs.py finds them), the manifests
 # and lock that pick the Sentry SDK, the fission-core logging hook the module
-# installs, and the suite's own command. CI Heavy runs them nightly.
+# installs, the compiler flags in .cargo/ (the tests assert source locations),
+# and the suite's own command. CI Heavy runs them nightly.
 SENTRY = tuple(sorted(SHARED)) + (
+    ".cargo/",
     "crates/fission-cli/Cargo.toml", "crates/fission-cli/src/telemetry",
     "crates/fission-cli/src/lib.rs", "crates/fission-cli/src/bin/fission_cli.rs",
     "crates/fission-cli/src/cli/contract/capabilities.rs",

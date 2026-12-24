@@ -1,7 +1,6 @@
 """Registry coverage, selector parity and workflow contract regression tests."""
 
 import re
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -99,28 +98,6 @@ class GateRegistryTests(unittest.TestCase):
                 workflow,
             )
 
-    def test_fission_cli_defaults_enable_what_its_selection_replaces(self):
-        # `unless_package` and `covered_by` rest on this: with fission-cli in a
-        # command, Cargo builds these features anyway.
-        manifest = tomllib.loads((REPO / "crates/fission-cli/Cargo.toml").read_text())
-        enabled, pending = set(), ["default"]
-        while pending:
-            feature = pending.pop()
-            if feature not in enabled:
-                enabled.add(feature)
-                pending += manifest["features"].get(feature, [])
-        self.assertLessEqual({"debugger", "dep:fission-dynamic", "fission-script/emulator"}, enabled)
-        self.assertIn("interactive_runtime", manifest["dependencies"]["fission-dynamic"]["features"])
-        self.assertEqual({gate.flag for gate in GATES if gate.unless_package == "fission-cli"},
-                         {"run_interactive_runtime_tests", "run_script_emulator_tests"})
-        # The debugger job asks for nothing more than that.
-        workflow = (REPO / ".github/workflows/ci.yml").read_text()
-        job = workflow.split("\n  test-linux-debugger:\n", 1)[1].split("\n  cli-smoke-linux:\n", 1)[0]
-        covered = next(gate.covered_by for gate in GATES if gate.flag == "run_debugger_tests")
-        self.assertIn('crates: "fission-dynamic,fission-cli"', job)
-        self.assertEqual(set(covered), {"fission-dynamic", "fission-cli"})
-        self.assertIn('features: "fission-dynamic/interactive_runtime,fission-cli/debugger"', job)
-
     def test_explanation_combines_path_and_reverse_dependency_impact(self):
         result = explain(["crates/leaf/src/lib.rs"], "merge_group", METADATA, ROOT)
         self.assertEqual(result["kind"], "selection_only")
@@ -173,6 +150,30 @@ class GateRegistryTests(unittest.TestCase):
                 _, facts = classify_facts([path], "pull_request")
                 jobs = resolve(facts, set())["required_jobs"]
                 self.assertIn("release-cli", jobs)
+
+    def test_every_change_checks_the_gate_lists_against_the_crates(self):
+        # A Rust-only change does not run Script Checks, so the guards in
+        # test_gate_inputs.py run in the job every change runs, unconditionally.
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  changes:\n", 1)[1].split("\n  debug-cli:\n", 1)[0]
+        steps = [step for step in job.split("\n      - ")
+                 if "run: python3 scripts/ci/test_gate_inputs.py\n" in step]
+        self.assertEqual(len(steps), 1, job)
+        self.assertNotRegex(steps[0], r"(?m)^        if:")
+
+    def test_ci_passes_every_subcheck_of_the_test_job_to_it(self):
+        # An input that is not passed defaults to false: the suite never runs
+        # and the job stays green.
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        outputs = workflow.split("\n  changes:\n", 1)[1].split("    steps:\n", 1)[0]
+        job = workflow.split("\n  test-linux:\n", 1)[1].split("\n  test-linux-debugger:\n", 1)[0]
+        subchecks = [gate for gate in GATES if gate.parent == "run_tests"]
+        self.assertGreaterEqual(len(subchecks), 5)
+        for gate in subchecks:
+            step = "impact" if gate.package else "filter"
+            self.assertIn(f"      {gate.flag}: ${{{{ steps.{step}.outputs.{gate.flag} }}}}\n", outputs)
+            self.assertIn(
+                f"      {gate.flag}: ${{{{ needs.changes.outputs.{gate.flag} == 'true' }}}}\n", job)
 
     def test_simple_summary_contract_matches_registry(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()

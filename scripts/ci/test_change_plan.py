@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from change_plan import CLI_SMOKE, SENTRY, SHARED, TEST_LANE, WASM, event_paths, plan
+from change_plan import CLI_SMOKE, TEST_LANE, WASM, event_paths, plan
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -334,7 +334,8 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_sentry_selected_for_telemetry_not_for_other_cli_source(self):
         for path in ("crates/fission-cli/src/telemetry.rs", "crates/fission-core/src/core/logging.rs",
-                     "crates/fission-cli/Cargo.toml", "Cargo.lock", "scripts/ci/feature_suite.sh"):
+                     "crates/fission-cli/Cargo.toml", "Cargo.lock", ".cargo/config.toml",
+                     "scripts/ci/feature_suite.sh"):
             for event in ("pull_request", "merge_group", "push"):
                 jobs = plan([path], event)[1]
                 self.assertTrue(jobs["run_sentry_tests"] and jobs["run_tests"], (path, event))
@@ -344,17 +345,6 @@ class ChangePlanTests(unittest.TestCase):
         # A manual run asks for every suite, and so for the job it runs in.
         jobs = plan(["docs/CLI.md"], "workflow_dispatch")[1]
         self.assertTrue(jobs["run_sentry_tests"] and jobs["run_tests"])
-
-    def test_every_sentry_cfg_file_is_a_sentry_input(self):
-        files = [*ROOT.glob("crates/**/*.rs"), *ROOT.glob("crates/**/Cargo.toml"), ROOT / "Cargo.toml"]
-        self.assertGreater(len(files), 500)
-        found = sorted(f.relative_to(ROOT).as_posix() for f in files
-                       if 'feature = "sentry"' in f.read_text(errors="replace"))
-        self.assertIn("crates/fission-cli/src/lib.rs", found)
-        self.assertEqual([path for path in found if not path.startswith(SENTRY)], [])
-        # An entry that matches nothing is a renamed file nobody noticed.
-        for prefix in set(SENTRY) - SHARED:
-            self.assertTrue(list(ROOT.glob(prefix + "*")), prefix)
 
     def test_stacked_pr_merge_group_and_rename_use_event_shas(self):
         with tempfile.TemporaryDirectory() as temp:

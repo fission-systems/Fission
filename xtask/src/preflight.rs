@@ -425,7 +425,7 @@ impl Check {
 
 /// The checks CI runs on every change, before it classifies the paths: no
 /// job flag selects them.
-fn layout_checks() -> Vec<Check> {
+fn every_change_checks() -> Vec<Check> {
     let mut checks = Vec::new();
     const LAYOUT_STEP: &str = "Repository layout (ADR 0032)";
     for (name, args, other) in [
@@ -444,6 +444,14 @@ fn layout_checks() -> Vec<Check> {
         check.ci[0].setup = vec![other];
         checks.push(check);
     }
+    checks.push(
+        Check::new(
+            "gate-inputs",
+            "python3",
+            &["scripts/ci/test_gate_inputs.py"],
+        )
+        .in_ci(CI_WORKFLOW, "Gate lists match the crate sources"),
+    );
     checks
 }
 
@@ -528,7 +536,7 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
     let mut checks = Vec::new();
     let crates = selection.crates.join(",");
 
-    checks.extend(layout_checks());
+    checks.extend(every_change_checks());
 
     if selection.job("run_lint") {
         checks.push(
@@ -1587,6 +1595,7 @@ mod tests {
             vec![
                 "repo-layout-self-test",
                 "repo-layout",
+                "gate-inputs",
                 "fmt",
                 "benchmark-fixture-refs",
                 "clippy",
@@ -1666,7 +1675,7 @@ mod tests {
                 &selection(&[], &[], &[]),
                 "x"
             )),
-            vec!["repo-layout-self-test", "repo-layout"]
+            vec!["repo-layout-self-test", "repo-layout", "gate-inputs"]
         );
         // Positive control: the same call with the scripts flags set.
         let checks = plan(
@@ -2043,7 +2052,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 26, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 27, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

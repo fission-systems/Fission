@@ -1,7 +1,6 @@
 import contextlib
 import io
 import json
-import os
 import re
 import unittest
 from pathlib import Path
@@ -185,28 +184,6 @@ class RootFileSelectionTests(unittest.TestCase):
                 self.assertTrue(plan([path], "pull_request")[1]["run_tests"])
         # A mapped crate that is gone must not turn into an empty selection.
         self.assertEqual(affected_packages(["NOTICE"], METADATA, ROOT), {p["name"] for p in METADATA["packages"]})
-
-    def test_every_compiled_in_file_outside_crates_selects_its_reader(self):
-        # What the tables rest on: `include_str!` and `include_bytes!` are how
-        # a crate compiles a file in. Markdown is documentation to the gates.
-        reach = re.compile(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"')
-        metadata = {"packages": [
-            {"name": f.parent.name, "manifest_path": str(f), "dependencies": []}
-            for f in [*REPO.glob("crates/*/Cargo.toml"), REPO / "xtask/Cargo.toml"]
-        ]}
-        found = set()
-        for source in [*REPO.glob("crates/*/**/*.rs"), *REPO.glob("xtask/**/*.rs")]:
-            owner = source.relative_to(REPO).parts
-            owner = owner[1] if owner[0] == "crates" else owner[0]
-            for target in reach.findall(source.read_text(errors="replace")):
-                path = Path(os.path.normpath(source.parent / target))
-                path = path.relative_to(REPO).as_posix()
-                if not path.startswith("crates/") and not path.endswith(".md"):
-                    found.add((path, owner))
-        self.assertIn(("NOTICE", "fission-cli"), found)
-        self.assertIn(("fission.toml", "fission-core"), found)
-        for path, owner in sorted(found):
-            self.assertIn(owner, affected_packages([path], metadata, REPO), path)
 
     def test_macos_tests_run_on_push_only_for_their_packages(self):
         workflow_text = workflow("ci.yml")

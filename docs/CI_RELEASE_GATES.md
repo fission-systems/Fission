@@ -64,10 +64,18 @@ A file outside `crates/` selects the crate that reads it (`COMPILED_IN` and
 `TEST_INPUTS` in `scripts/ci/change_plan.py`): `NOTICE`, `LICENSE` and
 `docs/schemas/` are compiled into `fission-cli`, `fission.toml` into
 `fission-core`, and `fission-cli`'s tests read `.claude-plugin/` and
-`packaging/claude-plugin/`. The root files and packaging that no build or test
-reads (`NOT_BUILD`, for example `flake.nix`, `orca.yaml`, `glama.json` and
-`packaging/nix/`) select no crate. Any other unlisted file still selects the
-whole workspace.
+`packaging/claude-plugin/`. Markdown is the exception: it counts as
+documentation and selects no crate, including the README editions and `docs/`
+pages that a `fission-cli` test compiles in to check their commands. The root
+files and packaging that no build or test reads (`NOT_BUILD`, for example
+`flake.nix`, `orca.yaml`, `glama.json` and `packaging/nix/`) select no crate.
+Any other unlisted file still selects the whole workspace.
+
+These skips and mappings depend on what the crates say: `fission-cli`'s default
+features, the files with `cfg(feature = "sentry")`, and the repository files a
+source compiles in or names. `scripts/ci/test_gate_inputs.py` checks them on
+every change in the `Detect changes` job, because a Rust-only change does not
+run Script Checks.
 
 A push to `main` runs the macOS tests only when one of the four packages they
 test (`run_macos_test` in `scripts/ci/gate_registry.py`) is affected.
@@ -121,12 +129,14 @@ never a Rust dependency.
 For decompiler PRs the report-only base-vs-head job also runs the base and
 head CLIs over the same fixtures and lists per-function category changes
 (`verify_gate.py delta`), including changes among baselined functions.
-A change to a file the package build reads rehearses all five targets on PRs
+A change to what drives the package build rehearses all five targets on PRs
 and merge candidates: `cd.yml`, the action, fixture and scripts it uses,
 `install.sh` and `packaging/container/` (`RELEASE` in
 `scripts/ci/change_plan.py`, which `test_change_plan.py` checks against
 `cd.yml`). The release tag and downstream workflows, `packaging/nix/` and
-`packaging/claude-plugin/` are not read by it and do not.
+`packaging/claude-plugin/` are not read by it and do not. Neither do the files
+it only packs or resizes (`LICENSE`, `NOTICE`, `README.md`, `THIRD_PARTY.md`
+and `docs/assets/branding/icon.png`).
 
 Operator rollout:
 

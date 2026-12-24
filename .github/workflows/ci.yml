@@ -99,6 +99,12 @@ jobs:
       - name: CI hygiene (workflow concurrency, dependabot coverage)
         run: python3 scripts/check/ci_hygiene.py
 
+      # Also always on: the skips and file mappings in scripts/ci rest on what
+      # crate sources and manifests say, and a Rust change that breaks one does
+      # not run Script Checks.
+      - name: Gate lists match the crate sources
+        run: python3 scripts/ci/test_gate_inputs.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
