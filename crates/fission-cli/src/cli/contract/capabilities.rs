@@ -237,12 +237,6 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
-        name: "fid",
-        category: "resources",
-        effects: &["read", "write"],
-        feature_gate: None,
-    },
-    CommandSemantics {
         name: "types",
         category: "knowledge",
         effects: &["read"],
@@ -388,7 +382,6 @@ fn resource_status_json() -> Value {
             json!({
                 "path": sig.path,
                 "exists": sig.exists,
-                "fid_databases": sig.fid_databases,
                 "flirt_signatures": sig.flirt_signatures,
             })
         })
@@ -404,8 +397,6 @@ fn resource_status_json() -> Value {
         "signatures_base": res.signatures_base,
         "required_resources": snap.required_resources,
         "availability": {
-            "fid": res.fid_present,
-            "fidb_java": res.fidb_java_present,
             "die_corpus": res.die_corpus_present,
             "die_pe_json": res.die_pe_json_present,
             "patterns": res.patterns_present,

@@ -91,10 +91,9 @@ fn api_prints_a_known_prototype_and_refuses_an_unknown_one() {
     assert!(!run(&["api", "definitely_not_an_api_name"]).status.success());
 }
 
-/// A function that hashes but matches nothing reports its hashes, so the
-/// miss can be looked into.
+/// A function nothing matches is reported as a miss, not left out.
 #[test]
-fn identify_without_a_match_reports_the_hashes() {
+fn identify_without_a_match_says_so() {
     let body = json(&[
         "identify",
         "crates/fission-dir/fixtures/ground_truth_fixture.elf",
@@ -103,12 +102,9 @@ fn identify_without_a_match_reports_the_hashes() {
         "--json",
         "--no-db",
     ]);
-    assert_eq!(body["matched"], false);
-    assert!(
-        body["full_hash"].as_str().unwrap().starts_with("0x"),
-        "{body}"
-    );
-    assert!(body["code_unit_count"].as_u64().unwrap() > 0, "{body}");
+    assert_eq!(body["address"], "0x201510", "{body}");
+    assert_eq!(body["functiondb_matched"], false, "{body}");
+    assert_eq!(body["functiondb_matches"], serde_json::json!([]), "{body}");
 }
 
 #[test]

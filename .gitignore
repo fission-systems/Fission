@@ -181,9 +181,9 @@ cargo-flamegraph.trace/
 # missing signatures/die entirely, while its inventory reported 3,468 because it
 # counted the machine that built it rather than the archive it produced.
 #
-# What is versioned is what the runtime reads. Packer inputs are not: 449M of
-# `.fidbf`, `.gdt` and JSON that only `scripts/` and `bin/pack_fid` open, and
-# whose packed output is committed beside the code that reads it.
+# What is versioned is what the runtime reads. Packer inputs are not: `.gdt`,
+# JSON and other sources that only the packers open, and whose packed output is
+# committed beside the code that reads it.
 /utils/source/
 
 # Scratch and temp files

@@ -1,6 +1,6 @@
 # `crates/fission-signatures/data`
 
-Canonical WinAPI/type/FID/signature **data files** live under [`utils/signatures/`](../../../utils/signatures/). This crate owns **loaders, parsers, providers, and matchers** only.
+Canonical WinAPI/type/signature **data files** live under [`utils/signatures/`](../../../utils/signatures/). This crate owns **loaders, parsers, providers, and matchers** only.
 
 Do **not** add new imported/generated corpora under legacy subtrees:
 

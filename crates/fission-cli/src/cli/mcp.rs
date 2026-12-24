@@ -36,7 +36,7 @@ Start with list_functions, then decompile by address or name, and follow callers
 The C is an estimate: confirm an answer-critical branch, width or loop bound with verify or the disassembly before relying on it. \
 Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query and evidence_explain read; \
 call, sandbox and fuzz run guest code ONLY inside Fission's emulator, never natively, under an instruction budget; patch writes a new file and never overwrites one. \
-`fission_cli skill` prints the full guide, including the commands that are not tools (debug, script, db and fid writes).";
+`fission_cli skill` prints the full guide, including the commands that are not tools (debug, script and db writes).";
 
 /// [`INSTRUCTIONS`] for `mcp --tools static`: it names only the tools that
 /// server offers.

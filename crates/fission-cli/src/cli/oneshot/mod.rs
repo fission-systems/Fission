@@ -16,7 +16,6 @@ mod debug_session;
 mod disasm;
 pub mod embed;
 mod evidence;
-mod fid;
 mod function_select;
 mod functions;
 mod fuzz;
@@ -282,7 +281,6 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
-        ParsedInvocation::Fid(args) => fid::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),

@@ -84,7 +84,7 @@ impl SignatureDatabase {
 
     /// Try to match a function's bytes with call graph relation validation
     ///
-    /// This provides Ghidra FID-style matching by:
+    /// This matches in three steps:
     /// 1. First matching byte patterns
     /// 2. Then validating call graph relations if signature has constraints
     /// 3. Rejecting matches that don't pass relation checks (if force_relation is set)

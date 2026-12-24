@@ -64,7 +64,6 @@ pub use fission_midend_structuring as midend_structuring;
 pub mod context;
 pub mod disasm;
 pub mod facts;
-pub mod fid;
 pub mod functiondb;
 pub mod knowledge;
 pub mod orchestration;

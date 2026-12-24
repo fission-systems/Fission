@@ -114,7 +114,7 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
         "success_first_lift"
             | "success_thumb_preferred_entry_hint"
             | "success_after_forced_low_bit_code_mode_retry"
-            | "success_cached_fid_decode"
+            | "success_cached_decode"
     ) || diag
         .stop_reason
         .starts_with("success_after_sibling_language_retry:");

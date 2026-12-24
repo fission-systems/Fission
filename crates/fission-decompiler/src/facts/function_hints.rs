@@ -65,7 +65,6 @@ fn typedb_function_hints(
     if !matches!(
         fact.provenance,
         FactProvenance::StrongFunctionDb
-            | FactProvenance::StrongFid
             | FactProvenance::BinarySymbol
             | FactProvenance::ImportExport
             | FactProvenance::PdbMetadata

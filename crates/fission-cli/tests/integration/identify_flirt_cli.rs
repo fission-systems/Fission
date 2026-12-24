@@ -1,9 +1,9 @@
 //! `identify` and IDA FLIRT `.sig` files (ADR 0033).
 //!
-//! `identify` reports what the FID databases name. A `.sig` file the user
+//! `identify` reports what the FunctionDB tables name. A `.sig` file the user
 //! supplies with `--signature-path` adds a separate `flirt` block that says
 //! what FLIRT would name, for the functions nothing else has named. Without a
-//! `.sig` file the output keeps its earlier shape.
+//! `.sig` file there is no `flirt` block.
 //!
 //! The fixture is a stripped x86-64 ELF whose function at `0x201160` has only
 //! the loader's address-made name. The `.sig` is built here from the format
@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The 32 bytes of the function at `0x201160` in `fid_program_stripped.elf`.
+/// The 32 bytes of the function at `0x201160` in `static_program_stripped.elf`.
 const FUNCTION: [u8; 32] = [
     0x85, 0xff, 0x7e, 0x1c, 0x31, 0xc9, 0x31, 0xc0, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x89, 0xca, 0x0f, 0xaf, 0xd1, 0x31, 0xfa, 0x01, 0xd0, 0xff, 0xc1, 0x39, 0xcf, 0x75, 0xf1, 0xc3,
@@ -20,14 +20,14 @@ const FUNCTION: [u8; 32] = [
 
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-decompiler/fixtures/fid_program_stripped.elf")
+        .join("../fission-decompiler/fixtures/static_program_stripped.elf")
         .to_string_lossy()
         .into_owned()
 }
 
 /// A version-9 x86 `.sig` with one module: `FUNCTION` as the prefix pattern,
 /// no CRC, length 32, public name `name`.
-fn sig_file(library: &str, name: &str) -> Vec<u8> {
+pub(crate) fn sig_file(library: &str, name: &str) -> Vec<u8> {
     let mut out = b"IDASGN".to_vec();
     out.extend([9, 0]); // version, arch: x86 family
     out.extend(7u32.to_le_bytes()); // file types
@@ -117,8 +117,8 @@ fn a_sig_file_names_an_unnamed_function_in_a_flirt_block() {
     assert_eq!(row["library"], "idtest");
     assert_eq!(row["module_length"], 32);
     assert_eq!(row["module_offset"], 0);
-    // FLIRT is its own block: the FID counters keep meaning FID.
-    assert_eq!(whole["functions_matched"], 0, "{whole}");
+    // FLIRT is its own block: the FunctionDB counters keep meaning FunctionDB.
+    assert_eq!(whole["functiondb_matched"], 0, "{whole}");
 
     let one = json(&run(
         &["identify", &fixture, "--function", "0x201160", "--json"],
@@ -127,8 +127,8 @@ fn a_sig_file_names_an_unnamed_function_in_a_flirt_block() {
     assert_eq!(one["flirt"]["matched"], true, "{one}");
     assert_eq!(one["flirt"]["name"], "_flirt_loop");
     assert_eq!(
-        one["matched"], false,
-        "FID still reports its own answer: {one}"
+        one["functiondb_matched"], false,
+        "FunctionDB still reports its own answer: {one}"
     );
 
     // A function the module does not describe has none.
@@ -148,46 +148,10 @@ fn a_sig_file_names_an_unnamed_function_in_a_flirt_block() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The `.sig` search is not an FID one: with no FID database to find (a fresh
-/// `HOME` and an empty resource root, so nothing installed is picked up) the
-/// warning stays, and says the FLIRT files were searched separately.
-#[test]
-fn a_sig_search_does_not_silence_the_missing_fid_database_warning() {
-    let dir = signature_dir("warning", &sig_file("idtest", "_flirt_loop"));
-    let home = fission_util::tempdir::tempdir().expect("temp home");
-    let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
-        .arg("--signature-path")
-        .arg(&dir)
-        .args(["--no-db", "--resource-root"])
-        .arg(home.path())
-        .args(["identify", &fixture(), "--json"])
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env("XDG_DATA_HOME", home.path().join("data"))
-        .env("XDG_CACHE_HOME", home.path().join("cache"))
-        .env_remove("FISSION_CONTRACT")
-        .env_remove("FISSION_RESOURCE_ROOT")
-        .env_remove("FISSION_ROOT")
-        .env_remove("FISSION_GHIDRA_DATA_DIR")
-        .env_remove("FISSION_SIGNATURE_PATH")
-        .env("FISSION_BENCHMARK_NO_CACHE", "1")
-        .output()
-        .expect("run fission_cli");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("no usable FID database was found"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("searched separately"), "{stderr}");
-    let whole = json(&output);
-    assert_eq!(whole["flirt"]["signature_files"], 1, "{whole}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn an_unreadable_sig_file_does_not_claim_a_flirt_search() {
     // An unreadable `.sig` is skipped, so nothing was searched by FLIRT either:
-    // the output keeps its earlier shape instead of claiming a search.
+    // the output has no `flirt` block instead of claiming a search.
     let dir = signature_dir("unreadable", b"not a signature file");
     let whole = json(&run(&["identify", &fixture(), "--json"], Some(&dir)));
     assert!(whole.get("flirt").is_none(), "{whole}");

@@ -137,8 +137,8 @@ fn command_name(child_args: &[OsString]) -> String {
 }
 
 /// Help anywhere, or the program version. `--version` names the program's
-/// version only before the subcommand: after it, `fid build --version 2.41`
-/// is that command's own value flag and must run under the supervisor.
+/// version only before the subcommand: after it, it belongs to that command
+/// and must run under the supervisor.
 fn wants_help(child_args: &[OsString]) -> bool {
     let mut before_command = true;
     child_args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
@@ -795,13 +795,9 @@ mod tests {
         assert!(wants_help(&os(&["-V"])));
         assert!(wants_help(&os(&["decomp", "--help"])));
         assert!(!wants_help(&os(&[
-            "fid",
-            "build",
-            "a.a",
-            "-o",
-            "out",
+            "decomp",
+            "a.exe",
             "--version",
-            "2.41",
             "--json"
         ])));
     }

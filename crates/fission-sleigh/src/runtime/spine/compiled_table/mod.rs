@@ -25,15 +25,12 @@ use crate::runtime::{
 };
 
 mod binding_address_use;
-mod fid_bindings;
-mod root_bindings;
-pub(crate) use fid_bindings::FrontendScope as FidBindingScope;
 mod constructor_trace;
+mod root_bindings;
 pub(crate) use constructor_trace::{constructor_trace, leaf_patterns, ConstructorIndex};
 mod context;
 mod display;
 mod feature_audit;
-pub(crate) mod fid_hash;
 mod handles;
 mod runtime_index;
 mod selection;
@@ -266,8 +263,10 @@ pub(crate) fn decode_instruction_and_lift_in_window_tracked<'a>(
 }
 
 /// Complete a binding from `decode_instruction_raw_state` for the same compiled
-/// frontend, bytes, address and default context. Keep the ordinary lift's commit,
-/// length and display validation: emitting p-code alone is not a successful decode.
+/// frontend, bytes, address and default context. Keeps the ordinary lift's
+/// commit, length and display validation: emitting p-code alone is not a
+/// successful decode. Tests use it as the reference that shares no binding.
+#[cfg(test)]
 fn lift_existing_bound_instruction_with_details(
     compiled: &CompiledFrontend,
     bytes: &[u8],
@@ -317,8 +316,8 @@ fn lift_existing_bound_instruction_with_details(
 ///
 /// Mirrors the candidate-selection + `bind_instruction` steps of
 /// `decode_instruction_and_lift_with_context_override` but skips p-code
-/// emission -- callers that need the raw tree (e.g. `instruction_pattern_mask`
-/// for FID hashing) don't need a successful lift, only a successful bind.
+/// emission -- callers that need the raw tree (e.g. `constructor_trace`)
+/// don't need a successful lift, only a successful bind.
 pub(crate) fn decode_instruction_raw_state(
     compiled: &CompiledFrontend,
     bytes: &[u8],
@@ -352,118 +351,6 @@ pub(crate) fn decode_instruction_raw_state(
         }
         .into()
     }))
-}
-
-/// Compute the FID-style "instruction mask" for a decoded instruction: 0xFF
-/// on bytes (bits, but SLEIGH pattern blocks are byte-granular in practice)
-/// that constructor pattern matching actually constrained to select this
-/// specific decode -- opcode/discriminating bytes -- and 0x00 on bytes that
-/// are pure operand-field data never checked during constructor selection.
-///
-/// Mirrors Ghidra's `InstructionPrototype.getInstructionMask()` (consumed by
-/// `MessageDigestFidHasher.hash()` to mask operand bytes out of the FID
-/// "full hash"): the union, across every constructor in the decode tree
-/// (root plus every operand that resolved through a subtable), of that
-/// constructor's *instruction*-relative `CompiledPatternBlock` -- never the
-/// context-register pattern, which FID's instruction mask excludes.
-///
-/// `length` is the decoded instruction's total byte length (`state.length`
-/// on the root node); the returned `Vec<u8>` has exactly that many entries.
-pub(crate) fn instruction_pattern_mask(root: &RuntimeConstructState, length: usize) -> Vec<u8> {
-    let mut mask = vec![0u8; length];
-    accumulate_pattern_mask(root, &mut mask);
-    mask
-}
-
-fn accumulate_pattern_mask(state: &RuntimeConstructState, mask: &mut [u8]) {
-    if let Some(pattern) = state
-        .match_trace
-        .as_ref()
-        .and_then(|trace| trace.matched_leaf_pattern.as_ref())
-    {
-        apply_disjoint_pattern_mask(pattern, state.absolute_offset, mask);
-    }
-    // "Replaces current" wrapper constructors (e.g. an x86 legacy prefix
-    // byte) that this state discarded on the way here -- see
-    // `replaced_wrapper_patterns`'s doc comment. Without this, any
-    // prefix-byte-consuming instruction's mask would be missing exactly
-    // that byte's pattern bits.
-    for (wrapper_offset, pattern) in &state.replaced_wrapper_patterns {
-        apply_disjoint_pattern_mask(pattern, *wrapper_offset, mask);
-    }
-    for handle in &state.handles {
-        if let Some(sub) = &handle.subtable_state {
-            accumulate_pattern_mask(sub, mask);
-        }
-    }
-}
-
-fn apply_disjoint_pattern_mask(
-    pattern: &CompiledDisjointPattern,
-    base_offset: usize,
-    mask: &mut [u8],
-) {
-    match pattern {
-        CompiledDisjointPattern::Instruction(block) => {
-            apply_pattern_block_mask(block, base_offset, mask)
-        }
-        // FID's instruction mask is instruction-bytes only -- a context
-        // register pattern (e.g. an addressing-mode bit set by a prior
-        // instruction) never lives in these bytes at all.
-        CompiledDisjointPattern::Context(_) => {}
-        CompiledDisjointPattern::Combine { instruction, .. } => {
-            apply_pattern_block_mask(instruction, base_offset, mask)
-        }
-        CompiledDisjointPattern::Or(patterns) => {
-            // A constructor's own pattern statement can itself be an OR of
-            // several alternatives (`pattern: cond1 | cond2`); only one
-            // alternative is actually why *this* decode matched, but that
-            // information doesn't survive into `matched_leaf_pattern`.
-            // Intersect (AND) every alternative's mask instead of unioning:
-            // a bit only safely counts as "this constructor's opcode
-            // identity" if *every* alternative pattern also constrains it,
-            // otherwise this errs toward under-masking (a missed hash match)
-            // rather than over-masking (a wrong one).
-            let Some((first, rest)) = patterns.split_first() else {
-                return;
-            };
-            let mut branch_mask = vec![0u8; mask.len()];
-            apply_disjoint_pattern_mask(first, base_offset, &mut branch_mask);
-            for alt in rest {
-                let mut alt_mask = vec![0u8; mask.len()];
-                apply_disjoint_pattern_mask(alt, base_offset, &mut alt_mask);
-                for (b, a) in branch_mask.iter_mut().zip(alt_mask.iter()) {
-                    *b &= a;
-                }
-            }
-            for (m, b) in mask.iter_mut().zip(branch_mask.iter()) {
-                *m |= b;
-            }
-        }
-    }
-}
-
-fn apply_pattern_block_mask(block: &CompiledPatternBlock, base_offset: usize, mask: &mut [u8]) {
-    if block.nonzero_size <= 0 {
-        return;
-    }
-    let Ok(block_offset) = usize::try_from(block.offset.max(0)) else {
-        return;
-    };
-    for (word_index, &mask_word) in block.mask_words.iter().enumerate() {
-        let word_byte_offset = block_offset + word_index * 4;
-        for (byte_index, &byte_mask) in mask_word.to_be_bytes().iter().enumerate() {
-            let Some(abs) = base_offset
-                .checked_add(word_byte_offset)
-                .and_then(|v| v.checked_add(byte_index))
-            else {
-                continue;
-            };
-            if let Some(slot) = mask.get_mut(abs) {
-                *slot |= byte_mask;
-            }
-        }
-    }
 }
 
 pub(crate) fn decode_instruction_with_context(
@@ -507,12 +394,6 @@ pub(crate) fn decode_instruction(
 /// doing (and discarding) a full p-code lift per instruction. Mirrors
 /// Ghidra's own architecture: `PseudoDisassembler` deliberately never
 /// touches p-code, which Ghidra only generates on demand.
-///
-/// Reuses the same `decode_instruction_raw_state` bind-only primitive FID
-/// hashing already relies on (see its doc comment) -- that function already
-/// only gates on a successful `bind_instruction`, not p-code emission
-/// success, so this isn't a new leniency, just applying an existing,
-/// already-precedented decode path to a second caller.
 pub(crate) fn decode_instruction_no_pcode(
     compiled: &CompiledFrontend,
     bytes: &[u8],
@@ -957,4 +838,4 @@ fn decoded_instruction_from_state(
 }
 
 #[cfg(test)]
-mod fid_bound_state_tests;
+mod independent_bind_tests;

@@ -67,7 +67,6 @@ Candidates:
 | RegionProof | Evidence that a region can be safely promoted during structuring. |
 | NirBuildStats | Canonical NIR telemetry contract. |
 | FactStore | Aggregated facts and provenance consumed by decompilation contexts. |
-| FID | Function identification through signatures. |
 | LFS | Git Large File Storage. |
 | Taint | A label on data indicating it originated from a symbolic (untrusted) source. |
 | Shadow Memory | Parallel memory map tracking symbolic AST node IDs alongside concrete bytes. |

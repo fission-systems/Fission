@@ -42,8 +42,8 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         for p in &snap.signature_paths {
             let state = if p.exists { "exists" } else { "MISSING" };
             println!(
-                "  {} ({}, {} FID databases, {} FLIRT signature files)",
-                p.path, state, p.fid_databases, p.flirt_signatures
+                "  {} ({}, {} FLIRT signature files)",
+                p.path, state, p.flirt_signatures
             );
         }
     }
@@ -66,7 +66,6 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         "  win32_typeinfo: {:?} (present={})",
         res.win32_typeinfo_dir, res.win32_typeinfo_present
     );
-    println!("  fid_dir: {:?} (present={})", res.fid_dir, res.fid_present);
     println!(
         "  functions_dir: {:?} (present={})",
         res.functions_dir, res.functions_present
@@ -74,10 +73,6 @@ pub fn print_resources_status(json: bool) -> Result<()> {
     println!(
         "  types_dir: {:?} (present={})",
         res.types_dir, res.types_present
-    );
-    println!(
-        "  fidb_java_dir: {:?} (present={})",
-        res.fidb_java_dir, res.fidb_java_present
     );
     println!(
         "  die_dir: {:?} (die_corpus_present={})",

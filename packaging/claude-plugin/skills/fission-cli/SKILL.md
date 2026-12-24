@@ -12,7 +12,7 @@ more; `tools/list` has the full set), each returning the same `--contract v1`
 envelope. `call`, `sandbox` and `fuzz` run guest code only in the emulator, under an
 instruction budget. `fission_cli mcp --tools static` serves only the tools that
 inspect and decompile (no `verify`, `call`, `sandbox`, `fuzz` or `patch`). `debug`,
-`script`, `fid build` and the editing `db`/`evidence` commands are not
+`script` and the editing `db`/`evidence` commands are not
 tools. This guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to
@@ -246,10 +246,11 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 
 ## Name recovery and comparison
 
-- `identify` matches functions against bundled Ghidra FID databases. It helps on
+- `identify` matches functions against the bundle's FunctionDB tables and any
+  IDA FLIRT `.sig` files in a `--signature-path` directory. It helps on
   statically linked binaries; on dynamically linked ones there is little to match.
-  A miss on `--function` reports the function's hashes, or that it could not be
-  hashed.
+  No match can also mean there was no table to search: check
+  `functiondb_databases`.
 - `fission_cli api CreateFileW` prints a known API's prototype; add `--const`
   (`GENERIC_ACCESS:0x80000000`) for constant/enum decoding or `--struct`
   (`UNICODE_STRING`) for bundled Windows struct layouts; no binary needed.
@@ -268,7 +269,7 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 | Packed binary | Fission has no unpacker. Unpack with another tool first, then analyse the output. |
 | Missing signatures/detectors | `--resource-root DIR` or `FISSION_RESOURCE_ROOT`. |
 | PE imports shown as `DLL:Ordinal_N` | Put the exporting DLL (named as the import names it, any case) beside the PE or in a `--library-path DIR` (repeatable); the name then comes from that DLL's export table, and `info --imports --json` `origin` says which file. Without the DLL the ordinal stays an explicit unknown. |
-| Your own FID databases | `--signature-path DIR` (repeatable) or `FISSION_SIGNATURE_PATH`; searched after the bundle. A directory that does not exist is an error. `resources status` shows what was found. |
+| Your own FLIRT `.sig` files | `--signature-path DIR` (repeatable) or `FISSION_SIGNATURE_PATH`. A directory that does not exist is an error. `resources status` shows what was found. |
 
 ## Report honestly
 

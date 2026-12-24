@@ -257,9 +257,8 @@ fn c_main_runtime_hints(arity: usize) -> Option<NirFunctionHints> {
 /// records what it observes *during* a real decompile, so it requires the
 /// caller to have already been rendered earlier in the same session. Meant
 /// to run once during background discovery (mirrors the whole-binary,
-/// bounded-per-function decode shape already used by
-/// `ingest_signature_matches_with_databases` for FID matching, and by Phase
-/// A's no-return fixpoint), not per decompile request.
+/// bounded-per-function decode shape already used by Phase A's no-return
+/// fixpoint), not per decompile request.
 pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &mut FactStore) {
     use rayon::prelude::*;
 

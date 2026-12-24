@@ -2,7 +2,7 @@
 //!
 //! Contains fundamental utilities used across the entire codebase:
 //! - config: Centralized configuration management
-//! - path_config: Resource path resolution (FID, GDT, signatures)
+//! - path_config: Resource path resolution (GDT, signatures)
 //! - resources: `ResourceProvider` — single entry for runtime resource paths
 //! - evidence_policy: Central numeric thresholds for identity / packed-score evidence
 //! - constants: Magic bytes, offsets, and other constants
