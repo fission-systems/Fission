@@ -357,8 +357,11 @@ impl<'a> Walker<'a> {
         usable(&instruction, bytes).then_some(instruction)
     }
 
+    /// Whether `address` is a word of a literal pool. x86 has none, and what
+    /// its PC-relative operands name may be code.
     fn is_literal(&self, address: u64) -> bool {
-        self.cx.decodes.is_literal_word(address) || self.literals.contains(&address)
+        self.isa.literal_pools
+            && (self.cx.decodes.is_literal_word(address) || self.literals.contains(&address))
     }
 
     fn lift(&self, address: u64) -> Option<Vec<PcodeOp>> {
@@ -451,15 +454,17 @@ impl<'a> Walker<'a> {
     }
 
     /// Whether a path stopping short of `address` leaves nothing unexplained:
-    /// padding, another start, code the walk read, data or no instruction at
-    /// all is there.
+    /// another start, code the walk read, a literal, padding, zero fill or no
+    /// instruction at all is there.
     fn nothing_follows(&self, address: u64) -> bool {
         self.instructions.contains_key(&address)
             || self.wall_at(address).is_some()
-            || self.padding_length(address, self.isa.nops).is_some()
-            || self.is_zero(address)
             || self.is_literal(address)
-            || self.decode(address).is_none()
+            || self.padding_length(address, self.isa.nops).is_some()
+            // Zero all through: an instruction may begin with a zero byte.
+            || self.decode(address).is_none_or(|instruction| {
+                (address..address + u64::from(instruction.length)).all(|at| self.is_zero(at))
+            })
     }
 
     /// Whether only padding and zero bytes lie between `from` and a literal.

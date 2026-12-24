@@ -87,7 +87,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 |---|---|
 | no decode, rejected mnemonic, outside executable ranges | `DecodeFailure` |
 | trap (`ud0`, `ud1`, `ud2`, `udf`) | path ends, not a return. The trap flag wins over the decoded flow kind (SLEIGH spells `hlt` as a jump and `int3` as a return) |
-| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when the next instruction is padding, a wall or code another path reads, or there is none; else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`) |
+| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when the next instruction is padding (`nop`, `int3`, or one whose bytes are all zero), a wall, code another path reads or a literal (ISAs with literal pools), or there is none; else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`) |
 | return | path ends; `may_return` |
 | call to the next instruction | plain fall-through, not recorded |
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
@@ -106,7 +106,7 @@ A wall is a start other than the walk's own entry: a jump back to the entry is a
 
 Predication (ARM only) has two forms. A condition field: lift that one instruction with `DecodeCache::lift_one` and look for a branch to the next address. A Thumb IT block: after a mnemonic `it`, `itt`, `ite`, ..., the next (mnemonic length - 1) instructions are predicated.
 
-**End of a closed extent:** start with the block at `entry`; absorb the next block while the gap is filler (zero bytes, `nop`, `int3`, the assembler and MSVC no-op forms) or literal slots; append literal slots that follow (4-byte aligned, every word of a wider literal); never pass the next wall. If code the walk read still lies past that end and before the next wall, the extent is `Open(CodePastGap)`: a gap the walk cannot explain never shortens a function. Code past a wall (a cold fragment) does not count.
+**End of a closed extent:** start with the block at `entry`; absorb the next block while the gap is filler (zero bytes, `nop`, `int3`, the assembler and MSVC no-op forms) or literal slots; append literal slots that follow (4-byte aligned, every word of a wider literal); never pass the next wall. x86 has no literal pools: what its PC-relative operands name may be code. If code the walk read still lies past that end and before the next wall, the extent is `Open(CodePastGap)`: a gap the walk cannot explain never shortens a function. Code past a wall (a cold fragment) does not count.
 
 - [ ] **Step 1: Write the failing tests** in `extent_tests.rs`. Helper: `walk_of(code: &[(usize, &[u8])], firm: &[u64], inferred: &[u64]) -> Walk` places each slice at its offset in an x86-64 PE text filled with `0xCC` (start from `pe64_executable_shell`), takes `sleigh_runtime_discovery_lock`, sweeps with `scan_executable_sections`, walks offset 0; offsets and `end` are relative to the text start.
 

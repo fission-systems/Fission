@@ -638,6 +638,8 @@ fn a_trap_that_can_resume_closes_when_nothing_follows() {
     );
     let walk = walk_text(&i386_binary(vec![0xf4]), &[], &[], &[]);
     closes(walk, 1, "the end of the section");
+    let walk = walk_text(&aarch64_binary(&[0xd420_0000, 0]), &[], &[], &[]);
+    closes(walk, 4, "a zero word");
 }
 
 /// Code cannot fall into data: a call just before a literal pool did not
@@ -658,4 +660,41 @@ fn a_call_before_a_zero_padded_literal_pool_is_open() {
     ];
     let walk = walk_arm(&code, true, &[]);
     assert_eq!(walk.extent, Extent::Open(OpenReason::FallsIntoLiteralPool));
+}
+
+/// An instruction may begin with a zero byte: only one that is zero all
+/// through is fill.
+#[test]
+fn a_trap_before_an_instruction_starting_with_zero_is_open() {
+    // brk #0; mov w0, #0; ret
+    let binary = aarch64_binary(&[0xd420_0000, 0x5280_0000, 0xd65f_03c0]);
+    let walk = walk_text(&binary, &[], &[], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::TrapMayResume));
+}
+
+/// x86 has no literal pools, so the address an instruction takes may be a
+/// label the walk has not reached.
+#[test]
+fn a_trap_before_a_label_whose_address_is_taken_is_open() {
+    // lea rax, [rip+1]; int3; label: ret
+    let code: &[u8] = &[0x48, 0x8d, 0x05, 0x01, 0x00, 0x00, 0x00, 0xcc, 0xc3];
+    let walk = walk_of(&[(0, code)], &[], &[]);
+    assert_eq!(walk.extent, Extent::Open(OpenReason::TrapMayResume));
+}
+
+#[test]
+fn x86_bytes_an_instruction_points_at_do_not_bridge_a_gap() {
+    // lea rax, [rip+5]; jne +7; ret; nop; nop; <4 bytes the lea names>; ret
+    let walk = walk_of(
+        &[
+            (
+                0,
+                &[0x48, 0x8d, 0x05, 0x05, 0x00, 0x00, 0x00, 0x75, 0x07, 0xc3],
+            ),
+            (10, &[0x90, 0x90, 0x11, 0x11, 0x11, 0x11, 0xc3]),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(walk.extent, Extent::Open(OpenReason::CodePastGap));
 }
