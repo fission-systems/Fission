@@ -2,9 +2,9 @@
 //! functions it calls return. A walk that waits for its dispatches is made again
 //! with them resolved.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use fission_cspec::RegisterNamer;
 use rayon::prelude::*;
 
 use crate::analysis::jump_tables::{FunctionDispatches, resolve_function_dispatches};
@@ -40,49 +40,37 @@ pub(in super::super) fn compute_extents(
         })
         .map(|(&start, _)| start)
         .collect();
-    let max_bytes = |start: u64| {
-        first_after(cx.walls.firm, start).map_or(usize::MAX, |next| {
-            usize::try_from(next - start).unwrap_or(usize::MAX)
-        })
-    };
-    let no_return = verdicts.no_return();
-    let mut dispatches: BTreeMap<u64, FunctionDispatches> = awaiting
-        .par_iter()
-        .filter_map(|&start| {
-            let walk = &walks[&start];
-            let known = nearby_dispatches(cx, start, walk, no_return, max_bytes(start))?;
-            Some((start, known))
-        })
-        .collect();
-    // The rest take the whole function, lifted up to the next firm start.
-    let unread: Vec<u64> = awaiting
-        .iter()
-        .copied()
-        .filter(|start| !dispatches.contains_key(start))
-        .collect();
     if discovery_diag_enabled() {
         eprintln!(
-            "DISCOVERY_DIAG: extent_starts={} callees_asked={} dispatches_resolved={} lifted={}",
+            "DISCOVERY_DIAG: extent_starts={} callees_asked={} dispatches_resolved={}",
             walks.len(),
             verdicts.len(),
-            awaiting.len(),
-            unread.len()
+            awaiting.len()
         );
     }
     if awaiting.is_empty() {
         return walks;
     }
-    if !unread.is_empty() {
-        // The names the cspec and calling convention give the stack and frame
-        // registers.
-        let registers =
-            RegisterNamer::from_options(&fission_cspec::seed_nir_render_options(cx.binary));
-        dispatches.par_extend(unread.into_par_iter().filter_map(|start| {
-            let bytes = max_bytes(start);
-            let known =
-                resolve_function_dispatches(cx.binary, cx.frontend, &registers, start, bytes)?;
-            Some((start, known))
-        }));
+    // Names the stack and frame registers.
+    let registers = OnceCell::new();
+    let mut dispatches: BTreeMap<u64, FunctionDispatches> = BTreeMap::new();
+    // One function at a time: a lifted function is large, and several at once
+    // would be the peak of the whole analysis. There are few.
+    for start in awaiting {
+        // Lifted up to the next firm start.
+        let max_bytes = first_after(cx.walls.firm, start).map_or(usize::MAX, |next| {
+            usize::try_from(next - start).unwrap_or(usize::MAX)
+        });
+        let known = nearby_dispatches(cx, start, &walks[&start], verdicts.no_return(), max_bytes)
+            .or_else(|| {
+                let registers = registers.get_or_init(|| {
+                    fission_cspec::RegisterNamer::from_options(
+                        &fission_cspec::seed_nir_render_options(cx.binary),
+                    )
+                });
+                resolve_function_dispatches(cx.binary, cx.frontend, registers, start, max_bytes)
+            });
+        dispatches.extend(known.map(|known| (start, known)));
     }
     let mut followed: BTreeMap<u64, Walk> = dispatches
         .par_iter()
