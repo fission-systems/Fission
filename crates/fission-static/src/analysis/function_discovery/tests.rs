@@ -1,5 +1,5 @@
 use fission_loader::loader::{
-    DataBuffer, FunctionCandidateInfo, FunctionInfo, LoadedBinaryBuilder, SectionInfo,
+    DataBuffer, FunctionCandidateInfo, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo,
 };
 use fission_sleigh::runtime::{DecodedInstruction, DecodedReference, RuntimeSleighFrontend};
 use std::sync::{Mutex, OnceLock};
@@ -1478,6 +1478,81 @@ fn a_run_that_sets_an_argument_register_before_the_jump_is_not_a_thunk() {
     assert!(super::targets::ThunkAbi::for_binary(&binary).knows_convention());
     assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
     assert_eq!(import_thunk_slot_at(&binary, 0x10014), Some(0x11020));
+}
+
+/// `push rbp; mov rbp, rsp; nop; nop; ret` at 0x401000 and a thunk to `puts`,
+/// `jmp [0x401020]`, at 0x401010.
+fn x86_function_and_thunk() -> LoadedBinary {
+    let mut code = vec![0x55, 0x48, 0x89, 0xe5, 0x90, 0x90, 0xc3];
+    code.resize(0x10, 0xcc);
+    code.extend([0xff, 0x25, 0x0a, 0x00, 0x00, 0x00]);
+    code.resize(0x40, 0xcc);
+    LoadedBinaryBuilder::new("thunk.bin".to_string(), DataBuffer::Heap(code))
+        .format("ELF")
+        .entry_point(0x40_1000)
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x40_1000,
+            virtual_size: 0x40,
+            file_offset: 0,
+            file_size: 0x40,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x40_1020, "puts".to_string())
+        .build()
+        .expect("synthetic binary")
+}
+
+/// The import slots of the thunks at `addresses`, asked for twice, and how many
+/// instructions each time decoded.
+fn ask_for_thunks_twice(
+    binary: &LoadedBinary,
+    addresses: [u64; 2],
+) -> ([Option<u64>; 2], [usize; 2]) {
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("frontend");
+    let abi = super::targets::ThunkAbi::for_binary(binary);
+    let decodes = super::coverage_decode::DecodeCache::empty();
+    let ask = || {
+        let before = decodes.decode_count();
+        let slots = addresses.map(|address| {
+            super::targets::import_thunk_slot(binary, &frontend, &abi, address, &decodes)
+                .map(|(slot, _)| slot)
+        });
+        (slots, decodes.decode_count() - before)
+    };
+    let ((first, lifted), (second, again)) = (ask(), ask());
+    assert_eq!(first, second);
+    (first, [lifted, again])
+}
+
+/// Several stages of discovery ask about one address, and most of what they
+/// ask about is no thunk.
+#[test]
+fn an_address_that_is_no_thunk_is_lifted_once() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = x86_function_and_thunk();
+    let (slots, [first, again]) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1000]);
+    assert_eq!(slots, [None, None]);
+    assert!(first > 0);
+    assert_eq!(again, 0);
+    let (slots, _) = ask_for_thunks_twice(&binary, [0x40_1010, 0x40_1010]);
+    assert_eq!(slots, [Some(0x40_1020); 2]);
+}
+
+/// A start found meanwhile can change the mode an ARM address is read in first,
+/// so no answer is kept.
+#[test]
+fn a_thunk_of_a_two_mode_image_is_lifted_again() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let (slots, [first, again]) = ask_for_thunks_twice(&arm_plt_shell(0x10000), [0x10000, 0x10010]);
+    assert_eq!(slots, [Some(0x1100c), None]);
+    assert!(first > 0);
+    assert_eq!(again, first);
 }
 
 #[test]

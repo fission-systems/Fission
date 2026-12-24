@@ -287,16 +287,38 @@ impl ThunkAbi {
 /// image that is Thumb throughout says nothing about its ARM-mode PLT. The
 /// shape above is what decides: bytes decoded in the wrong mode do not load
 /// an import slot and jump through it.
+///
+/// Discovery asks about the same address at several stages: `decodes` keeps
+/// each answer.
 pub(super) fn import_thunk_slot(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     abi: &ThunkAbi,
     address: u64,
     decodes: &DecodeCache,
-) -> Option<(u64, Option<PackedContextOverride>)> {
+) -> Option<ThunkSlot> {
     if binary.iat_symbols.is_empty() {
         return None;
     }
+    let lift = || lift_import_thunk_slot(binary, frontend, abi, address, decodes);
+    // Where code runs in two modes, a start found meanwhile may settle in which
+    // an address is read first.
+    if frontend.low_bit_code_mode_override().is_some() {
+        return lift();
+    }
+    decodes.thunk_slot(address, lift)
+}
+
+/// An import slot and the context the thunk to it is decoded in.
+pub(super) type ThunkSlot = (u64, Option<PackedContextOverride>);
+
+fn lift_import_thunk_slot(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    abi: &ThunkAbi,
+    address: u64,
+    decodes: &DecodeCache,
+) -> Option<ThunkSlot> {
     let ram = RamSpace::of(frontend)?;
     let contexts = |at: u64| {
         let mut contexts = vec![decode_context_for_address(binary, frontend, at, None)];

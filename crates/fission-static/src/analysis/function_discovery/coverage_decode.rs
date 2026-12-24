@@ -22,6 +22,7 @@ use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride,
     RuntimeSleighFrontend,
 };
+use rustc_hash::FxHashSet;
 
 use super::targets::normalize_target;
 use crate::analysis::control_flow_facts::resolve_call_target_name_direct;
@@ -556,6 +557,8 @@ pub(super) struct DecodeCache {
     /// The direct unconditional jumps the sweep decoded, as
     /// `(end of the jump, destination)`, sorted.
     jumps: Vec<(u64, u64)>,
+    /// Addresses asked about and found to be no import thunk.
+    no_thunks: Mutex<FxHashSet<u64>>,
     decodes: AtomicUsize,
 }
 
@@ -578,8 +581,33 @@ impl DecodeCache {
             thunk_probe: None,
             conditional_branches: Vec::new(),
             jumps: Vec::new(),
+            no_thunks: Mutex::new(FxHashSet::default()),
             decodes: AtomicUsize::new(sweep_decodes),
         }
+    }
+
+    /// What `lift` says of the import thunk at `address`. That there is none is
+    /// kept: most of what is asked about is no thunk. Only for an image whose
+    /// code runs in one mode.
+    pub(super) fn thunk_slot(
+        &self,
+        address: u64,
+        lift: impl FnOnce() -> Option<super::targets::ThunkSlot>,
+    ) -> Option<super::targets::ThunkSlot> {
+        let no_thunks = || {
+            self.no_thunks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if no_thunks().contains(&address) {
+            return None;
+        }
+        // Not under the lock: other threads ask meanwhile.
+        let slot = lift();
+        if slot.is_none() {
+            no_thunks().insert(address);
+        }
+        slot
     }
 
     /// This cache, knowing the literal-pool slots the sweep's instructions
