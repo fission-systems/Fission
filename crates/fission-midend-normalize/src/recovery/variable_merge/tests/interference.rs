@@ -145,15 +145,15 @@ impl<'a> Layout<'a> {
                 self.list(else_body);
                 self.aim(to_end, self.here());
             }
-            PreHirStmt::While { body, .. } => self.repeat(true, body, None, false),
-            PreHirStmt::DoWhile { body, .. } => self.repeat(false, body, None, true),
+            PreHirStmt::While { body, .. } => self.repeat(body, None, false),
+            PreHirStmt::DoWhile { body, .. } => self.repeat(body, None, true),
             PreHirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init) = init {
                     self.stmt(init);
                 }
-                self.repeat(true, body, update.as_deref(), false);
+                self.repeat(body, update.as_deref(), false);
             }
             PreHirStmt::Switch { cases, default, .. } => self.switch(cases, default),
             PreHirStmt::Label(label) => {
@@ -175,16 +175,10 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// A loop: tested on the way in, at the end, or both ways round.
-    fn repeat(
-        &mut self,
-        before: bool,
-        body: &'a [PreHirStmt],
-        update: Option<&'a PreHirStmt>,
-        after: bool,
-    ) {
+    /// A loop: tested on the way in, or at the end if it is a `do`.
+    fn repeat(&mut self, body: &'a [PreHirStmt], update: Option<&'a PreHirStmt>, do_while: bool) {
         let head = self.here();
-        let test = before.then(|| self.pending(Step::Unless(0)));
+        let test = (!do_while).then(|| self.pending(Step::Unless(0)));
         self.breaks.push(Vec::new());
         self.continues.push(Vec::new());
         self.list(body);
@@ -192,7 +186,7 @@ impl<'a> Layout<'a> {
         if let Some(update) = update {
             self.stmt(update);
         }
-        self.steps.push(if after {
+        self.steps.push(if do_while {
             Step::If(head)
         } else {
             Step::Jump(head)

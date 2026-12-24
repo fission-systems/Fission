@@ -31,8 +31,7 @@ use crate::{HashMap, HashSet};
 use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
 
 /// Rounds over one body. A chain of `n` backward `goto`s needs `n + 1`; the
-/// longest one measured needed 29, and one function of 13,166 needed more than
-/// 32.
+/// longest walk over 13,166 measured functions settled after 33.
 const MAX_WALKS: usize = 64;
 
 /// A square bit relation over the names of one group.
