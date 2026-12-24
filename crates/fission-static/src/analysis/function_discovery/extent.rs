@@ -449,17 +449,24 @@ impl<'a> Walker<'a> {
     }
 
     /// Whether a path stopping short of `address` leaves nothing unexplained:
-    /// another start, code the walk read, a literal, padding, zero fill or no
-    /// instruction at all is there.
+    /// a firm start, code the walk read, a literal, padding, zero fill or no
+    /// instruction at all is there. An inferred start is not enough: it may be
+    /// where the path resumes.
     fn nothing_follows(&self, address: u64) -> bool {
-        self.instructions.contains_key(&address)
-            || self.wall_at(address).is_some()
-            || self.is_literal(address)
-            || self.padding_length(address, self.isa.nops).is_some()
-            // Zero all through: an instruction may begin with a zero byte.
-            || self.decode(address).is_none_or(|instruction| {
-                (address..address + u64::from(instruction.length)).all(|at| self.is_zero(at))
-            })
+        match self.wall_at(address) {
+            Some(Wall::Firm) => true,
+            Some(Wall::Inferred) => false,
+            None => {
+                self.instructions.contains_key(&address)
+                    || self.is_literal(address)
+                    || self.padding_length(address, self.isa.nops).is_some()
+                    // Zero all through: an instruction may begin with a zero byte.
+                    || self.decode(address).is_none_or(|instruction| {
+                        (address..address + u64::from(instruction.length))
+                            .all(|at| self.is_zero(at))
+                    })
+            }
+        }
     }
 
     /// Whether only padding and zero bytes lie between `from` and a literal.

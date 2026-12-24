@@ -72,11 +72,15 @@ fn walk_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64], no_return: &
     })
 }
 
-/// Sweep `binary` and walk the functions starting at `entries` together, each
-/// a firm start.
-fn compute_text(binary: &LoadedBinary, entries: &[u64]) -> BTreeMap<u64, Walk> {
-    with_context(binary, entries, &[], |context, text| {
-        let entries: Vec<u64> = entries.iter().map(|offset| text + offset).collect();
+/// Sweep `binary` and walk the functions at the `firm` and `inferred` starts
+/// together.
+fn compute_text(binary: &LoadedBinary, firm: &[u64], inferred: &[u64]) -> BTreeMap<u64, Walk> {
+    with_context(binary, firm, inferred, |context, text| {
+        let entries: Vec<u64> = firm
+            .iter()
+            .chain(inferred)
+            .map(|offset| text + offset)
+            .collect();
         compute_extents(context, &entries)
             .into_iter()
             .map(|(entry, walk)| (entry - text, rebased(walk, text)))
@@ -739,7 +743,7 @@ fn a_call_to_an_endless_function_ends_the_caller() {
         (5, &[0x11; 3]),
         (16, &[0xeb, 0xfe]),
     ]);
-    let walks = compute_text(&binary, &[0, 16]);
+    let walks = compute_text(&binary, &[0, 16], &[]);
     assert_eq!(walks[&0].extent, closed(5));
     assert!(!walks[&0].may_return);
     assert!(!walks[&16].may_return);
@@ -749,7 +753,7 @@ fn a_call_to_an_endless_function_ends_the_caller() {
 fn a_returning_callee_keeps_the_fall_through() {
     // call 16; ret -- 16: ret
     let binary = x86_binary(&[(0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]), (16, &[0xc3])]);
-    let walks = compute_text(&binary, &[0, 16]);
+    let walks = compute_text(&binary, &[0, 16], &[]);
     assert_eq!(walks[&0].extent, closed(6));
     assert!(walks[&0].may_return);
 }
@@ -763,7 +767,7 @@ fn not_returning_propagates_through_calls_and_tail_calls() {
         (16, &[0xeb, 0x0e]),
         (32, &[0xeb, 0xfe]),
     ]);
-    let walks = compute_text(&binary, &[0, 16, 32]);
+    let walks = compute_text(&binary, &[0, 16, 32], &[]);
     assert_eq!(walks[&0].extent, closed(5));
     assert!(walks.values().all(|walk| !walk.may_return), "{walks:?}");
 }
@@ -779,7 +783,7 @@ fn a_call_that_does_not_return_before_padding_ends_at_the_call() {
         (16, &[0xc3]),
         (32, &[0xeb, 0xfe]),
     ]);
-    let walks = compute_text(&binary, &[0, 32]);
+    let walks = compute_text(&binary, &[0, 32], &[]);
     assert_eq!(walks[&0].extent, closed(5));
     assert!(!walks[&0].may_return);
 }
@@ -793,7 +797,7 @@ fn a_call_to_an_import_that_does_not_return_ends_the_caller() {
     binary
         .iat_symbols
         .insert(slot, "KERNEL32.dll!ExitProcess".to_string());
-    let walks = compute_text(&binary, &[0]);
+    let walks = compute_text(&binary, &[0], &[]);
     assert_eq!(walks[&0].extent, closed(6));
     assert!(!walks[&0].may_return);
 }
@@ -810,7 +814,26 @@ fn a_call_to_a_thunk_of_an_import_that_does_not_return_ends_the_caller() {
     binary
         .iat_symbols
         .insert(slot, "KERNEL32.dll!ExitProcess".to_string());
-    let walks = compute_text(&binary, &[0]);
+    let walks = compute_text(&binary, &[0], &[]);
+    assert_eq!(walks[&0].extent, closed(5));
+    assert!(!walks[&0].may_return);
+}
+
+/// A scan-inferred start may be where an `int3` resumes, so it must not end
+/// the callee there and cut the caller short.
+#[test]
+fn only_a_firm_start_after_a_resumable_trap_ends_the_caller() {
+    // call 16; ret -- 16: int3 -- 17: ret
+    let binary = x86_binary(&[
+        (0, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]),
+        (16, &[0xcc, 0xc3]),
+    ]);
+    let walks = compute_text(&binary, &[0, 16], &[17]);
+    assert_eq!(walks[&0].extent, closed(6));
+    assert!(walks[&0].may_return);
+    assert_eq!(walks[&16].extent, Extent::Open(OpenReason::TrapMayResume));
+
+    let walks = compute_text(&binary, &[0, 16, 17], &[]);
     assert_eq!(walks[&0].extent, closed(5));
     assert!(!walks[&0].may_return);
 }
@@ -833,7 +856,7 @@ fn extents_do_not_depend_on_the_thread_count() {
             .num_threads(threads)
             .build()
             .expect("rayon pool");
-        pool.install(|| compute_text(&binary, &entries))
+        pool.install(|| compute_text(&binary, &entries, &[]))
     };
     let one = walks(1);
     assert_eq!(one.len(), entries.len());
