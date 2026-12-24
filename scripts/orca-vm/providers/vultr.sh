@@ -11,10 +11,11 @@ UBUNTU_OS_ID=2284 # Ubuntu 24.04 LTS x64
 HOSTKEY_DIR="$CONFIG_DIR/vultr-hosts"
 
 # vultr METHOD PATH [JSON_FILE]: prints the response body. The key reaches curl
-# through its config on stdin, never through argv.
+# through its config on stdin, never through argv. IPv4 only, like the firewall:
+# a key's allow list names one address, and IPv6 ones change.
 vultr() {
   local method=$1 path=$2 body=${3:-}
-  set -- -sS --fail-with-body --max-time 60 -X "$method"
+  set -- -4 -sS --fail-with-body --max-time 60 -X "$method"
   [ -z "$body" ] || set -- "$@" -H 'Content-Type: application/json' --data-binary "@$body"
   printf 'header = "Authorization: Bearer %s"\n' "$VULTR_KEY" | curl "$@" -K - "$VULTR_API$path"
 }

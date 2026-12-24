@@ -116,7 +116,7 @@ wait_for_ssh() { # HOST PORT
     i=$((i + 1))
     sleep 3
   done
-  die "ssh to $1:$2 did not come up"
+  die "ssh to $1:$2 did not come up (the firewall admits one address; did this machine's change?)"
 }
 
 # Bring the environment's clone to the requested ref and give it the desktop's

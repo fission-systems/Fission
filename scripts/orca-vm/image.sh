@@ -17,7 +17,7 @@ usage="usage: $0 docker|azure|gcp|vultr build|status|abort"
 # this function.
 p_build_base() {
   ! p_exists "$BUILD_NAME" || die "$BUILD_NAME exists; delete it: $0 $PROVIDER abort"
-  trap 'p_delete "$BUILD_NAME" || log "could not delete $BUILD_NAME; delete it by hand"' EXIT
+  trap '(p_delete "$BUILD_NAME") || log "could not delete $BUILD_NAME; delete it by hand"' EXIT
   p_create "$BUILD_NAME" ubuntu
   p_connect "$BUILD_NAME"
   remote_ssh "$ENV_HOST" "$ENV_PORT" 'mkdir -p /tmp/orca-provision'

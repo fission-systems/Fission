@@ -24,7 +24,8 @@ case "$verb" in
     name=$(resource_name)
     ensure_key
     created=""
-    trap '[ -z "$created" ] || p_delete "$name" || log "could not delete $name; delete it by hand"' EXIT
+    # In a subshell: a die inside p_delete must not swallow the warning.
+    trap '[ -z "$created" ] || (p_delete "$name") || log "could not delete $name; delete it by hand"' EXIT
     if p_exists "$name"; then
       p_start "$name"
     else
