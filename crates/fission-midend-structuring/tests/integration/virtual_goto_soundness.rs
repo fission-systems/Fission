@@ -38,7 +38,7 @@ type FxHashMap<K, V> = StdHashMap<K, V, rustc_hash::FxBuildHasher>;
 type FxHashSet<K> = StdHashSet<K, rustc_hash::FxBuildHasher>;
 
 #[derive(Clone)]
-struct MockVirtualGotoHost {
+pub(crate) struct MockVirtualGotoHost {
     options: MlilPreviewOptions,
     work_counter: std::rc::Rc<std::cell::Cell<u64>>,
     resource_usage: std::rc::Rc<ResourceUsage>,
@@ -55,14 +55,24 @@ struct MockVirtualGotoHost {
     active_loops: FxHashSet<usize>,
     extra_absorbed: Vec<usize>,
     block_addrs: Vec<u64>,
-    stmts: Vec<Vec<PreHirStmt>>,
+    pub(crate) stmts: Vec<Vec<PreHirStmt>>,
     terminators: Vec<LoweredTerminator>,
     cache_terminators: bool,
     next_temp: usize,
+    /// The value the edge `(pred, join)` carries into the `return` at `join`.
+    pub(crate) return_values: std::collections::HashMap<(usize, usize), PreHirExpr>,
+    /// Blocks that store nothing and call nothing.
+    pub(crate) computing_blocks: FxHashSet<usize>,
+    /// What [`StructuringHost::variable_bits`] says of every name.
+    pub(crate) variable_bits: Option<u32>,
 }
 
 impl MockVirtualGotoHost {
-    fn new(
+    pub(crate) fn replace_terminator(&mut self, block: usize, terminator: LoweredTerminator) {
+        self.terminators[block] = terminator;
+    }
+
+    pub(crate) fn new(
         successors: Vec<Vec<usize>>,
         block_addrs: Vec<u64>,
         stmts: Vec<Vec<PreHirStmt>>,
@@ -100,6 +110,9 @@ impl MockVirtualGotoHost {
             terminators,
             cache_terminators: true,
             next_temp: 0,
+            return_values: Default::default(),
+            computing_blocks: FxHashSet::default(),
+            variable_bits: None,
         }
     }
 }
@@ -252,10 +265,10 @@ impl StructuringHost for MockVirtualGotoHost {
     }
     fn lower_return_join_expr_for_predecessor(
         &mut self,
-        _pred_idx: usize,
-        _join_idx: usize,
+        pred_idx: usize,
+        join_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        Ok(None)
+        Ok(self.return_values.get(&(pred_idx, join_idx)).cloned())
     }
     fn lower_linear_body(
         &mut self,
@@ -390,8 +403,11 @@ impl StructuringHost for MockVirtualGotoHost {
     fn block_writes_nothing(&self, _block_idx: usize) -> bool {
         false
     }
-    fn block_only_computes(&self, _block_idx: usize) -> bool {
-        false
+    fn variable_bits(&self, _name: &str) -> Option<u32> {
+        self.variable_bits
+    }
+    fn block_only_computes(&self, block_idx: usize) -> bool {
+        self.computing_blocks.contains(&block_idx)
     }
     fn head_has_only_discardable_pure_ops(&self, _block_idx: usize) -> bool {
         false
@@ -584,13 +600,17 @@ impl StructuringHost for MockVirtualGotoHost {
     fn emit_unsupported_control_surface(
         &mut self,
         _evidence: UnsupportedControlEvidence,
-        _target_expr: Option<PreHirExpr>,
+        target_expr: Option<PreHirExpr>,
     ) -> PreHirStmt {
-        PreHirStmt::Break
+        // As the real host: a recovered tail call returns the callee's value.
+        match target_expr {
+            Some(e) => PreHirStmt::Return(Some(e), Default::default()),
+            None => PreHirStmt::Break,
+        }
     }
 }
 
-fn assign_const(var: &str, value: i64) -> PreHirStmt {
+pub(crate) fn assign_const(var: &str, value: i64) -> PreHirStmt {
     PreHirStmt::Assign {
         origin: Default::default(),
         lhs: PreHirLValue::Var(var.to_string()),

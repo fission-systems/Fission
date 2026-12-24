@@ -1376,3 +1376,92 @@ fn condexe_header_side_effects_forget_proven_memory_conditions() {
     )];
     assert!(run_condexe(&mut body));
 }
+
+/// Runs `run` as for a body FCS nested, with `g` known as file-scope storage
+/// or as nothing in particular.
+fn in_decided_body<T>(g_is_global: bool, run: impl FnOnce() -> T) -> T {
+    use crate::pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard};
+    let storage_names = g_is_global.then(|| "g".to_string());
+    let context = NormalizeContext {
+        global_symbols: Some(GlobalSymbolContext {
+            storage_names: storage_names.into_iter().collect(),
+            ..Default::default()
+        }),
+        calls_change_storage: true,
+        ..Default::default()
+    };
+    let _guard = NormalizeContextGuard::install(&context);
+    run()
+}
+
+fn guard_on_g(body: Vec<PreHirStmt>) -> PreHirStmt {
+    PreHirStmt::If {
+        origin: Default::default(),
+        cond: PreHirExpr::Var("g".to_string()),
+        then_body: body.into(),
+        else_body: Vec::new().into(),
+    }
+}
+
+/// `if (g) { f(); if (g) h(); }` tests `g` again after `f()`, which can change
+/// a global but not a local of this function whose address is never taken.
+#[test]
+fn a_guard_on_a_global_is_tested_again_after_a_call() {
+    for (g_is_global, nested, siblings) in [(true, true, 2), (false, false, 1)] {
+        in_decided_body(g_is_global, || {
+            let mut func = PreHirFunction {
+                name: "caller".to_string(),
+                body: vec![guard_on_g(vec![
+                    call_stmt("f"),
+                    guard_on_g(vec![call_stmt("h")]),
+                ])],
+                ..Default::default()
+            };
+            crate::pipeline::cleanup_func_stmt_list(&mut func);
+            let PreHirStmt::If { then_body, .. } = &func.body[0] else {
+                panic!("guard lost: {:#?}", func.body);
+            };
+            assert_eq!(
+                matches!(then_body.last(), Some(PreHirStmt::If { .. })),
+                nested,
+                "g is a global: {g_is_global}; {:#?}",
+                func.body
+            );
+
+            func.body = vec![
+                guard_on_g(vec![call_stmt("f")]),
+                guard_on_g(vec![call_stmt("h")]),
+            ];
+            crate::pipeline::cleanup_func_stmt_list(&mut func);
+            assert_eq!(func.body.len(), siblings, "g is a global: {g_is_global}");
+        });
+    }
+}
+
+/// `if (c) g = 1; else g = 2; return g;` writes `g` for the callers too, so
+/// the diamond may not turn into `return c ? 1 : 2;`. A local's may.
+#[test]
+fn a_diamond_that_writes_a_global_is_kept() {
+    let int = || NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let set = |value| PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var("g".to_string()),
+        rhs: PreHirExpr::Const(value, int()),
+    };
+    for (g_is_global, folded) in [(true, false), (false, true)] {
+        let mut stmts = vec![
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c".to_string()),
+                then_body: vec![set(1)].into(),
+                else_body: vec![set(2)].into(),
+            },
+            PreHirStmt::Return(Some(PreHirExpr::Var("g".to_string())), Default::default()),
+        ];
+        let changed = in_decided_body(g_is_global, || apply_iblock_phi_elimination(&mut stmts));
+        assert_eq!(changed, folded, "g is a global: {g_is_global}; {stmts:#?}");
+    }
+}
