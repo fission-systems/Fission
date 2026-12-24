@@ -262,11 +262,20 @@ pub(crate) fn resolve_function_dispatches(
     })
 }
 
+/// A table dispatch read by [`read_dispatch_alone`].
+pub(crate) struct DispatchAlone {
+    pub targets: Vec<u64>,
+    /// Whether they rest on more than the jump's own block.
+    pub beyond_its_block: bool,
+    /// The code it was read from.
+    pub ops: Vec<PcodeOp>,
+}
+
 /// The targets of the table dispatch at `jump`, which ends `block`, read from
-/// that block and from `guard`, the only one that leads to it, and whether they
-/// rest on more than the jump's own block. Nothing is known where the first of
-/// the two starts. The function is the one at `entry_address`, of at most
-/// `max_bytes`. `None` when the table is not read so.
+/// that block and from `guard`, the only one that leads to it. Nothing is known
+/// where the first of the two starts. The function is the one at
+/// `entry_address`, of at most `max_bytes`. `None` when the table is not read
+/// so, or lies in the code: where one of those ends depends on what else is.
 pub(crate) fn read_dispatch_alone(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
@@ -275,7 +284,7 @@ pub(crate) fn read_dispatch_alone(
     guard: Option<Range<u64>>,
     block: Range<u64>,
     jump: u64,
-) -> Option<(Vec<u64>, bool)> {
+) -> Option<DispatchAlone> {
     let address_state = frontend.normalize_low_bit_code_address(entry_address);
     let context_override = super::decode_context_for_address(
         binary,
@@ -318,7 +327,20 @@ pub(crate) fn read_dispatch_alone(
     .remove(&jump)?;
     dispatch.targets.sort_unstable();
     dispatch.targets.dedup();
-    Some((dispatch.targets, dispatch.depends_on_cfg))
+    let ops: Vec<PcodeOp> = function
+        .blocks
+        .into_iter()
+        .flat_map(|block| block.ops)
+        .collect();
+    let in_code = |target: &u64| ops.iter().any(|op| op.address == *target);
+    if dispatch.targets.iter().all(in_code) {
+        return None;
+    }
+    Some(DispatchAlone {
+        targets: dispatch.targets,
+        beyond_its_block: dispatch.depends_on_cfg,
+        ops,
+    })
 }
 
 /// `from` and the code `to` it branches to as one function. Where `from` goes

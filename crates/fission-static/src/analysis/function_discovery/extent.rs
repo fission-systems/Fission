@@ -15,6 +15,7 @@ mod code;
 mod isa;
 mod nearby;
 mod propagate;
+mod running;
 mod trailer;
 mod unreadable;
 mod verdicts;

@@ -7,14 +7,12 @@
 //! unknown settles that, and lifting that path is far cheaper than lifting the
 //! whole function to find no table.
 
-use std::collections::VecDeque;
-
 use fission_pcode_ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::DecodedFlowKind;
-use rustc_hash::FxHashMap;
 
 use super::super::targets::is_memory_varnode;
 use super::code::Code;
+use super::running::runs;
 use super::{Callees, Walk, WalkContext, Walker};
 
 /// Most instructions of a path to a dispatch that are looked at.
@@ -24,25 +22,24 @@ const PATH_LIMIT: usize = 64;
 /// cannot be read. The walk is then as open with the function's dispatches
 /// resolved as it is without.
 ///
-/// `false` says nothing. A path is taken to be one that runs: a branch on a
-/// constant, which the resolver sees through, is not looked for.
+/// `false` says nothing. `max_bytes` bounds the function.
 pub(in super::super) fn has_unreadable_dispatch(
     cx: &WalkContext<'_>,
     entry: u64,
     walk: &Walk,
+    max_bytes: usize,
 ) -> bool {
-    let (nothing, nothing_followed) = Default::default();
+    let (nothing, no_tables) = Default::default();
     let walker = Walker::new(cx, entry, Callees::Known(&nothing), None);
     // Whether an instruction there runs is one more thing to know.
     if walker.isa.predication || walker.isa.conditional_flow {
         return false;
     }
-    let Some(code) = Code::of(&walker, walk, &nothing_followed) else {
-        return false;
-    };
-    walk.awaited_jumps
-        .iter()
-        .any(|&jump| Path::to(&walker, &code, jump).adds_unknown_base())
+    let code = Code::of(&walker, max_bytes, &no_tables);
+    walk.awaited_jumps.iter().any(|&jump| {
+        let mut path = Path::to(&walker, &code, jump);
+        path.adds_unknown_base() && path.runs()
+    })
 }
 
 /// What a value rests on.
@@ -67,35 +64,28 @@ impl<'a> Path<'a> {
     /// The shortest path to `jump` from the entry or a call, or as much of one
     /// as is looked at.
     fn to(walker: &'a Walker<'a>, code: &'a Code, jump: u64) -> Self {
-        let mut onward: FxHashMap<u64, u64> = FxHashMap::default();
-        let mut queue = VecDeque::from([(jump, 1)]);
-        let mut first = jump;
-        while let Some((at, length)) = queue.pop_front() {
-            first = at;
-            if at == walker.entry
-                || length == PATH_LIMIT
-                || code.flow(at) == Some(DecodedFlowKind::Call)
-            {
-                break;
-            }
-            for &before in code.arrivals(at) {
-                if before != jump && !onward.contains_key(&before) {
-                    onward.insert(before, at);
-                    queue.push_back((before, length + 1));
-                }
-            }
-        }
-        let mut addresses = vec![first];
-        while let Some(&next) = addresses.last().and_then(|at| onward.get(at)) {
-            addresses.push(next);
-        }
-        addresses.reverse();
+        let addresses = code.way_to(jump, |at, length| {
+            length == PATH_LIMIT || code.flow(at) == Some(DecodedFlowKind::Call)
+        });
         Self {
             walker,
             code,
             addresses,
             lifted: Vec::new(),
         }
+    }
+
+    /// Whether the resolver takes the path to be one that runs. It rules none
+    /// out where it has no facts.
+    fn runs(&self) -> bool {
+        if self.code.repeats_an_instruction {
+            return true;
+        }
+        let mut addresses = self.addresses.clone();
+        if let Some(first) = addresses.pop() {
+            addresses.extend(self.code.way_to(first, |_, _| false));
+        }
+        runs(self.walker, self.code, &addresses)
     }
 
     /// The ops of the path's `index`th instruction from the jump back.
@@ -233,7 +223,7 @@ impl<'a> Path<'a> {
     fn branches_before(&self, index: usize) -> bool {
         self.addresses[1..index.max(1)]
             .iter()
-            .any(|&at| self.code.jumps(at))
+            .any(|&at| self.code.ends_block(at))
     }
 }
 
