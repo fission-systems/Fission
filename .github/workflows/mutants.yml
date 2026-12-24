@@ -180,6 +180,13 @@ jobs:
           fi
       - name: Mutate cohort shard
         id: run_mutants
+        # Most of a mutant's time is the rebuild. The toolchain action turns
+        # incremental builds off and the test profile writes debug info; on
+        # nine fission-midend-normalize mutants, turning those around cut
+        # build time by 24% with the same verdicts.
+        env:
+          CARGO_INCREMENTAL: "1"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           set -uo pipefail
           cargo mutants \
