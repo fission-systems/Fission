@@ -89,8 +89,8 @@ class GateRegistryTests(unittest.TestCase):
 
     def test_ci_switches_off_a_covered_job_with_the_selectors_answer(self):
         workflow = (REPO / ".github/workflows/ci.yml").read_text()
-        switched = [gate.flag for gate in GATES if gate.covered_by]
-        self.assertEqual(switched, ["run_debugger_tests"])
+        switched = [gate.flag for gate in GATES if gate.covered_by or gate.needs_any]
+        self.assertEqual(switched, ["run_debugger_tests", "run_macos_test"])
         for flag in switched:
             # The job and CI Summary both read this output.
             self.assertIn(

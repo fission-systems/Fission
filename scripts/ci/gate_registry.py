@@ -23,6 +23,9 @@ class Gate:
     # A job selected by path is off when the test jobs run all of these
     # packages: their tests include the job's.
     covered_by: tuple[str, ...] = ()
+    # A job selected by path is off when none of these packages is selected:
+    # they are all it tests.
+    needs_any: tuple[str, ...] = ()
 
 
 GATES = (
@@ -45,7 +48,8 @@ GATES = (
     # Any crate in the module's graph can reach for a process, a thread or a
     # file path the wasm target does not have.
     Gate("run_wasm", (("built_rust",), ("wasm_match",)), ("wasm",)),
-    Gate("run_macos_test", (("rust", "after_merge_or_dispatch"),), ("test-macos",)),
+    Gate("run_macos_test", (("rust", "after_merge_or_dispatch"),), ("test-macos",),
+         needs_any=("fission-midend-structuring", "fission-midend-ssa", "fission-pcode", "fission-loader")),
     Gate("run_platform_debugger", (("native", "before_merge"),), ("platform-debugger",)),
     Gate("run_solver_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "solver_match")), ("solver-diff",)),
     Gate("run_native_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "native_diff_match")), ("native-diff",)),
@@ -92,7 +96,8 @@ def package_flags(packages: set[str]) -> dict[str, bool]:
 
 def skipped_flags(packages: set[str]) -> dict[str, bool]:
     """Path-selected jobs that the selected packages switch off."""
-    return {g.flag: set(g.covered_by) <= packages for g in GATES if g.covered_by}
+    return {g.flag: set(g.covered_by) <= packages if g.covered_by else not packages & set(g.needs_any)
+            for g in GATES if g.covered_by or g.needs_any}
 
 
 def gate_record(gate: Gate, facts: dict[str, bool], impact: dict[str, bool],

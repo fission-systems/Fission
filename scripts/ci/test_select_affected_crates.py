@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import re
 import unittest
 from pathlib import Path
@@ -8,7 +9,7 @@ from unittest import mock
 
 import select_affected_crates
 from change_plan import plan
-from gate_registry import package_flags, skipped_flags
+from gate_registry import GATES, package_flags, skipped_flags
 from select_affected_crates import (
     CORE_FALLBACK,
     THREE_WAY_MIN_PACKAGES,
@@ -132,6 +133,89 @@ class FeatureSuiteSelectionTests(unittest.TestCase):
             self.assertEqual(select_affected_crates.main(), 0)
         self.assertIn("run_debugger_tests_skipped=true\n", out.getvalue())
         self.assertIn("run_interactive_runtime_tests=false\n", out.getvalue())
+
+
+ROOT_METADATA = {
+    "packages": [
+        package("fission-core", "crates/fission-core"),
+        package("fission-cli", "crates/fission-cli", ["fission-core"]),
+        package("fission-wasm", "crates/fission-wasm", ["fission-cli"]),
+        package("leaf", "crates/leaf"),
+    ]
+}
+
+
+def root_select(*paths):
+    return affected_packages(list(paths), ROOT_METADATA, ROOT)
+
+
+class RootFileSelectionTests(unittest.TestCase):
+    def test_root_files_no_build_or_test_reads_select_no_crate(self):
+        for path in (".git-blame-ignore-revs", ".gitignore", "CITATION.cff", "deny.toml", "flake.lock",
+                     "flake.nix", "glama.json", "install.sh", "mkdocs.yml", "orca.yaml",
+                     "packaging/container/Dockerfile", "packaging/nix/package.nix"):
+            with self.subTest(path=path):
+                self.assertEqual(root_select(path, "crates/leaf/src/lib.rs"), {"leaf"})
+                self.assertFalse(plan([path], "pull_request")[1]["run_tests"])
+        # install.sh is read by a release script test.
+        self.assertTrue(plan(["install.sh"], "pull_request")[1]["run_script_checks"])
+
+    def test_files_a_crate_reads_select_it(self):
+        for path, expected, built in (
+            # Compiled in, so the crate's dependents rebuild too.
+            ("NOTICE", {"fission-cli", "fission-wasm"}, True),
+            ("LICENSE", {"fission-cli", "fission-wasm"}, True),
+            ("docs/schemas/cli-info-data.v1.schema.json", {"fission-cli", "fission-wasm"}, True),
+            ("fission.toml", {"fission-core", "fission-cli", "fission-wasm"}, True),
+            # Read only by fission-cli's tests.
+            (".claude-plugin/marketplace.json", {"fission-cli"}, False),
+            ("packaging/claude-plugin/skills/fission-cli/SKILL.md", {"fission-cli"}, False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(root_select(path), expected)
+                jobs = plan([path], "pull_request")[1]
+                self.assertTrue(jobs["run_tests"])
+                self.assertEqual(jobs["run_wasm"], built)
+
+    def test_an_unknown_root_file_selects_everything(self):
+        everything = {p["name"] for p in ROOT_METADATA["packages"]}
+        for path in ("brand-new.toml", ".gitattributes", ".config/nextest.toml", "NOTICE.d/x", "fission.toml.in"):
+            with self.subTest(path=path):
+                self.assertEqual(root_select(path), everything)
+                self.assertTrue(plan([path], "pull_request")[1]["run_tests"])
+        # A mapped crate that is gone must not turn into an empty selection.
+        self.assertEqual(affected_packages(["NOTICE"], METADATA, ROOT), {p["name"] for p in METADATA["packages"]})
+
+    def test_every_compiled_in_file_outside_crates_selects_its_reader(self):
+        # What the tables rest on: `include_str!` and `include_bytes!` are how
+        # a crate compiles a file in. Markdown is documentation to the gates.
+        reach = re.compile(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"')
+        metadata = {"packages": [
+            {"name": f.parent.name, "manifest_path": str(f), "dependencies": []}
+            for f in [*REPO.glob("crates/*/Cargo.toml"), REPO / "xtask/Cargo.toml"]
+        ]}
+        found = set()
+        for source in [*REPO.glob("crates/*/**/*.rs"), *REPO.glob("xtask/**/*.rs")]:
+            owner = source.relative_to(REPO).parts
+            owner = owner[1] if owner[0] == "crates" else owner[0]
+            for target in reach.findall(source.read_text(errors="replace")):
+                path = Path(os.path.normpath(source.parent / target))
+                path = path.relative_to(REPO).as_posix()
+                if not path.startswith("crates/") and not path.endswith(".md"):
+                    found.add((path, owner))
+        self.assertIn(("NOTICE", "fission-cli"), found)
+        self.assertIn(("fission.toml", "fission-core"), found)
+        for path, owner in sorted(found):
+            self.assertIn(owner, affected_packages([path], metadata, REPO), path)
+
+    def test_macos_tests_run_on_push_only_for_their_packages(self):
+        workflow_text = workflow("ci.yml")
+        tested = re.search(r'\n  test-macos:\n.*?crates: "([^"]+)"', workflow_text, re.S)[1].split(",")
+        self.assertEqual(len(tested), 4)
+        self.assertFalse(skipped_flags({tested[0]})["run_macos_test"])
+        self.assertTrue(skipped_flags({"fission-dynamic", "fission-cli"})["run_macos_test"])
+        gate = next(g for g in GATES if g.flag == "run_macos_test")
+        self.assertEqual(sorted(gate.needs_any), sorted(tested))
 
 
 class AffectedPackagesTests(unittest.TestCase):

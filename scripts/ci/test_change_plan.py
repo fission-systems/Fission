@@ -141,11 +141,44 @@ class ChangePlanTests(unittest.TestCase):
     def test_release_packaging_changes_rehearse_the_package_build(self):
         # The container Dockerfile is built and smoked only by cd.yml's
         # rehearsal; a change to it alone must still run that rehearsal.
-        for path in ("packaging/container/Dockerfile", "scripts/release/package.sh"):
+        for path in ("packaging/container/Dockerfile", "scripts/release/package.sh",
+                     ".github/workflows/cd.yml", "install.sh"):
             _, jobs = plan([path], "pull_request")
             self.assertTrue(jobs["run_package_check"], path)
-        _, jobs = plan(["docs/DISTRIBUTION.md"], "pull_request")
-        self.assertFalse(jobs["run_package_check"])
+        for path in ("docs/DISTRIBUTION.md", "packaging/claude-plugin/skills/fission-cli/SKILL.md",
+                     "packaging/nix/package.nix", ".github/workflows/release-downstream.yml",
+                     ".github/workflows/release-tag.yml", "scripts/release/downstream.py",
+                     "scripts/release/test_install_sh.py"):
+            _, jobs = plan([path], "pull_request")
+            self.assertFalse(jobs["run_package_check"], path)
+
+    def test_the_rehearsal_runs_for_every_file_cd_yml_reads(self):
+        # Follow cd.yml through the scripts it calls. A directory in it is a
+        # sparse checkout, not a use.
+        used, pending = set(), [ROOT / ".github/workflows/cd.yml"]
+        while pending:
+            path = pending.pop()
+            if path in used:
+                continue
+            used.add(path)
+            code = "\n".join(line for line in path.read_text().splitlines()
+                             if not line.lstrip().startswith("#"))
+            refs = [ROOT / ref for ref in
+                    re.findall(r"(?:\.github|scripts|packaging)/[\w./-]+|\binstall\.sh\b", code)]
+            refs += [path.parent / ref for ref in
+                     re.findall(r'\$\(dirname "\$(?:0|\{BASH_SOURCE\[0\]\})"\)/([\w./-]+)', code)]
+            if path.suffix == ".py":
+                refs += [path.with_name(f"{name}.py") for name in
+                         re.findall(r"^\s*(?:import|from) (\w+)", code, re.M)]
+            refs = [ref / "action.yml" if (ref / "action.yml").is_file() else ref for ref in refs]
+            pending += [ref.resolve() for ref in refs if ref.is_file()]
+        names = sorted(path.relative_to(ROOT).as_posix() for path in used)
+        self.assertGreater(len(names), 15, names)
+        for expected in ("scripts/release/smoke_installed.sh", "scripts/release/check_identity.py",
+                         ".github/scripts/check_decomp_output.py", ".github/fixtures/test_functions.c"):
+            self.assertIn(expected, names)
+        missed = [name for name in names if not plan([name], "pull_request")[1]["run_package_check"]]
+        self.assertEqual(missed, [])
 
     def test_resource_changes_run_the_single_binary_gate(self):
         for path in ("crates/fission-resources/data/ghidra-data/MANIFEST.sha256.json",

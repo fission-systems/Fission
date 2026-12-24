@@ -60,6 +60,18 @@ unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes `CI Summary` fail.
 
+A file outside `crates/` selects the crate that reads it (`COMPILED_IN` and
+`TEST_INPUTS` in `scripts/ci/change_plan.py`): `NOTICE`, `LICENSE` and
+`docs/schemas/` are compiled into `fission-cli`, `fission.toml` into
+`fission-core`, and `fission-cli`'s tests read `.claude-plugin/` and
+`packaging/claude-plugin/`. The root files and packaging that no build or test
+reads (`NOT_BUILD`, for example `flake.nix`, `orca.yaml`, `glama.json` and
+`packaging/nix/`) select no crate. Any other unlisted file still selects the
+whole workspace.
+
+A push to `main` runs the macOS tests only when one of the four packages they
+test (`run_macos_test` in `scripts/ci/gate_registry.py`) is affected.
+
 ### Incremental gate registry
 
 `scripts/ci/gate_registry.py` defines the Fast Gate path/event predicates,
@@ -109,7 +121,12 @@ never a Rust dependency.
 For decompiler PRs the report-only base-vs-head job also runs the base and
 head CLIs over the same fixtures and lists per-function category changes
 (`verify_gate.py delta`), including changes among baselined functions.
-Packaging changes rehearse all five targets on PRs and merge candidates.
+A change to a file the package build reads rehearses all five targets on PRs
+and merge candidates: `cd.yml`, the action, fixture and scripts it uses,
+`install.sh` and `packaging/container/` (`RELEASE` in
+`scripts/ci/change_plan.py`, which `test_change_plan.py` checks against
+`cd.yml`). The release tag and downstream workflows, `packaging/nix/` and
+`packaging/claude-plugin/` are not read by it and do not.
 
 Operator rollout:
 

@@ -8,7 +8,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from change_plan import PREMERGE, TEST_LANE, is_test_source, is_xtask_input
+from change_plan import (
+    COMPILED_IN,
+    NOT_BUILD,
+    PREMERGE,
+    TEST_INPUTS,
+    TEST_LANE,
+    is_test_source,
+    is_xtask_input,
+    listed,
+)
 from gate_registry import package_flags, skipped_flags
 
 
@@ -89,6 +98,18 @@ def affected_packages(
             owners.update(
                 name for name in ("fission-sleigh-specs", "fission-slacomp") if name in packages
             )
+            continue
+
+        compiled, read = listed(path, COMPILED_IN), listed(path, TEST_INPUTS)
+        if compiled or read:
+            reader = COMPILED_IN[compiled] if compiled else TEST_INPUTS[read]
+            if reader in packages:
+                (owners if compiled else tested).add(reader)
+            else:
+                # A renamed reader must not leave its file untested.
+                full_workspace = True
+            continue
+        if listed(path, NOT_BUILD):
             continue
 
         matching_dirs = [

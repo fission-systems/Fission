@@ -51,7 +51,8 @@ jobs:
       run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests == 'true' && steps.impact.outputs.run_debugger_tests_skipped != 'true' }}
       run_cli_smoke: ${{ steps.impact.outputs.run_cli_smoke == 'true' || steps.filter.outputs.run_cli_smoke == 'true' }}
       run_wasm: ${{ steps.filter.outputs.run_wasm }}
-      run_macos_test: ${{ steps.filter.outputs.run_macos_test }}
+      # Off when none of the packages test-macos tests is affected.
+      run_macos_test: ${{ steps.filter.outputs.run_macos_test == 'true' && steps.impact.outputs.run_macos_test_skipped != 'true' }}
       run_actionlint: ${{ steps.filter.outputs.run_actionlint }}
       run_platform_debugger: ${{ steps.filter.outputs.run_platform_debugger }}
       run_solver_diff: ${{ steps.filter.outputs.run_solver_diff }}
@@ -77,6 +78,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # History for change_plan.py's merge base and `diff --name-only`
+          # needs commits and trees, not old file contents.
+          filter: blob:none
           lfs: false
           submodules: false
 
