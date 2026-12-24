@@ -1210,3 +1210,101 @@ fn undefined_typedef_dependencies_are_not_declared() {
     );
     assert!(!rendered.contains("Missing"), "{rendered}");
 }
+
+#[test]
+fn distinct_stack_slots_are_printed_with_distinct_names() {
+    let slot_binding = |name: &str, offset: i64| NirBinding {
+        name: name.into(),
+        ty: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::StackOffset(offset)),
+        initializer: None,
+    };
+    // The builder's slot and binding names can disagree: the binding spelled
+    // like one slot records the offset of another. A binding whose name no
+    // slot has (debug information renamed it) still stands for its slot.
+    let hir = HirFunction {
+        name: "f".into(),
+        locals: vec![slot_binding("local_8", -8), slot_binding("count", -24)],
+        ..HirFunction::default()
+    };
+    let slots = [
+        ("local_8_2".to_string(), -8),
+        ("local_8".to_string(), -16),
+        ("local_18".to_string(), -24),
+    ];
+    let options = MlilPreviewOptions::default();
+    let mut prepared = prepare_print(&hir, &options);
+    let input = SurfaceInput {
+        hir: &hir,
+        printed: &hir,
+        semantic: &[],
+        slots: &slots,
+        type_context: None,
+    };
+    let surface = positional_surface(&input, &mut prepared, &options);
+    assert_ne!(surface.names["local_8_2"], surface.names["local_8"]);
+    assert_eq!(surface.names["local_18"], surface.names["count"]);
+}
+
+/// A binary can name a function `r12` while the caller holds a value in the
+/// register of that name. The callee is still called by its name.
+#[test]
+fn a_callee_spelled_like_a_local_is_still_called_by_name() {
+    let int = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let local = |name: &str| NirBinding {
+        name: name.into(),
+        ty: int.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let assign = |lhs: &str, rhs: HirExpr| HirStmt::Assign {
+        lhs: HirLValue::Var(lhs.into()),
+        rhs,
+        origin: Default::default(),
+    };
+    let call = HirExpr::Call {
+        origin: None,
+        target: "r12".into(),
+        args: vec![HirExpr::Var("r12".into())],
+        ty: int.clone(),
+    };
+    let hir = HirFunction {
+        name: "caller".into(),
+        return_type: int.clone(),
+        locals: vec![local("r12"), local("rbx")],
+        body: vec![
+            assign("r12", HirExpr::Const(1, int.clone())),
+            assign("rbx", call),
+            HirStmt::Return(Some(HirExpr::Var("rbx".into())), Default::default()),
+        ],
+        ..HirFunction::default()
+    };
+    let mut options = MlilPreviewOptions::default();
+    options.global_names.insert(0x1000, "r12".into());
+    let mut prepared = prepare_print(&hir, &options);
+    let input = SurfaceInput {
+        hir: &hir,
+        printed: &hir,
+        semantic: &[],
+        slots: &[],
+        type_context: None,
+    };
+    let surface = positional_surface(&input, &mut prepared, &options);
+    let (code, _) = crate::render::render_final_surface(
+        prepared,
+        &surface.tree,
+        &options,
+        None,
+        &Default::default(),
+    )
+    .expect("print");
+    assert!(code.contains("v1 = r12(r12);"), "{code}");
+}

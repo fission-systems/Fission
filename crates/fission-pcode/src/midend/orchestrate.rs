@@ -35,6 +35,92 @@ thread_local! {
     /// to the public result.
     static MECHANICAL_PRINT: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+
+    /// The last render's output surface before positional naming.
+    static BUILDER_NAMED_PRINT: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only: the public renderers, printing the builder's variable names.
+/// Builder and structuring tests assert on those names (`uVar1`, `param_2`,
+/// `local_8`), so they import these in place of the public functions, whose
+/// positional names (ADR 0011 §8) say nothing about where a value came from.
+#[cfg(test)]
+pub(crate) mod builder_names {
+    use super::*;
+
+    fn builder_named(
+        rendered: Result<String, MlilPreviewError>,
+    ) -> Result<String, MlilPreviewError> {
+        rendered.map(|_| {
+            BUILDER_NAMED_PRINT
+                .with(|slot| slot.borrow_mut().take())
+                .expect("a successful render records its builder-named print")
+        })
+    }
+
+    pub(crate) fn render_mlil_preview(
+        pcode: &PcodeFunction,
+        name: &str,
+        address: u64,
+        options: &MlilPreviewOptions,
+    ) -> Result<String, MlilPreviewError> {
+        builder_named(super::render_mlil_preview(pcode, name, address, options))
+    }
+
+    pub(crate) fn render_mlil_preview_with_context(
+        pcode: &PcodeFunction,
+        name: &str,
+        address: u64,
+        options: &MlilPreviewOptions,
+        type_context: Option<&PreviewTypeContext>,
+    ) -> Result<String, MlilPreviewError> {
+        builder_named(super::render_mlil_preview_with_context(
+            pcode,
+            name,
+            address,
+            options,
+            type_context,
+        ))
+    }
+
+    pub(crate) fn render_mlil_preview_with_binary_and_context(
+        pcode: &PcodeFunction,
+        name: &str,
+        address: u64,
+        options: &MlilPreviewOptions,
+        binary: Option<&LoadedBinary>,
+        type_context: Option<&PreviewTypeContext>,
+        decomp_facts: Option<&mut dyn DecompFacts>,
+    ) -> Result<String, MlilPreviewError> {
+        builder_named(super::render_mlil_preview_with_binary_and_context(
+            pcode,
+            name,
+            address,
+            options,
+            binary,
+            type_context,
+            decomp_facts,
+        ))
+    }
+
+    pub(crate) fn render_nir_with_context(
+        pcode: &PcodeFunction,
+        name: &str,
+        address: u64,
+        options: &NirRenderOptions,
+        type_context: Option<&NirTypeContext>,
+        decomp_facts: Option<&mut dyn DecompFacts>,
+    ) -> Result<String, MlilPreviewError> {
+        builder_named(super::render_nir_with_context(
+            pcode,
+            name,
+            address,
+            options,
+            type_context,
+            decomp_facts,
+        ))
+    }
 }
 
 /// Test-only: render `pcode` and return the mechanical print of the structured
@@ -79,10 +165,16 @@ pub struct NirDecompileOutput {
     pub raw_hir: Option<super::PreHirFunction>,
     pub prehir: Option<super::PreHirFunction>,
     pub hir_function: Option<super::HirFunction>,
-    /// The tree `code` was printed from: the final HIR after presentation.
-    /// `hir_function` is captured before type hints, global recovery and
-    /// presentation, all of which change what the printed code computes.
+    /// The tree `code` was printed from: the final HIR after presentation,
+    /// under the builder's variable names (`surface_names` gives the printed
+    /// spelling). `hir_function` is captured before type hints, global
+    /// recovery and presentation, all of which change what the printed code
+    /// computes.
     pub printed_hir: Option<super::HirFunction>,
+    /// The name `code` spells for each variable and stack slot that has
+    /// another name in `prehir`, `printed_hir` or `stack_slot_cfa_offsets`.
+    /// `recovered_variables` and `line_mappings` already use it.
+    pub surface_names: std::collections::BTreeMap<String, String>,
     /// The file-scope objects `code` declares, with their types and
     /// addresses.
     pub printed_globals: Vec<crate::render::PrintedGlobal>,
@@ -730,15 +822,29 @@ fn render_mlil_preview_with_binary_and_context_output(
         .recovered_single_definition_addresses()
         .into_iter()
         .collect();
-    let printed_hir = crate::render::printed_hir_tree(&hir, options);
+    let (printed_hir, semantic_names) = crate::render::printed_hir_tree_with_renames(&hir, options);
     // Prepared once for every reader of this print: the code, the types
     // reported beside it and the globals it declares.
-    let prepared_print = crate::render::prepare_print(&printed_hir, options);
+    let mut prepared_print = crate::render::prepare_print(&printed_hir, options);
+    // Positional names come last, after every pass that reads a name. The
+    // code, its variables and its line mappings spell them; `printed_hir`
+    // keeps the builder's names for verification.
+    let surface = crate::render::positional_surface(
+        &crate::render::SurfaceInput {
+            hir: &hir,
+            printed: &printed_hir,
+            semantic: &semantic_names,
+            slots: &builder.stack_slot_offsets(),
+            type_context,
+        },
+        &mut prepared_print,
+        options,
+    );
     // The types reported beside the code are spelled the way the code spells
     // them: a function's same-sized layouts that cannot share a definition
     // are named by the printed tree.
     let recovered_return_type = prepared_print
-        .with_aggregate_names(|names| crate::render::recovered_return_type(&printed_hir, names));
+        .with_aggregate_names(|names| crate::render::recovered_return_type(&surface.tree, names));
     let recovered_variables = prepared_print.with_aggregate_names(|names| {
         let mut variables = crate::render::recovered_variables_with_instruction_addresses(
             &hir,
@@ -746,7 +852,24 @@ fn render_mlil_preview_with_binary_and_context_output(
             names,
         );
         attach_definition_type_evidence(&hir, &mut variables);
+        for variable in &mut variables {
+            if let Some(spelled) = surface.names.get(&variable.name) {
+                variable.name.clone_from(spelled);
+            }
+        }
         variables
+    });
+    #[cfg(test)]
+    BUILDER_NAMED_PRINT.with(|slot| {
+        *slot.borrow_mut() = crate::render::render_final_surface(
+            crate::render::prepare_print(&printed_hir, options),
+            &printed_hir,
+            options,
+            type_context,
+            &definitions,
+        )
+        .ok()
+        .map(|(code, _)| code);
     });
     // Read off the preparation before the printer takes it.
     let declared_globals =
@@ -755,10 +878,10 @@ fn render_mlil_preview_with_binary_and_context_output(
     // default. A language this build cannot print is an error, not C.
     let (rendered, line_mappings) = crate::render::render_final_surface(
         prepared_print,
-        &printed_hir,
+        &surface.tree,
         options,
         type_context,
-        &definitions,
+        &surface_definitions(&definitions, &surface.names),
     )
     .map_err(crate::render::RenderSurfaceError::into_preview_error)?;
     #[cfg(test)]
@@ -805,7 +928,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             // names the bytes its first spelling was read from.
             let mut literals = builder.string_literal_addresses.clone();
             let mut printed_names = crate::midend::HashSet::default();
-            crate::render::for_each_expr_in_function(&printed_hir, &mut |expr| {
+            crate::render::for_each_expr_in_function(&surface.tree, &mut |expr| {
                 if let crate::midend::ir::HirExpr::AddressOfGlobal(name) = expr {
                     printed_names.insert(name.clone());
                 }
@@ -826,8 +949,9 @@ fn render_mlil_preview_with_binary_and_context_output(
             globals
         },
         stack_slot_cfa_offsets: builder.stack_slot_cfa_offsets(),
-        declared_callees: crate::render::printed_declared_callees(&printed_hir, options),
+        declared_callees: crate::render::printed_declared_callees(&surface.tree, options),
         printed_hir: Some(printed_hir),
+        surface_names: surface.names,
         recovered_variables: Some(recovered_variables),
         recovered_return_type: Some(recovered_return_type),
         build_stats: Some(build_stats),
@@ -1013,6 +1137,22 @@ mod tests {
         let leftover2 = take_normalize_wave_stats();
         assert_eq!(leftover2.entry_param_promotion_spill_rename_count, 0);
     }
+}
+
+/// `definitions`, keyed by builder names, under the printed names. An entry
+/// for a name the output gives to another variable is dropped.
+fn surface_definitions(
+    definitions: &std::collections::HashMap<String, u64>,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> std::collections::HashMap<String, u64> {
+    let spelled: std::collections::HashSet<&String> = surface_names.values().collect();
+    definitions
+        .iter()
+        .filter_map(|(name, address)| match surface_names.get(name) {
+            Some(new) => Some((new.clone(), *address)),
+            None => (!spelled.contains(name)).then(|| (name.clone(), *address)),
+        })
+        .collect()
 }
 
 /// Attach definition-scoped type evidence (#1503) to the recovered

@@ -551,6 +551,7 @@ pub(super) fn verify_function_value(
         out.insert("name".into(), func.name.clone().into());
     }
     let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
+    let mut surface_names = std::collections::BTreeMap::new();
     let named_func = rust_decomp::with_render_name(func);
     match fission_dir::decompile_one(binary, facts, &named_func) {
         Err(err) => {
@@ -568,7 +569,9 @@ pub(super) fn verify_function_value(
             ));
         }
         Ok(pair) => {
-            let reads = fission_dir::undefined_reads(&pair.hir);
+            // The report names variables as the printed code does.
+            surface_names = pair.surface_names.clone();
+            let reads = printed_undefined_reads(&pair);
             totals.undefined_reads.add(reads.as_deref());
             if !batch && !args.json {
                 println!(
@@ -690,7 +693,10 @@ pub(super) fn verify_function_value(
                     &tiers,
                     harness.as_mut(),
                 );
-                out.insert("mutation".into(), kill_matrix_fields(&matrix));
+                out.insert(
+                    "mutation".into(),
+                    kill_matrix_fields(&matrix, &surface_names),
+                );
                 totals.kill.merge(&matrix);
             }
         }
@@ -725,7 +731,10 @@ pub(super) fn verify_function_value(
         out.insert("oracle_cross".into(), fields);
     }
     let mut structured = serde_json::Map::new();
-    for (tier, category, desc, reason, fields) in tiers {
+    for (tier, category, desc, reason, mut fields) in tiers {
+        let desc = spell_quoted_names(&desc, &surface_names);
+        let reason = spell_quoted_names(&reason, &surface_names);
+        spell_quoted_names_in(&mut fields, &surface_names);
         let mut tier_obj = serde_json::Map::new();
         tier_obj.insert("category".into(), category.clone().into());
         tier_obj.insert("detail".into(), desc.clone().into());
@@ -760,6 +769,65 @@ pub(super) fn verify_function_value(
         out.insert("seed".into(), args.seed.into());
     }
     Ok(out)
+}
+
+/// `fission_dir::undefined_reads` of `pair`, naming variables as the printed
+/// code does.
+fn printed_undefined_reads(
+    pair: &fission_dir::PreHirHirPair,
+) -> Option<Vec<fission_dir::UndefinedRead>> {
+    let mut reads = fission_dir::undefined_reads(&pair.hir)?;
+    for read in &mut reads {
+        if let Some(spelled) = pair.surface_names.get(&read.name) {
+            read.name.clone_from(spelled);
+        }
+    }
+    Some(reads)
+}
+
+/// `text` with every `'name'` or `"name"` that `surface_names` spells
+/// differently in the printed code spelled that way.
+fn spell_quoted_names(
+    text: &str,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find(['\'', '"']) {
+        let (before, quoted) = rest.split_at(open + 1);
+        out.push_str(before);
+        rest = quoted;
+        let quote = char::from(before.as_bytes()[open]);
+        if let Some((name, after)) = quoted.split_once(quote)
+            && let Some(spelled) = surface_names.get(name)
+        {
+            out.push_str(spelled);
+            out.push(quote);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn spell_quoted_names_in(
+    value: &mut serde_json::Value,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) {
+    match value {
+        serde_json::Value::String(text) => *text = spell_quoted_names(text, surface_names),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                spell_quoted_names_in(item, surface_names);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                spell_quoted_names_in(item, surface_names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `--mutate`: run every tier that called this function equivalent again on
@@ -869,8 +937,11 @@ fn verify_mutation_matrix(
 }
 
 /// One function's `mutation` object: per tier, per operator, the counts, and
-/// every mutant that survived.
-fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::Value {
+/// every mutant that survived, its variables spelled as printed.
+fn kill_matrix_fields(
+    matrix: &fission_dir::mutate::KillMatrix,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> serde_json::Value {
     let mut tiers = serde_json::Map::new();
     for ((tier, operator), counts) in &matrix.cells {
         let entry = tiers
@@ -900,8 +971,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 "operator": s.operator.as_str(),
                 "site": s.site,
                 "address": s.address.map(|a| format!("0x{a:x}")),
-                "before": s.before,
-                "after": s.after,
+                "before": spell_quoted_names(&s.before, surface_names),
+                "after": spell_quoted_names(&s.after, surface_names),
             })
         })
         .collect();
@@ -2264,7 +2335,54 @@ fn print_help() {
 
 #[cfg(test)]
 mod verify_fields_tests {
-    use super::verify_outcome_fields;
+    use super::{
+        kill_matrix_fields, spell_quoted_names, spell_quoted_names_in, verify_outcome_fields,
+    };
+
+    /// Verification runs on the builder's names; what it reports is spelled
+    /// as the printed code spells the same variables.
+    #[test]
+    fn reported_variables_are_spelled_as_the_printed_code_does() {
+        let names: std::collections::BTreeMap<String, String> =
+            [("param_1", "a1"), ("local_8", "v1")]
+                .map(|(old, new)| (old.to_string(), new.to_string()))
+                .into();
+        assert_eq!(
+            spell_quoted_names("can't read 'local_8' or 'param_1', 'other'", &names),
+            "can't read 'v1' or 'a1', 'other'"
+        );
+        let mut fields = serde_json::json!({"reason": "'local_8'", "runs": [2, "'param_1'"]});
+        spell_quoted_names_in(&mut fields, &names);
+        assert_eq!(
+            fields,
+            serde_json::json!({"reason": "'v1'", "runs": [2, "'a1'"]})
+        );
+    }
+
+    /// A surviving mutant is shown as the tree's `Debug` text, which quotes
+    /// names with `"`.
+    #[test]
+    fn a_surviving_mutant_is_spelled_as_the_printed_code_is() {
+        let names: std::collections::BTreeMap<String, String> =
+            [("local_8".to_string(), "v1".to_string())].into();
+        let matrix = fission_dir::mutate::KillMatrix {
+            survivors: vec![fission_dir::mutate::Survivor {
+                tier: "concrete".into(),
+                operator: fission_dir::mutate::MutationOperator::DropStore,
+                site: 0,
+                address: None,
+                before: r#"Assign { lhs: Var("local_8"), rhs: AddressOfGlobal("\"%d\"") }"#.into(),
+                after: r#"Var("local_8")"#.into(),
+            }],
+            ..Default::default()
+        };
+        let fields = kill_matrix_fields(&matrix, &names);
+        assert_eq!(
+            fields["survivors"][0]["before"],
+            r#"Assign { lhs: Var("v1"), rhs: AddressOfGlobal("\"%d\"") }"#
+        );
+        assert_eq!(fields["survivors"][0]["after"], r#"Var("v1")"#);
+    }
 
     /// A divergence reaches the JSON as fields, every side's result included,
     /// instead of only inside the `Debug` text of `detail`.

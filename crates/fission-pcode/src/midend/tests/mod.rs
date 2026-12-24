@@ -1,3 +1,9 @@
+// These tests assert on the builder's variable names, so they print with them
+// (`orchestrate::builder_names`).
+use super::orchestrate::builder_names::{
+    render_mlil_preview, render_mlil_preview_with_binary_and_context,
+    render_mlil_preview_with_context, render_nir_with_context,
+};
 use super::*;
 use crate::pcode::{PcodeBasicBlock, PcodeOp};
 

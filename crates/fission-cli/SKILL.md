@@ -161,7 +161,7 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
 Pseudocode is a reading aid, not ground truth. Before you rely on an answer-critical
 branch, comparison width, signedness, loop bound or indirect call, confirm it in the
 `disasm` of that function or by running it. Names the tool invents (`sub_...`,
-`local_18`, `param_1`) are positions, not meaning.
+`v3`, `a1`) are positions, not meaning.
 
 ## Check a finding by running it
 

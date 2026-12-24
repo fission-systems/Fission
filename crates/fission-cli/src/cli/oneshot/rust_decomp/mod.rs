@@ -183,21 +183,51 @@ fn recovered_layout(
             address: global.address.map(|address| format!("0x{address:x}")),
         })
         .collect();
-    let mut frame: Vec<record::FrameSlot> = output
-        .stack_slot_cfa_offsets
-        .iter()
-        .map(|(name, offset)| record::FrameSlot {
-            name: name.clone(),
-            cfa_offset: *offset,
-        })
-        .collect();
-    frame.sort_by(|a, b| {
-        a.cfa_offset
-            .cmp(&b.cfa_offset)
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    let frame = frame_slots(&output.stack_slot_cfa_offsets, &output.surface_names);
     let declared_callees = output.declared_callees.iter().cloned().collect();
     (globals, frame, declared_callees)
+}
+
+/// The stack slots by frame offset, under the names the code spells. Slots
+/// that share an offset keep the order of the builder's names, so the printed
+/// spelling never reorders the list.
+fn frame_slots(
+    cfa_offsets: &std::collections::BTreeMap<String, i64>,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> Vec<record::FrameSlot> {
+    let mut slots: Vec<(&String, &i64)> = cfa_offsets.iter().collect();
+    slots.sort_by_key(|(_, offset)| **offset);
+    slots
+        .into_iter()
+        .map(|(name, offset)| record::FrameSlot {
+            name: surface_names.get(name).unwrap_or(name).clone(),
+            cfa_offset: *offset,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::frame_slots;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn renaming_slots_does_not_reorder_the_frame() {
+        let offsets = BTreeMap::from([
+            ("local_4_3".to_string(), -12),
+            ("local_8".to_string(), -12),
+            ("local_0".to_string(), -4),
+        ]);
+        let names = BTreeMap::from([
+            ("local_4_3".to_string(), "v5".to_string()),
+            ("local_8".to_string(), "v4".to_string()),
+        ]);
+        let listed: Vec<String> = frame_slots(&offsets, &names)
+            .into_iter()
+            .map(|slot| slot.name)
+            .collect();
+        assert_eq!(listed, ["v5", "v4", "local_0"]);
+    }
 }
 
 fn apply_output_filters(code: &str, config: RenderConfig) -> String {
@@ -1341,7 +1371,7 @@ mod project_call_arity_tests {
             .find(|line| line.contains("target_fn(") && !line.starts_with("extern "))
             .expect("rendered callee signature exists");
         assert!(
-            (1..=3).all(|index| signature.contains(&format!("param_{index}"))),
+            (1..=3).all(|index| signature.contains(&format!(" a{index}"))),
             "the project render should include all three call-site parameters: {signature}"
         );
     }
