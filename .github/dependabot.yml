@@ -20,6 +20,7 @@ updates:
     directories:
       - "/packaging/container"
       - "/crates/fission-decompiler/examples/fid_static_fixture"
+      - "/scripts/orca-vm/docker"
     schedule:
       interval: "monthly"
 
