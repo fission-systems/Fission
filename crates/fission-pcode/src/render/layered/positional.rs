@@ -89,7 +89,7 @@ fn name_unprinted(
         let name = binding.name.as_str();
         let settled = names.contains_key(name) || printed.contains(name);
         if !settled && !kept.locals.contains(name) {
-            let spelled = positional.name_local(name).to_string();
+            let spelled = positional.name_local(name);
             names.insert(binding.name.clone(), spelled);
         }
     }
@@ -118,7 +118,7 @@ fn name_slots(
         let spelled = match holder {
             Some(binding) => names.get(&binding.name).unwrap_or(&binding.name).clone(),
             None if kept.locals.contains(slot) => continue,
-            None => positional.name_local(slot).to_string(),
+            None => positional.name_local(slot),
         };
         names.insert(slot.clone(), spelled);
     }

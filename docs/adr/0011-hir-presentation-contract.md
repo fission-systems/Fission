@@ -158,6 +158,11 @@ nothing from them that the declaration does not say.
   named that way does not, so that a parameter's name always says its position.
   A name a local copied from a callee's library signature (`__stream`,
   `__format`) is none of these and is replaced.
+- **A variable spelled like a symbol.** A binary may name a function or a
+  global like a register. The printed tree spells that object and a variable of
+  the same name alike, so renaming one would rename the other: the name is
+  kept. The same holds for any function the tree calls by name (a call through
+  a variable is opaque or a `((code *)...)` cast, never a bare name).
 - **What reads the names.** `code`, `variables`, `line_mappings`, `frame` and
   `verify` reports use one spelling. `--prehir` output keeps the builder's.
 

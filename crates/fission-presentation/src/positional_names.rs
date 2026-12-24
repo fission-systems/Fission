@@ -27,9 +27,15 @@ pub struct PositionalNames<'a> {
     taken: HashSet<String>,
     next_local: usize,
     is_file_scope: &'a dyn Fn(&str) -> bool,
+    /// The functions the tree calls by name.
+    callees: HashSet<String>,
 }
 
 /// Rename every parameter and local of `func` that `kept` does not name.
+///
+/// A variable spelled like a function or a file-scope object (a symbol named
+/// like a register, say) keeps its name: the tree spells the two alike, so
+/// renaming the variable would also rename a callee or a global it reads.
 ///
 /// No new name is one the function already spells for something else (a kept
 /// variable, a global, a call target, a member, a label, a type or itself),
@@ -45,6 +51,7 @@ pub fn apply_positional_names<'a>(
         taken: names_in_use(func, kept),
         next_local: 1,
         is_file_scope,
+        callees: callees(func),
     };
     let params = func.params.iter().enumerate();
     for (position, binding) in params.filter(|(_, b)| !kept.params.contains(&b.name)) {
@@ -83,7 +90,10 @@ impl PositionalNames<'_> {
 
     /// The name of a local the printed tree no longer declares, numbered after
     /// the ones it does.
-    pub fn name_local(&mut self, old: &str) -> &str {
+    pub fn name_local(&mut self, old: &str) -> String {
+        if self.is_shared(old) {
+            return old.to_string();
+        }
         if !self.renames.contains_key(old) {
             let new = loop {
                 let candidate = format!("v{}", self.next_local);
@@ -94,10 +104,18 @@ impl PositionalNames<'_> {
             };
             self.renames.insert(old.to_string(), new);
         }
-        &self.renames[old]
+        self.renames[old].clone()
+    }
+
+    /// Whether `name` is also a function's or a file-scope object's.
+    fn is_shared(&self, name: &str) -> bool {
+        (self.is_file_scope)(name) || self.callees.contains(name)
     }
 
     fn name_param(&mut self, old: &str, position: usize) {
+        if self.is_shared(old) {
+            return;
+        }
         let mut candidate = format!("a{position}");
         let mut repeat = 1;
         while !self.claim(&candidate) {
@@ -124,16 +142,12 @@ fn names_in_use(func: &mut HirFunction, kept: &KeptNames) -> HashSet<String> {
         reserve(&mut taken, text, &nothing);
     }
     for_each_name_mut(func, &mut |site, name| {
-        // Reading a declared variable, by itself or inside a call through it,
-        // does not reserve its name: the name is free once the variable has
-        // its new one.
+        // Reading a declared variable, by itself or inside a cast to call
+        // through it, does not reserve its name: the name is free once the
+        // variable has its new one.
         let freed = match site {
             NameSite::Variable if declared.contains(name.as_str()) => return,
-            NameSite::CallTarget
-                if declared.contains(name.as_str()) || name.starts_with("((code *)") =>
-            {
-                &declared
-            }
+            NameSite::CallTarget if is_cast_target(name) => &declared,
             _ => &nothing,
         };
         reserve(&mut taken, name, freed);
@@ -158,14 +172,26 @@ fn bindings(func: &HirFunction) -> impl Iterator<Item = &NirBinding> {
     func.params.iter().chain(&func.locals)
 }
 
-/// A target is a function name, the name of a variable called through, or
-/// `((code *)expr)` with the expression already printed.
+/// A call through a value, with the expression already printed. Any other
+/// target is a function's name: a call through a variable is never bare.
+fn is_cast_target(target: &str) -> bool {
+    target.starts_with("((code *)")
+}
+
+/// The functions `func` calls by name.
+fn callees(func: &mut HirFunction) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for_each_name_mut(func, &mut |site, name| {
+        if site == NameSite::CallTarget && !is_cast_target(name) {
+            found.insert(name.clone());
+        }
+    });
+    found
+}
+
+/// Rename the variables a cast target spells; a function's name stays.
 fn rename_in_call_target(target: &mut String, renames: &BTreeMap<String, String>) {
-    if let Some(new) = renames.get(target.as_str()) {
-        target.clone_from(new);
-        return;
-    }
-    if !target.starts_with("((code *)") {
+    if !is_cast_target(target) {
         return;
     }
     let mut out = String::with_capacity(target.len());
@@ -369,7 +395,6 @@ mod tests {
                     "((code *)(*(struct s8 *)(param_1 + 0x8)).uVar1)",
                     Vec::new(),
                 ),
-                call("uVar1", Vec::new()),
                 call("((code *)uVar1)", vec![var("rax")]),
             ],
         );
@@ -377,11 +402,38 @@ mod tests {
         assert_eq!(
             func.body,
             vec![
-                call("((code *)(*(struct s8 *)(a1 + 0x8)).uVar1)", Vec::new(),),
-                call("v1", Vec::new()),
+                call("((code *)(*(struct s8 *)(a1 + 0x8)).uVar1)", Vec::new()),
                 call("((code *)v1)", vec![var("v3")]),
             ]
         );
+    }
+
+    /// A binary may name its functions and globals like registers. The tree
+    /// spells them as it spells the variables, so those names stay, and the
+    /// callee and the global are still the ones named.
+    #[test]
+    fn a_variable_spelled_like_a_function_or_a_global_keeps_the_name() {
+        let body = |param: &str, local: &str| {
+            vec![call("r12", vec![var(param)]), assign(local, var("rbx"))]
+        };
+        let mut func = function(
+            &["param_1"],
+            &["r12", "rbx", "uVar1"],
+            body("param_1", "uVar1"),
+        );
+        // `r12` is a callee the symbol table does not list, `rbx` a symbol.
+        let file_scope = |name: &str| name == "rbx";
+        let mut names = apply_positional_names(&mut func, &KeptNames::default(), &file_scope);
+        assert_eq!(declared(&func), ["a1", "r12", "rbx", "v1"]);
+        assert_eq!(func.body, body("a1", "v1"));
+        assert_eq!(names.name_local("rbx"), "rbx");
+        assert_eq!(names.name_local("r12"), "r12");
+
+        // The printed copy is renamed by the same table, and no table renames
+        // a callee.
+        let renames = BTreeMap::from([("r12".to_string(), "v9".to_string())]);
+        rename_variables(&mut func, &renames);
+        assert_eq!(func.body, body("a1", "v1"));
     }
 
     #[test]

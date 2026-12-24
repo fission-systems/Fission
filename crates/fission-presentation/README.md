@@ -15,8 +15,9 @@ already-recovered function reads.
 
 - `apply_positional_names(func, kept, is_file_scope)` and
   `rename_variables(func, renames)`: print every parameter and local that
-  `kept` does not name as `a1`, `a2`, ... by position and `v1`, `v2`, ... in
-  declaration order (ADR 0011 §8). It is a relabelling, run after the polish.
+  `kept` does not name, and no function or global shares, as `a1`, `a2`, ...
+  by position and `v1`, `v2`, ... in declaration order (ADR 0011 §8). It is a
+  relabelling, run after the polish.
 
 Everything else is private. The polish runs a bounded fixed point (at most
 16 rounds) of structural passes:
