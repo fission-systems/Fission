@@ -50,7 +50,7 @@ members = [
 
 [workspace.dependencies]
 # One pin for the consumer crate and for the tests that build FPK3 images.
-fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "c43f79fb38b07dde2d051a6635e4ac6b0f24d145" }
+fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "930e74fbca0a8b83d5085e60e235704e001a9203" }
 
 # Opt-in policy: crates inherit this with [lints] workspace = true.
 [workspace.lints.rust]

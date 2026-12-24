@@ -780,10 +780,11 @@ dependencies = [
 [[package]]
 name = "fission-kb"
 version = "0.1.0"
-source = "git+https://github.com/fission-systems/fission-data?rev=c43f79fb38b07dde2d051a6635e4ac6b0f24d145#c43f79fb38b07dde2d051a6635e4ac6b0f24d145"
+source = "git+https://github.com/fission-systems/fission-data?rev=930e74fbca0a8b83d5085e60e235704e001a9203#930e74fbca0a8b83d5085e60e235704e001a9203"
 dependencies = [
  "flate2",
  "miniz_oxide 0.9.1",
+ "object",
  "serde",
  "serde_json",
  "sha2",

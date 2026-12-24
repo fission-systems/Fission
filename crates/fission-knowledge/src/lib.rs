@@ -358,18 +358,22 @@ fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
 
 /// Build a fail-closed FKB ConsumerContext from loaded binary facts.
 ///
-/// FKB currently ships verified C knowledge for Linux x86-64 ELF only.
-/// Unknown OS/ABI/language evidence, non-ELF formats, and other architecture
-/// combinations return `None` so callers defer knowledge application instead
-/// of guessing a target.
+/// FKB serves two targets: C on Linux x86-64 ELF, for which `fission-data`
+/// publishes knowledge, and C or C++ on Windows x86-64 PE, for images that
+/// users build from their own libraries (`fpk3 names`). Unknown OS, ABI or
+/// language evidence and other formats and architectures return `None` so
+/// callers defer knowledge application instead of guessing a target.
 pub fn consumer_context_from_binary_facts(
     facts: &BinaryTargetFacts<'_>,
 ) -> Option<ConsumerContext> {
-    if !facts.format.trim().eq_ignore_ascii_case("ELF64") {
-        return None;
-    }
+    let format = facts.format.trim().to_ascii_uppercase();
+    let windows = match format.as_str() {
+        "ELF64" => false,
+        "PE" | "PE32+" => true,
+        _ => return None,
+    };
     let os = facts.os?.trim().to_ascii_lowercase();
-    if os != "linux" {
+    if os != if windows { "windows" } else { "linux" } {
         return None;
     }
     let arch_spec_parts: Vec<&str> = facts.arch_spec.split(':').collect();
@@ -399,27 +403,33 @@ pub fn consumer_context_from_binary_facts(
     {
         return None;
     }
-    let language = match facts
+    let language = facts
         .language
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    {
-        None => "c",
-        Some(value) if value.eq_ignore_ascii_case("c") => "c",
+        .map(str::to_ascii_lowercase);
+    let language = match language.as_deref() {
+        None | Some("c") => "c",
+        // C++ is served on Windows only, where the knowledge is byte-identified
+        // names; the published Linux knowledge is verified for C.
+        Some("c++" | "cpp" | "cpp_rtti") if windows => "cpp",
         Some(_) => return None,
     };
     let abi = facts.abi?.trim().to_ascii_lowercase();
-    let abi_ref = match abi.as_str() {
-        "gcc" | "clang" | "sysv" | "sysv-amd64" => "abi:sysv-amd64",
+    let (os, binary_format, data_model, abi_ref) = match (windows, abi.as_str()) {
+        (false, "gcc" | "clang" | "sysv" | "sysv-amd64") => {
+            ("linux", "elf", "LP64", "abi:sysv-amd64")
+        }
+        (true, "windows" | "msvc") => ("windows", "pe", "LLP64", "abi:ms-x64"),
         _ => return None,
     };
     let target = TargetContext {
         architecture: "x86_64".to_owned(),
-        os: "linux".to_owned(),
-        binary_format: "elf".to_owned(),
+        os: os.to_owned(),
+        binary_format: binary_format.to_owned(),
         endianness: "little".to_owned(),
         pointer_width: 64,
-        data_model: "LP64".to_owned(),
+        data_model: data_model.to_owned(),
         abi_ref: abi_ref.to_owned(),
     };
     Some(ConsumerContext::new(language, target))

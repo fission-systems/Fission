@@ -773,3 +773,46 @@ fn decomp_answers_the_same_from_an_fpk3_image() {
         refused.2
     );
 }
+
+/// `fkb_windows_x86_64.exe` has no symbols. `fkb_mix` is at 0x140001000, and a
+/// names-only image built from the library that holds it gives it its name.
+#[test]
+fn decomp_names_a_windows_function_from_a_names_only_image() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let library = std::fs::read(fixtures.join("fkb_windows_x86_64.lib")).expect("read library");
+    let image = fission_kb::names::build(&[fission_kb::names::Input {
+        library: "fixture".to_string(),
+        version: "1".to_string(),
+        file: "fkb_windows_x86_64.lib".to_string(),
+        data: library,
+    }])
+    .expect("build names image");
+    let root = fission_util::tempdir::tempdir().expect("temp root");
+    let image_path = root.path().join("names.fpk3");
+    std::fs::write(&image_path, &image.image).expect("write image");
+    let root_arg = root.path().to_string_lossy().into_owned();
+    let image_arg = image_path.to_string_lossy().into_owned();
+    let fixture_arg = fixtures
+        .join("fkb_windows_x86_64.exe")
+        .to_string_lossy()
+        .into_owned();
+    let args = [
+        "--resource-root",
+        &root_arg,
+        "--no-db",
+        "decomp",
+        &fixture_arg,
+        "--addr",
+        "0x140001000",
+        "--json",
+    ];
+
+    let without = cli(&args);
+    let with = cli_with_env(&args, &[("FISSION_FKB_GENERATION", &image_arg)]);
+
+    assert_eq!(without.status.code(), Some(0), "{without:?}");
+    assert_eq!(with.status.code(), Some(0), "{with:?}");
+    let code = |output: &Output| json(output)[0]["code"].as_str().unwrap().to_string();
+    assert!(!code(&without).contains("fkb_mix"), "{}", code(&without));
+    assert!(code(&with).contains("fkb_mix"), "{}", code(&with));
+}
