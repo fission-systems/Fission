@@ -168,6 +168,12 @@ pub(super) struct SsaEmissionPlan {
     /// Values every definition of which is zero: the bytes a zero-extension
     /// adds above its input, and the phis that merge only such values.
     zero_values: BTreeSet<SsaValueId>,
+    /// The variable each definition's emitted statement assigns. A read
+    /// lowered first can claim a name for a definition (`materialized_vns`)
+    /// that no statement ever assigns.
+    pub(super) assigned_names: rustc_hash::FxHashMap<MaterializedVarnodeKey, String>,
+    /// The flow of values through phis, built at its first use.
+    pub(super) phi_flow: std::rc::Rc<std::cell::OnceCell<super::materialize::PhiFlow>>,
 }
 
 #[derive(Debug, Clone)]

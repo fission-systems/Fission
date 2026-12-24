@@ -32,8 +32,50 @@ impl PhiFlow {
 }
 
 impl<'a> PreviewBuilder<'a> {
-    /// The loop variable a register write feeds, for a write that no other
-    /// naming rule claimed.
+    /// The variable for a write no other naming rule claimed: the loop
+    /// variable it feeds, which also sets `loop_carried`, or its own temporary.
+    pub(in crate::midend::builder::materialize) fn unclaimed_output_binding_name(
+        &mut self,
+        block_idx: Option<usize>,
+        op_idx: usize,
+        op: &PcodeOp,
+        output: &Varnode,
+        preserve_materialization: bool,
+        loop_carried: &mut bool,
+    ) -> String {
+        let fed = block_idx
+            .and_then(|block_idx| self.loop_head_web_binding_name(block_idx, op_idx, output));
+        let Some(name) = fed else {
+            return self
+                .ensure_temp_binding_for_output(op, output, preserve_materialization)
+                .name;
+        };
+        *loop_carried = true;
+        self.bind_materialized_output_to_existing_name(op, output, &name, preserve_materialization);
+        name
+    }
+
+    /// The statement that assigns `op`'s value to `name`, recorded so that
+    /// later reads can rely on the variable holding it.
+    pub(in crate::midend::builder::materialize) fn assignment_to(
+        &mut self,
+        op: &PcodeOp,
+        output: &Varnode,
+        name: &str,
+        rhs: PreHirExpr,
+    ) -> PreHirStmt {
+        let key = MaterializedVarnodeKey::new(output, op);
+        self.ssa_emission
+            .assigned_names
+            .insert(key, name.to_string());
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    /// The loop variable a register write feeds.
     ///
     /// `prove_loop_carried_register_update` asks for the loop's entry value to
     /// reach the write. A register borrowed inside the body and only then
@@ -49,41 +91,59 @@ impl<'a> PreviewBuilder<'a> {
     /// readers of that name must see. With no proven loop-carried write there,
     /// it is the one name the other writes of the value were emitted under,
     /// if claiming it is safe.
-    pub(in crate::midend::builder::materialize) fn loop_head_web_binding_name(
+    fn loop_head_web_binding_name(
         &mut self,
         block_idx: usize,
         op_idx: usize,
         output: &Varnode,
     ) -> Option<String> {
-        if !is_register_space_id(output.space_id)
-            || !self.virtual_block_map.is_empty()
-            || !self.output_is_read_by_phi(Some(block_idx), op_idx)
-        {
+        let value = self.phi_fed_register_write(block_idx, op_idx, output)?;
+        let (head_phi, head) = self.read_loop_head_phi_fed_by(value, block_idx)?;
+        if !self.register_value_survives((block_idx, op_idx), (head, 0), output) {
+            return None;
+        }
+        let site = LoweringSite { block_idx, op_idx };
+        self.loop_writer_binding_name(output, site).or_else(|| {
+            self.sole_web_name(head_phi, value).filter(|name| {
+                !self.cover_proves_existing_name_claim_interferes(block_idx, op_idx, output, name)
+            })
+        })
+    }
+
+    /// The value a write gives a whole register, when a phi that some real
+    /// operation reads takes it.
+    fn phi_fed_register_write(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<SsaValueId> {
+        if !is_register_space_id(output.space_id) {
+            return None;
+        }
+        if !self.virtual_block_map.is_empty() {
+            return None;
+        }
+        if !self.output_is_read_by_phi(Some(block_idx), op_idx) {
             return None;
         }
         let site = SsaOpSite {
             block: block_idx as u32,
             op: op_idx as u32,
         };
-        let value = match self.scalar_ssa.operation_outputs.get(&site)?.as_slice() {
-            [piece] if piece.byte_offset == 0 => piece.value,
-            _ => return None,
+        let [piece] = self.scalar_ssa.operation_outputs.get(&site)?.as_slice() else {
+            return None;
         };
-        let storage = self.scalar_ssa.value(value)?.storage;
-        if (storage.space_id, storage.offset, storage.size)
-            != (output.space_id, output.offset, output.size)
-        {
-            return None;
-        }
-        let (head_phi, head) = self.read_loop_head_phi_fed_by(value, block_idx)?;
-        if !self.register_value_survives((block_idx, op_idx), (head, 0), output) {
-            return None;
-        }
-        if let Some(name) =
-            self.loop_writer_binding_name(output, LoweringSite { block_idx, op_idx })
-        {
-            return Some(name);
-        }
+        let storage = self.scalar_ssa.value(piece.value)?.storage;
+        let written = (storage.space_id, storage.offset, storage.size);
+        let whole =
+            piece.byte_offset == 0 && written == (output.space_id, output.offset, output.size);
+        whole.then_some(piece.value)
+    }
+
+    /// The one name the other writes merged at `head_phi` were emitted under.
+    /// Writes already split over two variables give no answer.
+    fn sole_web_name(&self, head_phi: SsaValueId, value: SsaValueId) -> Option<String> {
         let graph = JoinWebGraph::new(&self.scalar_ssa);
         let (_, leaves, _) = self.join_web_class(head_phi, &graph);
         let mut names = leaves
@@ -91,10 +151,7 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|&leaf| leaf != value)
             .filter_map(|leaf| self.join_web_value_emitted_name(leaf));
         let name = names.next()?;
-        // Writes already split over two variables give no answer.
-        let sole = names.all(|other| other == name).then(|| name.clone())?;
-        (!self.cover_proves_existing_name_claim_interferes(block_idx, op_idx, output, &sole))
-            .then_some(sole)
+        names.all(|other| other == name).then(|| name.clone())
     }
 
     /// The first phi `value` flows into, through any number of phis, that
@@ -104,10 +161,14 @@ impl<'a> PreviewBuilder<'a> {
         value: SsaValueId,
         block_idx: usize,
     ) -> Option<(SsaValueId, usize)> {
-        let flow = self.phi_flow.get_or_init(|| PhiFlow::new(&self.scalar_ssa));
+        let flow = self
+            .ssa_emission
+            .phi_flow
+            .get_or_init(|| PhiFlow::new(&self.scalar_ssa));
         let needed = self
             .phi_operand_values
             .get_or_init(|| Self::operands_of_needed_phis(&self.scalar_ssa));
+        let is_read = |phi: &SsaValueId| flow.read.contains(phi) || needed.contains(phi);
         let mut reached = BTreeSet::new();
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
@@ -115,8 +176,9 @@ impl<'a> PreviewBuilder<'a> {
                 if !reached.insert(phi) {
                     continue;
                 }
-                if let Some(head) = self.loop_head_of_phi(phi, block_idx)
-                    && (flow.read.contains(&phi) || needed.contains(&phi))
+                if let Some(head) = self
+                    .loop_head_of_phi(phi, block_idx)
+                    .filter(|_| is_read(&phi))
                 {
                     return Some((phi, head));
                 }
@@ -139,35 +201,21 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Whether the value written at `from` is still in the register just
-    /// before the operation at `to`, on some path. Scalar SSA gives a call no
-    /// output, so it reports a value as reaching past a call that replaces it.
+    /// before the operation at `to`, on some path.
     fn register_value_survives(
         &self,
         from: (usize, usize),
         to: (usize, usize),
         output: &Varnode,
     ) -> bool {
-        let key = VarnodeKey::from(output);
-        let ends_value = |op: &PcodeOp| {
-            Self::op_kills_varnode_definition(op, &key)
-                || (op.output.is_none()
-                    && (op.opcode == PcodeOpcode::CallOther
-                        || self.call_clobbers_register_varnode(output, op)))
-        };
-        let ends_within = |block_idx: usize, start: usize, end: usize| {
-            self.pcode
-                .blocks
-                .get(block_idx)
-                .is_none_or(|block| block.ops.iter().take(end).skip(start).any(ends_value))
-        };
         let mut visited = BTreeSet::new();
         let mut pending = vec![(from.0, from.1 + 1)];
         while let Some((block_idx, start)) = pending.pop() {
-            if ends_within(block_idx, start, usize::MAX) {
+            if self.register_value_ends_within(output, block_idx, start..usize::MAX) {
                 continue;
             }
             for &successor in self.successors.get(block_idx).into_iter().flatten() {
-                if successor == to.0 && !ends_within(successor, 0, to.1) {
+                if self.register_value_reaches(output, successor, to) {
                     return true;
                 }
                 if visited.insert(successor) {
@@ -178,13 +226,59 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
+    /// Whether `block_idx` is the block of `to` and keeps the value up to it.
+    fn register_value_reaches(
+        &self,
+        output: &Varnode,
+        block_idx: usize,
+        to: (usize, usize),
+    ) -> bool {
+        block_idx == to.0 && !self.register_value_ends_within(output, block_idx, 0..to.1)
+    }
+
+    /// Whether an operation in `ops` of `block_idx` replaces the register.
+    fn register_value_ends_within(
+        &self,
+        output: &Varnode,
+        block_idx: usize,
+        ops: std::ops::Range<usize>,
+    ) -> bool {
+        let key = VarnodeKey::from(output);
+        let Some(block) = self.pcode.blocks.get(block_idx) else {
+            return true;
+        };
+        block.ops.iter().take(ops.end).skip(ops.start).any(|op| {
+            Self::op_kills_varnode_definition(op, &key) || self.call_replaces_register(op, output)
+        })
+    }
+
+    /// Scalar SSA gives a call no output, so it reports a value as reaching
+    /// past a call that replaces the register.
+    fn call_replaces_register(&self, op: &PcodeOp, output: &Varnode) -> bool {
+        if op.output.is_some() {
+            return false;
+        }
+        op.opcode == PcodeOpcode::CallOther || self.call_clobbers_register_varnode(output, op)
+    }
+
+    /// A read of a register a loop carries in `carried`: that variable, or,
+    /// between the loop's writes, what an earlier write of this iteration
+    /// assigned.
+    pub(in crate::midend::builder) fn loop_register_read(
+        &mut self,
+        vn: &Varnode,
+        carried: String,
+    ) -> PreHirExpr {
+        match self.name_of_reaching_write(vn) {
+            Some(own) if own != carried => PreHirExpr::Var(own),
+            _ => PreHirExpr::Var(self.ensure_live_register_binding(&carried, vn.size)),
+        }
+    }
+
     /// The variable the one write that reaches this read of `vn` was emitted
     /// to: the register holds that value here, whatever the loop writes into
     /// it later.
-    pub(in crate::midend::builder) fn name_of_reaching_write(
-        &self,
-        vn: &Varnode,
-    ) -> Option<String> {
+    fn name_of_reaching_write(&self, vn: &Varnode) -> Option<String> {
         let site = self.current_lowering_site?;
         let definition = self.scalar_ssa_definition_at_use(vn, site)?;
         let op = self
@@ -204,7 +298,7 @@ impl<'a> PreviewBuilder<'a> {
         let key = MaterializedVarnodeKey::new(output, op);
         self.materialized_vns
             .get(&key)
-            .filter(|claimed| self.assigned_names.get(&key) == Some(*claimed))
+            .filter(|claimed| self.ssa_emission.assigned_names.get(&key) == Some(*claimed))
             .cloned()
     }
 }
@@ -282,6 +376,38 @@ mod tests {
         )
     }
 
+    fn flag_branch(seq: u32, address: u64, to: u64, flag: u64) -> PcodeOp {
+        let inputs = vec![target(to), uniq(flag, 1)];
+        mk(seq, address, PcodeOpcode::CBranch, None, inputs)
+    }
+
+    /// `flag = value <= 0`
+    fn compare(seq: u32, address: u64, flag: u64, value: Varnode) -> PcodeOp {
+        let inputs = vec![value, Varnode::constant(0, 4)];
+        mk(
+            seq,
+            address,
+            PcodeOpcode::IntSLessEqual,
+            Some(uniq(flag, 1)),
+            inputs,
+        )
+    }
+
+    /// `r8 = r2`
+    fn next_count(seq: u32, address: u64) -> PcodeOp {
+        mk(
+            seq,
+            address,
+            PcodeOpcode::Copy,
+            Some(reg(R8)),
+            vec![reg(R2)],
+        )
+    }
+
+    fn jump(seq: u32, address: u64, to: u64) -> PcodeOp {
+        mk(seq, address, PcodeOpcode::Branch, None, vec![target(to)])
+    }
+
     /// A loop counted down in `r8` that, on one path, saves `r6` in `r8`,
     /// uses `r6` for something else, gives it back, and only then writes the
     /// next count: neither of the last two writes is reached by the loop's
@@ -307,197 +433,182 @@ mod tests {
     ///        *t = 2;  goto head;           // the latch, a block of its own
     /// ```
     fn borrowed_counter_loop() -> PcodeFunction {
-        let flag_branch = |seq: u32, address: u64, to: u64, flag: u64| {
-            mk(
-                seq,
-                address,
-                PcodeOpcode::CBranch,
-                None,
-                vec![target(to), uniq(flag, 1)],
-            )
-        };
-        let compare = |seq: u32, address: u64, flag: u64, value: Varnode| {
-            mk(
-                seq,
-                address,
-                PcodeOpcode::IntSLessEqual,
-                Some(uniq(flag, 1)),
-                vec![value, Varnode::constant(0, 4)],
-            )
-        };
-        let next_count = |seq: u32, address: u64| {
-            mk(
-                seq,
-                address,
-                PcodeOpcode::Copy,
-                Some(reg(R8)),
-                vec![reg(R2)],
-            )
-        };
-        let jump = |seq: u32, address: u64, to: u64| {
-            mk(seq, address, PcodeOpcode::Branch, None, vec![target(to)])
-        };
-        PcodeFunction {
-            blocks: vec![
-                blk(
-                    0,
-                    0x1000,
-                    vec![1],
-                    vec![
-                        mk(
-                            0,
-                            0x1000,
-                            PcodeOpcode::Load,
-                            Some(reg(R8)),
-                            vec![Varnode::constant(3, 8), uniq(0x900, 4)],
-                        ),
-                        jump(1, 0x1004, 0x1010),
-                    ],
-                ),
-                blk(
-                    1,
-                    0x1010,
-                    vec![3, 2],
-                    vec![
-                        mk(
-                            2,
-                            0x1010,
-                            PcodeOpcode::IntEqual,
-                            Some(uniq(0x910, 1)),
-                            vec![uniq(0x920, 4), Varnode::constant(0, 4)],
-                        ),
-                        flag_branch(3, 0x1014, 0x1030, 0x910),
-                    ],
-                ),
-                blk(
-                    2,
-                    0x1020,
-                    vec![3],
-                    vec![store(4, 0x1020, 0x930, Varnode::constant(1, 4))],
-                ),
-                blk(
-                    3,
-                    0x1030,
-                    vec![8, 4],
-                    vec![
-                        store(20, 0x102e, 0x980, reg(R6)),
-                        compare(5, 0x1030, 0x940, reg(R8)),
-                        flag_branch(6, 0x1034, 0x1080, 0x940),
-                    ],
-                ),
-                blk(
-                    4,
-                    0x1040,
-                    vec![6, 5],
-                    vec![
-                        mk(
-                            7,
-                            0x1040,
-                            PcodeOpcode::IntAdd,
-                            Some(reg(R2)),
-                            vec![reg(R8), Varnode::constant(0xffff_ffff, 4)],
-                        ),
-                        compare(8, 0x1042, 0x950, reg(R2)),
-                        flag_branch(9, 0x1044, 0x1060, 0x950),
-                    ],
-                ),
-                blk(
-                    5,
-                    0x1050,
-                    vec![9],
-                    vec![
-                        mk(10, 0x1050, PcodeOpcode::Copy, Some(reg(R8)), vec![reg(R6)]),
-                        jump(11, 0x1052, 0x1090),
-                    ],
-                ),
-                blk(
-                    6,
-                    0x1060,
-                    vec![7],
-                    vec![
-                        mk(
-                            21,
-                            0x105e,
-                            PcodeOpcode::IntAdd,
-                            Some(reg(R6)),
-                            vec![reg(R6), Varnode::constant(1, 4)],
-                        ),
-                        next_count(12, 0x1060),
-                        jump(13, 0x1062, 0x1070),
-                    ],
-                ),
-                blk(
-                    7,
-                    0x1070,
-                    vec![1],
-                    vec![
-                        store(14, 0x1070, 0x960, Varnode::constant(2, 4)),
-                        jump(15, 0x1074, 0x1010),
-                    ],
-                ),
-                blk(
-                    8,
+        let mut blocks = entry_and_head_blocks();
+        blocks.extend(branch_and_latch_blocks());
+        blocks.extend(borrowing_path_blocks());
+        PcodeFunction { blocks }
+    }
+
+    fn entry_and_head_blocks() -> Vec<PcodeBasicBlock> {
+        vec![
+            blk(
+                0,
+                0x1000,
+                vec![1],
+                vec![
+                    mk(
+                        0,
+                        0x1000,
+                        PcodeOpcode::Load,
+                        Some(reg(R8)),
+                        vec![Varnode::constant(3, 8), uniq(0x900, 4)],
+                    ),
+                    jump(1, 0x1004, 0x1010),
+                ],
+            ),
+            blk(
+                1,
+                0x1010,
+                vec![3, 2],
+                vec![
+                    mk(
+                        2,
+                        0x1010,
+                        PcodeOpcode::IntEqual,
+                        Some(uniq(0x910, 1)),
+                        vec![uniq(0x920, 4), Varnode::constant(0, 4)],
+                    ),
+                    flag_branch(3, 0x1014, 0x1030, 0x910),
+                ],
+            ),
+            blk(
+                2,
+                0x1020,
+                vec![3],
+                vec![store(4, 0x1020, 0x930, Varnode::constant(1, 4))],
+            ),
+            blk(
+                3,
+                0x1030,
+                vec![8, 4],
+                vec![
+                    store(20, 0x102e, 0x980, reg(R6)),
+                    compare(5, 0x1030, 0x940, reg(R8)),
+                    flag_branch(6, 0x1034, 0x1080, 0x940),
+                ],
+            ),
+        ]
+    }
+
+    fn branch_and_latch_blocks() -> Vec<PcodeBasicBlock> {
+        vec![
+            blk(
+                4,
+                0x1040,
+                vec![6, 5],
+                vec![
+                    mk(
+                        7,
+                        0x1040,
+                        PcodeOpcode::IntAdd,
+                        Some(reg(R2)),
+                        vec![reg(R8), Varnode::constant(0xffff_ffff, 4)],
+                    ),
+                    compare(8, 0x1042, 0x950, reg(R2)),
+                    flag_branch(9, 0x1044, 0x1060, 0x950),
+                ],
+            ),
+            blk(
+                5,
+                0x1050,
+                vec![9],
+                vec![
+                    mk(10, 0x1050, PcodeOpcode::Copy, Some(reg(R8)), vec![reg(R6)]),
+                    jump(11, 0x1052, 0x1090),
+                ],
+            ),
+            blk(
+                6,
+                0x1060,
+                vec![7],
+                vec![
+                    mk(
+                        21,
+                        0x105e,
+                        PcodeOpcode::IntAdd,
+                        Some(reg(R6)),
+                        vec![reg(R6), Varnode::constant(1, 4)],
+                    ),
+                    next_count(12, 0x1060),
+                    jump(13, 0x1062, 0x1070),
+                ],
+            ),
+            blk(
+                7,
+                0x1070,
+                vec![1],
+                vec![
+                    store(14, 0x1070, 0x960, Varnode::constant(2, 4)),
+                    jump(15, 0x1074, 0x1010),
+                ],
+            ),
+            blk(
+                8,
+                0x1080,
+                Vec::new(),
+                vec![mk(
+                    16,
                     0x1080,
-                    Vec::new(),
-                    vec![mk(
-                        16,
-                        0x1080,
-                        PcodeOpcode::Return,
-                        None,
+                    PcodeOpcode::Return,
+                    None,
+                    vec![Varnode::constant(0, 4)],
+                )],
+            ),
+        ]
+    }
+
+    fn borrowing_path_blocks() -> Vec<PcodeBasicBlock> {
+        vec![
+            blk(
+                9,
+                0x1090,
+                vec![10],
+                vec![
+                    store(17, 0x1090, 0x970, reg(R8)),
+                    mk(
+                        22,
+                        0x1091,
+                        PcodeOpcode::Copy,
+                        Some(reg(R6)),
                         vec![Varnode::constant(0, 4)],
-                    )],
-                ),
-                blk(
-                    9,
-                    0x1090,
-                    vec![10],
-                    vec![
-                        store(17, 0x1090, 0x970, reg(R8)),
-                        mk(
-                            22,
-                            0x1091,
-                            PcodeOpcode::Copy,
-                            Some(reg(R6)),
-                            vec![Varnode::constant(0, 4)],
-                        ),
-                        jump(25, 0x1092, 0x10a0),
-                    ],
-                ),
-                blk(
-                    10,
-                    0x10a0,
-                    vec![11, 10],
-                    vec![
-                        mk(
-                            26,
-                            0x10a0,
-                            PcodeOpcode::IntAdd,
-                            Some(reg(R6)),
-                            vec![reg(R6), Varnode::constant(1, 4)],
-                        ),
-                        store(23, 0x10a2, 0x990, reg(R6)),
-                        mk(
-                            27,
-                            0x10a4,
-                            PcodeOpcode::IntNotEqual,
-                            Some(uniq(0x9a0, 1)),
-                            vec![reg(R6), reg(R2)],
-                        ),
-                        flag_branch(28, 0x10a6, 0x10a0, 0x9a0),
-                    ],
-                ),
-                blk(
-                    11,
-                    0x10b0,
-                    vec![7],
-                    vec![
-                        mk(24, 0x10b0, PcodeOpcode::Copy, Some(reg(R6)), vec![reg(R8)]),
-                        next_count(18, 0x10b2),
-                        jump(19, 0x10b4, 0x1070),
-                    ],
-                ),
-            ],
-        }
+                    ),
+                    jump(25, 0x1092, 0x10a0),
+                ],
+            ),
+            blk(
+                10,
+                0x10a0,
+                vec![11, 10],
+                vec![
+                    mk(
+                        26,
+                        0x10a0,
+                        PcodeOpcode::IntAdd,
+                        Some(reg(R6)),
+                        vec![reg(R6), Varnode::constant(1, 4)],
+                    ),
+                    store(23, 0x10a2, 0x990, reg(R6)),
+                    mk(
+                        27,
+                        0x10a4,
+                        PcodeOpcode::IntNotEqual,
+                        Some(uniq(0x9a0, 1)),
+                        vec![reg(R6), reg(R2)],
+                    ),
+                    flag_branch(28, 0x10a6, 0x10a0, 0x9a0),
+                ],
+            ),
+            blk(
+                11,
+                0x10b0,
+                vec![7],
+                vec![
+                    mk(24, 0x10b0, PcodeOpcode::Copy, Some(reg(R6)), vec![reg(R8)]),
+                    next_count(18, 0x10b2),
+                    jump(19, 0x10b4, 0x1070),
+                ],
+            ),
+        ]
     }
 
     fn arm32_options() -> MlilPreviewOptions {
@@ -559,6 +670,7 @@ mod tests {
         // `r8 = r6` in block 5, read by the store that opens block 9.
         let key = MaterializedVarnodeKey::new(&reg(R8), &pcode.blocks[5].ops[0]);
         let saved = builder
+            .ssa_emission
             .assigned_names
             .get(&key)
             .cloned()

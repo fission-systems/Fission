@@ -1712,22 +1712,15 @@ impl<'a> PreviewBuilder<'a> {
                 preserve_materialization,
             );
             name
-        } else if let Some(name) = block_idx_for_rhs
-            .and_then(|block_idx| self.loop_head_web_binding_name(block_idx, op_idx, output))
-        {
-            lhs_name_is_proven_loop_carried = true;
-            self.bind_materialized_output_to_existing_name(
+        } else {
+            self.unclaimed_output_binding_name(
+                block_idx_for_rhs,
+                op_idx,
                 op,
                 output,
-                &name,
                 preserve_materialization,
-            );
-            name
-        } else {
-            let fallback_name = self
-                .ensure_temp_binding_for_output(op, output, preserve_materialization)
-                .name;
-            fallback_name
+                &mut lhs_name_is_proven_loop_carried,
+            )
         };
         // A name proven loop-carried (`prove_loop_carried_register_update`)
         // already established that THIS definition is the update feeding the
@@ -1824,13 +1817,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             _ => rhs,
         };
-        self.assigned_names
-            .insert(MaterializedVarnodeKey::new(output, op), lhs_name.clone());
-        let assign = PreHirStmt::Assign {
-            origin: Default::default(),
-            lhs: PreHirLValue::Var(lhs_name.clone()),
-            rhs,
-        };
+        let assign = self.assignment_to(op, output, &lhs_name, rhs);
         let lane_assigns = self.wide_register_lane_assignments(output, &lhs_name);
         let mut stmts = vec![assign];
         if let Some(copy) = merge_copy {

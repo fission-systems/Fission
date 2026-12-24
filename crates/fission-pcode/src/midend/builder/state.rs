@@ -58,10 +58,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// which definition reaches a given use, so a hit is by construction the
     /// name of that value.
     pub(crate) materialized_output_names: HashMap<(usize, usize, VarnodeKey), String>,
-    /// The variable each definition's emitted statement assigns. A read
-    /// lowered first can claim a name for a definition (`materialized_vns`)
-    /// that no statement ever assigns.
-    pub(crate) assigned_names: HashMap<MaterializedVarnodeKey, String>,
     /// The name a merged read or a guarded write gave a definition lowered
     /// after it: `merged_read_name_claim`.
     pub(crate) merged_read_name_claims: HashMap<MaterializedVarnodeKey, String>,
@@ -514,11 +510,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// directly or through other phis (`output_is_read_by_phi`). Read off the
     /// scalar SSA alone, so every fork of a builder shares the one set.
     pub(crate) phi_operand_values: std::rc::Rc<std::cell::OnceCell<BuilderCacheSet<SsaValueId>>>,
-    /// Which phis take each SSA value, and which values operations read
-    /// (`loop_head_web_binding_name`). Read off the scalar SSA alone, like
-    /// `phi_operand_values`.
-    pub(in crate::midend::builder) phi_flow:
-        std::rc::Rc<std::cell::OnceCell<super::materialize::PhiFlow>>,
     /// Def sites whose SSA value is read more than `MAX_IMPLIED_REF` times.
     ///
     /// Ghidra's `ActionMarkExplicit` runs as a pass *before* printing
