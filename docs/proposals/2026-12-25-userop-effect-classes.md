@@ -66,6 +66,11 @@ clobbering registers or ending an argument/return scan skip it. Every other
 name is a call.
 ```
 
+Because an Ordered operation no longer clobbers registers, a value can now be
+carried across one. A global is still memory, so two checks that counted only
+`CALL`/`CALLIND` as a possible global write also count an Ordered operation:
+a value stored to a global before it is read again after it, not forwarded.
+
 ISA-agnostic check (ADR 0009):
 
 - [x] Production condition is not gated on one calling convention or ISA.

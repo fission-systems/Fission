@@ -64,6 +64,7 @@ fn render_with(
         }],
     };
     let mut options = preview_options_for(abi);
+    options.sections = vec![(0x60_1000, 0x60_2000)];
     for &(index, name) in userops {
         options.userops.insert(index, name.to_string());
     }
@@ -292,6 +293,79 @@ fn a_value_loaded_before_an_ordered_user_operation_stays_loaded_before_it() {
                 "{what}, {use_}: read again after the barrier:\n{code}"
             );
         }
+    }
+}
+
+/// A global read as a register operand prints as the global's name, which is
+/// a load wherever it lands: it is read before an ordered operation, not
+/// after it.
+#[test]
+fn a_global_read_before_an_ordered_user_operation_is_not_read_after_it() {
+    // A temporary in the runtime's numbering, so that space 3 is memory.
+    let temporary = Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        ..uniq(0x900, 8)
+    };
+    for (use_, register, tail) in [("returned", RAX, None), ("passed", RDI, Some(call()))] {
+        let mut body = vec![
+            copy(temporary.clone(), 0),
+            (
+                PcodeOpcode::Copy,
+                Some(reg(register, 8)),
+                vec![uniq(0x60_1000, 8)],
+            ),
+            userop(9, None, vec![]),
+        ];
+        body.extend(tail);
+        let code = x86_64(&[(9, "LOCK")], &body);
+        let lock = line_of(&code, "LOCK(");
+        assert!(
+            code.lines()
+                .take(lock)
+                .any(|line| line.contains(" = ") && line.contains("601000")),
+            "{use_}:\n{code}"
+        );
+        assert!(
+            code.lines()
+                .skip(lock + 1)
+                .all(|line| !line.contains("601000")),
+            "{use_}: read again after the operation:\n{code}"
+        );
+    }
+}
+
+/// What was stored to a global before an ordered operation is not forwarded
+/// past it: the operation may write memory or let another writer's store be
+/// seen, so the global is read again.
+#[test]
+fn a_global_stored_before_an_ordered_user_operation_is_read_again_after_it() {
+    let temporary = Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        ..uniq(0x900, 8)
+    };
+    let global = || uniq(0x60_1000, 8);
+    let copy_of = |output: Varnode, value: Varnode| (PcodeOpcode::Copy, Some(output), vec![value]);
+    let returned = vec![copy_of(reg(RAX, 8), global())];
+    let passed = vec![
+        copy_of(reg(RSI, 8), global()),
+        copy_of(reg(RDI, 8), reg(RSI, 8)),
+        call(),
+    ];
+    for read in [returned, passed] {
+        let mut body = vec![
+            copy(temporary.clone(), 0),
+            copy_of(global(), reg(RDI, 8)),
+            userop(9, None, vec![]),
+        ];
+        body.extend(read);
+        let code = x86_64(&[(9, "LOCK")], &body);
+        let lock = line_of(&code, "LOCK(");
+        assert!(
+            code.lines()
+                .skip(lock + 1)
+                .any(|line| line.contains("601000")),
+            "{code}"
+        );
     }
 }
 
