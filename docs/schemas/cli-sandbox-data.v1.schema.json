@@ -377,6 +377,10 @@
           "description": "The guest's own exit status, when the run ended with one.",
           "type": "integer"
         },
+        "signal": {
+          "description": "The signal that terminated the guest, when one did; `exit_code` is then absent.",
+          "type": "integer"
+        },
         "format": {
           "type": "string"
         },

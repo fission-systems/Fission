@@ -1751,6 +1751,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // run; the machine at the sought step is `ttd_state`.
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
+    let run_exit_signal = emu.exit_signal;
     let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
 
     let mut ttd_state = None;
@@ -1842,6 +1843,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
     let report = report
         .with_exit_code(run_exit_code)
+        .with_signal(run_exit_signal)
         .with_guest_output(run_guest_vfs.as_ref().unwrap_or(&emu.vfs));
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
@@ -1855,6 +1857,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // On stderr in every mode: after the guest's own console output for a
     // person, and beside the JSON document (which carries the same warnings)
     // for a program.
+    if !args.json
+        && let Some(end) = report.abnormal_end()
+    {
+        eprintln!("sandbox: {end}");
+    }
     for warning in &report.warnings {
         eprintln!(
             "warning [{}]: the verdict may be wrong: {}",
