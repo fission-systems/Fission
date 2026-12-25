@@ -10,6 +10,7 @@ fn commit_isolated_semantic_identities<'a>(
     isolated: PreviewBuilder<'a>,
 ) {
     target.absorb_join_web_fork(&isolated);
+    target.absorb_assigned_names(&isolated);
     for (index, binding) in isolated.params {
         target.params.entry(index).or_insert(binding);
     }

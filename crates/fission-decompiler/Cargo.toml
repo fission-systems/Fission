@@ -40,16 +40,6 @@ tracing = "0.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Worker supervision on Windows: kill-on-close Job Object for the worker tree
-# (already in the lockfile via fission-cli; no new crate).
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-] }
-
 [dev-dependencies]
 fission-loader = { path = "../fission-loader" }
 
