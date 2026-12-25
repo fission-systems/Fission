@@ -126,6 +126,9 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<PreHirExpr, MlilPreviewError> {
         match op.opcode {
             PcodeOpcode::Copy => {
+                if let Some(address) = self.unapplied_address(op, visiting)? {
+                    return Ok(address);
+                }
                 let input = &op.inputs[0];
                 let expr = self.lower_varnode(input, visiting)?;
                 Ok(self.coerce_varnode_storage_view(expr, input, false))
@@ -290,7 +293,17 @@ impl<'a> PreviewBuilder<'a> {
             | PcodeOpcode::FloatEqual
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
-            | PcodeOpcode::FloatLessEqual => self.lower_binary_op(op, visiting),
+            | PcodeOpcode::FloatLessEqual => {
+                if op.opcode == PcodeOpcode::IntAdd {
+                    if let Some(address) = self.relocated_base_address(op, visiting)? {
+                        return Ok(address);
+                    }
+                    if let Some(address) = self.unapplied_address(op, visiting)? {
+                        return Ok(address);
+                    }
+                }
+                self.lower_binary_op(op, visiting)
+            }
             PcodeOpcode::FloatInt2Float => {
                 let output = op
                     .output

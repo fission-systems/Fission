@@ -154,8 +154,38 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         use_site: Option<LoweringSite>,
     ) -> Option<RelocatedAccess> {
-        let name = sanitize_c_identifier(self.relocation_in_instruction(op.address)?);
+        // The address of an unapplied field is built where it is added.
+        if self.has_unapplied_operand(op.address) {
+            return None;
+        }
+        if let Some((name, offset)) = self.thread_access(op.address) {
+            let size = None;
+            return Some(RelocatedAccess {
+                name,
+                place: Some(SymbolPlace { offset, size }),
+            });
+        }
+        if let Some(symbol) = self.got_slot_symbol(op, ptr, use_site) {
+            return Some(RelocatedAccess {
+                name: sanitize_c_identifier(symbol),
+                place: None,
+            });
+        }
         let address = self.link_time_address(ptr, 16, use_site)?;
+        // The relocation that holds this address says which symbol it is, also
+        // where the address lies outside it (`arr[i - 1]`, a slot spacing).
+        if !address.thread_relative
+            && let Some((name, offset)) =
+                self.symbol_for_constant(op.address, address.value, ptr.size)
+            && !self.is_slot_or_code(address.value)
+        {
+            let size = self.symbol_size(address.value.wrapping_sub(offset as u64));
+            return Some(RelocatedAccess {
+                name,
+                place: Some(SymbolPlace { offset, size }),
+            });
+        }
+        let name = sanitize_c_identifier(self.relocation_in_instruction(op.address)?);
         let mut place = self.place_in_symbol(&name, address.value);
         if address.thread_relative {
             // A TLS symbol is not in the symbol table presentation declares
@@ -183,13 +213,9 @@ impl<'a> PreviewBuilder<'a> {
             .addresses(name)
     }
 
-    /// Where `address` lies in the symbol `name`, when that location is part
-    /// of the symbol. An import slot is named after the symbol but holds its
-    /// address. Code is never read or written as data, so an address in an
-    /// executable section is a slot or an unrelocated `adrp` page, not the
-    /// symbol.
-    fn place_in_symbol(&self, name: &str, address: u64) -> Option<SymbolPlace> {
-        let is_slot_or_code = self.binary.is_some_and(|binary| {
+    /// Whether `address` is an import slot or lies in code.
+    fn is_slot_or_code(&self, address: u64) -> bool {
+        self.binary.is_some_and(|binary| {
             let binary = binary.inner();
             binary.iat_symbols.contains_key(&address)
                 || binary.sections.iter().any(|section| {
@@ -198,19 +224,31 @@ impl<'a> PreviewBuilder<'a> {
                             .checked_sub(section.virtual_address)
                             .is_some_and(|offset| offset < section.virtual_size)
                 })
-        });
-        if is_slot_or_code {
+        })
+    }
+
+    /// The size of the symbol at `start`, when it has one.
+    fn symbol_size(&self, start: u64) -> Option<u64> {
+        self.options
+            .global_sizes
+            .get(&start)
+            .copied()
+            .filter(|&size| size > 0)
+    }
+
+    /// Where `address` lies in the symbol `name`, when that location is part
+    /// of the symbol. An import slot is named after the symbol but holds its
+    /// address. Code is never read or written as data, so an address in an
+    /// executable section is a slot or an unrelocated `adrp` page, not the
+    /// symbol.
+    fn place_in_symbol(&self, name: &str, address: u64) -> Option<SymbolPlace> {
+        if self.is_slot_or_code(address) {
             return None;
         }
         let starts = self.global_name_addresses(name);
         let &start = starts[..starts.partition_point(|&start| start <= address)].last()?;
         let offset = address - start;
-        let size = self
-            .options
-            .global_sizes
-            .get(&start)
-            .copied()
-            .filter(|&size| size > 0);
+        let size = self.symbol_size(start);
         // A defined symbol must contain the address. An undefined one lives
         // outside every mapped section and has no size, so any offset from it
         // that stays outside them is its own.
@@ -235,21 +273,22 @@ impl<'a> PreviewBuilder<'a> {
     /// A use-site kept with an empty name (a PE base relocation, a MinGW
     /// pseudo-relocation) marks presence only: it is not a C identifier and
     /// must never become `AddressOfGlobal("")`.
-    fn relocation_in_instruction(&self, address: u64) -> Option<&str> {
-        let relocations = &self.options.relocation_names;
-        if relocations.is_empty() {
+    pub(in crate::midend::builder) fn relocation_in_instruction(
+        &self,
+        address: u64,
+    ) -> Option<&str> {
+        if self.options.relocation_names.is_empty() {
             return None;
         }
         (address..self.instruction_extent_end(address))
-            .find_map(|site| relocations.get(&site).filter(|name| !name.is_empty()))
-            .map(String::as_str)
+            .find_map(|site| self.relocation_symbol(site))
     }
 
     /// One past the last byte of the instruction at `address`. P-code ops
     /// carry no length, so the next instruction address the function's p-code
     /// names bounds it. The function's last instruction has no such bound and
     /// gets a short field past its opcode.
-    fn instruction_extent_end(&self, address: u64) -> u64 {
+    pub(super) fn instruction_extent_end(&self, address: u64) -> u64 {
         let starts = self.instruction_starts.get_or_init(|| {
             let mut starts: Vec<u64> = self
                 .pcode

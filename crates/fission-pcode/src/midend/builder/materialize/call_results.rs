@@ -17,6 +17,9 @@ impl<'a> PreviewBuilder<'a> {
         if op.inputs.len() < 3 || !op.inputs[2].is_constant {
             return false;
         }
+        if self.is_unapplied_call_push(block, op_idx, op) {
+            return true;
+        }
         let Some((next_idx, next_call)) =
             block
                 .ops
@@ -37,6 +40,27 @@ impl<'a> PreviewBuilder<'a> {
         }
         let ret_addr = op.inputs[2].constant_val as u64;
         ret_addr > next_call.address && ret_addr.saturating_sub(next_call.address) <= 0x10
+    }
+
+    /// A call whose displacement field the loader left unapplied (Mach-O,
+    /// COFF objects) decodes as `push next; goto next`. Its relocation says it
+    /// calls a symbol, so the pushed word is that call's return address and
+    /// not something the program stores.
+    fn is_unapplied_call_push(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        store: &PcodeOp,
+    ) -> bool {
+        let pushed = store.inputs[2].constant_val as u64;
+        block.ops.get(op_idx + 1).is_some_and(|next| {
+            next.opcode == PcodeOpcode::Branch
+                && next.address == store.address
+                && next
+                    .inputs
+                    .first()
+                    .is_some_and(|target| target.offset == pushed)
+        }) && self.relocation_in_instruction(store.address).is_some()
     }
 
     pub(super) fn call_result_registers(&self) -> Vec<Varnode> {

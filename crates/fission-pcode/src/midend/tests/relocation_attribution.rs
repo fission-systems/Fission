@@ -6,6 +6,8 @@
 //! access whose address is only known at run time.
 
 use super::*;
+use fission_loader::loader::types::{RelocationOperand, RelocationOperandKind};
+use fission_pcode_ir::space::{RUST_SLEIGH_REGISTER_SPACE_ID, UNIQUE_SPACE_ID};
 
 const BASE: u64 = 0x100000;
 
@@ -662,4 +664,493 @@ fn a_mapped_slot_is_not_an_offset_into_an_unsized_symbol() {
     options.sections = vec![(0x300000, 0x300100)];
     let rendered = relocated_load(&mut options, 0x300000, "ext_s");
     assert!(rendered.contains("return &ext_s;"), "{rendered}");
+}
+
+/// x86-64 `%rsp` and `%rbx`.
+const RSP: u64 = 0x20;
+const RBX: u64 = 0x18;
+
+/// Two external symbols the loader places 8 bytes apart.
+const EXT_A: u64 = 0x101000;
+const EXT_B: u64 = 0x101008;
+
+/// Name `name` at `site` and say what the relocated field refers to.
+fn operand(
+    options: &mut MlilPreviewOptions,
+    site: u64,
+    name: &str,
+    kind: RelocationOperandKind,
+    addend: i64,
+    value: i64,
+) {
+    relocate(options, site, name);
+    options.relocation_operands.insert(
+        site,
+        RelocationOperand {
+            kind,
+            addend,
+            value,
+        },
+    );
+}
+
+fn external_options() -> MlilPreviewOptions {
+    let mut options = sysv_options();
+    options.global_names.insert(EXT_A, "ext_a".to_string());
+    options.global_names.insert(EXT_B, "ext_b".to_string());
+    options
+}
+
+/// A register and a RAM operand in the runtime's space numbering, where space
+/// 3 is memory.
+fn runtime_reg(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    }
+}
+
+fn ram(address: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        ..reg(address, size)
+    }
+}
+
+fn ret(seq_num: u32, address: u64) -> PcodeOp {
+    at(seq_num, address, PcodeOpcode::Return, None, vec![cst(0, 8)])
+}
+
+/// `mov ext_a+0x8(,%rdi,4), %eax`: the address the field ends up with is
+/// `ext_b`'s, but the relocation says `ext_a`.
+#[test]
+fn an_indexed_external_access_keeps_its_own_symbol() {
+    let mut options = external_options();
+    let value = EXT_B as i64;
+    operand(
+        &mut options,
+        BASE + 3,
+        "ext_a",
+        RelocationOperandKind::Absolute,
+        8,
+        value,
+    );
+    let index = uniq(0x100, 8);
+    let pointer = uniq(0x108, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::IntMult,
+                Some(index.clone()),
+                vec![reg(RDI, 8), cst(4, 8)],
+            ),
+            at(
+                1,
+                BASE,
+                PcodeOpcode::IntAdd,
+                Some(pointer.clone()),
+                vec![cst(value, 8), index],
+            ),
+            at(
+                2,
+                BASE,
+                PcodeOpcode::Load,
+                Some(reg(RAX, 4)),
+                vec![cst(3, 8), pointer],
+            ),
+            ret(3, BASE + 7),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("ext_a"), "{rendered}");
+    assert!(!rendered.contains("ext_b"), "{rendered}");
+}
+
+/// `mov ext_a+0x8(%rip), %eax` is a direct memory operand, not a `Load`.
+#[test]
+fn a_direct_memory_operand_reads_the_relocations_symbol() {
+    let mut options = external_options();
+    let site = BASE + 2;
+    let field = (EXT_A + 4) as i64 - site as i64;
+    operand(
+        &mut options,
+        site,
+        "ext_a",
+        RelocationOperandKind::PcRelative,
+        4,
+        field,
+    );
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(runtime_reg(RAX, 4)),
+                vec![ram(EXT_B, 4)],
+            ),
+            ret(1, BASE + 6),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("&ext_a) + 8"), "{rendered}");
+    assert!(!rendered.contains("ext_b"), "{rendered}");
+}
+
+/// The write through the same operand is kept and goes to the same place.
+#[test]
+fn a_direct_memory_operand_writes_the_relocations_symbol() {
+    let mut options = external_options();
+    let site = BASE + 2;
+    let field = (EXT_A + 4) as i64 - site as i64;
+    operand(
+        &mut options,
+        site,
+        "ext_a",
+        RelocationOperandKind::PcRelative,
+        4,
+        field,
+    );
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(ram(EXT_B, 4)),
+                vec![runtime_reg(RDI, 4)],
+            ),
+            ret(1, BASE + 6),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("&ext_a) + 8) = "), "{rendered}");
+}
+
+/// i386 position-independent code: `add $_GLOBAL_OFFSET_TABLE_, %ebx`, then
+/// `mov ext_s@GOTOFF+0xc(%ebx), %eax`. The GOT base plus the field is the
+/// symbol's address.
+#[test]
+fn a_got_relative_access_names_the_symbol() {
+    let mut options = sysv_options();
+    let value = (EXT_A + 12) as i64;
+    operand(
+        &mut options,
+        BASE + 2,
+        "_GLOBAL_OFFSET_TABLE_",
+        RelocationOperandKind::GotBase,
+        3,
+        3,
+    );
+    operand(
+        &mut options,
+        BASE + 8,
+        "ext_s",
+        RelocationOperandKind::GotRelative,
+        12,
+        value,
+    );
+    let pointer = uniq(0x100, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::IntAdd,
+                Some(reg(RBX, 8)),
+                vec![reg(RBX, 8), cst(3, 8)],
+            ),
+            at(
+                1,
+                BASE + 6,
+                PcodeOpcode::IntAdd,
+                Some(pointer.clone()),
+                vec![reg(RBX, 8), cst(value, 8)],
+            ),
+            at(
+                2,
+                BASE + 6,
+                PcodeOpcode::Load,
+                Some(reg(RAX, 4)),
+                vec![cst(3, 8), pointer],
+            ),
+            ret(3, BASE + 12),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("&ext_s) + 12"), "{rendered}");
+}
+
+/// `mov ext_g@GOT(%ebx), %eax` reads the symbol's address out of its slot.
+#[test]
+fn a_got_slot_read_through_a_register_names_the_symbol() {
+    let mut options = sysv_options();
+    operand(
+        &mut options,
+        BASE + 2,
+        "ext_g",
+        RelocationOperandKind::GotSlot,
+        0,
+        0,
+    );
+    let pointer = uniq(0x100, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::IntAdd,
+                Some(pointer.clone()),
+                vec![reg(RBX, 8), cst(0, 8)],
+            ),
+            at(
+                1,
+                BASE,
+                PcodeOpcode::Load,
+                Some(reg(RAX, 8)),
+                vec![cst(3, 8), pointer],
+            ),
+            ret(2, BASE + 6),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("return &ext_g;"), "{rendered}");
+}
+
+/// The address of `%fs:tv@tpoff`, with the field the linker or loader left.
+fn thread_local_pointer(options: &mut MlilPreviewOptions) -> (PcodeOp, Varnode) {
+    operand(
+        options,
+        BASE + 5,
+        "tv",
+        RelocationOperandKind::ThreadOffset,
+        0,
+        -8,
+    );
+    let pointer = uniq(0x100, 8);
+    let sum = at(
+        0,
+        BASE,
+        PcodeOpcode::IntAdd,
+        Some(pointer.clone()),
+        vec![reg(FS_OFFSET, 8), cst(-8, 8)],
+    );
+    (sum, pointer)
+}
+
+#[test]
+fn a_thread_local_load_reads_the_variable() {
+    let mut options = sysv_options();
+    let (sum, pointer) = thread_local_pointer(&mut options);
+    let rendered = render(
+        vec![
+            sum,
+            at(
+                1,
+                BASE,
+                PcodeOpcode::Load,
+                Some(reg(RAX, 8)),
+                vec![cst(3, 8), pointer],
+            ),
+            ret(2, BASE + 9),
+        ],
+        &options,
+    );
+    assert!(
+        rendered.contains("return *(unsigned long long *)(&tv);"),
+        "{rendered}"
+    );
+}
+
+/// A thread-local variable is in no symbol table the printer reads, and its
+/// store is still an effect: written by name it must not be dropped as a local.
+#[test]
+fn a_thread_local_store_writes_the_variable() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    operand(
+        &mut options,
+        BASE + 2,
+        "tv",
+        RelocationOperandKind::ThreadAccess,
+        0,
+        0,
+    );
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 8), reg(X1, 8), reg(X0, 4)],
+            ),
+            ret(1, BASE + 4),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("tv = param_1;"), "{rendered}");
+}
+
+/// PowerPC and RISC-V form a thread-local address in a register first; the
+/// relocation of the access still says which variable it is.
+#[test]
+fn a_thread_local_access_through_a_register_names_the_variable() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    operand(
+        &mut options,
+        BASE + 2,
+        "tv",
+        RelocationOperandKind::ThreadAccess,
+        4,
+        0,
+    );
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Load,
+                Some(reg(X0, 4)),
+                vec![cst(3, 8), reg(X1, 8)],
+            ),
+            ret(1, BASE + 4),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("&tv) + 4"), "{rendered}");
+}
+
+/// RV32 objects keep their `%lo` fields unapplied: `addi a5, a5, %lo(tbl)`
+/// decodes as a move, and `add a0, a0, a5` then `lw` reads the table.
+#[test]
+fn an_unapplied_low_part_keeps_the_symbol_as_the_base() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    operand(
+        &mut options,
+        BASE + 4,
+        "tbl",
+        RelocationOperandKind::UnappliedLow,
+        0,
+        0,
+    );
+    let pointer = uniq(0x100, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(reg(X1, 8)),
+                vec![cst(0, 8)],
+            ),
+            at(
+                1,
+                BASE + 4,
+                PcodeOpcode::Copy,
+                Some(reg(X1, 8)),
+                vec![reg(X1, 8)],
+            ),
+            at(
+                2,
+                BASE + 8,
+                PcodeOpcode::IntAdd,
+                Some(pointer.clone()),
+                vec![reg(X0, 8), reg(X1, 8)],
+            ),
+            at(
+                3,
+                BASE + 12,
+                PcodeOpcode::Load,
+                Some(reg(X0, 4)),
+                vec![cst(3, 8), pointer],
+            ),
+            ret(4, BASE + 16),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("tbl"), "{rendered}");
+}
+
+/// An assembler-local label is a position, not a variable.
+#[test]
+fn an_assembler_local_label_names_no_access() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    let rendered = relocated_load(&mut options, 0x200000, ".L0 ");
+    assert!(!rendered.contains("L0"), "{rendered}");
+}
+
+/// `call sym` with an unapplied displacement decodes as `push next; goto
+/// next`; the pushed word is the return address, not a store of the program.
+#[test]
+fn an_unapplied_calls_return_address_is_not_stored() {
+    let mut options = sysv_options();
+    relocate(&mut options, BASE + 1, "sink");
+    let next = BASE + 5;
+    let function = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: BASE,
+                successors: vec![1],
+                ops: vec![
+                    at(
+                        0,
+                        BASE,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![cst(3, 8), reg(RSP, 8), cst(next as i64, 8)],
+                    ),
+                    at(1, BASE, PcodeOpcode::Branch, None, vec![ram(next, 8)]),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: next,
+                successors: vec![],
+                ops: vec![ret(2, next)],
+            },
+        ],
+    };
+    let rendered = render_mlil_preview(&function, "probe", BASE, &options)
+        .expect("preview render should succeed");
+    assert!(!rendered.contains(&next.to_string()), "{rendered}");
+    assert!(!rendered.contains(&format!("{next:#x}")), "{rendered}");
+}
+
+/// The extent excludes the next instruction's first byte: a relocation there
+/// (`bl sym`, RISC-V `call sym`) names nothing the access before it reads.
+#[test]
+fn a_link_time_access_does_not_take_a_relocation_at_the_next_instruction() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    relocate(&mut options, BASE + 8, "sink");
+    let pointer = uniq(0x100, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(pointer.clone()),
+                vec![cst(0x300000, 8)],
+            ),
+            at(
+                1,
+                BASE + 4,
+                PcodeOpcode::Load,
+                Some(reg(X0, 8)),
+                vec![cst(3, 8), pointer],
+            ),
+            at(2, BASE + 8, PcodeOpcode::Call, None, vec![cst(0x101000, 8)]),
+            ret(3, BASE + 12),
+        ],
+        &options,
+    );
+    // `sink` stays a callee; the loaded value is not its address.
+    assert!(!rendered.contains("&sink"), "{rendered}");
+    assert!(
+        rendered.contains("0x300000") || rendered.contains("3145728"),
+        "{rendered}"
+    );
 }

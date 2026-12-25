@@ -111,6 +111,17 @@ pub(crate) fn printed_hir_tree_with_renames(
                 .map(|name| name.to_string()),
         );
     }
+    // A thread-local symbol has no address in the symbol table, only a
+    // relocation names it. It is file-scope storage all the same.
+    if !candidates.is_empty() {
+        let thread_locals = globals_printed::thread_local_names(options);
+        global_names.extend(
+            candidates
+                .iter()
+                .filter(|&&name| thread_locals.contains(name))
+                .map(|name| name.to_string()),
+        );
+    }
     // A global the binary carries no symbol for still prints under its address
     // (`tmp_1a004`, `DAT_1a004`), and it is no less a global for being
     // unnamed. Added after the shadowing filter, not before: the builder

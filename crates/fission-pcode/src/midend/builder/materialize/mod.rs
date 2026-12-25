@@ -1204,21 +1204,26 @@ impl<'a> PreviewBuilder<'a> {
         // A write to memory is observable whether or not this function reads
         // it back, so it is decided before every suppression rule below --
         // all of which reason about a value's consumers.
-        if self.output_is_mapped_global_memory(output) {
+        // A direct operand a relocation names is such memory too: an external
+        // symbol lies in no mapped section.
+        let relocated = self.relocated_memory_operand(output, op.address);
+        if relocated.is_some() || self.output_is_mapped_global_memory(output) {
             // Keep the memory identity in the IR. A bare `Var(name)` reaches
             // `rescue_undeclared_bindings`, which correctly makes ordinary
             // undeclared names Temp locals but thereby turns this global write
             // into an automatic local. `AddressOfGlobal` is the existing
             // provenance-bearing representation used by the Store path.
-            let ptr = self.global_view_pointer(output).unwrap_or_else(|| {
-                PreHirExpr::AddressOfGlobal(
-                    self.options
-                        .global_names
-                        .get(&output.offset)
-                        .cloned()
-                        .unwrap_or_else(|| format!("tmp_{:x}", output.offset)),
-                )
-            });
+            let ptr = relocated
+                .or_else(|| self.global_view_pointer(output))
+                .unwrap_or_else(|| {
+                    PreHirExpr::AddressOfGlobal(
+                        self.options
+                            .global_names
+                            .get(&output.offset)
+                            .cloned()
+                            .unwrap_or_else(|| format!("tmp_{:x}", output.offset)),
+                    )
+                });
             if let Some(rhs) = self.try_lower_materialized_output_rhs(block_addr, op)? {
                 return Ok(Some(PreHirStmt::Assign {
                     origin: Default::default(),
