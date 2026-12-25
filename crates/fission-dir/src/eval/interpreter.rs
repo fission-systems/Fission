@@ -859,7 +859,7 @@ macro_rules! define_interp {
                     let (lhs_literal, rhs_literal) = (printed_literal(lhs), printed_literal(rhs));
                     let c_type = |expr: &$Expr, literal: Option<i64>| -> Result<NirType> {
                         Ok(match literal {
-                            Some(value) => super::printed_const_type(value),
+                            Some(value) => super::printed_const_type(value, &infer_ty(expr, env)?.clone()),
                             None => infer_ty(expr, env)?.clone(),
                         })
                     };

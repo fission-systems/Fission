@@ -518,3 +518,21 @@ fn a_wide_non_integer_store_is_refused_by_its_width() {
     let err = hir::run_typed_scalar(&function, &[], &World::default()).unwrap_err();
     assert!(err.to_string().contains("wider than 64 bits"), "{err}");
 }
+
+#[test]
+fn the_unsigned_sign_bit_literal_is_typed_unsigned() {
+    let ull = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    // Printed as `0x8000000000000000ULL`, so it divides unsigned.
+    assert_eq!(printed_const_type(i64::MIN, &ull), ull);
+    // Every other constant prints as a bare decimal, signed to C.
+    assert_eq!(
+        printed_const_type(5, &ull),
+        NirType::Int {
+            bits: 32,
+            signed: true
+        }
+    );
+}

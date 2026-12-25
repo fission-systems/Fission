@@ -90,8 +90,21 @@ pub(crate) fn printed_const(value: i64, ty: &NirType) -> i64 {
 }
 
 /// The C type of an unsuffixed decimal literal: `int` when it fits, else a
-/// signed 64-bit type. A constant's IR type is not what C sees.
-pub(crate) fn printed_const_type(printed: i64) -> NirType {
+/// signed 64-bit type. A constant's IR type is not what C sees, except for the
+/// sign bit of an unsigned 64-bit one, which prints as
+/// `0x8000000000000000ULL`.
+pub(crate) fn printed_const_type(printed: i64, node: &NirType) -> NirType {
+    if printed == i64::MIN
+        && matches!(
+            node,
+            NirType::Int {
+                bits: 64,
+                signed: false
+            }
+        )
+    {
+        return node.clone();
+    }
     NirType::Int {
         bits: if printed.unsigned_abs() <= i32::MAX as u64 {
             32
