@@ -29,10 +29,13 @@ impl CaseTable {
         CaseTable { values, default }
     }
 
-    /// The distinct blocks it leads to.
-    pub fn targets(&self) -> u64 {
+    /// The distinct blocks it leads to, ascending.
+    pub fn targets(&self) -> Vec<usize> {
         let listed = self.values.iter().map(|&(_, block)| block);
-        listed.chain(self.default).fold(0, |set, b| set | 1 << b)
+        let mut targets: Vec<usize> = listed.chain(self.default).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
     }
 }
 
@@ -352,9 +355,8 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         arms: &[Arm],
         out: &mut Vec<Stmt<B, T>>,
     ) -> Result<(), EmitError> {
-        let targets = self.cfg.term(block).targets();
-        let table = match (self.cfg.term(block), &self.tables.cases[block]) {
-            (Term::Switch(set), Some(table)) if set == table.targets() => table,
+        let (targets, table) = match (self.cfg.term(block), &self.tables.cases[block]) {
+            (Term::Switch(to), Some(table)) if *to == *table.targets() => (to, table),
             _ => return Err(EmitError::BadBlock(block)),
         };
         if targets.len() != arms.len() {
@@ -362,7 +364,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         }
         self.head(block, out);
         let mut cases = Vec::with_capacity(arms.len());
-        for (arm, target) in arms.iter().zip(targets) {
+        for (arm, &target) in arms.iter().zip(targets.iter()) {
             let listed = table.values.iter().filter(|(_, to)| *to == target);
             cases.push(Case {
                 values: listed.map(|&(value, _)| value).collect(),

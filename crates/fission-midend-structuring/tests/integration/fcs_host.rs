@@ -272,6 +272,17 @@ fn a_cyclic_cfg_is_declined_by_admission() {
     }
 }
 
+/// The graph has no limit any more; what the host asks FCS for still has.
+#[test]
+fn a_function_over_the_host_limit_is_still_declined() {
+    let next = |b: usize| if b == 64 { T::Ret } else { T::Br(b + 1) };
+    let mut host = host_of(&(0..65).map(next).collect::<Vec<_>>());
+    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
+        other => panic!("expected a size decline, got {other:?}"),
+    }
+}
+
 #[test]
 fn virtualized_edges_are_declined() {
     let mut host = host_of(&[T::Cond(1, 2), T::Cond(2, 3), T::Ret, T::Ret]);

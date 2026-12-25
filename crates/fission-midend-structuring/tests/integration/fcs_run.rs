@@ -12,7 +12,7 @@
 use std::rc::Rc;
 
 use fission_midend_structuring::fcs::cert::{After, Arm, Edge, Exit, LoopForm, Region};
-use fission_midend_structuring::fcs::cfg::{Cfg, Term, bits};
+use fission_midend_structuring::fcs::cfg::{Cfg, Term};
 use fission_midend_structuring::fcs::emit::{CaseTable, LoopTest, Stmt, Tables};
 
 use crate::fcs::Rng;
@@ -31,8 +31,8 @@ pub fn tables(cfg: &Cfg) -> Tables<usize, usize> {
 /// block.
 pub fn tables_with_empty(cfg: &Cfg, empty: &[usize]) -> Tables<usize, usize> {
     let cases = |b| match cfg.term(b) {
-        Term::Switch(set) => {
-            let values: Vec<(i64, usize)> = (0..).zip(bits(set)).collect();
+        Term::Switch(targets) => {
+            let values: Vec<(i64, usize)> = (0..).zip(targets.iter().copied()).collect();
             let default = values.last().map(|&(_, to)| to);
             Some(CaseTable::new(values, default))
         }
@@ -663,17 +663,15 @@ impl Reader<'_> {
             slots.push((self.starts(branch, place)?, branch));
         }
         slots.sort_by_key(|&(target, _)| target);
-        let targets = slots
-            .iter()
-            .fold(0u64, |set, &(target, _)| set | 1 << target);
-        if targets.count_ones() as usize != slots.len() {
+        let term = Term::switch(slots.iter().map(|&(target, _)| target));
+        if term.targets().len() != slots.len() {
             return None;
         }
         let mut arms = Vec::new();
         for (slot, (_, branch)) in (0u32..).zip(slots) {
             arms.push(self.arm(branch, Edge { src: b, slot }, place)?);
         }
-        Some((Term::Switch(targets), Region::Switch { block: b, arms }))
+        Some((term, Region::Switch { block: b, arms }))
     }
 
     /// The block an arm starts at.

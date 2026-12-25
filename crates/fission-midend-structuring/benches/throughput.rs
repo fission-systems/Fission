@@ -202,7 +202,7 @@ fn dispatch(n: usize) -> Vec<Term> {
     let last = n - 1;
     (0..n)
         .map(|b| match b {
-            0 => Term::Switch((1..last).fold(0, |set, target| set | 1 << target)),
+            0 => Term::switch(1..last),
             _ if b == last => Term::Ret,
             _ => Term::Br(last),
         })

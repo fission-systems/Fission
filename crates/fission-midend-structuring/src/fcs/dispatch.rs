@@ -21,7 +21,7 @@ use fission_midend_prehir::{
     PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
 
-use super::cfg::{Cfg, Term, bits};
+use super::cfg::{Cfg, Term};
 use super::emit::CaseTable;
 use super::view::{EdgeReturns, HostTables, HostTerm};
 use crate::guarded_tail_pure::{count_var_reads_expr, replace_var_in_expr, stmt_reads_var};
@@ -657,7 +657,8 @@ impl<'a> Tree<'a> {
         let table = self.from.tables.cases[b].as_ref()?;
         let mut left = reach.clone();
         let mut sent = Vec::new();
-        for target in bits(table.targets()).filter(|&t| Some(t) != table.default) {
+        let listed = table.targets().into_iter();
+        for target in listed.filter(|&t| Some(t) != table.default) {
             let listed = table.values.iter().filter(|(_, to)| *to == target);
             let set = listed.fold(Values::none(self.bits), |set, (value, _)| {
                 let one = (*value as u64).wrapping_sub(offset);
@@ -677,7 +678,7 @@ impl<'a> Tree<'a> {
     /// Whether block `b` can go into the tree when entered from `parent`.
     fn may_fold(&self, parent: usize, b: usize) -> bool {
         let from = &self.from;
-        from.cfg.pred(b) == 1 << parent
+        *from.cfg.pred(b) == [parent]
             && !from.own.contains_key(&(parent, b))
             && from.cfg.term(b).is_decision()
             && from.is_droppable(b)
@@ -805,7 +806,7 @@ fn tabulated<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
     let table: &CaseTable = from.tables.cases[b].as_ref()?;
     let mut choices: Vec<Choice> = Vec::new();
     let mut default = None;
-    for target in bits(table.targets()) {
+    for target in table.targets() {
         let way = from.way((b, target));
         let at = choices.iter().position(|c| c.way == way);
         let at = at.unwrap_or_else(|| {

@@ -59,7 +59,7 @@ fn random_graph(rng: &mut Rng, n: usize) -> Cfg {
                 _ if b == n - 1 => Term::Ret,
                 0 => Term::Ret,
                 1..=4 => Term::Br(x),
-                5 => Term::Switch(1 << x | 1 << y | 1 << target(rng, b)),
+                5 => Term::switch([x, y, target(rng, b)]),
                 _ => Term::Cond(x, y),
             }
         });
@@ -268,7 +268,7 @@ fn whole(terms: &[Term]) -> Cfg {
 }
 
 fn switch_to(targets: &[usize]) -> Term {
-    Term::Switch(targets.iter().fold(0, |set, b| set | 1 << b))
+    Term::switch(targets.iter().copied())
 }
 
 /// `cert` prints as `want`, is accepted, and runs like the graph.

@@ -13,7 +13,7 @@ use fission_midend_core::ir::{
 use fission_midend_prehir::{
     PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
-use fission_midend_structuring::fcs::cfg::{Cfg, Term};
+use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::check::{Clause, check_view};
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
 use fission_midend_structuring::fcs::emit::{CaseTable, Tables};
@@ -771,6 +771,19 @@ fn the_checker_rejects_a_view_whose_switch_sends_a_value_elsewhere() {
     rejects("another selector", &|v| {
         v.tables.terms[0] = Some(HostTerm::Switch(var("y"), StmtOrigin::NONE))
     });
+}
+
+/// Few enough blocks for the host, but more edges than it accepts. The size
+/// check that comes next would let it pass: most blocks are shared `return`s.
+#[test]
+fn a_function_with_more_edges_than_the_host_limit_is_declined() {
+    let table = |from: usize| B::Table(0, (from..60).collect(), Some(60));
+    let mut blocks = vec![table(1), table(2), table(3)];
+    blocks.resize(61, B::Ret);
+    match structure_by_fcs_detailed(&mut host_of(&blocks), &HostConfig::default()).unwrap() {
+        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
+        other => panic!("expected a size decline, got {other:?}"),
+    }
 }
 
 /// A `while` leaves out the body of its test's block if the table calls it

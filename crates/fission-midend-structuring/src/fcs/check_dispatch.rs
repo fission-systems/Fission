@@ -254,7 +254,7 @@ impl<'a> DispatchCheck<'a> {
                 if !self.is_folded((b, to)) {
                     continue;
                 }
-                if cfg.pred(to) != 1 << b {
+                if *cfg.pred(to) != [b] {
                     return Err(format!("folded block {to} has another way in"));
                 }
                 region.push(to);
@@ -394,7 +394,7 @@ impl<'a> DispatchCheck<'a> {
         else {
             return Err("a switch without a selector or a table".into());
         };
-        if view.cfg.term(at) != Term::Switch(table.targets()) {
+        if view.cfg.term(at) != Term::switch(table.targets()) {
             return Err("the table and the graph name different blocks".into());
         }
         let folded = self.folded()?;

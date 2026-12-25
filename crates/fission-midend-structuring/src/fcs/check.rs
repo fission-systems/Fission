@@ -123,10 +123,10 @@ impl Item {
     }
 }
 
-fn note_target(cfg: &Cfg, e: Edge, set: &mut u64) -> Result<(), CheckError> {
+fn note_target(cfg: &Cfg, e: Edge, set: &mut [bool]) -> Result<(), CheckError> {
     match cfg.edge_target(e) {
         Some(t) => {
-            *set |= 1 << t;
+            set[t] = true;
             Ok(())
         }
         None => err(Clause::Malformed, format!("edge {e:?} is not in the CFG")),
@@ -136,7 +136,7 @@ fn note_target(cfg: &Cfg, e: Edge, set: &mut u64) -> Result<(), CheckError> {
 fn scan_arms<'a>(
     cfg: &Cfg,
     arms: impl IntoIterator<Item = &'a Arm>,
-    set: &mut u64,
+    set: &mut [bool],
 ) -> Result<(), CheckError> {
     arms.into_iter().try_for_each(|arm| match arm {
         Arm::Transfer(Exit::Goto(e)) => note_target(cfg, *e, set),
@@ -146,7 +146,7 @@ fn scan_arms<'a>(
 }
 
 /// Every block that some `goto` targets, so those blocks get a label.
-fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> {
+fn scan_targets(cfg: &Cfg, r: &Region, set: &mut [bool]) -> Result<(), CheckError> {
     match r {
         Region::Basic {
             exit: Exit::Goto(e),
@@ -168,7 +168,7 @@ fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> 
                 if *to >= cfg.n() {
                     return err(Clause::Malformed, format!("no block {to} behind a loop"));
                 }
-                *set |= 1 << to;
+                set[*to] = true;
             }
             scan_targets(cfg, body, set)
         }
@@ -221,9 +221,9 @@ fn expand_return(cfg: &Cfg, b: usize, label: bool) -> Result<Vec<Item>, CheckErr
 /// What expansion reads while it walks the certificate.
 struct Expander<'a> {
     cfg: &'a Cfg,
-    /// The labels not placed yet. The outermost thing that starts at a block has
-    /// its label.
-    targeted: Cell<u64>,
+    /// The blocks whose labels are not placed yet. The outermost thing that
+    /// starts at a block has its label.
+    targeted: Vec<Cell<bool>>,
     /// The blocks whose bodies print nothing.
     empty: &'a [bool],
 }
@@ -259,9 +259,7 @@ impl Expander<'_> {
 
     /// Whether `b` has a label, which then stands here and nowhere further in.
     fn take_label(&self, b: usize) -> bool {
-        let left = self.targeted.get();
-        self.targeted.set(left & !(1 << b));
-        left & (1 << b) != 0
+        self.targeted[b].take()
     }
 
     fn repeated(
@@ -335,14 +333,14 @@ impl Expander<'_> {
         let Term::Switch(targets) = self.cfg.term(block) else {
             return err(Clause::Malformed, format!("block {block} is not a Switch"));
         };
-        if arms.len() != targets.count_ones() as usize {
+        if arms.len() != targets.len() {
             return err(
                 Clause::Case,
                 format!("block {block} has {} arms", arms.len()),
             );
         }
         let mut lists = Vec::with_capacity(arms.len());
-        for ((slot, arm), target) in (0u32..).zip(arms).zip(super::cfg::bits(targets)) {
+        for ((slot, arm), &target) in (0u32..).zip(arms).zip(targets.iter()) {
             lists.push((target, self.arm(block, arm, slot)?.unwrap_or_default()));
         }
         Ok(vec![Item {
@@ -369,19 +367,6 @@ impl Expander<'_> {
             Region::Loop { form, body, after } => self.repeated(*form, (body, *after)),
         }
     }
-}
-
-fn expand(
-    (cfg, empty): (&Cfg, &[bool]),
-    r: &Region,
-    targeted: u64,
-) -> Result<Vec<Item>, CheckError> {
-    let expander = Expander {
-        cfg,
-        targeted: Cell::new(targeted),
-        empty,
-    };
-    expander.region(r)
 }
 
 // ---- comparison with the emitted statements -----------------------------
@@ -826,16 +811,14 @@ impl Legal {
 }
 
 /// Every `goto` sees its label, and every `break` and `continue` its loop. The
-/// flow says so too, but only of those that control reaches.
-fn scope(list: &[Item], legal: Legal, visible: &mut Vec<u64>) -> Result<(), CheckError> {
-    let here = list
-        .iter()
-        .filter(|i| i.b != JUMP_ITEM && i.label)
-        .fold(0u64, |m, i| m | (1 << i.b));
-    visible.push(here);
+/// flow says so too, but only of those that control reaches. `visible` has the
+/// blocks with a label in a list around this one; no block has two.
+fn scope(list: &[Item], legal: Legal, visible: &mut [bool]) -> Result<(), CheckError> {
+    let labels = || list.iter().filter(|i| i.b != JUMP_ITEM && i.label);
+    labels().for_each(|i| visible[i.b] = true);
     for item in list {
         if let Tail::Goto(l) = &item.term
-            && !visible.iter().any(|m| m & (1 << l) != 0)
+            && !visible[*l]
         {
             return err(
                 Clause::Scope,
@@ -854,7 +837,7 @@ fn scope(list: &[Item], legal: Legal, visible: &mut Vec<u64>) -> Result<(), Chec
             scope(nested, legal.inside(&item.term), visible)?;
         }
     }
-    visible.pop();
+    labels().for_each(|i| visible[i.b] = false);
     Ok(())
 }
 
@@ -977,16 +960,22 @@ pub fn check<B: PartialEq, T: PartialEq>(
         );
     }
     // Entries after the first have a label, whether or not a `goto` needs it.
+    let mut targeted = vec![false; cfg.n()];
     let later_entries = cfg.entries().iter().skip(1);
-    let mut targeted = later_entries.fold(0u64, |set, b| set | 1 << b);
+    later_entries.for_each(|&b| targeted[b] = true);
     for region in cert {
         scan_targets(cfg, region, &mut targeted)?;
     }
+    let expander = Expander {
+        cfg,
+        targeted: targeted.into_iter().map(Cell::new).collect(),
+        empty: &tables.empty,
+    };
     let mut starts = Vec::with_capacity(cert.len());
     let mut realized = Vec::new();
     let mut items = Vec::new();
     for region in cert {
-        let list = expand((cfg, &tables.empty), region, targeted)?;
+        let list = expander.region(region)?;
         starts.push(first(&list, Around::default()));
         flow(&list, Around::default(), &mut realized);
         items.extend(list);
@@ -998,7 +987,7 @@ pub fn check<B: PartialEq, T: PartialEq>(
     check_entry_block(cfg, &starts)?;
     check_realized_edges(cfg, &realized)?;
     // C-scope.
-    scope(&items, Legal::default(), &mut Vec::new())
+    scope(&items, Legal::default(), &mut vec![false; cfg.n()])
 }
 
 // ---- the view -------------------------------------------------------------
@@ -1118,11 +1107,11 @@ impl Comparison<'_> {
     /// `switch` stands for. The check of that `switch` follows every edge into
     /// it, so here it is enough that some block leads to it.
     fn may_be_absent(&self, b: usize) -> bool {
-        let mut into = super::cfg::bits(self.cfg.pred(b));
-        let is_left_by_returns = |p: usize| self.own.contains_key(&(p, b));
+        let mut into = self.cfg.pred(b).iter();
+        let is_left_by_returns = |&p: &usize| self.own.contains_key(&(p, b));
         match self.cfg.term(b) {
             Term::Ret => b != 0 && into.all(is_left_by_returns),
-            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|p| self.dispatches(p)),
+            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|&p| self.dispatches(p)),
             Term::Br(_) => false,
         }
     }
@@ -1133,7 +1122,7 @@ impl Comparison<'_> {
             Some(at) => matches!(self.view.cfg.term(at), Term::Switch(_)),
             None => {
                 self.cfg.term(b).is_decision()
-                    && super::cfg::bits(self.cfg.pred(b)).any(|p| self.dispatches(p))
+                    && self.cfg.pred(b).iter().any(|&p| self.dispatches(p))
             }
         }
     }
@@ -1184,8 +1173,8 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     // A node that is no block is one arm's `return`; which one, the check of
     // the `switch` says, so it may be entered from nowhere else.
     let entered_by_a_switch = |node: usize| {
-        let mut into = super::cfg::bits(view.cfg.pred(node));
-        into.all(|p| matches!(view.cfg.term(p), Term::Switch(_)))
+        let mut into = view.cfg.pred(node).iter();
+        into.all(|&p| matches!(view.cfg.term(p), Term::Switch(_)))
     };
     if !(view.blocks.len()..n).all(entered_by_a_switch) {
         return err(Clause::Own, "a node stands for no block");

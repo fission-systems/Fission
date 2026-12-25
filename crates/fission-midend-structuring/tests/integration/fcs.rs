@@ -8,8 +8,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::slice::from_ref;
 
+use fission_midend_structuring::fcs::bitset::{BitCfg, bits, proper_submasks, submasks};
 use fission_midend_structuring::fcs::cert::{Arm, Cost, Edge, Exit, Region, pareto};
-use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
+use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::chart::{Config, Family, Label, Mode, Outcome, plan};
 use fission_midend_structuring::fcs::check::{Clause, check};
 use fission_midend_structuring::fcs::emit::{Case, CaseTable, Stmt, Tables, materialize};
@@ -44,8 +45,8 @@ fn tables_with(n: usize, body: impl Fn(usize) -> u32) -> Tables<u32, u32> {
 fn tables_of(cfg: &Cfg) -> Tables<u32, u32> {
     let mut out = tables(cfg.n());
     for b in 0..cfg.n() {
-        if let Term::Switch(set) = cfg.term(b) {
-            let mut values: Vec<(i64, usize)> = (10..).zip(bits(set)).collect();
+        if let Term::Switch(targets) = cfg.term(b) {
+            let mut values: Vec<(i64, usize)> = (10..).zip(targets.iter().copied()).collect();
             let (first, last) = (values[0].1, values[values.len() - 1].1);
             values.push((-1, first));
             out.cases[b] = Some(CaseTable::new(values, Some(last)));
@@ -56,7 +57,7 @@ fn tables_of(cfg: &Cfg) -> Tables<u32, u32> {
 
 /// The set of targets of a `Switch`.
 fn switch_to(targets: &[usize]) -> Term {
-    Term::Switch(targets.iter().fold(0, |set, b| set | 1 << b))
+    Term::switch(targets.iter().copied())
 }
 
 fn exact(cfg: &Cfg, s3: bool, h_max: Option<u32>) -> Outcome {
@@ -79,8 +80,12 @@ fn closed(o: Outcome) -> fission_midend_structuring::fcs::Plan {
     }
 }
 
+fn sets(cfg: &Cfg) -> BitCfg<'_> {
+    BitCfg::new(cfg).expect("a small graph")
+}
+
 /// The E-scope rule context with the loosest height cap.
-fn ctx_of(cfg: &Cfg) -> Ctx<'_> {
+fn ctx_of<'a>(cfg: &'a BitCfg<'a>) -> Ctx<'a> {
     Ctx {
         cfg,
         h_max: cfg.n() as u32,
@@ -316,6 +321,7 @@ fn interface_invariants_hold_for_every_candidate_of_every_owned_set() {
     for n in 3..=5 {
         for _ in 0..30 {
             let cfg = random_cfg(&mut rng, n);
+            let cfg = sets(&cfg);
             for r in 1..=cfg.all() {
                 walk(&ctx_of(&cfg), r, &mut |c| {
                     seen += 1;
@@ -328,12 +334,12 @@ fn interface_invariants_hold_for_every_candidate_of_every_owned_set() {
     assert!(seen > 0);
 }
 
-fn assert_candidate_invariants(cfg: &Cfg, c: &Cand) {
+fn assert_candidate_invariants(cfg: &BitCfg, c: &Cand) {
     assert!(c.top & !c.own == 0 && c.top & (1 << c.entry) != 0);
     if let Some(k) = c.cont {
         assert_eq!(c.own & (1 << k), 0, "I3");
     }
-    for v in fission_midend_structuring::fcs::cfg::bits(c.own & !c.top) {
+    for v in bits(c.own & !c.top) {
         assert_eq!(cfg.pred(v) & !c.own, 0, "I2 for block {v}");
     }
     for e in cfg.edges_in(c.ext) {
@@ -341,10 +347,23 @@ fn assert_candidate_invariants(cfg: &Cfg, c: &Cand) {
         assert_eq!(
             c.own & (1 << t),
             0,
-            "pending goto {e:?} lands inside own: {} on {cfg:?}",
-            c.expr.canon()
+            "pending goto {e:?} lands inside own: {} on {:?}",
+            c.expr.canon(),
+            **cfg
         );
         assert_ne!(c.own & (1 << e.src), 0);
+    }
+}
+
+/// Every block the region owns, as a set.
+fn own(r: &Region) -> u64 {
+    let arm = |a: &Arm| a.nested().map_or(0, own);
+    match r {
+        Region::Basic { block, .. } | Region::Return(block) => 1 << block,
+        Region::Conditional { block, t, f } => (1 << block) | arm(t) | arm(f),
+        Region::Switch { block, arms } => arms.iter().fold(1 << block, |set, a| set | arm(a)),
+        Region::Sequence(items) => items.iter().fold(0, |set, item| set | own(item)),
+        Region::Loop { body, .. } => own(body),
     }
 }
 
@@ -352,14 +371,14 @@ fn assert_candidate_invariants(cfg: &Cfg, c: &Cand) {
 fn t05_owned_set_strictly_shrinks_along_every_rule() {
     fn check_nested(block: usize, parent: &Region, a: &Arm) {
         if let Arm::Nested(n) = a {
-            assert!(n.own().count_ones() < parent.own().count_ones());
-            assert_eq!(n.own() & (1 << block), 0);
+            assert!(own(n).count_ones() < own(parent).count_ones());
+            assert_eq!(own(n) & (1 << block), 0);
             check_region(n);
         }
     }
     fn check_region(r: &Region) {
         match r {
-            Region::Basic { .. } | Region::Return(_) => assert_eq!(r.own().count_ones(), 1),
+            Region::Basic { .. } | Region::Return(_) => assert_eq!(own(r).count_ones(), 1),
             Region::Conditional { block, t, f } => {
                 check_nested(*block, r, t);
                 check_nested(*block, r, f);
@@ -371,8 +390,8 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
                 let [a, b] = items.as_slice() else {
                     panic!("SEQ joins two regions: {}", r.canon());
                 };
-                assert!(a.own().count_ones() >= 1 && b.own().count_ones() >= 1);
-                assert_eq!(a.own() & b.own(), 0);
+                assert!(own(a).count_ones() >= 1 && own(b).count_ones() >= 1);
+                assert_eq!(own(a) & own(b), 0);
                 check_region(a);
                 check_region(b);
             }
@@ -380,8 +399,9 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
         }
     }
     for cfg in [t01(), t02(), t03(), s01(), s02()] {
+        let cfg = sets(&cfg);
         walk(&ctx_of(&cfg), cfg.all(), &mut |c| {
-            assert_eq!(c.expr.own(), c.own);
+            assert_eq!(own(&c.expr), c.own);
             check_region(&c.expr);
         });
     }
@@ -455,7 +475,7 @@ fn map_ifs(stmts: &mut [St], edit: &mut dyn FnMut(&mut bool, &mut u32)) {
 fn t08_the_seed_is_priced_and_never_free() {
     for cfg in [t01(), t02(), t03()] {
         let ctx = Ctx {
-            cfg: &cfg,
+            cfg: &sets(&cfg),
             h_max: cfg.n() as u32,
             scope: Scope::E,
         };
@@ -467,7 +487,7 @@ fn t08_the_seed_is_priced_and_never_free() {
             .filter(|&b| matches!(cfg.term(b), Term::Cond(..)))
             .count() as u32;
         assert_eq!(s.cost.g, br + 2 * cd);
-        assert!(s.is_closed(&cfg));
+        assert!(s.is_closed(ctx.cfg));
         let p = closed(exact(&cfg, true, None));
         assert!(p.cost.g < s.cost.g, "{:?} vs seed {:?}", p.cost, s.cost);
     }
@@ -494,7 +514,7 @@ fn t13_jump_into_a_sibling_list_is_not_derivable_and_is_rejected_by_c_scope() {
         Term::Ret,        // 3 x
     ]);
     let ctx = Ctx {
-        cfg: &cfg,
+        cfg: &sets(&cfg),
         h_max: 4,
         scope: Scope::E,
     };
@@ -626,7 +646,7 @@ fn random_decision(rng: &mut Rng, (i, n): (usize, usize), may_switch: bool) -> T
     }
     if may_switch && rng.below(3) == 0 {
         let more = (i + 1..n).filter(|_| rng.below(2) == 0);
-        return Term::Switch(more.fold(1 << a | 1 << b, |set, x| set | 1 << x));
+        return Term::switch([a, b].into_iter().chain(more));
     }
     Term::Cond(a, b)
 }
@@ -641,10 +661,10 @@ fn relabel(rng: &mut Rng, terms: &[Term]) -> Vec<Term> {
     }
     let mut out = vec![Term::Ret; n];
     for (i, t) in terms.iter().enumerate() {
-        out[perm[i]] = match *t {
-            Term::Br(x) => Term::Br(perm[x]),
-            Term::Cond(x, y) => Term::Cond(perm[x], perm[y]),
-            Term::Switch(set) => switch_to(&bits(set).map(|x| perm[x]).collect::<Vec<_>>()),
+        out[perm[i]] = match t {
+            &Term::Br(x) => Term::Br(perm[x]),
+            &Term::Cond(x, y) => Term::Cond(perm[x], perm[y]),
+            Term::Switch(targets) => Term::switch(targets.iter().map(|&x| perm[x])),
             Term::Ret => Term::Ret,
         };
     }
@@ -694,8 +714,9 @@ fn check_every_closed_derivation(cfg: &Cfg) -> u64 {
     let t = tables_of(cfg);
     let mut checked = 0;
     let mut bad = None;
-    walk(&ctx_of(cfg), cfg.all(), &mut |c| {
-        if !c.is_closed(cfg) || bad.is_some() {
+    let sets = sets(cfg);
+    walk(&ctx_of(&sets), sets.all(), &mut |c| {
+        if !c.is_closed(&sets) || bad.is_some() {
             return;
         }
         checked += 1;
@@ -754,8 +775,9 @@ impl Verdicts {
 fn closed_derivations(cfg: &Cfg) -> (HashSet<String>, Vec<Rc<Region>>) {
     let mut set = HashSet::new();
     let mut certs = Vec::new();
-    walk(&ctx_of(cfg), cfg.all(), &mut |c| {
-        if !c.is_closed(cfg) {
+    let sets = sets(cfg);
+    walk(&ctx_of(&sets), sets.all(), &mut |c| {
+        if !c.is_closed(&sets) {
             return;
         }
         set.insert(c.expr.canon());
@@ -878,11 +900,12 @@ fn t09_nesting_preserves_the_depth_order_of_same_key_candidates() {
 /// Nest every same-key pair of true-arm candidates under `b`'s test and
 /// assert the depth, goto and size order is unchanged; the pairs compared.
 fn same_key_pairs_keep_their_order(cfg: &Cfg, b: usize) -> u32 {
-    let ctx = ctx_of(cfg);
+    let sets = sets(cfg);
+    let ctx = ctx_of(&sets);
     let Term::Cond(st, _) = cfg.term(b) else {
         return 0;
     };
-    let rest = cfg.all() & !(1 << b);
+    let rest = sets.all() & !(1 << b);
     // Any owned set that could be the true arm.
     submasks(rest)
         .filter(|&r| r != 0 && r & (1 << st) != 0 && cond_sets_ok(&ctx, b, r, 0))
@@ -937,14 +960,11 @@ fn t04_a_memo_keyed_on_the_owned_set_alone_is_wrong() {
     for n in 3..=6 {
         for _ in 0..60 {
             let cfg = random_cfg(&mut rng, n);
-            let ctx = Ctx {
-                cfg: &cfg,
-                h_max: n as u32,
-                scope: Scope::E,
-            };
+            let sets = sets(&cfg);
+            let ctx = ctx_of(&sets);
             let or = oracle(&cfg, n as u32, Scope::E).unwrap();
             let want = or.best.map(|(c, _)| c.lex());
-            let got = keyless_best(&cfg, &ctx);
+            let got = keyless_best(&ctx);
             graphs += 1;
             if got != want {
                 disagreements += 1;
@@ -963,11 +983,12 @@ fn t04_a_memo_keyed_on_the_owned_set_alone_is_wrong() {
 }
 
 /// The mutant: one candidate per owned set, the lexicographic minimum.
-fn keyless_best(cfg: &Cfg, ctx: &Ctx) -> Option<(u32, u32, u32)> {
+fn keyless_best(ctx: &Ctx) -> Option<(u32, u32, u32)> {
+    let cfg = ctx.cfg;
     let all = cfg.all();
     let mut table: Vec<Option<Cand>> = vec![None; 1 << cfg.n()];
     for r in 1..=all {
-        table[r as usize] = keyless_cheapest(cfg, ctx, &table, r);
+        table[r as usize] = keyless_cheapest(ctx, &table, r);
     }
     table[all as usize]
         .as_ref()
@@ -996,7 +1017,6 @@ fn keyless_arms(table: &[Option<Cand>], rs: u64, entry: usize) -> Vec<ArmIn<'_>>
 
 /// The keyless memo's table so far, with what it needs to extend it.
 struct Keyless<'a> {
-    cfg: &'a Cfg,
     ctx: &'a Ctx<'a>,
     table: &'a [Option<Cand>],
 }
@@ -1004,7 +1024,7 @@ struct Keyless<'a> {
 impl Keyless<'_> {
     /// The cheapest COND candidate with test block `b` for owned set `r`.
     fn cond(&self, r: u64, b: usize, slot: &mut Option<Cand>) {
-        let Term::Cond(st, sf) = self.cfg.term(b) else {
+        let Term::Cond(st, sf) = self.ctx.cfg.term(b) else {
             return;
         };
         let rest = r & !(1 << b);
@@ -1033,14 +1053,14 @@ impl Keyless<'_> {
 }
 
 /// The cheapest candidate for owned set `r` from the smaller sets' cheapest.
-fn keyless_cheapest(cfg: &Cfg, ctx: &Ctx, table: &[Option<Cand>], r: u64) -> Option<Cand> {
-    let memo = Keyless { cfg, ctx, table };
+fn keyless_cheapest(ctx: &Ctx, table: &[Option<Cand>], r: u64) -> Option<Cand> {
+    let memo = Keyless { ctx, table };
     let mut slot: Option<Cand> = None;
     let single = (r.count_ones() == 1).then(|| r.trailing_zeros() as usize);
     for c in single.into_iter().flat_map(|b| leaves(ctx, b)) {
         keep_cheaper(&mut slot, c);
     }
-    for b in fission_midend_structuring::fcs::cfg::bits(r) {
+    for b in bits(r) {
         memo.cond(r, b, &mut slot);
     }
     memo.seq(r, &mut slot);

@@ -183,13 +183,6 @@ pub enum Arm {
 }
 
 impl Arm {
-    fn own(&self) -> u64 {
-        match self {
-            Arm::Nested(r) => r.own(),
-            Arm::Transfer(_) => 0,
-        }
-    }
-
     /// The edge an explicit `goto` arm takes.
     pub fn goto_edge(&self) -> Option<Edge> {
         match self {
@@ -425,20 +418,6 @@ impl Region {
             }
             Arm::Transfer(Exit::Fallthrough(_)) => s.push('~'),
             Arm::Transfer(exit) => exit.write_jump(s),
-        }
-    }
-
-    /// Every block the region owns, as a set.
-    pub fn own(&self) -> u64 {
-        match self {
-            Region::Basic { block, .. } => 1 << block,
-            Region::Return(b) => 1 << b,
-            Region::Conditional { block, t, f } => (1 << block) | t.own() | f.own(),
-            Region::Switch { block, arms } => {
-                arms.iter().fold(1 << block, |own, arm| own | arm.own())
-            }
-            Region::Sequence(items) => items.iter().fold(0, |own, item| own | item.own()),
-            Region::Loop { body, .. } => body.own(),
         }
     }
 }

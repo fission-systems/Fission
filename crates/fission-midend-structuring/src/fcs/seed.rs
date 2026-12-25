@@ -38,7 +38,9 @@ fn alone(cfg: &Cfg, b: usize) -> Rc<Region> {
 /// blocks in index order, in one flat list.
 pub fn all_gotos(cfg: &Cfg) -> Vec<Rc<Region>> {
     let later = &cfg.entries()[1..];
-    let others = (0..cfg.n()).filter(|b| !later.contains(b));
+    let mut is_later = vec![false; cfg.n()];
+    later.iter().for_each(|&b| is_later[b] = true);
+    let others = (0..cfg.n()).filter(|&b| !is_later[b]);
     let mut items: Vec<Rc<Region>> = others.map(|b| alone(cfg, b)).collect();
     let first = match items.len() {
         1 => items.remove(0),

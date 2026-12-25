@@ -7,7 +7,8 @@
 //! `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`; section numbers in the
 //! module docs refer to it. No quality, speed or novelty claim is made.
 //!
-//! - [`cfg`]: the abstract CFG and its admission (§2);
+//! - [`cfg`]: the abstract CFG and its admission (§2), of any size;
+//! - [`bitset`]: a small CFG as bit sets, for what enumerates sets of blocks;
 //! - [`cert`]: the grammar as a certificate, and the cost vector (§3, §6);
 //! - [`rules`]: interface algebra and inference rules (§4);
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
@@ -22,6 +23,7 @@
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
+pub mod bitset;
 mod bound;
 pub mod census;
 pub mod cert;
