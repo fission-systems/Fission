@@ -26,7 +26,9 @@ impl<'a> PreviewBuilder<'a> {
                 self.is_stack_pointer_operand(input) || self.is_frame_pointer_operand(input)
             })
             && op.output.as_ref().is_some_and(|out| {
-                !self.is_stack_pointer_operand(out) && !self.is_frame_pointer_operand(out)
+                is_register_space_id(out.space_id)
+                    && !self.is_stack_pointer_operand(out)
+                    && !self.is_frame_pointer_operand(out)
             });
         if !self.output_is_used_as_a_value(op)
             || (self.lowering_memory_pointer && self.stack_frame_backing.is_none())
