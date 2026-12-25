@@ -434,6 +434,7 @@ impl<'a> PreviewBuilder<'a> {
                                     return Err(MlilPreviewError::UnsupportedCfgBranchTarget);
                                 }
                             };
+                            this.name_rewritten_condition_inputs(idx);
                             let recovered_cond = this
                                 .try_recover_branch_condition(&op.inputs[1])?
                                 .filter(|expr| !Self::branch_cond_too_complex(expr));

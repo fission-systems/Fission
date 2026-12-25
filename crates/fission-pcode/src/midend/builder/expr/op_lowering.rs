@@ -968,9 +968,13 @@ impl<'a> PreviewBuilder<'a> {
         }
         // x86 CDQ + IDIV: dividend is Piece(sign_fill(L), L). Use signed L alone.
         if matches!(op.opcode, PcodeOpcode::IntSRem | PcodeOpcode::IntSDiv)
-            && let Some(low) = self.try_cdq_signed_dividend_low(&op.inputs[0])
+            && let Some((low, read_at)) = self.try_cdq_signed_dividend_low(&op.inputs[0])
         {
-            let lhs = self.lower_varnode(&low, visiting)?;
+            // Read the low half where the dividend read it, not where the
+            // quotient or remainder is consumed: `idiv` writes the quotient
+            // over it before it takes the remainder.
+            let lhs =
+                self.with_lowering_site(read_at, |this| this.lower_varnode(&low, visiting))?;
             let rhs = self.lower_varnode(&op.inputs[1], visiting)?;
             let output = op
                 .output
@@ -1271,24 +1275,25 @@ impl<'a> PreviewBuilder<'a> {
     /// - `IntOr(IntLeft(H, k), L')` with `k == 8*sizeof(L)`, `L'` zero/copy of `L`,
     ///   and `H` the high half of `IntSExt(L)` (SubPiece) or other CDQ sign-fill
     ///
-    /// Returns `L` so SRem/SDiv lower as C signed `%`/`/` on that half-width.
-    fn try_cdq_signed_dividend_low(&self, dividend: &Varnode) -> Option<Varnode> {
+    /// Returns `L`, so SRem/SDiv lower as C signed `%`/`/` on that half-width,
+    /// with the site of the operation that read it.
+    fn try_cdq_signed_dividend_low(&self, dividend: &Varnode) -> Option<(Varnode, LoweringSite)> {
         // Peel Copy/Cast wrappers on the dividend itself (some templates stage
         // the wide Or into a unique via Copy before SRem).
         let mut current = dividend.clone();
         for _ in 0..6 {
-            let (_, def) = self.lookup_def_site(&current)?;
+            let (site, def) = self.lookup_def_site(&current)?;
             match def.opcode {
                 PcodeOpcode::Copy | PcodeOpcode::Cast => {
                     current = def.inputs.first()?.clone();
                     continue;
                 }
-                PcodeOpcode::IntSExt => return def.inputs.first().cloned(),
+                PcodeOpcode::IntSExt => return Some((def.inputs.first()?.clone(), site)),
                 PcodeOpcode::Piece if def.inputs.len() >= 2 => {
                     let high = &def.inputs[0];
                     let low = &def.inputs[1];
                     return if self.varnode_is_sign_fill_of(high, low) {
-                        Some(low.clone())
+                        Some((low.clone(), site))
                     } else {
                         None
                     };
@@ -1296,9 +1301,13 @@ impl<'a> PreviewBuilder<'a> {
                 // SLEIGH idiv form: (ZExt(hi) << 32) | ZExt(lo) via IntOr/IntLeft.
                 PcodeOpcode::IntOr if def.inputs.len() >= 2 => {
                     return self
-                        .try_cdq_low_from_or_shl_dividend(&def.inputs[0], &def.inputs[1])
+                        .try_cdq_low_from_or_shl_dividend(&def.inputs[0], &def.inputs[1], site)
                         .or_else(|| {
-                            self.try_cdq_low_from_or_shl_dividend(&def.inputs[1], &def.inputs[0])
+                            self.try_cdq_low_from_or_shl_dividend(
+                                &def.inputs[1],
+                                &def.inputs[0],
+                                site,
+                            )
                         });
                 }
                 _ => return None,
@@ -1314,9 +1323,10 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         shifted_high: &Varnode,
         low_ext: &Varnode,
-    ) -> Option<Varnode> {
+        combine_site: LoweringSite,
+    ) -> Option<(Varnode, LoweringSite)> {
         // High arm may be ZExt/Copy of the IntLeft result in some SLEIGH paths.
-        let left_vn = self.peel_cdq_width_ext(shifted_high)?;
+        let (left_vn, _) = self.peel_cdq_width_ext(shifted_high, combine_site)?;
         let (_, left_def) = self.lookup_def_site(&left_vn)?;
         if left_def.opcode != PcodeOpcode::IntLeft || left_def.inputs.len() < 2 {
             return None;
@@ -1328,7 +1338,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let shift_amt = shift.constant_val as u32;
         // Peel ZExt/Copy/Cast on the low side to the machine-width half.
-        let low = self.peel_cdq_width_ext(low_ext)?;
+        let (low, read_at) = self.peel_cdq_width_ext(low_ext, combine_site)?;
         let low_bits = u32::from(low.size.saturating_mul(8));
         if shift_amt != low_bits && shift_amt != 32 && shift_amt != 64 {
             return None;
@@ -1336,24 +1346,39 @@ impl<'a> PreviewBuilder<'a> {
         if !self.varnode_is_sign_fill_of(high, &low) {
             return None;
         }
-        Some(low)
+        Some((low, read_at))
     }
 
-    /// Peel ZExt / Copy / Cast wrappers (width promotion of the low/high half).
-    fn peel_cdq_width_ext(&self, vn: &Varnode) -> Option<Varnode> {
+    /// Peel ZExt / Copy / Cast wrappers (width promotion of the low/high half),
+    /// returning the peeled value and the site of the operation that reads it.
+    ///
+    /// Only a temporary is followed to what wrote it. A register is the value
+    /// the machine read: what an earlier instruction copied into it from may
+    /// have been written again since, a temporary's offset in particular, which
+    /// the next instruction's operand load reuses.
+    fn peel_cdq_width_ext(
+        &self,
+        vn: &Varnode,
+        reader: LoweringSite,
+    ) -> Option<(Varnode, LoweringSite)> {
         let mut current = vn.clone();
+        let mut read_at = reader;
         for _ in 0..6 {
-            let Some((_, op)) = self.lookup_def_site(&current) else {
-                return Some(current);
+            if !is_unique_space_id(current.space_id) {
+                break;
+            }
+            let Some((site, op)) = self.lookup_def_site_at(&current, Some(read_at)) else {
+                break;
             };
             match op.opcode {
                 PcodeOpcode::IntZExt | PcodeOpcode::Copy | PcodeOpcode::Cast => {
                     current = op.inputs.first()?.clone();
+                    read_at = site;
                 }
-                _ => return Some(current),
+                _ => break,
             }
         }
-        Some(current)
+        Some((current, read_at))
     }
 
     /// True when `high` is CDQ-class **arithmetic** sign-fill of `low`.
