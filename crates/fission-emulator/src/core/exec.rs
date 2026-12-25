@@ -86,7 +86,7 @@ impl Emulator {
                 anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, error)
             };
             crossbuild_contexts.insert(cur, decode_context.unwrap_or_default());
-            let (pcode_ops, inst_len, details) = match self
+            let (mut pcode_ops, inst_len, details) = match self
                 .sleigh
                 .decode_and_lift_with_context_override(&bytes_vec, cur, decode_context)
             {
@@ -167,6 +167,12 @@ impl Emulator {
                     self.userop_map.entry(*id).or_insert_with(|| name.clone());
                 }
             }
+            crate::masked_store::expand(
+                &mut pcode_ops,
+                &details.userops,
+                self.state.unique_space(),
+                ram,
+            )?;
 
             let terminates = pcode_ops.iter().any(|op| {
                 matches!(

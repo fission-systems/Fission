@@ -43,6 +43,22 @@ pub(super) fn op_is_supervisor_call(
             .is_some_and(|name| fission_pcode_ir::is_supervisor_call_userop(name))
 }
 
+/// Whether `op` is a `CALLOTHER` of a user operation that only writes memory
+/// (a masked vector store).
+pub(super) fn op_is_memory_only_userop(
+    options: &crate::midend::MlilPreviewOptions,
+    op: &PcodeOp,
+) -> bool {
+    op.opcode == PcodeOpcode::CallOther
+        && op
+            .inputs
+            .first()
+            .and_then(super::expr::callother_index)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| options.userops.get(&index))
+            .is_some_and(|name| crate::midend::pure_userops::writes_only_memory(name))
+}
+
 /// The registers a call's result is defined in: the primary integer return
 /// register (one spelling), and separately every seen width of the
 /// floating-point return register. Floating-point views are a call's result
