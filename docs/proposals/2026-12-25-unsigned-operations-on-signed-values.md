@@ -86,6 +86,15 @@ replaces a variable with its definition keeps the conversion the assignment
 made wherever C would read the two differently.
 ```
 
+A constant with the sign bit set is spelled unsigned only where the negative
+spelling computes something else (a comparison, a division C already reads as
+unsigned, an operand wider than the constant) and the C expression stays as
+signed as it was. The tree types the indefinite or saturated result of a
+float-to-int conversion unsigned and reads it as signed without a cast, so an
+unsigned spelling there makes `(double)` or `/ 10` of a negative result compute
+another value. Where a consumer needs the unsigned reading of
+`x ^ 0x80000000` and no stage states it, the print stays as before this change.
+
 ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
 
 - [x] Production condition is not gated only on one calling convention / ISA enum.

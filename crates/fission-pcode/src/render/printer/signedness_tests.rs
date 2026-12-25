@@ -333,9 +333,10 @@ fn a_constant_beside_an_unsigned_operand_is_spelled_unsigned() {
         print(&cmp(HirBinaryOp::Lt, var("n"), sign32())),
         "n < 0x80000000U"
     );
+    // A wider operand: the negative spelling would set bits 32 to 63 too.
     assert_eq!(
-        print(&bin(HirBinaryOp::Xor, var("n"), sign32(), int(32, false))),
-        "n ^ 0x80000000U"
+        print(&bin(HirBinaryOp::And, var("u"), sign32(), u64_ty())),
+        "u & 0x80000000U"
     );
     assert_eq!(
         print(&cmp(
@@ -388,14 +389,69 @@ fn a_constant_beside_an_unsigned_operand_is_spelled_unsigned() {
 
 #[test]
 fn the_most_negative_64_bit_constant_has_a_64_bit_spelling() {
+    let min = |ty: NirType| HirExpr::Const(i64::MIN, ty);
+    let cmp = |op, lhs, rhs| bin(op, lhs, rhs, NirType::Bool);
     // `-9223372036854775808` is `__int128` to gcc and unsigned to clang.
+    assert_eq!(print(&min(i64_ty())), "(-9223372036854775807LL - 1)");
+    // An unsigned one stays signed to C unless the operator needs its bits
+    // unsigned.
+    assert_eq!(print(&min(u64_ty())), "-9223372036854775808");
+    for name in ["u", "a"] {
+        assert_eq!(
+            print(&cmp(HirBinaryOp::Eq, var(name), min(u64_ty()))),
+            format!("{name} == 0x8000000000000000ULL")
+        );
+    }
     assert_eq!(
-        print(&HirExpr::Const(i64::MIN, i64_ty())),
-        "(-9223372036854775807LL - 1)"
+        print(&cmp(HirBinaryOp::Lt, var("u"), min(u64_ty()))),
+        "u < 0x8000000000000000ULL"
     );
     assert_eq!(
-        print(&HirExpr::Const(i64::MIN, u64_ty())),
-        "0x8000000000000000ULL"
+        print(&bin(HirBinaryOp::Div, var("u"), min(u64_ty()), u64_ty())),
+        "u / 0x8000000000000000ULL"
+    );
+    assert_eq!(
+        print(&shr(min(u64_ty()), num(4))),
+        "(unsigned long long)-9223372036854775808 >> 4"
+    );
+}
+
+/// A saturating or indefinite float-to-int conversion selects the constant with
+/// a mask or a flag, and the tree reads the result as signed with no cast. The
+/// unsigned spelling would make the whole expression unsigned: `(double)` of a
+/// negative result, or `/ 10`, then computes another value.
+#[test]
+fn a_constant_selected_by_a_flag_keeps_the_expression_signed() {
+    // x86-64 `cvttsd2si`: `v & mask | INT64_MIN & ~mask`.
+    let indefinite = bin(
+        HirBinaryOp::And,
+        HirExpr::Const(i64::MIN, u64_ty()),
+        HirExpr::Unary {
+            op: HirUnaryOp::BitNot,
+            expr: Box::new(var("b")),
+            ty: i64_ty(),
+        },
+        i64_ty(),
+    );
+    assert_eq!(print(&indefinite), "-9223372036854775808 & ~b");
+    // AArch64 `fcvtzs`: `(uchar)flag * INT32_MIN`. `c` is promoted to `int`.
+    let sign32 = || HirExpr::Const(0x8000_0000, int(32, false));
+    for op in [HirBinaryOp::Mul, HirBinaryOp::And, HirBinaryOp::Or] {
+        assert!(
+            print(&bin(op, var("c"), sign32(), int(32, false))).ends_with(" -2147483648"),
+            "{op:?}"
+        );
+    }
+    // Beside a `uint` the negative spelling has the right low 32 bits and keeps
+    // a signed parent signed.
+    assert_eq!(
+        print(&bin(HirBinaryOp::Mul, var("n"), sign32(), int(32, false))),
+        "n * -2147483648"
+    );
+    // `INT2FLOAT` is signed: the constant keeps its negative value.
+    assert_eq!(
+        print(&cast(NirType::Float { bits: 64 }, sign32())),
+        "(double)-2147483648"
     );
 }
 

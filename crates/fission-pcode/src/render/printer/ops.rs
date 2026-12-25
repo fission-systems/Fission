@@ -8,9 +8,13 @@ use std::fmt::Write;
 
 /// The most negative `long long`: `9223372036854775808` has no signed 64-bit
 /// type, so `-9223372036854775808` is `__int128` to gcc and unsigned to clang.
+///
+/// An unsigned constant with the same bits keeps that negative spelling: the
+/// tree types the indefinite result of a float-to-int conversion unsigned and
+/// reads the whole expression as signed, which `...ULL` would undo.
+/// [`respelled_operand`](super::signedness::respelled_operand) spells it
+/// unsigned where the operator needs that.
 pub(super) const SIGNED_INT64_MIN: &str = "(-9223372036854775807LL - 1)";
-/// The same bits as an unsigned value.
-pub(super) const UNSIGNED_INT64_MIN: &str = "0x8000000000000000ULL";
 
 /// The width and unsigned C literal of an unsigned constant that
 /// [`print_const`] writes as a negative number. `(T)c` of a `T` constant prints
@@ -62,6 +66,11 @@ pub(super) fn widened_constant_literal(to: &NirType, expr: &HirExpr) -> Option<S
     ) = (to, expr)
     {
         return (*value == i64::MIN).then(|| SIGNED_INT64_MIN.to_string());
+    }
+    // A conversion to `float` is signed (`INT2FLOAT`): the constant keeps its
+    // signed value there.
+    if matches!(to, NirType::Float { .. }) {
+        return None;
     }
     let (bits, text) = unsigned_spelling(expr)?;
     type_byte_size(to)
@@ -465,13 +474,8 @@ pub(super) fn print_const(value: i64, ty: &NirType) -> String {
         // immediates (`0x80000000`) even when the NIR type is still unsigned.
         // Do *not* rewrite other high-bit unsigned constants (e.g. carry masks
         // like 0xFFFFFFFC) — those must stay decimal-unsigned for semantics.
-        if bits == 64 && raw == sign_bit {
-            let text = if *signed {
-                SIGNED_INT64_MIN
-            } else {
-                UNSIGNED_INT64_MIN
-            };
-            return text.to_string();
+        if bits == 64 && raw == sign_bit && *signed {
+            return SIGNED_INT64_MIN.to_string();
         }
         if signed_val < 0 && (*signed || raw == sign_bit) {
             return signed_val.to_string();

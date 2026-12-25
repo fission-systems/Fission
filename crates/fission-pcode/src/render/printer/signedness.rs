@@ -15,7 +15,7 @@
 //! A widening conversion takes zero- or sign-extension from the operand's C
 //! type as well, so [`extension_view`] states it where C would take the other
 //! one, and [`respelled_operand`] keeps a constant from reading as a negative
-//! `long long` beside an unsigned operand.
+//! `long long` where that changes what the operator computes.
 //!
 //! `/` and `%` are not handled here: HIR does not say which division they are,
 //! so their operand views are stated by the stage that creates them.
@@ -152,10 +152,8 @@ fn literal_type(value: i64, ty: &NirType) -> CType {
         return CType::Other;
     }
     let printed = print_const(value, ty);
-    match printed.as_str() {
-        SIGNED_INT64_MIN => return int(64, true),
-        UNSIGNED_INT64_MIN => return int(64, false),
-        _ => {}
+    if printed == SIGNED_INT64_MIN {
+        return int(64, true);
     }
     let Ok(literal) = printed.parse::<i128>() else {
         return CType::Unknown;
@@ -387,9 +385,14 @@ pub(super) fn extension_view(
 }
 
 /// The unsigned spelling a constant `operand` of `op` needs beside `other`.
-/// `-2147483648` is a `long long` to C, so beside an unsigned operand of the
-/// constant's width it compares, divides or sets bits in 64 signed bits
-/// instead. Beside a signed operand the negative spelling is the faithful one.
+/// `-2147483648` is a `long long` to C, so beside an unsigned operand it
+/// compares or divides in 64 signed bits instead, and beside a wider one it
+/// sets the bits above its width.
+///
+/// The negative spelling also keeps the expression signed, and a consumer of a
+/// signed tree node relies on that without a cast. So an arithmetic or bitwise
+/// operator takes the unsigned spelling only when its C type stays as signed as
+/// it was. A promoted `uchar` flag beside the constant is a signed `int`.
 pub(super) fn respelled_operand(
     op: HirBinaryOp,
     operand: &HirExpr,
@@ -397,19 +400,45 @@ pub(super) fn respelled_operand(
     env: &impl PrintedTypes,
 ) -> Option<String> {
     use HirBinaryOp::*;
-    if matches!(op, Shl | Shr | Sar | LogicalAnd | LogicalOr) {
+    if matches!(
+        op,
+        Shl | Shr | Sar | LogicalAnd | LogicalOr | SLt | SLe | SGt | SGe
+    ) {
         return None;
     }
     let (bits, text) = unsigned_spelling(operand)?;
     let CType::Int(other) = printed_type(other, env) else {
         return None;
     };
-    // A signed operand keeps the signed reading.
-    other.value_bits?;
-    let CType::Int(literal) = c_type(operand, env) else {
+    // A signed operand keeps the signed reading, except that 64 equal bits are
+    // equal under either one.
+    if other.value_bits.is_none() && !(matches!(op, Eq | Ne) && bits == 64 && other.bits == 64) {
+        return None;
+    }
+    let CType::Int(mut literal) = c_type(operand, env) else {
         return None;
     };
-    (usual(other, literal) != (bits, false)).then_some(text)
+    if bits == 64 {
+        // `-9223372036854775808` is `__int128` to gcc.
+        literal.bits = 128;
+    }
+    let read = usual(other, literal);
+    if read == (bits, false) {
+        return None;
+    }
+    let CType::Int(unsigned) = int(bits, false) else {
+        return None;
+    };
+    let needed = match op {
+        // The result is an `int` either way.
+        Eq | Ne | Lt | Le | Gt | Ge => true,
+        // The division is unsigned only when C reads the other operand so.
+        Div | Mod => !promoted(other).signed,
+        // A wider operand: the negative spelling sets bits the constant does
+        // not have.
+        _ => other.bits > bits && usual(other, unsigned).1 == read.1,
+    };
+    needed.then_some(text)
 }
 
 /// The unsigned view of a logical shift's left operand.
