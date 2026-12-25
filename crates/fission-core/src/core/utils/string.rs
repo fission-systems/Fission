@@ -89,17 +89,175 @@ pub fn sanitize_symbol_name(name: &str) -> String {
     if sanitized.starts_with('{') {
         return sanitized;
     }
-    if let Some(paren) = sanitized.find('(') {
+    if let Some(paren) = find_signature_open_paren(&sanitized) {
         let prefix = sanitized[..paren].trim_end();
         if !prefix.is_empty() {
-            sanitized = prefix
-                .split_whitespace()
-                .last()
-                .unwrap_or(prefix)
-                .to_string();
+            sanitized = trailing_qualified_name(prefix).to_string();
         }
     }
     sanitized
+}
+
+/// Match a C++ overloadable operator spelling containing `<` or `>` right
+/// after the `operator` keyword, longest match first so `>><` consumes `>>`
+/// and leaves `<` to open template arguments.
+fn operator_angle_len(rest: &[u8]) -> Option<usize> {
+    const OPS: &[&[u8]] = &[
+        b"<=>", b"<<=", b">>=", b"->*", b"<<", b">>", b"<=", b">=", b"->", b"<", b">",
+    ];
+    OPS.iter()
+        .find(|op| rest.starts_with(op))
+        .map(|op| op.len())
+}
+
+/// If `bytes[i..]` starts the `operator` keyword (not preceded by an
+/// identifier byte and not followed by one), return the byte index right after
+/// the keyword plus any immediately attached `()` or `<`/`>` operator token.
+fn advance_past_operator(
+    bytes: &[u8],
+    i: usize,
+    prev_is_ident: bool,
+    angle_depth: usize,
+) -> Option<usize> {
+    const KW: &[u8] = b"operator";
+    if prev_is_ident || !bytes[i..].starts_with(KW) {
+        return None;
+    }
+    let after_kw = i + KW.len();
+    let next_is_ident = bytes
+        .get(after_kw)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if next_is_ident {
+        return None;
+    }
+    if angle_depth != 0 {
+        return Some(after_kw);
+    }
+    let rest = &bytes[after_kw..];
+    if rest.starts_with(b"()") {
+        return Some(after_kw + 2);
+    }
+    if let Some(op_len) = operator_angle_len(rest) {
+        return Some(after_kw + op_len);
+    }
+    Some(after_kw)
+}
+
+/// Find the first `(` at top level (outside `<...>` template arguments),
+/// skipping `operator()`'s own parentheses.
+fn find_signature_open_paren(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut angle_depth = 0usize;
+    let mut prev_is_ident = false;
+
+    while i < bytes.len() {
+        if let Some(next_i) = advance_past_operator(bytes, i, prev_is_ident, angle_depth) {
+            i = next_i;
+            prev_is_ident = false;
+            continue;
+        }
+        let b = bytes[i];
+        match b {
+            b'<' => angle_depth += 1,
+            b'>' => angle_depth = angle_depth.saturating_sub(1),
+            b'(' if angle_depth == 0 => return Some(i),
+            _ => {}
+        }
+        prev_is_ident = b.is_ascii_alphanumeric() || b == b'_';
+        i += 1;
+    }
+    None
+}
+
+fn is_operator_punct_token(tok: &str) -> bool {
+    let tail = tok.rsplit_once("::").map_or(tok, |(_, t)| t);
+    let Some(after) = tail.strip_prefix("operator") else {
+        return false;
+    };
+    !after.is_empty()
+        && after.bytes().all(|b| {
+            matches!(
+                b,
+                b'<' | b'>'
+                    | b'='
+                    | b'+'
+                    | b'-'
+                    | b'*'
+                    | b'/'
+                    | b'%'
+                    | b'^'
+                    | b'&'
+                    | b'|'
+                    | b'~'
+                    | b'!'
+                    | b','
+                    | b'['
+                    | b']'
+                    | b'('
+                    | b')'
+            )
+        })
+}
+
+/// Return the trailing qualified name from a function signature prefix,
+/// splitting only on whitespace outside `<...>` template arguments and keeping
+/// spaced C++ operator names (`operator<< <T>`, `operator new[]`) intact.
+fn trailing_qualified_name(prefix: &str) -> &str {
+    let bytes = prefix.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    let mut angle_depth = 0usize;
+    let mut prev_is_ident = false;
+    let mut token_start: Option<usize> = None;
+
+    while i < bytes.len() {
+        if let Some(next_i) = advance_past_operator(bytes, i, prev_is_ident, angle_depth) {
+            token_start.get_or_insert(i);
+            i = next_i;
+            prev_is_ident = false;
+            continue;
+        }
+        let b = bytes[i];
+        if angle_depth == 0 && b.is_ascii_whitespace() {
+            if let Some(start) = token_start.take() {
+                tokens.push((start, i));
+            }
+            prev_is_ident = false;
+            i += 1;
+            continue;
+        }
+        token_start.get_or_insert(i);
+        match b {
+            b'<' => angle_depth += 1,
+            b'>' => angle_depth = angle_depth.saturating_sub(1),
+            _ => {}
+        }
+        prev_is_ident = b.is_ascii_alphanumeric() || b == b'_';
+        i += 1;
+    }
+    if let Some(start) = token_start {
+        tokens.push((start, bytes.len()));
+    }
+    let Some(&(mut start, end)) = tokens.last() else {
+        return prefix;
+    };
+    let mut idx = tokens.len() - 1;
+    while idx > 0 {
+        let prev = tokens[idx - 1];
+        let prev_text = &prefix[prev.0..prev.1];
+        let cur_text = &prefix[start..end];
+        let keep_prev = (cur_text.starts_with('<') && is_operator_punct_token(prev_text))
+            || (matches!(cur_text, "new" | "new[]" | "delete" | "delete[]")
+                && (prev_text == "operator" || prev_text.ends_with("::operator")));
+        if keep_prev {
+            start = prev.0;
+            idx -= 1;
+        } else {
+            break;
+        }
+    }
+    &prefix[start..end]
 }
 
 /// `name` without a trailing `const`/`volatile` word, if it ends in one that
@@ -205,6 +363,49 @@ mod tests {
         );
         assert_eq!(sanitize_symbol_name("int __cdecl foo(int)"), "foo");
         assert_eq!(sanitize_symbol_name("{lambda#1}"), "{lambda#1}");
+    }
+
+    #[test]
+    fn sanitize_symbol_name_preserves_templated_cpp_names() {
+        let cin_extract = "std::basic_istream<char, std::char_traits<char> >& \
+            std::operator>><char, std::char_traits<char>, std::allocator<char> >(\
+            std::basic_istream<char, std::char_traits<char> >&, \
+            std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&)";
+        let ostream_insert = "std::basic_ostream<char, std::char_traits<char> >& \
+            std::__ostream_insert<char, std::char_traits<char> >(\
+            std::basic_ostream<char, std::char_traits<char> >&, char const*, long)";
+        let spaced_op_insert = "std::basic_ostream<char, std::char_traits<char> >& \
+            std::operator<< <std::char_traits<char> >(\
+            std::basic_ostream<char, std::char_traits<char> >&, char const*)";
+        let ctor = "std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string()";
+        let op_call = "std::function<void (int)>::operator()(int)";
+        let op_new = "void* ns::operator new[](unsigned long)";
+
+        assert_eq!(
+            sanitize_symbol_name(cin_extract),
+            "std::operator>><char, std::char_traits<char>, std::allocator<char> >"
+        );
+        assert_eq!(
+            sanitize_symbol_name(ostream_insert),
+            "std::__ostream_insert<char, std::char_traits<char> >"
+        );
+        assert_ne!(
+            sanitize_symbol_name(cin_extract),
+            sanitize_symbol_name(ostream_insert)
+        );
+        assert_eq!(
+            sanitize_symbol_name(spaced_op_insert),
+            "std::operator<< <std::char_traits<char> >"
+        );
+        assert_eq!(
+            sanitize_symbol_name(ctor),
+            "std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string"
+        );
+        assert_eq!(
+            sanitize_symbol_name(op_call),
+            "std::function<void (int)>::operator()"
+        );
+        assert_eq!(sanitize_symbol_name(op_new), "ns::operator new[]");
     }
 
     #[test]
