@@ -3,13 +3,13 @@
 //! Generic over the opaque host-lowered pieces so the planner and checker can
 //! be tested without a host: `B` is a block body, `T` a lowered terminator
 //! (the snapshot condition of a `Cond`, the selector of a `Switch`, the value of
-//! a `Ret`). FCS adds only `Label`, `Goto`, `If`, `Switch` and `Return` around
-//! them and never re-lowers either.
+//! a `Ret`). FCS adds only labels, jumps, `If`, `Switch`, `Loop` and `Return`
+//! around them and never re-lowers either.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use super::cert::{Arm, Edge, Exit, Region};
+use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use super::cfg::{Cfg, Term};
 
 /// Which block a `switch` goes to for each value of its selector: the listed
@@ -47,6 +47,17 @@ pub struct Tables<B, T> {
     pub cases: Vec<Option<CaseTable>>,
 }
 
+/// The test of a loop. Its condition says to go on, unless it is `negated`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoopTest<T> {
+    /// `while (1) { .. }`
+    Forever,
+    /// `while (c) { .. }`
+    While { cond: T, negated: bool },
+    /// `do { .. } while (c);`
+    DoWhile { cond: T, negated: bool },
+}
+
 /// An emitted statement. Labels are named after the block they precede.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt<B, T> {
@@ -64,7 +75,15 @@ pub enum Stmt<B, T> {
         selector: T,
         cases: Vec<Case<B, T>>,
     },
+    Loop {
+        test: LoopTest<T>,
+        body: Vec<Stmt<B, T>>,
+    },
     Goto(usize),
+    /// Both belong to the innermost `Loop`. No `Break` stands inside a `Switch`
+    /// of that loop, where C would take it for the `switch`'s own.
+    Break,
+    Continue,
     Return(T),
 }
 
@@ -84,6 +103,8 @@ pub enum EmitError {
     BadBlock(usize),
     /// The table has no terminator for a `Cond` or `Ret` block.
     MissingTerm(usize),
+    /// A loop has a form its body does not fit. Carries the loop's first block.
+    BadForm(usize),
 }
 
 fn note_target(cfg: &Cfg, e: Edge, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
@@ -120,6 +141,12 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
         Region::Sequence(a, b) => {
             goto_targets(cfg, a, out)?;
             goto_targets(cfg, b, out)
+        }
+        Region::Loop { body, after, .. } => {
+            if let After::Goto(to) = after {
+                out.insert(*to);
+            }
+            goto_targets(cfg, body, out)
         }
     }
 }
@@ -183,10 +210,44 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             .ok_or(EmitError::MissingTerm(b))
     }
 
-    fn goto(&self, e: Edge) -> Result<Stmt<B, T>, EmitError> {
-        Ok(Stmt::Goto(
-            self.cfg.edge_target(e).ok_or(EmitError::BadEdge(e))?,
-        ))
+    /// The statement an exit takes, if it takes one.
+    fn exit(&self, exit: &Exit) -> Result<Option<Stmt<B, T>>, EmitError> {
+        Ok(match exit {
+            Exit::Fallthrough(_) => None,
+            Exit::Goto(e) => {
+                let target = self.cfg.edge_target(*e).ok_or(EmitError::BadEdge(*e))?;
+                Some(Stmt::Goto(target))
+            }
+            Exit::Break(_) => Some(Stmt::Break),
+            Exit::Continue(_) => Some(Stmt::Continue),
+        })
+    }
+
+    /// `body` repeated, its label in front: jumping there starts a round, from
+    /// inside the loop as from outside.
+    fn repeated(
+        &self,
+        form: LoopForm,
+        (body, after): (&Region, After),
+        out: &mut Vec<Stmt<B, T>>,
+    ) -> Result<(), EmitError> {
+        let test = match form {
+            LoopForm::Forever => LoopTest::Forever,
+            LoopForm::While | LoopForm::DoWhile => return Err(EmitError::BadForm(body.entry())),
+        };
+        let mut inside = Vec::new();
+        self.region(body, &mut inside)?;
+        if let Some(Stmt::Label(_)) = inside.first() {
+            out.push(inside.remove(0));
+        }
+        out.push(Stmt::Loop { test, body: inside });
+        out.extend(match after {
+            After::Flow => None,
+            After::Goto(to) => Some(Stmt::Goto(to)),
+            After::Break => Some(Stmt::Break),
+            After::Continue => Some(Stmt::Continue),
+        });
+        Ok(())
     }
 
     fn basic(&self, block: usize, exit: &Exit, out: &mut Vec<Stmt<B, T>>) -> Result<(), EmitError> {
@@ -194,9 +255,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             return Err(EmitError::BadBlock(block));
         }
         self.head(block, out);
-        if let Exit::Goto(e) = exit {
-            out.push(self.goto(*e)?);
-        }
+        out.extend(self.exit(exit)?);
         Ok(())
     }
 
@@ -214,8 +273,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         let mut v = Vec::new();
         match a {
             Arm::Nested(r) => self.region(r, &mut v)?,
-            Arm::Transfer(Exit::Goto(e)) => v.push(self.goto(*e)?),
-            Arm::Transfer(Exit::Fallthrough(_)) => {}
+            Arm::Transfer(exit) => v.extend(self.exit(exit)?),
         }
         Ok(v)
     }
@@ -296,6 +354,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
                 self.region(a, out)?;
                 self.region(b, out)
             }
+            Region::Loop { form, body, after } => self.repeated(*form, (body, *after), out),
         }
     }
 }

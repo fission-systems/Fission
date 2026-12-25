@@ -40,11 +40,11 @@ pub mod view;
 
 use std::slice::from_ref;
 
-pub use cert::{Arm, Cost, Edge, Exit, Region};
+pub use cert::{After, Arm, Cost, Edge, Exit, LoopForm, Region};
 pub use cfg::{Cfg, Decline, Term};
 pub use chart::{Config, Family, Label, LastPlan, Mode, Outcome, Plan, plan};
 pub use check::{CheckError, Clause, check};
-pub use emit::{Case, CaseTable, Stmt, Tables, materialize};
+pub use emit::{Case, CaseTable, LoopTest, Stmt, Tables, materialize};
 pub use oracle::{OracleResult, oracle};
 pub use rules::Scope;
 

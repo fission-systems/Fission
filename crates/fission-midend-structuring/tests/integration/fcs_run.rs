@@ -1,12 +1,21 @@
 //! Running what FCS emits, for tests.
 //!
 //! The judge here is a run, not the checker: an interpreter of the emitted
-//! statements that knows C's `switch` and `goto` takes the same decisions as a
-//! walk over the original graph, and both must visit the same blocks in the
-//! same order.
+//! statements that knows C's `while`, `switch`, `break`, `continue` and `goto`
+//! takes the same decisions as a walk over the original graph, and both must
+//! visit the same blocks in the same order.
+//!
+//! [`random_program`] draws programs with loops, together with the graph each
+//! one is a program of. It reads the text by itself: what it says about an edge
+//! is not what the checker says.
 
+use std::rc::Rc;
+
+use fission_midend_structuring::fcs::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use fission_midend_structuring::fcs::cfg::{Cfg, Term, bits};
-use fission_midend_structuring::fcs::emit::{CaseTable, Stmt, Tables};
+use fission_midend_structuring::fcs::emit::{CaseTable, LoopTest, Stmt, Tables};
+
+use crate::fcs::Rng;
 
 pub type St = Stmt<usize, usize>;
 
@@ -78,6 +87,8 @@ pub fn walked(cfg: &Cfg, entry: usize, mut choices: Choices) -> Vec<usize> {
 #[derive(Debug, PartialEq)]
 enum Left {
     End,
+    Break,
+    Continue,
     Goto(usize),
     /// By `return`, or the run is long enough.
     Over,
@@ -105,7 +116,7 @@ impl Machine<'_> {
                     Some(label) => at = label,
                     None => return Left::Goto(l),
                 },
-                Left::Over => return Left::Over,
+                left => return left,
             }
         }
         Left::End
@@ -120,6 +131,8 @@ impl Machine<'_> {
                 Left::End
             }
             Stmt::Goto(l) => Left::Goto(*l),
+            Stmt::Break => Left::Break,
+            Stmt::Continue => Left::Continue,
             Stmt::Return(_) => Left::Over,
             Stmt::If {
                 cond,
@@ -135,7 +148,28 @@ impl Machine<'_> {
                 let value = self.choices.choose(*selector, ways) as i64;
                 let listed = cases.iter().find(|c| c.values.contains(&value));
                 let case = listed.or_else(|| cases.iter().find(|c| c.is_default));
-                case.map_or(Left::End, |case| self.list(&case.body))
+                // As C has it: a `break` in here ends the `switch`.
+                match case.map_or(Left::End, |case| self.list(&case.body)) {
+                    Left::Break => Left::End,
+                    left => left,
+                }
+            }
+            Stmt::Loop {
+                test: LoopTest::Forever,
+                body,
+            } => self.rounds(body),
+            Stmt::Loop { .. } => unimplemented!("a loop with a test"),
+        }
+    }
+
+    /// Run a loop's body until something leaves the loop.
+    fn rounds(&mut self, body: &[St]) -> Left {
+        loop {
+            match self.list(body) {
+                Left::End | Left::Continue if self.trace.len() < STEPS => {}
+                Left::End | Left::Continue => return Left::Over,
+                Left::Break => return Left::End,
+                left => return left,
             }
         }
     }
@@ -180,6 +214,8 @@ pub fn shape(stmts: &[St]) -> String {
         Stmt::Label(b) => format!("L{b}:"),
         Stmt::Body(b) => format!("{b}"),
         Stmt::Goto(b) => format!("goto {b}"),
+        Stmt::Break => "break".into(),
+        Stmt::Continue => "continue".into(),
         Stmt::Return(_) => "return".into(),
         Stmt::If {
             negated,
@@ -197,6 +233,367 @@ pub fn shape(stmts: &[St]) -> String {
             let arms: Vec<String> = cases.iter().map(|c| shape(&c.body)).collect();
             format!("switch({})", arms.join(" | "))
         }
+        Stmt::Loop {
+            test: LoopTest::Forever,
+            body,
+        } => format!("loop({})", shape(body)),
+        Stmt::Loop { .. } => unimplemented!("a loop with a test"),
     };
     stmts.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+// ---- changing a certificate ------------------------------------------------
+
+/// `r` with every jump rewritten by `exits` and every loop by `loops`, inner
+/// loops first.
+fn rewritten(
+    r: &Region,
+    exits: &dyn Fn(Exit) -> Exit,
+    loops: &dyn Fn(LoopForm, &Rc<Region>, After) -> Region,
+) -> Region {
+    let nested = |r: &Rc<Region>| Rc::new(rewritten(r, exits, loops));
+    let arm = |a: &Arm| match a {
+        Arm::Nested(r) => Arm::Nested(nested(r)),
+        Arm::Transfer(exit) => Arm::Transfer(exits(*exit)),
+    };
+    match r {
+        Region::Basic { block, exit } => Region::Basic {
+            block: *block,
+            exit: exits(*exit),
+        },
+        Region::Return(b) => Region::Return(*b),
+        Region::Conditional { block, t, f } => Region::Conditional {
+            block: *block,
+            t: arm(t),
+            f: arm(f),
+        },
+        Region::Switch { block, arms } => Region::Switch {
+            block: *block,
+            arms: arms.iter().map(arm).collect(),
+        },
+        Region::Sequence(a, b) => Region::Sequence(nested(a), nested(b)),
+        Region::Loop { form, body, after } => loops(*form, &nested(body), *after),
+    }
+}
+
+/// Every way out of a block that is not a nested arm, rewritten by `edit`.
+pub fn with_exits(r: &Region, edit: &dyn Fn(Exit) -> Exit) -> Region {
+    rewritten(r, edit, &|form, body, after| Region::Loop {
+        form,
+        body: Rc::clone(body),
+        after,
+    })
+}
+
+/// Every loop rewritten by `edit`, inner loops first.
+pub fn with_loops(r: &Region, edit: &dyn Fn(LoopForm, &Rc<Region>, After) -> Region) -> Region {
+    rewritten(r, &|exit| exit, edit)
+}
+
+// ---- random programs -------------------------------------------------------
+
+/// How control leaves a place in a drafted text.
+#[derive(Clone, Copy)]
+enum Way {
+    Fall,
+    Break,
+    Continue,
+    /// To one of the blocks a label can be seen of from there: this number,
+    /// modulo how many there are.
+    Goto(usize),
+}
+
+/// One statement of a drafted text: a block and what it ends in, or a loop and
+/// the way on behind it.
+enum Piece {
+    Block(usize, Ending),
+    Loop(Vec<Piece>, Way),
+}
+
+enum Ending {
+    Jump(Way),
+    Return,
+    Cond([Branch; 2]),
+    Switch(Vec<Branch>),
+}
+
+enum Branch {
+    Leaves(Way),
+    Holds(Vec<Piece>),
+}
+
+/// The block that running a piece starts at.
+fn head(piece: &Piece) -> usize {
+    match piece {
+        Piece::Block(b, _) => *b,
+        Piece::Loop(body, _) => head(&body[0]),
+    }
+}
+
+/// How deep lists stand in one another.
+const DEPTH: usize = 4;
+
+/// Where a list is drawn.
+#[derive(Clone, Copy, Default)]
+struct Within {
+    depth: usize,
+    /// Whether a `break`, or a `continue`, would reach a loop from here.
+    may_break: bool,
+    may_continue: bool,
+}
+
+/// Draws a text, its blocks numbered in the order they stand in.
+struct Drafter<'a> {
+    rng: &'a mut Rng,
+    next: usize,
+}
+
+impl Drafter<'_> {
+    /// `falls` in 8 fall through; the others jump, wherever that is legal.
+    fn way(&mut self, within: Within, falls: usize) -> Way {
+        if self.rng.below(8) < falls {
+            return Way::Fall;
+        }
+        match self.rng.below(5) {
+            0 | 1 if within.may_break => Way::Break,
+            2 | 3 if within.may_continue => Way::Continue,
+            _ => Way::Goto(self.rng.below(1 << 16)),
+        }
+    }
+
+    /// A list of exactly `blocks` blocks, at least one.
+    fn list(&mut self, blocks: usize, within: Within) -> Vec<Piece> {
+        let mut left = blocks;
+        let mut list = Vec::new();
+        while left > 0 {
+            let before = self.next;
+            list.push(self.piece(left, within));
+            left -= self.next - before;
+        }
+        list
+    }
+
+    /// A piece of at most `left` blocks. The text ends in a `return`.
+    fn piece(&mut self, left: usize, within: Within) -> Piece {
+        let ends_the_text = within.depth == 0 && left == 1;
+        let may_nest = within.depth < DEPTH && !ends_the_text;
+        let kind = self.rng.below(10);
+        if kind < 3 && may_nest {
+            let most = left - usize::from(within.depth == 0);
+            let blocks = 1 + self.rng.below(most);
+            let inside = Within {
+                depth: within.depth + 1,
+                may_break: true,
+                may_continue: true,
+            };
+            let body = self.list(blocks, inside);
+            return Piece::Loop(body, self.way(within, 6));
+        }
+        let b = self.next;
+        self.next += 1;
+        let ending = match kind {
+            _ if ends_the_text => Ending::Return,
+            3..=6 if may_nest => self.cond(left - 1, within),
+            7 if may_nest => self.switch(left - 1, within),
+            8 if self.rng.below(4) == 0 => Ending::Return,
+            // What follows a jump is reached by a label only.
+            _ => Ending::Jump(self.way(within, if left == 1 { 5 } else { 7 })),
+        };
+        Piece::Block(b, ending)
+    }
+
+    /// An arm of at most `left` blocks.
+    fn branch(&mut self, left: usize, within: Within) -> Branch {
+        if left == 0 || self.rng.below(2) == 0 {
+            return Branch::Leaves(self.way(within, 3));
+        }
+        let blocks = 1 + self.rng.below(left.min(4));
+        let depth = within.depth + 1;
+        Branch::Holds(self.list(blocks, Within { depth, ..within }))
+    }
+
+    fn cond(&mut self, left: usize, within: Within) -> Ending {
+        let end = self.next + left;
+        let t = self.branch(end - self.next, within);
+        let f = self.branch(end - self.next, within);
+        Ending::Cond([t, f])
+    }
+
+    fn switch(&mut self, left: usize, within: Within) -> Ending {
+        let end = self.next + left;
+        // A `break` in there would leave the `switch`.
+        let inside = Within {
+            may_break: false,
+            ..within
+        };
+        let arms = 2 + self.rng.below(3);
+        let arm = |_| self.branch(end - self.next, inside);
+        Ending::Switch((0..arms).map(arm).collect())
+    }
+}
+
+/// Where control goes from around a piece; `None` where the text ends, or no
+/// loop is there to leave or to repeat.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    end: Option<usize>,
+    broken: Option<usize>,
+    again: Option<usize>,
+}
+
+/// Reads a drafted text: the certificate that says the same, and where each
+/// block's edges go. `None` where control falls off the end of the text, or two
+/// arms of a `switch` lead to one block.
+struct Reader {
+    terms: Vec<Option<Term>>,
+    /// The first block of each piece of the lists around.
+    visible: Vec<usize>,
+}
+
+impl Reader {
+    fn target(&self, way: Way, place: Place) -> Option<usize> {
+        match way {
+            Way::Fall => place.end,
+            Way::Break => place.broken,
+            Way::Continue => place.again,
+            Way::Goto(any) => Some(self.visible[any % self.visible.len()]),
+        }
+    }
+
+    fn list(&mut self, list: &[Piece], place: Place) -> Option<Rc<Region>> {
+        let around = self.visible.len();
+        self.visible.extend(list.iter().map(head));
+        let mut whole: Option<Rc<Region>> = None;
+        for (i, piece) in list.iter().enumerate() {
+            let end = list.get(i + 1).map(head).or(place.end);
+            let one = Rc::new(self.piece(piece, Place { end, ..place })?);
+            whole = Some(match whole {
+                None => one,
+                Some(before) => Rc::new(Region::Sequence(before, one)),
+            });
+        }
+        self.visible.truncate(around);
+        whole
+    }
+
+    fn piece(&mut self, piece: &Piece, place: Place) -> Option<Region> {
+        let (b, ending) = match piece {
+            Piece::Block(b, ending) => (*b, ending),
+            Piece::Loop(body, way) => return self.repeated(body, *way, place),
+        };
+        let (term, region) = match ending {
+            Ending::Return => (Term::Ret, Region::Return(b)),
+            Ending::Jump(way) => {
+                let exit = exit(*way, Edge { src: b, slot: 0 });
+                let term = Term::Br(self.target(*way, place)?);
+                (term, Region::Basic { block: b, exit })
+            }
+            Ending::Cond([t, f]) => {
+                let (to_t, to_f) = (self.starts(t, place)?, self.starts(f, place)?);
+                let region = Region::Conditional {
+                    block: b,
+                    t: self.arm(t, Edge { src: b, slot: 0 }, place)?,
+                    f: self.arm(f, Edge { src: b, slot: 1 }, place)?,
+                };
+                (Term::Cond(to_t, to_f), region)
+            }
+            Ending::Switch(branches) => {
+                let inside = Place {
+                    broken: None,
+                    ..place
+                };
+                self.switch(b, branches, inside)?
+            }
+        };
+        self.terms[b] = Some(term);
+        Some(region)
+    }
+
+    fn repeated(&mut self, body: &[Piece], way: Way, place: Place) -> Option<Region> {
+        let top = Some(head(&body[0]));
+        let behind = self.target(way, place);
+        let after = match way {
+            Way::Fall => After::Flow,
+            Way::Break => After::Break,
+            Way::Continue => After::Continue,
+            Way::Goto(_) => After::Goto(behind?),
+        };
+        let inside = Place {
+            end: top,
+            broken: behind,
+            again: top,
+        };
+        Some(Region::Loop {
+            form: LoopForm::Forever,
+            body: self.list(body, inside)?,
+            after,
+        })
+    }
+
+    /// The slots of a `switch` are in the order of its targets.
+    fn switch(&mut self, b: usize, branches: &[Branch], place: Place) -> Option<(Term, Region)> {
+        let mut slots = Vec::new();
+        for branch in branches {
+            slots.push((self.starts(branch, place)?, branch));
+        }
+        slots.sort_by_key(|&(target, _)| target);
+        let targets = slots
+            .iter()
+            .fold(0u64, |set, &(target, _)| set | 1 << target);
+        if targets.count_ones() as usize != slots.len() {
+            return None;
+        }
+        let mut arms = Vec::new();
+        for (slot, (_, branch)) in (0u8..).zip(slots) {
+            arms.push(self.arm(branch, Edge { src: b, slot }, place)?);
+        }
+        Some((Term::Switch(targets), Region::Switch { block: b, arms }))
+    }
+
+    /// The block an arm starts at.
+    fn starts(&self, branch: &Branch, place: Place) -> Option<usize> {
+        match branch {
+            Branch::Leaves(way) => self.target(*way, place),
+            Branch::Holds(list) => Some(head(&list[0])),
+        }
+    }
+
+    fn arm(&mut self, branch: &Branch, edge: Edge, place: Place) -> Option<Arm> {
+        Some(match branch {
+            Branch::Leaves(way) => Arm::Transfer(exit(*way, edge)),
+            Branch::Holds(list) => Arm::Nested(self.list(list, place)?),
+        })
+    }
+}
+
+fn exit(way: Way, edge: Edge) -> Exit {
+    match way {
+        Way::Fall => Exit::Fallthrough(edge),
+        Way::Break => Exit::Break(edge),
+        Way::Continue => Exit::Continue(edge),
+        Way::Goto(_) => Exit::Goto(edge),
+    }
+}
+
+/// A random structured program of `blocks` blocks and the graph it is a program
+/// of.
+pub fn random_program(rng: &mut Rng, blocks: usize) -> (Cfg, Rc<Region>) {
+    loop {
+        let mut drafter = Drafter { rng, next: 0 };
+        let text = drafter.list(blocks, Within::default());
+        let mut reader = Reader {
+            terms: vec![None; blocks],
+            visible: Vec::new(),
+        };
+        let Some(region) = reader.list(&text, Place::default()) else {
+            continue;
+        };
+        let terms = reader
+            .terms
+            .into_iter()
+            .map(|t| t.expect("every block is read"));
+        if let Ok(cfg) = Cfg::whole(terms.collect(), vec![0]) {
+            return (cfg, region);
+        }
+    }
 }

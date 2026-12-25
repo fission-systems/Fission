@@ -372,6 +372,7 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
                 check_region(a);
                 check_region(b);
             }
+            Region::Loop { .. } => panic!("no rule forms a loop"),
         }
     }
     for cfg in [t01(), t02(), t03(), s01(), s02()] {
@@ -830,6 +831,7 @@ fn mutate(r: &Region, rng: &mut Rng) -> Region {
                 Region::Sequence(a2, b2)
             }
         }
+        Region::Loop { .. } => panic!("no rule forms a loop"),
     }
 }
 
@@ -839,6 +841,7 @@ fn toggle_exit(exit: &Exit, block: usize, slot: u8) -> Exit {
     match exit {
         Exit::Fallthrough(_) => Exit::Goto(e),
         Exit::Goto(_) => Exit::Fallthrough(e),
+        Exit::Break(_) | Exit::Continue(_) => panic!("no rule leaves a loop"),
     }
 }
 

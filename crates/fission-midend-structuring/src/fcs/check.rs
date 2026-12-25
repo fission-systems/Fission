@@ -7,6 +7,11 @@
 //! never recovers a block from an emitted statement, so two blocks with
 //! identical bodies cannot alias.
 //!
+//! A loop is checked by what `while (1)` does and nothing else: its end leads to
+//! its first block, `continue` leads there too, and `break` leads to what comes
+//! behind the loop. Each of those must be the block the function's own edge goes
+//! to.
+//!
 //! It proves that the output realizes exactly the CFG's edges over unchanged
 //! bodies. It does not prove that lowering was right (that is `verify`'s job).
 //!
@@ -15,13 +20,14 @@
 //! region's flow is followed by itself: control never runs from the end of one
 //! into the next.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use super::cert::{Arm, Edge, Exit, Region};
+use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use super::cfg::{Cfg, Term};
 use super::check_dispatch::DispatchCheck;
 use super::dispatch::Original;
-use super::emit::{Case, CaseTable, Stmt, Tables};
+use super::emit::{Case, CaseTable, LoopTest, Stmt, Tables};
 use super::view::{EdgeReturns, HostTables, HostTerm, View};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
@@ -65,6 +71,9 @@ struct Item {
 enum Tail {
     Fall,
     Goto(usize),
+    /// The two that belong to the innermost loop.
+    Break,
+    Continue,
     Ret,
     If {
         negated: bool,
@@ -73,10 +82,28 @@ enum Tail {
     },
     /// The arm of each distinct target, in slot order.
     Switch(Vec<(usize, Vec<Item>)>),
+    /// Repeated without a test. The item is no block of its own; its label is
+    /// its first block's.
+    Loop(Vec<Item>),
 }
 
-/// The pseudo block index of a one-statement `goto` list.
-const GOTO_ITEM: usize = usize::MAX;
+/// The pseudo block index of a statement that only jumps.
+const JUMP_ITEM: usize = usize::MAX;
+
+impl Item {
+    fn jump(term: Tail) -> Item {
+        Item {
+            b: JUMP_ITEM,
+            label: false,
+            term,
+        }
+    }
+
+    /// Whether a block stands here.
+    fn is_block(&self) -> bool {
+        self.b != JUMP_ITEM && !matches!(self.term, Tail::Loop(_))
+    }
+}
 
 fn note_target(cfg: &Cfg, e: Edge, set: &mut u64) -> Result<(), CheckError> {
     match cfg.edge_target(e) {
@@ -95,7 +122,7 @@ fn scan_arms<'a>(
 ) -> Result<(), CheckError> {
     arms.into_iter().try_for_each(|arm| match arm {
         Arm::Transfer(Exit::Goto(e)) => note_target(cfg, *e, set),
-        Arm::Transfer(Exit::Fallthrough(_)) => Ok(()),
+        Arm::Transfer(_) => Ok(()),
         Arm::Nested(nested) => scan_targets(cfg, nested, set),
     })
 }
@@ -113,6 +140,15 @@ fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> 
         Region::Sequence(a, b) => {
             scan_targets(cfg, a, set)?;
             scan_targets(cfg, b, set)
+        }
+        Region::Loop { body, after, .. } => {
+            if let After::Goto(to) = after {
+                if *to >= cfg.n() {
+                    return err(Clause::Malformed, format!("no block {to} behind a loop"));
+                }
+                *set |= 1 << to;
+            }
+            scan_targets(cfg, body, set)
         }
     }
 }
@@ -133,6 +169,8 @@ fn expand_basic(
     let term = match exit {
         Exit::Fallthrough(e) if *e == e0 => Tail::Fall,
         Exit::Goto(e) if *e == e0 => Tail::Goto(cfg.edge_target(*e).unwrap()),
+        Exit::Break(e) if *e == e0 => Tail::Break,
+        Exit::Continue(e) if *e == e0 => Tail::Continue,
         _ => {
             return err(
                 Clause::Edge,
@@ -161,7 +199,9 @@ fn expand_return(cfg: &Cfg, b: usize, label: bool) -> Result<Vec<Item>, CheckErr
 /// What expansion reads while it walks the certificate.
 struct Expander<'a> {
     cfg: &'a Cfg,
-    targeted: u64,
+    /// The labels not placed yet. The outermost thing that starts at a block has
+    /// its label.
+    targeted: Cell<u64>,
 }
 
 impl Expander<'_> {
@@ -183,16 +223,48 @@ impl Expander<'_> {
                 format!("fallthrough names {e:?}, arm is {edge:?}"),
             ),
             Arm::Transfer(Exit::Fallthrough(_)) => Ok(None),
-            Arm::Transfer(Exit::Goto(e)) if *e != edge => {
-                err(Clause::Pol, format!("goto names {e:?}, arm is {edge:?}"))
+            Arm::Transfer(Exit::Goto(e) | Exit::Break(e) | Exit::Continue(e)) if *e != edge => {
+                err(Clause::Pol, format!("jump names {e:?}, arm is {edge:?}"))
             }
-            // The goto becomes a one-statement list: a pseudo item.
-            Arm::Transfer(Exit::Goto(_)) => Ok(Some(vec![Item {
-                b: GOTO_ITEM,
-                label: false,
-                term: Tail::Goto(want),
-            }])),
+            // The jump becomes a one-statement list: a pseudo item.
+            Arm::Transfer(Exit::Goto(_)) => Ok(Some(vec![Item::jump(Tail::Goto(want))])),
+            Arm::Transfer(Exit::Break(_)) => Ok(Some(vec![Item::jump(Tail::Break)])),
+            Arm::Transfer(Exit::Continue(_)) => Ok(Some(vec![Item::jump(Tail::Continue)])),
         }
+    }
+
+    /// Whether `b` has a label, which then stands here and nowhere further in.
+    fn take_label(&self, b: usize) -> bool {
+        let left = self.targeted.get();
+        self.targeted.set(left & !(1 << b));
+        left & (1 << b) != 0
+    }
+
+    fn repeated(
+        &self,
+        form: LoopForm,
+        (body, after): (&Region, After),
+    ) -> Result<Vec<Item>, CheckError> {
+        let head = body.entry();
+        if form != LoopForm::Forever {
+            return err(
+                Clause::Malformed,
+                format!("the loop at block {head} has no {form:?} test"),
+            );
+        }
+        let label = self.take_label(head);
+        let mut items = vec![Item {
+            b: head,
+            label,
+            term: Tail::Loop(self.region(body)?),
+        }];
+        items.extend(match after {
+            After::Flow => None,
+            After::Goto(to) => Some(Item::jump(Tail::Goto(to))),
+            After::Break => Some(Item::jump(Tail::Break)),
+            After::Continue => Some(Item::jump(Tail::Continue)),
+        });
+        Ok(items)
     }
 
     fn cond(
@@ -245,7 +317,7 @@ impl Expander<'_> {
     }
 
     fn region(&self, r: &Region) -> Result<Vec<Item>, CheckError> {
-        let label = |b: usize| self.targeted & (1 << b) != 0;
+        let label = |b: usize| self.take_label(b);
         match r {
             Region::Basic { block, exit } => expand_basic(self.cfg, *block, exit, label(*block)),
             Region::Return(b) => expand_return(self.cfg, *b, label(*b)),
@@ -256,11 +328,13 @@ impl Expander<'_> {
                 v.extend(self.region(b)?);
                 Ok(v)
             }
+            Region::Loop { form, body, after } => self.repeated(*form, (body, *after)),
         }
     }
 }
 
 fn expand(cfg: &Cfg, r: &Region, targeted: u64) -> Result<Vec<Item>, CheckError> {
+    let targeted = Cell::new(targeted);
     Expander { cfg, targeted }.region(r)
 }
 
@@ -282,10 +356,21 @@ impl<'a, B, T> Cursor<'a, B, T> {
         }
     }
 
-    fn expect_goto(&mut self, l: usize) -> Result<(), CheckError> {
-        match self.next("a goto")? {
-            Stmt::Goto(x) if *x == l => Ok(()),
-            _ => err(Clause::Edge, format!("expected goto {l}")),
+    /// The statement of a tail that only jumps.
+    fn expect_jump(&mut self, tail: &Tail) -> Result<(), CheckError> {
+        match (self.next("a jump")?, tail) {
+            (Stmt::Goto(x), Tail::Goto(l)) if x == l => Ok(()),
+            (Stmt::Break, Tail::Break) | (Stmt::Continue, Tail::Continue) => Ok(()),
+            (_, Tail::Goto(l)) => err(Clause::Edge, format!("expected goto {l}")),
+            (_, Tail::Break) => err(Clause::Edge, "expected break"),
+            _ => err(Clause::Edge, "expected continue"),
+        }
+    }
+
+    fn expect_label(&mut self, b: usize) -> Result<(), CheckError> {
+        match self.next("a label")? {
+            Stmt::Label(x) if *x == b => Ok(()),
+            _ => err(Clause::Scope, format!("expected label {b}")),
         }
     }
 }
@@ -387,10 +472,7 @@ fn compare_head<B: PartialEq, T: PartialEq>(
     cur: &mut Cursor<B, T>,
 ) -> Result<(), CheckError> {
     if item.label {
-        match cur.next("a label")? {
-            Stmt::Label(x) if *x == item.b => {}
-            _ => return err(Clause::Scope, format!("expected label {}", item.b)),
-        }
+        cur.expect_label(item.b)?;
     }
     match cur.next("a body")? {
         Stmt::Body(x) if *x == tables.bodies[item.b] => Ok(()),
@@ -412,18 +494,42 @@ fn compare_return<B, T: PartialEq>(
     }
 }
 
+fn compare_loop<B: PartialEq, T: PartialEq>(
+    (item, body): (&Item, &[Item]),
+    tables: &Tables<B, T>,
+    cur: &mut Cursor<B, T>,
+) -> Result<(), CheckError> {
+    if item.label {
+        cur.expect_label(item.b)?;
+    }
+    match cur.next("a loop")? {
+        Stmt::Loop {
+            test: LoopTest::Forever,
+            body: got,
+        } => compare(body, tables, got),
+        Stmt::Loop { .. } => err(
+            Clause::Eval,
+            format!("the loop at block {} asks a test", item.b),
+        ),
+        _ => err(Clause::Own, format!("no loop starts at block {}", item.b)),
+    }
+}
+
 fn compare_item<B: PartialEq, T: PartialEq>(
     item: &Item,
     tables: &Tables<B, T>,
     cur: &mut Cursor<B, T>,
 ) -> Result<(), CheckError> {
-    if let (GOTO_ITEM, Tail::Goto(l)) = (item.b, &item.term) {
-        return cur.expect_goto(*l);
+    if let Tail::Loop(body) = &item.term {
+        return compare_loop((item, body), tables, cur);
+    }
+    if item.b == JUMP_ITEM {
+        return cur.expect_jump(&item.term);
     }
     compare_head(item, tables, cur)?;
     match &item.term {
         Tail::Fall => Ok(()),
-        Tail::Goto(l) => cur.expect_goto(*l),
+        Tail::Goto(_) | Tail::Break | Tail::Continue => cur.expect_jump(&item.term),
         Tail::Ret => compare_return(item.b, tables, cur),
         Tail::If {
             negated,
@@ -431,6 +537,7 @@ fn compare_item<B: PartialEq, T: PartialEq>(
             else_,
         } => compare_if(item.b, (*negated, then_, else_), tables, cur),
         Tail::Switch(arms) => compare_switch(item.b, arms, tables, cur),
+        Tail::Loop(_) => err(Clause::Malformed, "a loop is no block"),
     }
 }
 
@@ -454,16 +561,44 @@ fn compare<B: PartialEq, T: PartialEq>(
 
 // ---- C-edge / C-cont: rebuild the CFG from textual flow ------------------
 
-fn first(list: &[Item], after: Option<usize>) -> Option<usize> {
+/// Where control goes from the places around a list of items.
+#[derive(Clone, Copy, Default)]
+struct Around {
+    /// From the end of the list.
+    end: Option<usize>,
+    /// From a `break`. `None` where it would not leave a loop: outside of any,
+    /// and in a `switch` of the loop, which it would leave instead.
+    broken: Option<usize>,
+    /// From a `continue`.
+    next_round: Option<usize>,
+}
+
+impl Around {
+    fn ending_in(self, end: Option<usize>) -> Around {
+        Around { end, ..self }
+    }
+
+    /// Where a statement that only jumps goes.
+    fn jumped(&self, term: &Tail) -> Option<usize> {
+        match term {
+            Tail::Goto(l) => Some(*l),
+            Tail::Break => self.broken,
+            Tail::Continue => self.next_round,
+            _ => None,
+        }
+    }
+}
+
+/// The block that running `list` starts at.
+fn first(list: &[Item], around: Around) -> Option<usize> {
     match list.first() {
         Some(Item {
-            b: GOTO_ITEM,
-            term: Tail::Goto(l),
+            term: Tail::Loop(body),
             ..
-        }) => Some(*l),
-        Some(Item { b: GOTO_ITEM, .. }) => None,
-        Some(i) => Some(i.b),
-        None => after,
+        }) => first(body, Around::default()),
+        Some(item) if item.b == JUMP_ITEM => around.jumped(&item.term),
+        Some(item) => Some(item.b),
+        None => around.end,
     }
 }
 
@@ -503,12 +638,15 @@ impl Realized {
     }
 }
 
-fn flow(list: &[Item], after: Option<usize>, out: &mut Vec<Realized>) {
-    for (i, item) in list.iter().enumerate().filter(|(_, i)| i.b != GOTO_ITEM) {
-        let rest = first(&list[i + 1..], after);
+fn flow(list: &[Item], around: Around, out: &mut Vec<Realized>) {
+    for (i, item) in list.iter().enumerate().filter(|(_, i)| i.b != JUMP_ITEM) {
+        let rest = first(&list[i + 1..], around);
+        let nested = around.ending_in(rest);
         match &item.term {
             Tail::Fall => out.push(Realized::plain(item.b, rest, true)),
-            Tail::Goto(l) => out.push(Realized::plain(item.b, Some(*l), false)),
+            jump @ (Tail::Goto(_) | Tail::Break | Tail::Continue) => {
+                out.push(Realized::plain(item.b, around.jumped(jump), false))
+            }
             Tail::Ret => {}
             Tail::If {
                 negated,
@@ -516,16 +654,29 @@ fn flow(list: &[Item], after: Option<usize>, out: &mut Vec<Realized>) {
                 else_,
             } => {
                 let (ts, es) = if *negated { (1, 0) } else { (0, 1) };
-                out.push(Realized::in_if(item.b, ts, first(then_, rest)));
-                out.push(Realized::in_if(item.b, es, first(else_, rest)));
-                flow(then_, rest, out);
-                flow(else_, rest, out);
+                out.push(Realized::in_if(item.b, ts, first(then_, nested)));
+                out.push(Realized::in_if(item.b, es, first(else_, nested)));
+                flow(then_, nested, out);
+                flow(else_, nested, out);
             }
             Tail::Switch(arms) => {
+                let nested = Around {
+                    broken: None,
+                    ..nested
+                };
                 for (slot, (_, arm)) in (0u8..).zip(arms) {
-                    out.push(Realized::case(item.b, slot, first(arm, rest)));
-                    flow(arm, rest, out);
+                    out.push(Realized::case(item.b, slot, first(arm, nested)));
+                    flow(arm, nested, out);
                 }
+            }
+            Tail::Loop(body) => {
+                let top = first(body, Around::default());
+                let nested = Around {
+                    end: top,
+                    broken: rest,
+                    next_round: top,
+                };
+                flow(body, nested, out);
             }
         }
     }
@@ -538,23 +689,50 @@ fn nested_lists(term: &Tail) -> Vec<&[Item]> {
     match term {
         Tail::If { then_, else_, .. } => vec![then_, else_],
         Tail::Switch(arms) => arms.iter().map(|(_, arm)| arm.as_slice()).collect(),
-        Tail::Fall | Tail::Goto(_) | Tail::Ret => Vec::new(),
+        Tail::Loop(body) => vec![body],
+        Tail::Fall | Tail::Goto(_) | Tail::Break | Tail::Continue | Tail::Ret => Vec::new(),
     }
 }
 
 fn count(list: &[Item], seen: &mut Vec<usize>) {
-    for item in list.iter().filter(|i| i.b != GOTO_ITEM) {
-        seen.push(item.b);
+    for item in list {
+        seen.extend(item.is_block().then_some(item.b));
         for nested in nested_lists(&item.term) {
             count(nested, seen);
         }
     }
 }
 
-fn scope(list: &[Item], visible: &mut Vec<u64>) -> Result<(), CheckError> {
+/// Which statements would reach a loop from a list.
+#[derive(Clone, Copy, Default)]
+struct Legal {
+    breaks: bool,
+    continues: bool,
+}
+
+impl Legal {
+    /// The same for the lists nested in an item.
+    fn inside(self, term: &Tail) -> Legal {
+        match term {
+            Tail::Loop(_) => Legal {
+                breaks: true,
+                continues: true,
+            },
+            Tail::Switch(_) => Legal {
+                breaks: false,
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
+
+/// Every `goto` sees its label, and every `break` and `continue` its loop. The
+/// flow says so too, but only of those that control reaches.
+fn scope(list: &[Item], legal: Legal, visible: &mut Vec<u64>) -> Result<(), CheckError> {
     let here = list
         .iter()
-        .filter(|i| i.b != GOTO_ITEM && i.label)
+        .filter(|i| i.b != JUMP_ITEM && i.label)
         .fold(0u64, |m, i| m | (1 << i.b));
     visible.push(here);
     for item in list {
@@ -566,8 +744,16 @@ fn scope(list: &[Item], visible: &mut Vec<u64>) -> Result<(), CheckError> {
                 format!("goto {l} has no label in an enclosing or equal list"),
             );
         }
+        let is_legal = match item.term {
+            Tail::Break => legal.breaks,
+            Tail::Continue => legal.continues,
+            _ => true,
+        };
+        if !is_legal {
+            return err(Clause::Scope, "a break or continue belongs to no loop");
+        }
         for nested in nested_lists(&item.term) {
-            scope(nested, visible)?;
+            scope(nested, legal.inside(&item.term), visible)?;
         }
     }
     visible.pop();
@@ -604,6 +790,24 @@ fn sibling(e: Edge) -> Edge {
         src: e.src,
         slot: 1 - e.slot,
     }
+}
+
+/// A loop's label names the block its body starts at.
+fn check_loop_heads(items: &[Item]) -> Result<(), CheckError> {
+    for item in items {
+        if let Tail::Loop(body) = &item.term
+            && first(body, Around::default()) != Some(item.b)
+        {
+            return err(
+                Clause::Malformed,
+                format!("no loop starts at block {}", item.b),
+            );
+        }
+        for nested in nested_lists(&item.term) {
+            check_loop_heads(nested)?;
+        }
+    }
+    Ok(())
 }
 
 /// C-own: every block appears exactly once.
@@ -680,17 +884,18 @@ pub fn check<B: PartialEq, T: PartialEq>(
     let mut items = Vec::new();
     for region in cert {
         let list = expand(cfg, region, targeted)?;
-        starts.push(first(&list, None));
-        flow(&list, None, &mut realized);
+        starts.push(first(&list, Around::default()));
+        flow(&list, Around::default(), &mut realized);
         items.extend(list);
     }
     // C-own / C-prov / C-pol / C-eval: the text is the expansion.
     compare(&items, tables, emitted)?;
     check_each_block_once(cfg, &items)?;
+    check_loop_heads(&items)?;
     check_entry_block(cfg, &starts)?;
     check_realized_edges(cfg, &realized)?;
     // C-scope.
-    scope(&items, &mut Vec::new())
+    scope(&items, Legal::default(), &mut Vec::new())
 }
 
 // ---- the view -------------------------------------------------------------

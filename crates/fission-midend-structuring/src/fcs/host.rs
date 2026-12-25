@@ -17,14 +17,15 @@
 use std::rc::Rc;
 use std::slice::from_ref;
 
-use fission_midend_core::ir::MlilPreviewError;
-use fission_midend_prehir::{PreHirStmt, PreHirSwitchCase, negate_expr};
+use fission_midend_core::ir::{MlilPreviewError, NirType, StmtOrigin};
+use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_expr};
 
+use super::cert::LoopForm;
 use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term, bits};
 use super::chart::{Config, LastPlan, Outcome, Plan};
 use super::check::{CheckError, check, check_view};
 use super::dispatch::Original;
-use super::emit::{Case, Stmt, materialize};
+use super::emit::{Case, LoopTest, Stmt, materialize};
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
 use super::view::{
     View, capture, drop_jump_targets, edge_returns, rewrite, shared_returns, successors_agree,
@@ -251,6 +252,19 @@ fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
     }
 }
 
+/// A loop as a statement. `test` is the condition to go on and whether it is
+/// negated.
+fn loop_stmt(form: LoopForm, test: Option<(&HostTerm, bool)>, body: Vec<PreHirStmt>) -> PreHirStmt {
+    match (form, test) {
+        (LoopForm::Forever, None) => PreHirStmt::While {
+            cond: PreHirExpr::Const(1, NirType::Bool),
+            body: Rc::new(body),
+            origin: StmtOrigin::NONE,
+        },
+        _ => unreachable!("only a loop without a test is materialized"),
+    }
+}
+
 /// Statements of the abstract program, as `PreHirStmt`s.
 ///
 /// `None` when a `goto` goes to a node that is no block: a `return` of one arm
@@ -270,6 +284,18 @@ fn to_pre_hir(
             Stmt::Label(b) => out.push(PreHirStmt::Label(label(*b)?)),
             Stmt::Body(body) => out.extend(body.iter().cloned()),
             Stmt::Goto(b) => out.push(PreHirStmt::Goto(label(*b)?)),
+            Stmt::Break => out.push(PreHirStmt::Break),
+            Stmt::Continue => out.push(PreHirStmt::Continue),
+            Stmt::Loop { test, body } => {
+                let (form, test) = match test {
+                    LoopTest::Forever => (LoopForm::Forever, None),
+                    LoopTest::While { cond, negated } => (LoopForm::While, Some((cond, *negated))),
+                    LoopTest::DoWhile { cond, negated } => {
+                        (LoopForm::DoWhile, Some((cond, *negated)))
+                    }
+                };
+                out.push(loop_stmt(form, test, to_pre_hir(host, blocks, body)?))
+            }
             Stmt::Return(HostTerm::Ret(expr, origin)) => {
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }

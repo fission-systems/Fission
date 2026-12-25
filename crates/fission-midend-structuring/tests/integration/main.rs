@@ -15,7 +15,8 @@
 //! - `fcs_loops`: FCS certificates of graphs with cycles and several entries,
 //!   judged by running them;
 //! - `fcs_run`: what those tests share: an interpreter of emitted statements, a
-//!   walk over the graph to compare it with, and a one-line print;
+//!   walk over the graph to compare it with, a one-line print, and random
+//!   programs with their graphs;
 //! - `virtual_goto_soundness`: regression tests for virtualized `Cond` and
 //!   `Fallthrough` edges across `collapse_driver` and `reaching_driver`.
 
