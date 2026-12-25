@@ -1953,12 +1953,16 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     // An unhandled guest fault on a signal-delivering OS (e.g. Linux SIGSEGV)
     // terminates the guest cleanly inside `emu.run()` with `exit_signal` and
-    // `last_fault` set. Surface it on stderr and exit non-zero, matching PE.
+    // `last_fault` set. In text mode, surface it as an error and exit non-zero,
+    // matching PE. In `--json` mode, keep exit 0 so `--contract v1` consumers
+    // still receive the report carrying `metrics.exit_reason = "memory_fault"`.
     if let (Some(sig), Some(fault)) = (emu.exit_signal, emu.last_fault) {
-        return Err(anyhow::anyhow!(
-            "{}",
-            format_unhandled_guest_fault(sig, fault)
-        ));
+        let msg = format_unhandled_guest_fault(sig, fault);
+        if args.json {
+            eprintln!("{msg}");
+        } else {
+            return Err(anyhow::anyhow!("{msg}"));
+        }
     }
 
     Ok(())
