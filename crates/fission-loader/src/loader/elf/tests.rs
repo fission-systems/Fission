@@ -1827,6 +1827,7 @@ fn kernel_pfx_padding_symbols_are_not_listed_as_functions() {
         &mut Vec::new(),
         &HashMap::new(),
         &ExternalSlots::default(),
+        &mut Vec::new(),
         Endian::Little,
         EM_X86_64,
     );
