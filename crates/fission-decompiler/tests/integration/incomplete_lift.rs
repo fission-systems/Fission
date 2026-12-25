@@ -372,3 +372,140 @@ fn a_function_that_ends_inside_the_window_has_no_warning() {
     let result = decompile_with_window(36);
     assert_eq!(result.incomplete_lift, None, "{}", result.code);
 }
+
+/// An ARM image of `code` at `BASE`, with the given `(name, address, size)`
+/// functions and `$d` ranges.
+fn arm_image(code: &[u32], functions: &[(&str, u64, u64)], data: &[(u64, u64)]) -> LoadedBinary {
+    let code: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+        "ELF",
+        BASE,
+        "ARM:LE:32:v8",
+        "default",
+        "test",
+    );
+    let mut builder =
+        LoadedBinaryBuilder::new("arm.elf".to_string(), DataBuffer::Heap(code.clone()))
+            .format("ELF")
+            .is_64bit(false)
+            .entry_point(BASE)
+            .load_spec(load_spec)
+            .mapped_data_ranges(data.iter().copied())
+            .add_section(SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            });
+    for &(name, address, size) in functions {
+        builder = builder.add_function(FunctionInfo {
+            name: name.to_string(),
+            address,
+            size,
+            ..Default::default()
+        });
+    }
+    builder.build().expect("fixture")
+}
+
+/// `push {lr}; ldr r1,[pc,#16]; bl panic; mov r3,#123; str r3,[r1]; mov r0,#0;
+/// bl helper; .word 0xffffffff; panic: bx lr; helper: bx lr`
+///
+/// The literal pool makes the lift meet a failure. `panic` only shares its
+/// name with a function that never returns, and nothing after the call to it
+/// runs into data, so the code after it stays.
+#[test]
+fn code_after_a_call_named_like_a_noreturn_one_is_kept() {
+    let image = arm_image(
+        &[
+            0xe52d_e004,
+            0xe59f_1010,
+            0xeb00_0004,
+            0xe3a0_307b,
+            0xe581_3000,
+            0xe3a0_0000,
+            0xeb00_0001,
+            0xffff_ffff,
+            ARM_RETURNS,
+            ARM_RETURNS,
+        ],
+        &[
+            ("f", 0x1000, 0x20),
+            ("panic", 0x1020, 4),
+            ("helper", 0x1024, 4),
+        ],
+        &[],
+    );
+    let result = decompile_at(&image, 0x1000);
+    assert!(
+        result.code.contains("123") || result.code.contains("0x7b"),
+        "the code after the call is gone: {}",
+        result.code
+    );
+}
+
+/// `mov r3,#123; .word 0xffffffff; str r3,[r1]; bx lr`, with the word marked
+/// `$d` as an instruction written with `.word` is. Straight-line code runs
+/// into it, so it is an instruction, and it did not lift.
+#[test]
+fn an_instruction_marked_as_data_that_code_runs_into_is_reported() {
+    let image = arm_image(
+        &[0xe3a0_307b, 0xffff_ffff, 0xe581_3000, ARM_RETURNS],
+        &[("f", 0x1000, 0x10)],
+        &[(0x1004, 0x1008)],
+    );
+    let result = decompile_at(&image, 0x1000);
+    let incomplete = result
+        .incomplete_lift
+        .unwrap_or_else(|| panic!("incomplete:\n{}", result.code));
+    assert_eq!(incomplete.address, Some(0x1004), "{incomplete:?}");
+}
+
+/// `bl abort; (unimpl); ret; abort: b .` -- the word after the call decodes,
+/// so it is an instruction with no p-code and not data.
+#[test]
+fn an_unimpl_instruction_after_a_call_that_never_returns_is_reported() {
+    let words: [u32; 4] = [0x9400_0003, 0xe7ff_deff, 0xd65f_03c0, 0x1400_0000];
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+        "ELF",
+        BASE,
+        "AARCH64:LE:64:v8A",
+        "default",
+        "test",
+    );
+    let function = |name: &str, address: u64, size: u64| FunctionInfo {
+        name: name.to_string(),
+        address,
+        size,
+        ..Default::default()
+    };
+    let image = LoadedBinaryBuilder::new("trap.elf".to_string(), DataBuffer::Heap(code.clone()))
+        .format("ELF")
+        .is_64bit(true)
+        .entry_point(BASE)
+        .load_spec(load_spec)
+        .add_function(function("f", 0x1000, 0xc))
+        .add_function(function("abort", 0x100c, 4))
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: BASE,
+            virtual_size: code.len() as u64,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("fixture");
+    let result = decompile_at(&image, 0x1000);
+    let incomplete = result
+        .incomplete_lift
+        .unwrap_or_else(|| panic!("incomplete:\n{}", result.code));
+    assert_eq!(incomplete.address, Some(0x1004), "{incomplete:?}");
+}

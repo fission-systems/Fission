@@ -11,7 +11,6 @@ pub use dispatch_resolve::{
     resolve_indirect_branch_dispatches, resolve_indirect_branch_targets,
     unresolved_indirect_branches, ResolvedDispatch,
 };
-use flow::{call_never_returns, fixed_address_reads, instruction_successors};
 use jump_table::infer_branchind_jump_table_targets;
 #[cfg(test)]
 use jump_table::{
@@ -543,85 +542,28 @@ impl RuntimeSleighFrontend {
             decoded.insert(current, ins_ops);
         }
 
-        let mut reachable = BTreeSet::new();
-        let mut reach_queue = VecDeque::from([entry_address]);
-        reach_queue.extend(memory_context.additional_decode_entries.iter().copied());
-        // Live addresses with no instruction, the targets of branches, and the
-        // calls nothing falls through; all for judging `failures`.
-        let mut unlifted = BTreeSet::new();
-        let mut branch_targets = BTreeSet::new();
-        let mut noreturn_sites = Vec::new();
-        while let Some(addr) = reach_queue.pop_front() {
-            if reachable.contains(&addr) {
-                continue;
-            }
-            let Some(ins_ops) = decoded.get(&addr) else {
-                unlifted.insert(addr);
-                continue;
-            };
-            reachable.insert(addr);
-            let flow_len = *instruction_lengths
-                .get(&addr)
-                .ok_or_else(|| anyhow!("missing instruction length for 0x{:x}", addr))?;
-            let fallthrough = checked_instruction_fallthrough(addr, flow_len)?;
-            let (mut falls, branches) = instruction_successors(ins_ops, fallthrough);
-            // A lift that met no failure keeps every fall-through.
-            if !failures.is_empty() && call_never_returns(addr, ins_ops, memory_context) {
-                falls = None;
-                noreturn_sites.push(addr);
-            }
-            let inferred = (!contract.stop_at_indirect_branch
-                && ins_ops
-                    .last()
-                    .is_some_and(|op| op.opcode == PcodeOpcode::BranchInd))
-            .then(|| inferred_indirect_edges.get(&addr))
-            .flatten();
-            for target in branches
-                .into_iter()
-                .chain(inferred.into_iter().flatten().copied())
-            {
-                if internal_byte_offset(entry_address, bytes.len(), target).is_some() {
-                    branch_targets.insert(target);
-                    reach_queue.push_back(target);
-                }
-            }
-            if let Some(next) = falls {
-                if internal_byte_offset(entry_address, bytes.len(), next).is_some() {
-                    reach_queue.push_back(next);
-                }
-            }
-        }
-
-        if !failures.is_empty() {
-            let literals: Vec<(u64, u64)> = reachable
-                .iter()
-                .filter_map(|addr| decoded.get(addr))
-                .flat_map(|ops| fixed_address_reads(ops))
-                .collect();
-            let missing = failures.iter().position(|failure| {
-                let at = failure.address;
-                if at == entry_address {
-                    return true;
-                }
-                // A word the code loads, reached only by falling into it, is
-                // data. An `unimpl` instruction decoded, so it is not judged
-                // by that.
-                let literal = failure.unimplemented_mnemonic().is_none()
-                    && !branch_targets.contains(&at)
-                    && literals
-                        .iter()
-                        .any(|&(start, len)| at.wrapping_sub(start) < len);
-                let mapped = memory_context
-                    .mapped_data
-                    .iter()
-                    .any(|&(start, end)| (start..end).contains(&at));
-                let executed = reachable.contains(&at) || unlifted.contains(&at);
-                executed && !literal && !mapped
-            });
-            if let Some(index) = missing {
+        let graph = flow::FlowGraph {
+            decoded: &decoded,
+            instruction_lengths: &instruction_lengths,
+            indirect_edges: (!contract.stop_at_indirect_branch).then_some(&inferred_indirect_edges),
+            entry_address,
+            window_len: bytes.len(),
+            seeds: std::iter::once(entry_address)
+                .chain(memory_context.additional_decode_entries.iter().copied())
+                .collect(),
+        };
+        // A lift that met no failure keeps every fall-through.
+        let mut noreturn_sites = BTreeSet::new();
+        let reachable = if failures.is_empty() {
+            graph.reach(&noreturn_sites)?.reachable
+        } else {
+            let (cut, reach, lost) = graph.judge(&failures, memory_context)?;
+            if let Some(index) = lost {
                 return Err(failures.swap_remove(index).into());
             }
-        }
+            noreturn_sites = cut;
+            reach.reachable
+        };
 
         decoded.retain(|addr, _| reachable.contains(addr));
         decoded_instruction_records.retain(|addr, _| reachable.contains(addr));

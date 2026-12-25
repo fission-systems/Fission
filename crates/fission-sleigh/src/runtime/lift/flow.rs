@@ -3,12 +3,14 @@
 //!
 //! The decode worklist follows every fall-through, so it walks off a call
 //! that never returns into whatever follows: a literal pool, padding, the
-//! next function. A failure there is no missing instruction.
+//! next function. A failure there is no missing instruction. Anywhere else it
+//! is one, and each exception below is kept narrow: a wrong one drops code
+//! and says nothing.
 
 use super::jump_table::{const_value, eval_const_expr};
 use super::*;
 use fission_pcode_ir::space::{is_register_space_id, RUST_SLEIGH_UNIQUE_SPACE_ID};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// The fall-through and the direct branch target of the instruction whose
 /// p-code is `ops` and whose fall-through address is `fallthrough`. Indirect
@@ -30,31 +32,204 @@ pub(super) fn instruction_successors(
     }
 }
 
+/// Whether the instruction whose p-code is `ops` calls, whatever its
+/// condition codes say.
+fn is_unconditional_call(ops: &[PcodeOp]) -> bool {
+    ops.last()
+        .is_some_and(|last| matches!(last.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
+        && !ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch)
+}
+
 /// Whether the instruction at `address` is an unconditional call that never
 /// returns, so that nothing falls through it.
-pub(super) fn call_never_returns(
-    address: u64,
-    ops: &[PcodeOp],
-    memory_context: &DecodeMemoryContext,
-) -> bool {
-    let Some(last) = ops.last() else {
-        return false;
-    };
-    if !matches!(last.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-        || ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch)
-    {
+fn call_never_returns(address: u64, ops: &[PcodeOp], memory_context: &DecodeMemoryContext) -> bool {
+    if !is_unconditional_call(ops) {
         return false;
     }
     memory_context.noreturn_callsites.contains(&address)
-        || (last.opcode == PcodeOpcode::Call
-            && last.inputs.first().is_some_and(|target| {
-                !target.is_constant
-                    && target.space_id != 0
-                    && memory_context
-                        .noreturn_targets
-                        .binary_search(&target.offset)
-                        .is_ok()
-            }))
+        || ops.last().is_some_and(|last| {
+            last.opcode == PcodeOpcode::Call
+                && last.inputs.first().is_some_and(|target| {
+                    !target.is_constant
+                        && target.space_id != 0
+                        && memory_context
+                            .noreturn_targets
+                            .binary_search(&target.offset)
+                            .is_ok()
+                })
+        })
+}
+
+/// The decoded instructions of one function, and the flow between them.
+pub(super) struct FlowGraph<'a> {
+    pub decoded: &'a BTreeMap<u64, Vec<PcodeOp>>,
+    pub instruction_lengths: &'a BTreeMap<u64, u64>,
+    /// The jump-table edges to follow; `None` when indirect branches are not
+    /// followed.
+    pub indirect_edges: Option<&'a BTreeMap<u64, Vec<u64>>>,
+    pub entry_address: u64,
+    /// How many bytes from the entry were decoded.
+    pub window_len: usize,
+    /// Where decoding starts.
+    pub seeds: Vec<u64>,
+}
+
+/// What the flow reaches from the seeds of a [`FlowGraph`].
+#[derive(Default)]
+pub(super) struct Reach {
+    pub reachable: BTreeSet<u64>,
+    /// Addresses the flow goes to that have no instruction.
+    unlifted: BTreeSet<u64>,
+    /// Where branches go.
+    branch_targets: BTreeSet<u64>,
+    /// The reached instructions that fall through to each address.
+    falls_from: HashMap<u64, Vec<u64>>,
+}
+
+impl FlowGraph<'_> {
+    fn fallthrough(&self, address: u64) -> Result<u64> {
+        let length = *self
+            .instruction_lengths
+            .get(&address)
+            .ok_or_else(|| anyhow!("missing instruction length for 0x{:x}", address))?;
+        checked_instruction_fallthrough(address, length)
+    }
+
+    fn holds(&self, address: u64) -> bool {
+        internal_byte_offset(self.entry_address, self.window_len, address).is_some()
+    }
+
+    /// Follow the flow, falling through none of the calls in `cut`.
+    pub(super) fn reach(&self, cut: &BTreeSet<u64>) -> Result<Reach> {
+        let mut reach = Reach::default();
+        let mut queue: VecDeque<u64> = self.seeds.iter().copied().collect();
+        while let Some(address) = queue.pop_front() {
+            if reach.reachable.contains(&address) {
+                continue;
+            }
+            let Some(ops) = self.decoded.get(&address) else {
+                reach.unlifted.insert(address);
+                continue;
+            };
+            reach.reachable.insert(address);
+            let (falls, branches) = instruction_successors(ops, self.fallthrough(address)?);
+            let inferred = self
+                .indirect_edges
+                .filter(|_| {
+                    ops.last()
+                        .is_some_and(|op| op.opcode == PcodeOpcode::BranchInd)
+                })
+                .and_then(|edges| edges.get(&address));
+            for target in branches
+                .into_iter()
+                .chain(inferred.into_iter().flatten().copied())
+            {
+                if self.holds(target) {
+                    reach.branch_targets.insert(target);
+                    queue.push_back(target);
+                }
+            }
+            if let Some(next) = falls.filter(|_| !cut.contains(&address)) {
+                if self.holds(next) {
+                    reach.falls_from.entry(next).or_default().push(address);
+                    queue.push_back(next);
+                }
+            }
+        }
+        Ok(reach)
+    }
+
+    /// Judge the addresses in `failures`: the calls whose fall-through to cut,
+    /// what the flow then reaches, and the first failure that lost an
+    /// instruction.
+    pub(super) fn judge(
+        &self,
+        failures: &[FunctionLiftError],
+        memory_context: &DecodeMemoryContext,
+    ) -> Result<(BTreeSet<u64>, Reach, Option<usize>)> {
+        let everything = self.reach(&BTreeSet::new())?;
+        let literals: Vec<(u64, u64)> = everything
+            .reachable
+            .iter()
+            .filter_map(|address| self.decoded.get(address))
+            .flat_map(|ops| fixed_address_reads(ops))
+            .collect();
+        // A word the code loads or the object file marks as data.
+        let is_data = |at: u64| {
+            literals
+                .iter()
+                .any(|&(start, len)| at.wrapping_sub(start) < len)
+                || memory_context
+                    .mapped_data
+                    .iter()
+                    .any(|&(start, end)| (start..end).contains(&at))
+        };
+        let failed = |at: u64, unimplemented: bool| {
+            failures.iter().any(|failure| {
+                failure.address == at && failure.unimplemented_mnemonic().is_some() == unimplemented
+            })
+        };
+
+        // Nothing follows a call that never returns. That fact can be wrong --
+        // a function merely named `panic` -- so the flow is cut only where
+        // what follows is no code: a word that does not decode, or data. An
+        // `unimpl` instruction did decode.
+        let mut cut = BTreeSet::new();
+        for &address in &everything.reachable {
+            let Some(ops) = self.decoded.get(&address) else {
+                continue;
+            };
+            if !call_never_returns(address, ops, memory_context) {
+                continue;
+            }
+            let next = self.fallthrough(address)?;
+            if !failed(next, true) && (failed(next, false) || is_data(next)) {
+                cut.insert(address);
+            }
+        }
+        let reach = self.reach(&cut)?;
+
+        // Data that control only falls into past a call, which may be one
+        // that never returns. Straight-line code running into a word runs it:
+        // an instruction written with `.word` is not data.
+        let fallen_into_past_a_call = |at: u64| {
+            let mut words = vec![at];
+            let mut seen = BTreeSet::new();
+            while let Some(word) = words.pop() {
+                if !seen.insert(word) {
+                    continue;
+                }
+                for &from in reach.falls_from.get(&word).into_iter().flatten() {
+                    if is_data(from) && !reach.branch_targets.contains(&from) {
+                        words.push(from);
+                    } else if !self
+                        .decoded
+                        .get(&from)
+                        .is_some_and(|ops| is_unconditional_call(ops))
+                    {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        let lost = failures.iter().position(|failure| {
+            let at = failure.address;
+            if at == self.entry_address {
+                return true;
+            }
+            if !reach.reachable.contains(&at) && !reach.unlifted.contains(&at) {
+                return false;
+            }
+            // An `unimpl` instruction decoded, so it is not judged as data.
+            let data = failure.unimplemented_mnemonic().is_none()
+                && is_data(at)
+                && !reach.branch_targets.contains(&at)
+                && fallen_into_past_a_call(at);
+            !data
+        });
+        Ok((cut, reach, lost))
+    }
 }
 
 /// The `(address, length)` ranges one instruction reads at fixed addresses:
