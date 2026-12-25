@@ -12,7 +12,10 @@ impl<'a> PreviewBuilder<'a> {
         op: &PcodeOp,
         ty: &NirType,
     ) -> Option<PreHirExpr> {
-        if self.stack_frame_backing.is_some() || !matches!(ty, NirType::Int { .. }) {
+        if self.options.is_big_endian
+            || self.stack_frame_backing.is_some()
+            || !matches!(ty, NirType::Int { .. })
+        {
             return None;
         }
         let width = op.output.as_ref()?.size;
