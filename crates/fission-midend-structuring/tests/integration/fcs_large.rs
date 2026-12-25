@@ -13,7 +13,7 @@ use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
 use fission_midend_structuring::fcs::emit::{Stmt, materialize};
 use fission_midend_structuring::fcs::seed::all_gotos;
-use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
 
 use crate::fcs::Rng;
 use crate::fcs_run::{follows, tables};
@@ -229,22 +229,30 @@ fn comparisons(count: usize) -> (Cfg, HostTables) {
     (cfg.expect("admitted"), tables)
 }
 
+/// The view of [`comparisons`], which is one `switch`.
+fn viewed(count: usize, then: impl FnOnce(Original, &View)) {
+    let (cfg, tables) = comparisons(count);
+    let from = Original {
+        cfg: &cfg,
+        tables: &tables,
+        own: &EdgeReturns::new(),
+        computes_only: &vec![true; cfg.n()],
+        widths: &Widths::new(),
+    };
+    let view = rewrite(from).expect("a view");
+    assert_eq!(view.blocks, [0, count, count + 1, count + 2]);
+    let listed = view.tables.cases[0].as_ref().map(|t| t.values.len());
+    assert_eq!(listed, Some(count));
+    then(from, &view);
+}
+
 #[test]
 fn four_thousand_comparisons_in_a_row() {
     on_a_small_stack(|| {
-        let count = 4_096;
-        let (cfg, tables) = comparisons(count);
-        let from = Original {
-            cfg: &cfg,
-            tables: &tables,
-            own: &EdgeReturns::new(),
-            computes_only: &vec![true; cfg.n()],
-            widths: &Widths::new(),
-        };
-        let view = rewrite(from).expect("a view");
-        assert_eq!(view.blocks, [0, count, count + 1, count + 2]);
-        let listed = view.tables.cases[0].as_ref().map(|t| t.values.len());
-        assert_eq!(listed, Some(count));
-        assert_eq!(check_view(from, &view), Ok(()));
+        viewed(4_096, |from, view| {
+            assert_eq!(check_view(from, view), Ok(()));
+        });
+        // So many that even a small frame for each would not fit.
+        viewed(50_000, |_, _| {});
     });
 }
