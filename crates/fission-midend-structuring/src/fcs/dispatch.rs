@@ -712,6 +712,16 @@ pub struct Dispatch<'a> {
     pub default: Option<usize>,
 }
 
+/// The most work a tree may be and still become a `switch`: the sum of the
+/// depths of its blocks, the first one's being 1.
+///
+/// The check of a `switch` takes single values down the comparisons it stands
+/// for, some for each of them, so this sum is what it walks. Without a bound a
+/// long chain costs it the square of its length. This much is 361 comparisons
+/// in a row, or a balanced tree with 4,096 ways out. A larger tree stays as
+/// comparisons.
+const MOST_WORK: usize = 65_536;
+
 /// What growing a tree asks of a block, kept for the trees of other blocks.
 struct Blocks<'a> {
     from: Original<'a>,
@@ -780,6 +790,8 @@ struct Tree<'t, 'a> {
     largest: u128,
     comparisons: usize,
     listed: usize,
+    /// The sum of the depths of the dispatching block and those folded.
+    work: usize,
 }
 
 impl<'a> Tree<'_, 'a> {
@@ -862,14 +874,16 @@ impl<'a> Tree<'_, 'a> {
 
     /// Follow `sent`, what leaves block `root`, down into the blocks that
     /// compare the same value: all below one edge before the next edge. `None`
-    /// as soon as more labels are certain than any tree prints.
+    /// as soon as more labels are certain than any tree prints. A tree that is
+    /// too much work is followed to its end, so that `folded` has all of it.
     fn grow(&mut self, root: usize, sent: Vec<(usize, Values)>) -> Option<()> {
-        let edges = |b: usize, sent: Vec<(usize, Values)>| {
+        // The edges out of `b`, to what is `depth` deep.
+        let edges = |b: usize, depth: usize, sent: Vec<(usize, Values)>| {
             let last_first = sent.into_iter().rev();
-            last_first.map(move |(to, set)| (b, to, set))
+            last_first.map(move |(to, set)| (b, depth, to, set))
         };
-        let mut work: Vec<_> = edges(root, sent).collect();
-        while let Some((b, to, set)) = work.pop() {
+        let mut open: Vec<_> = edges(root, 2, sent).collect();
+        while let Some((b, depth, to, set)) = open.pop() {
             match self.may_fold(b, to).then(|| self.sent(to, &set)).flatten() {
                 Some(further) => {
                     self.folded.push(to);
@@ -877,17 +891,25 @@ impl<'a> Tree<'_, 'a> {
                         Some(table) => self.listed += table.values.len(),
                         None => self.comparisons += 1,
                     }
-                    work.extend(edges(to, further));
+                    self.work += depth;
+                    open.extend(edges(to, depth + 1, further));
                 }
                 None => self.leave((b, to), set),
             }
             // All groups but one are listed, and a group only grows. Two
             // targets of a table may have a value in common.
-            if self.listed == 0 && self.sent_out - self.largest > self.blocks.most_labels {
+            if self.listed == 0
+                && !self.is_too_much_work()
+                && self.sent_out - self.largest > self.blocks.most_labels
+            {
                 return None;
             }
         }
         Some(())
+    }
+
+    fn is_too_much_work(&self) -> bool {
+        self.work > MOST_WORK
     }
 
     /// The values in `set` leave the tree by `edge`.
@@ -948,8 +970,11 @@ fn is_worth_a_switch(tree: &Tree, others: &[&(Way, Values)]) -> bool {
 }
 
 /// The tree of comparisons that starts at `b`.
-fn grown<'t, 'a>(blocks: &'t Blocks<'a>, b: usize, cond: &PreHirExpr) -> Option<Tree<'t, 'a>> {
+fn grown<'t, 'a>(blocks: &'t Blocks<'a>, b: usize) -> Option<Tree<'t, 'a>> {
     let from = blocks.from;
+    let Some(HostTerm::Cond(cond, _)) = &from.tables.terms[b] else {
+        return None;
+    };
     let Term::Cond(t, f) = from.cfg.term(b) else {
         return None;
     };
@@ -973,17 +998,17 @@ fn grown<'t, 'a>(blocks: &'t Blocks<'a>, b: usize, cond: &PreHirExpr) -> Option<
         largest: 0,
         comparisons: 1,
         listed: 0,
+        work: 1,
     };
     tree.grow(b, sent)?;
     Some(tree)
 }
 
-/// The `switch` the comparisons from block `b` on make.
-fn compared<'a>(blocks: &Blocks<'a>, b: usize) -> Option<Dispatch<'a>> {
-    let Some(HostTerm::Cond(cond, origin)) = &blocks.from.tables.terms[b] else {
+/// The `switch` the comparisons in `tree`, which starts at block `b`, make.
+fn compared<'a>(mut tree: Tree<'_, 'a>, b: usize) -> Option<Dispatch<'a>> {
+    let Some(HostTerm::Cond(_, origin)) = &tree.from.tables.terms[b] else {
         return None;
     };
-    let mut tree = grown(blocks, b, cond)?;
     let groups = tree.grouped();
     let default = (0..groups.len()).max_by_key(|&i| (groups[i].1.len(), std::cmp::Reverse(i)))?;
     let others: Vec<_> = (0..groups.len()).filter(|&i| i != default).collect();
@@ -1035,16 +1060,24 @@ fn tabulated<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
 }
 
 /// Every block that dispatches, by block, in the order `order` first reaches
-/// them. A block folded into one dispatch starts none of its own.
+/// them. A block folded into one dispatch starts none of its own, and neither
+/// does a comparison in a tree that is too much work ([`MOST_WORK`]): part of it
+/// would be a `switch`, and trying each part is work again.
 pub fn find<'a>(from: Original<'a>, order: &[usize]) -> Vec<(usize, Dispatch<'a>)> {
     let mut found: Vec<(usize, Dispatch)> = Vec::new();
     let blocks = Blocks::new(from);
     let mut is_folded = vec![false; from.cfg.n()];
+    let mut stays = vec![false; from.cfg.n()];
     for &b in order {
         if is_folded[b] {
             continue;
         }
-        if let Some(dispatch) = compared(&blocks, b).or_else(|| tabulated(from, b)) {
+        let mut tree = (!stays[b]).then(|| grown(&blocks, b)).flatten();
+        if let Some(large) = tree.take_if(|tree| tree.is_too_much_work()) {
+            large.folded.iter().for_each(|&b| stays[b] = true);
+        }
+        let dispatch = tree.and_then(|tree| compared(tree, b));
+        if let Some(dispatch) = dispatch.or_else(|| tabulated(from, b)) {
             dispatch.folded.iter().for_each(|&b| is_folded[b] = true);
             found.push((b, dispatch));
         }

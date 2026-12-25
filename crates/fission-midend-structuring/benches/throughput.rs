@@ -352,29 +352,23 @@ fn fcs_checking() {
     }
 }
 
-/// Comparisons of `x`, each asked when the one before it said no, and three
-/// `return`s. Block `b` asks `x op step * (b + 1)` and assigns a variable that
-/// nothing reads.
-fn comparisons(n: usize, op: PreHirBinaryOp, step: usize) -> (Cfg, HostTables) {
-    let count = n - 3;
+/// `tests` of `x` and then `returns` blocks that return. Each test assigns a
+/// variable that nothing reads.
+fn deciding(tests: Vec<(PreHirBinaryOp, usize, Term)>, returns: usize) -> (Cfg, HostTables) {
     let u32_ty = NirType::Int {
         bits: 32,
         signed: false,
     };
     let constant = |value: usize| PreHirExpr::Const(value as i64, u32_ty.clone());
-    let is_test = |b: usize| b < count;
-    let next = |b: usize| if is_test(b + 1) { b + 1 } else { n - 1 };
-    let term = |b: usize| match is_test(b) {
-        true => Term::Cond(count + b % 2, next(b)),
-        false => Term::Ret,
-    };
-    let cfg = Cfg::new((0..n).map(term).collect()).expect("an admitted graph");
+    let ways = tests.iter().map(|(_, _, way)| way.clone());
+    let ways = ways.chain((0..returns).map(|_| Term::Ret));
+    let cfg = Cfg::new(ways.collect()).expect("an admitted graph");
     let mut tables = host_tables(&cfg);
-    for b in (0..n).filter(|&b| is_test(b)) {
+    for (b, (op, value, _)) in tests.into_iter().enumerate() {
         let test = PreHirExpr::Binary {
             op,
             lhs: Box::new(var("x")),
-            rhs: Box::new(constant(step * (b + 1))),
+            rhs: Box::new(constant(value)),
             ty: NirType::Bool,
         };
         tables.terms[b] = Some(HostTerm::Cond(test, StmtOrigin::NONE));
@@ -388,6 +382,35 @@ fn comparisons(n: usize, op: PreHirBinaryOp, step: usize) -> (Cfg, HostTables) {
     (cfg, tables)
 }
 
+/// `n` blocks: comparisons, each asked when the one before it said no, and
+/// three `return`s. Block `b` asks `x op step * (b + 1)`.
+fn comparisons(n: usize, op: PreHirBinaryOp, step: usize) -> (Cfg, HostTables) {
+    let count = n - 3;
+    let next = |b: usize| if b + 1 < count { b + 1 } else { n - 1 };
+    let asked = |b: usize| (op, step * (b + 1), Term::Cond(count + b % 2, next(b)));
+    deciding((0..count).map(asked).collect(), 3)
+}
+
+/// A balanced tree of `x < k` that tells `n` values apart, a power of two.
+fn balanced(n: usize) -> (Cfg, HostTables) {
+    let count = n - 1;
+    let to = |b: usize| {
+        if b < count {
+            b
+        } else {
+            count + (b - count) % 2
+        }
+    };
+    let asked = |b: usize| {
+        let level = (b + 1).ilog2();
+        let place = b + 1 - (1 << level);
+        let middle = (2 * place + 1) * (n >> (level + 1));
+        let way = Term::Cond(to(2 * b + 1), to(2 * b + 2));
+        (PreHirBinaryOp::Lt, middle, way)
+    };
+    deciding((0..count).map(asked).collect(), 2)
+}
+
 /// The view with its check, and without.
 fn fcs_views(sizes: &[usize]) {
     use PreHirBinaryOp::{Eq, Lt};
@@ -397,48 +420,41 @@ fn fcs_views(sizes: &[usize]) {
         let tables = host_tables(&cfg);
         (cfg, tables)
     };
-    type Shape<'a> = (&'a str, &'a dyn Fn(usize) -> (Cfg, HostTables));
-    // One `switch`, of values next to each other and far apart; and tests of
-    // ranges, which are no `switch`: too long to list, and only just too long.
-    let shapes: [Shape; 5] = [
-        ("diamonds", &joined),
-        ("comparisons", &|n| comparisons(n, Eq, 1)),
-        ("sparse", &|n| comparisons(n, Eq, 100_003)),
-        ("ranges", &|n| comparisons(n, Lt, 100_003)),
-        ("short_ranges", &|n| comparisons(n, Lt, 5)),
+    type Shape<'a> = (&'a str, &'a [usize], &'a dyn Fn(usize) -> (Cfg, HostTables));
+    // The first two are one `switch`: the longest row that may be, half of it and
+    // a quarter; and balanced trees. The rest is none: rows that are too much
+    // work, of values next to each other, of values far apart and of short
+    // ranges, and a row of ranges too long to list.
+    let shapes: [Shape; 7] = [
+        ("row", &[93, 183, 364], &|n| comparisons(n, Eq, 100_003)),
+        ("balanced", sizes, &balanced),
+        ("diamonds", sizes, &joined),
+        ("comparisons", sizes, &|n| comparisons(n, Eq, 1)),
+        ("sparse", sizes, &|n| comparisons(n, Eq, 100_003)),
+        ("short_ranges", sizes, &|n| comparisons(n, Lt, 5)),
+        ("ranges", sizes, &|n| comparisons(n, Lt, 100_003)),
     ];
-    for (shape, function) in shapes {
-        let is_switch = ["comparisons", "sparse"].contains(&shape);
+    for (shape, sizes, function) in shapes {
         for &n in sizes {
-            // The check takes each value down the chain, and a chain of short
-            // ranges is tried from each of its blocks: seconds when it is long.
-            let is_short = n <= 1_024;
             let (cfg, tables) = function(n);
             let from = Original {
                 cfg: &cfg,
                 tables: &tables,
                 own: &own,
-                computes_only: &vec![true; n],
+                computes_only: &vec![true; cfg.n()],
                 widths: &widths,
             };
-            if is_short || shape != "short_ranges" {
-                let view = rewrite(from).expect("a view");
-                assert_eq!(view.tables.cases[0].is_some(), is_switch);
-                measure_for_a_while(&format!("fcs_view_rewrite_{shape}_n{n}"), || {
-                    let _ = black_box(rewrite(black_box(from)));
-                });
-            }
-            if is_short || !(is_switch || shape == "short_ranges") {
-                let checked = || {
-                    let view = rewrite(black_box(from)).expect("a view");
-                    assert_eq!(check_view(from, &view), Ok(()));
-                };
-                let start = Instant::now();
-                checked();
-                let once = start.elapsed().as_nanos().max(1);
-                let iters = (50_000_000 / once).clamp(3, 1_000) as usize;
-                measure(&format!("fcs_view_{shape}_n{n}"), iters, checked);
-            }
+            let view = rewrite(from).expect("a view");
+            assert_eq!(check_view(from, &view), Ok(()));
+            let is_switch = view.tables.cases[0].is_some();
+            assert_eq!(is_switch, ["row", "balanced"].contains(&shape));
+            measure_for_a_while(&format!("fcs_view_rewrite_{shape}_n{n}"), || {
+                let _ = black_box(rewrite(black_box(from)));
+            });
+            measure_for_a_while(&format!("fcs_view_{shape}_n{n}"), || {
+                let view = rewrite(black_box(from)).expect("a view");
+                let _ = black_box(check_view(from, &view));
+            });
         }
     }
 }
