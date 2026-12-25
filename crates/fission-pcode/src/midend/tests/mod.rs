@@ -109,6 +109,7 @@ fn preview_options() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     };
@@ -272,6 +273,7 @@ fn preview_options_x86() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     };

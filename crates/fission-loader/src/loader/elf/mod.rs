@@ -15,13 +15,15 @@ use schema::*;
 
 mod packed_relocs;
 mod plt;
+mod relocation_operands;
+pub(crate) use relocation_operands::relocation_operands;
 mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, aarch64_relocation_patches_64, apply_u32_relocation_patches,
-    apply_u64_relocation_patches, arm_relocation_patches_32, loongarch_relocation_patches_32,
-    loongarch_relocation_patches_64, ppc64_function_descriptor_map_64,
-    ppc64_linked_function_descriptor_map_64, riscv_relocation_patches_64,
-    x86_64_relocation_patches_64,
+    apply_u64_relocation_patches, arm_relocation_patches_32, i386_linked_tls_addends,
+    i386_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
+    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
+    riscv_relocation_patches_64, x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -38,7 +40,9 @@ mod tests;
 mod versions;
 use headers::{read_load_segments_32, read_load_segments_64};
 use relocations::decode_plt_stub_got_slot;
-use symbols::{section_bytes, symbol_name_64, symbol_string_table_64};
+use symbols::{
+    section_bytes, symbol_name_32, symbol_name_64, symbol_string_table_32, symbol_string_table_64,
+};
 pub struct ElfLoader;
 
 /// A loadable ELF program-header range, retaining the file/virtual-coordinate
@@ -57,6 +61,7 @@ pub struct ElfLoadSegment {
 
 const ET_REL: u16 = 1;
 const PT_LOAD: u32 = 1;
+const PT_TLS: u32 = 7;
 const PF_X: u32 = 0x1;
 const PF_W: u32 = 0x2;
 const PF_R: u32 = 0x4;
@@ -98,6 +103,24 @@ const R_X86_64_GLOB_DAT: u32 = 6;
 const R_X86_64_JUMP_SLOT: u32 = 7;
 const R_X86_64_32: u32 = 10;
 const R_X86_64_32S: u32 = 11;
+const R_X86_64_GOT32: u32 = 3;
+const R_X86_64_GOTPCREL: u32 = 9;
+const R_X86_64_TPOFF64: u32 = 18;
+const R_X86_64_TPOFF32: u32 = 23;
+const R_X86_64_GOTPCRELX: u32 = 41;
+const R_X86_64_REX_GOTPCRELX: u32 = 42;
+const R_386_32: u32 = 1;
+const R_386_PC32: u32 = 2;
+const R_386_GOT32: u32 = 3;
+const R_386_PLT32: u32 = 4;
+const R_386_GOTOFF: u32 = 9;
+const R_386_GOTPC: u32 = 10;
+const R_386_TLS_GOTIE: u32 = 16;
+const R_386_TLS_LE: u32 = 17;
+const R_386_GOT32X: u32 = 43;
+const R_RISCV_TPREL_LO12_I: u32 = 30;
+const R_RISCV_TPREL_LO12_S: u32 = 31;
+const R_PPC_TPREL16_LO: u32 = 70;
 // i386 uses the same type ids as x86_64 for GLOB_DAT/JMP_SLOT (6/7).
 // AArch64 dynamic import slots
 const R_AARCH64_ABS64: u32 = 257;

@@ -232,6 +232,10 @@ pub struct NirRenderOptions {
     /// Relocation use-site address → referenced symbol name.
     #[serde(default)]
     pub relocation_names: SharedMap<u64, String>,
+    /// Relocation use-site address → the operand its field patches, where the
+    /// loader can describe it (ELF x86 and x86-64 code).
+    #[serde(default)]
+    pub relocation_operands: SharedMap<u64, fission_loader::loader::types::RelocationOperand>,
     /// Function name → the declaration somebody wrote for it, already
     /// rendered as C: `int list_sum(const Node *head)`.
     ///
@@ -1033,6 +1037,10 @@ impl NirRenderOptions {
             global_names: global_names.into(),
             global_sizes: inner.global_symbol_sizes.clone().into(),
             relocation_names: inner.relocation_symbols.clone().into(),
+            relocation_operands: binary
+                .relocation_operands()
+                .collect::<HashMap<_, _>>()
+                .into(),
             declared_signatures: declared_signatures.into(),
             function_type_aliases: HashMap::new().into(),
             calling_convention,

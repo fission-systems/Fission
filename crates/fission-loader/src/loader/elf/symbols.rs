@@ -234,6 +234,7 @@ impl ElfLoader {
         out_global_sizes: &mut HashMap<u64, u64>,
         out_aliases: &mut Vec<LoaderSymbolInfo>,
         out_low_bit_mode_starts: &mut Vec<u64>,
+        external_slots: &ExternalSlots,
         endian: Endian,
         is_arm: bool,
     ) {
@@ -315,8 +316,10 @@ impl ElfLoader {
                         existing_addresses,
                         existing_imports,
                         FunctionInfo {
+                            address: external_slots.named(&name).unwrap_or(
+                                ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
+                            ),
                             name,
-                            address: ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
                             size: 0,
                             is_export: false,
                             is_import: true,

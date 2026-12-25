@@ -50,6 +50,7 @@ mod pe_ordinal_imports;
 mod pe_ready_to_run_machine;
 mod pebble_loader;
 mod psxexe_loader;
+mod relocation_operands;
 mod relocation_symbol_address;
 mod sevenz_members;
 mod truncate_after_load;

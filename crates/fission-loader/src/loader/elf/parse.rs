@@ -478,6 +478,13 @@ impl ElfLoader {
                 .iter()
                 .map(|shdr| extract_cstring(&strtab_data, shdr.sh_name as usize))
                 .collect();
+            // A 32-bit object's undefined symbols need 32-bit addresses its
+            // relocations can hold.
+            let external_slots = if is_relocatable && header.machine == EM_386 {
+                ExternalSlots::for_relocatable_32(bytes, &shdrs, &section_addresses, endian)
+            } else {
+                ExternalSlots::default()
+            };
 
             for (index, shdr) in shdrs.iter().enumerate() {
                 let virtual_address = section_addresses
@@ -527,6 +534,7 @@ impl ElfLoader {
                         &mut global_symbol_sizes,
                         &mut function_aliases,
                         &mut low_bit_mode_starts,
+                        &external_slots,
                         endian,
                         header.machine == EM_ARM,
                     );
@@ -615,12 +623,33 @@ impl ElfLoader {
                 None
             };
 
+            let patches_i386 = if is_relocatable && header.machine == EM_386 {
+                Some(i386_relocation_patches_32(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    &external_slots,
+                ))
+            } else {
+                None
+            };
+            // A linked image needs no patches, only the addends it kept.
+            let linked_tls_addends = (!is_relocatable && header.machine == EM_386)
+                .then(|| i386_linked_tls_addends(bytes, &shdrs, &phdrs, endian));
+
             if let Some(patches) = patches_arm {
                 apply_u32_relocation_patches(&mut data, patches, endian);
             }
             if let Some(patches) = patches_loong {
                 apply_u32_relocation_patches(&mut data, patches, endian);
             }
+            let implicit_addends = patches_i386
+                .map(|patches| {
+                    apply_u32_relocation_patches(&mut data, patches.words, endian);
+                    patches.implicit_addends
+                })
+                .or(linked_tls_addends);
 
             let bytes_patched = data.as_slice();
             let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf32Shdr]) = match &packed {
@@ -634,6 +663,15 @@ impl ElfLoader {
                 is_relocatable,
                 endian,
             );
+            // `SHT_REL` keeps the addend in the field, which now holds the
+            // linked value.
+            if let Some(implicit_addends) = implicit_addends {
+                for relocation in &mut relocs {
+                    if let Some(&addend) = implicit_addends.get(&relocation.address) {
+                        relocation.addend = addend;
+                    }
+                }
+            }
             let ver_names = parse_gnu_versions_32(bytes_patched, &shdrs, endian);
             let (mut sym_vers, sym_ver_names) =
                 map_symbol_versions_32(bytes_patched, &shdrs, endian, &ver_names);
