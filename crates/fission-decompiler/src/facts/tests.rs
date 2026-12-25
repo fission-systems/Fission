@@ -1588,6 +1588,42 @@ fn a_callee_cut_by_the_byte_window_was_not_read_whole() {
     );
 }
 
+/// A `switch` whose table is not read leaves its cases unread, and one may read
+/// a further argument. A sized callee of more than 512 bytes that has one was
+/// not read whole. A smaller one, and one without a size, still count as read.
+#[test]
+fn a_long_sized_callee_with_an_unread_switch_was_not_read_whole() {
+    let body = |nops: usize| {
+        let mut words = vec![RV_NOP; nops];
+        words.extend([
+            0x0005_3783, // ld a5, 0(a0)
+            0x0007_8067, // jr a5
+            RV_ADD_A0_A0_A1,
+            RV_RET,
+        ]);
+        words
+    };
+    let words = body(200);
+    let size = 4 * words.len() as u64;
+    assert_eq!(rv64_callee_read_whole(&words, size, &[]), (false, false));
+    let sized = rv64_callee_prototype(&words, size);
+    assert_eq!(sized.locked_exact_arity, None, "{sized:?}");
+
+    let words = body(201); // another program, so no cached decode is reused
+    assert_eq!(
+        rv64_callee_read_whole(&words, 0, &[("next", 0x1000 + size + 4, 0)]),
+        (false, true),
+        "no size"
+    );
+    let words = body(100);
+    let size = 4 * words.len() as u64;
+    assert_eq!(
+        rv64_callee_read_whole(&words, size, &[]),
+        (true, false),
+        "small"
+    );
+}
+
 /// A function whose body is defined in the binary does not take a library
 /// prototype because its name matches one: glibc's `void encrypt(char *,
 /// int)` made a local `int encrypt(int)` print as `return;`.

@@ -80,6 +80,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
     .map_err(|f| f.message)
 }
 
+/// A sized callee longer than this is not taken for read whole when it has an
+/// indirect branch with no known targets.
+const LONG_CALLEE_BYTES: u64 = 512;
+
 /// Decode a direct callee and report whether the bounded decode read the
 /// whole function -- cut neither by the bytes nor by the instructions it was
 /// given -- plus the exact single-pass lifted instruction count (when clean).
@@ -118,10 +122,13 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
         .starts_with("success_after_sibling_language_retry:");
 
     // The body was read whole when nothing cut the lift: not the instruction
-    // limit, not an indirect branch halting it, not the byte window. A window
-    // that reaches the function's end cuts nothing -- what leaves it leaves
-    // the function. The end is the stated size, or for a function without one
-    // the next function's start.
+    // limit, not the byte window. A window that reaches the function's end cuts
+    // nothing -- what leaves it leaves the function. The end is the stated size,
+    // or for a function without one the next function's start.
+    //
+    // An indirect branch with no known targets may leave the cases of a table
+    // unread. It rules out only a sized body past `LONG_CALLEE_BYTES`. A smaller
+    // one, and one without a size, count as read whole in spite of it.
     let read_every_path = completed_without_recovery
         && diag.lift_end.is_some_and(|end| {
             use fission_sleigh::runtime::DecodeStopReason;
@@ -134,6 +141,7 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
                 end.stop,
                 DecodeStopReason::TerminalControlFlow | DecodeStopReason::InputExhausted
             ) && (window_covers_body || !end.leaves_window)
+                && !(end.unread_dispatch && function_size > LONG_CALLEE_BYTES)
         });
 
     Ok(DecodedCallee {
@@ -148,7 +156,8 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
 /// cover.
 pub(crate) struct DecodedCallee {
     pub pcode: crate::PcodeFunction,
-    /// The function has a size, and the lift read every path inside it.
+    /// The function has a size, and the lift read every path inside it, as far
+    /// as is known: see `LONG_CALLEE_BYTES` for the cases of an unread table.
     pub complete: bool,
     /// The function has no size, and the lift followed every path to its end.
     pub lifted_every_path: bool,

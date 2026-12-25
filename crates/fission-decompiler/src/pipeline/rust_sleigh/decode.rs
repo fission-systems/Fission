@@ -28,12 +28,22 @@ pub(crate) struct LiftEnd {
     /// An instruction reaches the end of the byte window, or a branch goes
     /// past it. The lift drops such a path without a word, so where the
     /// window ends before the function does, part of the body may not have
-    /// been read. An indirect branch with no known targets does not count.
+    /// been read. An indirect branch is not looked at, whether or not its
+    /// targets are known.
     pub leaves_window: bool,
+    /// An indirect branch has no known targets: a table that was not read, whose
+    /// cases the lift then dropped without a word, or a tail call.
+    pub unread_dispatch: bool,
 }
 
 impl LiftEnd {
-    fn of(lifted: &fission_sleigh::runtime::DecodedPcodeFunction, window_end: u64) -> Self {
+    /// `resolved` holds the targets of indirect branches found besides those the
+    /// lift inferred itself.
+    fn of(
+        lifted: &fission_sleigh::runtime::DecodedPcodeFunction,
+        resolved: &std::collections::BTreeMap<u64, Vec<u64>>,
+        window_end: u64,
+    ) -> Self {
         let ops = lifted.function.blocks.iter().flat_map(|block| &block.ops);
         let leaves_window = lifted
             .instruction_lengths
@@ -43,9 +53,14 @@ impl LiftEnd {
                 .filter(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
                 .filter_map(|op| op.inputs.first())
                 .any(|target| !target.is_constant && target.offset >= window_end);
+        let unread_dispatch =
+            fission_sleigh::runtime::unresolved_indirect_branches(&lifted.function, resolved)
+                .iter()
+                .any(|site| !lifted.inferred_indirect_edges.contains_key(site));
         Self {
             stop: lifted.stop_reason,
             leaves_window,
+            unread_dispatch,
         }
     }
 }
@@ -381,7 +396,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 stop_reason: "success_cached_decode".into(),
                 template_source_counts,
                 single_pass_instructions: None,
-                lift_end: Some(LiftEnd::of(&cached, window_end)),
+                lift_end: Some(LiftEnd::of(&cached, &Default::default(), window_end)),
             },
             build_userops(),
         ));
@@ -459,7 +474,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 &lifted.instructions,
                 1,
             )?;
-            let lift_end = Some(LiftEnd::of(&lifted, window_end));
+            let lift_end = Some(LiftEnd::of(&lifted, &discovered_edges, window_end));
             Ok((
                 lifted.function,
                 DecodeDiag {
@@ -517,6 +532,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             let template_source_counts = retry.template_source_counts.clone();
                             let lift_end = Some(LiftEnd::of(
                                 &retry,
+                                &discovered_edges,
                                 variant_decode_entry_address.saturating_add(max_bytes as u64),
                             ));
                             return Ok((
@@ -652,21 +668,22 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     && let Some(forced_override) = lifter.low_bit_code_mode_override()
                 {
                     let mut forced_memory_context = base_memory_context.clone();
-                    let (forced_result, forced_last_good, _) = run_indirect_branch_fixpoint(
-                        lifter,
-                        binary.is_little_endian(),
-                        bytes,
-                        decode_entry_address,
-                        lift_contract,
-                        continue_past_indirect_branch,
-                        Some(forced_override),
-                        &mut forced_memory_context,
-                        None,
-                    );
+                    let (forced_result, forced_last_good, forced_edges) =
+                        run_indirect_branch_fixpoint(
+                            lifter,
+                            binary.is_little_endian(),
+                            bytes,
+                            decode_entry_address,
+                            lift_contract,
+                            continue_past_indirect_branch,
+                            Some(forced_override),
+                            &mut forced_memory_context,
+                            None,
+                        );
                     if let Some(retry) = forced_result.ok().or(forced_last_good) {
                         try_record_direct_call_targets(&binary.hash, true, &retry.instructions, 2)?;
                         let template_source_counts = retry.template_source_counts.clone();
-                        let lift_end = Some(LiftEnd::of(&retry, window_end));
+                        let lift_end = Some(LiftEnd::of(&retry, &forced_edges, window_end));
                         return Ok((
                             retry.function,
                             DecodeDiag {
