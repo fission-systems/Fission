@@ -45,3 +45,20 @@ slow-timeout = { period = "120s", terminate-after = 2 }
 path = "junit.xml"
 store-success-output = false
 store-failure-output = true
+
+# Opt-in, for a local edit loop: `cargo nextest run -P quick`. It skips the
+# walks over the whole SLEIGH corpus (frontend parity, context field names and
+# artifact read-back over every entry) and the slacomp digest test. It is not a
+# pre-merge check: a change under fission-sleigh or fission-slacomp runs them
+# with the default profile. CI never selects this profile.
+[profile.quick]
+default-filter = """
+not (
+  (package(fission-sleigh) & (
+    test(/^compiler::tests::frontend_parity_shard_/)
+    | test(/^compiler::sla::tests::sla_context_field_names_are_never_empty_/)
+    | test(/^runtime::frontend_artifact::tests::every_entry_reads_back_from_its_artifact_shard_/)
+  ))
+  | (binary_id(fission-slacomp::golden) & test(=every_spec_compiles_to_its_pinned_stream))
+)
+"""

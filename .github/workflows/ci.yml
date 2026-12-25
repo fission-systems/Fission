@@ -45,10 +45,14 @@ jobs:
       run_pass_gate: ${{ steps.filter.outputs.run_pass_gate }}
       run_script_checks: ${{ steps.filter.outputs.run_script_checks }}
       run_tests: ${{ steps.filter.outputs.run_tests }}
-      run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests }}
+      # Off when test-linux's core jobs build every crate the debugger job
+      # tests: they run its tests (select_affected_crates.py). The job's `if:`
+      # and CI Summary both read this one output.
+      run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests == 'true' && steps.impact.outputs.run_debugger_tests_skipped != 'true' }}
       run_cli_smoke: ${{ steps.impact.outputs.run_cli_smoke == 'true' || steps.filter.outputs.run_cli_smoke == 'true' }}
       run_wasm: ${{ steps.filter.outputs.run_wasm }}
-      run_macos_test: ${{ steps.filter.outputs.run_macos_test }}
+      # Off when none of the packages test-macos tests is affected.
+      run_macos_test: ${{ steps.filter.outputs.run_macos_test == 'true' && steps.impact.outputs.run_macos_test_skipped != 'true' }}
       run_actionlint: ${{ steps.filter.outputs.run_actionlint }}
       run_platform_debugger: ${{ steps.filter.outputs.run_platform_debugger }}
       run_solver_diff: ${{ steps.filter.outputs.run_solver_diff }}
@@ -69,10 +73,14 @@ jobs:
       run_script_emulator_tests: ${{ steps.impact.outputs.run_script_emulator_tests }}
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
       run_cli_alt_feature_checks: ${{ steps.impact.outputs.run_cli_alt_feature_checks }}
+      run_sentry_tests: ${{ steps.filter.outputs.run_sentry_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # History for change_plan.py's merge base and `diff --name-only`
+          # needs commits and trees, not old file contents.
+          filter: blob:none
           lfs: false
           submodules: false
 
@@ -90,6 +98,12 @@ jobs:
       # does not watch, is added by a change that touches neither the code nor the docs.
       - name: CI hygiene (workflow concurrency, dependabot coverage)
         run: python3 scripts/check/ci_hygiene.py
+
+      # Also always on: the skips and file mappings in scripts/ci rest on what
+      # crate sources and manifests say, and a Rust change that breaks one does
+      # not run Script Checks.
+      - name: Gate lists match the crate sources
+        run: python3 scripts/ci/test_gate_inputs.py
 
       - name: Classify changed paths
         id: filter
@@ -455,7 +469,9 @@ jobs:
       run_script_emulator_tests: ${{ needs.changes.outputs.run_script_emulator_tests == 'true' }}
       run_emulator_softfloat_check: ${{ needs.changes.outputs.run_emulator_softfloat_check == 'true' }}
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
-      # Doctests and optional-feature suites run beside nextest, not after it.
+      run_sentry_tests: ${{ needs.changes.outputs.run_sentry_tests == 'true' }}
+      # Optional-feature suites run beside nextest, not after it; doctests
+      # follow nextest in the same job, on what it built.
       parallel_lanes: true
       # 2 with fission-cli, 3 by package when the set is also large
       # (select_affected_crates.py).

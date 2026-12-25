@@ -79,12 +79,12 @@ pub(crate) fn answer_vector_userop_checked(
     if let Some(result) = x86::answer_packed_fp(emu, &name, op, &out) {
         return result.map(|()| true);
     }
-    Ok(if name.starts_with("NEON_") {
-        aarch64::answer(emu, &name, op, &out)
+    if name.starts_with("NEON_") {
+        Ok(aarch64::answer(emu, &name, op, &out))
     } else {
         x86::refuse_unmodelled_flush_mode(emu, &name, op)?;
         x86::answer(emu, &name, op, &out)
-    })
+    }
 }
 
 pub(super) fn read_bytes(
@@ -105,6 +105,17 @@ pub(super) fn read_bytes(
     }
     emu.state
         .read_space(vn.space_id, vn.offset, vn.size as usize)
+}
+
+pub(super) fn read_input_bytes(
+    emu: &mut Emulator,
+    op: &PcodeOp,
+    index: usize,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    if index >= op.inputs.len() {
+        return Ok(None);
+    }
+    read_bytes(emu, op, index).map(Some)
 }
 
 pub(super) fn read_const_u64(op: &PcodeOp, index: usize) -> Option<u64> {
@@ -143,4 +154,95 @@ pub(super) fn sign_extend_esize(val: u64, esize: usize) -> i64 {
 
 pub(super) fn write_elem_u64(out: &mut [u8], idx: usize, esize: usize, val: u64) {
     out[idx * esize..(idx + 1) * esize].copy_from_slice(&val.to_le_bytes()[..esize]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_pcode_ir::ir::Varnode;
+
+    fn callother_op(userop_id: u32, inputs: Vec<Varnode>, output: Varnode) -> PcodeOp {
+        let mut all_inputs = vec![Varnode {
+            space_id: 0,
+            offset: userop_id as u64,
+            size: 4,
+            is_constant: true,
+            constant_val: userop_id as i64,
+        }];
+        all_inputs.extend(inputs);
+        PcodeOp {
+            opcode: PcodeOpcode::CallOther,
+            inputs: all_inputs,
+            output: Some(output),
+            address: 0,
+            seq_num: 0,
+            asm_mnemonic: None,
+        }
+    }
+
+    #[test]
+    fn x86_vector_userop_propagates_memory_read_fault_and_rejects_short_arity() {
+        let mut emu = crate::core::tests::fixture_emulator();
+        emu.state.enforce_page_faults = true;
+        let ram = emu.state.spaces_layout.ram;
+        let reg = emu.state.spaces_layout.register;
+        let (_, xmm0_off, _) = *emu.register_map.get("XMM0").expect("XMM0");
+
+        let divps_id = *emu
+            .userop_map
+            .iter()
+            .find(|(_, name)| name.as_str() == "divps")
+            .expect("divps userop")
+            .0;
+        let pmovzxwd_id = *emu
+            .userop_map
+            .iter()
+            .find(|(_, name)| name.as_str() == "pmovzxwd")
+            .expect("pmovzxwd userop")
+            .0;
+
+        let xmm0 = Varnode {
+            space_id: reg,
+            offset: xmm0_off,
+            size: 16,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let unmapped_m128 = Varnode {
+            space_id: ram,
+            offset: 0x0000_0030_7ce8_6557,
+            size: 16,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let unmapped_m64 = Varnode {
+            size: 8,
+            ..unmapped_m128.clone()
+        };
+
+        let divps_fault = callother_op(divps_id, vec![xmm0.clone(), unmapped_m128], xmm0.clone());
+        let err = answer_vector_userop_checked(&mut emu, &divps_fault)
+            .expect_err("unmapped m128 must propagate as a fault, not Ok(false)");
+        let msg = format!("{err:#}").to_ascii_lowercase();
+        assert!(
+            msg.contains("fault") || msg.contains("mapped"),
+            "unexpected error for unmapped divps source: {msg}"
+        );
+
+        let pmov_fault = callother_op(pmovzxwd_id, vec![xmm0.clone(), unmapped_m64], xmm0.clone());
+        let err = answer_vector_userop_checked(&mut emu, &pmov_fault)
+            .expect_err("unmapped m64 must propagate as a fault, not Ok(false)");
+        let msg = format!("{err:#}").to_ascii_lowercase();
+        assert!(
+            msg.contains("fault") || msg.contains("mapped"),
+            "unexpected error for unmapped pmovzxwd source: {msg}"
+        );
+
+        // Missing operand index is still a shape mismatch (Ok(false)), not a fault.
+        let short_divps = callother_op(divps_id, vec![xmm0.clone()], xmm0);
+        assert!(
+            !answer_vector_userop_checked(&mut emu, &short_divps)
+                .expect("short arity must not fault")
+        );
+    }
 }

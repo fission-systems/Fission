@@ -657,7 +657,6 @@ mod tests {
     /// A configuration that found no bundle anywhere: what a lone binary sees.
     fn no_bundle() -> PathConfig {
         PathConfig {
-            utils_root: None,
             signatures_base: None,
             functions_dir: None,
             types_dir: None,

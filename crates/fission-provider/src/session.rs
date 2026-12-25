@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -90,6 +90,89 @@ enum Wait {
     Broken(ProviderError),
 }
 
+/// The provider process, run as its manifest says: only the environment
+/// variables it lists, in its scratch directory, with piped streams.
+fn spawn(manifest: &Manifest, cache: &Path, scratch: &Path) -> std::io::Result<Child> {
+    let mut command = Command::new(&manifest.exec.path);
+    command.args(&manifest.exec.args).env_clear();
+    for name in &manifest.permissions.env {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+        .env("PROVIDER_CACHE", cache)
+        .env("PROVIDER_SCRATCH", scratch)
+        .current_dir(scratch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    own_process_group(&mut command);
+    command.spawn()
+}
+
+/// The threads that move bytes between Fission and the provider.
+struct Pipes {
+    input: Sender<Vec<u8>>,
+    output: Receiver<Incoming>,
+    stderr: Arc<Mutex<VecDeque<u8>>>,
+    stderr_done: Arc<AtomicBool>,
+}
+
+impl Pipes {
+    fn attach(child: &mut Child, max_receive: usize, budget: u64) -> Self {
+        let (input, frames) = mpsc::channel::<Vec<u8>>();
+        let (sender, output) = mpsc::sync_channel(64);
+        let stderr = Arc::new(Mutex::new(VecDeque::new()));
+        let stderr_done = Arc::new(AtomicBool::new(false));
+        if let Some(mut stdin) = child.stdin.take() {
+            std::thread::spawn(move || {
+                for frame in frames {
+                    if stdin
+                        .write_all(&frame)
+                        .and_then(|()| stdin.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+        if let Some(stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                read_frames(BufReader::new(stdout), max_receive, budget, &sender);
+            });
+        }
+        if let Some(pipe) = child.stderr.take() {
+            let (ring, done) = (Arc::clone(&stderr), Arc::clone(&stderr_done));
+            std::thread::spawn(move || keep_tail(pipe, &ring, &done));
+        }
+        Self {
+            input,
+            output,
+            stderr,
+            stderr_done,
+        }
+    }
+}
+
+/// How long a request may take: the host's override, else the manifest's
+/// `request_timeout_ms`, never more than the ceiling.
+fn request_timeout(manifest: &Manifest, options: &LaunchOptions) -> Duration {
+    options
+        .timeouts
+        .request
+        .unwrap_or_else(|| {
+            Duration::from_millis(
+                manifest
+                    .limits
+                    .request_timeout_ms
+                    .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
+            )
+        })
+        .min(MAX_REQUEST_TIMEOUT)
+}
+
 /// A provider that has answered `hello`. Dropping it kills the process;
 /// [`Session::shutdown`] first lets it release what it holds.
 pub struct Session {
@@ -135,79 +218,18 @@ impl Session {
             .unwrap_or(DEFAULT_MAX_FRAME_BYTES)
             .min(MAX_FRAME_BYTES_CEILING);
 
-        let mut command = Command::new(&manifest.exec.path);
-        command.args(&manifest.exec.args).env_clear();
-        for name in &manifest.permissions.env {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        command
-            .env("PROVIDER_CACHE", &cache)
-            .env("PROVIDER_SCRATCH", scratch.path())
-            .current_dir(scratch.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        own_process_group(&mut command);
-        let mut child = command
-            .spawn()
+        let mut child = spawn(manifest, &cache, scratch.path())
             .map_err(|e| io_error("start the provider", e))?;
-
-        let (input, frames) = mpsc::channel::<Vec<u8>>();
-        let (sender, output) = mpsc::sync_channel(64);
-        let stderr = Arc::new(Mutex::new(VecDeque::new()));
-        let stderr_done = Arc::new(AtomicBool::new(false));
-        if let Some(mut stdin) = child.stdin.take() {
-            std::thread::spawn(move || {
-                for frame in frames {
-                    if stdin
-                        .write_all(&frame)
-                        .and_then(|()| stdin.flush())
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-        }
-        if let Some(stdout) = child.stdout.take() {
-            let budget = options.max_total_bytes;
-            std::thread::spawn(move || {
-                read_frames(
-                    BufReader::new(stdout),
-                    max_receive as usize,
-                    budget,
-                    &sender,
-                );
-            });
-        }
-        if let Some(pipe) = child.stderr.take() {
-            let (ring, done) = (Arc::clone(&stderr), Arc::clone(&stderr_done));
-            std::thread::spawn(move || keep_tail(pipe, &ring, &done));
-        }
-
-        let request_timeout = options
-            .timeouts
-            .request
-            .unwrap_or_else(|| {
-                Duration::from_millis(
-                    manifest
-                        .limits
-                        .request_timeout_ms
-                        .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
-                )
-            })
-            .min(MAX_REQUEST_TIMEOUT);
+        let pipes = Pipes::attach(&mut child, max_receive as usize, options.max_total_bytes);
         let mut session = Self {
             provider: id.clone(),
             child,
-            input: Some(input),
-            output,
-            stderr,
-            stderr_done,
+            input: Some(pipes.input),
+            output: pipes.output,
+            stderr: pipes.stderr,
+            stderr_done: pipes.stderr_done,
             next_id: 0,
-            request_timeout,
+            request_timeout: request_timeout(manifest, options),
             cancel_grace: options.timeouts.cancel_grace,
             shutdown_grace: options.timeouts.shutdown_grace,
             max_send: DEFAULT_MAX_FRAME_BYTES as usize,
@@ -236,6 +258,21 @@ impl Session {
         options: &LaunchOptions,
         max_receive: u32,
     ) -> Result<(), ProviderError> {
+        let hello = self.hello(options, max_receive)?;
+        self.check_hello(manifest, &hello)?;
+        self.max_send = hello.limits.max_frame_bytes.min(MAX_FRAME_BYTES_CEILING) as usize;
+        self.provenance.version = hello.peer.version;
+        self.namespaces = hello.namespaces;
+        Ok(())
+    }
+
+    /// Send `hello` and decode the answer. A provider that gives none is
+    /// unavailable.
+    fn hello(
+        &mut self,
+        options: &LaunchOptions,
+        max_receive: u32,
+    ) -> Result<HelloV1Result, ProviderError> {
         let mut params = HelloParams::new(
             Peer {
                 name: "fission_cli".to_string(),
@@ -274,12 +311,20 @@ impl Session {
                 return Err(self.unusable(&error.code, format!("refused hello: {}", error.message)));
             }
         };
-        let hello: HelloV1Result = serde_json::from_value(result).map_err(|error| {
+        serde_json::from_value(result).map_err(|error| {
             self.unusable(
                 codes::INVALID_PARAMS,
                 format!("invalid hello result: {error}"),
             )
-        })?;
+        })
+    }
+
+    /// The answer must speak version 1 and serve what the manifest declares.
+    fn check_hello(
+        &mut self,
+        manifest: &Manifest,
+        hello: &HelloV1Result,
+    ) -> Result<(), ProviderError> {
         if hello.protocol != VERSION_V1 {
             return Err(self.unusable(
                 codes::VERSION_MISMATCH,
@@ -304,9 +349,6 @@ impl Session {
                 format!("serves {served:?}, but its manifest declares {declared:?}"),
             ));
         }
-        self.max_send = hello.limits.max_frame_bytes.min(MAX_FRAME_BYTES_CEILING) as usize;
-        self.provenance.version = hello.peer.version;
-        self.namespaces = hello.namespaces;
         Ok(())
     }
 

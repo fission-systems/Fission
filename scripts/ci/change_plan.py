@@ -27,10 +27,19 @@ DEBUGGER = (
     "crates/fission-cli/tests/debug_", "crates/fission-cli/tests/integration/debug_",
     "scripts/macos/",
 )
+# What the package rehearsal (cd.yml) reads: the workflow, the action, fixture
+# and scripts its jobs use, install.sh and the container image.
+# test_change_plan.py follows cd.yml and fails on a file this list misses.
 RELEASE = (
-    ".github/workflows/cd.yml", ".github/workflows/release-",
-    "scripts/release/", "install.sh", ".github/scripts/check_decomp_output.py", ".github/actions/setup-utils/",
-    "packaging/",
+    ".github/workflows/cd.yml", ".github/actions/setup-utils/", ".github/fixtures/test_functions.c",
+    ".github/scripts/check_debug_session.py", ".github/scripts/check_decomp_output.py",
+    ".github/scripts/pick_pe_smoke_decomp_addr.py", "install.sh", "packaging/container/",
+    "scripts/release/build_linux_packages.sh", "scripts/release/build_mcpb.py",
+    "scripts/release/check_identity.py", "scripts/release/container_context.sh",
+    "scripts/release/package.sh", "scripts/release/render_aur_pkgbuild.py",
+    "scripts/release/render_homebrew_formula.py", "scripts/release/render_windows_manifests.py",
+    "scripts/release/smoke_aur_in_container.sh", "scripts/release/smoke_installed.sh",
+    "scripts/release/smoke_package.sh", "scripts/release/smoke_single_binary.sh",
 )
 # What decides whether fission_cli runs alone (ADR 0022): the compiled-in
 # resources, how they resolve, and the gate itself.
@@ -42,6 +51,21 @@ SINGLE_BINARY = (
     "crates/fission-cli/", "utils/", "scripts/release/smoke_single_binary.sh",
 )
 METADATA = {"deny.toml", "licenserc.yaml", ".github/dependabot.yml", ".github/licenserc.yaml"}
+# Files outside crates/ that a crate reads; an entry ending in "/" names a
+# directory. Compiled in (`include_str!`), so its dependents rebuild too:
+COMPILED_IN = {
+    "NOTICE": "fission-cli", "LICENSE": "fission-cli", "docs/schemas/": "fission-cli",
+    "fission.toml": "fission-core",
+}
+# Read only by the crate's tests:
+TEST_INPUTS = {".claude-plugin/": "fission-cli", "packaging/claude-plugin/": "fission-cli"}
+# Root files and packaging that no crate's build or tests read. An unlisted
+# file outside the known directories still selects the whole workspace
+# (.gitattributes and .config/ stay unlisted: they change what a build sees).
+NOT_BUILD = (
+    ".git-blame-ignore-revs", ".gitignore", "CITATION.cff", "deny.toml", "flake.lock", "flake.nix",
+    "glama.json", "install.sh", "mkdocs.yml", "orca.yaml", "packaging/container/", "packaging/nix/",
+)
 # Files that change which advisories apply. Anything else leaves the advisory
 # answer to the advisory database, which Heavy checks nightly.
 DEPENDENCY_SET = {
@@ -128,6 +152,18 @@ CLI_SMOKE = (
     ".github/actions/download-shared-debug-cli/", "scripts/ci/shared_debug_cli.py",
 )
 WASM = (".github/workflows/ci.yml", ".github/actions/setup-sccache/")
+# What the Sentry telemetry tests depend on: the telemetry module, every file
+# with `cfg(feature = "sentry")` (test_gate_inputs.py finds them), the manifests
+# and lock that pick the Sentry SDK, the fission-core logging hook the module
+# installs, the compiler flags in .cargo/ (the tests assert source locations),
+# and the suite's own command. CI Heavy runs them nightly.
+SENTRY = tuple(sorted(SHARED)) + (
+    ".cargo/",
+    "crates/fission-cli/Cargo.toml", "crates/fission-cli/src/telemetry",
+    "crates/fission-cli/src/lib.rs", "crates/fission-cli/src/bin/fission_cli.rs",
+    "crates/fission-cli/src/cli/contract/capabilities.rs",
+    "crates/fission-core/src/core/logging.rs", "scripts/ci/feature_suite.sh",
+)
 
 
 DOC_CHECKS = (
@@ -160,6 +196,11 @@ def is_xtask_input(path: str) -> bool:
     `formal/`, except fission-dir's ignored ones that formal.yml runs.
     """
     return path.startswith(PREFLIGHT_MIRRORS + ("formal/",)) and not path.endswith(".md")
+
+
+def listed(path: str, entries) -> str | None:
+    """The entry that names `path`: the file itself, or a directory over it."""
+    return next((e for e in entries if path == e or e.endswith("/") and path.startswith(e)), None)
 
 
 def git(*args: str) -> bytes:
@@ -240,6 +281,14 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
             continue
         if path in METADATA:
             security = True
+        elif listed(path, COMPILED_IN):
+            rust = built_rust = True
+        elif listed(path, TEST_INPUTS):
+            rust = True
+        elif path == "install.sh":
+            scripts = True  # scripts/release/test_install_sh.py runs it
+        elif listed(path, NOT_BUILD):
+            continue
         elif path.startswith((".github/workflows/", ".github/actions/", ".github/scripts/", ".github/actionlint.", "scripts/ci/")):
             workflows = True
         elif path.startswith("scripts/") or path.startswith("formal/") and not path.endswith(".md"):
@@ -272,6 +321,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "test_lane_match": any(path.startswith(TEST_LANE) or is_xtask_input(path) for path in paths),
         "cli_smoke_match": any(path.startswith(CLI_SMOKE) for path in paths),
         "wasm_match": any(path.startswith(WASM) for path in paths),
+        "sentry_match": any(path.startswith(SENTRY) for path in paths),
         "security": security,
         "dependency_change": dependency_change,
         "non_docs": lane != "docs",
