@@ -21,9 +21,10 @@ use fission_midend_core::ir::{MlilPreviewError, NirType, StmtOrigin};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_expr};
 
 use super::cert::LoopForm;
-use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term, bits};
+use super::cfg::{Cfg, Decline, Term};
 use super::chart::{Config, LastPlan, Outcome, Plan};
-use super::check::{CheckError, check, check_view};
+use super::check::{CheckError, check};
+use super::check_view::check_view;
 use super::dispatch::Original;
 use super::emit::{Case, LoopTest, Stmt, materialize};
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
@@ -65,6 +66,14 @@ pub enum HostDecline {
     /// The graph to plan does not say what the host's CFG says.
     ViewMismatch(CheckError),
 }
+
+/// The most blocks of a function that FCS is tried on in a host run. The graph
+/// itself has no limit; this one keeps a host run to the functions it took when
+/// a graph was a set of bits, until FCS is to take more.
+pub const HOST_MAX_BLOCKS: usize = 64;
+
+/// The most edges of such a function.
+pub const HOST_MAX_EDGES: usize = 128;
 
 /// Rule applications Exact mode may spend on one function in a host run.
 ///
@@ -245,7 +254,7 @@ pub(super) fn has_out_of_band_entry(host: &impl StructuringHost) -> bool {
 fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
     match host.block_count() {
         0 => Err(HostDecline::Admission(Decline::Empty)),
-        n if n > MAX_BLOCKS => Err(HostDecline::Admission(Decline::TooManyBlocks)),
+        n if n > HOST_MAX_BLOCKS => Err(HostDecline::Admission(Decline::TooManyBlocks)),
         _ if has_virtual_or_irreducible(host) => Err(HostDecline::VirtualOrIrreducible),
         _ if has_out_of_band_entry(host) => Err(HostDecline::OutOfBandEntry),
         _ => Ok(()),
@@ -360,6 +369,9 @@ fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
         })
         .map_err(|_| HostDecline::LoweringFailed)?;
     let cfg = Cfg::new(terms_of(host, &observed)?).map_err(HostDecline::Admission)?;
+    if cfg.all_edges().len() > HOST_MAX_EDGES {
+        return Err(HostDecline::Admission(Decline::TooManyBlocks));
+    }
     if !successors_agree(host, &cfg) {
         return Err(HostDecline::SuccessorMismatch);
     }
@@ -443,9 +455,8 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
 fn too_large(cfg: &Cfg, config: &HostConfig) -> Option<Decline> {
     let (n, max) = (cfg.n(), config.fcs.max_n);
     let may_fold = |&b: &usize| {
-        let mut preds = bits(cfg.pred(b));
-        let above = (preds.next(), preds.next());
-        cfg.term(b).is_decision() && matches!(above, (Some(p), None) if cfg.term(p).is_decision())
+        let from_one_decision = matches!(cfg.pred(b), &[p] if cfg.term(p).is_decision());
+        cfg.term(b).is_decision() && from_one_decision
     };
     let foldable = (0..cfg.n()).filter(may_fold).count();
     (n - shared_returns(cfg) - foldable > max).then_some(Decline::TooLargeForMode { n, max })

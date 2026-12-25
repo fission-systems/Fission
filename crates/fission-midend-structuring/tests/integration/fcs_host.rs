@@ -17,7 +17,7 @@ use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::chart::{Config, LastPlan, Mode};
-use fission_midend_structuring::fcs::check::check_view;
+use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, commit_by_fcs, preview_by_fcs,
@@ -269,6 +269,17 @@ fn a_cyclic_cfg_is_declined_by_admission() {
     match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
         HostOutcome::Declined(HostDecline::Admission(Decline::Cyclic)) => {}
         other => panic!("expected a cyclic decline, got {other:?}"),
+    }
+}
+
+/// The graph has no limit any more; what the host asks FCS for still has.
+#[test]
+fn a_function_over_the_host_limit_is_still_declined() {
+    let next = |b: usize| if b == 64 { T::Ret } else { T::Br(b + 1) };
+    let mut host = host_of(&(0..65).map(next).collect::<Vec<_>>());
+    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
+        other => panic!("expected a size decline, got {other:?}"),
     }
 }
 
