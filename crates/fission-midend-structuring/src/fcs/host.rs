@@ -20,7 +20,7 @@ use fission_midend_core::ir::MlilPreviewError;
 use fission_midend_prehir::{PreHirStmt, PreHirSwitchCase, negate_expr};
 
 use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term, bits};
-use super::chart::{Config, Outcome, Plan, plan};
+use super::chart::{Config, LastPlan, Outcome, Plan};
 use super::check::{CheckError, check, check_view};
 use super::dispatch::Original;
 use super::emit::{Case, Stmt, materialize};
@@ -74,6 +74,8 @@ pub enum HostDecline {
 /// instead of 723 million (macOS, arm64).
 /// The planner's own `max_n = 12` admits such a function, so a host run bounds
 /// the work; exhausting it is `Inconclusive` and FCS emits nothing (RFC §5.3).
+/// Most graphs that would exhaust it are known to before planning
+/// (`fcs/bound.rs`) and end the same way at once.
 pub const HOST_EXACT_BUDGET: u64 = 200_000;
 
 #[derive(Clone, Debug)]
@@ -98,7 +100,8 @@ impl Default for HostConfig {
 #[derive(Debug)]
 pub enum HostOutcome {
     Declined(HostDecline),
-    /// Exact mode ran out of its own budget: no output (RFC §5.3).
+    /// Exact mode ran out of its own budget, or was certain to: no output
+    /// (RFC §5.3).
     Inconclusive {
         work: u64,
     },
@@ -147,10 +150,7 @@ pub fn structure_by_fcs(
     host: &mut impl StructuringHost,
     config: &HostConfig,
 ) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
-    Ok(match structure_by_fcs_detailed(host, config)? {
-        HostOutcome::Emitted { body, .. } => Some(body),
-        _ => None,
-    })
+    commit_by_fcs(host, config, &mut LastPlan::default())
 }
 
 /// Research switch: offer FCS as a candidate in `try_alternative_structurings`.
@@ -187,12 +187,14 @@ fn enabled_from(value: Option<&str>) -> bool {
 ///
 /// Like `lower_observed` callers elsewhere, the body may be inspected but not
 /// emitted: its bindings do not exist on the host that does the real lowering.
-/// A winner is committed by [`structure_by_fcs`], which reproduces it.
+/// A winner is committed by [`commit_by_fcs`], which reproduces it; `plans`
+/// carries the plan there.
 pub fn preview_by_fcs<H: StructuringHost>(
     host: &mut H,
     config: &HostConfig,
+    plans: &mut LastPlan,
 ) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
-    Ok(match run_attempt(host, config, false)? {
+    Ok(match run_attempt(host, config, plans, false)? {
         HostOutcome::Emitted { body, .. } => Some(body),
         other => {
             if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
@@ -206,6 +208,20 @@ pub fn preview_by_fcs<H: StructuringHost>(
             }
             None
         }
+    })
+}
+
+/// [`structure_by_fcs`] after [`preview_by_fcs`] with the same `plans`. Every
+/// block is lowered and the output checked again; only the plan is reused, and
+/// only when the graph to plan is the one the preview planned.
+pub fn commit_by_fcs<H: StructuringHost>(
+    host: &mut H,
+    config: &HostConfig,
+    plans: &mut LastPlan,
+) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
+    Ok(match run_attempt(host, config, plans, true)? {
+        HostOutcome::Emitted { body, .. } => Some(body),
+        _ => None,
     })
 }
 
@@ -352,12 +368,17 @@ fn view_of<H: StructuringHost>(
 
 /// View, plan, materialize and check. Pure with respect to the host's commit:
 /// the caller decides.
-fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, config: &HostConfig) -> HostOutcome {
+fn attempt<H: StructuringHost>(
+    host: &mut H,
+    cfg: &Cfg,
+    config: &HostConfig,
+    plans: &mut LastPlan,
+) -> HostOutcome {
     let view = match view_of(host, cfg, config.order) {
         Ok(view) => view,
         Err(d) => return HostOutcome::Declined(d),
     };
-    let plan = match plan(&view.cfg, &config.fcs) {
+    let plan = match plans.plan(&view.cfg, &config.fcs) {
         Outcome::Declined(d) => return HostOutcome::Declined(HostDecline::Admission(d)),
         Outcome::Inconclusive { work } => return HostOutcome::Inconclusive { work },
         Outcome::Closed(p) => p,
@@ -379,7 +400,7 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
     host: &mut H,
     config: &HostConfig,
 ) -> Result<HostOutcome, MlilPreviewError> {
-    run_attempt(host, config, true)
+    run_attempt(host, config, &mut LastPlan::default(), true)
 }
 
 /// Whether the view of `cfg` is certain to exceed the planner's size limit.
@@ -402,6 +423,7 @@ fn too_large(cfg: &Cfg, config: &HostConfig) -> Option<Decline> {
 fn run_attempt<H: StructuringHost>(
     host: &mut H,
     config: &HostConfig,
+    plans: &mut LastPlan,
     commit: bool,
 ) -> Result<HostOutcome, MlilPreviewError> {
     if let Err(d) = static_admission(host) {
@@ -418,7 +440,7 @@ fn run_attempt<H: StructuringHost>(
     // checker accepts.
     let mut outcome = HostOutcome::Declined(HostDecline::LoweringFailed);
     let lower = |h: &mut H| {
-        outcome = attempt(h, &cfg, config);
+        outcome = attempt(h, &cfg, config, plans);
         Ok(matches!(outcome, HostOutcome::Emitted { .. }).then_some(()))
     };
     if commit {
