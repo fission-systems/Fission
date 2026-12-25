@@ -72,6 +72,21 @@ except where the rules that follow one definition keep answering as before:
 several writes make up the read but at most one of them put a non-zero value
 there, or a call result or guarded write no wider than a register word is named
 by its own owner.
+
+Only observed bytes count (`builder/ssa_observed_bytes.rs`). A byte of a read is
+observed when, followed forward through copies, extensions and arithmetic, it
+reaches a store, a load address, a branch, a call, a userop, memory, or a
+register the callee or the caller reads. A read with no observed byte is not
+composed, and bytes that cannot be spelled but are never observed neither make
+a read unrecovered nor, on their own, make it composed.
+
+The copies lower the defining operations again, so composing is all or nothing:
+every register or temporary read those operations make, transitively, is either
+one the single-definition rules print right (one write of exactly those bytes,
+or of the register word they are the low end of) or is composed too. If any of them is neither, the read is left to the
+previous rules. `x = x` copies, which those rules skip, are looked through. A
+composed value nothing reads is removed together with every temporary that
+copies it or carries an unrecovered value.
 ```
 
 ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
@@ -86,7 +101,10 @@ Comparable coverage:
 
 - Similar shape 1: x86-64 halves, lanes and byte-over-word writes.
 - Similar shape 2: AArch64 lane inserts and in-place lane arithmetic.
-- Synthetic invariant test: `midend/tests/lane_writes.rs`.
+- Synthetic invariant tests: `midend/tests/lane_writes.rs` (which reads the
+  plan takes over) and `midend/tests/lane_exec.rs`, which evaluates the printed
+  tree on concrete inputs and fails on a read of a variable the path has not
+  assigned.
 
 ## 4. Risk And Ownership Check
 
@@ -165,3 +183,9 @@ Comparable coverage:
   numeric conversion into the wide store (wrong before and after this change).
 - Aggregate-typed 16-byte values are still printed as `struct` in integer
   expressions.
+- Exchanging two bytes of a register inside a loop (`xchg al, ah`) still prints
+  a program that loses one of them, as before this change.
+- A read whose copies would need a part the plan cannot spell keeps the
+  previous rules, which can still print one write of several.
+- A part copied from a register with no name on entry (the upper half of a
+  float parameter) is printed as a variable nothing assigns.
