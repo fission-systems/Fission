@@ -2022,7 +2022,14 @@ fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
                 &globals,
                 &mut refused,
             );
-            let change = inline_single_use_in_stmts(&mut found, &formal, &defs, &uses, &globals);
+            let change = inline_single_use_in_stmts(
+                &mut found,
+                &formal,
+                &defs,
+                &uses,
+                &HashMap::new(),
+                &globals,
+            );
             assert_eq!(found, expected, "case {case}");
             assert_eq!(change, expected_change, "case {case}");
             assert_eq!(change, found != body, "case {case}");
@@ -2040,5 +2047,92 @@ fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
         "the generated lists must hold every case: {inlined} with an inline \
          ({inlined_by_its_own_counts} by the function's own counts), {unchanged} without, \
          {refused_by_the_count} targets that use the name more than once"
+    );
+}
+
+/// `s` holds `a | 1` converted to `long long`, so `(__int128)s` sign-extends
+/// it; `(__int128)(a | 1)` of an `unsigned long long` would not. The inlined
+/// definition keeps the conversion where C would see its loss, and only there.
+#[test]
+fn inlining_keeps_the_conversion_the_assignment_made() {
+    let (i64_ty, u64_ty, i128_ty) = (int_ty(64, true), int_ty(64, false), int_ty(128, true));
+    let binding = |name: &str, ty: &NirType| NirBinding {
+        ty: ty.clone(),
+        ..local(name)
+    };
+    let cast = |ty: &NirType, expr: HirExpr| HirExpr::Cast {
+        ty: ty.clone(),
+        expr: Box::new(expr),
+    };
+    let bin = |op, lhs, rhs, ty: &NirType| HirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: ty.clone(),
+    };
+    let merged = || {
+        bin(
+            HirBinaryOp::Or,
+            HirExpr::Var("a".into()),
+            HirExpr::Const(1, u64_ty.clone()),
+            &u64_ty,
+        )
+    };
+    let inlined = |definition: HirExpr, read: HirExpr| {
+        let mut func = HirFunction {
+            name: "f".into(),
+            params: vec![binding("a", &u64_ty)],
+            locals: vec![binding("s", &i64_ty)],
+            return_type: i64_ty.clone(),
+            body: vec![assign("s", definition), ret(read)],
+            ..Default::default()
+        };
+        assert!(inline_single_use_pure_assigns(&mut func, &HashSet::new()));
+        let [HirStmt::Return(Some(read), _)] = func.body.as_slice() else {
+            panic!("{:?}", func.body);
+        };
+        read.clone()
+    };
+    let s = || HirExpr::Var("s".into());
+    let held = || cast(&i64_ty, merged());
+
+    assert_eq!(
+        inlined(merged(), cast(&i128_ty, s())),
+        cast(&i128_ty, held())
+    );
+    let quotient = |lhs| {
+        bin(
+            HirBinaryOp::Div,
+            lhs,
+            HirExpr::Const(3, i64_ty.clone()),
+            &i64_ty,
+        )
+    };
+    assert_eq!(inlined(merged(), quotient(s())), quotient(held()));
+    // The node says `long long`; C reads `a | 1` of an unsigned `a` anyway.
+    let typed_signed = bin(
+        HirBinaryOp::Or,
+        HirExpr::Var("a".into()),
+        HirExpr::Const(1, u64_ty.clone()),
+        &i64_ty,
+    );
+    assert_eq!(
+        inlined(typed_signed.clone(), cast(&i128_ty, s())),
+        cast(&i128_ty, cast(&i64_ty, typed_signed))
+    );
+    // The same 64 bits either way.
+    let sum = |lhs| {
+        bin(
+            HirBinaryOp::Add,
+            lhs,
+            HirExpr::Const(3, i64_ty.clone()),
+            &i64_ty,
+        )
+    };
+    assert_eq!(inlined(merged(), sum(s())), sum(merged()));
+    // A constant takes the type it is converted to.
+    assert_eq!(
+        inlined(HirExpr::Const(-1, u64_ty.clone()), cast(&i128_ty, s())),
+        cast(&i128_ty, HirExpr::Const(-1, i64_ty.clone()))
     );
 }

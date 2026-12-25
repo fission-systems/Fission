@@ -66,10 +66,22 @@ pub(super) fn propagate_pure_var_aliases(
         }
     }
 
+    let types: HashMap<String, NirType> = func
+        .params
+        .iter()
+        .chain(&func.locals)
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect();
     let mut changed = false;
     for (name, source) in &copy_map {
         let replacement = HirExpr::Var(source.clone());
+        let converted = types
+            .get(name)
+            .filter(|declared| conversion_is_visible(declared, &replacement, &types));
         for stmt in &mut func.body {
+            if let Some(declared) = converted {
+                keep_declared_conversion(stmt, name, declared);
+            }
             replace_var_in_stmt(stmt, name, &replacement);
         }
         changed = true;
