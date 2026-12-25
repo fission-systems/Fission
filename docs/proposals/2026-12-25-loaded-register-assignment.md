@@ -63,11 +63,11 @@ after the store, a loop that loads into a parameter's register, x86-32.
 
 ## 4. Risk And Ownership Check
 
-- Existing owner: `maybe_materialize_output_stmt` (already keeps a snapshot for
-  call arguments and for globals written before their use).
+- Existing owner: the materializer's `statement_is_required` (already keeps a
+  statement that a lowered read or the branch names).
 - Shared substrate: def-use and register byte ranges inside one block.
-- Why extending that owner is sufficient: the rule is one more reason for
-  `snapshot_required`.
+- Why extending that owner is sufficient: a later read naming the load is one
+  more reason the statement is required.
 - New dependency: none.
 - Telemetry impact: none.
 - Known cases that must not change: a load with no memory write before its use

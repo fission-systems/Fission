@@ -384,7 +384,7 @@ impl<'a> PreviewBuilder<'a> {
         let def_op = &block.ops[def_idx];
         // A statement lowered first may have bound the copy to a name that is
         // not a temporary, such as a parameter's in a loop.
-        if self.assign_named_loads
+        if !self.ssa_emission.without_named_loads
             && let Some(name) = self
                 .materialized_vns
                 .get(&MaterializedVarnodeKey::new(vn, def_op))
@@ -402,6 +402,16 @@ impl<'a> PreviewBuilder<'a> {
             (0..block.ops.len())
                 .any(|idx| self.loaded_register_is_read_after_memory_write(block, idx))
         })
+    }
+
+    /// Whether this lowering assigns the load copied at `block.ops[def_idx]`.
+    pub(in crate::midend::builder) fn named_load_is_required(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        def_idx: usize,
+    ) -> bool {
+        !self.ssa_emission.without_named_loads
+            && self.loaded_register_is_read_after_memory_write(block, def_idx)
     }
 
     /// Whether the copy of a load at `block.ops[def_idx]` has to be assigned
@@ -437,39 +447,49 @@ impl<'a> PreviewBuilder<'a> {
         let mut memory_written = false;
         let mut read = false;
         for op in rest {
-            // `x ^ x` names `x` without reading it.
-            let reads = !binary_op_folds_to_constant_zero(op)
-                && op
-                    .inputs
-                    .iter()
-                    .any(|input| register_bytes(input, register) & loaded != 0)
-                || self.op_may_read_register_implicitly(op, register);
+            let reads = self.reads_loaded_bytes(op, register, loaded);
             if memory_written && reads {
                 return true;
             }
             read |= reads;
             memory_written |= Self::op_writes_memory(op);
-            if branches && read && memory_written {
+            // A read before the register is rewritten can still meet a later
+            // memory write and then the branch.
+            let printed_at_branch = branches && read;
+            if printed_at_branch && memory_written {
                 return true;
             }
-            // Widening the register itself (x86-64 writes `RBX = zext(EBX)`
-            // after every 32-bit load) keeps the loaded bytes.
-            let widens = matches!(
-                op.opcode,
-                PcodeOpcode::Copy | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
-            ) && op.inputs.as_slice() == std::slice::from_ref(register);
-            if let Some(output) = &op.output
-                && !widens
-            {
-                loaded &= !register_bytes(output, register);
-                // A read before this write can still meet a later memory
-                // write and then a branch.
-                if loaded == 0 && !(branches && read) {
-                    break;
-                }
+            loaded = Self::bytes_still_loaded(op, register, loaded);
+            if loaded == 0 && !printed_at_branch {
+                break;
             }
         }
         false
+    }
+
+    /// Whether `op` reads any of the `loaded` bytes of `register`.
+    fn reads_loaded_bytes(&self, op: &PcodeOp, register: &Varnode, loaded: u128) -> bool {
+        // `x ^ x` names `x` without reading it.
+        let named = !binary_op_folds_to_constant_zero(op)
+            && op
+                .inputs
+                .iter()
+                .any(|input| register_bytes(input, register) & loaded != 0);
+        named || (loaded != 0 && self.op_may_read_register_implicitly(op, register))
+    }
+
+    /// The `loaded` bytes of `register` that `op` leaves in place.
+    fn bytes_still_loaded(op: &PcodeOp, register: &Varnode, loaded: u128) -> u128 {
+        // Widening the register itself (x86-64 writes `RBX = zext(EBX)` after
+        // every 32-bit load) keeps the loaded bytes.
+        let widens = matches!(
+            op.opcode,
+            PcodeOpcode::Copy | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) && op.inputs.as_slice() == std::slice::from_ref(register);
+        match &op.output {
+            Some(output) if !widens => loaded & !register_bytes(output, register),
+            _ => loaded,
+        }
     }
 
     /// Only a copy of a load: a register or constant source is not rewritten

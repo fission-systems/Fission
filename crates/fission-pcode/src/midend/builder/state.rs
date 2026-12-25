@@ -358,10 +358,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Values are shared with trial forks and copied only when a fork edits
     /// one (`Rc::make_mut`), so forking does not copy every lowered block.
     pub(crate) lowered_block_stmts_cache: BuilderCacheMap<usize, std::rc::Rc<Vec<PreHirStmt>>>,
-    /// Whether a load that a later read names across a memory write is assigned
-    /// where it happens. Off only while asking which scalar-SSA plan a function
-    /// gets (`prepare_checked_ssa_emission`).
-    pub(crate) assign_named_loads: bool,
     pub(crate) partial_gpr_live_binding_cache: BuilderCacheMap<usize, bool>,
     pub(crate) follow_blocks: Vec<Option<usize>>,
     pub(crate) failed_loop_subgraphs: HashSet<(usize, usize)>,

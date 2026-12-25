@@ -229,12 +229,11 @@ fn assigning_a_named_load_does_not_admit_an_ssa_plan() {
         0x1000,
     );
     let options = preview_options_for(CallingConvention::SystemVAmd64);
-    let planned = |assign_named_loads: bool| {
+    let planned = |without_named_loads: bool| {
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
-        builder.assign_named_loads = assign_named_loads;
-        builder.planned_ssa_storages()
+        builder.planned_ssa_storages(without_named_loads)
     };
-    assert_eq!(planned(true), planned(false));
+    assert_eq!(planned(false), planned(true));
 }
 
 /// Nothing writes memory between the load and its use, so the load is still

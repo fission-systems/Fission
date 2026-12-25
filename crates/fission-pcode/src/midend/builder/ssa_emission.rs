@@ -151,6 +151,9 @@ fn drop_incomplete_accesses_by_fixpoint(
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct SsaEmissionPlan {
+    /// Set on the copy that asks whether a plan is admitted when no named
+    /// load is assigned (`plans_without_named_loads`).
+    pub(super) without_named_loads: bool,
     pub bindings: BTreeMap<SsaValueId, String>,
     pub storages: BTreeSet<SsaStorageKey>,
     pub copies: BTreeMap<(usize, usize), Vec<SsaOutOfSsaCopy>>,
@@ -431,7 +434,7 @@ impl<'a> PreviewBuilder<'a> {
         admitted: fn(&SsaStorageKey) -> bool,
     ) -> bool {
         let mut trial = self.clone();
-        trial.assign_named_loads = false;
+        trial.ssa_emission.without_named_loads = true;
         matches!(
             with_discarded_register_origins(|| Ok::<_, MlilPreviewError>(
                 trial.try_prepare_ssa_emission(checked, admitted)
@@ -442,7 +445,8 @@ impl<'a> PreviewBuilder<'a> {
 
     /// How many storages the plan of this function emits.
     #[cfg(test)]
-    pub(in crate::midend) fn planned_ssa_storages(&mut self) -> usize {
+    pub(in crate::midend) fn planned_ssa_storages(&mut self, without_named_loads: bool) -> usize {
+        self.ssa_emission.without_named_loads = without_named_loads;
         self.prepare_ssa_emission();
         self.ssa_emission.storages.len()
     }

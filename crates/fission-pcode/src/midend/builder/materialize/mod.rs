@@ -1259,14 +1259,8 @@ impl<'a> PreviewBuilder<'a> {
         // A read lowered first has the name this statement assigns, or the
         // branch reads it: no rule below may leave the statement out.
         let read_by_name = self.statement_is_required(block, op_idx, terminator_index);
-        // A later read across a memory write names this copy's binding
-        // (`snapshot_name_for_loaded_register`), so no rule below may drop the
-        // assignment either.
-        let loaded_snapshot_required = self.assign_named_loads
-            && self.loaded_register_is_read_after_memory_write(block, op_idx);
         let snapshot_required = read_by_name
             || call_argument_snapshot_required
-            || loaded_snapshot_required
             || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
@@ -1491,7 +1485,6 @@ impl<'a> PreviewBuilder<'a> {
                     && merge_lhs_name.is_none()
                     && direct_successor_merge_lhs_name.is_none()
                     && merged_read_claim.is_none()
-                    && !loaded_snapshot_required
                 {
                     // A provably consumer-free pure temporary op is dead even
                     // when builder-side suppression is disabled (normalize DCE
