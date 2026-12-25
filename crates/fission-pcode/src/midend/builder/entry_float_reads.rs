@@ -89,6 +89,34 @@ impl<'a> PreviewBuilder<'a> {
         Some(PreHirExpr::Var(name))
     }
 
+    /// The entry value of the low `width` bytes that a `SubPiece` takes out of
+    /// a whole float argument register, as `movd` and `movq` do. It is
+    /// returned as it is: the variable already has the lane's width, and a
+    /// cast would convert a float-typed value.
+    pub(in crate::midend) fn entry_float_lane_read(
+        &mut self,
+        wide: &Varnode,
+        width: u32,
+        byte_offset: i64,
+    ) -> Option<PreHirExpr> {
+        // A narrower register is read whole and then cut.
+        if wide.size <= 8 || width > wide.size || byte_offset != 0 {
+            return None;
+        }
+        let low = if self.options.is_big_endian {
+            wide.size - width
+        } else {
+            0
+        };
+        self.entry_float_register_read(&Varnode {
+            space_id: wide.space_id,
+            offset: wide.offset + u64::from(low),
+            size: width,
+            is_constant: false,
+            constant_val: 0,
+        })
+    }
+
     /// The type of `expr` when it is the variable of a float argument's entry
     /// value, which `expr_type` does not know.
     pub(super) fn entry_float_value_type(&self, expr: &PreHirExpr) -> Option<NirType> {
@@ -202,7 +230,14 @@ impl<'a> PreviewBuilder<'a> {
         depth: u32,
     ) -> bool {
         match op.opcode {
-            PcodeOpcode::Copy | PcodeOpcode::Cast => {
+            // A lane taken out of the whole register moves as a copy does.
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::SubPiece
+                if op.opcode != PcodeOpcode::SubPiece
+                    || op
+                        .inputs
+                        .iter()
+                        .all(|input| VarnodeKey::from(input) != VarnodeKey::from(vn)) =>
+            {
                 let Some(output) = op.output.as_ref() else {
                     return false;
                 };

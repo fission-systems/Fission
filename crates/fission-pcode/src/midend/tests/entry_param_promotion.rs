@@ -414,6 +414,53 @@ fn a_win64_float_argument_before_a_stack_parameter_is_still_a_formal() {
     );
 }
 
+/// `movd %xmm0, %eax; ret` takes the low lane out of the whole register: the
+/// bits of the float argument, not an unknown 16-byte value.
+#[test]
+fn a_win64_lane_taken_out_of_the_whole_register_is_the_float_argument() {
+    let register = |offset, size| Varnode {
+        space_id: REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (rax, eax, xmm0) = (register(0, 8), register(0, 4), register(0x1200, 16));
+    let ops = [
+        (
+            PcodeOpcode::SubPiece,
+            Some(eax.clone()),
+            vec![xmm0, cst(0, 4)],
+        ),
+        (PcodeOpcode::IntZExt, Some(rax), vec![eax]),
+        (PcodeOpcode::Return, None, vec![cst(0, 8)]),
+    ];
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1400_1000,
+            successors: vec![],
+            ops: ops
+                .into_iter()
+                .enumerate()
+                .map(|(seq_num, (opcode, output, inputs))| PcodeOp {
+                    seq_num: seq_num as u32,
+                    opcode,
+                    address: 0x1400_1000 + 4 * seq_num as u64,
+                    output,
+                    inputs,
+                    asm_mnemonic: None,
+                })
+                .collect(),
+        }],
+    };
+    let code = render_mlil_preview(&func, "bits", 0x1400_1000, &preview_options_win64())
+        .expect("preview render");
+    assert!(code.contains(" bits(float param_1)"), "{code}");
+    assert!(code.contains("return *(uint *)(&param_1);"), "{code}");
+    assert!(!code.contains("undefined16"), "{code}");
+}
+
 /// SysV groups nothing, so a float register's bank index is not its integer
 /// slot position. A read the builder found to see the caller's value is an
 /// entry parameter; the independent float bank is appended after any existing
