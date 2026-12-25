@@ -71,7 +71,7 @@ pub enum Decline {
 
 /// An admitted CFG: every block is reachable from an entry, block 0 first.
 /// [`Cfg::new`] admits only what [`Cfg::is_loop_free`] says.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cfg {
     terms: Vec<Term>,
     entries: Vec<usize>,
