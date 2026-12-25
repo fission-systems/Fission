@@ -920,6 +920,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-plugin-protocol"
+version = "0.1.0"
+source = "git+https://github.com/fission-systems/fission-plugin-api?rev=02e4c86785431ec6474162b7e86670b9bc69bcf2#02e4c86785431ec6474162b7e86670b9bc69bcf2"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fission-presentation"
 version = "1.2.0"
 dependencies = [
@@ -936,6 +945,17 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "fission-provider"
+version = "1.2.0"
+dependencies = [
+ "fission-plugin-protocol",
+ "fission-provider",
+ "fission-util",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
