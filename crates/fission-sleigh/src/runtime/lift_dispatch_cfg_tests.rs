@@ -619,6 +619,43 @@ fn a_displacement_table_is_read_no_further_than_its_guard_proves() {
     }
 }
 
+/// `cmp ebx, 2; ja out; movsxd rax, [table + rbx*4]`: the check reads the low
+/// half of the index register and the dispatch indexes with all of it. An
+/// index with anything in the upper half reads gigabytes past the table, never
+/// one of the entries after the third, so the table still ends there.
+#[test]
+fn a_check_of_the_low_half_ends_a_table_indexed_by_the_whole_register() {
+    let mut table = displacement_table();
+    table.truncate(3 * 4);
+    for target in [ENTRY + 0x22, ENTRY + 0x66] {
+        table.extend_from_slice(&((target as i64 - TABLE as i64) as i32).to_le_bytes());
+    }
+    let rbx = vn(REG, 0x18, 8);
+    let ebx = vn(REG, 0x18, 4);
+    // The dispatch block indexes with the register itself, not a widening.
+    let indexed_by_rbx = |check: PcodeOpcode, checked: &Varnode| {
+        let mut function = hoisted_displacement_table(false);
+        function.blocks[1].ops[0].opcode = check;
+        function.blocks[1].ops[0].inputs = vec![konst(2, checked.size), checked.clone()];
+        function.blocks[2].ops.remove(0);
+        function.blocks[2].ops[0].inputs[0] = rbx.clone();
+        function
+    };
+
+    let found = resolve(&indexed_by_rbx(PcodeOpcode::IntLess, &ebx), &table);
+    let dispatch = found.get(&(ENTRY + 0x1f)).expect("the dispatch resolves");
+    assert_eq!(
+        dispatch.targets,
+        vec![ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50]
+    );
+
+    // A signed check of the whole register lets negative indices through,
+    // whose low half is past the bound: it proves no end.
+    let found = resolve(&indexed_by_rbx(PcodeOpcode::IntSLess, &rbx), &table);
+    let dispatch = found.get(&(ENTRY + 0x1f)).expect("the dispatch resolves");
+    assert_eq!(dispatch.targets.len(), 5);
+}
+
 /// The range check bounds the value it compares, not every number computed
 /// from it. Here the dispatch looks the index up in a byte map first, or
 /// doubles it: three checked values then reach a fourth entry, and ending the
