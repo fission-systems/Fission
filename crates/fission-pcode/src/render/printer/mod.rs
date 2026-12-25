@@ -78,6 +78,16 @@ impl PrintedTypes for PrintCtx<'_> {
         })
     }
 
+    fn tree_type(&self, expr: &HirExpr) -> NirType {
+        match expr {
+            HirExpr::Var(name) => self
+                .var_types
+                .get(name.as_str())
+                .map_or(NirType::Unknown, |ty| (*ty).clone()),
+            other => expr_type(other),
+        }
+    }
+
     fn load(&self, ptr: &HirExpr, ty: &NirType) -> CType {
         if self.address_access_name(ptr, ty).is_some() {
             return CType::Unknown;

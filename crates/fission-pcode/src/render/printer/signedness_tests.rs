@@ -44,7 +44,7 @@ fn cast(ty: NirType, expr: HirExpr) -> HirExpr {
 }
 
 /// `a`, `b`: `long long`; `x`, `y`: `int`; `u`, `w`: `unsigned long long`;
-/// `p`: `long long *`; `d`: `double`.
+/// `p`: `long long *`; `d`: `double`; `n`: `uint`; `c`: `uchar`.
 fn function() -> HirFunction {
     let mut function = HirFunction {
         name: "f".into(),
@@ -61,6 +61,8 @@ fn function() -> HirFunction {
         ("w", u64_ty()),
         ("p", NirType::Ptr(Box::new(i64_ty()))),
         ("d", NirType::Float { bits: 64 }),
+        ("n", int(32, false)),
+        ("c", int(8, false)),
     ] {
         function.params.push(NirBinding {
             name: name.into(),
@@ -246,4 +248,217 @@ fn the_context_free_printer_views_what_the_expression_itself_says_is_signed() {
     );
     // A bare name has no declaration to read.
     assert_eq!(print_expr(&shr(var("v"), num(4))), "v >> 4");
+}
+
+/// `params[index]` of [`function`] declared as `spelled`.
+fn print_declared(declarations: &[(&str, &str)], expr: &HirExpr) -> String {
+    let mut function = function();
+    for (name, spelled) in declarations {
+        let binding = function
+            .params
+            .iter_mut()
+            .find(|binding| binding.name == *name)
+            .expect("a parameter of the test function");
+        binding.surface_type_name = Some((*spelled).into());
+    }
+    let ctx = PrintCtx::build_with_profile(&function, PrintProfile::Hir);
+    print_expr_with_ctx(expr, &ctx)
+}
+
+#[test]
+fn a_widening_conversion_states_the_extension_the_tree_gives_the_operand() {
+    let u128_ty = int(128, false);
+    let i128_ty = int(128, true);
+    // The node says `a | 1` is unsigned; C types it `long long`.
+    let computed = bin(HirBinaryOp::Or, var("a"), num(1), u64_ty());
+    assert_eq!(
+        print(&cast(u128_ty.clone(), computed)),
+        "(unsigned __int128)(unsigned long long)(a | 1)"
+    );
+    // A declaration that spells the other signedness than the recovered one,
+    // bare and under a cast to the recovered type.
+    for operand in [var("u"), cast(u64_ty(), var("u"))] {
+        assert_eq!(
+            print_declared(&[("u", "long long")], &cast(u128_ty.clone(), operand)),
+            "(unsigned __int128)(unsigned long long)u"
+        );
+    }
+    assert_eq!(
+        print_declared(&[("u", "long long")], &cast(u64_ty(), var("u"))),
+        "(unsigned long long)u"
+    );
+    // The mirror case: a sign extension of a value declared unsigned.
+    assert_eq!(
+        print_declared(
+            &[("a", "unsigned long long")],
+            &cast(i128_ty.clone(), var("a"))
+        ),
+        "(__int128)(long long)a"
+    );
+
+    // Controls: C extends these as the tree does.
+    assert_eq!(
+        print(&cast(u128_ty.clone(), var("u"))),
+        "(unsigned __int128)u"
+    );
+    assert_eq!(print(&cast(i128_ty, var("a"))), "(__int128)a");
+    assert_eq!(
+        print(&cast(u128_ty.clone(), var("a"))),
+        "(unsigned __int128)a",
+        "the tree sign-extends a signed operand"
+    );
+    let masked = bin(HirBinaryOp::And, var("a"), num(255), u64_ty());
+    assert_eq!(
+        print(&cast(u128_ty.clone(), masked)),
+        "(unsigned __int128)(a & 255)"
+    );
+    let shifted = shr(var("a"), num(4));
+    assert_eq!(
+        print(&cast(u128_ty, shifted)),
+        "(unsigned __int128)((unsigned long long)a >> 4)",
+        "the viewed shift already reads unsigned"
+    );
+}
+
+#[test]
+fn a_constant_beside_an_unsigned_operand_is_spelled_unsigned() {
+    let sign32 = || HirExpr::Const(0x8000_0000, int(32, false));
+    let cmp = |op, lhs, rhs| bin(op, lhs, rhs, NirType::Bool);
+    // `-2147483648` is a `long long`: `n == -2147483648` is never true.
+    assert_eq!(
+        print(&cmp(HirBinaryOp::Eq, var("n"), sign32())),
+        "n == 0x80000000U"
+    );
+    assert_eq!(
+        print(&cmp(HirBinaryOp::Lt, var("n"), sign32())),
+        "n < 0x80000000U"
+    );
+    assert_eq!(
+        print(&bin(HirBinaryOp::Xor, var("n"), sign32(), int(32, false))),
+        "n ^ 0x80000000U"
+    );
+    assert_eq!(
+        print(&cmp(
+            HirBinaryOp::Eq,
+            var("c"),
+            HirExpr::Const(128, int(8, false))
+        )),
+        "c == 128"
+    );
+    assert_eq!(
+        print_statement(&assign(
+            "n",
+            bin(HirBinaryOp::Div, var("n"), sign32(), int(32, false))
+        )),
+        "n /= 0x80000000U;"
+    );
+    // Widened, the constant keeps its value too.
+    assert_eq!(
+        print(&cast(u64_ty(), sign32())),
+        "(unsigned long long)0x80000000U"
+    );
+    assert_eq!(
+        print(&cast(i64_ty(), HirExpr::Const(-4, int(32, false)))),
+        "(long long)0xfffffffcU"
+    );
+    assert_eq!(
+        print(&cast(
+            int(128, false),
+            cast(u64_ty(), HirExpr::Const(-1, u64_ty()))
+        )),
+        "(unsigned __int128)0xffffffffffffffffULL"
+    );
+
+    // Controls: beside a signed operand the negative spelling is the faithful
+    // one, and a conversion back to the constant's width reads either.
+    assert_eq!(
+        print(&cmp(HirBinaryOp::Eq, var("x"), sign32())),
+        "x == -2147483648"
+    );
+    assert_eq!(
+        print(&bin(
+            HirBinaryOp::Add,
+            var("n"),
+            HirExpr::Const(-4, int(32, false)),
+            int(32, false)
+        )),
+        "n + -4"
+    );
+}
+
+#[test]
+fn the_most_negative_64_bit_constant_has_a_64_bit_spelling() {
+    // `-9223372036854775808` is `__int128` to gcc and unsigned to clang.
+    assert_eq!(
+        print(&HirExpr::Const(i64::MIN, i64_ty())),
+        "(-9223372036854775807LL - 1)"
+    );
+    assert_eq!(
+        print(&HirExpr::Const(i64::MIN, u64_ty())),
+        "0x8000000000000000ULL"
+    );
+}
+
+#[test]
+fn a_signed_cast_of_a_float_stays_under_an_unsigned_view() {
+    // `(uint)d` of a negative `double` is not `(uint)(int)d`.
+    assert_eq!(
+        print(&shr(cast(int(32, true), var("d")), num(4))),
+        "(uint)(int)d >> 4"
+    );
+}
+
+#[test]
+fn a_viewed_shift_is_cast_back_under_a_unary_operator_and_a_select_arm() {
+    let shifted = || shr(var("a"), num(4));
+    let unary = |op| HirExpr::Unary {
+        op,
+        expr: Box::new(shifted()),
+        ty: i64_ty(),
+    };
+    assert_eq!(
+        print(&unary(HirUnaryOp::Neg)),
+        "-(long long)((unsigned long long)a >> 4)"
+    );
+    assert_eq!(
+        print(&unary(HirUnaryOp::BitNot)),
+        "~(long long)((unsigned long long)a >> 4)"
+    );
+    let select = |other: &str| HirExpr::Select {
+        cond: Box::new(var("x")),
+        then_expr: Box::new(shifted()),
+        else_expr: Box::new(var(other)),
+        ty: i64_ty(),
+    };
+    assert_eq!(
+        print(&select("b")),
+        "x ? (long long)((unsigned long long)a >> 4) : b"
+    );
+    // Beside an unsigned arm the result is unsigned either way.
+    assert_eq!(print(&select("u")), "x ? (unsigned long long)a >> 4 : u");
+}
+
+/// A signed destination states a sign extension (`cqo`, one-operand `imul`),
+/// so a constant typed unsigned keeps the spelling C extends by its sign, and
+/// a 128-bit literal shifted says its width.
+#[test]
+fn a_constant_widened_into_a_signed_type_keeps_its_sign() {
+    let i128_ty = int(128, true);
+    let widened = |value: i64| cast(i128_ty.clone(), HirExpr::Const(value, u64_ty()));
+    assert_eq!(print(&widened(-1)), "(__int128)-1");
+    assert_eq!(
+        print(&widened(-6640827866535438581)),
+        "(__int128)-6640827866535438581"
+    );
+    assert_eq!(
+        print(&widened(i64::MIN)),
+        "(__int128)(-9223372036854775807LL - 1)"
+    );
+    let high = bin(
+        HirBinaryOp::Sar,
+        HirExpr::Const(-1, i128_ty.clone()),
+        num(64),
+        i128_ty,
+    );
+    assert_eq!(print(&high), "(__int128)-1 >> 64");
 }

@@ -12,6 +12,11 @@
 //! around it would see. [`restores_signed`] says when the shift has to be
 //! cast back so that the surrounding expression is evaluated as before.
 //!
+//! A widening conversion takes zero- or sign-extension from the operand's C
+//! type as well, so [`extension_view`] states it where C would take the other
+//! one, and [`respelled_operand`] keeps a constant from reading as a negative
+//! `long long` beside an unsigned operand.
+//!
 //! `/` and `%` are not handled here: HIR does not say which division they are,
 //! so their operand views are stated by the stage that creates them.
 
@@ -39,6 +44,10 @@ pub(super) enum CType {
 /// The declarations the printed names resolve to.
 pub(super) trait PrintedTypes {
     fn var(&self, name: &str) -> CType;
+    /// The type the tree gives `expr`, which says how it widens.
+    fn tree_type(&self, expr: &HirExpr) -> NirType {
+        expr_type(expr)
+    }
     fn load(&self, ptr: &HirExpr, ty: &NirType) -> CType;
     fn index(&self, base: &HirExpr, elem_ty: &NirType) -> CType;
 }
@@ -136,18 +145,23 @@ fn constant_count(count: &HirExpr) -> Option<u32> {
     }
 }
 
-/// The type of a decimal literal: `int` or `long long`, and negative only when
-/// it is spelled with a `-`.
+/// The type of a literal as [`print_const`] spells it: a decimal one is `int`
+/// or `long long` by its magnitude, so `-2147483648` is a `long long`.
 fn literal_type(value: i64, ty: &NirType) -> CType {
     if !matches!(ty, NirType::Int { .. } | NirType::Bool | NirType::Unknown) {
         return CType::Other;
     }
     let printed = print_const(value, ty);
+    match printed.as_str() {
+        SIGNED_INT64_MIN => return int(64, true),
+        UNSIGNED_INT64_MIN => return int(64, false),
+        _ => {}
+    }
     let Ok(literal) = printed.parse::<i128>() else {
         return CType::Unknown;
     };
     CType::Int(CInt {
-        bits: if i32::try_from(literal).is_ok() {
+        bits: if literal.unsigned_abs() <= i32::MAX as u128 {
             32
         } else {
             64
@@ -288,8 +302,14 @@ fn int_type_name(bits: u32, signed: bool) -> Option<String> {
 }
 
 /// `expr` under the cast `name`, which replaces a signed cast of the same
-/// width: `(uint)(int)x` is `(uint)x`.
-pub(super) fn view_target(expr: &HirExpr, bits: u32) -> &HirExpr {
+/// width: `(uint)(int)x` is `(uint)x`. Over a `float` or a pointer the signed
+/// cast is a conversion of its own and stays: `(uint)f` of a negative `f` is
+/// not `(uint)(int)f`.
+pub(super) fn view_target<'a>(
+    expr: &'a HirExpr,
+    bits: u32,
+    env: &impl PrintedTypes,
+) -> &'a HirExpr {
     match expr {
         HirExpr::Cast {
             ty:
@@ -298,9 +318,98 @@ pub(super) fn view_target(expr: &HirExpr, bits: u32) -> &HirExpr {
                     signed: true,
                 },
             expr,
-        } if *cast_bits == bits => expr,
+        } if *cast_bits == bits && c_type(expr, env) != CType::Other => expr,
         other => other,
     }
+}
+
+/// The C type `expr` prints with on its own: a viewed shift is unsigned.
+pub(super) fn printed_type(expr: &HirExpr, env: &impl PrintedTypes) -> CType {
+    match shift_view_of(expr, env) {
+        Some(view) => CType::Int(CInt {
+            bits: view.bits,
+            signed: false,
+            value_bits: Some(view.bits - u32::from(view.clears_sign)),
+        }),
+        None => c_type(expr, env),
+    }
+}
+
+/// Whether C reads `expr` as a non-negative value of at most `bits` bits.
+pub(super) fn reads_within(expr: &HirExpr, bits: u32, env: &impl PrintedTypes) -> bool {
+    matches!(
+        printed_type(expr, env),
+        CType::Int(value) if value.value_bits.is_some_and(|value| value <= bits)
+    )
+}
+
+/// Whether C reads the declaration of `name` as the integer type `ty`: a
+/// surface type can spell the other signedness than the recovered one.
+pub(super) fn declared_as(name: &str, ty: &NirType, env: &impl PrintedTypes) -> bool {
+    !matches!(ty, NirType::Int { .. }) || env.var(name) == type_of(ty)
+}
+
+/// The cast a widening conversion of `expr` to `to` needs first. C takes zero-
+/// or sign-extension from the operand's C type; the tree takes it from the
+/// operand's own type, which the target repeats. The two part when a
+/// declaration spells the other signedness than the recovered one, or when C
+/// types an operator otherwise than its node does: `a | 1` on `long long` is
+/// `long long`, whatever the node says.
+pub(super) fn extension_view(
+    to: &NirType,
+    expr: &HirExpr,
+    env: &impl PrintedTypes,
+) -> Option<String> {
+    let NirType::Int {
+        bits: to_bits,
+        signed: to_signed,
+    } = to
+    else {
+        return None;
+    };
+    if matches!(expr, HirExpr::Const(..)) {
+        return None;
+    }
+    let NirType::Int { bits, signed } = env.tree_type(expr) else {
+        return None;
+    };
+    if bits >= *to_bits || signed != *to_signed {
+        return None;
+    }
+    let CType::Int(read) = printed_type(expr, env) else {
+        return None;
+    };
+    // A value below the sign bit extends the same way either way.
+    if read.bits != bits || read.signed == signed || read.value_bits.is_some_and(|v| v < bits) {
+        return None;
+    }
+    int_type_name(bits, signed)
+}
+
+/// The unsigned spelling a constant `operand` of `op` needs beside `other`.
+/// `-2147483648` is a `long long` to C, so beside an unsigned operand of the
+/// constant's width it compares, divides or sets bits in 64 signed bits
+/// instead. Beside a signed operand the negative spelling is the faithful one.
+pub(super) fn respelled_operand(
+    op: HirBinaryOp,
+    operand: &HirExpr,
+    other: &HirExpr,
+    env: &impl PrintedTypes,
+) -> Option<String> {
+    use HirBinaryOp::*;
+    if matches!(op, Shl | Shr | Sar | LogicalAnd | LogicalOr) {
+        return None;
+    }
+    let (bits, text) = unsigned_spelling(operand)?;
+    let CType::Int(other) = printed_type(other, env) else {
+        return None;
+    };
+    // A signed operand keeps the signed reading.
+    other.value_bits?;
+    let CType::Int(literal) = c_type(operand, env) else {
+        return None;
+    };
+    (usual(other, literal) != (bits, false)).then_some(text)
 }
 
 /// The unsigned view of a logical shift's left operand.

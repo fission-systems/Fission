@@ -306,6 +306,10 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 (format!("({})0x{:x}", print_type(ty), *value as u64), 110)
             } else {
                 let inner = widened_constant_literal(ty, expr)
+                    .or_else(|| {
+                        let view = extension_view(ty, expr, &NoBindings)?;
+                        Some(format!("({view}){}", print_expr_prec(expr, 110, depth + 1)))
+                    })
                     .unwrap_or_else(|| print_expr_prec(expr, 110, depth + 1));
                 (format!("({}){}", print_type(ty), inner), 110)
             }
@@ -360,10 +364,14 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                     if let Some(cast) = cast {
                         return format!("({cast}){}", print_expr_prec(operand, 110, depth + 1));
                     }
+                    let other = if is_lhs { rhs } else { lhs };
+                    if let Some(literal) = respelled_operand(*op, operand, other, &NoBindings) {
+                        return literal;
+                    }
                     if let Some((bits, name)) = view
                         && shift_view_of(operand, &NoBindings).is_none()
                     {
-                        let operand = view_target(operand, bits);
+                        let operand = view_target(operand, bits, &NoBindings);
                         return format!("({name}){}", print_expr_prec(operand, 110, depth + 1));
                     }
                     let other = if is_lhs { rhs } else { lhs };
@@ -380,7 +388,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                     .flatten();
                 let mut lhs_str = match shift {
                     Some(view) => {
-                        let operand = view_target(lhs, view.bits);
+                        let operand = view_target(lhs, view.bits, &NoBindings);
                         format!(
                             "({}){}",
                             view.cast,

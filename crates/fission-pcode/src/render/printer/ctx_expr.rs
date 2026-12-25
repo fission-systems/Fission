@@ -15,7 +15,7 @@ pub(super) fn try_elide_hir_cast(
     // (T)x where x already has type T (via var decl) → print x
     if let HirExpr::Var(name) = expr {
         if let Some(vt) = ctx.var_types.get(name.as_str()) {
-            if *vt == ty {
+            if *vt == ty && declared_as(name, ty, ctx) {
                 return Some(print_expr_prec_ctx(expr, parent_prec, depth + 1, ctx));
             }
         }
@@ -73,6 +73,7 @@ pub(super) fn try_elide_hir_cast(
         // widened to 64 bits.  For a wider source the inner cast truncates.
         if *outer_bits >= *inner_bits
             && expr_unsigned_integer_width(inner, ctx).is_some_and(|bits| bits <= *inner_bits)
+            && reads_within(inner, *inner_bits, ctx)
         {
             if *outer_bits == *inner_bits {
                 return Some(print_expr_prec_ctx(inner, parent_prec, depth + 1, ctx));
@@ -205,6 +206,11 @@ pub(super) fn print_expr_prec_ctx(
                 let target_is_int = !matches!(ty, NirType::Ptr(_));
                 let inner = widened_constant_literal(ty, expr)
                     .or_else(|| print_low_bits(expr, low_bits_of(ty)?, 110, depth, ctx))
+                    .or_else(|| {
+                        let view = extension_view(ty, expr, ctx)?;
+                        let operand = print_expr_prec_ctx(expr, 110, depth + 1, ctx);
+                        Some(format!("({view}){operand}"))
+                    })
                     .unwrap_or_else(|| print_expr_prec_ctx(expr, 110, depth + 1, ctx));
                 if expr_is_ptr && target_is_int {
                     (
@@ -254,10 +260,14 @@ pub(super) fn print_expr_prec_ctx(
                         print_expr_prec_ctx(operand, 110, depth + 1, ctx)
                     );
                 }
+                let other = if is_lhs { rhs } else { lhs };
+                if let Some(literal) = respelled_operand(*op, operand, other, ctx) {
+                    return literal;
+                }
                 if let Some((bits, name)) = view {
                     // A viewed shift already is unsigned.
                     if shift_view_of(operand, ctx).is_none() {
-                        let operand = view_target(operand, bits);
+                        let operand = view_target(operand, bits, ctx);
                         return format!(
                             "({name}){}",
                             print_expr_prec_ctx(operand, 110, depth + 1, ctx)
@@ -286,7 +296,7 @@ pub(super) fn print_expr_prec_ctx(
             // double the work at every level of a shift chain.
             let mut lhs_str = match shift {
                 Some(view) => {
-                    let operand = view_target(lhs, view.bits);
+                    let operand = view_target(lhs, view.bits, ctx);
                     format!(
                         "({}){}",
                         view.cast,
@@ -548,8 +558,8 @@ fn print_low_bits(
 
 /// `expr` as the value converted to `ty`.
 fn print_converted_value(expr: &HirExpr, ty: Option<&NirType>, ctx: &PrintCtx<'_>) -> String {
-    ty.and_then(low_bits_of)
-        .and_then(|read| print_low_bits(expr, read, 0, 0, ctx))
+    ty.and_then(|ty| widened_constant_literal(ty, expr))
+        .or_else(|| print_low_bits(expr, low_bits_of(ty?)?, 0, 0, ctx))
         .unwrap_or_else(|| print_expr_with_ctx(expr, ctx))
 }
 
@@ -737,7 +747,8 @@ pub(super) fn try_compound_assignment(
         HirExpr::Cast { ty, expr }
             if matches!(op, HirBinaryOp::Div | HirBinaryOp::Mod)
                 && matches!(ctx.profile, PrintProfile::Hir)
-                && ctx.var_types.get(var_name.as_str()) == Some(&ty) =>
+                && ctx.var_types.get(var_name.as_str()) == Some(&ty)
+                && declared_as(var_name, ty, ctx) =>
         {
             expr
         }
@@ -795,7 +806,8 @@ pub(super) fn try_compound_assignment(
         _ => return None,
     };
 
-    let mut rhs_str = print_expr_with_ctx(rhs_expr, ctx);
+    let mut rhs_str = respelled_operand(*op, rhs_expr, lhs_expr, ctx)
+        .unwrap_or_else(|| print_expr_with_ctx(rhs_expr, ctx));
     // The compound form hides an operand, but C still reads it: `x &= p` is
     // `x & p`, and `x += p` is pointer plus pointer when x is one too.
     if ctx.operand_prints_as_pointer(rhs_expr)
