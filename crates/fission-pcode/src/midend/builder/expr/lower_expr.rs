@@ -1481,8 +1481,7 @@ impl<'a> PreviewBuilder<'a> {
             .current_lowering_site
             .is_some_and(|site| self.has_prior_local_def_for_varnode(vn, site));
         if !has_prior_local_def && let Some(name) = self.loop_body_carried_register_read_name(vn) {
-            let name = self.ensure_live_register_binding(&name, vn.size);
-            return Ok(PreHirExpr::Var(name));
+            return Ok(self.loop_register_read(vn, name));
         }
         // This rebuilds a merge at a loop's exit from the shape of the
         // blocks leading into it -- an entry seed on one edge, a carried

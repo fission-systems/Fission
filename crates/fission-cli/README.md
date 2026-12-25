@@ -33,7 +33,7 @@ the `sentry` feature.
 |---|---|---|
 | `allocator-mimalloc` | yes | mimalloc as the global allocator of the binaries |
 | `allocator-jemallocator` | no | jemalloc instead (used when mimalloc is off) |
-| `debugger` | yes | `fission_cli debug`, through `fission-dynamic` (`interactive_runtime`) and the emulator-backed scripting host |
+| `debugger` | yes | `fission_cli debug`, through `fission-dynamic` (`interactive_runtime`), `fission-debug-native` (live processes) and the emulator-backed scripting host |
 | `windows_native_debugger` | yes | the live Win32 debugger; compiles nothing outside Windows |
 | `script` | yes | the `script` command's Rhai host (`fission-script`) |
 | `fuzz` | yes | `fission_cli fuzz` (`fission-fuzz`); without it the subcommand says it is not compiled in |

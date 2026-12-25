@@ -252,7 +252,7 @@ impl<'a> PreviewBuilder<'a> {
     /// SSA operation identity is stronger than "the nearest dominating
     /// storage write". Instruction-local conditional writes are not scalar
     /// CFG nodes, so they deliberately keep the guarded lowering path.
-    pub(super) fn scalar_ssa_definition_at_use(
+    pub(in crate::midend::builder) fn scalar_ssa_definition_at_use(
         &self,
         vn: &Varnode,
         site: LoweringSite,

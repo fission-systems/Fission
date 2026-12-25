@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Optional-feature suites, exactly as .github/workflows/reusable-run-tests.yml
-# runs them when the feature owner is affected. Also called by
-# `cargo xtask preflight`.
+# runs them when the feature owner is affected (sentry: when its inputs
+# change). Also called by `cargo xtask preflight`.
 #
-#   feature_suite.sh interactive_runtime|script_emulator|emulator_softfloat|cli_alt
+#   feature_suite.sh interactive_runtime|script_emulator|emulator_softfloat|cli_alt|sentry
 set -euo pipefail
 
 run() {
@@ -24,11 +24,13 @@ case "${1:-}" in
   cli_alt)
     run cargo check -p fission-cli --no-default-features --locked
     run cargo check -p fission-cli --no-default-features --features allocator-jemallocator --locked
+    ;;
+  sentry)
     # Opt-in Sentry reporting: the scrub/no-leak tests exist only with the feature.
     run cargo nextest run --locked --no-tests=fail -p fission-cli --features sentry --lib -E 'test(/^telemetry::/)'
     ;;
   *)
-    echo "usage: $0 {interactive_runtime|script_emulator|emulator_softfloat|cli_alt}" >&2
+    echo "usage: $0 {interactive_runtime|script_emulator|emulator_softfloat|cli_alt|sentry}" >&2
     exit 2
     ;;
 esac

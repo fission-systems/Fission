@@ -3,6 +3,8 @@
 **Status:** Accepted, 2026-12-08. The owner accepted the three-layer shape and
 Q1–Q9 as recommended. Design only: implementation starts after the v1.0.0
 tag, one 1.x minor per step (section 7).
+[ADR 0041](0041-native-debugger-provider.md) (2026-12-25) supersedes section 5
+for ptrace, Mach, Win32 and rr.
 **Last verified:** 2026-12-08, against `origin/main` at `90e731d15`
 **Related:** [ADR 0001](0001-cli-first-external-surface.md) (the CLI is the
 surface), [ADR 0009](0009-isa-agnostic-semantic-rules.md) (ISA logic is written
