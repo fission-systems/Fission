@@ -1,6 +1,9 @@
 use crate::loader::reader::ByteReader;
+use crate::loader::types::RelocationEntry;
 use crate::loader::{FunctionInfo, LoadedBinary};
 use crate::prelude::*;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Magic bytes at the start of the `.go.buildinfo` section (Ghidra: GoBuildInfo.java).
 /// ISO-8859-1 bytes for "\xff Go buildinf:"
@@ -54,11 +57,16 @@ enum PointerEncoding {
 /// Parser for Go's runtime.pclntab (Program Counter Line Table)
 pub struct GoAnalyzer<'a> {
     binary: &'a LoadedBinary,
+    /// The address each relocated slot holds, built on first use.
+    relocated_pointers: OnceLock<HashMap<u64, u64>>,
 }
 
 impl<'a> GoAnalyzer<'a> {
     pub fn new(binary: &'a LoadedBinary) -> Self {
-        Self { binary }
+        Self {
+            binary,
+            relocated_pointers: OnceLock::new(),
+        }
     }
 
     /// Try to analyze Go-specific metadata and return recovered functions
@@ -139,7 +147,7 @@ impl<'a> GoAnalyzer<'a> {
                     // Every function costs a functab entry of at least two u32s.
                     let remaining = (bytes.len() - offset) as u64;
                     if nfunc > 0 && nfunc.saturating_mul(8) <= remaining {
-                        return Some(section.virtual_address + offset as u64);
+                        return section.virtual_address.checked_add(offset as u64);
                     }
                 }
                 offset += 4;
@@ -204,8 +212,10 @@ impl<'a> GoAnalyzer<'a> {
                     && self.read_ptr(bytes, offset + moduledata_word::FTAB_CAP * step, step)
                         == entries
                 {
-                    let record = section.virtual_address + offset as u64;
-                    if let Some(text) = self.moduledata_text(layout, record) {
+                    let record = section.virtual_address.checked_add(offset as u64);
+                    if let Some(text) =
+                        record.and_then(|record| self.moduledata_text(layout, record))
+                    {
                         return Some(text);
                     }
                 }
@@ -247,8 +257,8 @@ impl<'a> GoAnalyzer<'a> {
         })
     }
 
-    /// The first and the end offset of the function table must land on `minpc`
-    /// and `maxpc`, as the runtime itself requires at startup. They do not when
+    /// `text` must be a code address, and the first and the end offset of the
+    /// function table must land on `minpc` and `maxpc`, as the runtime itself requires at startup. They do not when
     /// an external linker moved one of several text sections; the offsets then
     /// need the runtime's section map, which is not read here.
     fn check_text_base(
@@ -259,6 +269,15 @@ impl<'a> GoAnalyzer<'a> {
         min_pc: u64,
         max_pc: u64,
     ) -> Result<u64> {
+        if self.binary.executable_section_containing(text).is_none() {
+            return Err(err!(
+                loader,
+                "Go pclntab at 0x{:x}: moduledata's text 0x{:x} is not a code address, so its \
+                 function addresses are unknown",
+                layout.header,
+                text
+            ));
+        }
         let entry_pc = |index: u64| {
             let entry = functab.checked_add(index.checked_mul(8)?)?;
             let offset = self.binary.read_u32(entry).ok()?;
@@ -294,20 +313,37 @@ impl<'a> GoAnalyzer<'a> {
         };
         match encoding {
             PointerEncoding::Plain => self.binary.read_ptr(address).ok(),
-            PointerEncoding::Relocated => {
-                let relocation = self
-                    .binary
-                    .relocations
-                    .iter()
-                    .find(|relocation| relocation.address == address)?;
-                relocation
-                    .symbol_address
-                    .unwrap_or(0)
-                    .checked_add_signed(relocation.addend)
-            }
+            PointerEncoding::Relocated => self.relocated_pointers().get(&address).copied(),
             PointerEncoding::ChainedAddress => chained_target(),
             PointerEncoding::ChainedOffset => chained_target()?.checked_add(self.binary.image_base),
         }
+    }
+
+    /// The relocated slots by address. A hostile file can make every word of a
+    /// section look like a `moduledata`, so a slot must not cost a walk over
+    /// the relocations.
+    fn relocated_pointers(&self) -> &HashMap<u64, u64> {
+        self.relocated_pointers.get_or_init(|| {
+            let mut pointers = HashMap::with_capacity(self.binary.relocations.len());
+            for relocation in self.relocations() {
+                let target = relocation
+                    .symbol_address
+                    .unwrap_or(0)
+                    .checked_add_signed(relocation.addend);
+                if let Some(target) = target {
+                    pointers.entry(relocation.address).or_insert(target);
+                }
+            }
+            pointers
+        })
+    }
+
+    /// The image's relocations; tests count how many are visited.
+    fn relocations(&self) -> impl Iterator<Item = &RelocationEntry> {
+        self.binary.relocations.iter().inspect(|_| {
+            #[cfg(test)]
+            tests::RELOCATIONS_VISITED.with(|visited| visited.set(visited.get() + 1));
+        })
     }
 
     fn parse_modern_pclntab(&self, addr: u64, magic: u32) -> Result<Vec<FunctionInfo>> {
@@ -351,12 +387,19 @@ impl<'a> GoAnalyzer<'a> {
             0
         };
 
-        let functab_addr = addr + functab_offset;
+        let (Some(functab_addr), Some(funcnametab_addr)) = (
+            addr.checked_add(functab_offset),
+            addr.checked_add(funcname_offset),
+        ) else {
+            return Err(err!(loader, "Go pclntab table offsets are out of range"));
+        };
         let entry_size = if has_text_start { 8 } else { ptr_size * 2 };
 
         let mut functions = Vec::with_capacity(nfunc.min(100000)); // Sanity limit
         for i in 0..nfunc.min(100000) {
-            let entry_ptr = functab_addr + (i * entry_size) as u64;
+            let Some(entry_ptr) = functab_addr.checked_add((i * entry_size) as u64) else {
+                break;
+            };
             let Some(ebytes) = self.binary.view_bytes(entry_ptr, entry_size) else {
                 break;
             };
@@ -373,20 +416,18 @@ impl<'a> GoAnalyzer<'a> {
                 )
             };
 
-            let func_pc = text_base + pc_off;
+            let Some(func_pc) = text_base.checked_add(pc_off) else {
+                continue;
+            };
 
             // In Go 1.20+, func_off can be relative to the start of the functab area
             // or relative to the start of the pclntab depending on Go version and format.
             // We already confirmed that for Go 1.25 Mach-O, it's relative to functab_addr.
             // Go 1.16 offsets are relative to the pclntab itself.
-            let func_struct_addr = if has_text_start {
-                functab_addr + func_off
-            } else {
-                addr + func_off
-            };
-            let mut fbytes = self
-                .binary
-                .view_bytes(func_struct_addr, 16)
+            let func_struct_base = if has_text_start { functab_addr } else { addr };
+            let mut fbytes = func_struct_base
+                .checked_add(func_off)
+                .and_then(|address| self.binary.view_bytes(address, 16))
                 .map(|b| b.to_vec());
 
             // Validation: the first field of _func is its entry, matching the functab's.
@@ -395,8 +436,10 @@ impl<'a> GoAnalyzer<'a> {
                     let struct_entry_off = self.read_u32(fb, 0) as u64;
                     if struct_entry_off != pc_off && i > 0 {
                         // Try relative to addr
-                        let alt_addr = addr + func_off;
-                        if let Some(alt_fb) = self.binary.view_bytes(alt_addr, 16) {
+                        if let Some(alt_fb) = addr
+                            .checked_add(func_off)
+                            .and_then(|address| self.binary.view_bytes(address, 16))
+                        {
                             let alt_entry_off = self.read_u32(alt_fb, 0) as u64;
                             if alt_entry_off == pc_off {
                                 fbytes = Some(alt_fb.to_vec());
@@ -410,9 +453,10 @@ impl<'a> GoAnalyzer<'a> {
                 // `nameOff` follows the entry: 4 bytes after a `u32` entryOff,
                 // a pointer's width after Go 1.16's pointer-sized entry.
                 let name_off = self.read_u32(&fb, if has_text_start { 4 } else { ptr_size }) as u64;
-                let name_addr = addr + funcname_offset + name_off;
-
-                if let Some(name) = self.read_string(name_addr) {
+                if let Some(name) = funcnametab_addr
+                    .checked_add(name_off)
+                    .and_then(|address| self.read_string(address))
+                {
                     functions.push(FunctionInfo {
                         name,
                         address: func_pc,
@@ -435,7 +479,7 @@ impl<'a> GoAnalyzer<'a> {
         };
 
         let nfunc = self.read_ptr(&header, 8, ptr_size) as usize;
-        let functab_addr = addr + 8 + ptr_size as u64;
+        let functab_addr = addr.saturating_add(8 + ptr_size as u64);
         // `nfunc` is a count from the file. Reserve only what the file could
         // hold; a header claiming billions would otherwise abort the process.
         let mut functions = Vec::with_capacity(nfunc.min(self.binary.data.as_slice().len() / 8));
@@ -453,11 +497,17 @@ impl<'a> GoAnalyzer<'a> {
             let pc = self.read_ptr(&ebytes, 0, ptr_size);
             let off = self.read_ptr(&ebytes, ptr_size, ptr_size);
 
-            let Some(fbytes) = self.binary.get_bytes(addr + off, ptr_size + 8) else {
+            let Some(fbytes) = addr
+                .checked_add(off)
+                .and_then(|address| self.binary.get_bytes(address, ptr_size + 8))
+            else {
                 continue;
             };
             let name_off = self.read_ptr(&fbytes, ptr_size, ptr_size);
-            if let Some(name) = self.read_string(addr + name_off) {
+            if let Some(name) = addr
+                .checked_add(name_off)
+                .and_then(|address| self.read_string(address))
+            {
                 functions.push(FunctionInfo {
                     name,
                     address: pc,
@@ -860,8 +910,8 @@ impl<'a> GoAnalyzer<'a> {
     /// Returns a map of struct_address → string_content for all detected
     /// GoString instances.  Callers should register these in `global_symbols`
     /// so the decompiler can emit readable names.
-    pub fn scan_go_strings(&self) -> std::collections::HashMap<u64, String> {
-        let mut results = std::collections::HashMap::new();
+    pub fn scan_go_strings(&self) -> HashMap<u64, String> {
+        let mut results = HashMap::new();
         let image_base = self.binary.image_base;
         let is_64bit = self.binary.is_64bit;
         let ptr_size = if is_64bit { 8usize } else { 4usize };
@@ -1019,6 +1069,12 @@ fn read_uvarint(bytes: &[u8]) -> Option<(u64, usize)> {
 mod tests {
     use super::*;
     use crate::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Relocation entries the analyzer has looked at on this thread.
+        pub(super) static RELOCATIONS_VISITED: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// Load the committed Go fixture (`fixtures/go_hello.go`, go1.25.5) and
     /// verify that detect_go_version() reads its version. This read a binary
@@ -1353,6 +1409,18 @@ mod tests {
         /// Added to `moduledata.maxpc`.
         max_pc_error: u64,
         has_moduledata: bool,
+        /// `moduledata.text`.
+        module_text: u64,
+        /// Where the `moduledata` is in its section.
+        record: usize,
+        /// Fill the rest of that section with the function count plus one, so
+        /// every word before the `moduledata` passes for the start of another.
+        decoys: bool,
+        /// Where the section of the `moduledata` is mapped.
+        data_address: u64,
+        /// The header's offsets of the name and function tables.
+        funcname_offset: u64,
+        functab_offset: u64,
     }
 
     impl ModuleImage {
@@ -1372,6 +1440,12 @@ mod tests {
                 stored: Stored::Plain,
                 max_pc_error: 0,
                 has_moduledata: true,
+                module_text: Self::TEXT,
+                record: 0x40,
+                decoys: false,
+                data_address: Self::DATA,
+                funcname_offset: 0x100,
+                functab_offset: 0x200,
             }
         }
 
@@ -1387,7 +1461,6 @@ mod tests {
             const FUNCNAMES: u64 = 0x100;
             const FUNCTAB: u64 = 0x200;
             const END: u64 = 0x80;
-            const MODULEDATA: usize = 0x40;
             let ptr = self.ptr_size;
 
             let mut data = vec![0u8; 0x800];
@@ -1398,8 +1471,8 @@ mod tests {
                 (0, 2),
                 (1, 1),
                 (2, self.text_start),
-                (3, FUNCNAMES),
-                (7, FUNCTAB),
+                (3, self.funcname_offset),
+                (7, self.functab_offset),
             ] {
                 self.put(&mut data, 8 + index * ptr, value, ptr);
             }
@@ -1420,6 +1493,11 @@ mod tests {
                 self.put(&mut data, offset, value, 4);
             }
 
+            if self.decoys {
+                for offset in (0x400..0x800).step_by(ptr) {
+                    self.put(&mut data, offset, 3, ptr);
+                }
+            }
             let mut relocations = Vec::new();
             if self.has_moduledata {
                 let functab = Self::PCLNTAB + FUNCTAB;
@@ -1428,11 +1506,11 @@ mod tests {
                     (1, Self::PCLNTAB + FUNCNAMES),
                     (13, functab),
                     (16, functab),
-                    (20, Self::TEXT + 0x10),
-                    (21, Self::TEXT + END + self.max_pc_error),
-                    (22, Self::TEXT),
+                    (20, self.module_text + 0x10),
+                    (21, self.module_text + END + self.max_pc_error),
+                    (22, self.module_text),
                 ] {
-                    let slot = MODULEDATA + index * ptr;
+                    let slot = self.record + index * ptr;
                     let chain = 0x0010_0000_0000_0000u64;
                     let value = match self.stored {
                         Stored::Plain => pointer,
@@ -1442,8 +1520,8 @@ mod tests {
                     };
                     self.put(&mut data, 0x400 + slot, value, ptr);
                     if self.stored == Stored::Relocation {
-                        relocations.push(crate::loader::types::RelocationEntry {
-                            address: Self::DATA + slot as u64,
+                        relocations.push(RelocationEntry {
+                            address: self.data_address + slot as u64,
                             r_type: 8,
                             size: ptr as u8,
                             addend: pointer as i64,
@@ -1453,7 +1531,7 @@ mod tests {
                     }
                 }
                 for index in [17, 18] {
-                    self.put(&mut data, 0x400 + MODULEDATA + index * ptr, 3, ptr);
+                    self.put(&mut data, 0x400 + self.record + index * ptr, 3, ptr);
                 }
             }
 
@@ -1479,7 +1557,7 @@ mod tests {
                     .arch_spec(self.arch)
                     .is_64bit(ptr == 8)
                     .add_section(section(table_section, Self::PCLNTAB, 0, false))
-                    .add_section(section(".data", Self::DATA, 0x400, true))
+                    .add_section(section(".data", self.data_address, 0x400, true))
                     .add_section(text_section(Self::CODE))
                     .add_relocations(relocations)
                     .build()
@@ -1598,6 +1676,74 @@ mod tests {
         };
         let error = image.analyze().expect_err("not linear").to_string();
         assert!(error.contains("do not span"), "{error}");
+    }
+
+    /// Records whose counts match the table but whose pointers do not.
+    #[test]
+    fn decoys_before_the_moduledata_are_passed_over() {
+        ModuleImage {
+            decoys: true,
+            ..ModuleImage::new("ELF")
+        }
+        .assert_functions();
+    }
+
+    /// A section full of candidates used to cost one walk over all relocations
+    /// per candidate: quadratic in the size of a hostile file.
+    #[test]
+    fn many_moduledata_candidates_visit_each_relocation_once() {
+        RELOCATIONS_VISITED.with(|visited| visited.set(0));
+        ModuleImage {
+            decoys: true,
+            record: 0x300, // 96 candidates before it
+            stored: Stored::Relocation,
+            ..ModuleImage::new("ELF")
+        }
+        .assert_functions();
+        // The image has one relocation per pointer of its moduledata.
+        assert_eq!(RELOCATIONS_VISITED.with(Cell::get), 7);
+    }
+
+    #[test]
+    fn a_moduledata_text_outside_code_yields_no_names() {
+        // minpc and maxpc follow the text, so only the section check can
+        // reject it.
+        let image = ModuleImage {
+            text_start: ModuleImage::TEXT,
+            module_text: ModuleImage::DATA,
+            ..ModuleImage::new("ELF")
+        };
+        let error = image.analyze().expect_err("not code").to_string();
+        assert!(error.contains("not a code address"), "{error}");
+    }
+
+    /// Sums of file-controlled values that pass `u64::MAX` are refused; they
+    /// panicked in debug builds and wrapped in release builds.
+    #[test]
+    fn overflowing_table_offsets_yield_no_names() {
+        for (funcname_offset, functab_offset) in [(u64::MAX, 0x200), (0x100, u64::MAX)] {
+            let image = ModuleImage {
+                text_start: ModuleImage::TEXT,
+                has_moduledata: false,
+                funcname_offset,
+                functab_offset,
+                ..ModuleImage::new("ELF")
+            };
+            let error = image.analyze().expect_err("out of range").to_string();
+            assert!(error.contains("out of range"), "{error}");
+        }
+    }
+
+    #[test]
+    fn candidates_at_the_top_of_the_address_space_are_refused() {
+        let image = ModuleImage {
+            has_moduledata: false,
+            decoys: true,
+            data_address: u64::MAX - 0xff,
+            ..ModuleImage::new("ELF")
+        };
+        let error = image.analyze().expect_err("no base").to_string();
+        assert!(error.contains("addresses are unknown"), "{error}");
     }
 
     /// A `\xff Go buildinf:` header for 64-bit pointers followed by `tail`.
