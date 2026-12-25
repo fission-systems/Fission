@@ -901,6 +901,174 @@ fn each_edge_into_a_shared_return_join_returns_what_the_pcode_does() {
     }
 }
 
+/// `entry; if (rcx != 0x80000000) { arm; rax = 7 } return rax`, with `last`
+/// run on the way that skips the arm: at the end of the entry block, or in a
+/// block of its own.
+fn return_after(entry: Vec<PcodeOp>, last: Vec<PcodeOp>, own_block: bool) -> PcodeFunction {
+    let cond = varnode(0x900);
+    // One of `ARGS`, with bits above the ones a narrow write changes.
+    let test = vec![register(PARAM_REG), constant(0x8000_0000)];
+    let mut ops = entry;
+    let mut kept = Vec::new();
+    match own_block {
+        true => kept = last,
+        false => ops.extend(last),
+    }
+    ops.push(op(20, PcodeOpcode::IntEqual, Some(cond.clone()), test));
+    ops.push(op(
+        21,
+        PcodeOpcode::CBranch,
+        None,
+        vec![constant(0x3000), cond],
+    ));
+    let mut b0 = block_at(0x1000, 0, ops);
+    let seven = op(22, PcodeOpcode::Copy, Some(register(0)), vec![constant(7)]);
+    let mut b1 = block_at(0x2000, 1, vec![seven]);
+    // As lifted: the operand is the return address, not the value.
+    let ret = op(24, PcodeOpcode::Return, None, vec![varnode(0x908)]);
+    if !own_block {
+        b0.successors = vec![1, 2];
+        b1.successors = vec![2];
+        return pcode_function(vec![b0, b1, block_at(0x3000, 2, vec![ret])]);
+    }
+    b0.successors = vec![1, 2];
+    b1.ops
+        .push(op(23, PcodeOpcode::Branch, None, vec![constant(0x4000)]));
+    b1.successors = vec![3];
+    let mut b2 = block_at(0x3000, 2, kept);
+    b2.successors = vec![3];
+    pcode_function(vec![b0, b1, b2, block_at(0x4000, 3, vec![ret])])
+}
+
+fn write_al(seq: u32, value: i64) -> PcodeOp {
+    let al = Varnode {
+        size: 1,
+        ..register(0)
+    };
+    op(
+        seq,
+        PcodeOpcode::Copy,
+        Some(al),
+        vec![Varnode::constant(value, 1)],
+    )
+}
+
+fn fcs_body(pcode: &PcodeFunction) -> Vec<PreHirStmt> {
+    let options = test_options();
+    let mut builder = prepared_any(pcode, &options);
+    body_of(structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap()).1
+}
+
+/// `rax = rcx; al = 5; if (rcx != 0x80000000) rax = 7; return rax`: the way that
+/// keeps `al = 5` returns the bits of `rcx` around it, wherever `rax` was
+/// written.
+#[test]
+fn an_edge_that_last_wrote_part_of_the_return_register_returns_all_of_it() {
+    for own_block in [false, true] {
+        let whole = op(
+            0,
+            PcodeOpcode::Copy,
+            Some(register(0)),
+            vec![register(PARAM_REG)],
+        );
+        let pcode = return_after(vec![whole], vec![write_al(1, 5)], own_block);
+        assert_body_matches_pcode(&pcode, &fcs_body(&pcode));
+    }
+}
+
+/// 32-bit x86: `if (ebx != 3) return *ebx; last; return eax` as text, with
+/// `above` run before the test.
+fn x86_32_return_after(above: Vec<PcodeOp>, last: Vec<PcodeOp>) -> String {
+    let sized = |of: Varnode, size: u32| Varnode { size, ..of };
+    let word = |value: i64| Varnode::constant(value, 4);
+    let mut options = test_options();
+    options.is_64bit = false;
+    options.pe_x64_only = false;
+    options.pointer_size = 4;
+    options.calling_convention = crate::midend::support::CallingConvention::X86_32;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let (eax, ebx) = (sized(register(0), 4), sized(register(0xc), 4));
+    let esp = sized(register(0x10), 4);
+    let (slot, cond) = (sized(varnode(0x100), 4), sized(varnode(0x900), 1));
+    let (byte, target) = (sized(varnode(0x110), 1), sized(varnode(0x120), 4));
+    let load = |seq, to: &Varnode, from: &Varnode| {
+        let inputs = vec![word(3), from.clone()];
+        op(seq, PcodeOpcode::Load, Some(to.clone()), inputs)
+    };
+    let address = vec![esp.clone(), word(4)];
+    let mut entry = vec![
+        op(0, PcodeOpcode::IntAdd, Some(slot.clone()), address),
+        load(1, &ebx, &slot),
+    ];
+    entry.extend(above);
+    let test = vec![ebx.clone(), word(3)];
+    entry.push(op(20, PcodeOpcode::IntEqual, Some(cond.clone()), test));
+    let taken = vec![word(0x3000), cond];
+    entry.push(op(21, PcodeOpcode::CBranch, None, taken));
+    let mut b0 = block_at(0x1000, 0, entry);
+    b0.successors = vec![1, 2];
+    let widened = op(23, PcodeOpcode::IntZExt, Some(eax), vec![byte.clone()]);
+    let jump = op(24, PcodeOpcode::Branch, None, vec![word(0x4000)]);
+    let mut b1 = block_at(0x2000, 1, vec![load(22, &byte, &ebx), widened, jump]);
+    b1.successors = vec![3];
+    let mut b2 = block_at(0x3000, 2, last);
+    b2.successors = vec![3];
+    // As lifted: the operand is the return address, not the value.
+    let ret = op(26, PcodeOpcode::Return, None, vec![target.clone()]);
+    let b3 = block_at(0x4000, 3, vec![load(25, &target, &esp), ret]);
+    let pcode = pcode_function(vec![b0, b1, b2, b3]);
+    crate::midend::render_mlil_preview(&pcode, "f", 0x1000, &options).expect("render the function")
+}
+
+/// `f(); al = 9`, with the call right before the write or above the test: the
+/// bits around the 9 are what `f` left, so the 9 is returned and not the call's
+/// result.
+#[test]
+fn bits_a_call_left_around_the_last_write_are_not_returned() {
+    let call = || {
+        op(
+            4,
+            PcodeOpcode::Call,
+            None,
+            vec![Varnode::constant(0x9000, 4)],
+        )
+    };
+    for code in [
+        x86_32_return_after(Vec::new(), vec![call(), write_al(5, 9)]),
+        x86_32_return_after(vec![call()], vec![write_al(5, 9)]),
+    ] {
+        assert!(
+            code.contains("return 9;") && !code.contains("return sub_9000"),
+            "{code}"
+        );
+    }
+}
+
+/// `eax = zext(*ebx); al = al + 3`: the bits above `al` are zero, so the sum
+/// of the bytes is the whole value and nothing is put around it.
+#[test]
+fn zero_bits_above_the_last_write_are_not_spelled_out() {
+    let sized = |offset: u64, size: u32| Varnode {
+        size,
+        ..register(offset)
+    };
+    let byte = Varnode {
+        size: 1,
+        ..varnode(0x130)
+    };
+    let from = vec![Varnode::constant(3, 4), sized(0xc, 4)];
+    let sum = vec![sized(0, 1), Varnode::constant(3, 1)];
+    let code = x86_32_return_after(
+        Vec::new(),
+        vec![
+            op(5, PcodeOpcode::Load, Some(byte.clone()), from),
+            op(6, PcodeOpcode::IntZExt, Some(sized(0, 4)), vec![byte]),
+            op(7, PcodeOpcode::IntAdd, Some(sized(0, 1)), sum),
+        ],
+    );
+    assert!(code.contains("+ 3") && !code.contains("<<"), "{code}");
+}
+
 /// `if (rcx == 1) return 9; goto 0x9000` where `0x9000` is outside the
 /// function: a tail jump.
 fn tail_jump_or_return() -> PcodeFunction {
