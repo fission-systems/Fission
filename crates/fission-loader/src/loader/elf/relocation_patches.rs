@@ -986,6 +986,100 @@ pub(super) fn aarch64_relocation_patches_64(
     Ok((patches_64, patches_32))
 }
 
+/// Collect patches for relocatable eBPF (`EM_BPF`) `SHT_REL` entries so
+/// `ld_imm64` map/global references and absolute data pointers resolve to the
+/// assigned section addresses instead of staying zero.
+pub(super) fn bpf_relocation_patches_64(
+    full_data: &[u8],
+    shdrs: &[Elf64Shdr],
+    section_addresses: &[u64],
+    endian: Endian,
+    externals: &ExternalSlots,
+) -> (Vec<(usize, u64)>, Vec<(usize, u32)>) {
+    let reader = ByteReader::new(full_data, endian);
+    let mut patches_64 = Vec::new();
+    let mut patches_32 = Vec::new();
+    for shdr in shdrs.iter().filter(|shdr| shdr.sh_type == SHT_REL) {
+        let Some(target_section) = shdrs.get(shdr.sh_info as usize) else {
+            continue;
+        };
+        if (target_section.sh_flags & SHF_ALLOC) == 0 || target_section.sh_size == 0 {
+            continue;
+        }
+        let Some(symtab) = shdrs.get(shdr.sh_link as usize) else {
+            continue;
+        };
+        let entry_size = if shdr.sh_entsize > 0 {
+            shdr.sh_entsize as usize
+        } else {
+            16
+        };
+        let count = (shdr.sh_size as usize).checked_div(entry_size).unwrap_or(0);
+        let start = shdr.sh_offset as usize;
+        for index in 0..count {
+            let Some(offset) = relocation_entry_offset(start, index, entry_size, full_data.len())
+            else {
+                break;
+            };
+            let Ok(r_offset) = reader.u64(offset) else {
+                break;
+            };
+            let Ok(r_info) = reader.u64(offset + 8) else {
+                break;
+            };
+            let reloc_type = (r_info & 0xffff_ffff) as u32;
+            let symbol_index = (r_info >> 32) as usize;
+            let Some(symbol_value) =
+                symbol_value_64(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
+            else {
+                continue;
+            };
+            let Some(patch_offset) = target_section
+                .sh_offset
+                .checked_add(r_offset)
+                .and_then(|val| usize::try_from(val).ok())
+            else {
+                continue;
+            };
+            match reloc_type {
+                R_BPF_64_64 => {
+                    if patch_offset
+                        .checked_add(16)
+                        .is_none_or(|end| end > full_data.len())
+                    {
+                        continue;
+                    }
+                    let (Ok(lo), Ok(hi)) =
+                        (reader.u32(patch_offset + 4), reader.u32(patch_offset + 12))
+                    else {
+                        continue;
+                    };
+                    let addend = (u64::from(hi) << 32) | u64::from(lo);
+                    let value = symbol_value.wrapping_add(addend);
+                    patches_32.push((patch_offset + 4, value as u32));
+                    patches_32.push((patch_offset + 12, (value >> 32) as u32));
+                }
+                R_BPF_64_ABS64 => {
+                    if let Ok(addend) = reader.u64(patch_offset) {
+                        patches_64.push((patch_offset, symbol_value.wrapping_add(addend)));
+                    }
+                }
+                R_BPF_64_ABS32 => {
+                    if let Ok(addend) = reader.u32(patch_offset) {
+                        patches_32.push((
+                            patch_offset,
+                            symbol_value.wrapping_add(u64::from(addend)) as u32,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (patches_64, patches_32)
+}
+
 pub(super) fn x86_64_relocation_patches_64(
     full_data: &[u8],
     shdrs: &[Elf64Shdr],
@@ -1371,5 +1465,68 @@ mod tests {
         let error = single_aarch64_relocation(R_AARCH64_ABS64, 0, 0x100020, 24 * 100)
             .expect_err("entry 1 lies past the end of the file");
         assert!(error.to_string().contains("truncated"), "{error}");
+    }
+
+    #[test]
+    fn bpf_relocation_patches_ld_imm64_and_abs64() {
+        let mut data = vec![0u8; 0x200];
+        let text_off = 0x40usize;
+        let maps_off = 0x60usize;
+        let symtab_off = 0x80usize;
+        let rel_off = 0xc0usize;
+
+        // ld_imm64 r1, 0x10 (implicit addend 0x10 across the two 32-bit imm fields)
+        data[text_off] = 0x18;
+        data[text_off + 1] = 0x01;
+        data[text_off + 4..text_off + 8].copy_from_slice(&0x10u32.to_le_bytes());
+        data[text_off + 12..text_off + 16].copy_from_slice(&0u32.to_le_bytes());
+        // abs64 slot with addend 0x8 at text_off + 16
+        data[text_off + 16..text_off + 24].copy_from_slice(&0x8u64.to_le_bytes());
+
+        // symtab: entry 0 = null, entry 1 = `counts` in section 2 (.maps) at offset 0
+        let sym1 = symtab_off + 24;
+        data[sym1 + 6..sym1 + 8].copy_from_slice(&2u16.to_le_bytes()); // st_shndx = 2
+
+        // SHT_REL entries: R_BPF_64_64 at 0 and R_BPF_64_ABS64 at 16 against sym 1
+        data[rel_off..rel_off + 8].copy_from_slice(&0u64.to_le_bytes());
+        data[rel_off + 8..rel_off + 16]
+            .copy_from_slice(&((1u64 << 32) | u64::from(R_BPF_64_64)).to_le_bytes());
+        data[rel_off + 16..rel_off + 24].copy_from_slice(&16u64.to_le_bytes());
+        data[rel_off + 24..rel_off + 32]
+            .copy_from_slice(&((1u64 << 32) | u64::from(R_BPF_64_ABS64)).to_le_bytes());
+
+        let shdr =
+            |sh_type, sh_flags, sh_offset, sh_size, sh_link, sh_info, sh_entsize| Elf64Shdr {
+                sh_name: 0,
+                sh_type,
+                sh_flags,
+                sh_addr: 0,
+                sh_offset,
+                sh_size,
+                sh_link,
+                sh_info,
+                sh_addralign: 8,
+                sh_entsize,
+            };
+        let shdrs = vec![
+            shdr(0, 0, 0, 0, 0, 0, 0),
+            shdr(1, SHF_ALLOC | 0x4, text_off as u64, 32, 0, 0, 0), // 1: xdp
+            shdr(1, SHF_ALLOC | 0x1, maps_off as u64, 32, 0, 0, 0), // 2: .maps
+            shdr(SHT_SYMTAB, 0, symtab_off as u64, 48, 0, 1, 24),   // 3: .symtab
+            shdr(SHT_REL, 0, rel_off as u64, 32, 3, 1, 16),         // 4: .relxdp
+        ];
+        let addrs = [0u64, 0x10_0000, 0x10_0020, 0, 0];
+        let (patches_64, patches_32) = bpf_relocation_patches_64(
+            &data,
+            &shdrs,
+            &addrs,
+            Endian::Little,
+            &ExternalSlots::default(),
+        );
+        assert_eq!(patches_64, vec![(text_off + 16, 0x10_0028)]);
+        assert_eq!(
+            patches_32,
+            vec![(text_off + 4, 0x10_0030), (text_off + 12, 0)]
+        );
     }
 }

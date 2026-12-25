@@ -282,6 +282,17 @@ impl ElfLoader {
             } else {
                 None
             };
+            let patches_bpf = if is_relocatable && header.machine == EM_BPF {
+                Some(bpf_relocation_patches_64(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    &external_slots,
+                ))
+            } else {
+                None
+            };
 
             if let Some(patches) = patches_riscv {
                 apply_u32_relocation_patches(&mut data, patches, endian);
@@ -294,6 +305,10 @@ impl ElfLoader {
                 apply_u32_relocation_patches(&mut data, patches_32, endian);
             }
             if let Some((patches_64, patches_32)) = patches_x86 {
+                apply_u64_relocation_patches(&mut data, patches_64, endian);
+                apply_u32_relocation_patches(&mut data, patches_32, endian);
+            }
+            if let Some((patches_64, patches_32)) = patches_bpf {
                 apply_u64_relocation_patches(&mut data, patches_64, endian);
                 apply_u32_relocation_patches(&mut data, patches_32, endian);
             }
