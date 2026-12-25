@@ -7,6 +7,8 @@
 pub mod blake3;
 pub mod dirs;
 pub mod hex;
+#[cfg(windows)]
+pub mod job;
 pub mod lru;
 pub mod sha256;
 pub mod tempdir;

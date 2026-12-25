@@ -567,7 +567,6 @@ mod tests {
 
         let cfg = fission_core::path_config::PathConfig {
             workspace_root: Some(tmp.path().to_path_buf()),
-            utils_root: sig.parent().map(std::path::Path::to_path_buf),
             signatures_base: Some(sig.clone()),
             functions_dir: None,
             types_dir: None,

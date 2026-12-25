@@ -17,6 +17,15 @@ class Gate:
     package: str | None = None
     # Subchecks execute inside these parent jobs, not independently.
     parent: str | None = None
+    # A package subcheck is off when this package is also selected: the parent
+    # job's build of it already runs the subcheck's tests.
+    unless_package: str | None = None
+    # A job selected by path is off when the test jobs run all of these
+    # packages: their tests include the job's.
+    covered_by: tuple[str, ...] = ()
+    # A job selected by path is off when none of these packages is selected:
+    # they are all it tests.
+    needs_any: tuple[str, ...] = ()
 
 
 GATES = (
@@ -30,13 +39,17 @@ GATES = (
     Gate("run_script_checks", (("workflows",), ("scripts",), ("security",), ("dispatch",)), ("script-checks",)),
     Gate("run_actionlint", (("workflows",), ("dispatch",)), parent="run_script_checks"),
     # premerge_definition: base-vs-head waits for these tests to succeed.
-    Gate("run_tests", (("rust",), ("premerge_definition",), ("test_lane_match",)), ("test-linux",)),
-    Gate("run_debugger_tests", (("native",),), ("test-linux-debugger",)),
+    Gate("run_tests", (("rust",), ("premerge_definition",), ("test_lane_match",), ("dispatch",)), ("test-linux",)),
+    Gate("run_debugger_tests", (("native",),), ("test-linux-debugger",),
+         covered_by=("fission-cli", "fission-debug-native", "fission-dynamic")),
+    # Opt-in Sentry telemetry: its tests exist only with the feature.
+    Gate("run_sentry_tests", (("sentry_match",), ("dispatch",)), parent="run_tests"),
     Gate("run_cli_smoke", (("cli_smoke_match",),), ("cli-smoke-linux",), "fission-cli"),
     # Any crate in the module's graph can reach for a process, a thread or a
     # file path the wasm target does not have.
     Gate("run_wasm", (("built_rust",), ("wasm_match",)), ("wasm",)),
-    Gate("run_macos_test", (("rust", "after_merge_or_dispatch"),), ("test-macos",)),
+    Gate("run_macos_test", (("rust", "after_merge_or_dispatch"),), ("test-macos",),
+         needs_any=("fission-midend-structuring", "fission-midend-ssa", "fission-pcode", "fission-loader")),
     Gate("run_platform_debugger", (("native", "before_merge"),), ("platform-debugger",)),
     Gate("run_solver_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "solver_match")), ("solver-diff",)),
     Gate("run_native_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "native_diff_match")), ("native-diff",)),
@@ -50,8 +63,13 @@ GATES = (
     Gate("run_package_check", (("before_merge", "release_match"),), ("package-check",)),
     Gate("run_sweep_smoke", (("before_merge", "sweep_match"),), ("sweep-smoke",)),
     Gate("run_sccache_fallback", (("dispatch",), ("sccache_match",)), ("sccache-fallback",)),
-    Gate("run_interactive_runtime_tests", package="fission-dynamic", parent="run_tests"),
-    Gate("run_script_emulator_tests", package="fission-script", parent="run_tests"),
+    # fission-cli's default features turn these two suites' features on, and
+    # Cargo unifies them over a job's build, so the core test jobs run both
+    # suites whenever fission-cli is selected.
+    Gate("run_interactive_runtime_tests", package="fission-dynamic", parent="run_tests",
+         unless_package="fission-cli"),
+    Gate("run_script_emulator_tests", package="fission-script", parent="run_tests",
+         unless_package="fission-cli"),
     Gate("run_emulator_softfloat_check", package="fission-emulator", parent="run_tests"),
     Gate("run_cli_alt_feature_checks", package="fission-cli", parent="run_tests"),
 )
@@ -72,17 +90,27 @@ def path_flags(facts: dict[str, bool]) -> dict[str, bool]:
 
 
 def package_flags(packages: set[str]) -> dict[str, bool]:
-    return {g.flag: g.package in packages for g in GATES if g.package}
+    return {g.flag: g.package in packages and g.unless_package not in packages
+            for g in GATES if g.package}
 
 
-def gate_record(gate: Gate, facts: dict[str, bool], impact: dict[str, bool]) -> dict:
+def skipped_flags(packages: set[str]) -> dict[str, bool]:
+    """Path-selected jobs that the selected packages switch off."""
+    return {g.flag: set(g.covered_by) <= packages if g.covered_by else not packages & set(g.needs_any)
+            for g in GATES if g.covered_by or g.needs_any}
+
+
+def gate_record(gate: Gate, facts: dict[str, bool], impact: dict[str, bool],
+                skipped: dict[str, bool]) -> dict:
     reasons = matching_clauses(gate, facts)
     owner = gate.package if impact.get(gate.flag, False) else None
+    off = skipped.get(gate.flag, False)
     return {
         "flag": gate.flag,
-        "selected": bool(reasons or owner),
+        "selected": bool(reasons or owner) and not off,
         "path_reasons": reasons,
         "package_reason": owner,
+        "skipped": off,
         "required_jobs": list(gate.jobs),
         "parent_flag": gate.parent,
     }
@@ -102,7 +130,9 @@ def resolve(facts: dict[str, bool], packages: set[str]) -> dict:
     if packages and not paths["run_tests"]:
         raise ValueError("package impact supplied when test selection is disabled")
     impact = package_flags(packages)
-    records = [gate_record(gate, facts, impact) for gate in GATES]
+    # Without test selection no job knows the package set, and nothing is off.
+    skipped = skipped_flags(packages) if paths["run_tests"] else {}
+    records = [gate_record(gate, facts, impact, skipped) for gate in GATES]
     selected = [record for record in records if record["selected"]]
     require_parents(selected)
     return {
