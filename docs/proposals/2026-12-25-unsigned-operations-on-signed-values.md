@@ -47,6 +47,19 @@ creators omitted the view when the binding read as unsigned at that moment, and
 type recovery typed the binding signed afterwards. The printer cannot recover
 this without guessing, so the creators state it.
 
+The same operands lose their signedness after the creators have stated it:
+
+- The second normalization of an expression dropped the unsigned view under
+  `Div`/`Mod` when the operand's node already read as unsigned.
+- Folding a variable's definition into its use (the temporary inliner, copy
+  propagation after structuring, and the two presentation inliners) replaced the
+  variable with a value C reads in the other signedness, so the conversion the
+  assignment made was gone under a widening cast or a division. A sign extension
+  assigned to an unsigned variable printed as a zero extension this way, and the
+  other way around.
+- The printer spelled a 64-bit constant as unsigned under a signed 128-bit cast,
+  which zero-extends where the tree sign-extends.
+
 ## 3. Generality / Invariant Proof
 
 Generalized rule:
@@ -55,7 +68,9 @@ Generalized rule:
 A printed operand of an unsigned operation that C would evaluate as signed, and
 that can be negative, is cast to the unsigned type of its width. A stage that
 creates an unsigned Div/Mod states the unsigned view of its operands whatever
-the bindings read as at that moment.
+the bindings read as at that moment, and a later stage keeps it. A stage that
+replaces a variable with its definition keeps the conversion the assignment
+made wherever C would read the two differently.
 ```
 
 ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
@@ -96,15 +111,16 @@ Comparable coverage:
   - Command: `cargo nextest run -p fission-pcode signedness`
   - Expected signal: fails without the change, passes with it.
 - [x] Crate-level gate:
-  - Command: `cargo nextest run -p fission-pcode -p fission-decompiler -p fission-midend-normalize`
+  - Command: `cargo nextest run -p fission-pcode -p fission-decompiler -p fission-midend-normalize -p fission-presentation -p fission-dir`
   - Expected signal: no failures.
 - [ ] Focused benchmark row:
   - Command: none, no M2 corpus is frozen.
   - Expected row-level improvement: none claimed.
 - [x] Smoke or automation sample:
   - Command: `decomp --all --json` on system binaries, before and after.
-  - Expected no-regression signal: every changed line is a needed unsigned view,
-    or the compound spelling of the same expression.
+  - Expected no-regression signal: a sampled changed line is a sign or zero
+    extension or an unsigned operand the instructions require, another spelling of
+    the same value, or a renumbered temporary.
 - [ ] Optional related checks:
   - Command:
   - Expected signal:
