@@ -1044,29 +1044,198 @@ fn bits_a_call_left_around_the_last_write_are_not_returned() {
     }
 }
 
-/// `eax = zext(*ebx); al = al + 3`: the bits above `al` are zero, so the sum
-/// of the bytes is the whole value and nothing is put around it.
-#[test]
-fn zero_bits_above_the_last_write_are_not_spelled_out() {
-    let sized = |offset: u64, size: u32| Varnode {
+/// `size` bytes of the register at `offset`.
+fn sized_register(offset: u64, size: u32) -> Varnode {
+    Varnode {
         size,
         ..register(offset)
+    }
+}
+
+/// `eax = zext(*ebx); al = al + 3`, also with copies between the load and
+/// `eax`: the bits above `al` are zero, so the sum of the bytes is the whole
+/// value and nothing is put around it.
+#[test]
+fn zero_bits_above_the_last_write_are_not_spelled_out() {
+    let byte = Varnode {
+        size: 1,
+        ..varnode(0x130)
+    };
+    let wide = Varnode {
+        size: 4,
+        ..varnode(0x140)
+    };
+    let (eax, ecx) = (sized_register(0, 4), sized_register(8, 4));
+    let from = vec![Varnode::constant(3, 4), sized_register(0xc, 4)];
+    let sum = vec![sized_register(0, 1), Varnode::constant(3, 1)];
+    let widen = |to: &Varnode| {
+        op(
+            6,
+            PcodeOpcode::IntZExt,
+            Some(to.clone()),
+            vec![byte.clone()],
+        )
+    };
+    let copy = |seq, to: &Varnode, of: &Varnode| {
+        op(seq, PcodeOpcode::Copy, Some(to.clone()), vec![of.clone()])
+    };
+    for set in [
+        vec![widen(&eax)],
+        vec![widen(&wide), copy(7, &ecx, &wide), copy(8, &eax, &ecx)],
+    ] {
+        let mut last = vec![op(5, PcodeOpcode::Load, Some(byte.clone()), from.clone())];
+        last.extend(set);
+        let al = Some(sized_register(0, 1));
+        last.push(op(9, PcodeOpcode::IntAdd, al, sum.clone()));
+        let code = x86_32_return_after(Vec::new(), last);
+        assert!(code.contains("+ 3") && !code.contains("<<"), "{code}");
+    }
+}
+
+/// `to = value`, then the zero extension x86-64 gives every 32-bit write.
+fn write_word(seq: u32, opcode: PcodeOpcode, to: u64, from: Vec<Varnode>) -> [PcodeOp; 2] {
+    let low = sized_register(to, 4);
+    [
+        op(seq, opcode, Some(low.clone()), from),
+        op(seq + 1, PcodeOpcode::IntZExt, Some(register(to)), vec![low]),
+    ]
+}
+
+/// `if (condition) goto target`, as two operations.
+fn skip_to(seq: u32, target: Varnode, test: [Varnode; 2]) -> [PcodeOp; 2] {
+    let taken = Varnode {
+        size: 1,
+        ..varnode(0x900 + u64::from(seq) * 8)
+    };
+    [
+        op(seq, PcodeOpcode::IntEqual, Some(taken.clone()), test.into()),
+        op(seq + 1, PcodeOpcode::CBranch, None, vec![target, taken]),
+    ]
+}
+
+/// x86-64: `entry; if (ecx != 0) { arm }; return`, where a second block of
+/// the arm, if there is one, is the way `arm` falls through.
+fn x86_64_return_after(
+    mut entry: Vec<PcodeOp>,
+    arm: Vec<PcodeOp>,
+    second: Vec<PcodeOp>,
+) -> PcodeFunction {
+    let word = |value: i64| Varnode::constant(value, 4);
+    entry.extend(skip_to(
+        2,
+        constant(0x4000),
+        [sized_register(PARAM_REG, 4), word(0)],
+    ));
+    let (target, rsp) = (varnode(0x120), register(0x20));
+    let pop = vec![word(3), rsp.clone()];
+    let ret = vec![
+        op(60, PcodeOpcode::Load, Some(target.clone()), pop),
+        op(
+            61,
+            PcodeOpcode::IntAdd,
+            Some(rsp.clone()),
+            vec![rsp, constant(8)],
+        ),
+        op(62, PcodeOpcode::Return, None, vec![target]),
+    ];
+    let mut blocks = vec![block_at(0x1000, 0, entry), block_at(0x2000, 1, arm)];
+    if !second.is_empty() {
+        blocks.push(block_at(0x3000, 2, second));
+    }
+    let last = blocks.len() as u32;
+    for (at, block) in (0..).zip(&mut blocks) {
+        block.successors = match at + 1 == last {
+            true => vec![last],
+            false => vec![at + 1, last],
+        };
+    }
+    blocks.push(block_at(0x4000, last, ret));
+    pcode_function(blocks)
+}
+
+/// `eax = edx`, or `eax = r8d; cmove eax, edx; al = [r9]`: whether the bits
+/// around the byte are those of `edx` is decided inside the block, so the edge
+/// returns the byte and does not claim that they are zero.
+#[test]
+fn bits_a_skipped_write_may_have_set_are_not_returned() {
+    let word = |value: i64| Varnode::constant(value, 4);
+    let kept = Varnode {
+        size: 4,
+        ..varnode(0x140)
     };
     let byte = Varnode {
         size: 1,
         ..varnode(0x130)
     };
-    let from = vec![Varnode::constant(3, 4), sized(0xc, 4)];
-    let sum = vec![sized(0, 1), Varnode::constant(3, 1)];
-    let code = x86_32_return_after(
-        Vec::new(),
-        vec![
-            op(5, PcodeOpcode::Load, Some(byte.clone()), from),
-            op(6, PcodeOpcode::IntZExt, Some(sized(0, 4)), vec![byte]),
-            op(7, PcodeOpcode::IntAdd, Some(sized(0, 1)), sum),
-        ],
+    let (eax, al) = (sized_register(0, 4), sized_register(0, 1));
+    let mut arm = write_word(10, PcodeOpcode::Copy, 0, vec![sized_register(0x80, 4)]).to_vec();
+    let edx = sized_register(0x10, 4);
+    let entry = write_word(0, PcodeOpcode::Copy, 0, vec![edx.clone()]).to_vec();
+    arm.push(op(12, PcodeOpcode::Copy, Some(kept.clone()), vec![edx]));
+    let whole = Some(register(0));
+    arm.push(op(13, PcodeOpcode::IntZExt, whole, vec![eax.clone()]));
+    // Two operations on from the branch: past the next write.
+    let test = [sized_register(PARAM_REG, 4), word(5)];
+    arm.extend(skip_to(14, word(2), test));
+    arm.push(op(16, PcodeOpcode::Copy, Some(eax), vec![kept]));
+    let from = vec![word(3), register(0x88)];
+    arm.push(op(17, PcodeOpcode::Load, Some(byte.clone()), from));
+    arm.push(op(18, PcodeOpcode::Copy, Some(al), vec![byte]));
+    let pcode = x86_64_return_after(entry, arm, Vec::new());
+    let code = crate::midend::render_mlil_preview(&pcode, "f", 0x1000, &test_options())
+        .expect("render the function");
+    assert!(!code.contains("return (uint)*"), "{code}");
+}
+
+/// `eax = zext(dl) << cl; al = al | [r9]; [r9] = al`: the variable that held
+/// the shift holds the byte by the time of the return, so the bits above `al`
+/// are not read from it. The way that goes on uses `al` and changes `r8`, whose
+/// value `rax` had at first; the bits above `al` then have no variable of their
+/// own.
+#[test]
+fn a_last_write_that_replaced_the_older_value_is_not_read_as_it() {
+    let word = |value: i64| Varnode::constant(value, 4);
+    let byte = Varnode {
+        size: 1,
+        ..varnode(0x130)
+    };
+    let (eax, al) = (sized_register(0, 4), sized_register(0, 1));
+    let (dl, cl, r9) = (
+        sized_register(0x10, 1),
+        sized_register(PARAM_REG, 1),
+        register(0x88),
     );
-    assert!(code.contains("+ 3") && !code.contains("<<"), "{code}");
+    let mut arm = write_word(10, PcodeOpcode::IntZExt, 0, vec![dl]).to_vec();
+    arm.extend(write_word(12, PcodeOpcode::IntLeft, 0, vec![eax, cl]));
+    let from = vec![word(3), r9.clone()];
+    arm.push(op(14, PcodeOpcode::Load, Some(byte.clone()), from));
+    let either = vec![al.clone(), byte];
+    arm.push(op(15, PcodeOpcode::IntOr, Some(al.clone()), either));
+    arm.push(op(
+        16,
+        PcodeOpcode::Store,
+        None,
+        vec![word(3), r9, al.clone()],
+    ));
+    let test = [sized_register(0x88, 4), word(5)];
+    arm.extend(skip_to(17, constant(0x4000), test));
+    let to = vec![word(3), register(0x88), al];
+    let mut second = vec![op(30, PcodeOpcode::Store, None, to)];
+    let shifted = vec![sized_register(0x80, 4), word(13)];
+    second.extend(write_word(31, PcodeOpcode::IntRight, 0x80, shifted));
+    second.extend(write_word(33, PcodeOpcode::Copy, 0, vec![word(7)]));
+    let entry = op(
+        0,
+        PcodeOpcode::Copy,
+        Some(register(0)),
+        vec![register(0x80)],
+    );
+    let body = format!(
+        "{:?}",
+        fcs_body(&x86_64_return_after(vec![entry], arm, second))
+    );
+    // The mask that takes the bits above `al` from a variable.
+    assert!(!body.contains("Const(-256"), "{body}");
 }
 
 /// `if (rcx == 1) return 9; goto 0x9000` where `0x9000` is outside the

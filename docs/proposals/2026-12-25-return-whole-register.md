@@ -38,7 +38,17 @@ keeps returning the narrow value.
 
 ```text
 When those bits are zero on every path (`movzx eax, [m]; add al, 3`), the
-narrow value already is the whole one and is returned as before.
+narrow value already is the whole one and is returned as before. Copies and
+zero extensions of such a value count as zero too.
+```
+
+```text
+A write that its own block can skip (`cmove eax, esi`) is not on every path.
+
+The wider value is returned only when every byte of it names the scalar SSA
+value that reaches the edge (`ssa_emitted_read`). Any other lowering may read
+the older bits from a variable that the last write has replaced, or call them
+zero; the edge then keeps returning the narrow value.
 ```
 
 - [x] Not gated on a calling convention, ISA, name, address or binary.
@@ -55,7 +65,8 @@ narrow value already is the whole one and is returned as before.
 - Known cases that must not change: an edge that ends in a call and a narrow
   write; register pairs; edges that all write the same width.
 - Known limits, unchanged: a narrow write whose register the function writes
-  only on some paths, or only before a call, stays narrow. A function that
+  only on some paths, or only before a call, stays narrow, and so does an edge
+  whose older bits have no SSA variable of their own. A function that
   returns a byte but used the whole register as scratch before writing `al` now
   returns the scratch bits around it, as the machine does. That is harder to
   read, and nothing in the function tells it apart from the anchor row.
@@ -64,8 +75,8 @@ narrow value already is the whole one and is returned as before.
 
 ## 5. Validation Matrix
 
-- Tests in `builder/materialize/fcs_host_tests.rs`, one per rule, compared with
-  a p-code evaluator; each fails when its rule is removed.
+- Tests in `builder/materialize/fcs_host_tests.rs`, one per rule. The pull
+  request lists which rules each one fails without.
 - `verify --tier ground-truth` on every function whose output changes, default
   and forced FCS. Commands and results are in the pull request.
 - FreshBench: not measured, no M2 corpus frozen yet.
