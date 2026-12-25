@@ -177,8 +177,13 @@ impl ElfLoader {
                 }
             }
 
-            // eh_frame parsing for 64-bit
-            if let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame") {
+            // eh_frame parsing for 64-bit. Skip relocatable objects (`ET_REL`):
+            // `.rela.eh_frame` is not applied before FDE decoding, so raw
+            // `pc_begin` resolves to phantom addresses inside `.eh_frame`
+            // itself while `.symtab` already names the object's functions.
+            if !is_relocatable
+                && let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame")
+            {
                 let text_addr = sections_info
                     .iter()
                     .find(|s| s.name == ".text")
@@ -538,8 +543,11 @@ impl ElfLoader {
                 }
             }
 
-            // eh_frame parsing for 32-bit
-            if let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame") {
+            // eh_frame parsing for 32-bit. Skip relocatable objects (`ET_REL`)
+            // for the same reason as 64-bit above.
+            if !is_relocatable
+                && let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame")
+            {
                 let text_addr = sections_info
                     .iter()
                     .find(|s| s.name == ".text")
