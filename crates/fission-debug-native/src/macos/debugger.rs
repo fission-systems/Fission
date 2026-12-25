@@ -512,7 +512,7 @@ impl MacOSDebugger {
                 Ok(Some(DebugEvent::Exception {
                     code: signal as u32,
                     address: pc,
-                    first_chance: true,
+                    first_chance: Some(true),
                 }))
             }
         }

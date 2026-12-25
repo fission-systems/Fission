@@ -118,7 +118,7 @@ fn packed_parser_does_not_wrap_narrow_attribute_values() {
 fn packed_attr_signed_does_not_treat_oversized_unsigned_as_signed() {
     let mut root = PackedElement {
         id: 0,
-        attrs: BTreeMap::new(),
+        attrs: PackedAttrs::new(),
         children: Vec::new(),
     };
     root.attrs
@@ -167,10 +167,10 @@ fn sla_unimpl_constructors_decode_as_empty_runtime_ready_templates() {
         .expect("native instruction subtable");
 
     let unimplemented = [
-        ("AARCH64instructions.sinc", 3996),
-        ("AARCH64instructions.sinc", 4000),
-        ("AARCH64instructions.sinc", 4004),
-        ("AARCH64sve.sinc", 5525),
+        ("AARCH64instructions.sinc", 3997),
+        ("AARCH64instructions.sinc", 4001),
+        ("AARCH64instructions.sinc", 4005),
+        ("AARCH64sve.sinc", 5582),
     ];
     for (source_file, line) in unimplemented {
         let constructor = instruction
@@ -307,7 +307,7 @@ fn sla_operand_symbol_shape_fields_are_not_synthesized() {
 fn sla_symbol_narrow_integer_fields_fail_closed() {
     let mut tokenfield = PackedElement {
         id: sla_format::ELEM_TOKENFIELD,
-        attrs: BTreeMap::new(),
+        attrs: PackedAttrs::new(),
         children: Vec::new(),
     };
     tokenfield
@@ -339,7 +339,7 @@ fn sla_symbol_narrow_integer_fields_fail_closed() {
 
     let mut operand_exp = PackedElement {
         id: sla_format::ELEM_OPERAND_EXP,
-        attrs: BTreeMap::new(),
+        attrs: PackedAttrs::new(),
         children: Vec::new(),
     };
     operand_exp
@@ -425,12 +425,12 @@ fn sla_display_symbol_narrow_integer_fields_fail_closed() {
 
     let mut root = PackedElement {
         id: sla_format::ELEM_SLEIGH,
-        attrs: BTreeMap::new(),
+        attrs: PackedAttrs::new(),
         children: Vec::new(),
     };
     let mut varnode = PackedElement {
         id: sla_format::ELEM_VARNODE_SYM,
-        attrs: BTreeMap::new(),
+        attrs: PackedAttrs::new(),
         children: Vec::new(),
     };
     varnode
@@ -447,8 +447,13 @@ fn sla_display_symbol_narrow_integer_fields_fail_closed() {
         .insert(sla_format::ATTR_SIZE, PackedAttrValue::Signed(-1));
     root.children.push(varnode);
 
-    let err = decode_display_symbols(&root, &spaces, &symbol_names, &subtable_names)
-        .expect_err("negative fixed varnode size must fail");
+    let err = decode_display_symbols(
+        &PackedTree::new(&root),
+        &spaces,
+        &symbol_names,
+        &subtable_names,
+    )
+    .expect_err("negative fixed varnode size must fail");
     assert!(err
         .to_string()
         .contains("varnode_sym size out of u32 range"));
@@ -1169,4 +1174,60 @@ fn sla_context_bit_ranges_match_the_compiled_frontend() {
         fields_checked > 20,
         "expected many fields compared, got {fields_checked}"
     );
+}
+
+#[test]
+fn packed_tree_answers_like_a_walk_of_the_root() {
+    let element = |id, children| PackedElement {
+        id,
+        attrs: PackedAttrs::new(),
+        children,
+    };
+    let mut marked = element(1, vec![element(2, vec![])]);
+    marked.attrs.insert(7, packed::PackedAttrValue::Unsigned(1));
+    marked.attrs.insert(7, packed::PackedAttrValue::Unsigned(2));
+    assert_eq!(marked.attr_unsigned(7), Some(2), "the later value wins");
+    let root = element(1, vec![marked, element(2, vec![element(1, vec![])])]);
+
+    let tree = PackedTree::new(&root);
+    for id in 0..4 {
+        let addresses = |found: Vec<&PackedElement>| {
+            found
+                .into_iter()
+                .map(std::ptr::from_ref)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            addresses(tree.descendants_with_id(id)),
+            addresses(root.descendants_with_id(id)),
+            "id {id}: same elements in the same order, the root excluded"
+        );
+    }
+}
+
+#[test]
+fn parsing_without_an_id_drops_those_subtrees_and_keeps_the_rest() {
+    let start = |id: u8| packed::packed::ELEMENT_START | id;
+    let end = |id: u8| packed::packed::ELEMENT_END | id;
+    // <1> <2> <3/> </2> <3/> </1>
+    let bytes = [
+        start(1),
+        start(2),
+        start(3),
+        end(3),
+        end(2),
+        start(3),
+        end(3),
+        end(1),
+    ];
+    let ids = |root: &PackedElement| root.children().iter().map(|c| c.id).collect::<Vec<_>>();
+    let whole = PackedParser::new(&bytes).parse_root().unwrap();
+    assert_eq!(ids(&whole), [2, 3]);
+    let without = PackedParser::new(&bytes).parse_root_without(2).unwrap();
+    assert_eq!(ids(&without), [3]);
+
+    // A skipped element is still checked.
+    let mut broken = bytes;
+    broken[3] = end(2);
+    assert!(PackedParser::new(&broken).parse_root_without(2).is_err());
 }

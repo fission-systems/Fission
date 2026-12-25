@@ -3719,3 +3719,160 @@ fn indirect_jump_through_an_incoming_register_is_not_folded_into_a_call() {
 
     assert!(!code.contains("return callee6("), "{code}");
 }
+
+/// Whether the copy of a load into `destination` has to be assigned where it
+/// is, for a block that loads through RSI, copies the value into
+/// `destination` and then runs `rest`.
+fn keeps_loaded_register(
+    destination: Varnode,
+    rest: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>,
+) -> bool {
+    let loaded = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x1000,
+        size: destination.size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let head = vec![
+        (
+            PcodeOpcode::Load,
+            Some(loaded.clone()),
+            vec![Varnode::constant(0, 8), x86_register(48, 8)],
+        ),
+        (PcodeOpcode::Copy, Some(destination), vec![loaded]),
+    ];
+    let ops = head
+        .into_iter()
+        .chain(rest)
+        .enumerate()
+        .map(|(seq, (opcode, output, inputs))| PcodeOp {
+            seq_num: seq as u32,
+            opcode,
+            address: 0x1000 + seq as u64,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        })
+        .collect();
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops,
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF".to_string(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.loaded_register_is_read_after_memory_write(&pcode.blocks[0], 1)
+}
+
+fn x86_register(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+#[test]
+fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write() {
+    let (rax, eax, al) = (x86_register(0, 8), x86_register(0, 4), x86_register(0, 1));
+    let (rcx, ecx) = (x86_register(8, 8), x86_register(8, 4));
+    let (rbx, ebx) = (x86_register(24, 8), x86_register(24, 4));
+    let store = |value: &Varnode| {
+        (
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(0, 8), x86_register(48, 8), value.clone()],
+        )
+    };
+    let copy = |to: &Varnode, from: Varnode| (PcodeOpcode::Copy, Some(to.clone()), vec![from]);
+    let widen =
+        |to: &Varnode, from: &Varnode| (PcodeOpcode::IntZExt, Some(to.clone()), vec![from.clone()]);
+
+    assert!(keeps_loaded_register(
+        rax.clone(),
+        vec![store(&Varnode::constant(0, 8)), copy(&rcx, rax.clone())],
+    ));
+    // A 32-bit load is widened at once; the widening keeps the loaded bytes.
+    assert!(keeps_loaded_register(
+        ebx.clone(),
+        vec![
+            widen(&rbx, &ebx),
+            store(&Varnode::constant(0, 4)),
+            copy(&ecx, ebx.clone()),
+        ],
+    ));
+    // A partial write leaves the other loaded bytes to be read.
+    assert!(keeps_loaded_register(
+        rax.clone(),
+        vec![
+            store(&Varnode::constant(0, 8)),
+            copy(&al, Varnode::constant(1, 1)),
+            copy(&rcx, rax.clone()),
+        ],
+    ));
+    // A condition is printed at its branch, after every write of the block,
+    // even when the machine read the register before them.
+    let branch = || {
+        (
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), x86_register(0x206, 1)],
+        )
+    };
+    let test = || {
+        (
+            PcodeOpcode::IntAnd,
+            Some(rcx.clone()),
+            vec![rax.clone(), rax.clone()],
+        )
+    };
+    assert!(keeps_loaded_register(
+        rax.clone(),
+        vec![test(), store(&Varnode::constant(0, 8)), branch()],
+    ));
+    assert!(!keeps_loaded_register(
+        rax.clone(),
+        vec![test(), store(&Varnode::constant(0, 8))],
+    ));
+    assert!(!keeps_loaded_register(rax.clone(), vec![test(), branch()]));
+    assert!(!keeps_loaded_register(
+        rax.clone(),
+        vec![copy(&rcx, rax.clone())],
+    ));
+    // `xor eax, eax` names the register without reading it.
+    assert!(!keeps_loaded_register(
+        rax.clone(),
+        vec![
+            store(&rax),
+            (
+                PcodeOpcode::IntXor,
+                Some(eax.clone()),
+                vec![eax.clone(), eax.clone()],
+            ),
+            widen(&rax, &eax),
+            copy(&rcx, rax.clone()),
+        ],
+    ));
+    // Reads of a rewritten register read the new value.
+    assert!(!keeps_loaded_register(
+        rax.clone(),
+        vec![
+            store(&rax),
+            copy(&eax, Varnode::constant(1, 4)),
+            widen(&rax, &eax),
+            copy(&rcx, rax.clone()),
+        ],
+    ));
+}

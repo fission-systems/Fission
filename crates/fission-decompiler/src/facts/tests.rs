@@ -1548,6 +1548,155 @@ fn an_unsigned_float_conversion_does_not_hide_a_callees_pointer_evidence() {
     );
 }
 
+const RV_NOP: u32 = 0x0000_0013;
+const RV_ADD_A0_A0_A1: u32 = 0x00b5_0533;
+const RV_RET: u32 = 0x0000_8067;
+
+/// The prototype the call summary proves for the function at 0x1000 of a
+/// RISC-V body, stated as `size` bytes long.
+fn rv64_callee_prototype(words: &[u32], size: u64) -> NirCallPrototypeSummary {
+    let binary = rv64_binary(words, &[("callee", 0x1000, size)]);
+    super::build_preview_callee_summaries(
+        &binary,
+        0x1000,
+        "callee",
+        &mut NirTypeContext::default(),
+        0,
+        &mut Vec::new(),
+    )
+    .and_then(|facts| facts.summaries)
+    .and_then(|(_, prototype)| prototype)
+    .expect("a prototype of the callee")
+}
+
+/// `count` nops, then a body that reads both argument registers.
+fn rv64_long_body(count: usize) -> Vec<u32> {
+    let mut words = vec![RV_NOP; count];
+    words.extend([RV_ADD_A0_A0_A1, RV_RET]);
+    words
+}
+
+/// 202 instructions in 808 bytes: more bytes than the 512-instruction limit,
+/// fewer instructions. The lift reads all of it, so the count is proven with
+/// a size as it is without one.
+#[test]
+fn a_sized_callee_longer_than_the_instruction_limit_in_bytes_proves_its_arity() {
+    let words = rv64_long_body(200);
+    let size = 4 * words.len() as u64;
+    assert_eq!(
+        rv64_callee_prototype(&words, size).locked_exact_arity,
+        Some(2)
+    );
+}
+
+/// Whether the decode the callee facts share counts the function at 0x1000 as
+/// read whole: `(complete_decode, lifted_every_path)`.
+fn rv64_callee_read_whole(words: &[u32], size: u64, others: &[(&str, u64, u64)]) -> (bool, bool) {
+    let mut functions = vec![("callee", 0x1000, size)];
+    functions.extend_from_slice(others);
+    let binary = rv64_binary(words, &functions);
+    let decoded =
+        super::decode_direct_callee_cached(&binary, 0x1000, "callee").expect("the callee decodes");
+    (decoded.complete_decode, decoded.lifted_every_path)
+}
+
+/// #832: a body cut by the instruction limit can read a further argument
+/// past the cut, so what was read is no proof, sized or not.
+#[test]
+fn a_callee_cut_by_the_instruction_limit_does_not_lock_its_arity() {
+    // addi a0,a0,1, then 600 instructions before a1 is read.
+    let mut words = vec![0x0015_0513];
+    words.extend(rv64_long_body(600));
+    let size = 4 * words.len() as u64;
+    assert_eq!(rv64_callee_read_whole(&words, size, &[]), (false, false));
+    let sized = rv64_callee_prototype(&words, size);
+    assert_eq!(sized.locked_exact_arity, None, "{sized:?}");
+
+    words[1] = 0x0000_0293; // another program, so no cached decode is reused
+    assert_eq!(rv64_callee_read_whole(&words, 0, &[]), (false, false));
+    let unsized_callee = rv64_callee_prototype(&words, 0);
+    assert_eq!(
+        unsized_callee.locked_exact_arity, None,
+        "{unsized_callee:?}"
+    );
+}
+
+/// `beqz a0, ret; j 0x6000; ret`, with the read of a1 at 0x6000: past the
+/// 0x4000 bytes a callee decode looks at.
+fn rv64_body_leaving_the_window(first: u32) -> Vec<u32> {
+    let mut words = vec![RV_NOP; 0x5000 / 4];
+    words[0] = first;
+    words[1] = 0x0005_0463; // beqz a0, 0x100c
+    words[2] = 0x7f90_406f; // j 0x6000
+    words[3] = RV_RET;
+    words.extend([RV_ADD_A0_A0_A1, RV_RET]);
+    words
+}
+
+/// The same for the byte window: a path that leaves it was not read.
+#[test]
+fn a_callee_cut_by_the_byte_window_was_not_read_whole() {
+    let words = rv64_body_leaving_the_window(RV_NOP);
+    let end = 0x1000 + 4 * words.len() as u64;
+    assert_eq!(
+        rv64_callee_read_whole(&words, end - 0x1000, &[]),
+        (false, false),
+        "sized"
+    );
+
+    let words = rv64_body_leaving_the_window(0x0000_0293);
+    assert_eq!(
+        rv64_callee_read_whole(&words, 0, &[]),
+        (false, false),
+        "no size"
+    );
+
+    // With the next function where the window ends, the jump leaves the body:
+    // a tail call, and the body itself was read whole.
+    let words = rv64_body_leaving_the_window(0x0010_0293);
+    assert_eq!(
+        rv64_callee_read_whole(&words, 0, &[("next", 0x5000, 0)]),
+        (false, true),
+        "no size, next function at the window's end"
+    );
+}
+
+/// A `switch` whose table is not read leaves its cases unread, and one may read
+/// a further argument. A sized callee of more than 512 bytes that has one was
+/// not read whole. A smaller one, and one without a size, still count as read.
+#[test]
+fn a_long_sized_callee_with_an_unread_switch_was_not_read_whole() {
+    let body = |nops: usize| {
+        let mut words = vec![RV_NOP; nops];
+        words.extend([
+            0x0005_3783, // ld a5, 0(a0)
+            0x0007_8067, // jr a5
+            RV_ADD_A0_A0_A1,
+            RV_RET,
+        ]);
+        words
+    };
+    let words = body(200);
+    let size = 4 * words.len() as u64;
+    assert_eq!(rv64_callee_read_whole(&words, size, &[]), (false, false));
+    let sized = rv64_callee_prototype(&words, size);
+    assert_eq!(sized.locked_exact_arity, None, "{sized:?}");
+
+    let words = body(201); // another program, so no cached decode is reused
+    assert_eq!(
+        rv64_callee_read_whole(&words, 0, &[("next", 0x1000 + size + 4, 0)]),
+        (false, true),
+        "no size"
+    );
+    let words = body(100);
+    let size = 4 * words.len() as u64;
+    assert_eq!(
+        rv64_callee_read_whole(&words, size, &[]),
+        (true, false),
+        "small"
+    );
+}
+
 /// A function whose body is defined in the binary does not take a library
 /// prototype because its name matches one: glibc's `void encrypt(char *,
 /// int)` made a local `int encrypt(int)` print as `return;`.

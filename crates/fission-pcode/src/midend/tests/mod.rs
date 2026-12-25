@@ -38,6 +38,7 @@ mod guarded_loop_update;
 mod instruction_storage_loops;
 mod lane_web;
 mod line_provenance;
+mod loaded_value_across_writes;
 mod movw_movt_pair;
 mod noreturn_else_unwrap;
 mod normalize_arith;

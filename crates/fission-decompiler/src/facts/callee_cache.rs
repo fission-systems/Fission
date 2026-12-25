@@ -311,11 +311,11 @@ type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummar
 #[derive(Clone)]
 pub(super) struct CachedCalleePcode {
     pub(super) pcode: Arc<PcodeFunction>,
+    /// Sized, and every path inside the size was lifted.
     pub(super) complete_decode: bool,
     /// Unsized, but every path was lifted to its end. Enough to count which
-    /// argument registers the body reads; the proofs that need the exact
-    /// window (#832's lock on the callee itself, its register effects) still
-    /// ask for `complete_decode`.
+    /// argument registers the body reads; the callee's stack facts still ask
+    /// for `complete_decode`.
     pub(super) lifted_every_path: bool,
     pub(super) single_pass_instructions: Option<usize>,
     /// Read off the decoded body alone, so cached with it rather than with
