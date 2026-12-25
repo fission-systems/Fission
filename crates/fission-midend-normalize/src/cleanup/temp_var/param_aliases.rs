@@ -1,11 +1,15 @@
 use super::super::utils::{expr_mentions_var, stmt_assigns_var};
+use crate::idioms::count_var_definitions;
 use crate::prelude::*;
 
 /// Hoist pure `v = param_N` copies above their first use when a prior pass
 /// left a use-before-def (observed after cmov/flag recovery on x86-32 clamp).
 ///
-/// Only applies to top-level straight-line bodies: a single dominating
-/// definition of `v` that is a param alias, with an earlier pure use.
+/// Only applies to straight-line runs of one statement list, and only while no
+/// other assignment of `v` can reach the earlier use: the use would lose that
+/// value, and so would every read after the copy's old position. An assignment
+/// can reach the use when it stands before the copy, at any depth, or when a
+/// loop or a `goto` leads back from it.
 ///
 /// The copy moves only when the statements it crosses are straight-line for
 /// it: no label among them (a `goto` into that range reaches the copy's old
@@ -13,6 +17,27 @@ use crate::prelude::*;
 /// no write of the parameter (the copy would read the parameter's earlier
 /// value).
 pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) -> bool {
+    let mut assignments = HashMap::default();
+    count_assignments(stmts, &mut assignments);
+    hoist_in_list(stmts, &assignments, &mut EarlierText::default(), false)
+}
+
+/// What stands before a statement in the text of the function.
+#[derive(Default)]
+struct EarlierText {
+    assigned: HashSet<String>,
+    /// A `goto` can lead back to a label.
+    has_label: bool,
+}
+
+/// `assignments` counts the whole function. `earlier` describes the text before
+/// this list, and the list's own text is added to it.
+fn hoist_in_list(
+    stmts: &mut Vec<PreHirStmt>,
+    assignments: &HashMap<String, usize>,
+    earlier: &mut EarlierText,
+    in_loop: bool,
+) -> bool {
     let mut changed = false;
     let mut i = 0usize;
     while i < stmts.len() {
@@ -40,7 +65,11 @@ pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) ->
                 )
             })
             .count();
-        if def_count != 1 {
+        let comes_back = in_loop || earlier.has_label || contains_label(&stmts[..i]);
+        let reaches_the_use = earlier.assigned.contains(&name)
+            || count_var_definitions(&stmts[..i], &name) != 0
+            || (comes_back && assignments.get(&name) != Some(&1));
+        if def_count != 1 || reaches_the_use {
             i += 1;
             continue;
         }
@@ -61,15 +90,24 @@ pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) ->
         }
         i += 1;
     }
-    // Recurse into structured bodies.
+    // Recurse into structured bodies, in the order of the text.
     for stmt in stmts.iter_mut() {
+        let mut nested = |body: &mut std::rc::Rc<Vec<PreHirStmt>>, in_loop: bool| {
+            changed |= hoist_in_list(std::rc::Rc::make_mut(body), assignments, earlier, in_loop);
+        };
         match stmt {
-            PreHirStmt::Block(body)
-            | PreHirStmt::While { body, .. }
-            | PreHirStmt::DoWhile { body, .. }
-            | PreHirStmt::For { body, .. } => {
-                changed |= hoist_param_alias_copies_before_first_use(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+            PreHirStmt::Block(body) => nested(body, in_loop),
+            PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
+                nested(body, true);
+            }
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                nested(body, true);
+                earlier.assigned.extend(
+                    init.iter()
+                        .chain(update.iter())
+                        .filter_map(|stmt| assigned_var(stmt).cloned()),
                 );
             }
             PreHirStmt::If {
@@ -77,28 +115,68 @@ pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) ->
                 else_body,
                 ..
             } => {
-                changed |= hoist_param_alias_copies_before_first_use(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                );
-                changed |= hoist_param_alias_copies_before_first_use(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                );
+                nested(then_body, in_loop);
+                nested(else_body, in_loop);
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |=
-                        hoist_param_alias_copies_before_first_use(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
-                        );
+                    nested(&mut case.body, in_loop);
                 }
-                changed |= hoist_param_alias_copies_before_first_use(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                );
+                nested(default, in_loop);
+            }
+            PreHirStmt::Label(_) => earlier.has_label = true,
+            other => earlier.assigned.extend(assigned_var(other).cloned()),
+        }
+    }
+    changed
+}
+
+fn assigned_var(stmt: &PreHirStmt) -> Option<&String> {
+    match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            ..
+        } => Some(name),
+        _ => None,
+    }
+}
+
+/// How often each variable is assigned in `stmts`, at any depth.
+fn count_assignments(stmts: &[PreHirStmt], counts: &mut HashMap<String, usize>) {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } => *counts.entry(name.clone()).or_default() += 1,
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. } => count_assignments(body, counts),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                count_assignments(then_body, counts);
+                count_assignments(else_body, counts);
+            }
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                for stmt in init.iter().chain(update) {
+                    count_assignments(std::slice::from_ref(stmt), counts);
+                }
+                count_assignments(body, counts);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    count_assignments(&case.body, counts);
+                }
+                count_assignments(default, counts);
             }
             _ => {}
         }
     }
-    changed
 }
 
 fn contains_label(stmts: &[PreHirStmt]) -> bool {
@@ -277,5 +355,78 @@ mod tests {
             );
             assert_eq!(hoisted, body);
         }
+    }
+
+    fn when(then_body: Vec<PreHirStmt>) -> PreHirStmt {
+        PreHirStmt::If {
+            origin: Default::default(),
+            cond: var("flag"),
+            then_body: std::rc::Rc::new(then_body),
+            else_body: Default::default(),
+        }
+    }
+
+    /// `if (flag) v = y; x = v; v = param_1;`: `x` gets `y` when the flag is
+    /// set. Moved above the read, the copy overwrote it.
+    #[test]
+    fn a_copy_is_not_moved_above_a_read_of_a_nested_assignment() {
+        let body = vec![
+            when(vec![assign("alias", var("y"))]),
+            assign("x", var("alias")),
+            assign("alias", var("param_1")),
+            ret("x"),
+        ];
+        let mut hoisted = body.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut hoisted));
+        assert_eq!(hoisted, body);
+    }
+
+    /// The read in the arm sees the assignment before the `if`, which is not
+    /// in the arm's own statement list.
+    #[test]
+    fn a_copy_is_not_moved_above_a_read_of_an_outer_assignment() {
+        let body = vec![
+            assign("alias", var("y")),
+            when(vec![
+                assign("x", var("alias")),
+                assign("alias", var("param_1")),
+            ]),
+            ret("x"),
+        ];
+        let mut hoisted = body.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut hoisted));
+        assert_eq!(hoisted, body);
+    }
+
+    /// In a loop, an assignment after the copy reaches the read on the next
+    /// turn; without one it reaches nothing the copy crosses.
+    #[test]
+    fn a_later_assignment_blocks_the_move_only_where_control_comes_back() {
+        let run = vec![
+            assign("x", var("alias")),
+            assign("alias", var("param_1")),
+            when(vec![assign("alias", var("y"))]),
+        ];
+        let mut looped = vec![PreHirStmt::While {
+            cond: var("flag"),
+            body: std::rc::Rc::new(run.clone()),
+            origin: Default::default(),
+        }];
+        let before = looped.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut looped));
+        assert_eq!(looped, before);
+
+        let mut jumped = run.clone();
+        jumped.insert(0, PreHirStmt::Label("again".into()));
+        jumped.push(PreHirStmt::Goto("again".into()));
+        let before = jumped.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut jumped));
+        assert_eq!(jumped, before);
+
+        // A label after the copy leads nowhere before it.
+        let mut once = run;
+        once.push(PreHirStmt::Label("later".into()));
+        assert!(hoist_param_alias_copies_before_first_use(&mut once));
+        assert_eq!(once[0], assign("alias", var("param_1")));
     }
 }
