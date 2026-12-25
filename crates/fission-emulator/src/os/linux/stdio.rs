@@ -147,6 +147,369 @@ fn stream_fd(emu: &mut Emulator, arg: usize) -> Result<std::result::Result<u64, 
     }
 }
 
+struct StdinReader {
+    pushed: Option<u8>,
+}
+
+impl StdinReader {
+    fn new() -> Self {
+        Self { pushed: None }
+    }
+
+    fn next(&mut self, emu: &mut Emulator) -> Option<u8> {
+        if let Some(b) = self.pushed.take() {
+            return Some(b);
+        }
+        emu.guest_stdin(1).into_iter().next()
+    }
+
+    fn unread(&mut self, b: u8) {
+        self.pushed = Some(b);
+    }
+
+    fn finish(self, emu: &mut Emulator) {
+        if let Some(b) = self.pushed {
+            match emu.stdin_buffer.as_mut() {
+                Some(buf) => buf.insert(0, b),
+                None => emu.stdin_buffer = Some(vec![b]),
+            }
+        }
+    }
+}
+
+/// `int getchar(void)`
+pub struct Getchar;
+impl SimProcedure for Getchar {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let ret = match emu.guest_stdin(1).into_iter().next() {
+            Some(b) => u64::from(b),
+            None => (-1i64) as u64,
+        };
+        emu.write_return_val(ret)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *fgets(char *s, int size, FILE *stream)`
+pub struct Fgets;
+impl SimProcedure for Fgets {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let buf = emu.read_arg(0)?;
+        let size = emu.read_arg(1)? as u32 as i32;
+        let file = emu.read_arg(2)?;
+        let Some(fd) = LinuxStdio::file_fd(emu, file) else {
+            emu.set_errno(EBADF)?;
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        };
+        if size <= 0 || buf == 0 {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        let max_bytes = (size - 1) as usize;
+        let mut out = Vec::with_capacity(max_bytes.min(256));
+        while out.len() < max_bytes {
+            let next = if fd == 0 {
+                emu.guest_stdin(1).into_iter().next()
+            } else {
+                emu.vfs.read(fd, 1).ok().and_then(|v| v.into_iter().next())
+            };
+            let Some(b) = next else {
+                break;
+            };
+            out.push(b);
+            if b == b'\n' {
+                break;
+            }
+        }
+        if out.is_empty() && size > 1 {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        out.push(0);
+        emu.hle_write(buf, &out)?;
+        emu.write_return_val(buf)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *gets(char *s)` — reads stdin up to newline (discarded) or EOF.
+pub struct Gets;
+impl SimProcedure for Gets {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let buf = emu.read_arg(0)?;
+        if buf == 0 {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        const MAX_GETS: usize = 1 << 20;
+        let mut out = Vec::new();
+        let mut saw_any = false;
+        while out.len() < MAX_GETS {
+            let Some(b) = emu.guest_stdin(1).into_iter().next() else {
+                break;
+            };
+            saw_any = true;
+            if b == b'\n' {
+                break;
+            }
+            out.push(b);
+        }
+        if !saw_any {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        out.push(0);
+        emu.hle_write(buf, &out)?;
+        emu.write_return_val(buf)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int scanf(const char *fmt, ...)` (and `__isoc99_scanf`, `__isoc23_scanf`).
+pub struct Scanf;
+impl SimProcedure for Scanf {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let fmt_addr = emu.read_arg(0)?;
+        let fmt = read_string(emu, fmt_addr)?;
+        let bytes = fmt.as_bytes();
+        let mut reader = StdinReader::new();
+        let mut fi = 0usize;
+        let mut arg_idx = 1usize;
+        let mut assigned = 0u64;
+        let mut hit_eof_before_match = false;
+        let ptr_size = usize::from(emu.arch.pointer_size);
+
+        while fi < bytes.len() {
+            if bytes[fi].is_ascii_whitespace() {
+                while fi < bytes.len() && bytes[fi].is_ascii_whitespace() {
+                    fi += 1;
+                }
+                while let Some(b) = reader.next(emu) {
+                    if !b.is_ascii_whitespace() {
+                        reader.unread(b);
+                        break;
+                    }
+                }
+                continue;
+            }
+            if bytes[fi] != b'%' {
+                let Some(b) = reader.next(emu) else {
+                    if assigned == 0 {
+                        hit_eof_before_match = true;
+                    }
+                    break;
+                };
+                if b != bytes[fi] {
+                    reader.unread(b);
+                    break;
+                }
+                fi += 1;
+                continue;
+            }
+            fi += 1;
+            if fi >= bytes.len() {
+                break;
+            }
+            let suppress = bytes[fi] == b'*';
+            if suppress {
+                fi += 1;
+            }
+            let mut width = usize::MAX;
+            let w_start = fi;
+            while fi < bytes.len() && bytes[fi].is_ascii_digit() {
+                fi += 1;
+            }
+            if fi > w_start {
+                if let Ok(w) = std::str::from_utf8(&bytes[w_start..fi])
+                    .unwrap_or("")
+                    .parse::<usize>()
+                {
+                    width = w;
+                }
+            }
+            let mut len_mod = 0i8; // -2=hh, -1=h, 0=int, 1=l, 2=ll
+            if fi < bytes.len() {
+                if bytes[fi] == b'h' {
+                    len_mod -= 1;
+                    fi += 1;
+                    if fi < bytes.len() && bytes[fi] == b'h' {
+                        len_mod -= 1;
+                        fi += 1;
+                    }
+                } else if bytes[fi] == b'l' {
+                    len_mod += 1;
+                    fi += 1;
+                    if fi < bytes.len() && bytes[fi] == b'l' {
+                        len_mod += 1;
+                        fi += 1;
+                    }
+                }
+            }
+            if fi >= bytes.len() {
+                break;
+            }
+            let conv = bytes[fi];
+            fi += 1;
+            if conv == b'%' {
+                let Some(b) = reader.next(emu) else {
+                    if assigned == 0 {
+                        hit_eof_before_match = true;
+                    }
+                    break;
+                };
+                if b != b'%' {
+                    reader.unread(b);
+                    break;
+                }
+                continue;
+            }
+            if conv != b'c' {
+                while let Some(b) = reader.next(emu) {
+                    if !b.is_ascii_whitespace() {
+                        reader.unread(b);
+                        break;
+                    }
+                }
+            }
+            let mut tok = Vec::new();
+            let int_width = match len_mod {
+                ..=-2 => 1,
+                -1 => 2,
+                0 => 4,
+                1 => ptr_size,
+                _ => 8,
+            };
+            match conv {
+                b'd' | b'i' | b'u' | b'x' | b'X' => {
+                    let is_hex = matches!(conv, b'x' | b'X');
+                    let mut read_any = false;
+                    while tok.len() < width {
+                        let Some(b) = reader.next(emu) else {
+                            break;
+                        };
+                        read_any = true;
+                        let ok = if tok.is_empty() && matches!(b, b'+' | b'-') {
+                            true
+                        } else if is_hex {
+                            b.is_ascii_hexdigit()
+                        } else if conv == b'i'
+                            && tok.len() == 1
+                            && tok[0] == b'0'
+                            && matches!(b, b'x' | b'X')
+                        {
+                            true
+                        } else {
+                            b.is_ascii_digit()
+                        };
+                        if !ok {
+                            reader.unread(b);
+                            break;
+                        }
+                        tok.push(b);
+                    }
+                    if tok.is_empty() {
+                        if !read_any && assigned == 0 {
+                            hit_eof_before_match = true;
+                        }
+                        break;
+                    }
+                    let s = String::from_utf8_lossy(&tok);
+                    let parsed = if is_hex {
+                        u64::from_str_radix(s.trim_start_matches('+'), 16).ok()
+                    } else if conv == b'u' {
+                        s.parse::<u64>().ok()
+                    } else if conv == b'i' {
+                        if let Some(rest) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                            u64::from_str_radix(rest, 16).ok()
+                        } else {
+                            s.parse::<i64>().ok().map(|v| v as u64)
+                        }
+                    } else {
+                        s.parse::<i64>().ok().map(|v| v as u64)
+                    };
+                    let Some(val) = parsed else {
+                        break;
+                    };
+                    if !suppress {
+                        let dst = emu.read_arg(arg_idx)?;
+                        arg_idx += 1;
+                        if dst == 0 {
+                            break;
+                        }
+                        emu.hle_write(dst, &val.to_le_bytes()[..int_width])?;
+                        assigned += 1;
+                    }
+                }
+                b's' => {
+                    let mut read_any = false;
+                    while tok.len() < width {
+                        let Some(b) = reader.next(emu) else {
+                            break;
+                        };
+                        read_any = true;
+                        if b.is_ascii_whitespace() {
+                            reader.unread(b);
+                            break;
+                        }
+                        tok.push(b);
+                    }
+                    if tok.is_empty() {
+                        if !read_any && assigned == 0 {
+                            hit_eof_before_match = true;
+                        }
+                        break;
+                    }
+                    if !suppress {
+                        let dst = emu.read_arg(arg_idx)?;
+                        arg_idx += 1;
+                        if dst == 0 {
+                            break;
+                        }
+                        tok.push(0);
+                        emu.hle_write(dst, &tok)?;
+                        assigned += 1;
+                    }
+                }
+                b'c' => {
+                    let take = if width == usize::MAX { 1 } else { width };
+                    while tok.len() < take {
+                        let Some(b) = reader.next(emu) else {
+                            break;
+                        };
+                        tok.push(b);
+                    }
+                    if tok.is_empty() {
+                        if assigned == 0 {
+                            hit_eof_before_match = true;
+                        }
+                        break;
+                    }
+                    if !suppress {
+                        let dst = emu.read_arg(arg_idx)?;
+                        arg_idx += 1;
+                        if dst == 0 {
+                            break;
+                        }
+                        emu.hle_write(dst, &tok)?;
+                        assigned += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+
+        reader.finish(emu);
+        let ret = if hit_eof_before_match {
+            (-1i64) as u64
+        } else {
+            assigned
+        };
+        emu.write_return_val(ret)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 /// Write to a standard output stream (1 or 2). Standard input is not
 /// writable.
 fn write_stream(emu: &mut Emulator, fd: u64, bytes: &[u8]) -> Option<usize> {
@@ -489,5 +852,58 @@ mod tests {
         assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
         let past_end = stream(&mut emu, 2) + FILE_STRIDE;
         assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
+    }
+
+    #[test]
+    fn scanf_fgets_and_getchar_match_the_probe() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        let stdin = stream(&mut emu, 0);
+        emu.seed_stdin(b"7\n42\nZ");
+
+        // scanf("%d\n", &a)
+        let fmt = base;
+        let a_ptr = base + 0x40;
+        let buf = base + 0x80;
+        emu.state.write_ram_unwatched(fmt, b"%d\n\0").unwrap();
+        emu.write_register_u64("RDI", fmt).unwrap();
+        emu.write_register_u64("RSI", a_ptr).unwrap();
+        Scanf.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 1);
+        let ram = emu.state.ram_space();
+        let a = i32::from_le_bytes(
+            emu.state
+                .read_space(ram, a_ptr, 4)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(a, 7);
+
+        // fgets(buf, 32, stdin)
+        emu.write_register_u64("RDI", buf).unwrap();
+        emu.write_register_u64("RSI", 32).unwrap();
+        emu.write_register_u64("RDX", stdin).unwrap();
+        Fgets.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), buf);
+        assert_eq!(read_string(&mut emu, buf).unwrap(), "42\n");
+
+        // getchar()
+        Getchar.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), u64::from(b'Z'));
+
+        // EOF on next getchar()
+        Getchar.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -1);
+
+        // gets(buf)
+        emu.seed_stdin(b"hello\n");
+        emu.write_register_u64("RDI", buf).unwrap();
+        Gets.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), buf);
+        assert_eq!(read_string(&mut emu, buf).unwrap(), "hello");
     }
 }

@@ -1281,6 +1281,18 @@ impl SimProcedure for Strtol {
     }
 }
 
+/// `int atoi(const char *nptr)` — converts base-10 prefix to `int`.
+pub struct Atoi;
+impl SimProcedure for Atoi {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let nptr = emu.read_arg(0)?;
+        let bytes = read_c_bytes(emu, nptr, "atoi")?;
+        let (value, _, _) = parse_strtol(&bytes, 10, 32);
+        emu.write_return_val((value as i32) as i64 as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 /// Returns `(value, bytes consumed, overflowed)`. Nothing consumed means no
 /// conversion was performed (the caller's `endptr` is `nptr`).
 fn parse_strtol(text: &[u8], radix: u32, bits: u32) -> (i64, usize, bool) {
@@ -2550,6 +2562,24 @@ mod tests {
         let got = read_string(&mut emu, buf).unwrap();
         assert_eq!(got, "n=7");
         assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+    }
+
+    #[test]
+    fn atoi_parses_signed_decimal_prefix() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+        emu.state.write_ram_unwatched(base, b"  42\n\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        Atoi.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 42);
+
+        emu.state.write_ram_unwatched(base, b"-17x\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        Atoi.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -17);
     }
 
     #[test]
