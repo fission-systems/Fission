@@ -310,6 +310,44 @@ impl AbiState {
         independent_float_carrier_for_name(self.abi, offsets, self.pointer_size, name)
     }
 
+    /// The slot whose float register an access of `size` bytes at
+    /// register-space `offset` reads a value from, on an ABI that pairs the
+    /// float and integer registers slot by slot. The access is the whole
+    /// register or its low-order part, which holds a narrower value: the first
+    /// bytes on a little-endian target, the last on a big-endian one.
+    pub fn shared_float_param_slot(
+        &self,
+        offset: u64,
+        size: u32,
+        is_big_endian: bool,
+    ) -> Option<usize> {
+        if !self.float_shares_int_slots || size == 0 {
+            return None;
+        }
+        let offsets = self.cspec_float_param_offsets.as_deref()?;
+        let registers = self.cspec_float_param_regs.as_deref()?;
+        let integers = self.effective_param_offsets();
+        let size = u64::from(size);
+        offsets
+            .iter()
+            .zip(registers)
+            .enumerate()
+            .find_map(|(slot, (&start, aliases))| {
+                // Where a slot's two classes are one register, a read of it
+                // does not say which of them it sees.
+                if integers.get(slot) == Some(&start) {
+                    return None;
+                }
+                let bytes = u64::from(aliases.first()?.bits / 8);
+                let low_part = if is_big_endian {
+                    offset.checked_add(size)? == start.checked_add(bytes)?
+                } else {
+                    offset == start
+                };
+                (size <= bytes && low_part).then_some(slot)
+            })
+    }
+
     /// Positions of the independent float bank that a register named `name`
     /// covers, at any width.
     pub fn independent_float_bank_positions(&self, name: &str) -> Option<std::ops::Range<usize>> {
@@ -322,7 +360,8 @@ impl AbiState {
     }
 
     /// Whether `name` is a floating-point register, or a view of one, on an
-    /// ABI with an independent float bank -- an argument register or not.
+    /// ABI whose float registers have a table here -- an argument register or
+    /// not.
     pub fn is_float_register(&self, name: &str) -> bool {
         self.float_register_positions(name).is_some()
     }
@@ -345,6 +384,7 @@ impl AbiState {
                 let digits = register.split('_').next().unwrap_or(register);
                 (digits.parse().ok()?, 1)
             }
+            CallingConvention::Mips64 => (parse_register_index(&lower, 'f')?, 1),
             _ => return None,
         };
         let start = index.checked_mul(span)?;
@@ -962,6 +1002,61 @@ mod tests {
         let win64 = AbiState::new(CallingConvention::WindowsX64, true, 8, 0)
             .with_float_params(Some(vec![0x1200]), true);
         assert_eq!(win64.independent_float_bank_positions("xmm0_qa"), None);
+    }
+
+    #[test]
+    fn a_shared_slot_is_read_by_the_low_order_part_of_its_register() {
+        let register = |name: &str, bits| {
+            vec![FloatParamReg {
+                name: name.to_string(),
+                bits,
+            }]
+        };
+        let mips = AbiState::new_with_cspec(
+            CallingConvention::Mips64,
+            true,
+            8,
+            0,
+            Some(vec![0x20, 0x28]),
+            None,
+            None,
+        )
+        .with_float_params(Some(vec![0x1060, 0x1068]), true)
+        .with_float_param_regs(Some(vec![register("f12", 64), register("f13", 64)]));
+        for big_endian in [false, true] {
+            let (low, high) = if big_endian { (4, 0) } else { (0, 4) };
+            assert_eq!(
+                mips.shared_float_param_slot(0x1068 + low, 4, big_endian),
+                Some(1)
+            );
+            assert_eq!(mips.shared_float_param_slot(0x1060, 8, big_endian), Some(0));
+            assert_eq!(
+                mips.shared_float_param_slot(0x1060 + high, 4, big_endian),
+                None
+            );
+            assert_eq!(mips.shared_float_param_slot(0x1060, 16, big_endian), None);
+            assert_eq!(mips.shared_float_param_slot(0x1070, 8, big_endian), None);
+        }
+        assert!(mips.is_float_register("f24"));
+        assert!(!mips.is_float_register("fcsr"));
+        assert!(!mips.is_float_register("v0"));
+
+        // One register for both classes says nothing about which one a read
+        // sees; an independent bank has no slots to name.
+        let one_file = AbiState::new_with_cspec(
+            CallingConvention::Generic,
+            true,
+            8,
+            0,
+            Some(vec![0x30]),
+            None,
+            None,
+        )
+        .with_float_params(Some(vec![0x30]), true)
+        .with_float_param_regs(Some(vec![register("r3", 64)]));
+        assert_eq!(one_file.shared_float_param_slot(0x30, 8, false), None);
+        let independent = mips.clone().with_float_params(Some(vec![0x1060]), false);
+        assert_eq!(independent.shared_float_param_slot(0x1060, 8, false), None);
     }
 
     #[test]

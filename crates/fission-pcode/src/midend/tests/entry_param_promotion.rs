@@ -180,41 +180,150 @@ fn loongarch32_existing_param_local_becomes_function_param_before_self_call_prun
 }
 
 /// Win64 `<group>` makes `XMM1_Qa` the *second* parameter, not the second
-/// float: it is the alternative storage for the slot `RDX` also serves.
+/// float: it is the alternative storage for the slot `RDX` also serves. A
+/// read the builder found to see the caller's value is that parameter.
 #[test]
 fn win64_xmm_slot_becomes_the_param_at_its_group_index() {
+    let rendered = render_win64_xmm1_read(
+        "in_xmm1_qa",
+        NirBindingOrigin::EntryFloatRegister {
+            position: 1,
+            bits: 64,
+        },
+    );
+    assert!(
+        rendered.contains("(double param_2)") && rendered.contains("return param_2;"),
+        "expected XMM1_Qa to promote to slot 2's param, got:\n{rendered}"
+    );
+}
+
+/// The register's name alone is no evidence on a shared-slot ABI either: an
+/// unrecovered read is not the parameter of the same slot.
+#[test]
+fn a_win64_float_register_name_is_no_evidence_of_a_parameter() {
+    let rendered = render_win64_xmm1_read("xmm1_qa", NirBindingOrigin::TempPreserved);
+    assert!(!rendered.contains("param_"), "{rendered}");
+}
+
+/// `v = <name>; return v;` in a Win64 function without integer formals.
+fn render_win64_xmm1_read(name: &str, origin: NirBindingOrigin) -> String {
     let (float_offsets, shares) = float_params_for(CallingConvention::WindowsX64);
+    assert!(shares, "Win64 must report shared slots");
     let mut func = PreHirFunction {
         name: "scaled".into(),
         int_param_offsets: int_params_for(CallingConvention::WindowsX64),
         float_param_offsets: float_offsets,
         float_shares_int_slots: shares,
         params: vec![],
-        locals: vec![binding_temp("prod")],
-        return_type: NirType::Unknown,
+        locals: vec![
+            binding_temp("v"),
+            PreHirBinding {
+                name: name.into(),
+                ty: NirType::Float { bits: 64 },
+                surface_type_name: None,
+                origin: Some(origin),
+                initializer: None,
+            },
+        ],
+        return_type: NirType::Float { bits: 64 },
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
                 origin: Default::default(),
-                lhs: PreHirLValue::Var("prod".into()),
-                rhs: PreHirExpr::Var("xmm1_qa".into()),
+                lhs: PreHirLValue::Var("v".into()),
+                rhs: PreHirExpr::Var(name.into()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("prod".into())), Default::default()),
+            PreHirStmt::Return(Some(PreHirExpr::Var("v".into())), Default::default()),
         ],
         calling_convention: CallingConvention::WindowsX64,
         is_64bit: true,
         ..Default::default()
     };
     normalize_hir_function(&mut func);
-    let rendered = print_prehir_function(&func);
-    assert!(
-        rendered.contains("param_2"),
-        "expected XMM1_Qa to promote to slot 2's param, got:\n{rendered}"
-    );
-    assert!(
-        !rendered.contains("xmm1_qa"),
-        "expected xmm1_qa to be replaced by its param, got:\n{rendered}"
-    );
+    print_prehir_function(&func)
+}
+
+/// The p-code of `movups (%rdx),%xmm0; movups %xmm0,(%rcx); ret`: XMM0 holds
+/// what was loaded, not an argument, and RCX is the destination. Naming XMM0's
+/// read by its slot printed `*param_1 = param_1;`.
+#[test]
+fn a_win64_vector_copy_does_not_store_the_destination_pointer() {
+    let register = |offset, size| Varnode {
+        space_id: REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let temporary = |offset, size| Varnode {
+        space_id: fission_pcode_ir::space::UNIQUE_SPACE_ID,
+        ..register(offset, size)
+    };
+    let (rcx, rdx, xmm0) = (0x08, 0x10, 0x1200);
+    let loaded = temporary(0xd600, 16);
+    let lanes = temporary(0x169c00, 16);
+    let mut ops = vec![
+        (
+            PcodeOpcode::Load,
+            Some(loaded.clone()),
+            vec![cst(3, 4), register(rdx, 8)],
+        ),
+        (PcodeOpcode::Copy, Some(lanes.clone()), vec![loaded.clone()]),
+    ];
+    ops.extend((0..4).map(|lane| {
+        (
+            PcodeOpcode::Copy,
+            Some(register(xmm0 + 4 * lane, 4)),
+            vec![temporary(lanes.offset + 4 * lane, 4)],
+        )
+    }));
+    ops.extend([
+        (
+            PcodeOpcode::Copy,
+            Some(loaded.clone()),
+            vec![register(xmm0, 16)],
+        ),
+        (
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 4), register(rcx, 8), loaded],
+        ),
+        (PcodeOpcode::Return, None, vec![cst(0, 8)]),
+    ]);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1400_1000,
+            successors: vec![],
+            ops: ops
+                .into_iter()
+                .enumerate()
+                .map(|(seq_num, (opcode, output, inputs))| PcodeOp {
+                    seq_num: seq_num as u32,
+                    opcode,
+                    address: 0x1400_1000,
+                    output,
+                    inputs,
+                    asm_mnemonic: None,
+                })
+                .collect(),
+        }],
+    };
+    let code = render_mlil_preview(&func, "copy16", 0x1400_1000, &preview_options_win64())
+        .expect("preview render");
+    let parameters: Vec<&str> = code
+        .lines()
+        .find_map(|line| line.strip_prefix("void copy16(")?.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("no signature:\n{code}"))
+        .split(", ")
+        .filter_map(|parameter| parameter.split_whitespace().last())
+        .collect();
+    let stored = code
+        .lines()
+        .find_map(|line| Some(line.trim().strip_prefix('*')?.split_once(" = ")?.1))
+        .unwrap_or_else(|| panic!("no store through a pointer:\n{code}"))
+        .trim_end_matches(';');
+    assert!(!parameters.contains(&stored), "{code}");
 }
 
 /// SysV groups nothing, so a float register's bank index is not its integer

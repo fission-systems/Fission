@@ -1,12 +1,22 @@
-//! Formals of the float bank of an ABI whose float and integer registers are
-//! counted separately (SysV AMD64, AAPCS64, ARM hard-float).
+//! Formals of floating-point argument registers.
 //!
 //! The builder leaves one variable per register view that still holds the
-//! caller's value ([`NirBindingOrigin::EntryFloatRegister`]). The bank is
-//! filled in order, so the positions decide the formals: a body that reads
-//! the second register has a first float parameter too, whether or not it
-//! uses it. The formals follow the integer ones; the order the source
-//! interleaved the two kinds in is not recoverable.
+//! caller's value ([`NirBindingOrigin::EntryFloatRegister`]). Only those
+//! variables make float formals: a register's name says nothing about whose
+//! value it holds.
+//!
+//! Where float and integer registers are counted separately (SysV AMD64,
+//! AAPCS64, ARM hard-float), the bank is filled in order, so the positions
+//! decide the formals: a body that reads the second register has a first
+//! float parameter too, whether or not it uses it. The formals follow the
+//! integer ones; the order the source interleaved the two kinds in is not
+//! recoverable.
+//!
+//! Where the two share their slots (Win64, MIPS64), the position is the slot,
+//! and a formal is numbered as the integer register of the same slot would be.
+//! A variadic callee finds a floating-point argument in both registers of its
+//! slot; the integer side's formal then stays, and the float read is a view of
+//! its storage.
 //!
 //! A floating-point read is the parameter itself and takes its name. A read
 //! of the bits, or at another width, sees the parameter's storage: C would
@@ -15,10 +25,10 @@
 //! which is how the source of these functions is written as well.
 
 use super::{
-    abi_state_for_func, ensure_param_binding, next_formal_param_slot, remove_local_binding,
-    stmt_assigns_var,
+    abi_pointer_size, abi_state_for_func, ensure_param_binding, next_formal_param_slot,
+    remove_local_binding, stmt_assigns_var,
 };
-use crate::HashSet;
+use crate::analysis::defuse::DefUseRefMap;
 use fission_midend_core::AbiState;
 use fission_midend_core::ir::{NirBindingOrigin, NirType};
 use fission_midend_prehir::util::rename_vars_in_function_refs;
@@ -33,17 +43,20 @@ struct EntryRead {
     positions: Range<usize>,
 }
 
-/// A float formal and the bank positions it arrived in.
+/// A formal a float read can see, and the bank positions it arrived in.
 struct BankFormal {
     slot: usize,
     bits: u32,
     positions: Range<usize>,
+    /// Its type is a float of `bits` bits, so a read of the number is the
+    /// formal itself.
+    is_float: bool,
 }
 
-/// Give every entry value of the float bank its formal. Returns how many
-/// formals and views were made.
-pub(super) fn promote_independent_float_param_registers(func: &mut PreHirFunction) -> usize {
-    if func.float_param_offsets.is_empty() || func.float_shares_int_slots {
+/// Give every entry value of a float argument register its formal. Returns how
+/// many formals and views were made.
+pub(super) fn promote_float_param_registers(func: &mut PreHirFunction) -> usize {
+    if func.float_param_offsets.is_empty() {
         return 0;
     }
     let abi = abi_state_for_func(func);
@@ -56,31 +69,11 @@ pub(super) fn promote_independent_float_param_registers(func: &mut PreHirFunctio
         (lhs.positions.start, rhs.bits, &lhs.name).cmp(&(rhs.positions.start, lhs.bits, &rhs.name))
     });
 
-    let mut formals = existing_formals(func, &abi);
-    let mut slot = next_formal_param_slot(func);
-    let mut next_position = formals.last().map_or(0, |formal| formal.positions.end);
-    let mut promotions = 0usize;
-    for read in &reads {
-        while next_position <= read.positions.start {
-            if func
-                .variadic_fixed_arity
-                .is_some_and(|fixed_arity| slot >= fixed_arity)
-            {
-                break;
-            }
-            let bits = formal_width_at(&abi, next_position, read);
-            ensure_param_binding(func, slot, NirType::Float { bits });
-            let end = next_position + abi.independent_float_bank_span(bits);
-            formals.push(BankFormal {
-                slot,
-                bits,
-                positions: next_position..end,
-            });
-            next_position = end;
-            slot += 1;
-            promotions += 1;
-        }
-    }
+    let (formals, mut promotions) = if func.float_shares_int_slots {
+        shared_slot_formals(func, &reads)
+    } else {
+        independent_bank_formals(func, &abi, &reads)
+    };
 
     let mut renames = Vec::new();
     let mut entry_views = Vec::new();
@@ -92,7 +85,8 @@ pub(super) fn promote_independent_float_param_registers(func: &mut PreHirFunctio
             continue;
         };
         let param = format!("param_{}", formal.slot + 1);
-        let reads_param = matches!(read.ty, NirType::Float { bits } if bits == formal.bits);
+        let reads_param =
+            formal.is_float && matches!(read.ty, NirType::Float { bits } if bits == formal.bits);
         // A formal the body writes no longer holds the entry value everywhere.
         if reads_param && !func.body.iter().any(|stmt| stmt_assigns_var(stmt, &param)) {
             remove_local_binding(func, &read.name);
@@ -129,12 +123,88 @@ pub(super) fn promote_independent_float_param_registers(func: &mut PreHirFunctio
     promotions
 }
 
+/// Formals of an independent bank: filled in order after the formals the
+/// function already has.
+fn independent_bank_formals(
+    func: &mut PreHirFunction,
+    abi: &AbiState,
+    reads: &[EntryRead],
+) -> (Vec<BankFormal>, usize) {
+    let mut formals = existing_formals(func, abi);
+    let mut slot = next_formal_param_slot(func);
+    let mut next_position = formals.last().map_or(0, |formal| formal.positions.end);
+    let mut promotions = 0usize;
+    for read in reads {
+        while next_position <= read.positions.start {
+            if func
+                .variadic_fixed_arity
+                .is_some_and(|fixed_arity| slot >= fixed_arity)
+            {
+                break;
+            }
+            let bits = formal_width_at(abi, next_position, read);
+            ensure_param_binding(func, slot, NirType::Float { bits });
+            let end = next_position + abi.independent_float_bank_span(bits);
+            formals.push(BankFormal {
+                slot,
+                bits,
+                positions: next_position..end,
+                is_float: true,
+            });
+            next_position = end;
+            slot += 1;
+            promotions += 1;
+        }
+    }
+    (formals, promotions)
+}
+
+/// Formals of shared slots: the position is the slot. A slot the integer side
+/// already holds keeps its formal; otherwise the float read is the formal, as
+/// wide as the widest read of it.
+fn shared_slot_formals(func: &mut PreHirFunction, reads: &[EntryRead]) -> (Vec<BankFormal>, usize) {
+    let pointer_bits = abi_pointer_size(func.is_64bit, func.calling_convention) * 8;
+    let mut formals: Vec<BankFormal> = Vec::new();
+    let mut promotions = 0usize;
+    for read in reads {
+        let slot = read.positions.start;
+        if formals.iter().any(|formal| formal.slot == slot) {
+            continue;
+        }
+        let param = format!("param_{}", slot + 1);
+        let held = func.params.iter().find(|binding| binding.name == param);
+        let (bits, is_float) = match held.map(|binding| &binding.ty) {
+            Some(NirType::Float { bits }) => (*bits, true),
+            Some(NirType::Int { bits, .. }) => (*bits, false),
+            Some(NirType::Ptr(_) | NirType::Unknown) => (pointer_bits, false),
+            // What storage another type has is not known here.
+            Some(_) => continue,
+            None => {
+                if func
+                    .variadic_fixed_arity
+                    .is_some_and(|fixed_arity| slot >= fixed_arity)
+                {
+                    continue;
+                }
+                ensure_param_binding(func, slot, NirType::Float { bits: read.bits });
+                promotions += 1;
+                (read.bits, true)
+            }
+        };
+        formals.push(BankFormal {
+            slot,
+            bits,
+            positions: slot..slot + 1,
+            is_float,
+        });
+    }
+    (formals, promotions)
+}
+
 /// The entry values the body still mentions.
 fn entry_reads(func: &PreHirFunction, abi: &AbiState) -> Vec<EntryRead> {
-    let mut used = HashSet::default();
-    for stmt in &func.body {
-        super::collect_var_names_in_stmt(stmt, &mut used);
-    }
+    // Every expression, loop and switch conditions included.
+    let used = DefUseRefMap::build_uses(&func.body);
     func.locals
         .iter()
         .filter_map(|local| {
@@ -148,11 +218,17 @@ fn entry_reads(func: &PreHirFunction, abi: &AbiState) -> Vec<EntryRead> {
                 NirType::Int { signed, .. } => NirType::Int { bits, signed },
                 _ => return None,
             };
-            used.contains(local.name.as_str()).then(|| EntryRead {
+            // A shared slot is one position whatever the width.
+            let span = if func.float_shares_int_slots {
+                1
+            } else {
+                abi.independent_float_bank_span(bits)
+            };
+            used.contains_key(local.name.as_str()).then(|| EntryRead {
                 name: local.name.clone(),
                 ty,
                 bits,
-                positions: position..position + abi.independent_float_bank_span(bits),
+                positions: position..position + span,
             })
         })
         .collect()
@@ -196,6 +272,7 @@ fn existing_formals(func: &PreHirFunction, abi: &AbiState) -> Vec<BankFormal> {
                 slot,
                 bits,
                 positions: start..position,
+                is_float: true,
             }
         })
         .collect()
@@ -211,11 +288,10 @@ fn storage_view(
     // Every ISA here makes a narrower register the low part of the wider one.
     let low_byte = u32::try_from(read.positions.start - formal.positions.start).ok()? * 4;
     let (width, formal_width) = (read.bits / 8, formal.bits / 8);
-    let offset = if is_big_endian {
-        formal_width.checked_sub(low_byte + width)?
-    } else {
-        low_byte
-    };
+    // A formal that does not hold every byte of the read does not hold its
+    // value.
+    let above = formal_width.checked_sub(low_byte + width)?;
+    let offset = if is_big_endian { above } else { low_byte };
     let address = PreHirExpr::AddressOfLocal(param.to_string());
     let ptr = if offset == 0 {
         address
@@ -488,6 +564,224 @@ mod tests {
 
         assert_eq!(signature(&func), [("param_1", FLOAT)]);
         assert_eq!(stored_name(&func.body[0]), "param_1");
+    }
+
+    /// Win64: parameter `i` arrives in RCX/RDX/R8/R9 or XMM`i`.
+    fn win64_function(locals: Vec<PreHirBinding>) -> PreHirFunction {
+        PreHirFunction {
+            calling_convention: CallingConvention::WindowsX64,
+            is_64bit: true,
+            int_param_offsets: vec![0x08, 0x10, 0x80, 0x88],
+            float_param_offsets: (0..4).map(|index| 0x1200 + 0x40 * index).collect(),
+            float_shares_int_slots: true,
+            ..arm_function(locals)
+        }
+    }
+
+    /// Big-endian MIPS64: parameter `i` arrives in `a0..` or `f12..`.
+    fn mips64_function(locals: Vec<PreHirBinding>) -> PreHirFunction {
+        PreHirFunction {
+            calling_convention: CallingConvention::Mips64,
+            is_64bit: true,
+            is_big_endian: true,
+            int_param_offsets: (4..12).map(|index| 8 * index).collect(),
+            float_param_offsets: (0..8).map(|index| 0x1060 + 8 * index).collect(),
+            float_shares_int_slots: true,
+            ..arm_function(locals)
+        }
+    }
+
+    fn integer_param(slot: usize, ty: NirType) -> PreHirBinding {
+        PreHirBinding {
+            name: format!("param_{}", slot + 1),
+            ty,
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(slot)),
+            initializer: None,
+        }
+    }
+
+    const ULONG: NirType = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+
+    /// An unrecovered read of XMM0 has the register's name but no entry
+    /// value. Printing it as the parameter of the same slot turned
+    /// `movups (%rdx),%xmm0; movups %xmm0,(%rcx)` into `*a1 = a1`.
+    #[test]
+    fn a_shared_slot_register_name_is_not_the_parameter_of_its_slot() {
+        let mut local = entry_float("xmm0_qa", 0, 64);
+        local.origin = Some(NirBindingOrigin::TempPreserved);
+        let mut func = win64_function(vec![local]);
+        func.params
+            .push(integer_param(0, NirType::Ptr(Box::new(ULONG))));
+        func.body[0] = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(PreHirExpr::Var("param_1".to_string())),
+                ty: NirType::Unknown,
+            },
+            rhs: PreHirExpr::Var("xmm0_qa".to_string()),
+        };
+
+        apply_entry_param_promotion_pass(&mut func);
+
+        assert_eq!(func.params.len(), 1);
+        assert_eq!(stored_name(&func.body[0]), "xmm0_qa");
+        assert!(func.locals.iter().any(|local| local.name == "xmm0_qa"));
+    }
+
+    /// Nor is it a parameter of a slot the integer side does not use.
+    #[test]
+    fn a_shared_slot_register_name_alone_is_not_a_formal() {
+        let mut local = entry_float("xmm1_qa", 1, 64);
+        local.origin = Some(NirBindingOrigin::TempPreserved);
+        let mut func = win64_function(vec![local]);
+
+        assert!(!apply_entry_param_promotion_pass(&mut func));
+
+        assert!(func.params.is_empty());
+        assert_eq!(stored_name(&func.body[0]), "xmm1_qa");
+    }
+
+    /// `mulss %xmm1, %xmm0`: the body writes XMM0, which still holds the
+    /// first argument where it is read.
+    #[test]
+    fn a_shared_slot_argument_the_body_overwrites_is_still_a_formal() {
+        let mut func = win64_function(vec![
+            entry_float("in_xmm0_da", 0, 32),
+            entry_float("in_xmm1_da", 1, 32),
+        ]);
+        func.body = vec![PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("xmm0_da".to_string()),
+            rhs: PreHirExpr::Binary {
+                op: fission_midend_prehir::PreHirBinaryOp::Mul,
+                lhs: Box::new(PreHirExpr::Var("in_xmm0_da".to_string())),
+                rhs: Box::new(PreHirExpr::Var("in_xmm1_da".to_string())),
+                ty: FLOAT,
+            },
+        }];
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+
+        assert_eq!(signature(&func), [("param_1", FLOAT), ("param_2", FLOAT)]);
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Binary { lhs, rhs, .. },
+            ..
+        } = &func.body[0]
+        else {
+            panic!("the product is gone: {:?}", func.body);
+        };
+        assert_eq!(**lhs, PreHirExpr::Var("param_1".to_string()));
+        assert_eq!(**rhs, PreHirExpr::Var("param_2".to_string()));
+    }
+
+    /// The slot is the position: a lone read of the third register names the
+    /// third parameter, as a lone read of R8 does.
+    #[test]
+    fn a_shared_slot_formal_is_numbered_by_its_slot() {
+        let mut func = win64_function(vec![entry_float("in_xmm2_qa", 2, 64)]);
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+
+        assert_eq!(signature(&func), [("param_3", DOUBLE)]);
+        assert_eq!(func.params[0].origin, Some(NirBindingOrigin::ParamIndex(2)));
+        assert_eq!(stored_name(&func.body[0]), "param_3");
+    }
+
+    /// `movd %xmm0, %eax` and `mfc1` move the bits, not the converted value.
+    #[test]
+    fn a_shared_slot_read_of_the_bits_is_a_view_of_the_formal() {
+        let mut func = win64_function(vec![entry_value("in_xmm0_da_bits", 0, 32, UINT)]);
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(signature(&func), [("param_1", FLOAT)]);
+        assert_eq!(
+            storage_view_of(&func.body[0]),
+            ("bits1", &UINT, "param_1", 0)
+        );
+        assert_eq!(stored_name(&func.body[1]), "bits1");
+
+        // The double's low word is at its end on a big-endian target.
+        let mut func = mips64_function(vec![
+            entry_float("in_f12", 0, 64),
+            entry_value("in_f12_32_bits", 0, 32, UINT),
+        ]);
+        assert!(apply_entry_param_promotion_pass(&mut func));
+        assert_eq!(signature(&func), [("param_1", DOUBLE)]);
+        assert_eq!(
+            storage_view_of(&func.body[0]),
+            ("bits1", &UINT, "param_1", 4)
+        );
+    }
+
+    /// A variadic callee finds a floating-point argument in both registers of
+    /// its slot. Where the integer side holds the slot, the float read is a
+    /// view of that formal, not a conversion of its value.
+    #[test]
+    fn a_shared_slot_the_integer_side_holds_is_read_as_storage() {
+        let mut func = win64_function(vec![entry_float("in_xmm0_qa", 0, 64)]);
+        func.params.push(integer_param(0, ULONG));
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+
+        assert_eq!(signature(&func), [("param_1", ULONG)]);
+        assert_eq!(
+            storage_view_of(&func.body[0]),
+            ("low1", &DOUBLE, "param_1", 0)
+        );
+        assert_eq!(stored_name(&func.body[1]), "low1");
+    }
+
+    /// A formal narrower than the read does not hold the value.
+    #[test]
+    fn a_read_wider_than_the_slots_formal_stays_unrecovered() {
+        let int32 = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let mut func = win64_function(vec![entry_float("in_xmm0_qa", 0, 64)]);
+        func.params.push(integer_param(0, int32.clone()));
+
+        apply_entry_param_promotion_pass(&mut func);
+
+        assert_eq!(signature(&func), [("param_1", int32)]);
+        assert_eq!(stored_name(&func.body[0]), "in_xmm0_qa");
+    }
+
+    #[test]
+    fn a_variadic_prefix_takes_no_shared_slot_formals() {
+        let mut func = win64_function(vec![
+            entry_float("in_xmm0_qa", 0, 64),
+            entry_float("in_xmm1_qa", 1, 64),
+        ]);
+        func.variadic_fixed_arity = Some(1);
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+
+        assert_eq!(signature(&func), [("param_1", DOUBLE)]);
+        assert_eq!(stored_name(&func.body[1]), "in_xmm1_qa");
+    }
+
+    /// An argument a loop stores on every iteration is read only inside it.
+    #[test]
+    fn an_entry_value_read_only_inside_a_loop_is_a_formal() {
+        for mut func in [
+            aarch64_function(vec![entry_float("in_d0", 0, 64)]),
+            win64_function(vec![entry_float("in_d0", 1, 64)]),
+        ] {
+            func.body = vec![PreHirStmt::While {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("more".to_string()),
+                body: vec![store_from("in_d0")].into(),
+            }];
+
+            assert!(apply_entry_param_promotion_pass(&mut func));
+
+            assert_eq!(func.params.len(), 1, "{:?}", func.calling_convention);
+            assert_eq!(func.params[0].ty, DOUBLE);
+        }
     }
 
     #[test]
