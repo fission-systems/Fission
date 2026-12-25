@@ -119,7 +119,9 @@ pub(super) fn decode_runtime_maps(
         );
     }
     let mut parser = PackedParser::new(payload);
-    let root = parser.parse_root()?;
+    // The two tables come from spaces, symbol heads and varnode symbols.
+    // Constructors, under the subtable symbols, are most of the image.
+    let root = parser.parse_root_without(sla_format::ELEM_SUBTABLE_SYM)?;
     if root.id != sla_format::ELEM_SLEIGH {
         bail!(
             "compiled SLEIGH root element was {}, expected sleigh",

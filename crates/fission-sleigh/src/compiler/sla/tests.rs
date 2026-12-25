@@ -1204,3 +1204,30 @@ fn packed_tree_answers_like_a_walk_of_the_root() {
         );
     }
 }
+
+#[test]
+fn parsing_without_an_id_drops_those_subtrees_and_keeps_the_rest() {
+    let start = |id: u8| packed::packed::ELEMENT_START | id;
+    let end = |id: u8| packed::packed::ELEMENT_END | id;
+    // <1> <2> <3/> </2> <3/> </1>
+    let bytes = [
+        start(1),
+        start(2),
+        start(3),
+        end(3),
+        end(2),
+        start(3),
+        end(3),
+        end(1),
+    ];
+    let ids = |root: &PackedElement| root.children().iter().map(|c| c.id).collect::<Vec<_>>();
+    let whole = PackedParser::new(&bytes).parse_root().unwrap();
+    assert_eq!(ids(&whole), [2, 3]);
+    let without = PackedParser::new(&bytes).parse_root_without(2).unwrap();
+    assert_eq!(ids(&without), [3]);
+
+    // A skipped element is still checked.
+    let mut broken = bytes;
+    broken[3] = end(2);
+    assert!(PackedParser::new(&broken).parse_root_without(2).is_err());
+}

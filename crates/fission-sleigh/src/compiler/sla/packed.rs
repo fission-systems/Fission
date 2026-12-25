@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ops::Deref;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -113,18 +112,23 @@ fn unsigned_attr_value_as_i64(value: u64) -> Option<i64> {
 /// file; one walk answers all of them. Dereferences to the root element.
 pub struct PackedTree<'a> {
     root: &'a PackedElement,
-    by_id: HashMap<u32, Vec<&'a PackedElement>>,
+    /// Indexed by element id, which the format holds in at most 12 bits.
+    by_id: Vec<Vec<&'a PackedElement>>,
 }
 
 impl<'a> PackedTree<'a> {
     pub fn new(root: &'a PackedElement) -> Self {
-        fn walk<'a>(element: &'a PackedElement, out: &mut HashMap<u32, Vec<&'a PackedElement>>) {
+        fn walk<'a>(element: &'a PackedElement, out: &mut Vec<Vec<&'a PackedElement>>) {
             for child in &element.children {
-                out.entry(child.id).or_default().push(child);
+                let id = child.id as usize;
+                if id >= out.len() {
+                    out.resize_with(id + 1, Vec::new);
+                }
+                out[id].push(child);
                 walk(child, out);
             }
         }
-        let mut by_id = HashMap::new();
+        let mut by_id = Vec::new();
         walk(root, &mut by_id);
         Self { root, by_id }
     }
@@ -132,7 +136,7 @@ impl<'a> PackedTree<'a> {
     /// The same elements, in the same (pre-order) order, as
     /// [`PackedElement::descendants_with_id`] on the root.
     pub fn descendants_with_id(&self, id: u32) -> Vec<&'a PackedElement> {
-        self.by_id.get(&id).cloned().unwrap_or_default()
+        self.by_id.get(id as usize).cloned().unwrap_or_default()
     }
 }
 
@@ -165,10 +169,16 @@ impl<'a> PackedParser<'a> {
     }
 
     pub fn parse_root(&mut self) -> Result<PackedElement> {
-        self.parse_element()
+        self.parse_element(None)
     }
 
-    fn parse_element(&mut self) -> Result<PackedElement> {
+    /// The tree without any element of id `skip` or what is under it. A
+    /// skipped element is read and checked like any other, and not kept.
+    pub fn parse_root_without(&mut self, skip: u32) -> Result<PackedElement> {
+        self.parse_element(Some(skip))
+    }
+
+    fn parse_element(&mut self, skip: Option<u32>) -> Result<PackedElement> {
         let (kind, id) = self.read_header()?;
         if kind != packed::ELEMENT_START {
             bail!(
@@ -193,7 +203,13 @@ impl<'a> PackedParser<'a> {
                 bail!("unterminated element {id}");
             };
             match kind {
-                packed::ELEMENT_START => children.push(self.parse_element()?),
+                packed::ELEMENT_START => {
+                    if skip.is_some() && skip == self.peek_element_id() {
+                        self.skip_element()?;
+                    } else {
+                        children.push(self.parse_element(skip)?);
+                    }
+                }
                 packed::ELEMENT_END => {
                     let (_, end_id) = self.read_header()?;
                     if end_id != id {
@@ -213,6 +229,53 @@ impl<'a> PackedParser<'a> {
             attrs,
             children,
         })
+    }
+
+    /// The id of the element that starts here, without consuming it.
+    fn peek_element_id(&mut self) -> Option<u32> {
+        let start = self.offset;
+        let id = self.read_header().ok().map(|(_, id)| id);
+        self.offset = start;
+        id
+    }
+
+    /// Consume the element that starts here, with the checks `parse_element`
+    /// makes and without its allocations (strings aside).
+    fn skip_element(&mut self) -> Result<()> {
+        let (kind, id) = self.read_header()?;
+        if kind != packed::ELEMENT_START {
+            bail!(
+                "expected element start, found header kind {kind:#x} at offset {}",
+                self.offset - 1
+            );
+        }
+        let mut has_child = false;
+        loop {
+            let Some(kind) = self.peek_header_kind() else {
+                bail!("unterminated element {id}");
+            };
+            match kind {
+                packed::ATTRIBUTE if !has_child => {
+                    self.read_attribute()?;
+                }
+                packed::ELEMENT_START => {
+                    has_child = true;
+                    self.skip_element()?;
+                }
+                packed::ELEMENT_END => {
+                    let (_, end_id) = self.read_header()?;
+                    if end_id != id {
+                        bail!("element end id {end_id} did not match start id {id}");
+                    }
+                    return Ok(());
+                }
+                packed::ATTRIBUTE => bail!("attribute appeared after child in element {id}"),
+                other => bail!(
+                    "unsupported packed header kind {other:#x} at offset {}",
+                    self.offset
+                ),
+            }
+        }
     }
 
     fn read_attribute(&mut self) -> Result<(u32, PackedAttrValue)> {
