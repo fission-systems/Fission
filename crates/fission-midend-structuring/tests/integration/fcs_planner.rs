@@ -11,7 +11,7 @@ use fission_midend_structuring::fcs::chart::{self, Config, Outcome};
 use fission_midend_structuring::fcs::check::check;
 use fission_midend_structuring::fcs::emit::materialize;
 use fission_midend_structuring::fcs::oracle::oracle;
-use fission_midend_structuring::fcs::planner::{MAX_DEPTH, Nodes, plan};
+use fission_midend_structuring::fcs::planner::{MAX_DEPTH, Nodes, plan, plan_within};
 use fission_midend_structuring::fcs::rules::Scope;
 
 use crate::fcs::{Rng, random_cfg_with};
@@ -27,6 +27,17 @@ fn planned(cfg: &Cfg, named: usize, runs: u64) -> (Rc<Region>, Vec<St>) {
 
 /// The same where the blocks in `empty` print nothing.
 fn planned_with(cfg: &Cfg, named: usize, empty: &[usize], runs: u64) -> (Rc<Region>, Vec<St>) {
+    accepted(cfg, named, empty, runs, plan)
+}
+
+/// What `plan` makes of the graph, accepted by the checker and run.
+fn accepted(
+    cfg: &Cfg,
+    named: usize,
+    empty: &[usize],
+    runs: u64,
+    plan: impl Fn(&Cfg, Nodes<'_>) -> Result<Rc<Region>, Decline>,
+) -> (Rc<Region>, Vec<St>) {
     let tables = tables_with_empty(cfg, empty);
     let nodes = Nodes {
         named,
@@ -373,6 +384,65 @@ fn a_cycle_entered_twice() {
     assert_looped(terms, &[], want);
 }
 
+/// Two loops that may both be left for 7 stand in a row, though the second inside
+/// the first would save its `goto`.
+#[test]
+fn loops_in_a_row_that_share_an_exit() {
+    let terms = [
+        Br(1),
+        Cond(2, 4),
+        Cond(3, 7),
+        Br(1),
+        Cond(5, 8),
+        Cond(6, 7),
+        Br(4),
+        Br(9),
+        Br(9),
+        Ret,
+    ];
+    let first = "loop(1 if!(break) 2 if!(goto 7) 3)";
+    let second = "loop(4 if!(break) 5 if!(goto 7) 6)";
+    let want = format!("0 {first} {second} 8 goto 9 L7: 7 L9: 9 return");
+    assert_looped(terms, &[], &want);
+}
+
+/// Block 1 begins a loop that holds the loops of 2 and 4 and ends with the test 6,
+/// behind which 7 returns. `last` is where the loop of 4 is left for.
+fn loops_before_a_last_test(last: usize, named: usize) -> String {
+    let terms = vec![
+        Br(1),
+        Br(2),
+        Cond(3, 4),
+        Cond(2, 6),
+        Cond(4, 5),
+        Br(last),
+        Cond(1, 7),
+        Ret,
+    ];
+    let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
+    shape(&planned(&cfg, named, 64).1)
+}
+
+/// The test moves behind the loop of 2 with the loop of 4, so a `break` leads from
+/// it to 7, which has no label.
+#[test]
+fn loops_in_a_row_before_a_return_without_a_label() {
+    let want = "0 do(1 loop(2 if!(break) 3 if!(goto 6)) do(4) while 4 5 L6: 6) while 6 7 return";
+    assert_eq!(loops_before_a_last_test(6, 7), want);
+}
+
+/// Here only one of the test and the loop of 4 can stand behind the loop of 2. If
+/// 7 has no label, it is the test, or no `break` would lead to 7.
+#[test]
+fn a_return_without_a_label_comes_before_the_loops_in_a_row() {
+    let nested = "loop(2 if(3 if(continue | break)) do(4) while 4 5 goto 1)";
+    let want = format!("0 L1: do(1 {nested} 6) while 6 7 return");
+    assert_eq!(loops_before_a_last_test(1, 7), want);
+    let first = "loop(2 if!(break) 3 if!(6 if(goto 1 | goto 7)))";
+    let row = format!("0 L1: loop(1 {first} do(4) while 4 5) L7: 7 return");
+    assert_eq!(loops_before_a_last_test(1, 8), row);
+}
+
 // ---- properties ------------------------------------------------------------
 
 /// A loop-free graph of `n` blocks, one in three decisions a `switch`, and how
@@ -528,26 +598,55 @@ fn a_long_function_does_not_exhaust_the_stack() {
     });
 }
 
+/// Whether `d` dominates `b`, by the definition: without `d`, block 0 does not
+/// reach `b`.
+fn dominates(cfg: &Cfg, d: usize, b: usize) -> bool {
+    let mut seen = vec![false; cfg.n()];
+    seen[d] = true;
+    let mut work = vec![0];
+    while let Some(x) = work.pop() {
+        if !std::mem::replace(&mut seen[x], true) {
+            work.extend(cfg.succ(x));
+        }
+    }
+    d == b || !seen[b]
+}
+
+/// The blocks of the loop of `h`: those that reach an edge back to `h` from a
+/// block it dominates, without passing `h`.
+fn cycle_of(cfg: &Cfg, h: usize) -> Vec<bool> {
+    let mut is_in = vec![false; cfg.n()];
+    is_in[h] = true;
+    let back = cfg.pred(h).iter().filter(|&&p| dominates(cfg, h, p));
+    let mut work: Vec<usize> = back.copied().collect();
+    while let Some(x) = work.pop() {
+        if !std::mem::replace(&mut is_in[x], true) {
+            work.extend(cfg.pred(x));
+        }
+    }
+    is_in
+}
+
+/// How many loops stand in some loop that they are no part of.
+fn strangers(cfg: &Cfg, r: &Region, around: &[Vec<bool>]) -> usize {
+    let Region::Loop { body, .. } = r else {
+        let inside = parts(r).into_iter().map(|r| strangers(cfg, r, around));
+        return inside.sum();
+    };
+    let h = r.entry();
+    let own = around.iter().any(|cycle| !cycle[h]);
+    let around = [around, &[cycle_of(cfg, h)]].concat();
+    usize::from(own) + strangers(cfg, body, &around)
+}
+
 /// Whether some cycle is entered at two blocks: without the edges whose target
 /// dominates their source, a cycle is left.
 fn has_a_cycle_entered_twice(cfg: &Cfg) -> bool {
-    // By the definition: without `d`, block 0 does not reach `b`.
-    let dominates = |d: usize, b: usize| {
-        let mut seen = vec![false; cfg.n()];
-        seen[d] = true;
-        let mut work = vec![0];
-        while let Some(x) = work.pop() {
-            if !std::mem::replace(&mut seen[x], true) {
-                work.extend(cfg.succ(x));
-            }
-        }
-        d == b || !seen[b]
-    };
     let mut rest: Vec<usize> = (0..cfg.n()).collect();
     loop {
         let is_entered = |&b: &usize| {
             let mut into = cfg.pred(b).iter();
-            into.any(|&p| rest.contains(&p) && !dominates(b, p))
+            into.any(|&p| rest.contains(&p) && !dominates(cfg, b, p))
         };
         let (entered, free): (Vec<usize>, Vec<usize>) = rest.iter().partition(|b| is_entered(b));
         if free.is_empty() {
@@ -560,7 +659,7 @@ fn has_a_cycle_entered_twice(cfg: &Cfg) -> bool {
 #[test]
 fn every_random_plan_with_cycles_is_accepted_and_runs_like_the_graph() {
     let mut rng = Rng(0x3C6E_F372_FE94_F82B);
-    let (mut cyclic, mut irreducible, mut jumps) = (0, 0, 0);
+    let (mut cyclic, mut irreducible, mut jumps, mut foreign) = (0, 0, 0, 0);
     let (mut forever, mut whiles, mut do_whiles) = (0, 0, 0);
     for round in 0..2_000 {
         let cfg = random_graph_with_cycles(&mut rng, 2 + round % 13);
@@ -569,6 +668,7 @@ fn every_random_plan_with_cycles_is_accepted_and_runs_like_the_graph() {
         cyclic += usize::from(!cfg.is_loop_free());
         irreducible += usize::from(has_a_cycle_entered_twice(&cfg));
         jumps += gotos(&cfg, &region).len();
+        foreign += strangers(&cfg, &region, &[]);
         for form in forms(&region) {
             match form {
                 LoopForm::Forever => forever += 1,
@@ -579,10 +679,11 @@ fn every_random_plan_with_cycles_is_accepted_and_runs_like_the_graph() {
     }
     eprintln!("{cyclic} with a cycle, {irreducible} with one entered twice, {jumps} gotos");
     eprintln!("{forever} while (1), {whiles} while, {do_whiles} do");
+    eprintln!("{foreign} in a loop they are no part of");
     assert!(cyclic > 1_000 && irreducible > 300);
     assert!(forever > 100 && whiles > 100 && do_whiles > 100);
     // As above: what the rules gave when this was written.
-    assert_eq!(jumps, 5_518);
+    assert_eq!((jumps, foreign), (5_661, 5));
 }
 
 /// What block 0 reaches of `terms`, numbered as before without the others.
@@ -752,6 +853,60 @@ fn a_long_function_of_loops_does_not_exhaust_the_stack() {
         assert_eq!(forms(&region).len(), LONG);
         assert_eq!((deepest_list(&region), gotos(&cfg, &region).len()), (1, 0));
     });
+}
+
+/// Loops of three blocks in a row, each of which may also be left for one exit
+/// that all share, in a graph of at most `n` blocks.
+fn loops_with_one_exit(n: usize) -> (Cfg, usize) {
+    let loops = (n - 2) / 3;
+    let (end, exit) = (3 * loops, 3 * loops + 1);
+    let one = |b: usize| [Cond(b + 1, b + 3), Cond(b + 2, exit), Br(b)];
+    let terms = (0..end).step_by(3).flat_map(one).chain([Ret, Ret]);
+    let cfg = Cfg::whole(terms.collect(), vec![0]).expect("admitted");
+    (cfg, loops)
+}
+
+/// The last loop is left for the exit by a `break`, the others by a `goto`.
+#[test]
+fn a_long_row_of_loops_with_one_exit_stays_flat() {
+    for n in [100, 4_096] {
+        let (cfg, loops) = loops_with_one_exit(n);
+        let (region, _) = planned(&cfg, cfg.n(), 64);
+        let (depth, jumps) = (deepest_list(&region), gotos(&cfg, &region).len());
+        eprintln!("{n} blocks, {loops} loops: depth {depth}, {jumps} gotos");
+        assert_eq!(forms(&region).len(), loops);
+        assert_eq!((depth, jumps), (2, loops - 1));
+        assert_eq!(strangers(&cfg, &region, &[]), 0);
+    }
+}
+
+/// With a limit of a few lists, small graphs reach it everywhere: in a loop, in a
+/// `switch`, and next to a node without a label.
+#[test]
+fn random_plans_keep_to_any_limit() {
+    let mut rng = Rng(0x9B05_688C_2B3E_6C1F);
+    let (mut cut, mut unnamed) = (0, 0);
+    for round in 0..3_000 {
+        let cfg = match round % 10 {
+            0 => large_graph_with_cycles(&mut rng, 60),
+            _ => random_graph_with_cycles(&mut rng, 2 + round % 13),
+        };
+        let (cfg, named) = with_leaves_last(&cfg);
+        let free = deepest_list(&planned(&cfg, named, 0).0);
+        for limit in 1..=4 {
+            let within = |cfg: &Cfg, nodes: Nodes<'_>| plan_within(cfg, nodes, limit);
+            let (region, _) = accepted(&cfg, named, &[], 8, within);
+            let targets = gotos(&cfg, &region);
+            assert!(targets.iter().all(|&to| to < named), "{limit}: {cfg:?}");
+            // A node without a label stands in its arm however deep that is.
+            let leaf = usize::from(named < cfg.n());
+            assert!(deepest_list(&region) <= limit + leaf, "{limit}: {cfg:?}");
+            cut += usize::from(free > limit + leaf);
+        }
+        unnamed += cfg.n() - named;
+    }
+    eprintln!("{cut} plans cut, {unnamed} without a label");
+    assert!(cut > 1_000 && unnamed > 1_000);
 }
 
 #[test]

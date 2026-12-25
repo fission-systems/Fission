@@ -12,8 +12,13 @@
 //! scope. The other tails stay in the loop: `if (bad) return -1;` stands where
 //! it happens.
 //!
+//! A loop in a tail is no part of the loop in front of it, and a reader would
+//! take it for one if it stood inside. So the follow is chosen to keep the fewest
+//! such loops first, and the fewest `goto`s second: loops in a row that share an
+//! exit stand in a row, and each jumps to the exit.
+//!
 //! Only the loops around `h` take something out of its text, so all of one level are
-//! decided in one walk up the dominator tree. There are at most [`MAX_DEPTH`]
+//! decided in one walk up the dominator tree. There are at most [`super::MAX_DEPTH`]
 //! such walks, since a loop nested deeper is never written as one. A walk hands
 //! the edges that leave a text from block to block, always the smaller set into
 //! the larger, so it does not read a tail again for each loop in front of it.
@@ -21,7 +26,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Graph, MAX_DEPTH, Roots, contains, spans};
+use super::{Graph, Roots, contains, spans};
 
 /// At most this many tails are tried as the follow of one loop.
 const TRIED_TAILS: usize = 8;
@@ -128,7 +133,7 @@ impl Nest {
             depth[b] = around.map_or(0, |h| depth[h]) + usize::from(is_head[b]);
             outer[b] = around.and_then(|h| nest.home[h]);
             nest.home[b] = outer[b];
-            if is_head[b] && depth[b] <= MAX_DEPTH {
+            if is_head[b] && depth[b] <= graph.max_depth {
                 nest.level[b] = depth[b];
                 nest.home[b] = Some(b);
                 heads.push(b);
@@ -148,6 +153,8 @@ impl Nest {
 #[derive(Default)]
 struct Text {
     size: usize,
+    /// How many loops stand in it.
+    loops: usize,
     edges: usize,
     /// By the rank of the target: how many edges lead there, and how many of
     /// those from inside a `switch` of the text, where no `break` can take them.
@@ -186,6 +193,7 @@ impl Text {
             self.add(to, edges, in_switch);
         }
         self.size += other.size;
+        self.loops += other.loops;
         self.unlabeled = self.unlabeled.or(other.unlabeled);
         self
     }
@@ -195,6 +203,7 @@ impl Text {
 #[derive(Clone, Copy, Default)]
 struct Summary {
     size: usize,
+    loops: usize,
     edges: usize,
     has_unlabeled: bool,
 }
@@ -204,9 +213,10 @@ struct Choice {
     moved: Vec<usize>,
 }
 
-/// What a choice costs, the most important first: the edges that need a `goto`,
-/// the blocks that stay in the loop, the rank of the follow.
-type Price = (usize, usize, Option<usize>);
+/// What a choice costs, the most important first: the loops in the tails that
+/// stay in the loop, the edges that need a `goto`, the blocks that stay in the
+/// loop, the rank of the follow.
+type Price = (usize, usize, usize, Option<usize>);
 
 /// One walk over the texts of the loops of one level.
 struct Walk<'a> {
@@ -284,6 +294,7 @@ impl<'a> Walk<'a> {
         for &b in graph.rpo.iter().rev().filter(|&&b| self.is_read[b]) {
             let mut text = below[b].take().unwrap_or_default();
             text.size += 1;
+            text.loops += usize::from(self.nest.level[b] > 0);
             for &to in graph.cfg.succ(b) {
                 text.add(graph.rank[to], 1, 0);
                 if to >= graph.named {
@@ -307,6 +318,7 @@ impl<'a> Walk<'a> {
             }
             self.summaries[b] = Summary {
                 size: text.size,
+                loops: text.loops,
                 edges: text.edges,
                 has_unlabeled: text.unlabeled.is_some(),
             };
@@ -326,22 +338,25 @@ impl<'a> Walk<'a> {
     /// The cheapest follow of the loop of `h`, whose text is `text`.
     fn choice(&self, h: usize, text: &Text) -> Choice {
         let rank = &self.graph.rank;
+        let tails = Tails::new(self, h);
         let mut options: Vec<(Price, Choice)> = Vec::new();
         let mut stays_whole = |price, follow| {
             let moved = Vec::new();
             options.push((price, Choice { follow, moved }));
         };
         if text.unlabeled.is_none() {
-            stays_whole((text.edges, text.size, None), None);
+            stays_whole((tails.loops, text.edges, text.size, None), None);
         }
         let most = text.most.last().map(|&(_, Reverse(to))| to);
         if let Some(to) = text.unlabeled.or(most) {
             let (edges, in_switch) = text.leads_to[&to];
             let jumps = text.edges - edges + in_switch;
-            stays_whole((jumps, text.size, Some(to)), Some(self.graph.rpo[to]));
+            stays_whole(
+                (tails.loops, jumps, text.size, Some(to)),
+                Some(self.graph.rpo[to]),
+            );
         }
 
-        let tails = Tails::new(self, h);
         let mut tried: Vec<usize> = (0..tails.blocks.len())
             .filter(|&t| self.may_follow(h, tails.blocks[t]))
             .collect();
@@ -369,6 +384,8 @@ struct Tails<'a> {
     walk: &'a Walk<'a>,
     /// In the order of the dominator tree's numbers.
     blocks: Vec<usize>,
+    /// How many loops stand in them.
+    loops: usize,
     /// The edges into each tail: from which other tail, if not from the loop, and
     /// whether from inside a `switch` of the text.
     into: Vec<Vec<(Option<usize>, bool)>>,
@@ -403,6 +420,7 @@ impl<'a> Tails<'a> {
         }
         Tails {
             walk,
+            loops: blocks.iter().map(|&b| walk.summaries[b].loops).sum(),
             blocks,
             into,
             leads_to,
@@ -425,10 +443,11 @@ impl<'a> Tails<'a> {
             }
         }
 
-        let (mut size, mut jumps) = (text.size, text.edges);
+        let (mut loops, mut size, mut jumps) = (self.loops, text.size, text.edges);
         let mut has_unlabeled = false;
         for &tail in &moved {
             let summary = self.walk.summaries[self.blocks[tail]];
+            loops -= summary.loops;
             size -= summary.size;
             // The edges out of a tail that lead to no other tail leave the text.
             jumps -= summary.edges - self.leads_to[tail].len();
@@ -448,7 +467,7 @@ impl<'a> Tails<'a> {
         let follow = self.blocks[follow];
         let mut moved: Vec<usize> = moved.into_iter().map(|t| self.blocks[t]).collect();
         moved.sort_unstable_by_key(|&b| rank[b]);
-        let price = (jumps, size, Some(rank[follow]));
+        let price = (loops, jumps, size, Some(rank[follow]));
         let follow = Some(follow);
         Some((price, Choice { follow, moved }))
     }

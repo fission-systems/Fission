@@ -51,6 +51,12 @@ pub struct Nodes<'a> {
 /// One certificate for `cfg`, any graph whose one entry is block 0.
 /// `Err(Decline::BadEntry)` for several entries; nothing else fails.
 pub fn plan(cfg: &Cfg, nodes: Nodes<'_>) -> Result<Rc<Region>, Decline> {
+    plan_within(cfg, nodes, MAX_DEPTH)
+}
+
+/// [`plan`] with another limit than [`MAX_DEPTH`], so that a test can reach it on
+/// a small graph.
+pub fn plan_within(cfg: &Cfg, nodes: Nodes<'_>, max_depth: usize) -> Result<Rc<Region>, Decline> {
     if cfg.entries().len() != 1 {
         return Err(Decline::BadEntry);
     }
@@ -58,7 +64,7 @@ pub fn plan(cfg: &Cfg, nodes: Nodes<'_>) -> Result<Rc<Region>, Decline> {
         (nodes.named..cfg.n()).all(|b| cfg.succ(b).is_empty() && cfg.pred(b).len() == 1),
         "a node without a label is a leaf with one way in"
     );
-    let graph = Graph::new(cfg, nodes.named);
+    let graph = Graph::new(cfg, nodes.named, max_depth);
     let loops = Loops::new(&graph);
     let shape = Shape::new(&graph, &loops);
     let mut planner = Planner {
@@ -86,6 +92,8 @@ struct Graph<'a> {
     cfg: &'a Cfg,
     /// Nodes from here on have no label.
     named: usize,
+    /// [`MAX_DEPTH`], but for tests.
+    max_depth: usize,
     /// Reverse postorder, and the position of each block in it.
     rpo: Vec<usize>,
     rank: Vec<usize>,
@@ -100,7 +108,7 @@ struct Graph<'a> {
 }
 
 impl Graph<'_> {
-    fn new(cfg: &Cfg, named: usize) -> Graph<'_> {
+    fn new(cfg: &Cfg, named: usize, max_depth: usize) -> Graph<'_> {
         let n = cfg.n();
         let lists = |of: fn(&Cfg, usize) -> &[usize]| -> Vec<Vec<usize>> {
             (0..n).map(|b| of(cfg, b).to_vec()).collect()
@@ -119,6 +127,7 @@ impl Graph<'_> {
         let mut graph = Graph {
             cfg,
             named,
+            max_depth,
             spans: spans(&rpo, &parent),
             rpo,
             rank,
@@ -236,7 +245,7 @@ impl<'a> Around<'a> {
         let innermost = self.block[from].filter(|_| !self.graph.is_switch(from));
         let loops = std::iter::successors(innermost, |&h| self.item[h]);
         let left = loops.take_while(move |&h| self.loops.follow[h] == Some(to));
-        left.take(MAX_DEPTH)
+        left.take(self.graph.max_depth)
     }
 }
 
@@ -610,7 +619,7 @@ impl Planner<'_> {
             let items = match item {
                 Item::Whole(h) if self.loops.is_head[h] => {
                     let joins = &shape.behind[h];
-                    if place.depth < MAX_DEPTH {
+                    if place.depth < self.graph.max_depth {
                         let next = joins.first().copied().or(next);
                         regions.push(Rc::new(self.repeated(h, Place { next, ..place })));
                         whole(joins)
@@ -706,7 +715,7 @@ impl Planner<'_> {
             _ => None,
         };
         let is_nested = |&s: &usize| {
-            let has_room = place.depth < MAX_DEPTH || s >= self.graph.named;
+            let has_room = place.depth < self.graph.max_depth || s >= self.graph.named;
             term.is_decision() && self.is_arm(d, s) && Some(s) != lifted && has_room
         };
         let targets = term.targets();
