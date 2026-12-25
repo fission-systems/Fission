@@ -356,7 +356,8 @@ impl<'a> PreviewBuilder<'a> {
         let passes = |block: usize, ops: std::ops::Range<usize>| {
             avoid.is_some_and(|(at, op)| at == block && ops.contains(&op))
         };
-        if from.0 == to.0 && from.1 < to.1 && !passes(from.0, from.1 + 1..to.1) {
+        let later_in_the_block = from.0 == to.0 && from.1 < to.1;
+        if later_in_the_block && !passes(from.0, from.1 + 1..to.1) {
             return true;
         }
         !passes(from.0, from.1 + 1..usize::MAX) && self.can_reach_from_exit(from.0, to, &passes)
