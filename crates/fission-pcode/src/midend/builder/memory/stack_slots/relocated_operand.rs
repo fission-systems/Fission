@@ -146,7 +146,8 @@ impl<'a> PreviewBuilder<'a> {
         }
         let (name, offset) =
             self.symbol_for_constant(address, vn.offset, self.options.pointer_size)?;
-        Some(symbol_address(name, offset))
+        self.has_declared_address(&name)
+            .then(|| symbol_address(name, offset))
     }
 
     /// [`Self::relocated_memory_operand`] read at the instruction being

@@ -32,6 +32,7 @@ mod debug_oneshot_cli;
 mod debug_provider_cli;
 mod decomp_arm_hard_float_param_cli;
 mod decomp_arm_userop_noop_cli;
+mod decomp_common_symbols_cli;
 mod decomp_layout_cli;
 mod decomp_non_executable_address_cli;
 mod decomp_request_identity_cli;

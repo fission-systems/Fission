@@ -13,6 +13,8 @@ const BASE: u64 = 0x100000;
 
 /// x86-64 register offsets.
 const RAX: u64 = 0x0;
+const RCX: u64 = 0x8;
+const RDX: u64 = 0x10;
 const RSI: u64 = 0x30;
 const RDI: u64 = 0x38;
 const FS_OFFSET: u64 = 0x110;
@@ -1153,4 +1155,96 @@ fn a_link_time_access_does_not_take_a_relocation_at_the_next_instruction() {
         rendered.contains("0x300000") || rendered.contains("3145728"),
         "{rendered}"
     );
+}
+
+/// i386 PIC reuses one temporary for every GOT slot it loads
+/// (`mov x@GOT(%ebx), %ecx; mov y@GOT(%ebx), %edx`). Following `%ecx` back
+/// through the temporary must find the load that wrote it, not the later one.
+#[test]
+fn a_reused_temporary_keeps_each_got_slot_load_apart() {
+    let mut options = sysv_options();
+    for (site, name) in [(BASE + 2, "first"), (BASE + 8, "second")] {
+        operand(
+            &mut options,
+            site,
+            name,
+            RelocationOperandKind::GotSlot,
+            0,
+            0,
+        );
+    }
+    options.global_names.insert(EXT_A, "first".to_string());
+    options.global_names.insert(EXT_B, "second".to_string());
+    let slot = uniq(0x100, 8);
+    let load = |seq, address, output| {
+        at(
+            seq,
+            address,
+            PcodeOpcode::Load,
+            Some(output),
+            vec![cst(3, 8), reg(RBX, 8)],
+        )
+    };
+    let copy = |seq, address, output| {
+        at(
+            seq,
+            address,
+            PcodeOpcode::Copy,
+            Some(output),
+            vec![slot.clone()],
+        )
+    };
+    let store = |seq, address, pointer, value| {
+        at(
+            seq,
+            address,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), pointer, value],
+        )
+    };
+    let rendered = render(
+        vec![
+            load(0, BASE, slot.clone()),
+            copy(1, BASE, reg(RCX, 8)),
+            load(2, BASE + 6, slot.clone()),
+            copy(3, BASE + 6, reg(RDX, 8)),
+            store(4, BASE + 12, reg(RCX, 8), reg(RSI, 8)),
+            store(5, BASE + 14, reg(RDX, 8), reg(RDI, 8)),
+            ret(6, BASE + 16),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("first = "), "{rendered}");
+    assert!(rendered.contains("second = "), "{rendered}");
+}
+
+/// A symbol without a declared address (an undefined `STT_OBJECT`) is not
+/// storage the output declares, so a store to its name would be removed as a
+/// write to an unread local. The store goes through its address instead.
+#[test]
+fn a_store_to_an_undeclared_symbol_is_kept() {
+    let mut options = sysv_options();
+    operand(
+        &mut options,
+        BASE + 2,
+        "nowhere",
+        RelocationOperandKind::Absolute,
+        0,
+        0x300000,
+    );
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 8), cst(0x300000, 8), reg(RSI, 8)],
+            ),
+            ret(1, BASE + 6),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("= param_2;"), "{rendered}");
 }

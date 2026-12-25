@@ -179,6 +179,9 @@ impl<'a> PreviewBuilder<'a> {
                 self.symbol_for_constant(op.address, address.value, ptr.size)
             && !self.is_slot_or_code(address.value)
         {
+            if !self.has_declared_address(&name) {
+                return None;
+            }
             let size = self.symbol_size(address.value.wrapping_sub(offset as u64));
             return Some(RelocatedAccess {
                 name,
@@ -186,14 +189,15 @@ impl<'a> PreviewBuilder<'a> {
             });
         }
         let name = sanitize_c_identifier(self.relocation_in_instruction(op.address)?);
+        // Without a declared address (a TLS symbol, an undefined
+        // `STT_OBJECT`) the name is not storage presentation declares, so a
+        // store to it would be dropped as a write to an unread local. Keep the
+        // address instead.
+        if !self.has_declared_address(&name) {
+            return None;
+        }
         let mut place = self.place_in_symbol(&name, address.value);
         if address.thread_relative {
-            // A TLS symbol is not in the symbol table presentation declares
-            // storage from, so a store to its name would be dropped as a
-            // write to an unread local. Keep the address instead.
-            if self.global_name_addresses(&name).is_empty() {
-                return None;
-            }
             // A slot is never addressed from a thread or segment base. The
             // offset of an unapplied relocation is not in the bytes.
             place = place.or(Some(SymbolPlace {
@@ -202,6 +206,11 @@ impl<'a> PreviewBuilder<'a> {
             }));
         }
         Some(RelocatedAccess { name, place })
+    }
+
+    /// Whether the output declares storage for `name`.
+    pub(super) fn has_declared_address(&self, name: &str) -> bool {
+        !self.global_name_addresses(name).is_empty()
     }
 
     /// The addresses of the global symbols spelled `name`.
@@ -405,6 +414,18 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         budget: usize,
     ) -> Option<ResolvedGlobalPointer> {
+        self.resolve_relocated_pointer_at(ptr, budget, self.current_lowering_site)
+    }
+
+    /// Definitions are read at their use sites: a temporary that each GOT slot
+    /// load reuses (i386 PIC) holds the slot of the load before the use, not
+    /// of the last one.
+    fn resolve_relocated_pointer_at(
+        &self,
+        ptr: &Varnode,
+        budget: usize,
+        use_site: Option<LoweringSite>,
+    ) -> Option<ResolvedGlobalPointer> {
         if budget == 0 {
             return None;
         }
@@ -421,26 +442,29 @@ impl<'a> PreviewBuilder<'a> {
                 global_size: self.options.global_sizes.get(&ptr.offset).copied(),
             });
         }
-        let (site, op) = self.lookup_def_site(ptr)?;
+        let (site, op) = self.lookup_def_site_at(ptr, use_site)?;
+        let input = |index: usize| {
+            self.resolve_relocated_pointer_at(op.inputs.get(index)?, budget - 1, Some(site))
+        };
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)
+                input(0)
             }
             PcodeOpcode::Load => self.resolve_relocated_load_pointer(op, budget - 1, Some(site)),
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
-                let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
+                let mut base = input(0)?;
                 let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_add(delta)?;
                 Some(base)
             }
             PcodeOpcode::IntSub => {
-                let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
+                let mut base = input(0)?;
                 let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_sub(delta)?;
                 Some(base)
             }
             PcodeOpcode::PtrAdd => {
-                let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
+                let mut base = input(0)?;
                 let index = signed_const_displacement(op.inputs.get(1)?)?;
                 let scale = const_offset(op.inputs.get(2)?)?;
                 let delta = index.checked_mul(scale)?;
@@ -448,7 +472,7 @@ impl<'a> PreviewBuilder<'a> {
                 Some(base)
             }
             _ => {
-                let addr = self.resolve_global_address(ptr, budget)?;
+                let addr = self.resolve_global_address_at(ptr, budget, use_site)?;
                 let (&base_addr, name) = self
                     .options
                     .global_names
@@ -496,7 +520,7 @@ impl<'a> PreviewBuilder<'a> {
                 global_size: None,
             });
         }
-        let literal_addr = self.resolve_global_address(op.inputs.get(1)?, budget)?;
+        let literal_addr = self.resolve_global_address_at(op.inputs.get(1)?, budget, use_site)?;
         if let Some(name) = self
             .options
             .relocation_names
