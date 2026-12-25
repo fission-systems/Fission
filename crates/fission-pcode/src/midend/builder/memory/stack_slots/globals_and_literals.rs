@@ -115,7 +115,8 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// What a `Load` that reads a relocated symbol itself yields: the value at
-    /// that place in it (`return ext_g;`), not the symbol's address.
+    /// that place in it (`return ext_g;`), not the symbol's address. It stays
+    /// a memory read, so a later store to the symbol does not move past it.
     pub(in crate::midend::builder) fn relocated_symbol_read(
         &self,
         op: &PcodeOp,
@@ -123,11 +124,18 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<PreHirExpr> {
         let access =
             self.relocation_for_access(op, op.inputs.get(1)?, self.current_lowering_site)?;
-        match self.symbol_lvalue(access.name, access.place?, ty) {
-            PreHirLValue::Var(name) => Some(PreHirExpr::Var(name)),
-            PreHirLValue::Deref { ptr, ty } => Some(PreHirExpr::Load { ptr, ty }),
-            PreHirLValue::Index { .. } | PreHirLValue::FieldAccess { .. } => None,
+        let offset = access.place?.offset;
+        let mut ptr = PreHirExpr::AddressOfGlobal(access.name);
+        if offset != 0 {
+            ptr = PreHirExpr::PtrOffset {
+                base: Box::new(ptr),
+                offset,
+            };
         }
+        Some(PreHirExpr::Load {
+            ptr: Box::new(ptr),
+            ty,
+        })
     }
 
     /// The symbol a relocation names as the location the `Load` or `Store`

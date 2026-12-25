@@ -583,3 +583,83 @@ fn a_load_from_an_import_slot_yields_the_symbols_address() {
     .expect("preview render should succeed");
     assert!(rendered.contains("return &ext_g;"), "{rendered}");
 }
+
+/// `old = x; x = v; return old;` (`lui a5; ld a1; sd a0; mv a0,a1`). Spelled as
+/// a plain variable, the value read was replaced by the stored one and the
+/// store then deleted. The order of the read and the write is not checked here:
+/// materialization does not yet count a `Store` as a write to a global.
+#[test]
+fn a_load_followed_by_a_store_to_the_symbol_keeps_the_store() {
+    let mut options = preview_options_for(CallingConvention::RiscV64);
+    relocate(&mut options, BASE + 4, "ext_g");
+    relocate(&mut options, BASE + 8, "ext_g");
+    global(&mut options, 0x200010, "ext_g", 8);
+    let a0 = reg(0x2050, 8);
+    let a1 = reg(0x2058, 8);
+    let a5 = reg(0x2078, 8);
+    let low = uniq(0x100, 8);
+    let load_pointer = uniq(0x108, 8);
+    let store_pointer = uniq(0x110, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(a5.clone()),
+                vec![cst(0x200000, 8)],
+            ),
+            at(
+                1,
+                BASE + 4,
+                PcodeOpcode::Copy,
+                Some(low.clone()),
+                vec![cst(0x10, 8)],
+            ),
+            at(
+                2,
+                BASE + 4,
+                PcodeOpcode::IntAdd,
+                Some(load_pointer.clone()),
+                vec![a5.clone(), low.clone()],
+            ),
+            at(
+                3,
+                BASE + 4,
+                PcodeOpcode::Load,
+                Some(a1.clone()),
+                vec![cst(3, 8), load_pointer],
+            ),
+            at(
+                4,
+                BASE + 8,
+                PcodeOpcode::IntAdd,
+                Some(store_pointer.clone()),
+                vec![a5, low],
+            ),
+            at(
+                5,
+                BASE + 8,
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 8), store_pointer, a0.clone()],
+            ),
+            at(6, BASE + 12, PcodeOpcode::Copy, Some(a0), vec![a1]),
+            at(7, BASE + 16, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("ext_g = param_1;"), "{rendered}");
+    assert!(!rendered.contains("return param_1;"), "{rendered}");
+}
+
+/// An undefined symbol has no size, but a mapped location above it is not part
+/// of it: a GOT slot the loader did not record keeps yielding the address.
+#[test]
+fn a_mapped_slot_is_not_an_offset_into_an_unsized_symbol() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    options.global_names.insert(0x1000, "ext_s".to_string());
+    options.sections = vec![(0x300000, 0x300100)];
+    let rendered = relocated_load(&mut options, 0x300000, "ext_s");
+    assert!(rendered.contains("return &ext_s;"), "{rendered}");
+}

@@ -120,28 +120,38 @@ Comparable coverage:
   accesses through a register-based link-time base (i386 GOT in `ebx`, MIPS and
   RISC-V `gp`, PowerPC `r2`/`r13`), which need a relocation kind from the
   loader.
+- Not covered: the order of a global read and a later `Store` to it.
+  Materialization does not count a `Store` as a write to a global, so
+  `old = x; x = v; return old;` can print `x = v; return x;`. A linked AArch64
+  image without relocations already prints this; a relocated RISC-V load now
+  reaches the same path.
+- Not covered: undefined symbols sit 8 bytes apart in a loaded relocatable
+  object, so an indexed access to `symbol + 8` that no longer takes the
+  relocation's name can print the next symbol's name.
 - Not covered: TLS variables print as thread-pointer offsets. Naming them needs
   the loader to carry `STT_TLS` symbols as storage, and in a relocatable object
   the unapplied TPOFF field leaves the offset at 0.
 
 ## 5. Validation Matrix
 
-- [ ] Targeted invariant test:
+- [x] Targeted invariant test:
   - Command: `cargo nextest run -p fission-pcode relocation_attribution`
-  - Expected signal: fails before the change, passes after.
-- [ ] Crate-level gate:
-  - Command: `cargo nextest run -p fission-pcode`
-  - Expected signal: no new failure.
+  - Result: passes; each test fails without the condition it covers.
+- [x] Crate-level gate:
+  - Command: `cargo nextest run -p fission-pcode -p fission-cspec`
+  - Result: 2220 passed, 3 skipped.
 - [ ] Focused row:
   - Command: ground-truth verify of the `--emit-relocs` link and its control.
-  - Expected: the two links agree.
-- [ ] Smoke sample:
-  - Command: `decomp --all` on relocatable objects (x86-64, AArch64, RISC-V 64)
-    before and after; every difference is read.
-  - Expected no-regression signal: only differences the rule predicts.
-- [ ] Optional related checks:
+  - Result: the two links agree for every function but RISC-V `bump` (the
+    order defect above).
+- [x] Smoke sample:
+  - Command: `decomp --all` on 59 relocatable objects (zstd, mimalloc, five
+    kernel modules) before and after.
+  - Result: 362 of 3221 functions differ, the same 940 decode errors. The
+    differences were classified by script and sampled by hand, not each read.
+- [x] Optional related checks:
   - Command: `scripts/ci/verify_gate.py run` and `check` against the base.
-  - Expected: no new `diverged`.
+  - Result: no per-function change across 912 tier results.
 
 ## 6. AI Review / Prompt Firewall
 
