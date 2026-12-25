@@ -295,6 +295,32 @@ fn integer_operand_of_cast<'e>(
     None
 }
 
+/// The operand of `(uN)x` where `x` already is an `N`-bit integer: the view an
+/// integer operator states of its operand (`(ulonglong)*p / 4`), not a
+/// conversion. A load that only float operations consume is typed `Float`, so
+/// this does not take a conversion from floating point for a view.
+fn unsigned_view_operand<'e>(
+    expr: &'e PreHirExpr,
+    types: &HashMap<&str, &NirType>,
+) -> Option<&'e PreHirExpr> {
+    let PreHirExpr::Cast {
+        ty: NirType::Int {
+            bits,
+            signed: false,
+        },
+        expr: inner,
+    } = expr
+    else {
+        return None;
+    };
+    let of = match inner.as_ref() {
+        PreHirExpr::Var(name) => types.get(name.as_str()).copied(),
+        PreHirExpr::Load { ty, .. } | PreHirExpr::Index { elem_ty: ty, .. } => Some(ty),
+        _ => None,
+    };
+    matches!(of, Some(NirType::Int { bits: of, .. }) if of == bits).then_some(inner)
+}
+
 impl Scan<'_> {
     fn note_value(&mut self, name: &str, reading: Reading) {
         match self.values.get_mut(name) {
@@ -537,8 +563,17 @@ impl Scan<'_> {
                     _ if matches!(ty, NirType::Float { .. }) => Some(Reading::FloatOrUnknown),
                     _ => Some(Reading::Integer),
                 };
-                self.walk(lhs, operands);
-                self.walk(rhs, operands);
+                // Unsigned division, and its shift and mask forms, state
+                // their signedness by a view of each operand.
+                let states_views = matches!(op, Op::Div | Op::Mod | Op::Shr | Op::And);
+                for operand in [lhs, rhs] {
+                    match unsigned_view_operand(operand, &self.types) {
+                        Some(viewed) if states_views => {
+                            self.walk(viewed, Some(Reading::Integer));
+                        }
+                        _ => self.walk(operand, operands),
+                    }
+                }
             }
             PreHirExpr::Select {
                 cond,
@@ -891,6 +926,62 @@ mod tests {
         assert_eq!(viewed.restrict("p", float_pointer()), word_pointer());
         assert_eq!(viewed.restrict("v", SINGLE), WORD);
         assert_eq!(viewed.restrict("q", float_pointer()), float_pointer());
+    }
+
+    /// An unsigned division, shift or mask states its view of an operand with a
+    /// cast of the same width. That is not a conversion, so the memory behind
+    /// the operand stays integer, through a load or through a variable.
+    #[test]
+    fn an_unsigned_view_under_an_integer_operator_keeps_the_integer_element() {
+        let view = |inner: PreHirExpr| PreHirExpr::Cast {
+            ty: WORD,
+            expr: Box::new(inner),
+        };
+        let operator = |op, inner: PreHirExpr| PreHirExpr::Binary {
+            op,
+            lhs: Box::new(view(inner)),
+            rhs: Box::new(PreHirExpr::Const(4, WORD)),
+            ty: WORD,
+        };
+        use PreHirBinaryOp as Op;
+        for op in [Op::Div, Op::Mod, Op::Shr, Op::And] {
+            let direct = function(
+                vec![],
+                vec![
+                    PreHirStmt::Return(Some(operator(op, load("p", WORD))), Default::default()),
+                    store("p", var("x")),
+                ],
+            );
+            let through_a_variable = function(
+                vec![binding("v", WORD)],
+                vec![
+                    assign("v", load("p", WORD)),
+                    store("p", var("x")),
+                    PreHirStmt::Return(Some(operator(op, var("v"))), Default::default()),
+                ],
+            );
+            for func in [direct, through_a_variable] {
+                let viewed = integer_viewed_memory(&func);
+                assert_eq!(
+                    viewed.restrict("p", float_pointer()),
+                    word_pointer(),
+                    "{op:?} {:?}",
+                    func.body
+                );
+            }
+        }
+        // A conversion from a float load still is one.
+        let converted = function(
+            vec![],
+            vec![PreHirStmt::Return(
+                Some(operator(Op::Div, load("p", SINGLE))),
+                Default::default(),
+            )],
+        );
+        assert_eq!(
+            integer_viewed_memory(&converted).restrict("p", float_pointer()),
+            float_pointer()
+        );
     }
 
     /// A value loaded from `p` that is read as a float, or moved on into float
