@@ -10,7 +10,7 @@ Template: `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`.
   functions each compute a value around one `lock`ed update, `xchg`, `crc32`,
   `pshufb`, `dmb`, `prfm`, `yield`, `tbl` or `uqsub`; the assembly functions
   are the same shapes without compiler help.
-- Command: `fission_cli decomp --all <object>`, CLI built from `df8ba9b00`
+- Command: `fission_cli decomp --all <object>`, CLI built from `e3b5641da`
   (origin/main before this change).
 - Corpus row or benchmark command: none (FreshBench: not measured, no M2 corpus
   frozen yet).
@@ -84,6 +84,14 @@ That guard relied on the operation counting as a call, so it names Ordered
 operations: without it a barrier, `UNLOCK` or cache write in the block was
 dropped from the output.
 
+Scalar SSA emission does not read the classes: every `CALLOTHER`, ordered ones
+included, stays a barrier to admission (a storage live across one, or a return
+register merged with what one "returns", stays off the plan). The classes
+answer what call and return recovery need. Admitting storages across an ordered
+operation is a separate change of how a function prints, and it printed loops
+worse (section 5). A Value operation is a `ValueUserOp`, which emission treats
+as arithmetic, as it already treated Fission's own value operations.
+
 ISA-agnostic check (ADR 0009):
 
 - [x] Production condition is not gated on one calling convention or ISA.
@@ -141,20 +149,55 @@ Result on the probes (same objects, CLI built with this change):
 | AArch64 asm `dmb`, `prfm`, `yield`, `ldaxr`/`stlxr` after the sum | `void` | `return a1 + a2;` (the sum is computed before the loop) |
 | AArch64 asm arguments, `dmb`, `bl` | `sink()` | `sink(5, 7)` |
 
-Every other line of the probes' output is unchanged, apart from the types that
-follow from the recovered values.
+Every other line of these four objects' output is unchanged, apart from the
+temporaries and types that follow from the recovered values.
 
-Readability regression, not fixed here. A function with an Ordered operation is
-now admitted to scalar SSA emission as a call-free one is, and some such shapes
-read worse than on base: a loop around `rdtsc`, `clflush` or `dmb`, and AArch64
-`ldxr`/`stxr` loops, gain temporaries and zero-extension chains, split a 64-bit
-induction variable or pointer parameter into 32-bit halves, and lose the
-pointer type (`unsigned long long a1` for `int * a1`). Review measured that
-disabling the Ordered class restores base output on five such shapes, and that
-restoring the barrier in `ssa_op_is_call_barrier` alone restores the pointer
-type for the compare-exchange loop only. The outputs read as equivalent; that
-is not measured. The barrier is not restored, because an Ordered operation does
-keep the registers. The cause in SSA emission is not identified.
+### Emission path
+
+As first written, this change also let scalar SSA emission admit registers
+across an Ordered operation, since the operation keeps them. Loops around
+`rdtsc`, `clflush` and `dmb`, and AArch64 `ldxr`/`stxr` loops, then read worse
+than on `e3b5641da`: temporaries and zero-extension chains, a 64-bit induction
+variable or pointer parameter split into 32-bit halves, `unsigned long long a1`
+for `int * a1`. Admission (`ssa_op_is_call_barrier` and
+`values_crossing_barriers`) therefore counts every `CALLOTHER` again, as on
+`e3b5641da`; only call and return recovery read the classes.
+
+Measured on 24 loop functions (11 x86-64, 13 AArch64), each built by gcc and
+clang at -O1 and -O2, 96 instances. Every printed function is compiled and run
+against its C source on 600 random inputs, with user operations as
+single-threaded stubs.
+
+| CLI | Instances that behave like the source |
+|---|---|
+| `e3b5641da` | 81 of 96 |
+| This change, admission also reading the classes | 95 of 96 |
+| This change | 91 of 96 |
+
+The 81 includes one accidental pass (`clflush_sum` at gcc -O1 prints a third
+parameter whose register happens to hold the sum). Every instance this change
+prints wrong is also wrong on `e3b5641da`. Keeping the barrier gives up four
+instances that admission printed correctly: a nested `ldxr`/`stxr` loop that
+loses its sum (AArch64 gcc -O1), and three unrolled x86-64 clang -O2 loops that
+read an uninitialised remainder index or counter. Those are defects of the
+legacy path, which `e3b5641da` takes for the same functions.
+
+Where the loop probes still print differently from `e3b5641da`:
+
+- Wrong there, right now: AArch64 gcc `atomic_add` and `atomic_add64` (printed
+  `void`), `loop_dmb` and -O2 `sum_counted` (lost sum), x86-64 gcc `loop_lock`
+  (lost sum) and `clflush_sum` (lost sum), x86-64 clang -O2 `crc_loop` (crash).
+- The early `return;` in `cas` is now `return 0;`.
+- AArch64 `lock_take`, `void` in the source, now returns its pointer, which
+  `x0` still holds.
+- Worse: loops around `crc32`, a Value operation and so ordinary arithmetic to
+  emission, print longer on clang. At -O1, x86-64 splits the 32-bit checksum
+  into halves (17 to 22 lines) and AArch64 gains a `bool` snapshot and copies
+  (19 to 28). The x86-64 -O2 loop, which crashes on `e3b5641da`, is now correct
+  and much harder to read. SSA emission does the same to call-free code on
+  `e3b5641da` (the x86-64 loop with `xor` in place of `crc32` splits the same
+  halves), so the weakness is in emission and is not fixed here. Keeping Value
+  operations off the path as well would bring back the -O2 crash.
 
 Still wrong, by design or outside this change:
 
