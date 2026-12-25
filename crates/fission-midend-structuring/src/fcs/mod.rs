@@ -14,6 +14,8 @@
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
 //! - `bound`: what a full chart must spend, known before it is filled;
+//! - [`planner`]: one pass over the dominator tree, for loop-free graphs of any
+//!   size; only tests call it;
 //! - [`seed`]: the certificate with every edge a `goto`, for any graph;
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
@@ -35,6 +37,7 @@ pub mod dispatch;
 pub mod emit;
 pub mod host;
 pub mod oracle;
+pub mod planner;
 pub mod rules;
 pub mod seed;
 mod survivors;

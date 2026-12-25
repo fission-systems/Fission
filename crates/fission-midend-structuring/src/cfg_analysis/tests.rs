@@ -332,3 +332,17 @@ fn follow_blocks_of_another_cfg_are_not_the_kept_ones() {
     assert_eq!(&follow[..], &expected[..]);
     assert_ne!(follow.len(), kept.len());
 }
+
+/// `0 -> 1 -> 0`, and an unreachable `2 -> 1`. Block 0 has a predecessor, so
+/// `compute` takes block 2 for the only root.
+#[test]
+fn from_entry_ignores_other_roots() {
+    let successors = vec![vec![1], vec![0], vec![1]];
+    let predecessors = build_predecessor_index_map(&successors);
+    let tree = ImmDomTree::from_entry(0, &successors, &predecessors);
+    let idoms = [0, 1, 2].map(|b| tree.immediate_dominator(b));
+    assert_eq!(idoms, [None, Some(0), None]);
+
+    let all_roots = ImmDomTree::compute(&successors, &predecessors);
+    assert_eq!(all_roots.immediate_dominator(1), Some(2));
+}
