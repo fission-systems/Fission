@@ -73,6 +73,7 @@ jobs:
             --rev "$rev" --root "$RUNNER_TEMP/windbg" fission-provider-windbg
           export FISSION_WINDBG_PROVIDER="$RUNNER_TEMP/windbg/bin/fission-provider-windbg.exe"
           test -x "$FISSION_WINDBG_PROVIDER"
+          export FISSION_REQUIRE_WINDBG_PROVIDER=1
           cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'

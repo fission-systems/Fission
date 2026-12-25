@@ -784,6 +784,11 @@ fn windows_native_launch_reads_registers_of_the_thread_it_stopped() {
 #[test]
 fn windows_native_windbg_provider_session() {
     let Ok(provider) = std::env::var("FISSION_WINDBG_PROVIDER") else {
+        // Where CI installs the provider, a missing one must not pass.
+        assert!(
+            std::env::var_os("FISSION_REQUIRE_WINDBG_PROVIDER").is_none(),
+            "FISSION_WINDBG_PROVIDER does not name the WinDbg provider"
+        );
         eprintln!("skipped: FISSION_WINDBG_PROVIDER does not name the WinDbg provider");
         return;
     };
@@ -794,6 +799,8 @@ fn windows_native_windbg_provider_session() {
         "exec": { "path": provider },
         "namespaces": [{ "name": "debug", "version": 1 }],
         "permissions": { "env": ["SystemRoot", "TEMP", "TMP"] },
+        // Above the provider's own waits: killing it would end the target.
+        "limits": { "request_timeout_ms": 40_000 },
     });
     let manifest = scratch_file("windbg.json", manifest.to_string().as_bytes());
     // Outlives the session, so that "still running" means it was released.
@@ -826,10 +833,12 @@ fn windows_native_windbg_provider_session() {
         assert_eq!(result["status"], "ok", "{report:#}");
     }
     assert_eq!(report["backend"], "provider");
-    assert_eq!(
-        report["provenance"]["providers"][0]["provider"], "windbg",
-        "{report:#}"
-    );
+    let provenance = &report["provenance"]["providers"][0];
+    assert_eq!(provenance["provider"], "windbg", "{report:#}");
+    // From the provider's own answers, not from the manifest.
+    let version = provenance["version"].as_str().unwrap_or_default();
+    assert!(!version.is_empty(), "{report:#}");
+    assert!(results[0]["pc"].is_string(), "{report:#}");
     assert!(alive, "the session ended the target: {report:#}");
 }
 

@@ -760,9 +760,16 @@ Windows), or the path of a manifest (a value with `/` or `\`, or ending in
   "protocol": [1],
   "exec": { "path": "C:\\tools\\fission-provider-windbg.exe" },
   "namespaces": [{ "name": "debug", "version": 1 }],
-  "permissions": { "env": ["SystemRoot", "TEMP", "TMP"] }
+  "permissions": { "env": ["SystemRoot", "TEMP", "TMP"] },
+  "limits": { "request_timeout_ms": 40000 }
 }
 ```
+
+Set `limits.request_timeout_ms` above the longest wait the provider makes on its
+own. A request that runs past it is cancelled, and a provider that does not
+answer the cancel is killed. **Killing a debugger can end the process it is
+debugging** (Windows does). The default is 10 seconds; the WinDbg provider waits
+up to 30 seconds in `attach`, `step` and `detach`, hence 40 above.
 
 The provider is not sandboxed: its environment is cleared except for the names
 in `permissions.env`, and network, filesystem and child processes are reported
@@ -773,7 +780,8 @@ A provider session lasts one invocation, so only `capabilities` and `session`
 (scripted or `--interactive`) accept `--provider`. `--provider-target` is a
 JSON object with a string `kind`; the provider defines the rest. Nothing is
 launched, so a binary path, `--attach`, `--arg`, `--stdin` and `--rhai` are
-refused. The session detaches when it ends.
+refused. The session detaches when it ends, and fails when the provider cannot
+release the target.
 
 The report has `"backend": "provider"`, `provenance.providers` (id, version,
 digest, whether it was pinned, confinement and dropped notifications),
