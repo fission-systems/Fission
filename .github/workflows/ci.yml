@@ -285,7 +285,7 @@ jobs:
       exclude_crates: "fission-signatures"
 
   # Clippy for the code only a Windows build compiles (`#[cfg(windows)]`: the
-  # Win32 debugger in fission-dynamic and the like). The Linux lint job never
+  # Win32 debugger in fission-debug-native and the like). The Linux lint job never
   # sees it, so `undocumented_unsafe_blocks` and `-D warnings` did not apply
   # there. Packages are those with `cfg(windows)` sources; the CLI's default
   # features switch the Win32 debugger on for the others.
@@ -318,7 +318,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy --locked --all-targets \
-            -p fission-dynamic -p fission-cli -p fission-util -p fission-core -p fission-decompiler \
+            -p fission-debug-native -p fission-dynamic -p fission-cli -p fission-util -p fission-core \
+            -p fission-decompiler \
             -p fission-mcp \
             -- -D warnings -A clippy::style -A clippy::complexity
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
@@ -471,7 +472,7 @@ jobs:
     uses: ./.github/workflows/reusable-run-tests.yml
     with:
       os: ubuntu-latest
-      crates: "fission-dynamic,fission-cli"
+      crates: "fission-dynamic,fission-debug-native,fission-cli"
       features: "fission-dynamic/interactive_runtime,fission-cli/debugger"
       profile: debug
       evidence_name: linux-debugger

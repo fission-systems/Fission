@@ -6,10 +6,12 @@
 //! an index computed as `count - 1` with `count` zero. Every rule here works on
 //! byte offsets with checked arithmetic instead, and is compiled on every host
 //! so that its tests run where the Windows debugger cannot.
+//!
+//! Shared with `fission-debug-native`; not a stable API.
 
 /// What a PE image's headers say, by byte offset into the image.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PeHeaders {
+pub struct PeHeaders {
     /// Offset of the `PE\0\0` signature (`e_lfanew`).
     pub nt_offset: usize,
     pub number_of_sections: u16,
@@ -29,7 +31,7 @@ pub(crate) struct PeHeaders {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PeSectionHeaderInfo {
+pub struct PeSectionHeaderInfo {
     pub name: String,
     pub virtual_size: u32,
     pub virtual_address: u32,
@@ -39,7 +41,7 @@ pub(crate) struct PeSectionHeaderInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AppendedImportSectionLayout {
+pub struct AppendedImportSectionLayout {
     pub new_section_header_offset: usize,
     pub number_of_sections_offset: usize,
     pub size_of_image_offset: usize,
@@ -58,18 +60,18 @@ const IMPORT_DESCRIPTOR_SIZE: usize = 20;
 const DATA_DIRECTORY_IMPORT: usize = 1;
 const DATA_DIRECTORY_IAT: usize = 12;
 
-pub(crate) fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+pub fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
     let end = offset.checked_add(2)?;
     Some(u16::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
 
-pub(crate) fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+pub fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     Some(u32::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
 
 #[cfg(test)]
-pub(crate) fn read_u64(bytes: &[u8], offset: usize) -> Option<u64> {
+pub fn read_u64(bytes: &[u8], offset: usize) -> Option<u64> {
     let end = offset.checked_add(8)?;
     Some(u64::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
 }
@@ -97,7 +99,7 @@ fn write_u32(bytes: &mut [u8], offset: usize, value: u32) -> Result<(), String> 
 ///
 /// A read that came back short is an error, not a shorter table: the old code
 /// built a slice of `count` words over whatever had been read.
-pub(crate) fn u32_table(bytes: &[u8], count: usize) -> Result<Vec<u32>, String> {
+pub fn u32_table(bytes: &[u8], count: usize) -> Result<Vec<u32>, String> {
     let needed = count
         .checked_mul(4)
         .ok_or_else(|| format!("a table of {count} words is too large"))?;
@@ -111,7 +113,7 @@ pub(crate) fn u32_table(bytes: &[u8], count: usize) -> Result<Vec<u32>, String> 
 }
 
 /// `count` little-endian 16-bit words from the start of `bytes`.
-pub(crate) fn u16_table(bytes: &[u8], count: usize) -> Result<Vec<u16>, String> {
+pub fn u16_table(bytes: &[u8], count: usize) -> Result<Vec<u16>, String> {
     let needed = count
         .checked_mul(2)
         .ok_or_else(|| format!("a table of {count} halfwords is too large"))?;
@@ -127,12 +129,12 @@ pub(crate) fn u16_table(bytes: &[u8], count: usize) -> Result<Vec<u16>, String> 
 /// The most entries an export table is read with. The largest system DLLs
 /// export a few thousand functions; a count far beyond that is a corrupt or
 /// hostile header, and taking it at its word allocates gigabytes.
-pub(crate) const MAX_EXPORT_ENTRIES: u32 = 1 << 20;
+pub const MAX_EXPORT_ENTRIES: u32 = 1 << 20;
 
 /// One export: its ordinal, its RVA, and the index into the name tables of the
 /// name it is exported under, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExportSlot {
+pub struct ExportSlot {
     pub ordinal: u32,
     pub rva: u32,
     pub name_index: Option<usize>,
@@ -141,7 +143,7 @@ pub(crate) struct ExportSlot {
 /// Join the three export tables: function RVAs, and the parallel name and
 /// name-ordinal tables. An empty function slot (RVA 0) is no export; a name
 /// whose ordinal points past the function table names nothing.
-pub(crate) fn export_slots(
+pub fn export_slots(
     ordinal_base: u32,
     function_rvas: &[u32],
     name_ordinals: &[u16],
@@ -167,7 +169,7 @@ pub(crate) fn export_slots(
 impl PeHeaders {
     /// Parse the headers at the start of `bytes`, which must hold at least the
     /// DOS header, the NT headers and the section table.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if read_u16(bytes, 0) != Some(0x5a4d) {
             return Err("no MZ signature".to_string());
         }
@@ -220,7 +222,7 @@ impl PeHeaders {
     }
 
     /// Offset of section header `index`.
-    pub(crate) fn section_offset(&self, index: usize) -> Result<usize, String> {
+    pub fn section_offset(&self, index: usize) -> Result<usize, String> {
         index
             .checked_mul(SECTION_HEADER_SIZE)
             .and_then(|offset| offset.checked_add(self.section_table_offset))
@@ -235,7 +237,7 @@ impl PeHeaders {
         Some(first + index * 8)
     }
 
-    pub(crate) fn parse_sections(&self, bytes: &[u8]) -> Result<Vec<PeSectionHeaderInfo>, String> {
+    pub fn parse_sections(&self, bytes: &[u8]) -> Result<Vec<PeSectionHeaderInfo>, String> {
         let mut out = Vec::with_capacity(self.number_of_sections as usize);
         for index in 0..self.number_of_sections as usize {
             let at = self.section_offset(index)?;
@@ -266,7 +268,7 @@ impl PeHeaders {
 
 /// One import to put into a rebuilt import table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImportSpec {
+pub struct ImportSpec {
     pub module: String,
     /// Imported by name, or by `ordinal` when `None`.
     pub function: Option<String>,
@@ -293,14 +295,11 @@ fn align_up(value: u64, alignment: u64) -> Option<u64> {
 /// Test-only: the debugger calls `append_import_section_with_layout`, which
 /// also returns the layout it wrote.
 #[cfg(test)]
-pub(crate) fn append_import_section(
-    image: &mut Vec<u8>,
-    imports: &[ImportSpec],
-) -> Result<(), String> {
+pub fn append_import_section(image: &mut Vec<u8>, imports: &[ImportSpec]) -> Result<(), String> {
     append_import_section_with_layout(image, imports).map(|_| ())
 }
 
-pub(crate) fn append_import_section_with_layout(
+pub fn append_import_section_with_layout(
     image: &mut Vec<u8>,
     imports: &[ImportSpec],
 ) -> Result<AppendedImportSectionLayout, String> {
@@ -437,7 +436,7 @@ pub(crate) fn append_import_section_with_layout(
 
 /// One record of a thread's SEH chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SehLink {
+pub struct SehLink {
     /// Where the record is.
     pub address: u64,
     pub next: u64,
@@ -450,7 +449,7 @@ pub(crate) struct SehLink {
 /// `read_pointer` reads one pointer of the target's width. The chain ends at a
 /// null pointer, at the all-ones end marker of either width, at a record that
 /// cannot be read, at a record seen before, or after `max_depth` records.
-pub(crate) fn walk_seh_chain(
+pub fn walk_seh_chain(
     head: u64,
     pointer_size: u64,
     max_depth: usize,
@@ -487,7 +486,7 @@ pub(crate) fn walk_seh_chain(
 }
 
 /// Fields of the 64-bit PEB, by offset.
-pub(crate) mod peb64 {
+pub mod peb64 {
     pub const BEING_DEBUGGED: u64 = 0x02;
     /// `0x08` is `Mutant`; the image base is the next pointer.
     pub const IMAGE_BASE_ADDRESS: u64 = 0x10;
@@ -500,7 +499,7 @@ pub(crate) mod peb64 {
 }
 
 /// Fields of a 64-bit `_HEAP` (Windows Vista and later), by offset.
-pub(crate) mod heap64 {
+pub mod heap64 {
     pub const FLAGS: u64 = 0x70;
     pub const FORCE_FLAGS: u64 = 0x74;
     /// `HEAP_GROWABLE`: what `Flags` holds for a heap created without a
