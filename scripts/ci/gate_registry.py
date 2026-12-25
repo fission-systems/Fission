@@ -41,7 +41,7 @@ GATES = (
     # premerge_definition: base-vs-head waits for these tests to succeed.
     Gate("run_tests", (("rust",), ("premerge_definition",), ("test_lane_match",), ("dispatch",)), ("test-linux",)),
     Gate("run_debugger_tests", (("native",),), ("test-linux-debugger",),
-         covered_by=("fission-cli", "fission-dynamic")),
+         covered_by=("fission-cli", "fission-debug-native", "fission-dynamic")),
     # Opt-in Sentry telemetry: its tests exist only with the feature.
     Gate("run_sentry_tests", (("sentry_match",), ("dispatch",)), parent="run_tests"),
     Gate("run_cli_smoke", (("cli_smoke_match",),), ("cli-smoke-linux",), "fission-cli"),

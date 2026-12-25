@@ -32,7 +32,7 @@ Each test suite runs once per change:
 | `fission-dynamic` with `interactive_runtime`, `fission-script` with `emulator` | the core jobs when `fission-cli` is selected, because its default features turn both on; otherwise their own steps in the extras job |
 | emulator softfloat check, alternate CLI feature checks | the extras job, when the owner is selected |
 | Sentry telemetry tests | the extras job when their inputs change (`SENTRY` in `scripts/ci/change_plan.py`); Heavy runs them nightly |
-| Linux debugger job (`test-linux-debugger`) | only when the change selects the debugger and the core jobs do not build both `fission-cli` and `fission-dynamic`, for example a change to only `crates/fission-dynamic/tests/` |
+| Linux debugger job (`test-linux-debugger`) | only when the change selects the debugger and the core jobs do not build all of `fission-cli`, `fission-debug-native` and `fission-dynamic`, for example a change to only `crates/fission-dynamic/tests/` |
 
 The extras job is not started when none of its steps would run.
 

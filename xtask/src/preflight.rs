@@ -1559,8 +1559,8 @@ mod tests {
         assert_eq!(me.crates, vec!["xtask"]);
     }
 
-    /// ci.yml skips the Linux debugger job when the core jobs build both
-    /// debugger crates, and runs the Sentry tests only for their inputs.
+    /// ci.yml skips the Linux debugger job when the core jobs build every
+    /// crate it tests, and runs the Sentry tests only for their inputs.
     #[test]
     fn real_classifiers_switch_suites_as_ci_does() {
         let root = root();

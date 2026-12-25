@@ -71,13 +71,16 @@ def select(*paths):
     return affected_packages(list(paths), METADATA, ROOT)
 
 
-# The crates that own an optional-feature suite, wired as in the workspace.
+# The crates that own an optional-feature suite or that the Linux debugger job
+# tests, wired as in the workspace.
 FEATURE_METADATA = {
     "packages": [
         package("fission-core", "crates/fission-core"),
         package("fission-dynamic", "crates/fission-dynamic", ["fission-core"]),
+        package("fission-debug-native", "crates/fission-debug-native", ["fission-core", "fission-dynamic"]),
         package("fission-script", "crates/fission-script", ["fission-core"]),
-        package("fission-cli", "crates/fission-cli", ["fission-dynamic", "fission-script"]),
+        package("fission-cli", "crates/fission-cli",
+                ["fission-debug-native", "fission-dynamic", "fission-script"]),
     ]
 }
 
@@ -107,11 +110,12 @@ class FeatureSuiteSelectionTests(unittest.TestCase):
         self.assertEqual(selected, {"fission-dynamic"})
         self.assertTrue(package_flags(selected)["run_interactive_runtime_tests"])
 
-    def test_debugger_job_skipped_only_when_both_crates_selected(self):
+    def test_debugger_job_skipped_only_when_all_its_crates_are_selected(self):
         for path in (
-            # A test-only change selects fission-dynamic but not fission-cli.
+            # A test-only change selects its own crate and no dependent.
             "crates/fission-dynamic/tests/integration/main.rs",
-            # The CLI's debugger commands select fission-cli but not fission-dynamic.
+            "crates/fission-debug-native/tests/integration/main.rs",
+            # The CLI's debugger commands select fission-cli alone.
             "crates/fission-cli/src/cli/oneshot/debug.rs",
         ):
             with self.subTest(path=path):
@@ -120,13 +124,23 @@ class FeatureSuiteSelectionTests(unittest.TestCase):
                 self.assertEqual(len(selected), 1, selected)
                 self.assertFalse(skipped_flags(selected)["run_debugger_tests"])
         selected = feature_select("crates/fission-dynamic/src/lib.rs")
-        self.assertLessEqual({"fission-cli", "fission-dynamic"}, selected)
+        self.assertLessEqual({"fission-cli", "fission-debug-native", "fission-dynamic"}, selected)
         self.assertTrue(skipped_flags(selected)["run_debugger_tests"])
+
+    def test_debugger_job_runs_when_the_core_jobs_do_not_build_the_native_debuggers(self):
+        # A fission-dynamic test with a fission-cli source change selects both,
+        # but not fission-debug-native, whose tests then run in no core job.
+        paths = ["crates/fission-dynamic/tests/integration/main.rs",
+                 "crates/fission-cli/src/cli/oneshot/debug.rs"]
+        selected = feature_select(*paths)
+        self.assertEqual(selected, {"fission-cli", "fission-dynamic"})
+        self.assertTrue(plan(paths, "pull_request")[1]["run_debugger_tests"])
+        self.assertFalse(skipped_flags(selected)["run_debugger_tests"])
 
     def test_the_selector_reports_the_jobs_the_selection_switches_off(self):
         out = io.StringIO()
         with mock.patch.object(select_affected_crates, "affected_packages",
-                               return_value={"fission-cli", "fission-dynamic"}), \
+                               return_value={"fission-cli", "fission-debug-native", "fission-dynamic"}), \
                 mock.patch("sys.stdin", io.StringIO("crates/fission-dynamic/src/lib.rs\n")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(select_affected_crates.main(), 0)

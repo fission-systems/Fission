@@ -57,7 +57,8 @@ class GateInputTests(unittest.TestCase):
             if feature not in enabled:
                 enabled.add(feature)
                 pending += manifest["features"].get(feature, [])
-        self.assertLessEqual({"debugger", "dep:fission-dynamic", "fission-script/emulator"}, enabled)
+        self.assertLessEqual({"debugger", "dep:fission-dynamic", "dep:fission-debug-native",
+                              "fission-script/emulator"}, enabled)
         self.assertIn("interactive_runtime", manifest["dependencies"]["fission-dynamic"]["features"])
         self.assertEqual({gate.flag for gate in GATES if gate.unless_package == "fission-cli"},
                          {"run_interactive_runtime_tests", "run_script_emulator_tests"})
@@ -65,8 +66,8 @@ class GateInputTests(unittest.TestCase):
         workflow = (REPO / ".github/workflows/ci.yml").read_text()
         job = workflow.split("\n  test-linux-debugger:\n", 1)[1].split("\n  cli-smoke-linux:\n", 1)[0]
         covered = next(gate.covered_by for gate in GATES if gate.flag == "run_debugger_tests")
-        self.assertIn('crates: "fission-dynamic,fission-cli"', job)
-        self.assertEqual(set(covered), {"fission-dynamic", "fission-cli"})
+        self.assertIn('crates: "fission-dynamic,fission-debug-native,fission-cli"', job)
+        self.assertEqual(set(covered), {"fission-dynamic", "fission-debug-native", "fission-cli"})
         self.assertIn('features: "fission-dynamic/interactive_runtime,fission-cli/debugger"', job)
 
     def test_every_sentry_cfg_file_is_a_sentry_input(self):

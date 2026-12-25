@@ -45,9 +45,9 @@ jobs:
       run_pass_gate: ${{ steps.filter.outputs.run_pass_gate }}
       run_script_checks: ${{ steps.filter.outputs.run_script_checks }}
       run_tests: ${{ steps.filter.outputs.run_tests }}
-      # Off when test-linux's core jobs build both debugger crates: they run
-      # this job's tests (select_affected_crates.py). The job's `if:` and CI
-      # Summary both read this one output.
+      # Off when test-linux's core jobs build every crate the debugger job
+      # tests: they run its tests (select_affected_crates.py). The job's `if:`
+      # and CI Summary both read this one output.
       run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests == 'true' && steps.impact.outputs.run_debugger_tests_skipped != 'true' }}
       run_cli_smoke: ${{ steps.impact.outputs.run_cli_smoke == 'true' || steps.filter.outputs.run_cli_smoke == 'true' }}
       run_wasm: ${{ steps.filter.outputs.run_wasm }}

@@ -1129,8 +1129,8 @@ mod tests {
         }
     }
 
-    /// The core test jobs run the Linux debugger tests when they build both
-    /// debugger crates, so CI switches that job off; the report agrees.
+    /// The core test jobs run the Linux debugger tests when they build every
+    /// crate that job tests, so CI switches it off; the report agrees.
     #[test]
     fn a_job_ci_switches_off_is_not_reported_as_selected() {
         let fields = classify_changes(&["crates/fission-dynamic/src/lib.rs".to_string()])

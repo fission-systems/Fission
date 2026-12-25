@@ -80,10 +80,12 @@ class GateRegistryTests(unittest.TestCase):
     def test_a_job_the_core_jobs_cover_is_not_required(self):
         _, facts = classify_facts(["Cargo.lock"], "merge_group")
         self.assertIn("test-linux-debugger", resolve(facts, {"fission-cli"})["required_jobs"])
-        both = resolve(facts, {"fission-cli", "fission-dynamic"})
-        self.assertNotIn("test-linux-debugger", both["required_jobs"])
-        self.assertIn("test-linux", both["required_jobs"])
-        record = next(r for r in both["gates"] if r["flag"] == "run_debugger_tests")
+        self.assertIn("test-linux-debugger",
+                      resolve(facts, {"fission-cli", "fission-dynamic"})["required_jobs"])
+        every = resolve(facts, {"fission-cli", "fission-debug-native", "fission-dynamic"})
+        self.assertNotIn("test-linux-debugger", every["required_jobs"])
+        self.assertIn("test-linux", every["required_jobs"])
+        record = next(r for r in every["gates"] if r["flag"] == "run_debugger_tests")
         self.assertTrue(record["skipped"] and not record["selected"])
 
     def test_ci_switches_off_a_covered_job_with_the_selectors_answer(self):
