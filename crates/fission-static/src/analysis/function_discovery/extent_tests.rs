@@ -22,7 +22,7 @@ use super::tests::{pe64_executable_shell, sleigh_runtime_discovery_lock};
 use crate::analysis::jump_tables::{FunctionDispatches, resolve_function_dispatches};
 
 /// Sweep `binary` and give `run` what a walk of it reads, and its text start.
-fn with_context<R>(
+pub(super) fn with_context<R>(
     binary: &LoadedBinary,
     firm: &[u64],
     inferred: &[u64],
@@ -157,7 +157,7 @@ fn x86_binary_with_table(code: &[(usize, &[u8])], cases: &[u64]) -> LoadedBinary
     x86_binary_with_section(code, ".rodata", &table, false)
 }
 
-fn x86_binary_with_section(
+pub(super) fn x86_binary_with_section(
     code: &[(usize, &[u8])],
     name: &str,
     data: &[u8],
@@ -275,7 +275,7 @@ fn walk_arm(code: &[u8], thumb: bool, no_return: &[u64]) -> Walk {
     walk_text(&arm_binary(code, thumb), &[], &[], no_return)
 }
 
-fn arm_words(words: &[u32]) -> Vec<u8> {
+pub(super) fn arm_words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
@@ -797,6 +797,32 @@ fn aarch64_binary(words: &[u32]) -> LoadedBinary {
         .arch_spec("AARCH64:LE:64:v8A")
         .is_64bit(true)
         .add_section(section(0x1000, size))
+        .build()
+        .expect("synthetic AArch64 binary")
+}
+
+/// [`aarch64_binary`] with a read-only `.rodata` one page past `.text`.
+pub(super) fn aarch64_binary_with_data(words: &[u32], data: &[u8]) -> LoadedBinary {
+    let mut bytes = arm_words(words);
+    let size = bytes.len() as u64;
+    bytes.resize(0x1000, 0);
+    bytes.extend(data);
+    LoadedBinaryBuilder::new("extent-a64.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .entry_point(0x1000)
+        .arch_spec("AARCH64:LE:64:v8A")
+        .is_64bit(true)
+        .add_section(section(0x1000, size))
+        .add_section(SectionInfo {
+            name: ".rodata".to_string(),
+            virtual_address: 0x2000,
+            virtual_size: data.len() as u64,
+            file_offset: 0x1000,
+            file_size: data.len() as u64,
+            is_executable: false,
+            is_readable: true,
+            is_writable: false,
+        })
         .build()
         .expect("synthetic AArch64 binary")
 }
@@ -1356,7 +1382,7 @@ fn a_table_whose_base_no_path_fixes_is_not_resolved() {
             let [jump] = walk.awaited_jumps[..] else {
                 panic!("one jump awaited: {walk:?}");
             };
-            let unreadable = has_unreadable_dispatch(cx, text, &walk);
+            let unreadable = has_unreadable_dispatch(cx, text, &walk, 0x40);
             if unreadable {
                 let registers = fission_cspec::register_namer_for_binary(cx.binary);
                 let known =
@@ -1676,14 +1702,14 @@ fn a_tail_call_through_a_vtable_closes_on_arm() {
 
 /// What the code near the dispatches of the function at `.text`'s start says
 /// their targets are, and what lifting the whole function does.
-fn read_near_and_whole(
+pub(super) fn read_near_and_whole(
     binary: &LoadedBinary,
 ) -> (Option<BTreeMap<u64, Vec<u64>>>, BTreeMap<u64, Vec<u64>>) {
     with_context(binary, &[0], &[], |cx, text| {
         let nothing = BTreeSet::new();
         let walk = walk_extent(cx, text, &nothing, None);
         assert!(!walk.awaited_jumps.is_empty(), "{walk:?}");
-        let near = nearby_dispatches(cx, text, &walk, &nothing, usize::MAX);
+        let near = nearby_dispatches(cx, text, &nothing, usize::MAX);
         let registers = fission_cspec::register_namer_for_binary(cx.binary);
         let whole =
             resolve_function_dispatches(cx.binary, cx.frontend, &registers, text, usize::MAX)
@@ -1714,10 +1740,10 @@ fn tables_named_in_their_own_blocks_are_read_without_the_function() {
     assert_eq!(near, Some(whole));
 }
 
-/// A table read past its end leads into the middle of an instruction. What the
-/// resolver makes of code read twice is for it to say.
+/// A table read past its end leads into the middle of an instruction. That
+/// changes nothing for a dispatch whose own block names its table.
 #[test]
-fn a_table_that_leads_into_an_instruction_takes_the_whole_function() {
+fn a_table_that_leads_into_an_instruction_is_read_as_far_as_the_resolver_reads_it() {
     // jmp [rdi*8 + 0x402000]; mov eax, 1; ret; ret
     let code = [
         0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xc3,
@@ -1728,7 +1754,7 @@ fn a_table_that_leads_into_an_instruction_takes_the_whole_function() {
     // 9 is `add [rax], al`, inside the `mov`.
     let (near, whole) = read(&[7, 13, 9, 0x1800]);
     assert_eq!(whole.len(), 1);
-    assert_eq!(near, None);
+    assert_eq!(near, Some(whole));
 }
 
 /// `lea rdx, [rip+table]` before a branch into the dispatch: its own block does
@@ -1746,58 +1772,13 @@ fn a_table_named_further_back_takes_the_whole_function() {
     assert_eq!(near, None);
 }
 
-/// A start only a scan found may be wrong, and a case on one leaves the extent
-/// open whatever the function's other dispatches do.
-#[test]
-fn a_case_that_opens_the_extent_settles_it_for_the_other_dispatches() {
-    // test esi, esi; je B; jmp [rdi*8 + 0x402000]; B: jmp [rdx+rdi*8]; ret
-    let code = [
-        0x85, 0xf6, 0x74, 0x07, 0xff, 0x24, 0xfd, 0x00, 0x20, 0x40, 0x00, 0xff, 0x24, 0xfa, 0xc3,
-    ];
-    let binary = x86_binary_with_table(&[(0, &code), (0x20, &[0xc3])], &[14, 0x20, 0x1800]);
-    let read = |inferred: &[u64]| {
-        with_context(&binary, &[0], inferred, |cx, text| {
-            let nothing = BTreeSet::new();
-            let walk = walk_extent(cx, text, &nothing, None);
-            assert_eq!(walk.awaited_jumps.len(), 2);
-            nearby_dispatches(cx, text, &walk, &nothing, usize::MAX)
-                .map(|(known, _)| known.targets.into_keys().map(|jump| jump - text).collect())
-        })
-    };
-    assert_eq!(read(&[0x20]), Some(vec![4]));
-    assert_eq!(read(&[]), None);
-}
-
 /// A byte table is read against the bound the block before the dispatch puts on
 /// its index, as long as that block is the only way in.
 #[test]
 fn a_narrow_table_is_read_with_the_block_that_bounds_it() {
     const RET: u32 = 0xd65f_03c0;
     let read = |words: &[u32]| {
-        let code = arm_words(words);
-        let size = code.len() as u64;
-        let mut bytes = code;
-        bytes.resize(0x1000, 0);
-        bytes.extend([0, 1, 2, 3]);
-        let binary =
-            LoadedBinaryBuilder::new("extent-a64.bin".to_string(), DataBuffer::Heap(bytes))
-                .format("ELF")
-                .entry_point(0x1000)
-                .arch_spec("AARCH64:LE:64:v8A")
-                .is_64bit(true)
-                .add_section(section(0x1000, size))
-                .add_section(SectionInfo {
-                    name: ".rodata".to_string(),
-                    virtual_address: 0x2000,
-                    virtual_size: 4,
-                    file_offset: 0x1000,
-                    file_size: 4,
-                    is_executable: false,
-                    is_readable: true,
-                    is_writable: false,
-                })
-                .build()
-                .expect("synthetic AArch64 binary");
+        let binary = aarch64_binary_with_data(words, &[0, 1, 2, 3]);
         read_near_and_whole(&binary)
     };
     let mut words = [

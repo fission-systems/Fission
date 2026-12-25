@@ -33,10 +33,17 @@ pub(in super::super) fn compute_extents(
         walk_extent(cx, start, no_return, None)
     });
 
+    // A function is lifted up to the next firm start.
+    let max_bytes = |start: u64| {
+        first_after(cx.walls.firm, start).map_or(usize::MAX, |next| {
+            usize::try_from(next - start).unwrap_or(usize::MAX)
+        })
+    };
     let awaiting: Vec<u64> = walks
         .par_iter()
         .filter(|(start, walk)| {
-            !walk.awaited_jumps.is_empty() && !has_unreadable_dispatch(cx, **start, walk)
+            !walk.awaited_jumps.is_empty()
+                && !has_unreadable_dispatch(cx, **start, walk, max_bytes(**start))
         })
         .map(|(&start, _)| start)
         .collect();
@@ -58,25 +65,16 @@ pub(in super::super) fn compute_extents(
     // One function at a time: a lifted function is large, and several at once
     // would be the peak of the whole analysis. There are few.
     for start in awaiting {
-        // Lifted up to the next firm start.
-        let max_bytes = first_after(cx.walls.firm, start).map_or(usize::MAX, |next| {
-            usize::try_from(next - start).unwrap_or(usize::MAX)
-        });
+        let max_bytes = max_bytes(start);
         let no_return = verdicts.no_return();
-        let read =
-            nearby_dispatches(cx, start, &walks[&start], no_return, max_bytes).or_else(|| {
-                let registers =
-                    registers.get_or_init(|| fission_cspec::register_namer_for_binary(cx.binary));
-                let known = resolve_function_dispatches(
-                    cx.binary,
-                    cx.frontend,
-                    registers,
-                    start,
-                    max_bytes,
-                )?;
-                let walk = walk_extent(cx, start, no_return, Some(&known));
-                Some((known, walk))
-            });
+        let read = nearby_dispatches(cx, start, no_return, max_bytes).or_else(|| {
+            let registers =
+                registers.get_or_init(|| fission_cspec::register_namer_for_binary(cx.binary));
+            let known =
+                resolve_function_dispatches(cx.binary, cx.frontend, registers, start, max_bytes)?;
+            let walk = walk_extent(cx, start, no_return, Some(&known));
+            Some((known, walk))
+        });
         if let Some((known, walk)) = read {
             dispatches.insert(start, known);
             followed.insert(start, walk);

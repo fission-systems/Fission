@@ -26,6 +26,8 @@ pub use thumb::{decided_low_bit_mode, decode_context_for_address};
 pub use types::FunctionDiscoveryReport;
 
 #[cfg(test)]
+mod extent_shortcut_tests;
+#[cfg(test)]
 mod extent_tests;
 #[cfg(test)]
 mod tests;
