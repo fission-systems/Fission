@@ -617,12 +617,19 @@ impl<'a> PreviewBuilder<'a> {
     /// an operand typed unsigned (a 32-bit constant with bit 31 set, a `uint`
     /// local) would be zero-extended once printed or folded. Give the source its
     /// signed view at the p-code input width so the extension the p-code applies
-    /// is the one the tree states.
+    /// is the one the tree states. A 64-bit source is widened the same way into
+    /// 128 bits (`cqo`, one-operand `imul`/`idiv`); a constant there takes the
+    /// signed type itself, which is what reads its bit pattern as negative.
     fn view_sext_source_as_signed(expr: PreHirExpr, in_size: u32, out_size: u32) -> PreHirExpr {
-        if !matches!(in_size, 1 | 2 | 4) || in_size >= out_size {
+        if !matches!(in_size, 1 | 2 | 4 | 8) || in_size >= out_size {
             return expr;
         }
         let signed_ty = type_from_size(in_size, true);
+        if in_size == 8
+            && let PreHirExpr::Const(value, _) = expr
+        {
+            return PreHirExpr::Const(value, signed_ty);
+        }
         if let PreHirExpr::Cast { ty, .. } = &expr
             && *ty == signed_ty
         {
