@@ -397,6 +397,7 @@ impl LoadedBinary {
             symbol_version_names,
             cfg_label_leaders,
             low_bit_mode_starts,
+            mapped_data_ranges,
         } = &**inner;
 
         out.str(path).str(hash);
@@ -450,6 +451,9 @@ impl LoadedBinary {
         });
         list(out, low_bit_mode_starts, |out, address| {
             out.u64(*address);
+        });
+        list(out, mapped_data_ranges, |out, (start, end)| {
+            out.u64(*start).u64(*end);
         });
 
         map_sorted(out, dwarf_functions, |out, address, info| {

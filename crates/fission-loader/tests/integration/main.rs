@@ -30,6 +30,7 @@ mod detector_gcc_version;
 mod detector_wrapper_evidence;
 mod dex_loader;
 mod dol_loader;
+mod elf_mapping_symbols;
 mod elf_plt_stubs;
 mod ftab_loader;
 mod gb_loader;

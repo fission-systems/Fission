@@ -41,22 +41,27 @@ impl CalledExtern<'_> {
 /// Declarations follow what the printer prints for an internal sentinel
 /// call target. An opaque indirect call prints as a call through its pointer
 /// in every profile, so nothing is declared for it. In the output profile an
-/// unresolved indirect jump prints the same way, and the unrecovered-argument
-/// marker prints under its surface name, which is the one declared.
+/// unresolved indirect jump prints the same way, and each value marker prints
+/// under its surface name, which is the one declared.
 pub(super) fn declare_internal_sentinels_as_printed(
     calls: &mut BTreeMap<String, CalledExtern<'_>>,
     profile: PrintProfile,
 ) {
     use fission_midend_core::labels::{
-        OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, UNRECOVERED_ARGUMENT_SURFACE, is_indirect_jump,
+        CONCATENATION, OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, UNRECOVERED_VALUE,
+        is_indirect_jump, value_marker_surface,
     };
     calls.remove(OPAQUE_INDIRECT_CALL);
     if !matches!(profile, PrintProfile::Hir) {
         return;
     }
     calls.retain(|name, _| !is_indirect_jump(name));
-    if let Some(call) = calls.remove(UNRECOVERED_ARGUMENT) {
-        calls.insert(UNRECOVERED_ARGUMENT_SURFACE.to_string(), call);
+    for marker in [UNRECOVERED_ARGUMENT, UNRECOVERED_VALUE, CONCATENATION] {
+        if let Some(call) = calls.remove(marker)
+            && let Some(surface) = value_marker_surface(marker)
+        {
+            calls.insert(surface.to_string(), call);
+        }
     }
 }
 

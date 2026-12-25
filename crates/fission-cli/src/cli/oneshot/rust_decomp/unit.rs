@@ -96,7 +96,17 @@ struct SeenGlobalDeclaration<'a> {
 
 /// Assemble `renders` (in emission order) into a single translation unit.
 pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
-    let renders = disambiguate_conflicting_typedefs(renders);
+    // A line saying a body is partial stays above that body; everything else
+    // ahead of a definition is lifted into the unit's prelude, where it would
+    // describe no function at all.
+    let (notes, renders): (Vec<&str>, Vec<String>) = renders
+        .iter()
+        .map(|render| {
+            let (notes, rest) = split_incomplete_notes(render);
+            (notes, rest.to_owned())
+        })
+        .unzip();
+    let renders = disambiguate_conflicting_typedefs(&renders);
     let split: Vec<SplitRender<'_>> = renders.iter().map(|text| split_render(text)).collect();
 
     let defined: HashSet<&str> = split
@@ -262,7 +272,8 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
         &prototypes.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     out.push('\n');
-    for render in &split {
+    for (render, notes) in split.iter().zip(notes) {
+        out.push_str(notes);
         out.push_str(render.body.trim_end());
         out.push_str("\n\n");
     }
@@ -270,6 +281,17 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
         code: out,
         diagnostics,
     }
+}
+
+/// The lines at the head of a render that say it leaves part of its function
+/// out, and the render without them.
+fn split_incomplete_notes(render: &str) -> (&str, &str) {
+    let notes = render
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("// WARNING: incomplete function"))
+        .map(str::len)
+        .sum();
+    render.split_at(notes)
 }
 
 /// Keep same-sized aggregate layouts from different functions distinct.
@@ -1043,6 +1065,26 @@ mod tests {
             unit.code
         );
         assert!(unit.code.contains("bool second(uint a)"), "{}", unit.code);
+    }
+
+    #[test]
+    fn unit_keeps_an_incomplete_function_warning_above_its_body() {
+        let whole = "extern int callee(int);\nint first(int a1)\n{\n    return callee(a1);\n}\n";
+        let partial = concat!(
+            "// WARNING: incomplete function: decode failed at 0x1005\n",
+            "typedef struct s8 {\n    int field_0;\n} s8;\n",
+            "int second(s8 * a1)\n{\n    return a1->field_0;\n}\n",
+        );
+        let unit = assemble(&[whole.to_string(), partial.to_string()]);
+        let code = unit.code;
+        assert!(
+            code.contains(
+                "// WARNING: incomplete function: decode failed at 0x1005\nint second(s8 * a1)\n{"
+            ),
+            "{code}"
+        );
+        assert_eq!(code.matches("WARNING: incomplete").count(), 1, "{code}");
+        assert!(code.contains("} s8;"), "{code}");
     }
 
     #[test]
