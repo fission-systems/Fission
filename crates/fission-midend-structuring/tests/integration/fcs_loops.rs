@@ -79,6 +79,40 @@ fn any_graph_run_as_jumps_is_the_graph() {
     assert!(cyclic > 600, "{cyclic}");
 }
 
+/// The judge of these tests says no to statements that are not the graph's.
+#[test]
+fn a_run_tells_wrong_statements_from_the_graphs() {
+    let terms = vec![Term::Cond(1, 2), Term::Br(3), Term::Br(3), Term::Ret];
+    let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
+    let good = emitted(&cfg, &all_gotos(&cfg));
+    assert_eq!(
+        shape(&good),
+        "0 if(goto 1 | goto 2) L1: 1 goto 3 L2: 2 goto 3 L3: 3 return"
+    );
+    assert!(follows(&cfg, &good, 24));
+
+    let mut redirected = good.clone();
+    let jump = redirected.iter_mut().find(|s| **s == Stmt::Goto(3));
+    *jump.expect("the jump of block 1") = Stmt::Goto(2);
+    assert!(!follows(&cfg, &redirected, 24), "{}", shape(&redirected));
+
+    let mut swapped = good;
+    let test = swapped.iter_mut().find_map(|s| match s {
+        Stmt::If { then_, else_, .. } => Some((then_, else_)),
+        _ => None,
+    });
+    let (then_, else_) = test.expect("the test of block 0");
+    std::mem::swap(then_, else_);
+    assert!(!follows(&cfg, &swapped, 24), "{}", shape(&swapped));
+
+    // Wrong only for a run that starts at the second entry.
+    let (cfg, cert) = two_entries();
+    let mut later = emitted(&cfg, &cert);
+    assert!(follows(&cfg, &later, 1));
+    *later.last_mut().expect("the jump of block 1") = Stmt::Goto(1);
+    assert!(!follows(&cfg, &later, 1), "{}", shape(&later));
+}
+
 /// Two entries that meet: `0 -> 2`, `1 -> 2`, 2 returns.
 fn two_entries() -> (Cfg, [Rc<Region>; 2]) {
     let terms = vec![Term::Br(2), Term::Br(2), Term::Ret];
