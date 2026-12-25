@@ -230,4 +230,16 @@ fn a_width_is_said_only_where_the_declaration_is_certain() {
         assert_eq!(said, None, "two declarations of {ty:?}");
         builder.params.remove(&77);
     }
+    // A stack slot is not answered for, also when a temporary has its name.
+    let slot = StackSlot {
+        id: 0,
+        name: "named".to_string(),
+        ty: int(32),
+        origin: NirBindingOrigin::StackOffset(-8),
+        base: StackBase::Rbp,
+    };
+    builder.temps.get_mut("named").unwrap().ty = int(32);
+    assert_eq!(StructuringHost::variable_bits(&builder, "named"), Some(32));
+    builder.locals.insert(-8, slot);
+    assert_eq!(StructuringHost::variable_bits(&builder, "named"), None);
 }

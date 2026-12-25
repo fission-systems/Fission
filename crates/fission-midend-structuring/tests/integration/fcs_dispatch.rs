@@ -1543,6 +1543,8 @@ fn a_table_by_itself_needs_no_width() {
         CaseTable::new(vec![(4, 1)], Some(2)),
         CaseTable::new(vec![(4, 1), (5, 1), (6, 1)], Some(2)),
         CaseTable::new(vec![(4, 2), (6, 2)], Some(1)),
+        // Right for every value either of them lists.
+        CaseTable::new(vec![(4, 1), (6, 1), (9, 2)], Some(1)),
     ] {
         let mut view = rewrite(fixture.original()).unwrap();
         view.tables.cases[0] = Some(wrong);
