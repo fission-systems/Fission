@@ -47,22 +47,19 @@ const STREAM_OBJECTS: [&str; 3] = ["_IO_2_1_stdin_", "_IO_2_1_stdout_", "_IO_2_1
 #[derive(Clone, Copy)]
 enum DataImportKind {
     Pointer,
-    Int(i32),
     EmptyPtrArray,
 }
 
-/// Well-known POSIX/glibc imported data variables whose initial values are
-/// specified by the runtime ABI. Unknown data imports remain unbound so
-/// accesses to unmodeled objects still fault.
+/// Well-known glibc/coreutils startup data variables whose initial values are
+/// specified by the runtime ABI. `getopt` globals (`optind`, etc.) stay
+/// unbound until modeled as a unit (see `tests/integration/unmodelled_data_import.rs`),
+/// and unknown data imports remain unbound so accesses to unmodeled objects
+/// still fault.
 const KNOWN_DATA_IMPORTS: &[(&str, DataImportKind)] = &[
     ("program_invocation_name", DataImportKind::Pointer),
     ("program_invocation_short_name", DataImportKind::Pointer),
     ("__progname", DataImportKind::Pointer),
     ("__progname_full", DataImportKind::Pointer),
-    ("optarg", DataImportKind::Pointer),
-    ("optind", DataImportKind::Int(1)),
-    ("opterr", DataImportKind::Int(1)),
-    ("optopt", DataImportKind::Int(0)),
     ("environ", DataImportKind::EmptyPtrArray),
 ];
 
@@ -185,12 +182,6 @@ impl LinuxStdio {
                     DataImportKind::Pointer => {
                         let addr = emu.heap_alloc(8)?;
                         emu.state.write_ram_unwatched(addr, &[0u8; 8])?;
-                        addr
-                    }
-                    DataImportKind::Int(initial) => {
-                        let addr = emu.heap_alloc(8)?;
-                        let bytes = guest_bytes(emu, i64::from(initial) as u64, 4);
-                        emu.state.write_ram_unwatched(addr, &bytes)?;
                         addr
                     }
                     DataImportKind::EmptyPtrArray => {
@@ -628,15 +619,10 @@ mod tests {
         assert_eq!(read_u64(&mut emu, prog_cell), 0x1234);
 
         let optind_cell = read_u64(&mut emu, optind_slot);
-        assert!(optind_cell < 0xFFFF_FFF0_0000_0000);
-        let optind_val = u32::from_le_bytes(
-            emu.state
-                .read_space(ram, optind_cell, 4)
-                .unwrap()
-                .try_into()
-                .unwrap(),
+        assert_eq!(
+            optind_cell, stub,
+            "optind remains unbound for unmodelled_data_import"
         );
-        assert_eq!(optind_val, 1);
 
         let environ_cell = read_u64(&mut emu, environ_slot);
         let envp = read_u64(&mut emu, environ_cell);
