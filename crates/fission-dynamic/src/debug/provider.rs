@@ -6,7 +6,7 @@
 //! turns each method of the trait into requests. An operation the provider does
 //! not advertise is reported as unsupported.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use fission_plugin_protocol::debug::{
     RegistersWriteParams, StepParams, StepResult, Stop, Target, WatchAccess,
 };
 use fission_plugin_protocol::{Error, NamespaceInfo, Notification, codes, parse_address};
-use fission_provider::{CallError, ErrorClass, ProviderError, Session};
+use fission_provider::{CallError, ErrorClass, MAX_QUEUED_NOTIFICATIONS, ProviderError, Session};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -35,6 +35,10 @@ use super::types::{
 
 /// The most bytes one memory request carries.
 const MAX_CHUNK: u64 = 64 * 1024;
+
+/// The most bytes the wide registers of one context take together. The largest
+/// real sets (x86 with AVX-512 and AMX) need about 10 KiB.
+const MAX_WIDE_REGISTER_BYTES: usize = 1 << 20;
 
 /// The requests the adapter needs from a running provider. [`Session`] is the
 /// real one; tests answer from a transcript.
@@ -84,7 +88,7 @@ impl ProviderChannel for Session {
 struct Watch {
     id: u64,
     size: usize,
-    write: bool,
+    access: WatchAccess,
 }
 
 /// A live target behind a `debug/1` provider. Dropping it detaches a target it
@@ -100,6 +104,10 @@ pub struct ProviderExecutionBackend {
     state: DebugState,
     /// The provider's context ids, by the thread id the session shows.
     contexts: BTreeMap<u32, ContextId>,
+    /// The same, the other way round.
+    thread_ids: HashMap<ContextId, u32>,
+    /// Where to look for a free id for a context that brings none.
+    next_thread_id: u32,
     /// Software breakpoints: address to the provider's id.
     software: BTreeMap<u64, u64>,
     watches: BTreeMap<u64, Watch>,
@@ -115,10 +123,8 @@ fn hex(address: u64) -> String {
 
 fn call_error(error: CallError) -> FissionError {
     match error {
-        CallError::Remote(Error { code, message, .. }) => {
-            FissionError::debug(format!("{code}: {message}"))
-        }
         CallError::Broken(error) => provider_error(error),
+        remote @ CallError::Remote(_) => FissionError::debug(remote.to_string()),
     }
 }
 
@@ -126,6 +132,12 @@ fn call_error(error: CallError) -> FissionError {
 /// failed target operation.
 fn provider_error(error: ProviderError) -> FissionError {
     FissionError::Io(std::io::Error::other(error))
+}
+
+/// Whether `error` came from [`provider_error`].
+fn is_provider_error(error: &FissionError) -> bool {
+    matches!(error, FissionError::Io(io)
+        if io.get_ref().is_some_and(|inner| inner.is::<ProviderError>()))
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
@@ -219,6 +231,8 @@ impl ProviderExecutionBackend {
             arch: String::new(),
             state: DebugState::default(),
             contexts: BTreeMap::new(),
+            thread_ids: HashMap::new(),
+            next_thread_id: u32::MAX,
             software: BTreeMap::new(),
             watches: BTreeMap::new(),
             registers: BTreeMap::new(),
@@ -334,7 +348,7 @@ impl ProviderExecutionBackend {
     }
 
     fn thread_id(&mut self, context: &ContextId) -> u32 {
-        if let Some((id, _)) = self.contexts.iter().find(|(_, known)| *known == context) {
+        if let Some(id) = self.thread_ids.get(context) {
             return *id;
         }
         let own = match context {
@@ -345,12 +359,16 @@ impl ProviderExecutionBackend {
         };
         // A context that is not a free 32-bit number gets an id from the top.
         let id = own.unwrap_or_else(|| {
-            (1..=u32::MAX)
-                .rev()
-                .find(|id| !self.contexts.contains_key(id))
-                .unwrap_or(0)
+            loop {
+                let id = self.next_thread_id;
+                self.next_thread_id = if id == 1 { u32::MAX } else { id - 1 };
+                if !self.contexts.contains_key(&id) {
+                    break id;
+                }
+            }
         });
         self.contexts.insert(id, context.clone());
+        self.thread_ids.insert(context.clone(), id);
         id
     }
 
@@ -393,13 +411,15 @@ impl ProviderExecutionBackend {
     }
 
     /// Bring the thread list up to date after a stop. A provider that cannot
-    /// list them keeps the ones seen so far.
-    fn refresh_contexts(&mut self) {
+    /// list them keeps the ones seen so far; only a broken one is an error.
+    fn refresh_contexts(&mut self) -> FissionResult<()> {
         if self.state.status != DebugStatus::Suspended || !self.serves("debug.contexts.list") {
-            return;
+            return Ok(());
         }
-        let Ok(list) = self.request::<_, Vec<Context>>("debug.contexts.list", &NoParams {}) else {
-            return;
+        let list: Vec<Context> = match self.request("debug.contexts.list", &NoParams {}) {
+            Ok(list) => list,
+            Err(error) if is_provider_error(&error) => return Err(error),
+            Err(_) => return Ok(()),
         };
         let live: BTreeSet<u32> = list
             .iter()
@@ -414,13 +434,17 @@ impl ProviderExecutionBackend {
             .collect();
         for id in gone {
             self.state.forget_thread(id);
-            self.contexts.remove(&id);
+            if let Some(context) = self.contexts.remove(&id) {
+                self.thread_ids.remove(&context);
+            }
         }
+        Ok(())
     }
 
     fn forget_target(&mut self) {
         self.state = DebugState::default();
         self.contexts.clear();
+        self.thread_ids.clear();
         self.software.clear();
         self.watches.clear();
         self.registers.clear();
@@ -528,7 +552,12 @@ impl ProviderExecutionBackend {
             Some((&address, watch)) => DebugEvent::WatchpointHit {
                 address,
                 size: u32::try_from(watch.size).unwrap_or(u32::MAX),
-                write: watch.write,
+                // The stop does not say which access it was.
+                write: match watch.access {
+                    WatchAccess::R => Some(false),
+                    WatchAccess::W => Some(true),
+                    WatchAccess::Rw => None,
+                },
                 pc,
                 procedure: None,
                 thread_id,
@@ -568,8 +597,7 @@ impl ProviderExecutionBackend {
             Ok(value) => match serde_json::from_value(value) {
                 Ok(StepResult::Stopped(stop)) => {
                     self.apply_stop(stop)?;
-                    self.refresh_contexts();
-                    Ok(())
+                    self.refresh_contexts()
                 }
                 Ok(StepResult::Running { .. }) => {
                     Err(self
@@ -597,11 +625,20 @@ impl ProviderExecutionBackend {
             .find(|register| is_program_counter(&register.name))
             .ok_or_else(|| self.violation("no program counter among the registers"))?;
         let mut state = RegisterState::at(self.address(&pc.value)?);
+        let mut wide_bytes = 0usize;
         for register in &registers {
             if register.bits <= 64 {
                 state.set(&register.name, self.address(&register.value)?);
             } else {
-                let width = usize::try_from(register.bits / 8).unwrap_or(0);
+                let width = usize::try_from(register.bits / 8).unwrap_or(usize::MAX);
+                // The width is the provider's word: check it before it sizes
+                // anything.
+                wide_bytes = wide_bytes.saturating_add(width);
+                if wide_bytes > MAX_WIDE_REGISTER_BYTES {
+                    return Err(self.violation(format!(
+                        "registers wider than {MAX_WIDE_REGISTER_BYTES} bytes together"
+                    )));
+                }
                 let bytes = wide_register(&register.value, width).ok_or_else(|| {
                     self.violation(format!("`{}` is not a register value", register.value))
                 })?;
@@ -704,8 +741,11 @@ impl ExecutionBackend for ProviderExecutionBackend {
 
     fn detach(&mut self) -> FissionResult<()> {
         let NoResult {} = self.request("debug.detach", &NoParams {})?;
+        // The target is released whatever the provider sent before its answer,
+        // but a malformed stop there is still a broken provider.
+        let unread = self.report_unread_stops();
         self.forget_target();
-        Ok(())
+        unread
     }
 
     fn terminate(&mut self) -> FissionResult<()> {
@@ -746,6 +786,9 @@ impl ExecutionBackend for ProviderExecutionBackend {
             return Ok(None);
         }
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        // Past the deadline, look only through what the session may have read
+        // ahead: other notifications must not keep the poll going.
+        let mut late = 0;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let notification = self
@@ -756,9 +799,15 @@ impl ExecutionBackend for ProviderExecutionBackend {
                 return Ok(None);
             };
             if !self.apply_notification(notification)? {
+                if remaining.is_zero() {
+                    late += 1;
+                }
+                if late > MAX_QUEUED_NOTIFICATIONS {
+                    return Ok(None);
+                }
                 continue;
             }
-            self.refresh_contexts();
+            self.refresh_contexts()?;
             return Ok(self.events.pop_front());
         }
     }
@@ -832,6 +881,15 @@ impl ExecutionBackend for ProviderExecutionBackend {
                 ));
             }
         };
+        // One id per address: a second watchpoint would lose the first one's.
+        if let Some(watch) = self.watches.get(&address) {
+            if watch.size == size && watch.access == access {
+                return Ok(());
+            }
+            return Err(FissionError::debug(format!(
+                "another watchpoint is set at {address:#x}; remove it first"
+            )));
+        }
         let id = self.set_breakpoint(&BreakpointSetParams {
             address: hex(address),
             kind: BreakpointKind::Watch,
@@ -839,14 +897,7 @@ impl ExecutionBackend for ProviderExecutionBackend {
             size: Some(size as u64),
             space: None,
         })?;
-        self.watches.insert(
-            address,
-            Watch {
-                id,
-                size,
-                write: access != WatchAccess::R,
-            },
-        );
+        self.watches.insert(address, Watch { id, size, access });
         Ok(())
     }
 

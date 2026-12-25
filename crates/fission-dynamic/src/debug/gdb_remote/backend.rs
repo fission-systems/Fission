@@ -533,7 +533,7 @@ impl GdbRemoteBackend {
                         DebugEvent::WatchpointHit {
                             address: wp.address,
                             size,
-                            write: wp.write,
+                            write: Some(wp.write),
                             pc,
                             procedure: None,
                             thread_id: tid,

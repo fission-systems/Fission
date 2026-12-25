@@ -380,7 +380,7 @@ fn provider_capabilities(selector: &str, as_json: bool) -> Result<()> {
         println!(
             "Provider: {} {}",
             provider["provider"].as_str().unwrap_or("?"),
-            provider["version"].as_str().unwrap_or("?")
+            fission_provider::printable(provider["version"].as_str().unwrap_or("?"))
         );
     }
     Ok(())

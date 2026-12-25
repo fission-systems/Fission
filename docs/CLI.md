@@ -768,14 +768,21 @@ Windows), or the path of a manifest (a value with `/` or `\`, or ending in
 
 Set `limits.request_timeout_ms` above the longest wait the provider makes on its
 own. A request that runs past it is cancelled, and a provider that does not
-answer the cancel is killed. **Killing a debugger can end the process it is
-debugging** (Windows does). The default is 10 seconds; the WinDbg provider waits
+answer the cancel is killed, with every process it started. **Killing a
+debugger can end the process it is debugging** (Windows does). The default is
+10 seconds; the WinDbg provider waits
 up to 30 seconds in `attach`, `step` and `detach`, hence 40 above.
 
 The provider is not sandboxed: its environment is cleared except for the names
 in `permissions.env`, and network, filesystem and child processes are reported
 as unconfined. A `sha256` member pins the executable; a mismatch starts
-nothing.
+nothing. Processes a provider leaves behind when it exits by itself, or moves
+out of its process group, are not ended.
+
+A provider may send 256 MiB in one session. Fission keeps up to 1,024 unread
+notifications (4 MiB); further ones are dropped and counted, except stops. A
+provider that passes the session limit, fills that queue with stops or does not
+read its input is stopped.
 
 A provider session lasts one invocation, so only `capabilities` and `session`
 (scripted or `--interactive`) accept `--provider`. `--provider-target` is a
@@ -790,7 +797,10 @@ digest, whether it was pinned, confinement and dropped notifications),
 `capabilities` adds the provider's `features`. A provider that cannot be used
 is `provider_unavailable` (exit 6); one that crashes, times out or breaks the
 protocol is `provider_failed` (exit 1, retryable) and ends the session even
-with `--keep-going`. A target operation that fails keeps its ordinary error.
+with `--keep-going`; the target is still detached if the provider can. A target
+operation that fails keeps its ordinary error. `write` in a `watchpoint_hit`
+event is `null` for an `access` watchpoint: the protocol does not say which
+access stopped the target.
 
 ### Arguments and standard input (emulator sessions)
 

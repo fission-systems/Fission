@@ -173,7 +173,8 @@ pub enum DebugEvent {
         /// The memory that was accessed.
         address: u64,
         size: u32,
-        write: bool,
+        /// Whether it was a write; `None` when the backend is not told.
+        write: Option<bool>,
         /// The instruction that made the access; for a write an HLE stub
         /// made, the guest call that entered the stub.
         pc: u64,
@@ -577,7 +578,7 @@ mod thread_selection_tests {
             DebugEvent::WatchpointHit {
                 address: 0x3000,
                 size: 4,
-                write: true,
+                write: Some(true),
                 pc: 0x2000,
                 procedure: None,
                 thread_id: WORKER,

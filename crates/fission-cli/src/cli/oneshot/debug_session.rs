@@ -117,9 +117,8 @@ fn parse_command(line: &str) -> Result<DebugCommand> {
 }
 
 pub(super) use fission_dynamic::debug::session_json::event_json;
-use fission_dynamic::debug::session_json::{
-    active_thread, drain_events, registers_json, session_state_json,
-};
+use fission_dynamic::debug::session_json::{active_thread, registers_json, session_state_json};
+use fission_provider::printable;
 
 /// [`fission_dynamic::debug::session_json::execution_progress`], as an
 /// `anyhow` result like every other command here.
@@ -494,8 +493,29 @@ fn is_provider_failure(error: &anyhow::Error) -> bool {
     crate::cli::contract::provider_code(error).is_some()
 }
 
-/// Release the target, saying how that went. The second value is why it could
-/// not be.
+/// The events queued since the last command, and the provider failure met while
+/// reading them. Any other failed poll only means there are no more.
+fn drain_events(backend: &mut dyn ExecutionBackend) -> (Vec<Value>, Option<anyhow::Error>) {
+    let (events, error) = fission_dynamic::debug::session_json::drain_events(backend);
+    let failure = error.map(anyhow::Error::new).filter(is_provider_failure);
+    (events, failure)
+}
+
+/// What a command answers when the provider broke while its events were read:
+/// the provider's failure, which ends the session.
+fn with_failure(outcome: Result<Value>, failure: Option<anyhow::Error>) -> Result<Value> {
+    match (outcome, failure) {
+        (Ok(_), Some(failure)) => Err(failure),
+        (Err(error), Some(failure)) if !is_provider_failure(&error) => {
+            Err(failure.context(format!("{error:#}")))
+        }
+        (outcome, _) => outcome,
+    }
+}
+
+/// Release the target, saying how that went. The second value is why the
+/// session fails: the target could not be released, or the provider broke the
+/// protocol while releasing it.
 fn release(backend: &mut dyn ExecutionBackend) -> (Value, Option<anyhow::Error>) {
     let terminal = matches!(
         backend.get_state().status,
@@ -504,13 +524,14 @@ fn release(backend: &mut dyn ExecutionBackend) -> (Value, Option<anyhow::Error>)
     if terminal || !backend.is_attached() {
         return (json!({ "status": "not_needed" }), None);
     }
-    match backend.detach() {
-        Ok(()) => (json!({ "status": "detached" }), None),
-        Err(error) => {
-            let (cleanup, error) = release_failed(error);
-            (cleanup, Some(error))
-        }
+    let Err(error) = backend.detach() else {
+        return (json!({ "status": "detached" }), None);
+    };
+    let (cleanup, error) = release_failed(error);
+    if !backend.is_attached() && is_provider_failure(&error) {
+        return (json!({ "status": "detached" }), Some(error));
     }
+    (cleanup, Some(error.context("failed to release the target")))
 }
 
 fn release_failed(error: fission_core::FissionError) -> (Value, anyhow::Error) {
@@ -612,7 +633,8 @@ fn interactive_command(
 ) -> Result<Option<InteractiveEndReason>> {
     let outcome =
         parse_command(command_line).and_then(|command| execute(backend, thread_id, command));
-    let events = drain_events(backend);
+    let (events, broken) = drain_events(backend);
+    let outcome = with_failure(outcome, broken);
     let state = session_state_json(backend, thread_id);
     let mut failure = None;
     let (status, result, error) = match outcome {
@@ -735,8 +757,8 @@ fn run_interactive_session(
 
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
-    let run_result = (|| -> Result<InteractiveEndReason> {
-        let events = drain_events(session.debugger.as_mut());
+    let mut run_result = (|| -> Result<InteractiveEndReason> {
+        let (events, broken) = drain_events(session.debugger.as_mut());
         let mut started = json!({
             "schema_version": 1,
             "type": "session_started",
@@ -751,6 +773,9 @@ fn run_interactive_session(
             started["provenance"] = record.provenance();
         }
         write_json_frame(&mut output, &started)?;
+        if let Some(error) = broken {
+            return Err(error);
+        }
 
         let mut command_index = 0;
         for command_line in &args.commands {
@@ -809,7 +834,13 @@ fn run_interactive_session(
     if matches!(reason, InteractiveEndReason::InputEof) {
         // Check once for an exit that raced with stdin closing before deciding
         // whether there is a live process to detach.
-        end_events = drain_events(session.debugger.as_mut());
+        let (events, broken) = drain_events(session.debugger.as_mut());
+        end_events = events;
+        if let Some(error) = broken
+            && run_result.is_ok()
+        {
+            run_result = Err(error);
+        }
         if session.debugger.get_state().status == DebugStatus::Terminated {
             reason = InteractiveEndReason::TargetExited;
         }
@@ -822,10 +853,12 @@ fn run_interactive_session(
         &session_id,
         &target,
         backend_name,
-        match &run_result {
-            Err(error) if is_provider_failure(error) => "provider_failed",
-            Err(_) => "io_error",
-            Ok(_) => reason.as_str(),
+        match (&run_result, &cleanup_failure) {
+            (Err(error), _) | (Ok(_), Some(error)) if is_provider_failure(error) => {
+                "provider_failed"
+            }
+            (Err(_), _) => "io_error",
+            (Ok(_), _) => reason.as_str(),
         },
         cleanup,
         end_events,
@@ -838,7 +871,7 @@ fn run_interactive_session(
         Ok(_) => {
             write_json_frame(&mut output, &end)?;
             match cleanup_failure.filter(|_| provider.is_some()) {
-                Some(error) => Err(error.context("failed to release the target")),
+                Some(error) => Err(error),
                 None => Ok(()),
             }
         }
@@ -881,8 +914,8 @@ pub fn run_session(
     for line in &commands {
         let outcome = parse_command(line)
             .and_then(|command| execute(session.debugger.as_mut(), thread_id, command));
-        let events = drain_events(session.debugger.as_mut());
-        let mut entry = match outcome {
+        let (events, broken) = drain_events(session.debugger.as_mut());
+        let mut entry = match with_failure(outcome, broken) {
             Ok(mut value) => {
                 if let Some(map) = value.as_object_mut() {
                     map.insert("status".into(), json!("ok"));
@@ -979,7 +1012,7 @@ pub fn run_session(
         return Err(error);
     }
     if let Some(error) = release_failure {
-        return Err(error.context("failed to release the target"));
+        return Err(error);
     }
     // A failed command is a failed session unless the caller asked to carry
     // on: an agent reading an exit code should not have to parse the JSON to
@@ -1009,15 +1042,15 @@ fn print_human(report: &Value) {
                     })
                     .map(|(k, v)| format!("{k}={}", compact(v)))
                     .collect();
-                println!("  {command:<28} ok   {}", detail.join(" "));
+                println!("  {command:<28} ok   {}", printable(&detail.join(" ")));
             }
             _ => println!(
                 "  {command:<28} FAILED  {}",
-                entry["error"].as_str().unwrap_or("")
+                printable(entry["error"].as_str().unwrap_or(""))
             ),
         }
         for event in entry["events"].as_array().into_iter().flatten() {
-            println!("      · {}", compact(event));
+            println!("      · {}", printable(&compact(event)));
         }
     }
     if let Some(script) = report.get("script") {
@@ -1052,7 +1085,7 @@ fn print_human(report: &Value) {
     // A provider session's: whether the target was released, and by whom.
     if let Some(status) = report["cleanup"]["status"].as_str() {
         match report["cleanup"]["error"].as_str() {
-            Some(error) => println!("cleanup: {status}: {error}"),
+            Some(error) => println!("cleanup: {status}: {}", printable(error)),
             None => println!("cleanup: {status}"),
         }
     }
@@ -1064,7 +1097,7 @@ fn print_human(report: &Value) {
         println!(
             "provider: {} {}",
             provider["provider"].as_str().unwrap_or("?"),
-            provider["version"].as_str().unwrap_or("?")
+            printable(provider["version"].as_str().unwrap_or("?"))
         );
     }
 }

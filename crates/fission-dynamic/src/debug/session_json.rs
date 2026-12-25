@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::traits::ExecutionBackend;
 use super::types::{DebugEvent, DebugStatus, MemoryBpKind, RegisterState};
-use fission_core::Result as FissionResult;
+use fission_core::{FissionError, Result as FissionResult};
 use fission_emulator::call_stack::{CallFrame, FrameOrigin};
 use fission_emulator::reverse::ReverseOutcome;
 use fission_loader::loader::LoadedBinary;
@@ -291,13 +291,17 @@ pub fn remove_memory_breakpoint_json(address: u64) -> Value {
     json!({ "action": "remove_memory_breakpoint", "address": format!("0x{address:x}") })
 }
 
-/// Every event the backend has queued, oldest first.
-pub fn drain_events(backend: &mut dyn ExecutionBackend) -> Vec<Value> {
+/// Every event the backend has queued, oldest first, and the error that ended
+/// the reading, if one did.
+pub fn drain_events(backend: &mut dyn ExecutionBackend) -> (Vec<Value>, Option<FissionError>) {
     let mut out = Vec::new();
-    while let Ok(Some(event)) = backend.poll_event(0) {
-        out.push(event_json(&event));
+    loop {
+        match backend.poll_event(0) {
+            Ok(Some(event)) => out.push(event_json(&event)),
+            Ok(None) => return (out, None),
+            Err(error) => return (out, Some(error)),
+        }
     }
-    out
 }
 
 /// The thread register and stack commands act on: the selected one, else
@@ -426,7 +430,7 @@ mod tests {
             event_json(&DebugEvent::WatchpointHit {
                 address: 0x7ffd_0000,
                 size: 1501,
-                write: true,
+                write: Some(true),
                 pc: 0x1002f01,
                 procedure: procedure.map(str::to_string),
                 thread_id: 1,

@@ -369,4 +369,72 @@ done
         assert_eq!(body["error"]["code"], "provider_failed", "{body:#}");
         assert_eq!(body["error"]["retryable"], true);
     }
+
+    /// `continue` answers, and what follows it is not a stop.
+    fn malformed_stop() -> Fake {
+        let script = SCRIPT
+            .replace(r#""debug.step"]"#, r#""debug.step","debug.continue"]"#)
+            .replace(
+                r#"    *'"method":"debug.detach"'*)"#,
+                r#"    *'"method":"debug.continue"'*) reply '{}'; printf '{"version":1,"method":"debug.stopped","params":{"reason":"breakpoint"}}\n' ;;
+    *'"method":"debug.detach"'*)"#,
+            );
+        assert!(script.matches("debug.continue").count() == 2);
+        Fake::with_script(&script)
+    }
+
+    /// Whether the session reads it after `continue` or only when it detaches,
+    /// the provider broke the protocol. The target is released all the same.
+    #[test]
+    fn a_malformed_stop_is_provider_failed() {
+        let fake = malformed_stop();
+        let output = fake.debug(&[], TARGET, &["session", "-c", "continue", "--json"]);
+        let report = report(&output);
+        assert!(!output.status.success(), "{report:#}");
+        assert_eq!(report["cleanup"]["status"], "detached", "{report:#}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("without `context` and `pc`"), "{stderr}");
+        assert!(!stderr.contains("failed to release"), "{stderr}");
+
+        // Not even `--keep-going` carries on past it: `event` waits for it.
+        let commands = [
+            "session",
+            "-c",
+            "continue",
+            "-c",
+            "event --timeout-ms 20000",
+        ];
+        let commands = [&commands[..], &["-c", "threads", "--keep-going", "--json"]].concat();
+        let output = fake.debug(&["--contract", "v1"], TARGET, &commands);
+        assert_eq!(output.status.code(), Some(1));
+        let body = self::report(&output);
+        assert_eq!(body["error"]["code"], "provider_failed", "{body:#}");
+    }
+
+    #[test]
+    fn a_malformed_stop_ends_an_interactive_session() {
+        let output =
+            malformed_stop().debug(&[], TARGET, &["session", "--interactive", "-c", "continue"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        let end = stdout.lines().last().expect("frames");
+        let end: Value = serde_json::from_str(end).expect("frame");
+        assert_eq!(end["type"], "session_ended");
+        assert_eq!(end["reason"], "provider_failed", "{end:#}");
+        assert_eq!(end["cleanup"]["status"], "detached", "{end:#}");
+    }
+
+    #[test]
+    fn human_output_holds_no_control_characters_of_the_provider() {
+        let hostile = SCRIPT.replace(r#""version":"0.1.0"}"#, r#""version":"0.1\u001b[2J"}"#);
+        assert_ne!(hostile, SCRIPT);
+        let fake = Fake::with_script(&hostile);
+        for command in [&["session", "-c", "regs"][..], &["capabilities"]] {
+            let output = fake.debug(&[], TARGET, command);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(stdout.contains("fake 0.1"), "{stdout}");
+            assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
+        }
+    }
 }

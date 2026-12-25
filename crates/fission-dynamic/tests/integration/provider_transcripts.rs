@@ -36,6 +36,8 @@ struct Replay {
     queued: VecDeque<Notification>,
     /// A method that finds the provider dead.
     broken: Option<&'static str>,
+    /// `$/log` notifications sent whenever nothing else is there to read.
+    chatter: usize,
 }
 
 fn stopped(params: Value) -> Notification {
@@ -82,6 +84,7 @@ impl Replay {
             pending: VecDeque::new(),
             queued: VecDeque::new(),
             broken: None,
+            chatter: 0,
         }
     }
 
@@ -174,7 +177,19 @@ impl ProviderChannel for Replay {
         &mut self,
         _timeout: Duration,
     ) -> Result<Option<Notification>, ProviderError> {
-        Ok(self.queued.pop_front().or_else(|| self.pending.pop_front()))
+        if let Some(note) = self.queued.pop_front().or_else(|| self.pending.pop_front()) {
+            return Ok(Some(note));
+        }
+        if self.chatter == 0 {
+            return Ok(None);
+        }
+        self.chatter -= 1;
+        assert!(self.chatter > 0, "the poll reads on past its deadline");
+        Ok(Some(Notification {
+            version: 1,
+            method: "$/log".to_string(),
+            params: json!({}),
+        }))
     }
 
     fn queued_notification(&mut self) -> Option<Notification> {
@@ -434,7 +449,7 @@ fn a_watchpoint_stop_names_the_watched_range() {
         Some(DebugEvent::WatchpointHit {
             address: 0x2000,
             size: 4,
-            write: true,
+            write: Some(true),
             pc: 0x1000,
             thread_id: 4250,
             ..
@@ -487,4 +502,163 @@ fn a_long_read_is_split_at_the_advertised_limit_and_a_short_answer_fails() {
         [1, 2, 3, 4, 5, 6]
     );
     backend.read_memory(0x200, 4).expect_err("short answer");
+}
+
+fn is_provider_error(error: &FissionError) -> bool {
+    matches!(error, FissionError::Io(io)
+        if io.get_ref().is_some_and(|inner| inner.is::<ProviderError>()))
+}
+
+#[test]
+fn a_malformed_stop_is_a_broken_provider_wherever_it_is_read() {
+    for params in [
+        json!({"reason": 5}),
+        json!({"reason": "breakpoint"}),
+        json!({"reason": "breakpoint", "context": 4250, "pc": "here"}),
+    ] {
+        let running = || {
+            let mut backend = attached(Replay::load(SESSION).stops_with(params.clone()));
+            backend.continue_execution().expect("continue");
+            backend
+        };
+        let error = running().poll_event(0).expect_err("poll");
+        assert!(is_provider_error(&error), "{error}");
+        let error = running().continue_execution().expect_err("continue");
+        assert!(is_provider_error(&error), "{error}");
+        // Read with the answer to the detach, which did release the target.
+        let mut backend = running();
+        let error = backend.detach().expect_err("detach");
+        assert!(is_provider_error(&error), "{error}");
+        assert!(!backend.is_attached());
+    }
+}
+
+#[test]
+fn a_malformed_context_list_is_a_broken_provider() {
+    let replay =
+        Replay::load(SESSION).first("debug.contexts.list", json!({}), json!([{"id": 1.5}]));
+    let error = attached(replay).step_over().expect_err("step");
+    assert!(is_provider_error(&error), "{error}");
+}
+
+#[test]
+fn chatter_does_not_hold_a_poll_past_its_deadline() {
+    for timeout_ms in [0, 20] {
+        let mut replay = Replay::load(SESSION).stops_with(json!({}));
+        for turn in &mut replay.turns {
+            turn.notes.clear();
+        }
+        replay.chatter = 5_000_000;
+        let mut backend = attached(replay);
+        backend.continue_execution().expect("continue");
+        assert!(backend.poll_event(timeout_ms).expect("poll").is_none());
+        assert_eq!(backend.get_state().status, DebugStatus::Running);
+    }
+}
+
+/// The width is the provider's word, a few bytes of a frame: it must not size
+/// an allocation.
+#[test]
+fn registers_wider_than_any_machine_are_refused() {
+    let with = |registers: Value| {
+        attached(Replay::load(SESSION).first(
+            "debug.registers.read",
+            json!({"context": 4250}),
+            registers,
+        ))
+    };
+    let pc = json!({"name": "RIP", "bits": 64, "value": "0x10"});
+    let one = json!([pc, {"name": "ZMM0", "bits": u32::MAX, "value": "0x1"}]);
+    // Each is no wider than a real one; together they are.
+    let many: Vec<Value> = std::iter::once(pc.clone())
+        .chain((0..1100).map(|n| json!({"name": format!("T{n}"), "bits": 8192, "value": "0x1"})))
+        .collect();
+    for registers in [one, json!(many)] {
+        let error = with(registers).fetch_registers(4250).expect_err("refused");
+        assert!(is_provider_error(&error), "{error}");
+    }
+
+    let state = with(json!([pc, {"name": "TMM0", "bits": 8192, "value": "0x102"}]))
+        .fetch_registers(4250)
+        .expect("a tile register");
+    let bytes = state.get_bytes("TMM0").expect("TMM0");
+    assert_eq!((bytes.len(), &bytes[..3]), (1024, &[2, 1, 0][..]));
+}
+
+#[test]
+fn contexts_keep_distinct_ids() {
+    let replay = Replay::load(SESSION).first(
+        "debug.contexts.list",
+        json!({}),
+        json!([
+            {"id": 4250, "kind": "thread"},
+            {"id": "cpu:0", "kind": "cpu"},
+            {"id": u32::MAX, "kind": "thread"},
+            {"id": "cpu:1", "kind": "cpu"},
+            {"id": 1u64 << 40, "kind": "thread"},
+        ]),
+    );
+    let mut backend = attached(replay);
+    backend.step_over().expect("step");
+    let threads = backend.get_state().threads;
+    assert_eq!(threads.len(), 5, "{threads:?}");
+    assert!(threads.contains_key(&4250));
+}
+
+/// A `watchpoint` stop does not say which access it was.
+#[test]
+fn an_access_watchpoint_does_not_claim_a_write() {
+    for (kind, access, write) in [
+        (MemoryBpKind::Read, "r", json!(false)),
+        (MemoryBpKind::Write, "w", json!(true)),
+        (MemoryBpKind::Access, "rw", Value::Null),
+    ] {
+        let replay = watching(access, 7).stops_with(json!({
+            "reason": "watchpoint", "context": 4250, "pc": "0x1000", "breakpoint": 7,
+        }));
+        let mut backend = attached(replay);
+        backend
+            .set_memory_breakpoint(0x2000, 4, kind)
+            .expect("watch");
+        backend.continue_execution().expect("continue");
+        let event = backend.poll_event(0).expect("poll").expect("a stop");
+        let event = fission_dynamic::debug::session_json::event_json(&event);
+        assert_eq!(event["event"], "watchpoint_hit");
+        assert_eq!(event["write"], write, "{access}");
+    }
+}
+
+/// A provider that answers one `debug.breakpoint.set` for `0x2000`.
+fn watching(access: &str, id: u64) -> Replay {
+    Replay::load(SESSION)
+        .feature("breakpoint_kinds", json!(["software", "watch"]))
+        .first(
+            "debug.breakpoint.set",
+            json!({"address": "0x2000", "kind": "watch", "access": access, "size": 4}),
+            json!({"id": id}),
+        )
+}
+
+#[test]
+fn a_second_watchpoint_does_not_lose_the_first() {
+    let replay = watching("w", 7)
+        .first(
+            "debug.breakpoint.set",
+            json!({"address": "0x2000", "kind": "watch", "access": "rw", "size": 8}),
+            json!({"id": 8}),
+        )
+        .first("debug.breakpoint.remove", json!({"id": 7}), json!({}));
+    let mut backend = attached(replay);
+    backend
+        .set_memory_breakpoint(0x2000, 4, MemoryBpKind::Write)
+        .expect("watch");
+    // The same one again is already there.
+    backend
+        .set_memory_breakpoint(0x2000, 4, MemoryBpKind::Write)
+        .expect("watch again");
+    let error = backend
+        .set_memory_breakpoint(0x2000, 8, MemoryBpKind::Access)
+        .expect_err("another one at that address");
+    assert!(!is_provider_error(&error), "{error}");
+    backend.remove_memory_breakpoint(0x2000).expect("remove 7");
 }
