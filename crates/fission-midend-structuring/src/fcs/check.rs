@@ -26,6 +26,7 @@
 //! into the next.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
@@ -458,18 +459,36 @@ fn compare_if<B: PartialEq, T: PartialEq>(
     compare(else_, tables, e2)
 }
 
-/// The one block that every label of `case` leads to in `table`.
-fn case_target<B, T>(table: &CaseTable, case: &Case<B, T>) -> Option<usize> {
-    let listed = |v: &i64| {
-        let mut entries = table.values.iter().filter(|(value, _)| value == v);
-        entries.next().map(|&(_, block)| block)
-    };
-    let mut leads_to: Vec<Option<usize>> = case.values.iter().map(listed).collect();
-    if case.is_default {
-        leads_to.push(table.default);
+/// The one block that every label of `case` leads to, where `listed` has the
+/// block of each value.
+fn case_target<B, T>(
+    listed: &BTreeMap<i64, usize>,
+    default: Option<usize>,
+    case: &Case<B, T>,
+) -> Option<usize> {
+    let values = case.values.iter().map(|value| listed.get(value).copied());
+    let mut leads_to = values.chain(case.is_default.then_some(default));
+    let first = leads_to.next()?;
+    leads_to.all(|to| to == first).then_some(first)?
+}
+
+/// The case that leads to each block; `None` if more than one does.
+fn cases_by_target<'a, B, T>(
+    table: &CaseTable,
+    cases: &'a [Case<B, T>],
+) -> BTreeMap<usize, Option<&'a Case<B, T>>> {
+    let mut listed = BTreeMap::new();
+    for &(value, block) in &table.values {
+        listed.entry(value).or_insert(block);
     }
-    let first = *leads_to.first()?;
-    leads_to.iter().all(|to| *to == first).then_some(first)?
+    let mut own = BTreeMap::new();
+    for case in cases {
+        if let Some(target) = case_target(&listed, table.default, case) {
+            let only = own.entry(target).and_modify(|only| *only = None);
+            only.or_insert(Some(case));
+        }
+    }
+    own
 }
 
 /// C-case: the emitted values and `default` are the table's, each once.
@@ -505,12 +524,10 @@ fn compare_switch<B: PartialEq, T: PartialEq>(
         Some(table) if same_labels(table, cases) && cases.len() == arms.len() => table,
         _ => return err(Clause::Case, format!("case labels of block {b}")),
     };
+    let own = cases_by_target(table, cases);
     for (target, items) in arms {
-        let mut own = cases
-            .iter()
-            .filter(|c| case_target(table, c) == Some(*target));
-        match (own.next(), own.next()) {
-            (Some(case), None) => compare(items, tables, &case.body)?,
+        match own.get(target) {
+            Some(Some(case)) => compare(items, tables, &case.body)?,
             _ => return err(Clause::Case, format!("cases of block {b} for {target}")),
         }
     }

@@ -9,6 +9,53 @@ use super::dispatch::Original;
 use super::view::{EdgeReturns, HostTables, HostTerm, View};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
+/// Where each block of the function stands in the view.
+pub(super) struct Places {
+    /// The first node that is the block.
+    first: Vec<Option<usize>>,
+    /// Whether a further node is.
+    is_repeated: Vec<bool>,
+}
+
+impl Places {
+    fn new(view: &View, n: usize) -> Places {
+        let mut first = vec![None; n];
+        let mut is_repeated = vec![false; n];
+        for (node, &b) in view.blocks.iter().enumerate() {
+            match first.get_mut(b) {
+                Some(place @ None) => *place = Some(node),
+                Some(Some(_)) => is_repeated[b] = true,
+                // No block of the function has an edge to it.
+                None => {}
+            }
+        }
+        Places { first, is_repeated }
+    }
+
+    pub(super) fn is_absent(&self, b: usize) -> bool {
+        self.first[b].is_none()
+    }
+}
+
+/// The blocks that end in a `switch` in the view, and those folded into one:
+/// the missing decisions that such a block leads to. Each is followed once, so
+/// this ends on a cycle too.
+fn dispatching(cfg: &Cfg, view: &View, places: &Places) -> Vec<bool> {
+    let ends_in_a_switch = |&b: &usize| {
+        let node = places.first[b];
+        node.is_some_and(|at| matches!(view.cfg.term(at), Term::Switch(_)))
+    };
+    let is_folded = |&b: &usize| places.is_absent(b) && cfg.term(b).is_decision();
+    let mut work: Vec<usize> = (0..cfg.n()).filter(ends_in_a_switch).collect();
+    let mut found = vec![false; cfg.n()];
+    while let Some(b) = work.pop() {
+        if !std::mem::replace(&mut found[b], true) {
+            work.extend(cfg.succ(b).iter().copied().filter(is_folded));
+        }
+    }
+    found
+}
+
 /// A view next to the original function, as [`check_view`] compares them.
 struct Comparison<'a> {
     from: Original<'a>,
@@ -16,6 +63,8 @@ struct Comparison<'a> {
     cfg: &'a Cfg,
     tables: &'a HostTables,
     own: &'a EdgeReturns,
+    places: &'a Places,
+    dispatches: Vec<bool>,
 }
 
 /// What `if (test) return value;` at the end of a node says: which arm of
@@ -113,6 +162,7 @@ impl Comparison<'_> {
         let dispatch = DispatchCheck {
             from: self.from,
             view: self.view,
+            places: self.places,
             root: b,
             at,
         };
@@ -128,35 +178,24 @@ impl Comparison<'_> {
         let is_left_by_returns = |&p: &usize| self.own.contains_key(&(p, b));
         match self.cfg.term(b) {
             Term::Ret => b != 0 && into.all(is_left_by_returns),
-            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|&p| self.dispatches(p)),
+            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|&p| self.dispatches[p]),
             Term::Br(_) => false,
-        }
-    }
-
-    /// Block `b` ends in a `switch` in the view, or is folded into one.
-    fn dispatches(&self, b: usize) -> bool {
-        match self.view.blocks.iter().position(|&x| x == b) {
-            Some(at) => matches!(self.view.cfg.term(at), Term::Switch(_)),
-            None => {
-                self.cfg.term(b).is_decision()
-                    && self.cfg.pred(b).iter().any(|&p| self.dispatches(p))
-            }
         }
     }
 
     /// Block `b` stands at one node that is it, or is rightly missing.
     fn check_place(&self, b: usize) -> Result<(), CheckError> {
-        let nodes = self.view.blocks.iter().enumerate();
-        let places: Vec<usize> = nodes.filter(|&(_, x)| *x == b).map(|(i, _)| i).collect();
-        match places.as_slice() {
-            &[at] if matches!(self.view.cfg.term(at), Term::Switch(_)) => {
+        if self.places.is_repeated[b] {
+            return err(Clause::Own, format!("block {b} stands at two nodes"));
+        }
+        match self.places.first[b] {
+            Some(at) if matches!(self.view.cfg.term(at), Term::Switch(_)) => {
                 self.check_dispatch(at, b)
             }
-            &[at] if self.is_block(at, b) => Ok(()),
-            &[at] => err(Clause::Edge, format!("node {at} is not block {b}")),
-            [] if self.may_be_absent(b) => Ok(()),
-            [] => err(Clause::Own, format!("block {b} is missing from the view")),
-            _ => err(Clause::Own, format!("block {b} stands at two nodes")),
+            Some(at) if self.is_block(at, b) => Ok(()),
+            Some(at) => err(Clause::Edge, format!("node {at} is not block {b}")),
+            None if self.may_be_absent(b) => Ok(()),
+            None => err(Clause::Own, format!("block {b} is missing from the view")),
         }
     }
 }
@@ -196,12 +235,15 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     if !(view.blocks.len()..n).all(entered_by_a_switch) {
         return err(Clause::Own, "a node stands for no block");
     }
+    let places = Places::new(view, cfg.n());
     let compared = Comparison {
         from,
         view,
         cfg,
         tables,
         own,
+        dispatches: dispatching(cfg, view, &places),
+        places: &places,
     };
     (0..cfg.n()).try_for_each(|b| compared.check_place(b))
 }
