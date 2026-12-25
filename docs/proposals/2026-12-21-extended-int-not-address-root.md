@@ -1,10 +1,9 @@
 # Decompiler Change Proposal: an extended narrow integer is not an address root
 
-Status: **implemented in PR #2689; results in section 8.**
-Follows `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006). It explains
-and removes the third FCS-arm divergence recorded in
-`docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (section 12, item 15: "the
-third (`0xd1c52`) is only partly explained").
+Status: **ported to `main` as its own change; results on `main` in section 8.**
+Follows `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006). First written
+2026-12-21 on the branch of #2689 (commit 8ba452567). Every number in sections 1
+and 8 was measured again on 2026-12-25 against `main` at c3eb81a1d.
 
 ## 0. The change in one paragraph
 
@@ -20,21 +19,27 @@ pointer does not lead to an address root either.
 
 ## 1. Baseline Row Anchor
 
-- Binary: libretro-fceumm, gcc -O1 (`libretro__libretro-fceumm__gcc-O1__fceumm_libretro.so`),
-  FreshBench M1 sample set, dataset revision `15b6f2c52c379cf9361f22edaa75886602e5e1ff`.
-- Address: `0xd1c52` (`ReadGP`; in the source an `int w` indexes byte arrays).
-- Current output summary: under `FISSION_FCS=1
-  FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS` the index
-  `(long long)(int)(unsigned long long)w` of the control loses its `(int)`:
-  `&joy_readbit + (long long)(unsigned long long)w`.
-- Semantic cases: control `equivalent` (32 runs checked); forced FCS arm
-  `diverged` (7 checked): "byte at ... is 0x00 in the tree, machine stored
-  0x01", the store lands at another address. Measured 2026-12-21 on the build
-  with anchor B of the return-type work.
+- Binary: libretro-fceumm, gcc -O1, x86-64, stripped, from the retired FreshBench
+  M1 corpus (`gcc-O1/libretro__libretro-fceumm/fceumm_libretro.so`). It is used
+  as an input for `verify` here, not for a benchmark score.
+- `verify --tier ground-truth --runs 32` on `main`, checked runs in parentheses:
+
+| Address | Default | `FISSION_FCS=1` | Forced FCS |
+|---|---|---|---|
+| `0xd1c52` | `equivalent` (32) | `equivalent` (32) | `diverged` (7) |
+| `0xb06c6` | `equivalent` (32) | `equivalent` (32) | `diverged` (20) |
+
+  Forced FCS is `FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1
+  FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS`.
+- The defect is not limited to FCS. On `main`'s default path `0xcdf4d`, whose
+  machine code is `mov edi, edi; lea rax, [table]; mov [rax+rdi], sil`, prints
+  `long long f(uchar * a1, uchar a2)` and indexes with all 64 bits of `a1`;
+  `diverged` (5).
 
 ## 2. Owner Proof
 
-Traced with throw-away prints of the parameter's type and a count of the
+Traced on the branch of #2689 (2026-12-21; not repeated on `main`) with
+throw-away prints of the parameter's type and a count of the
 `(i64)(i32)param_1` pattern after every normalize pass, in both arms:
 
 ```text
@@ -82,6 +87,28 @@ cast_elision (2nd type_inference)
 The operand's width is read from the binding's type for a variable and from
 `expr_type` otherwise; `pointer_bits` is the function's (`is_64bit`).
 
+Which casts count: any cast whose operand is an integer narrower than a pointer,
+signed or unsigned, whatever the target type (`(long)`, `(ulong)`, `(uchar *)`).
+The operand decides, because the bits above it are already gone. A cast of a
+pointer-width value, including a change of sign, is followed as before.
+
+Can a real pointer be refused? Only one whose binding is typed narrower than a
+pointer and which is dereferenced only under a cast; the body then reads only
+the narrow part. In the 49 functions that change on the default path (section 8)
+every parameter that lost a pointer type was read and is an index or a value. A
+target with 64-bit registers and 32-bit pointers (x32, AArch64 ILP32, MIPS n32)
+would have `(ulong)p` as a real address, and `pointer_bits` says 64 there; none
+was measured.
+
+32-bit targets: `pointer_bits` is 32, so an `int` cast is followed as before and
+only a 16-bit or narrower operand is refused.
+
+**Not covered.** (I4) holds only where the cast is written inside the address.
+A parameter reached through a temporary (`t = p % 4; *(base + t)`) goes through
+`collect_first_def_param_roots` or the address-provenance closure. Neither looks
+at widths or at the operation, and they still promote it: see section 8,
+"What is left".
+
 - [x] Not gated on an ISA or calling convention (`pointer_bits` is the
       target's).
 - [x] No ISA-specific data.
@@ -109,17 +136,17 @@ directly (`p = param_1; *p`) is a pointer, and the narrow type was the error.
 
 ## 5. Validation Matrix
 
-- [x] Targeted test: `sign_extended_int_parameter_index_stays_an_integer`
-      (`*(base + (long)param_1)` with `param_1: int` and `base` an integer
-      local keeps `param_1: int`). Negative control: the check disabled, the
-      test fails with `uchar *` against `int`.
-- [x] Crate gate: `cargo test -p fission-midend-normalize`; fmt; clippy.
-- [x] Anchor: `0xd1c52` forced FCS arm `diverged` -> `equivalent`.
-- [x] Correctness: `decomp --all` before/after on the 12 binaries (control),
-      the tie arm and the forced FCS arm against the control; `verify --tier
-      ground-truth --runs 32` on every function whose output differs. Stop: any
-      `equivalent` -> `diverged` in the control.
-- [ ] Sample set: go/stop only; not run for this change.
+- [x] Targeted tests: `sign_extended_int_parameter_index_stays_an_integer`, and
+      `extended_index_is_judged_by_the_pointer_width_of_the_target` (signed and
+      unsigned, 16 and 32 bits, both pointer widths; a pointer-width value under
+      a cast is still an address root). Negative control: with `main`'s
+      `pointer_roles.rs` both fail with `Ptr(u8)` against `i32`.
+- [x] Crate gate: `cargo nextest run -p fission-midend-normalize -p
+      fission-pcode`; fmt; clippy on `fission-midend-normalize`.
+- [x] Anchors: both `diverged` -> `equivalent` under forced FCS.
+- [x] Correctness: output before/after in three modes, `verify` on every function
+      that differs. Stop: any newly `diverged` or `suspect`.
+- [ ] FreshBench: not measured, no M2 corpus frozen yet.
 
 ## 6. AI Review / Prompt Firewall
 
@@ -134,43 +161,58 @@ directly (`p = param_1; *p`) is a pointer, and the narrow type was the error.
 
 ## 8. Result
 
-Measured 2026-12-21, 12 x86-64 binaries (9 projects), `quick-release` builds;
-verdicts are `verify --tier ground-truth --runs 32`, checked runs in
-parentheses. "Before" is the build with stage 1 of the arm-order proposal;
-"after" carries this change and the return-variable change as it now stands
-(its section 8.4). Each changed function was attributed by a third build
-without this change.
+Measured 2026-12-25. Before is `main` at c3eb81a1d, after is that commit with
+this change; both `quick-release` builds from a macOS runner, cache off
+(`FISSION_BENCHMARK_NO_CACHE=1`). Verdicts are `verify --tier ground-truth
+--runs 32`, checked runs in parentheses.
 
-- Anchor `0xd1c52`: forced FCS arm `diverged` (7) -> `equivalent` (32);
-  control `equivalent` (32) in both.
-- Control, before -> after: output changed on 24 functions, 21 of them by this
-  change. Of those 21: `diverged` -> `equivalent` 3 (apulse clang-O1 `0xed80`
-  (24 -> 32), fceumm clang-O3 `0x666e0` (4 -> 32), fceumm gcc-O1 `0xcdf4d`
-  (5 -> 32)); `diverged` (7) -> `inconclusive` (18) 3 (simavr clang-O0);
-  `suspect` -> `equivalent` (32) 1 (fceumm clang-O3 `0x8cb30`); the other 14
-  keep their verdict (8 `harness`, 3 `unsupported`, 2 `inconclusive`, 1
-  `equivalent`). **No `equivalent` -> `diverged`.** The other 3 changes come
-  from the return-variable change and keep their verdicts.
-- One read: in `0xed80` the parameter `format` of type `pa_sample_format_t`
-  (an enum in the library's headers) was typed `uchar *` and is now `uint`;
-  the index `(unsigned long long)(unsigned long long)format + 0x11210` lost
-  its pointer round trip. The other improvements were not read; they are
-  not claimed as quality.
-- Tie arm (`FISSION_FCS=1 FISSION_FCS_TIES=1`) against control, 719 functions
-  whose output differs: no `equivalent` -> `diverged`; 6 `diverged` ->
-  `inconclusive`, 1 -> `equivalent`, 1 -> `suspect`.
-- Forced FCS arm against control, 1,260 functions whose output differs: **no
-  `equivalent` -> `diverged`** (it had 3, `0x8db0`, `0xbde06`, `0xd1c52`,
-  each now fixed by one of the three normalize changes); 426 `equivalent`
-  in both, 64 `diverged` in both; 7 `diverged` -> `inconclusive`, 2 ->
-  `equivalent`, 2 -> `suspect`, 1 -> `unsupported`, and 1 `inconclusive` ->
-  `equivalent`. These moves away from `diverged` are not claimed as
-  improvements.
-- Tests: `cargo test -p fission-midend-normalize` (1,059 unit + 28),
-  `cargo test -p fission-pcode` (1,969), fmt, clippy; the verify gate
-  (`scripts/ci/verify_gate.py run` + `check`): no new divergence.
-- Negative control: the check disabled, the targeted test fails with
-  `uchar *` against `int`.
+**Output.** Functions whose JSON row differs:
 
-Not shown: the sample set and the whole M1 corpus were not run; other ISAs
-were not run.
+| Set | Functions | Default | `FISSION_FCS=1` | Forced FCS |
+|---|---|---|---|---|
+| 12 x86-64 binaries | 13,166 | 49 | 49 | 51 |
+| CI sample (27 binaries; `code` compared) | 3,252 | 2 | 2 | 2 |
+| 12 armv7 and 2 AArch64 binaries | 9,317 | 0 | 0 | 0 |
+
+**Verdicts of the functions that differ**, x86-64 set:
+
+| Before -> after | Default | `FISSION_FCS=1` | Forced FCS |
+|---|---|---|---|
+| `diverged` -> `equivalent` | 15 | 15 | 17 |
+| `suspect` -> `equivalent` | 2 | 2 | 2 |
+| `diverged` -> `inconclusive` | 4 | 4 | 4 |
+| `diverged` in both | 3 | 3 | 2 |
+| unchanged, not `diverged` | 25 | 25 | 26 |
+
+No function is newly `diverged` or `suspect`, and none loses `equivalent`. The
+two CI-sample functions are `unsupported` on both sides.
+
+- Every "after" `equivalent` above has 32 of 32 runs checked. The four
+  `inconclusive` are thin: simavr clang -O0 `0x12a80`, `0x144d0`, `0xe770`
+  (18 checked, 14 emulator errors) and fceumm clang -O3 `0xf43a0` (8 checked;
+  20 under forced FCS).
+  They are not claimed as repaired.
+- Still `diverged` on the default path, for reasons this change does not touch:
+  fceumm clang -O3 `0xae280` (32; a call is missing from the tree), gcc -O1
+  `0x8c1a9` (3) and `0xc056d` (8; wrong return value on some paths). The
+  results compared are the same before and after.
+- Read against the disassembly: gcc -O1 `0x64e3c`, `0x8c1a9`, `0xb06c6`,
+  `0xcdf4d`, clang -O3 `0x666c0`, `0x8f900`, apulse clang -O1 `0xed80`, simavr
+  clang -O0 `0x12a80`. Each takes the parameter from a 32-bit or 8-bit register
+  and uses it as an index.
+
+**What is left.** A throwaway build printed every narrow parameter the pass still
+makes a pointer, default path, x86-64 set: 186 functions, reached without a cast
+or through a temporary. This includes real pointers whose narrow type was the
+error. `verify` on them: 91 `diverged`, 8 `suspect`, 48 `inconclusive`, 21
+`equivalent`, 18 `unsupported`. Most of the 91 have not been attributed; many
+report unrelated causes such as undeclared variables. One was read: fceumm clang
+-O3 `0x631d0` (`suspect`) makes its `uint` parameter a pointer through
+`v2 = a1 % 4` and then passes all 64 bits on, where the machine passes
+`mov edi, ebx`. That is the same defect by another route, unchanged by this
+change, and needs its own.
+
+Tests: 3,270 passed, 3 skipped (`fission-midend-normalize`, `fission-pcode`).
+
+Not run: other ISAs, native replay, the workspace-wide test and clippy runs, and
+CPU time.
