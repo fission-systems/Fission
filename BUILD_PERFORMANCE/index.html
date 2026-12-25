@@ -1966,6 +1966,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#test-start-up-and-feature-sets-2026-12-25" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test start-up and feature sets (2026-12-25)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-was-not-done" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2660,6 +2671,84 @@ that the server is stopped for seconds rather than for the length of a build:</p
    a second worktree of the same commit. <code>sccache --show-stats</code> should count
    almost no Rust misses (1 in the runs above, 57 with 0.12.0).</li>
 </ol>
+<h2 id="test-start-up-and-feature-sets-2026-12-25">Test start-up and feature sets (2026-12-25)<a class="headerlink" href="#test-start-up-and-feature-sets-2026-12-25" title="Permanent link">&para;</a></h2>
+<p>Measured on a 4-vCPU (2-core) Google Compute Engine VM, rustc/cargo 1.100.1,
+on main <code>8e3aa980c</code>. This machine is much slower than the hosted runners above,
+so compare only within this section.</p>
+<p>Baseline: clean <code>cargo nextest run --workspace --locked --no-run</code> 27 min 16 s
+(6,305 CPU-s); the run itself 1,805 s (11,114 tests, 7,209 test-seconds).</p>
+<p><strong><code>.sla</code> loading.</strong> nextest runs every test in its own process, so every test
+that lifts an instruction loads a <code>.sla</code> again. Decoding one allocated a
+<code>BTreeMap</code> per element and walked the whole tree about twenty times. Attributes
+are now a <code>Vec</code>, and the tree is indexed by id once.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>before</th>
+<th>after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one emulator test (<code>ttd_travel</code>, warm, 3 runs each)</td>
+<td>0.99 s, 333 MB</td>
+<td>0.71 s, 225 MB</td>
+</tr>
+<tr>
+<td>decode all 381 cached <code>.sla</code> (quick-release, 1 run each)</td>
+<td>251 s, 1.44 GB</td>
+<td>184 s, 1.15 GB</td>
+</tr>
+<tr>
+<td>full test run, 1 run each</td>
+<td>1,805 s</td>
+<td>1,511 s</td>
+</tr>
+<tr>
+<td><code>fission-emulator</code> <code>integration</code>, test-seconds</td>
+<td>1,266</td>
+<td>698</td>
+</tr>
+</tbody>
+</table>
+<p>The decoded templates, register maps and userops of all 381 images were
+identical before and after. All "after" numbers in this table are from the
+commit that made this change alone, before <code>main</code> with #2898 was merged into
+the branch and before the changes below: the 1,511 s is not a measurement of
+the branch as merged. Suites that do not load a <code>.sla</code> moved by under 1% in the
+same two runs (<code>fission-pcode</code> 148 to 148 test-seconds).</p>
+<p><strong><code>rhai</code> at opt-level 0 in dev and test.</strong> Rebuilding <code>rhai</code> and
+<code>fission-script</code>: 181 CPU-s at 3, 118 at 1, 37 at 0. <code>fission-script</code>'s
+slowest test binary took 0.09 s at 3 and 0.43 s at 0.</p>
+<p><strong>Tried, not kept.</strong> <code>fission-sleigh</code>, <code>fission-slacomp</code> and <code>fission-util</code> at
+test opt-level 3: the five heaviest tests of the first two ran 4-16% faster,
+and building those packages' tests took 680 s instead of 582 s.</p>
+<p><strong>One feature set for <code>-p</code> and <code>--workspace</code></strong> (<a href="../adr/0042-workspace-hack-for-feature-unification/">ADR 0042</a>).
+<code>-p</code> selections resolved fewer features than the workspace for shared
+dependencies, and built them a second time. Selecting a package for the first
+time after <code>cargo nextest run --workspace --no-run</code>:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>before</th>
+<th>after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-p fission-decompiler</code></td>
+<td>346 s, 18 units</td>
+<td>1 s, 0 units</td>
+</tr>
+</tbody>
+</table>
+<p>With the change, <code>-p</code> for <code>fission-emulator</code>, <code>fission-pcode</code>, <code>fission-cli</code>,
+<code>fission-core</code> and <code>fission-solver</code> also compiled nothing (under 1 s each).
+Each variant stays cached once built, so this saves the first build of a
+selection, the second compile after an edit, and disk; it does not shorten a
+clean workspace build.</p>
 <h2 id="what-was-not-done">What was not done<a class="headerlink" href="#what-was-not-done" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Splitting <code>fission-pcode</code></strong>: CI is CPU-bound (concurrency 3.98/4), so a

@@ -2106,7 +2106,7 @@
 </tr>
 <tr>
 <td><code>crates/fission-mcp</code></td>
-<td>MCP server core for <code>fission_cli mcp</code>: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into <code>fission_cli</code>, not a binary, and no Fission crate dependency (the tool table and flags stay in <code>fission-cli</code>)</td>
+<td>MCP server core for <code>fission_cli mcp</code>: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into <code>fission_cli</code>, not a binary, and no Fission crate dependency except <code>fission-util</code> on Windows (the tool table and flags stay in <code>fission-cli</code>)</td>
 </tr>
 <tr>
 <td><code>crates/fission-wasm</code></td>
@@ -2131,6 +2131,10 @@
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh/specs"><code>crates/fission-sleigh/specs</code></a></td>
 <td>Crate <code>fission-sleigh-specs</code>: the SLEIGH spec source (<code>languages/</code>, manifests, <code>compiled.sha256</code>) and the build step that compiles it into <code>fission_cli</code> (ADR 0022); see its <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/README.md">README</a></td>
+</tr>
+<tr>
+<td><a href="../crates/fission-workspace-hack"><code>crates/fission-workspace-hack</code></a></td>
+<td>No code: pins third-party dependency features so <code>-p</code> and <code>--workspace</code> builds agree (ADR 0042)</td>
 </tr>
 </tbody>
 </table>

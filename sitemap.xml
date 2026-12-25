@@ -321,6 +321,10 @@
          <lastmod>2026-12-25</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0042-workspace-hack-for-feature-unification/</loc>
+         <lastmod>2026-12-25</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-25</lastmod>
     </url>
@@ -846,6 +850,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-21-abi-register-facts-for-normalize/</loc>
+         <lastmod>2026-12-25</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-21-extended-int-not-address-root/</loc>
          <lastmod>2026-12-25</lastmod>
     </url>
     <url>
