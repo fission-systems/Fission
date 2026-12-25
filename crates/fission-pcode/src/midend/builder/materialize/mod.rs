@@ -1238,7 +1238,13 @@ impl<'a> PreviewBuilder<'a> {
                 use_op.opcode == PcodeOpcode::Store
                     && self.recovered_call_arg_needs_value_snapshot(block, use_idx)
             });
+        // A later read across a memory write names this copy's binding
+        // (`snapshot_name_for_loaded_register`), so no rule below may drop the
+        // assignment.
+        let loaded_snapshot_required = self.assign_named_loads
+            && self.loaded_register_is_read_after_memory_write(block, op_idx);
         let snapshot_required = call_argument_snapshot_required
+            || loaded_snapshot_required
             || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
@@ -1463,6 +1469,7 @@ impl<'a> PreviewBuilder<'a> {
                 if merge_lhs_name.is_none()
                     && direct_successor_merge_lhs_name.is_none()
                     && merged_read_claim.is_none()
+                    && !loaded_snapshot_required
                 {
                     // A provably consumer-free pure temporary op is dead even
                     // when builder-side suppression is disabled (normalize DCE

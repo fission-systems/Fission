@@ -367,10 +367,17 @@ impl<'a> PreviewBuilder<'a> {
     ) {
         let every: fn(&SsaStorageKey) -> bool = |_| true;
         let temporary: fn(&SsaStorageKey) -> bool = |storage| is_unique_space_id(storage.space_id);
+        // Assigning the loads a later read names must not decide which plan a
+        // function gets. A plan admitted only because those bindings are now
+        // written has been checked for nothing else, and such plans have lost
+        // call arguments. So the plan is asked for without the assignments
+        // too, and the lowering that is kept has them.
+        let has_named_load = self.has_a_named_load();
         for admitted in [every, temporary] {
             let mut trial = self.clone();
             let result = with_isolated_register_origins(|| {
-                let planned = trial.try_prepare_ssa_emission(checked, admitted);
+                let planned = trial.try_prepare_ssa_emission(checked, admitted)
+                    && (!has_named_load || self.plans_without_named_loads(checked, admitted));
                 Ok::<_, MlilPreviewError>(planned.then_some(trial))
             });
             if let Ok(Some(trial)) = result {
@@ -382,6 +389,30 @@ impl<'a> PreviewBuilder<'a> {
                 return;
             }
         }
+    }
+
+    /// Whether a plan is admitted when no named load is assigned. The trial
+    /// is observational only.
+    fn plans_without_named_loads(
+        &self,
+        checked: super::ssa_checked::ScalarSsaChecked,
+        admitted: fn(&SsaStorageKey) -> bool,
+    ) -> bool {
+        let mut trial = self.clone();
+        trial.assign_named_loads = false;
+        matches!(
+            with_discarded_register_origins(|| Ok::<_, MlilPreviewError>(
+                trial.try_prepare_ssa_emission(checked, admitted)
+            )),
+            Ok(true)
+        )
+    }
+
+    /// How many storages the plan of this function emits.
+    #[cfg(test)]
+    pub(in crate::midend) fn planned_ssa_storages(&mut self) -> usize {
+        self.prepare_ssa_emission();
+        self.ssa_emission.storages.len()
     }
 
     /// Prepare the emission plan when nothing has checked the scalar SSA yet.
