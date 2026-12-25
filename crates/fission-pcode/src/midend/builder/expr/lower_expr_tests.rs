@@ -9284,3 +9284,53 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
         }
     );
 }
+
+/// `u.w = 0x44332211; return u.b[1];` reads a byte of the stored dword, not a
+/// variable of its own that nothing assigns.
+#[test]
+fn a_byte_load_inside_a_stack_store_reads_the_stored_value() {
+    let rsp = register(0x20, 8);
+    let slot = unique_sized(0x100, 8);
+    let second = unique_sized(0x108, 8);
+    let byte = register(0x0, 1);
+    let space = constant_sized(3, 4);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(slot.clone()),
+                vec![rsp.clone(), constant_sized(-8, 8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![space.clone(), slot, constant_sized(0x4433_2211, 4)],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(second.clone()),
+                vec![rsp, constant_sized(-7, 8)],
+            ),
+            op(
+                3,
+                PcodeOpcode::Load,
+                Some(byte.clone()),
+                vec![space, second],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![byte]),
+        ],
+    )]);
+
+    let code = render_mlil_preview(&pcode, "narrow_stack_load", 0x1000, &test_options())
+        .expect("render narrow stack load");
+
+    assert!(
+        code.contains("return 34;"),
+        "expected the second byte of the stored dword:\n{code}"
+    );
+}

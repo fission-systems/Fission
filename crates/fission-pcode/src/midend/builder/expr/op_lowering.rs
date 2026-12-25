@@ -228,7 +228,9 @@ impl<'a> PreviewBuilder<'a> {
                 // When this load's only consumers are float ops (or copies into
                 // float ops), recover float element type instead of uint-by-size.
                 let load_ty = self.memory_load_type_for_output(op, out);
-                if let Some((slot_name, _)) =
+                if let Some(part) = self.try_read_within_stack_store(op, &load_ty) {
+                    Ok(part)
+                } else if let Some((slot_name, _)) =
                     self.try_stack_slot_lvalue_for_memory_op(op, &op.inputs[1], load_ty.clone())
                 {
                     Ok(PreHirExpr::Var(slot_name))

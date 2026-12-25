@@ -472,6 +472,7 @@ impl<'a> PreviewBuilder<'a> {
             extra_absorbed_members: Vec::new(),
             params: BTreeMap::new(),
             value_used_varnodes: None,
+            stack_store_ranges: None,
             lowering_memory_pointer: false,
             locals: BTreeMap::new(),
             locals_next_id: 0,

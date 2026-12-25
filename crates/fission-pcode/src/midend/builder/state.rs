@@ -259,6 +259,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Built once on first use; the p-code does not change after the build
     /// starts.
     pub(crate) value_used_varnodes: Option<crate::midend::HashSet<VarnodeKey>>,
+    /// Offset and width of every store the function makes to its stack, built
+    /// on first use.
+    pub(crate) stack_store_ranges: Option<Vec<(StackBase, i64, u32)>>,
     /// Set while lowering the pointer operand of a `Load`/`Store`.
     ///
     /// Frame arithmetic used as a *value* is the address of a local and is
