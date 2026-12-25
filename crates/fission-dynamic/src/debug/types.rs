@@ -173,7 +173,8 @@ pub enum DebugEvent {
         /// The memory that was accessed.
         address: u64,
         size: u32,
-        write: bool,
+        /// Whether it was a write; `None` when the backend is not told.
+        write: Option<bool>,
         /// The instruction that made the access; for a write an HLE stub
         /// made, the guest call that entered the stub.
         pc: u64,
@@ -185,8 +186,12 @@ pub enum DebugEvent {
     Exception {
         code: u32,
         address: u64,
-        first_chance: bool,
+        /// Whether the target's own handlers have not seen it yet; `None`
+        /// when the backend is not told.
+        first_chance: Option<bool>,
     },
+    /// The target stopped because the debugger asked it to.
+    Interrupted { thread_id: u32 },
     /// Debug string output from the target process
     OutputString { message: String },
     /// The program called a library function the emulator has no stub for,
@@ -443,6 +448,7 @@ pub fn stop_reason_for_event(event: &DebugEvent) -> String {
         DebugEvent::WatchpointHit { address, .. } => format!("watchpoint:0x{address:x}"),
         DebugEvent::SingleStep { .. } => "stepped".into(),
         DebugEvent::Exception { code, .. } => format!("exception:0x{code:08x}"),
+        DebugEvent::Interrupted { .. } => "interrupted".into(),
         DebugEvent::OutputString { .. } => "output".into(),
         DebugEvent::UnimplementedCall { name, .. } => format!("unimplemented:{name}"),
     }
@@ -531,7 +537,7 @@ mod thread_selection_tests {
             Some(&DebugEvent::Exception {
                 code: 0xC000_0005,
                 address: 0x2000,
-                first_chance: true,
+                first_chance: Some(true),
             }),
         );
         assert_eq!(state.selected_thread_id(), Some(WORKER));
@@ -572,7 +578,7 @@ mod thread_selection_tests {
             DebugEvent::WatchpointHit {
                 address: 0x3000,
                 size: 4,
-                write: true,
+                write: Some(true),
                 pc: 0x2000,
                 procedure: None,
                 thread_id: WORKER,
@@ -654,7 +660,7 @@ mod thread_selection_tests {
             stop_reason_for_event(&DebugEvent::Exception {
                 code: 0xC000_0005,
                 address: 0,
-                first_chance: false
+                first_chance: Some(false)
             }),
             "exception:0xc0000005"
         );

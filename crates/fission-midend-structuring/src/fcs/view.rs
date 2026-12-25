@@ -15,7 +15,7 @@
 //! ([`StructuringHost::lower_return_join_expr_for_predecessor`]). An edge with
 //! its own answer *leaves the function there*: it stops being an edge into the
 //! join. The planner needs no rule for either, and
-//! [`check_view`](super::check::check_view) compares the result with the original
+//! [`check_view`](super::check_view::check_view) compares the result with the original
 //! graph edge by edge.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +25,7 @@ use fission_midend_core::ir::{MlilPreviewError, StmtOrigin, UnsupportedControlFa
 use fission_midend_prehir::util::expr_has_side_effecting_call;
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
-use super::cfg::{Cfg, Term, bits};
+use super::cfg::{Cfg, Term};
 use super::dispatch::{Dispatch, Original, Widths, compared_untyped, computed, find};
 use super::emit::{CaseTable, Tables};
 use super::host::HostDecline;
@@ -72,7 +72,7 @@ pub struct View {
 /// Whether some way into `b` still enters it: block 0, or an edge without a
 /// `return` of its own.
 fn is_entered(cfg: &Cfg, own: &EdgeReturns, b: usize) -> bool {
-    b == 0 || bits(cfg.pred(b)).any(|p| !own.contains_key(&(p, b)))
+    b == 0 || cfg.pred(b).iter().any(|&p| !own.contains_key(&(p, b)))
 }
 
 /// `if (cond) <leaf>`, the test negated for the false arm.
@@ -181,14 +181,10 @@ impl Rewrite<'_> {
         }
         let body = self.from.tables.bodies[b].clone();
         let leaf = HostTerm::Switch(dispatch.selector.clone(), dispatch.origin);
-        let nodes = self.at.iter().flatten().count() + self.leaves.len();
-        if nodes > super::cfg::MAX_BLOCKS {
-            return None;
-        }
         let cases = CaseTable::new(values, default);
         Some(Piece {
             cases: Some(cases.clone()),
-            ..Piece::new(body, Term::Switch(cases.targets()), Some(leaf))
+            ..Piece::new(body, Term::switch(cases.targets()), Some(leaf))
         })
     }
 }
@@ -224,13 +220,16 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     }
     let leaves = nodes.leaves.into_iter();
     pieces.extend(leaves.map(|leaf| Piece::new(Vec::new(), Term::Ret, Some(leaf))));
-    let terms = pieces.iter().map(|piece| piece.term).collect();
+    let mut terms = Vec::with_capacity(pieces.len());
     let mut tables = HostTables {
         bodies: Vec::with_capacity(pieces.len()),
         terms: Vec::with_capacity(pieces.len()),
         cases: Vec::with_capacity(pieces.len()),
+        empty: Vec::with_capacity(pieces.len()),
     };
     for piece in pieces {
+        terms.push(piece.term);
+        tables.empty.push(piece.body.is_empty());
         tables.bodies.push(piece.body);
         tables.terms.push(piece.leaf);
         tables.cases.push(piece.cases);
@@ -299,12 +298,12 @@ pub(super) fn capture_order(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
     if order == CaptureOrder::AntiTopological {
         return (0..n).rev().collect();
     }
-    let mut indegree: Vec<usize> = (0..n).map(|b| bits(cfg.pred(b)).count()).collect();
+    let mut indegree: Vec<usize> = (0..n).map(|b| cfg.pred(b).len()).collect();
     let mut ready: BTreeSet<usize> = (0..n).filter(|&b| indegree[b] == 0).collect();
     let mut out = Vec::with_capacity(n);
     while let Some(b) = take_ready(&mut ready, order) {
         out.push(b);
-        for s in bits(cfg.succ(b)) {
+        for &s in cfg.succ(b) {
             indegree[s] -= 1;
             if indegree[s] == 0 {
                 ready.insert(s);
@@ -380,7 +379,7 @@ pub(super) fn case_table(
         .and_then(|address| host.find_block_index_by_address(address))
         .filter(goes_to);
     let table = CaseTable::new(values.into_iter().collect(), default);
-    (table.targets().count_ones() >= 2).then_some(table)
+    (table.targets().len() >= 2).then_some(table)
 }
 
 /// A4 and A5: one abstract terminator per block, or the reason there is none.
@@ -416,7 +415,7 @@ pub(super) fn terms_of(
             t if leaves_function(host, b, t) => Term::Ret,
             LoweredTerminator::Switch { .. } => {
                 let table = case_table(host, b, t).ok_or(HostDecline::UnsupportedTerminator(b))?;
-                Term::Switch(table.targets())
+                Term::switch(table.targets())
             }
             LoweredTerminator::Fallthrough(None) | LoweredTerminator::Unsupported { .. } => {
                 return Err(HostDecline::UnsupportedTerminator(b));
@@ -434,8 +433,7 @@ pub(super) fn successors_agree(host: &impl StructuringHost, cfg: &Cfg) -> bool {
             let mut have: Vec<usize> = succ[b].clone();
             have.sort_unstable();
             have.dedup();
-            let want: Vec<usize> = bits(cfg.succ(b)).collect();
-            have == want
+            have == cfg.succ(b)
         })
 }
 
@@ -466,7 +464,7 @@ pub(super) fn host_term<H: StructuringHost>(
 
 /// Whether `b` is a `return` with more than one way in.
 fn is_shared_return(cfg: &Cfg, b: usize) -> bool {
-    cfg.term(b) == Term::Ret && bits(cfg.pred(b)).count() >= 2
+    cfg.term(b) == Term::Ret && cfg.pred(b).len() >= 2
 }
 
 pub(super) fn shared_returns(cfg: &Cfg) -> usize {
@@ -503,7 +501,7 @@ pub(super) fn capture<H: StructuringHost>(
         terms[b] = host_term(host, b, &t);
         cases[b] = case_table(host, b, &t);
         lowered[b] = Some(t);
-        for join in bits(cfg.succ(b)).filter(|&j| is_shared_return(cfg, j)) {
+        for &join in cfg.succ(b).iter().filter(|&&j| is_shared_return(cfg, j)) {
             if let Some(value) = host.lower_return_join_expr_for_predecessor(b, join)? {
                 values.push((b, join, value));
             }
@@ -513,6 +511,7 @@ pub(super) fn capture<H: StructuringHost>(
     Ok(Capture {
         widths: widths_compared(host, &bodies, &terms),
         tables: Tables {
+            empty: bodies.iter().map(Vec::is_empty).collect(),
             bodies,
             terms,
             cases,
@@ -587,6 +586,8 @@ pub(super) fn drop_jump_targets(captured: &mut Capture, cfg: &Cfg, own: &EdgeRet
             Ok(written.is_none_or(|(name, _)| from.is_read_after(b, vec![name])))
         };
         let keep = statements_ahead_of_the_target_computation(body, selector, &mut read_later);
-        captured.tables.bodies[b].truncate(keep.unwrap_or(usize::MAX));
+        let tables = &mut captured.tables;
+        tables.bodies[b].truncate(keep.unwrap_or(usize::MAX));
+        tables.empty[b] = tables.bodies[b].is_empty();
     }
 }

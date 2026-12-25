@@ -3,12 +3,13 @@
 //! Generic over the opaque host-lowered pieces so the planner and checker can
 //! be tested without a host: `B` is a block body, `T` a lowered terminator
 //! (the snapshot condition of a `Cond`, the selector of a `Switch`, the value of
-//! a `Ret`). FCS adds only `Label`, `Goto`, `If`, `Switch` and `Return` around
-//! them and never re-lowers either.
+//! a `Ret`). FCS adds only labels, jumps, `If`, `Switch`, `Loop` and `Return`
+//! around them and never re-lowers either.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use super::cert::{Arm, Edge, Exit, Region};
+use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use super::cfg::{Cfg, Term};
 
 /// Which block a `switch` goes to for each value of its selector: the listed
@@ -28,10 +29,13 @@ impl CaseTable {
         CaseTable { values, default }
     }
 
-    /// The distinct blocks it leads to.
-    pub fn targets(&self) -> u64 {
+    /// The distinct blocks it leads to, ascending.
+    pub fn targets(&self) -> Vec<usize> {
         let listed = self.values.iter().map(|&(_, block)| block);
-        listed.chain(self.default).fold(0, |set, b| set | 1 << b)
+        let mut targets: Vec<usize> = listed.chain(self.default).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
     }
 }
 
@@ -44,6 +48,20 @@ pub struct Tables<B, T> {
     pub bodies: Vec<B>,
     pub terms: Vec<Option<T>>,
     pub cases: Vec<Option<CaseTable>>,
+    /// Whether the body of each block prints nothing. Only then may a `while`
+    /// ask the block's condition and leave the body out.
+    pub empty: Vec<bool>,
+}
+
+/// The test of a loop. Its condition says to go on, unless it is `negated`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoopTest<T> {
+    /// `while (1) { .. }`
+    Forever,
+    /// `while (c) { .. }`
+    While { cond: T, negated: bool },
+    /// `do { .. } while (c);`
+    DoWhile { cond: T, negated: bool },
 }
 
 /// An emitted statement. Labels are named after the block they precede.
@@ -63,7 +81,15 @@ pub enum Stmt<B, T> {
         selector: T,
         cases: Vec<Case<B, T>>,
     },
+    Loop {
+        test: LoopTest<T>,
+        body: Vec<Stmt<B, T>>,
+    },
     Goto(usize),
+    /// Both belong to the innermost `Loop`. No `Break` stands inside a `Switch`
+    /// of that loop, where C would take it for the `switch`'s own.
+    Break,
+    Continue,
     Return(T),
 }
 
@@ -83,6 +109,10 @@ pub enum EmitError {
     BadBlock(usize),
     /// The table has no terminator for a `Cond` or `Ret` block.
     MissingTerm(usize),
+    /// A loop has a form its body does not fit. Carries the loop's first block.
+    BadForm(usize),
+    /// A sequence of no regions, which starts at no block.
+    EmptySequence,
 }
 
 fn note_target(cfg: &Cfg, e: Edge, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
@@ -116,30 +146,46 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
         Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => arm_targets(cfg, [t, f], out),
         Region::Switch { arms, .. } => arm_targets(cfg, arms, out),
-        Region::Sequence(a, b) => {
-            goto_targets(cfg, a, out)?;
-            goto_targets(cfg, b, out)
+        // Materialization relies on this: it asks a loop for its first block.
+        Region::Sequence(items) if items.is_empty() => Err(EmitError::EmptySequence),
+        Region::Sequence(items) => {
+            let mut items = items.iter();
+            items.try_for_each(|item| goto_targets(cfg, item, out))
+        }
+        Region::Loop { body, after, .. } => {
+            if let After::Goto(to) = after {
+                out.insert(*to);
+            }
+            goto_targets(cfg, body, out)
         }
     }
 }
 
-/// Turn a certificate into statements. Polarity is derived: a
-/// `Transfer(Fallthrough)` arm is the omitted one (the test is negated when
-/// the omitted arm is the true arm); otherwise the original order is kept.
+/// Turn a certificate, one region per entry of `cfg`, into one statement list:
+/// the regions stand one after another. An entry after the first has a label
+/// even if no `goto` targets it, since the function is entered there.
+///
+/// Polarity is derived: a `Transfer(Fallthrough)` arm is the omitted one (the
+/// test is negated when the omitted arm is the true arm); otherwise the original
+/// order is kept.
 pub fn materialize<B: Clone, T: Clone>(
     cfg: &Cfg,
-    cert: &Region,
+    cert: &[Rc<Region>],
     tables: &Tables<B, T>,
 ) -> Result<Vec<Stmt<B, T>>, EmitError> {
-    let mut labels = BTreeSet::new();
-    goto_targets(cfg, cert, &mut labels)?;
+    let mut labels: BTreeSet<usize> = cfg.entries().iter().skip(1).copied().collect();
+    for region in cert {
+        goto_targets(cfg, region, &mut labels)?;
+    }
     let mut out = Vec::new();
     let emitter = Emitter {
         cfg,
         labels: &labels,
         tables,
     };
-    emitter.region(cert, &mut out)?;
+    for region in cert {
+        emitter.region(region, &mut out)?;
+    }
     Ok(out)
 }
 
@@ -153,6 +199,22 @@ fn head<B: Clone, T: Clone>(
         out.push(Stmt::Label(b));
     }
     out.push(Stmt::Body(tables.bodies[b].clone()));
+}
+
+/// The condition to stay in the loop, and whether it is negated, if `stmt` does
+/// nothing but leave the loop or go on: `if (c) break;`.
+fn stays_if<B, T: Clone>(stmt: &Stmt<B, T>) -> Option<(T, bool)> {
+    match stmt {
+        Stmt::If {
+            cond,
+            negated,
+            then_,
+            else_,
+        } if matches!(then_.as_slice(), [Stmt::Break]) && else_.is_empty() => {
+            Some((cond.clone(), !negated))
+        }
+        _ => None,
+    }
 }
 
 /// What materialization reads while it walks the certificate.
@@ -174,10 +236,59 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             .ok_or(EmitError::MissingTerm(b))
     }
 
-    fn goto(&self, e: Edge) -> Result<Stmt<B, T>, EmitError> {
-        Ok(Stmt::Goto(
-            self.cfg.edge_target(e).ok_or(EmitError::BadEdge(e))?,
-        ))
+    /// The statement an exit takes, if it takes one.
+    fn exit(&self, exit: &Exit) -> Result<Option<Stmt<B, T>>, EmitError> {
+        Ok(match exit {
+            Exit::Fallthrough(_) => None,
+            Exit::Goto(e) => {
+                let target = self.cfg.edge_target(*e).ok_or(EmitError::BadEdge(*e))?;
+                Some(Stmt::Goto(target))
+            }
+            Exit::Break(_) => Some(Stmt::Break),
+            Exit::Continue(_) => Some(Stmt::Continue),
+        })
+    }
+
+    /// `body` repeated, its label in front: jumping there starts a round, from
+    /// inside the loop as from outside. A test at its start or end moves into the
+    /// loop's head or foot.
+    fn repeated(
+        &self,
+        form: LoopForm,
+        (body, after): (&Region, After),
+        out: &mut Vec<Stmt<B, T>>,
+    ) -> Result<(), EmitError> {
+        let head = body.entry();
+        let misfit = EmitError::BadForm(head);
+        let mut inside = Vec::new();
+        self.region(body, &mut inside)?;
+        if let Some(Stmt::Label(_)) = inside.first() {
+            out.push(inside.remove(0));
+        }
+        let test = match form {
+            LoopForm::Forever => LoopTest::Forever,
+            LoopForm::While => {
+                // The test stands behind the body of its block.
+                let test = inside.get(1).and_then(stays_if);
+                let prints_only_the_test = |_: &_| self.tables.empty[head];
+                let (cond, negated) = test.filter(prints_only_the_test).ok_or(misfit)?;
+                inside.drain(..2);
+                LoopTest::While { cond, negated }
+            }
+            LoopForm::DoWhile => {
+                let (cond, negated) = inside.last().and_then(stays_if).ok_or(misfit)?;
+                inside.pop();
+                LoopTest::DoWhile { cond, negated }
+            }
+        };
+        out.push(Stmt::Loop { test, body: inside });
+        out.extend(match after {
+            After::Flow => None,
+            After::Goto(to) => Some(Stmt::Goto(to)),
+            After::Break => Some(Stmt::Break),
+            After::Continue => Some(Stmt::Continue),
+        });
+        Ok(())
     }
 
     fn basic(&self, block: usize, exit: &Exit, out: &mut Vec<Stmt<B, T>>) -> Result<(), EmitError> {
@@ -185,9 +296,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             return Err(EmitError::BadBlock(block));
         }
         self.head(block, out);
-        if let Exit::Goto(e) = exit {
-            out.push(self.goto(*e)?);
-        }
+        out.extend(self.exit(exit)?);
         Ok(())
     }
 
@@ -205,8 +314,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         let mut v = Vec::new();
         match a {
             Arm::Nested(r) => self.region(r, &mut v)?,
-            Arm::Transfer(Exit::Goto(e)) => v.push(self.goto(*e)?),
-            Arm::Transfer(Exit::Fallthrough(_)) => {}
+            Arm::Transfer(exit) => v.extend(self.exit(exit)?),
         }
         Ok(v)
     }
@@ -251,20 +359,22 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         arms: &[Arm],
         out: &mut Vec<Stmt<B, T>>,
     ) -> Result<(), EmitError> {
-        let targets = self.cfg.term(block).targets();
-        let table = match (self.cfg.term(block), &self.tables.cases[block]) {
-            (Term::Switch(set), Some(table)) if set == table.targets() => table,
+        let (targets, table) = match (self.cfg.term(block), &self.tables.cases[block]) {
+            (Term::Switch(to), Some(table)) if *to == *table.targets() => (to, table),
             _ => return Err(EmitError::BadBlock(block)),
         };
         if targets.len() != arms.len() {
             return Err(EmitError::BadBlock(block));
         }
         self.head(block, out);
+        let mut listed: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
+        for &(value, to) in &table.values {
+            listed.entry(to).or_default().push(value);
+        }
         let mut cases = Vec::with_capacity(arms.len());
-        for (arm, target) in arms.iter().zip(targets) {
-            let listed = table.values.iter().filter(|(_, to)| *to == target);
+        for (arm, &target) in arms.iter().zip(targets.iter()) {
             cases.push(Case {
-                values: listed.map(|&(value, _)| value).collect(),
+                values: listed.remove(&target).unwrap_or_default(),
                 is_default: table.default == Some(target),
                 body: self.arm(arm)?,
             });
@@ -283,10 +393,11 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             Region::Return(b) => self.ret(*b, out),
             Region::Conditional { block, t, f } => self.conditional(*block, (t, f), out),
             Region::Switch { block, arms } => self.switch(*block, arms, out),
-            Region::Sequence(a, b) => {
-                self.region(a, out)?;
-                self.region(b, out)
+            Region::Sequence(items) => {
+                let mut items = items.iter();
+                items.try_for_each(|item| self.region(item, out))
             }
+            Region::Loop { form, body, after } => self.repeated(*form, (body, *after), out),
         }
     }
 }
