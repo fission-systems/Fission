@@ -1,7 +1,8 @@
 # ADR 0038: One structurer: the FCS architecture
 
 **Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
-removal conditions and decision 5)  
+removal conditions and decision 5); decisions 2 and 3, steps P3 to P5 and the
+removal conditions amended 2026-12-25  
 **Last verified:** 2026-12-24, against the change that lands the structurer
 behind `FISSION_FCS` on its own (see "What has landed" below)  
 **Related:** [ADR 0006](0006-decompiler-quality-change-gate.md),
@@ -72,6 +73,8 @@ This counts sizes in a script; no code was structured this way yet.
 
 ### 1. One rule everything else follows from
 
+**Amended 2026-12-25**, see below.
+
 **Every block is placed once, and every edge of the function's CFG is realized
 exactly once, in one of a closed list of ways:**
 
@@ -87,6 +90,8 @@ A new construct is a new row: how the edge is printed, what it costs, and one
 checker clause. It is never a second planner or a special case after the fact.
 
 ### 2. Five stages, one direction
+
+**Amended 2026-12-25**, see below.
 
 ```text
 host CFG -> View -> Partition -> Plan -> Emit -> Check -> body
@@ -107,6 +112,8 @@ isolated fork, and commits only if Check accepts.
 
 ### 3. Several searches, one meaning
 
+**Amended 2026-12-25**, see below.
+
 How FCS looks for a form may differ from region to region. What a form means may
 not. Every strategy produces the same certificate grammar and goes through the
 same checker, so a new strategy needs no new verification:
@@ -121,6 +128,8 @@ same checker, so a new strategy needs no new verification:
 
 ### 4. It always answers
 
+**Amended 2026-12-25**, see below.
+
 FCS stops declining. An edge that has no better form is a `goto`, which is always
 legal:
 
@@ -134,6 +143,8 @@ worst certificate. If Check refuses a body, that is a bug in FCS and is reported
 as one; the user then gets the existing linear output.
 
 ### 5. Nothing restructures afterwards (accepted by the owner 2026-12-22)
+
+**Amended 2026-12-25**, see below.
 
 `tail_dup`, `guard_invert`, `join_layout` and `sink_span` do not run on an FCS
 body. If one of them does something a reader wants, it becomes a rule or a cost
@@ -175,6 +186,8 @@ of them. That choice is now visible to one engine and belongs in Plan's cost
 
 ## Roadmap (owner, 2026-12-22)
 
+**Amended 2026-12-25**, see below.
+
 Each step stays behind `FISSION_FCS`, changes no default output, and stops on any
 `equivalent` -> `diverged` under `verify`.
 
@@ -194,6 +207,8 @@ the certificate learns to nest regions in P3. Searching over regions stays in P4
 Recovering `while (c)`, `do` and `for` from `while (1)` stays in normalize.
 
 ## When the existing drivers go
+
+**Amended 2026-12-25**, see below.
 
 Until then they are the comparison group for differential testing, not a
 destination for new work. All of these, on the whole M1 corpus unless stated:
@@ -257,3 +272,35 @@ choose from, by offering forms with a cost instead of fixing one early.
 - Loops are the largest risk: a value copied on the wrong side of a back edge is
   wrong code that looks right.
 - Until P7 the old and new paths both exist, and the code base is larger.
+
+## Amendment (2026-12-25): one planner instead of several searches
+
+The owner approved the
+[design of a one-pass planner](../proposals/2026-12-25-fcs-linear-planner.md)
+on 2026-12-25. It changes the points below; the original text above is kept. The
+design is not implemented yet. A "design step" is a row of its delivery table
+(design section 8).
+
+- **Decision 2.** There is no Partition stage. The stages are View, Plan, Emit
+  and Check.
+- **Decision 3.** One planner plans every region in one pass over the dominator
+  tree. The exhaustive search leaves production at every size and stays as a
+  test reference for up to 7 blocks (owner, 2026-12-25). Evidence: 135 gotos for
+  the exhaustive search against 136 for one pass on 473 distinct real graphs of
+  at most 7 blocks [model: counted by a throwaway script, not by Fission code].
+- **Decision 4.** An irreducible edge is a `goto` chosen by the planner. The
+  all-goto certificate is a test control, not a fallback. The linear lowering
+  stays for a body the checker refuses.
+- **Roadmap.** P3 is design steps 2 to 7. P4 (hierarchical search, sparse
+  chart) is dropped. P5 is design steps 8 to 10. FCS chooses `while` and `do`,
+  and the checker checks them; `for` stays in normalize.
+- **Removal conditions.** The M1 rows are replaced by `verify` with checked runs
+  and the counts of design section 9. "Structuring time" means less structuring
+  CPU in total and on each of the 27 binaries timed there. A quality claim or a
+  release still waits for a frozen M2 corpus.
+- **Copies (decisions 1 and 5).** Only a `return` with an empty body and no call
+  may be copied. A block of that kind need not be placed on its own if every
+  edge into it prints the `return`. No other shared tail is copied, which
+  settles the choice decision 5 left to Plan's cost.
+- **PRs #2689 and #2842** are taken apart into the pull requests of design
+  section 8 and closed.
