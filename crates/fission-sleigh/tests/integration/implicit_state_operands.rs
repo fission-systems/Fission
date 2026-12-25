@@ -172,6 +172,28 @@ fn sparc_vis_edge_instructions_set_the_condition_codes() {
     }
 }
 
+/// `%g0` reads as zero and discards what is written to it.
+#[test]
+fn sparc_vis_alignment_and_edge_writes_to_g0_are_discarded() {
+    let lifter = Lifter::new("sparc:BE:64:default");
+    // The instruction with %g0 as its destination, and the same one with %o2.
+    for (to_g0, to_o2, asm) in [
+        (0x81b2_4300u32, 0x95b2_4300u32, "alignaddr %o1,%g0"),
+        (0x81b2_4340, 0x95b2_4340, "alignaddrl %o1,%g0"),
+        (0x81b2_0009, 0x95b2_0009, "edge8 %o0,%o1"),
+        (0x81b2_0049, 0x95b2_0049, "edge8l %o0,%o1"),
+        (0x81b2_0089, 0x95b2_0089, "edge16 %o0,%o1"),
+        (0x81b2_00c9, 0x95b2_00c9, "edge16l %o0,%o1"),
+        (0x81b2_0109, 0x95b2_0109, "edge32 %o0,%o1"),
+        (0x81b2_0149, 0x95b2_0149, "edge32l %o0,%o1"),
+    ] {
+        let ops = lifter.lift(&to_g0.to_be_bytes(), false);
+        assert!(!lifter.writes(&ops, "g0"), "{asm},%g0 writes %g0: {ops:?}");
+        let ops = lifter.lift(&to_o2.to_be_bytes(), false);
+        assert!(lifter.writes(&ops, "o2"), "{asm},%o2: {ops:?}");
+    }
+}
+
 #[test]
 fn micromips_exception_returns_leave_through_their_exception_pc() {
     for language in ["MIPS:BE:32:R6", "MIPS:BE:64:micro"] {

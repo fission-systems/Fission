@@ -285,6 +285,13 @@ const SPARC_CASES: &[Case] = &[
         mem: 0x0,
         out: ("GSR", 0x5),
     },
+    Case {
+        name: "alignaddr_to_g0_leaves_g0_zero",
+        code: "81b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("g0", 0x0),
+    },
     // alignaddrl %o0,%o1,%o2
     Case {
         name: "alignaddrl_records_the_negated_offset_in_gsr",

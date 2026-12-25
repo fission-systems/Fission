@@ -165,7 +165,7 @@ and logged here.
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
 | 2026-12-25 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | NEON saturating shifts lifted as plain shifts, half-precision and VFP fixed-point VCVT and `vcvt.f16.{s32,u32}` lifted wrongly; control: no other digest moved | `apply_arm_neon_shift_vcvt.py` |
 | 2026-12-25 | `Hexagon/hexagon` | Circular addressing passes CS0/CS1 and computes the whole I increment; `decbin` writes P0; control: no other digest moved | `apply_hexagon_circular_and_decbin.py` |
-| 2026-12-25 | `Sparc/SparcV9_{32,64}` | VIS reads and writes GSR, `pdist` reads rd, `edge*` set the condition codes; control: no other digest moved | `apply_sparc_vis_state.py` |
+| 2026-12-25 | `Sparc/SparcV9_{32,64}` | VIS reads and writes GSR, `pdist` reads rd, `edge*` set the condition codes, and `alignaddr[l]`/`edge*` discard a write to `%g0`; control: no other digest moved | `apply_sparc_vis_state.py` |
 | 2026-12-25 | `MIPS/*` (6) | microMIPS `eret`/`eretnc`/`deret` were empty; control: no other digest moved | `apply_mips_micro_exception_return.py` |
 
 ## Local deviations from upstream Ghidra 12.2
@@ -743,9 +743,12 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `scripts/sleigh/apply_hexagon_circular_and_decbin.py`.
 - `Sparc/SparcVIS.sinc`: `alignaddr[l]` and `faligndata` are p-code that writes and reads GSR.align,
   `fpack16`/`fpack32`/`fpackfix` take GSR, `pdist` takes the `rd` it adds to, and `edge{8,16,32}[l]`
-  set icc and xcc. The alignment instructions are checked against QEMU 8.2.2
-  (`qemu_differential::sparc64`); the state the others now name follows the VIS definitions of those
-  instructions and nothing here executes them. The other VIS operations stay user ops. Re-apply with
+  set icc and xcc. `alignaddr[l]` and `edge*` write their destination through `RD`, so a write to
+  `%g0` is discarded (upstream wrote the `rd` field, which stored into it). The alignment
+  instructions are checked against QEMU 8.2.2 (`qemu_differential::sparc64`); the state the others
+  now name follows the VIS definitions of those instructions and nothing here executes them. The
+  other VIS operations stay user ops. Not changed: `array{8,16,32}` and `fpcmp*` still write the `rd`
+  field, so their `%g0` destination is not discarded. Re-apply with
   `scripts/sleigh/apply_sparc_vis_state.py`.
 - `MIPS/mipsmicro.sinc`: microMIPS `eret`, `eretnc` and `deret`, which were empty, return through
   EPC or DEPC as the MIPS32 `eret` does. Re-apply with

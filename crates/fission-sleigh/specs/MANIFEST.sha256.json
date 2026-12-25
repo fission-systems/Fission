@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "f17432c7e17d5235a1ab84b2c4bf0931eb10cccde5e78eed4d82394b86142ced",
-      "size": 69648,
+      "sha256": "62efe69765eeab4061a3ec117b0bf2b4370774f28ac95643a81f8d3c7751b80d",
+      "size": 69976,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "e24c9f04290ba56a56af96bc087bcf5bafc4231083a1f9c35fdaaead6761df5b",
+      "sha256": "f29ade851c7b253ef6f7818ac7d425f24fec6bde7daa4c126ad8b92a0b9c7fd2",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -7335,7 +7335,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Sparc/SparcVIS.sinc",
-      "sha256": "00350614d36a8bbf936455da5fa5957e4f0b8936862996a89fac54788e967ea9",
+      "sha256": "0816e3fa17005c2dd08bed7325588311acc976278d3a69c8c3b907597bd3c37e",
       "size": 12035,
       "source_path": "crates/fission-sleigh/specs/languages/Sparc/SparcVIS.sinc"
     },

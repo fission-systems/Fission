@@ -11,6 +11,9 @@ FALIGNDATA, FPACK, PDIST, EDGE): these instructions use state that was not in th
 - PDIST adds to rd: rd is now an operand of its user op.
 - EDGE8/16/32[L] set icc and xcc as SUBcc rs1, rs2 does. The flags are now written; the edge
   mask stays a user op.
+- ALIGNADDRESS[_LITTLE] and EDGE* wrote the raw `rd` field, so a destination of %g0 was stored
+  into it (`alignaddr %o1,%g0,%g0` sets GSR.align alone and left the sum in %g0). They write
+  through the RD subtable, which discards a write to %g0.
 
 Usage: apply_sparc_vis_state.py SparcVIS.sinc   (edited in place; idempotent)
 After it, recompile the SPARC V9 slaspecs and refresh compiled.sha256 and
@@ -29,6 +32,17 @@ def replace(text, old, new):
     return text.replace(old, new)
 
 
+def through_rd(text, mnemonic):
+    """The destination of `mnemonic` becomes the RD subtable, which discards a write to %g0."""
+    head = ":%s RS1,RS2,rd is " % mnemonic
+    start = text.index(head)
+    end = text.index("\n", start)
+    line = text[start:end]
+    assert line.endswith(" & rd"), line
+    new = line.replace("RS1,RS2,rd is ", "RS1,RS2,RD is ")[: -len("rd")] + "RD"
+    return replace(text, line + "\n", new + "\n")
+
+
 def body(mnemonic, old, new):
     """The statement of the constructor `mnemonic` and what replaces it."""
     return "{\n\t%s\n}\n" % old, "{\n%s}\n" % "".join("\t%s\n" % line for line in new)
@@ -44,7 +58,7 @@ def rewrite(text):
             [
                 "# Fission: GSR.align takes the low three bits of the sum (VIS, ALIGNADDRESS)",
                 "local sum:$(SIZE) = RS1 + RS2;",
-                "rd = sum & ~7;",
+                "RD = sum & ~7;",
                 "GSR = (GSR & ~7) | (sum & 7);",
             ],
         ),
@@ -55,7 +69,7 @@ def rewrite(text):
                 "# Fission: the little-endian form records the negated offset (VIS,",
                 "# ALIGNADDRESS_LITTLE)",
                 "local sum:$(SIZE) = RS1 + RS2;",
-                "rd = sum & ~7;",
+                "RD = sum & ~7;",
                 "GSR = (GSR & ~7) | ((-sum) & 7);",
             ],
         ),
@@ -84,12 +98,14 @@ def rewrite(text):
                     "subflags(RS1,RS2);",
                     "local diff:$(SIZE) = RS1 - RS2;",
                     "zeroflags(diff);",
-                    "rd = %s(RS1,RS2);" % edge,
+                    "RD = %s(RS1,RS2);" % edge,
                 ],
             )
         )
     for old, new in bodies:
         text = replace(text, old, new)
+    for mnemonic in ("alignaddr", "alignaddrl") + EDGES:
+        text = through_rd(text, mnemonic)
     # p-code now; the declarations stay so the other user ops keep their numbers.
     for name in ("alignaddr", "alignaddrl", "faligndata"):
         line = "define pcodeop %s;\n" % name
