@@ -707,6 +707,7 @@ fn joined_return() -> (Cfg, HostTables) {
         bodies: (0..5).map(|b| vec![assign_const("b", b)]).collect(),
         terms: vec![test(0), test(1), None, None, Some(returning("r"))],
         cases: vec![None; 5],
+        empty: vec![false; 5],
     };
     (Cfg::new(terms).unwrap(), tables)
 }
@@ -723,7 +724,7 @@ fn guard(view: &mut View, cond: PreHirExpr, value: &str) {
 }
 
 /// What each says of [`joined_return`] that the host did not.
-const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 8] = [
+const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 10] = [
     ("one edge's value on another", Clause::Edge, |v| {
         guard(v, cond_var(1), "v2")
     }),
@@ -740,7 +741,14 @@ const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 8] = [
         v.tables.terms[2] = Some(returning("r"))
     }),
     ("a changed body", Clause::Edge, |v| {
-        v.tables.bodies[3].clear()
+        v.tables.bodies[3].clear();
+        v.tables.empty[3] = true;
+    }),
+    ("statements called nothing", Clause::Prov, |v| {
+        v.tables.empty[3] = true
+    }),
+    ("an entry of the table gone", Clause::Prov, |v| {
+        v.tables.empty.pop();
     }),
     ("swapped arms", Clause::Edge, |v| {
         let mut terms: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();
