@@ -81,9 +81,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
-          # A merge-queue ref is deleted after its run, so a cache saved there
-          # is never read.
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # Save only from main or release tags so PR rehearsal runs and
+          # merge-queue refs do not consume the 10 GB repository cache cap.
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
 
       - name: Setup Android SDK/NDK
         if: matrix.target == 'aarch64-linux-android'
