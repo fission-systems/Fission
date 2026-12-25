@@ -29,7 +29,8 @@ fn check(body: &str) {
     let _ = std::fs::remove_dir_all(&dir);
     match result {
         None => {}
-        Some(Ok(stdout)) => assert_eq!(stdout, "ok\n", "{body}"),
+        // CPython writes CRLF on Windows.
+        Some(Ok(stdout)) => assert_eq!(stdout.replace("\r\n", "\n"), "ok\n", "{body}"),
         Some(Err(stderr)) => panic!("runtime check failed:\n{stderr}\nscript:\n{body}"),
     }
 }
