@@ -577,7 +577,10 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
                 "python3",
                 &["scripts/check/feature_unification.py"],
             )
-            .in_ci(LINT_WORKFLOW, "Third-party features agree between -p and --workspace (Linux x86-64)"),
+            .in_ci(
+                LINT_WORKFLOW,
+                "Third-party features agree between -p and --workspace (Linux x86-64)",
+            ),
         );
     }
 
