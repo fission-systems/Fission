@@ -11,7 +11,12 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod framing;
 mod manifest;
+mod provenance;
+mod session;
 
 pub use error::{ErrorClass, ProviderError};
 pub use manifest::{Exec, Filesystem, Manifest, ManifestLimits, ManifestNamespace, Permissions};
+pub use provenance::{Confinement, Provenance};
+pub use session::{CallError, LaunchOptions, Session, Timeouts};

@@ -962,6 +962,7 @@ name = "fission-provider"
 version = "1.2.0"
 dependencies = [
  "fission-plugin-protocol",
+ "fission-provider",
  "fission-util",
  "serde",
  "serde_json",

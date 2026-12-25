@@ -1,9 +1,13 @@
 //! The public API of `fission-provider`, used as a dependent uses it.
 
-use fission_provider::{ErrorClass, Manifest};
+mod common;
+
+use common::{stub, stub_with};
+use fission_provider::{ErrorClass, Manifest, Session};
 use fission_util::tempdir::{TempDir, tempdir};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// SHA-256 of the three bytes `abc` (FIPS 180-2, appendix B.1).
 const ABC_DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -139,4 +143,104 @@ fn a_digest_mismatch_is_unavailable() {
     assert_eq!(error.class, ErrorClass::Unavailable);
     assert_eq!(error.provider, "kd");
     assert!(error.message.contains(ABC_DIGEST), "{error}");
+}
+
+#[test]
+fn a_session_starts_calls_and_shuts_down() {
+    let stub = stub("ok");
+    let mut session = Session::start(&stub.manifest, &stub.options).expect("start");
+    assert!(session.namespace("debug", 1).is_some());
+    assert!(session.namespace("prove", 1).is_none());
+    let result = session.call("echo", json!({"a": 1})).expect("echo");
+    assert_eq!(result, json!({"a": 1}));
+    session.shutdown().expect("shutdown");
+    session.shutdown().expect("a second shutdown does nothing");
+}
+
+#[test]
+fn a_notification_is_delivered_after_the_response() {
+    let stub = stub("ok");
+    let mut session = Session::start(&stub.manifest, &stub.options).expect("start");
+    assert!(
+        session
+            .next_notification(Duration::ZERO)
+            .expect("nothing pending")
+            .is_none()
+    );
+    session.call("continue", json!({})).expect("continue");
+    let stopped = session
+        .next_notification(Duration::from_secs(30))
+        .expect("read")
+        .expect("a notification");
+    assert_eq!(stopped.method, "debug.stopped");
+    assert_eq!(stopped.params, json!({"reason": "step"}));
+}
+
+#[test]
+fn the_environment_holds_only_the_allowlist_and_the_provider_directories() {
+    let stub = stub_with("ok", |manifest| {
+        manifest["permissions"] = json!({"env": ["PATH", "FISSION_PROVIDER_UNSET"]});
+    });
+    let mut session = Session::start(&stub.manifest, &stub.options).expect("start");
+    let seen = session.call("env", json!({})).expect("env");
+    let names: Vec<&str> = seen["names"]
+        .as_array()
+        .expect("names")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for wanted in ["PATH", "PROVIDER_CACHE", "PROVIDER_SCRATCH"] {
+        assert!(
+            names.iter().any(|name| name.eq_ignore_ascii_case(wanted)),
+            "{wanted} missing from {names:?}"
+        );
+    }
+    // Cargo sets these for the test process; none may reach the provider.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    for name in &names {
+        assert!(!name.starts_with("CARGO"), "{names:?}");
+        assert_ne!(*name, "HOME");
+    }
+    let canonical =
+        |value: &Value| std::fs::canonicalize(value.as_str().expect("path")).expect("canonicalize");
+    assert_eq!(canonical(&seen["cwd"]), canonical(&seen["scratch"]));
+    assert_eq!(
+        Path::new(seen["cache"].as_str().expect("cache")),
+        stub.options.cache_dir.join("stub")
+    );
+    let scratch = canonical(&seen["scratch"]);
+    session.shutdown().expect("shutdown");
+    drop(session);
+    assert!(
+        !scratch.exists(),
+        "the scratch directory outlived the session"
+    );
+}
+
+#[test]
+fn provenance_records_the_digest_and_whether_it_was_pinned() {
+    let unpinned = stub("ok");
+    let digest = unpinned.manifest.verify_executable().expect("digest");
+    let session = Session::start(&unpinned.manifest, &unpinned.options).expect("start");
+    let provenance = serde_json::to_value(session.provenance()).expect("serialize");
+    assert_eq!(
+        provenance,
+        json!({
+            "provider": "stub",
+            "version": "9.8.7",
+            "sha256": digest,
+            "pinned": false,
+            "confinement": {
+                "network": "unconfined",
+                "filesystem": "unconfined",
+                "processes": "unconfined",
+                "environment": "enforced",
+            },
+            "notifications_dropped": 0,
+        })
+    );
+
+    let pinned = stub_with("ok", |manifest| manifest["sha256"] = json!(digest));
+    let session = Session::start(&pinned.manifest, &pinned.options).expect("start");
+    assert!(session.provenance().pinned);
 }
