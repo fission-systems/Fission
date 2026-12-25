@@ -27,6 +27,7 @@ mod ssa_dead_pieces;
 mod ssa_emission;
 mod ssa_input_pieces;
 mod ssa_lane_webs;
+mod ssa_observed_bytes;
 #[cfg(test)]
 mod ssa_test_support;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under

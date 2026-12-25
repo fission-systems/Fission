@@ -14,12 +14,19 @@
 //! - a piece the caller supplied is read from the parameter at entry.
 //!
 //! A read that cannot be rebuilt prints as an unrecovered value rather than as
-//! one of the writes.
+//! one of the writes, but only where the missing bytes are observed
+//! (`ssa_observed_bytes`); elsewhere the single-definition rules keep it.
+//!
+//! A rebuilt value is only as good as what it is copied from: the writes it
+//! names are lowered again, so every read they make must be one the
+//! single-definition rules get right, or be composed too. A read that needs
+//! one that is neither is left to those rules.
 //!
 //! The plan is made once from scalar SSA, before any block is lowered, so that
 //! every definition knows whether a later read needs its value.
 
 use super::ssa_checked::ScalarSsaChecked;
+use super::ssa_observed_bytes::whole_read_mask;
 use super::*;
 use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use fission_midend_core::labels::{CONCATENATION, UNRECOVERED_VALUE};
@@ -68,6 +75,21 @@ enum Source {
         size: u32,
         shift: u32,
     },
+}
+
+/// What to do with a read that several writes make up.
+enum ReadPlan {
+    /// Rebuild it, spelling these pieces as zero: nothing sets them, or
+    /// nothing observes them.
+    Compose(BTreeSet<SsaValueId>),
+    Unrecovered,
+}
+
+/// A read a composed value depends on, which must be composed as well.
+struct Dependency {
+    root: Varnode,
+    pieces: Vec<SsaAccessPiece>,
+    zeroed: BTreeSet<SsaValueId>,
 }
 
 /// Why a piece cannot be read back from here.
@@ -278,45 +300,397 @@ impl<'a> PreviewBuilder<'a> {
                     .get(site.op as usize)?
                     .inputs
                     .get(site.input as usize)?;
-                (!vn.is_constant
-                    && (is_register_space_id(vn.space_id) || is_unique_space_id(vn.space_id))
-                    && (self.has_several_writers(pieces)
-                        || self.is_overwritten_around(site, vn, pieces, &written)))
-                .then(|| (site, vn.clone(), pieces.clone()))
+                if vn.is_constant
+                    || !(is_register_space_id(vn.space_id) || is_unique_space_id(vn.space_id))
+                {
+                    return None;
+                }
+                let pieces = self.through_identity_copies(pieces);
+                (self.has_several_writers(&pieces)
+                    || self.is_overwritten_around(site, vn, &pieces, &written))
+                .then(|| (site, vn.clone(), pieces))
             })
             .collect();
         for (site, root, pieces) in sites {
-            let consumer = (site.block, site.op);
-            let mut seen = BTreeSet::new();
-            let zeroed = self.zeroed_above_a_narrow_write(&root, &pieces, consumer);
-            let checked = pieces
-                .iter()
-                .filter(|piece| !zeroed.contains(&piece.value))
-                .try_for_each(|piece| {
-                    self.check_composed_value(&root, piece.value, consumer, &mut seen)
-                });
-            let plan = match checked {
-                Ok(()) => ComposedUse::Segments(self.composed_segments(&root, &pieces, &zeroed)),
-                // One write makes the value up: the rules that follow one
-                // definition would take the later write to the rest of it.
-                Err(Refused::Unexpressible) if !self.has_several_writers(&pieces) => {
-                    ComposedUse::Unrecovered
+            if self.composed_reads.uses.contains_key(&site) {
+                continue;
+            }
+            let observed = self.observed_read_bytes(site, &root);
+            if observed == 0 {
+                continue;
+            }
+            match self.plan_read(site, &root, &pieces, observed) {
+                None => {}
+                Some(ReadPlan::Unrecovered) => {
+                    self.composed_reads
+                        .uses
+                        .insert(site, ComposedUse::Unrecovered);
                 }
-                // Another owner names the value, or at most one write put
-                // anything into these bytes, so those rules lose none.
-                Err(_)
-                    if !self.has_several_writers(&pieces)
-                        || self.written_values_in(&pieces) < 2 =>
+                Some(ReadPlan::Compose(zeroed)) => {
+                    let Some(dependencies) = self.composed_dependencies(&pieces, &zeroed) else {
+                        continue;
+                    };
+                    let reads = std::iter::once((
+                        site,
+                        Dependency {
+                            root,
+                            pieces,
+                            zeroed,
+                        },
+                    ))
+                    .chain(dependencies);
+                    for (site, read) in reads {
+                        if self.composed_reads.uses.contains_key(&site) {
+                            continue;
+                        }
+                        let segments =
+                            self.composed_segments(&read.root, &read.pieces, &read.zeroed);
+                        self.composed_reads
+                            .uses
+                            .insert(site, ComposedUse::Segments(segments));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pieces no write of this function and no parameter can supply at
+    /// `consumer`, with the reason.
+    fn unreadable_pieces(
+        &mut self,
+        root: &Varnode,
+        pieces: &[SsaAccessPiece],
+        zeroed: &BTreeSet<SsaValueId>,
+        consumer: (u32, u32),
+    ) -> Vec<(SsaAccessPiece, Refused)> {
+        pieces
+            .iter()
+            .filter(|piece| !zeroed.contains(&piece.value))
+            .filter_map(|&piece| {
+                let mut seen = BTreeSet::new();
+                self.check_composed_value(root, piece.value, consumer, &mut seen)
+                    .err()
+                    .map(|reason| (piece, reason))
+            })
+            .collect()
+    }
+
+    /// The bytes of the read a piece holds, as a mask.
+    fn piece_mask(&self, piece: &SsaAccessPiece) -> u64 {
+        let width = self
+            .scalar_ssa
+            .value(piece.value)
+            .map_or(0, |value| value.storage.size);
+        whole_read_mask(width)
+            .checked_shl(piece.byte_offset)
+            .unwrap_or(0)
+    }
+
+    /// How to read `root` whole, or `None` to leave it to the rules that
+    /// follow one definition.
+    fn plan_read(
+        &mut self,
+        site: SsaUseSite,
+        root: &Varnode,
+        pieces: &[SsaAccessPiece],
+        observed: u64,
+    ) -> Option<ReadPlan> {
+        let consumer = (site.block, site.op);
+        let mut zeroed = self.zeroed_above_a_narrow_write(root, pieces, consumer);
+        let unreadable = self.unreadable_pieces(root, pieces, &zeroed, consumer);
+        if unreadable.is_empty() {
+            return Some(ReadPlan::Compose(zeroed));
+        }
+        let live: Vec<SsaAccessPiece> = pieces
+            .iter()
+            .copied()
+            .filter(|piece| self.piece_mask(piece) & observed != 0)
+            .collect();
+        let Some(&(_, reason)) = unreadable
+            .iter()
+            .find(|(piece, _)| self.piece_mask(piece) & observed != 0)
+        else {
+            // What is missing is never looked at. Rebuild only if what is
+            // looked at still takes several writes.
+            return self.has_several_writers(&live).then(|| {
+                zeroed.extend(unreadable.iter().map(|(piece, _)| piece.value));
+                ReadPlan::Compose(zeroed)
+            });
+        };
+        let several = self.has_several_writers(pieces);
+        match reason {
+            // One write makes the value up: the rules that follow one
+            // definition would take the later write to the rest of it.
+            Refused::Unexpressible if !several => Some(ReadPlan::Unrecovered),
+            // Another owner names the value, or at most one write put
+            // anything into these bytes, so those rules lose none.
+            _ if !several || self.written_values_in(&live) < 2 => None,
+            // A call's result or a guarded write no wider than a register
+            // word keeps its owner too.
+            Refused::Elsewhere if root.size <= 8 => None,
+            _ => Some(ReadPlan::Unrecovered),
+        }
+    }
+
+    /// The further reads to compose for the values `pieces` take to be right.
+    /// The writes they are copied from are lowered again, as is everything
+    /// those are computed from, so each read on the way must be one the
+    /// single-definition rules get right or one that can be composed. `None`
+    /// when some read is neither.
+    fn composed_dependencies(
+        &mut self,
+        pieces: &[SsaAccessPiece],
+        zeroed: &BTreeSet<SsaValueId>,
+    ) -> Option<Vec<(SsaUseSite, Dependency)>> {
+        let mut values: Vec<SsaValueId> = pieces
+            .iter()
+            .filter(|piece| !zeroed.contains(&piece.value))
+            .map(|piece| piece.value)
+            .collect();
+        let mut seen_values = BTreeSet::new();
+        let mut operations = Vec::new();
+        let mut seen_operations = BTreeSet::new();
+        let mut needed: BTreeMap<SsaUseSite, Dependency> = BTreeMap::new();
+        loop {
+            if let Some(value) = values.pop() {
+                if !seen_values.insert(value) {
+                    continue;
+                }
+                let value = self.scalar_ssa.value(value)?;
+                match value.definition {
+                    SsaValueDefinition::Input => {}
+                    SsaValueDefinition::Operation(at) => {
+                        if self.constant_piece(at, &value.storage).is_none() {
+                            operations.push(at);
+                        }
+                    }
+                    SsaValueDefinition::Phi { block } => values.extend(
+                        self.scalar_ssa
+                            .phis
+                            .get(&block)?
+                            .iter()
+                            .find(|phi| phi.output == value.id)?
+                            .operands
+                            .iter()
+                            .filter(|operand| operand.predecessor != SSA_ENTRY_PREDECESSOR)
+                            .map(|operand| operand.value),
+                    ),
+                }
+                continue;
+            }
+            let Some(at) = operations.pop() else {
+                break;
+            };
+            if !seen_operations.insert(at) {
+                continue;
+            }
+            let op = self.operation_at(at)?;
+            // A call's result has its own owner, and a cleared register is
+            // zero whatever it held.
+            if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                || op
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| Self::is_register_clear_def(op, output))
+            {
+                continue;
+            }
+            for (input, vn) in op.inputs.iter().enumerate() {
+                if vn.is_constant
+                    || !(is_register_space_id(vn.space_id) || is_unique_space_id(vn.space_id))
                 {
                     continue;
                 }
-                // A call's result or a guarded write no wider than a register
-                // word keeps its owner too.
-                Err(Refused::Elsewhere) if root.size <= 8 => continue,
-                Err(_) => ComposedUse::Unrecovered,
-            };
-            self.composed_reads.uses.insert(site, plan);
+                let site = SsaUseSite {
+                    block: at.block,
+                    op: at.op,
+                    input: u32::try_from(input).ok()?,
+                };
+                let Some(pieces) = self.scalar_ssa.operation_inputs.get(&site) else {
+                    continue;
+                };
+                let pieces = self.through_identity_copies(pieces);
+                match self.composed_reads.uses.get(&site) {
+                    // Composed already, with its own dependencies.
+                    Some(ComposedUse::Segments(_)) => continue,
+                    Some(ComposedUse::Unrecovered) => return None,
+                    None => {}
+                }
+                if self.is_read_by_one_definition(vn, &pieces) {
+                    values.extend(pieces.iter().map(|piece| piece.value));
+                    continue;
+                }
+                if needed.contains_key(&site) {
+                    continue;
+                }
+                let observed = match self.observed_read_bytes(site, vn) {
+                    0 => whole_read_mask(vn.size),
+                    observed => observed,
+                };
+                let consumer = (at.block, at.op);
+                let mut zeroed = self.zeroed_above_a_narrow_write(vn, &pieces, consumer);
+                for (piece, _) in self.unreadable_pieces(vn, &pieces, &zeroed, consumer) {
+                    if self.piece_mask(&piece) & observed != 0 {
+                        return None;
+                    }
+                    zeroed.insert(piece.value);
+                }
+                values.extend(
+                    pieces
+                        .iter()
+                        .filter(|piece| !zeroed.contains(&piece.value))
+                        .map(|piece| piece.value),
+                );
+                needed.insert(
+                    site,
+                    Dependency {
+                        root: vn.clone(),
+                        pieces,
+                        zeroed,
+                    },
+                );
+            }
         }
+        Some(needed.into_iter().collect())
+    }
+
+    /// The pieces of a read with each `x = x` taken out of the way. The
+    /// single-definition rules skip such a copy, so a value rebuilt where it
+    /// reads `x` would never be printed.
+    fn through_identity_copies(&self, pieces: &[SsaAccessPiece]) -> Vec<SsaAccessPiece> {
+        let mut resolved = Vec::with_capacity(pieces.len());
+        let mut work: Vec<SsaAccessPiece> = pieces.iter().rev().copied().collect();
+        while let Some(piece) = work.pop() {
+            let behind = self.scalar_ssa.value(piece.value).and_then(|value| {
+                let SsaValueDefinition::Operation(at) = value.definition else {
+                    return None;
+                };
+                let op = self.operation_at(at)?;
+                if !Self::is_identity_copy_def(op) {
+                    return None;
+                }
+                let start =
+                    u32::try_from(value.storage.offset - op.output.as_ref()?.offset).ok()?;
+                let behind: Vec<SsaAccessPiece> = self
+                    .scalar_ssa
+                    .operation_inputs
+                    .get(&SsaUseSite {
+                        block: at.block,
+                        op: at.op,
+                        input: 0,
+                    })?
+                    .iter()
+                    .filter(|held| {
+                        held.byte_offset >= start && held.byte_offset < start + value.storage.size
+                    })
+                    .map(|held| SsaAccessPiece {
+                        byte_offset: piece.byte_offset + (held.byte_offset - start),
+                        value: held.value,
+                    })
+                    .collect();
+                (!behind.is_empty()).then_some(behind)
+            });
+            match behind {
+                Some(behind) => work.extend(behind.into_iter().rev()),
+                None => resolved.push(piece),
+            }
+        }
+        resolved
+    }
+
+    /// Whether the rules that follow one definition print this read right:
+    /// one write makes it up, and on every path it is a write of exactly
+    /// these bytes, or of a register word they are the low end of.
+    fn is_read_by_one_definition(&self, read: &Varnode, pieces: &[SsaAccessPiece]) -> bool {
+        if self.has_several_writers(pieces) {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        let mut work: Vec<(SsaValueId, Varnode, bool)> = pieces
+            .iter()
+            .map(|piece| (piece.value, read.clone(), false))
+            .collect();
+        while let Some((value, read, joined)) = work.pop() {
+            if !seen.insert((value, joined)) {
+                continue;
+            }
+            let Some(value) = self.scalar_ssa.value(value) else {
+                return false;
+            };
+            match value.definition {
+                SsaValueDefinition::Input => {}
+                SsaValueDefinition::Operation(at) => {
+                    let Some(op) = self.operation_at(at) else {
+                        return false;
+                    };
+                    if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                        continue;
+                    }
+                    let Some(output) = op.output.as_ref() else {
+                        return false;
+                    };
+                    if VarnodeKey::from(output) == VarnodeKey::from(&read) {
+                        continue;
+                    }
+                    let low_end = |part: &Varnode, whole: &Varnode| {
+                        part.space_id == whole.space_id
+                            && part.size <= whole.size
+                            && if self.options.is_big_endian {
+                                part.offset + u64::from(part.size)
+                                    == whole.offset + u64::from(whole.size)
+                            } else {
+                                part.offset == whole.offset
+                            }
+                    };
+                    // The low part of an extension of these bytes is them.
+                    if matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+                        && let Some(input) = op.inputs.first()
+                        && VarnodeKey::from(input) == VarnodeKey::from(&read)
+                        && low_end(&read, output)
+                    {
+                        let Some(pieces) = self.scalar_ssa.operation_inputs.get(&SsaUseSite {
+                            block: at.block,
+                            op: at.op,
+                            input: 0,
+                        }) else {
+                            return false;
+                        };
+                        let pieces = self.through_identity_copies(pieces);
+                        if self.has_several_writers(&pieces) {
+                            return false;
+                        }
+                        work.extend(
+                            pieces
+                                .iter()
+                                .map(|piece| (piece.value, read.clone(), joined)),
+                        );
+                        continue;
+                    }
+                    // A narrowing cast reads the low end of a register word,
+                    // but no join carries it for those rules.
+                    if joined || output.size > 8 || !low_end(&read, output) {
+                        return false;
+                    }
+                }
+                SsaValueDefinition::Phi { block } => {
+                    let Some(phi) = self
+                        .scalar_ssa
+                        .phis
+                        .get(&block)
+                        .and_then(|phis| phis.iter().find(|phi| phi.output == value.id))
+                    else {
+                        return false;
+                    };
+                    work.extend(
+                        phi.operands
+                            .iter()
+                            .filter(|operand| operand.predecessor != SSA_ENTRY_PREDECESSOR)
+                            .map(|operand| (operand.value, read.clone(), true)),
+                    );
+                }
+            }
+        }
+        true
     }
 
     /// Whether the pieces of a read come from more than one write. A join of
@@ -1052,6 +1426,47 @@ impl<'a> PreviewBuilder<'a> {
         stmts
     }
 
+    /// The temporaries assigned from an unrecovered value, directly or
+    /// through one another, and from nothing that must run anyway.
+    fn temporaries_of_unrecovered_values(&self, body: &[PreHirStmt]) -> BTreeSet<String> {
+        let mut assigns: Vec<(String, BTreeSet<String>, bool)> = Vec::new();
+        let mut effects = BTreeSet::new();
+        for_each_stmt(body, &mut |stmt| {
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } = stmt
+            else {
+                return;
+            };
+            if !self.temps.contains_key(name) {
+                return;
+            }
+            let mut reads = BTreeSet::new();
+            expr_reads(rhs, &mut reads);
+            let (marked, other_call) = marker_and_other_calls(rhs);
+            if other_call {
+                effects.insert(name.clone());
+            }
+            assigns.push((name.clone(), reads, marked));
+        });
+        let mut carried = BTreeSet::new();
+        loop {
+            let before = carried.len();
+            for (name, reads, marked) in &assigns {
+                if !effects.contains(name)
+                    && (*marked || reads.iter().any(|read| carried.contains(read)))
+                {
+                    carried.insert(name.clone());
+                }
+            }
+            if carried.len() == before {
+                break carried;
+            }
+        }
+    }
+
     /// The plan alone, for tests of which reads it takes over: how many it
     /// composes and how many it gives up on.
     #[cfg(test)]
@@ -1073,15 +1488,31 @@ impl<'a> PreviewBuilder<'a> {
     /// Drop the copies no surviving read needs, and mark any variable that is
     /// read with no copy left to assign it.
     pub(super) fn finish_composed_reads(&mut self, body: &mut Vec<PreHirStmt>) {
-        let owned = self.composed_reads.variables.clone();
-        if owned.is_empty() {
+        let mut owned = self.composed_reads.variables.clone();
+        if owned.is_empty() && self.composed_reads.uses.is_empty() {
             return;
         }
+        // A temporary that carries an unrecovered value onward is dropped with
+        // it when nothing reads it: the marker is a call, which would
+        // otherwise keep the assignment alive.
+        owned.extend(self.temporaries_of_unrecovered_values(body));
         // Live: read by a statement the plan does not own, or by the copy
         // into a live variable.
         let mut live = BTreeSet::new();
         let mut copies: Vec<(String, BTreeSet<String>)> = Vec::new();
         for_each_stmt(body, &mut |stmt| {
+            // A loop's own init and update stay where they are.
+            if let PreHirStmt::For { init, update, .. } = stmt {
+                for part in init.iter().chain(update) {
+                    if let PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var(name),
+                        ..
+                    } = part.as_ref()
+                    {
+                        live.insert(name.clone());
+                    }
+                }
+            }
             let mut reads = BTreeSet::new();
             stmt_reads(stmt, &mut reads);
             reads.retain(|name| owned.contains(name));
@@ -1123,6 +1554,47 @@ impl<'a> PreviewBuilder<'a> {
             self.temps.remove(name);
         }
     }
+}
+
+/// Whether `expr` holds an unrecovered value, and whether it holds any call
+/// that does something.
+fn marker_and_other_calls(expr: &PreHirExpr) -> (bool, bool) {
+    let mut marked = false;
+    let mut other = false;
+    let mut work = vec![expr];
+    while let Some(expr) = work.pop() {
+        match expr {
+            PreHirExpr::Call { target, args, .. } => {
+                if target == UNRECOVERED_VALUE {
+                    marked = true;
+                } else if !fission_midend_prehir::util::is_pure_intrinsic_call(target) {
+                    other = true;
+                }
+                work.extend(args);
+            }
+            PreHirExpr::Var(_)
+            | PreHirExpr::AddressOfGlobal(_)
+            | PreHirExpr::AddressOfLocal(_)
+            | PreHirExpr::Const(..) => {}
+            PreHirExpr::Cast { expr, .. }
+            | PreHirExpr::Unary { expr, .. }
+            | PreHirExpr::Load { ptr: expr, .. }
+            | PreHirExpr::AggregateCopy { src: expr, .. }
+            | PreHirExpr::PtrOffset { base: expr, .. }
+            | PreHirExpr::FieldAccess { base: expr, .. } => work.push(expr),
+            PreHirExpr::Binary { lhs, rhs, .. } => work.extend([lhs.as_ref(), rhs.as_ref()]),
+            PreHirExpr::Index { base, index, .. } => {
+                work.extend([base.as_ref(), index.as_ref()]);
+            }
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => work.extend([cond.as_ref(), then_expr.as_ref(), else_expr.as_ref()]),
+        }
+    }
+    (marked, other)
 }
 
 fn for_each_stmt(stmts: &[PreHirStmt], visit: &mut impl FnMut(&PreHirStmt)) {
