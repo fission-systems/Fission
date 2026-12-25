@@ -73,6 +73,11 @@ several writes make up the read but at most one of them put a non-zero value
 there, or a call result or guarded write no wider than a register word is named
 by its own owner.
 
+A user operation replaces only its output, so it does not stand between a
+write and a read, and its own result is copied from the variable it binds,
+since lowering it again would run it twice. A lane copied from a temporary that
+the same instruction filled by another copy is read from that earlier copy.
+
 Only observed bytes count (`builder/ssa_observed_bytes.rs`). A byte of a read is
 observed when, followed forward through copies, extensions and arithmetic, it
 reaches a store, a load address, a branch, a call, a userop, memory, or a
@@ -176,9 +181,8 @@ Comparable coverage:
   elsewhere and can still drop a partial write.
 - A range written by a floating-point operation prints as unrecovered: PreHIR
   has no bit reinterpretation to take a lane of a float-typed value.
-- A lane of an opaque userop result read after other lanes of it were rewritten
-  prints as unrecovered. The earlier rules spelled some of these correctly and
-  chained the lanes in others.
+- A vector value printed as a 128-bit integer cannot be checked by
+  `fission_cli verify`, whose interpreter holds 64-bit values.
 - A register holding one float value and zeros, stored whole, still prints a
   numeric conversion into the wide store (wrong before and after this change).
 - Aggregate-typed 16-byte values are still printed as `struct` in integer
