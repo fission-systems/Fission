@@ -1908,3 +1908,36 @@ fn memory_accesses_across_integer_and_float_copy_bits() {
         "{rendered}"
     );
 }
+
+#[test]
+fn indexing_a_global_steps_by_bytes_whatever_the_global_is_declared_as() {
+    let function = HirFunction::default();
+    let ctx = PrintCtx::build_with_profile(&function, PrintProfile::Hir);
+    let add = |lhs: HirExpr, rhs: HirExpr, op| HirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: u64_ty(),
+    };
+    let table = || HirExpr::AddressOfGlobal("tbl".to_string());
+    let offset = || HirExpr::Var("off".to_string());
+
+    for (expr, expected) in [
+        (
+            add(table(), offset(), HirBinaryOp::Add),
+            "(uint8_t *)&tbl + off",
+        ),
+        (
+            add(offset(), table(), HirBinaryOp::Add),
+            "off + (uint8_t *)&tbl",
+        ),
+        (
+            add(table(), offset(), HirBinaryOp::Sub),
+            "(uint8_t *)&tbl - off",
+        ),
+    ] {
+        assert_eq!(print_expr(&expr), expected, "{expr:?}");
+        assert_eq!(print_expr_with_ctx(&expr, &ctx), expected, "{expr:?}");
+    }
+    assert_eq!(print_expr(&table()), "&tbl");
+}

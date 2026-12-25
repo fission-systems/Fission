@@ -273,6 +273,14 @@ pub(super) fn print_expr_prec_ctx(
             {
                 rhs_str = format!("(unsigned long long){rhs_str}");
             }
+            // Address arithmetic on a global is in bytes, while C steps `&g`
+            // by the size of `g`, which the declaration takes from the symbol
+            // (a whole array prints as one wide scalar). Only a typed pointer
+            // variable is rescaled to elements upstream.
+            if matches!(*op, HirBinaryOp::Add | HirBinaryOp::Sub) {
+                lhs_str = as_byte_address(lhs, lhs_str);
+                rhs_str = as_byte_address(rhs, rhs_str);
+            }
             if rejects_pointer_operands(*op) {
                 if ctx.operand_prints_as_pointer(lhs)
                     || printed_operand_is_pointer_var(&lhs_str, ctx)
@@ -432,6 +440,18 @@ pub(super) fn print_expr_prec_ctx(
         format!("({text})")
     } else {
         text
+    }
+}
+
+/// `printed`, stepping by bytes when it is the address of a global. A string
+/// literal is already a `char` array, and an operand that was turned into an
+/// integer no longer starts with `&`.
+pub(super) fn as_byte_address(expr: &HirExpr, printed: String) -> String {
+    match expr {
+        HirExpr::AddressOfGlobal(_) if printed.starts_with('&') => {
+            format!("(uint8_t *){printed}")
+        }
+        _ => printed,
     }
 }
 
