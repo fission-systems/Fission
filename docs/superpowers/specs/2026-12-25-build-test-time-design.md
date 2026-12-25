@@ -8,9 +8,9 @@ Cut the time a developer or agent waits for a build or a test result: CI on
 pull requests and in the merge queue, and the local edit-build-test loop on
 the shared 14-core / 24 GB Mac.
 
-The owner asked for this "by any means" and asked not to be paused for
-questions, so the approach below was chosen by the implementer and recorded
-here for review.
+The owner asked for this "by any means". The approach below was chosen by the
+implementer without further questions and is recorded here for review; what
+was measured and adopted is in `docs/BUILD_PERFORMANCE.md`.
 
 ## Measured starting point
 
