@@ -1901,8 +1901,8 @@
 <p>This file was <code>utils/MANIFEST.md</code> until ADR 0032 moved it here. A checkout's <code>utils/</code> is no longer tracked: it holds only the gitignored <code>utils/source/</code>, the inputs for regenerating packed data. Everything the decompiler reads at runtime is compiled into <code>fission_cli</code> from the crates (<a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a>). It is not a dumping ground for one-off binaries (see <a href="../MALWARE_SAMPLE_POLICY/"><code>docs/MALWARE_SAMPLE_POLICY.md</code></a>).</p>
 <h2 id="packed-not-raw">Packed, not raw<a class="headerlink" href="#packed-not-raw" title="Permanent link">&para;</a></h2>
 <p>Everything the decompiler loads at runtime is a <strong><code>.fpk</code></strong> — a sorted-record container with a sparse first-key index over independently compressed blocks (see <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-signatures/src/fpk.rs"><code>crates/fission-signatures/src/fpk.rs</code></a>). The upstream files those are built from live under <code>utils/source/</code>, which is <strong>gitignored</strong>: it is 491M and nothing reads it at runtime.</p>
-<p>That split is what makes this tree committable at all — 156M tracked instead of ~570M — and committing it is the point. The previous arrangement downloaded a <code>fission-utils.tar.gz</code> bundle from an <code>assets-v*</code> release tag; that bundle silently diverged from the tree it claimed to mirror, and no one could see it because git did not track either side.</p>
-<p><strong>Regenerating a <code>.fpk</code> requires <code>source/</code>.</strong> Repopulate it from the release bundle or the upstream projects in <a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a>, run the relevant <code>repack_signatures</code> subcommand (<code>crates/fission-signatures/README.md</code> lists them), and commit the resulting <code>.fpk</code>.</p>
+<p>The packed artifacts are committed with the crates that compile them in (below); <code>source/</code> is not. An earlier arrangement downloaded a <code>fission-utils.tar.gz</code> bundle from an <code>assets-v*</code> release tag; that bundle silently diverged from the tree it claimed to mirror, and no one could see it because git did not track either side.</p>
+<p><strong>Regenerating a <code>.fpk</code> requires <code>source/</code>.</strong> Repopulate it from the upstream projects in <a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a>, run the relevant <code>repack_signatures</code> subcommand (<code>crates/fission-signatures/README.md</code> lists them), and commit the resulting <code>.fpk</code>.</p>
 <h2 id="release-packaging">Release packaging<a class="headerlink" href="#release-packaging" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>SemVer releases</strong> (<code>cd.yml</code>): platform archives hold <code>fission_cli</code> and its licence files, nothing from <code>utils/</code> (ADR 0022). Before 0.8.0 they also carried a resource bundle (<code>share/fission/</code>, <code>fission-resources.tar.gz</code>).</li>
@@ -1930,7 +1930,7 @@
 </tr>
 </tbody>
 </table>
-<p>Directory names are resolved in one place — <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_layout.rs"><code>crates/fission-core/src/core/resource_layout.rs</code></a> — so moving a subtree is one edit, not a grep.</p>
+<p>Directory names are resolved in <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs"><code>crates/fission-core/src/core/path_config.rs</code></a>.</p>
 <h2 id="conventions">Conventions<a class="headerlink" href="#conventions" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Prefer <strong>small, verifiable fixtures</strong> over large opaque blobs.</li>
