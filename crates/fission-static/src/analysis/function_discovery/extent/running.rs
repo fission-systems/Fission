@@ -17,12 +17,14 @@ use rustc_hash::FxHashMap;
 
 use super::super::targets::is_memory_varnode;
 use super::Walker;
-use super::code::Code;
+use super::code::{Budget, Code};
 
-/// The instructions looked at, each lifted once.
+/// The instructions of one function looked at, each lifted once. One is made for
+/// all the function's dispatches, since they share the budget.
 pub(super) struct Lifted<'a> {
     walker: &'a Walker<'a>,
     ops: FxHashMap<u64, Option<Vec<PcodeOp>>>,
+    pub(super) budget: Budget,
 }
 
 impl<'a> Lifted<'a> {
@@ -30,10 +32,14 @@ impl<'a> Lifted<'a> {
         Self {
             walker,
             ops: FxHashMap::default(),
+            budget: Budget::new(),
         }
     }
 
-    fn at(&mut self, address: u64) -> Option<&[PcodeOp]> {
+    /// The ops of the instruction at `address`. `None` when it does not lift, or
+    /// the budget is spent.
+    pub(super) fn at(&mut self, address: u64) -> Option<&[PcodeOp]> {
+        self.budget.take()?;
         self.ops
             .entry(address)
             .or_insert_with(|| self.walker.lift(address))
@@ -41,14 +47,14 @@ impl<'a> Lifted<'a> {
     }
 
     /// The value `vn` has after the instructions at `path`, in the order they
-    /// run, where nothing is known before the first. `Err` when one of them does
-    /// not lift.
+    /// run, where nothing is known before the first. `Err` when one of them cannot
+    /// be read.
     ///
     /// They are read from the last back, and only as far as something `vn` rests
     /// on is not explained: what one unknown goes into is unknown. A write that
     /// only a condition makes is taken for one that is made. The resolver knows
     /// nothing after it, so that can only make more look fixed than is.
-    fn value(&mut self, path: &[u64], vn: &Varnode) -> Result<Option<u64>, Unlifted> {
+    fn value(&mut self, path: &[u64], vn: &Varnode) -> Result<Option<u64>, Unread> {
         let mut needed = BTreeSet::new();
         if !need(&mut needed, vn) {
             return Ok(None);
@@ -59,7 +65,7 @@ impl<'a> Lifted<'a> {
                 return Ok(None);
             };
             from = before;
-            for op in self.at(path[from]).ok_or(Unlifted)?.iter().rev() {
+            for op in self.at(path[from]).ok_or(Unread)?.iter().rev() {
                 if matches!(
                     op.opcode,
                     PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
@@ -82,7 +88,7 @@ impl<'a> Lifted<'a> {
         }
         let mut ops = Vec::new();
         for &at in &path[from..] {
-            let lifted = self.at(at).ok_or(Unlifted)?;
+            let lifted = self.at(at).ok_or(Unread)?;
             ops.extend(lifted.iter().filter(|op| !is_control(op.opcode)).cloned());
         }
         let function = PcodeFunction {
@@ -106,8 +112,8 @@ impl<'a> Lifted<'a> {
     }
 }
 
-/// An instruction does not lift alone.
-struct Unlifted;
+/// An instruction does not lift alone, or the budget is spent.
+struct Unread;
 
 /// Add the storage of `vn` to `needed`. `false` when it is in memory, of which
 /// the resolver knows nothing.
@@ -183,7 +189,7 @@ fn goes_to(lifted: &mut Lifted<'_>, code: &Code, path: &[u64], onward: u64) -> b
     match lifted.value(path, &condition) {
         Ok(None) => true,
         Ok(Some(value)) => Some(onward) == if value == 0 { next } else { target },
-        Err(Unlifted) => false,
+        Err(Unread) => false,
     }
 }
 

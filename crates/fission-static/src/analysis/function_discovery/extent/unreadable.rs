@@ -36,9 +36,10 @@ pub(in super::super) fn has_unreadable_dispatch(
         return false;
     }
     let code = Code::of(&walker, max_bytes, &no_tables);
+    let mut lifted = Lifted::new(&walker);
     walk.awaited_jumps.iter().any(|&jump| {
-        let mut path = Path::to(&walker, &code, jump);
-        path.adds_unknown_base() && path.runs()
+        Path::to(&walker, &code, &mut lifted, jump)
+            .is_some_and(|mut path| path.adds_unknown_base() && path.runs())
     })
 }
 
@@ -52,49 +53,56 @@ enum Origin {
 }
 
 /// One path to a jump, read backwards.
-struct Path<'a> {
+struct Path<'a, 'w> {
     walker: &'a Walker<'a>,
     code: &'a Code,
     /// The jump first.
     addresses: Vec<u64>,
-    lifted: Vec<Vec<PcodeOp>>,
+    lifted: &'a mut Lifted<'w>,
 }
 
-impl<'a> Path<'a> {
+impl<'a, 'w> Path<'a, 'w> {
     /// The shortest path to `jump` from the entry or a call, or as much of one
-    /// as is looked at.
-    fn to(walker: &'a Walker<'a>, code: &'a Code, jump: u64) -> Self {
-        let addresses = code.way_to(jump, |at, length| {
+    /// as is looked at. `None` when the function's budget is spent.
+    fn to(
+        walker: &'a Walker<'a>,
+        code: &'a Code,
+        lifted: &'a mut Lifted<'w>,
+        jump: u64,
+    ) -> Option<Self> {
+        let addresses = code.way_to(jump, &mut lifted.budget, |at, length| {
             length == PATH_LIMIT || code.flow(at) == Some(DecodedFlowKind::Call)
-        });
-        Self {
+        })?;
+        Some(Self {
             walker,
             code,
             addresses,
-            lifted: Vec::new(),
-        }
+            lifted,
+        })
     }
 
     /// Whether the resolver takes the path to be one that runs. It rules none
     /// out where it has no facts.
-    fn runs(&self) -> bool {
+    fn runs(&mut self) -> bool {
         if self.code.repeats_an_instruction {
             return true;
         }
         let mut addresses = self.addresses.clone();
         if let Some(first) = addresses.pop() {
-            addresses.extend(self.code.way_to(first, |_, _| false));
+            let Some(before) = self
+                .code
+                .way_to(first, &mut self.lifted.budget, |_, _| false)
+            else {
+                return false;
+            };
+            addresses.extend(before);
         }
-        runs(&mut Lifted::new(self.walker), self.code, &addresses)
+        runs(self.lifted, self.code, &addresses)
     }
 
     /// The ops of the path's `index`th instruction from the jump back.
     fn ops(&mut self, index: usize) -> Option<&[PcodeOp]> {
-        while self.lifted.len() <= index {
-            let ops = self.walker.lift(*self.addresses.get(self.lifted.len())?)?;
-            self.lifted.push(ops);
-        }
-        Some(&self.lifted[index])
+        self.lifted.at(*self.addresses.get(index)?)
     }
 
     /// Whether the jump goes to the sum of a loaded value and another whose

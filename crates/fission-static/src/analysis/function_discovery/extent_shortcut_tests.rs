@@ -167,6 +167,92 @@ fn a_path_that_cannot_run_makes_no_table_unreadable() {
     assert_eq!(read(&[0x8b, 0x75, 0xf8]), (true, 0), "mov esi, [rbp-8]");
 }
 
+/// `mov ecx, 0; test ecx, ecx`, then `count` branches to `exit` that are never
+/// taken, each decided by the first two instructions.
+fn never_taken(code: &mut Vec<u8>, count: usize, exit: usize) {
+    code.extend([0xb9, 0, 0, 0, 0, 0x85, 0xc9]);
+    for _ in 0..count {
+        branch(code, 0x85, exit);
+    }
+}
+
+/// A conditional jump to offset `to`.
+fn branch(code: &mut Vec<u8>, condition: u8, to: usize) {
+    code.extend([0x0f, condition]);
+    let next = code.len() as i32 + 4;
+    code.extend((to as i32 - next).to_le_bytes());
+}
+
+/// Reading the paths to all of a function's dispatches has one limit. Past it
+/// the shortcut cannot tell, and the resolver is asked.
+#[test]
+fn paths_to_dispatches_are_read_only_so_far() {
+    // mov rax, [rdi]; add rax, rsi; jmp rax
+    const DISPATCH: &[u8] = &[0x48, 0x8b, 0x07, 0x48, 0x01, 0xf0, 0xff, 0xe0];
+    const BRANCHES: usize = 150;
+    let unreadable = |dead: usize| {
+        // test rdx, rdx; je LIVE -- the dispatch there has an unknown base.
+        // Those before it have too, on a path that a constant rules out.
+        let exit = 3 + 6 + 7 + 6 * BRANCHES + 6;
+        let live = exit + 1 + 5 + dead * 13 + 1;
+        let mut code = vec![0x48, 0x85, 0xd2];
+        branch(&mut code, 0x84, live);
+        never_taken(&mut code, BRANCHES, exit);
+        branch(&mut code, 0x85, exit + 1);
+        code.push(0xc3);
+        code.push(0xe8); // call 0xf00
+        code.extend((0xf00 - (code.len() as i32 + 4)).to_le_bytes());
+        for _ in 0..dead {
+            code.extend([0x48, 0x85, 0xf6, 0x74, 0x08]); // test rsi, rsi; je past it
+            code.extend(DISPATCH);
+        }
+        code.push(0xc3);
+        assert_eq!(code.len(), live);
+        code.extend(DISPATCH);
+        let binary =
+            x86_binary_with_section(&[(0, &code), (0xf00, &[0xc3])], ".rodata", &[], false);
+        with_context(&binary, &[0], &[], |cx, text| {
+            let walk = walk_extent(cx, text, &BTreeSet::new(), None);
+            assert_eq!(walk.awaited_jumps.len(), dead + 1);
+            has_unreadable_dispatch(cx, text, &walk, usize::MAX)
+        })
+    };
+    assert!(unreadable(2));
+    assert!(!unreadable(28));
+}
+
+/// The same where the code nearby is read: the way to the two blocks has to
+/// run, and finding out is given up past the limit.
+#[test]
+fn a_long_way_to_a_nearby_table_is_left_to_the_resolver() {
+    let read = |branches: usize| {
+        let exit = 7 + 6 * branches + 4 + 6;
+        let mut code = Vec::new();
+        never_taken(&mut code, branches, exit);
+        code.extend([0x48, 0x83, 0xff, 0x03]); // cmp rdi, 3
+        branch(&mut code, 0x86, exit + 1); // jbe D
+        code.push(0xc3);
+        code.extend([0x4c, 0x8d, 0x05]); // D: lea r8, [rip+table]
+        code.extend((0x1000 - (code.len() as i32 + 4)).to_le_bytes());
+        code.extend([0x41, 0x0f, 0xb6, 0x04, 0x38]); // movzx eax, byte [r8+rdi]
+        code.extend([0x4c, 0x8d, 0x0d, 5, 0, 0, 0]); // lea r9, [the first case]
+        code.extend([0x4c, 0x01, 0xc8, 0xff, 0xe0]); // add rax, r9; jmp rax
+        code.extend([0xc3; 4]);
+        read_near_and_whole(&x86_binary_with_section(
+            &[(0, &code)],
+            ".rodata",
+            &[0, 1, 2, 3],
+            false,
+        ))
+    };
+    let (near, whole) = read(10);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(near, Some(whole));
+    let (near, whole) = read(600);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(near, None);
+}
+
 /// How often each shortcut answered.
 #[derive(Default, Debug)]
 struct Said {
@@ -439,7 +525,6 @@ fn shortcuts_agree_with_the_resolver_on_random_code() {
     let said = |random: fn(&mut Pieces) -> (LoadedBinary, Vec<u64>)| {
         let mut said = Said::default();
         for seed in 1..=400u64 {
-            eprintln!("seed {seed}");
             let (binary, no_return) = random(&mut Pieces(seed * 0x9e37_79b9));
             check(&binary, &no_return, &mut said);
         }

@@ -16,6 +16,26 @@ use super::super::coverage_decode::SweptInstruction;
 use super::super::targets::normalize_target;
 use super::{INSTRUCTION_LIMIT, Walker};
 
+/// Most instructions looked at on the paths to one function's dispatches, all of
+/// them together.
+const PATH_BUDGET: usize = 16 * INSTRUCTION_LIMIT;
+
+/// What is left of [`PATH_BUDGET`]. Once it is spent nothing more can be told,
+/// and the function is left to the resolver, which has a limit of its own.
+pub(super) struct Budget(usize);
+
+impl Budget {
+    pub(super) fn new() -> Self {
+        Self(PATH_BUDGET)
+    }
+
+    /// Look at one more instruction, if that is allowed.
+    pub(super) fn take(&mut self) -> Option<()> {
+        self.0 = self.0.checked_sub(1)?;
+        Some(())
+    }
+}
+
 pub(super) struct Code {
     entry: u64,
     instructions: BTreeMap<u64, Instruction>,
@@ -309,8 +329,14 @@ impl Code {
 
     /// The shortest way to `address`, read backwards: from `address` itself to
     /// the first instruction found that `starts` it. When the search ends
-    /// without one, to where it ended.
-    pub(super) fn way_to(&self, address: u64, starts: impl Fn(u64, usize) -> bool) -> Vec<u64> {
+    /// without one, to where it ended. `None` when there is more to look at than
+    /// `budget` allows.
+    pub(super) fn way_to(
+        &self,
+        address: u64,
+        budget: &mut Budget,
+        starts: impl Fn(u64, usize) -> bool,
+    ) -> Option<Vec<u64>> {
         let mut onward: FxHashMap<u64, u64> = FxHashMap::default();
         let mut queue = VecDeque::from([(address, 1)]);
         let mut first = address;
@@ -320,6 +346,7 @@ impl Code {
                 break;
             }
             for &before in self.arrivals(at) {
+                budget.take()?;
                 if before != address && !onward.contains_key(&before) {
                     onward.insert(before, at);
                     queue.push_back((before, length + 1));
@@ -331,6 +358,6 @@ impl Code {
             way.push(next);
         }
         way.reverse();
-        way
+        Some(way)
     }
 }
