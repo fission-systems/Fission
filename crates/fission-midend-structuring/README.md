@@ -89,9 +89,10 @@ final memory and call order. `tests/integration/` is one test binary
   exhaustive Oracle and checker, `switch`es, the host adapter, graphs of any
   size, and loops; `fcs_run` is their shared interpreter;
 - `fcs_planner`: the one-pass FCS planner: shapes, random graphs with and
-  without cycles, and its `goto` count against the exhaustive search on every
+  without cycles, its `goto` count against the exhaustive search on every
   loop-free graph of up to five blocks, on random ones, and on
-  `fixtures/fcs_real_graphs.txt`;
+  `fixtures/fcs_real_graphs.txt`, and against PR #2842's on the cyclic graphs
+  of `fixtures/fcs_loop_graphs.txt`;
 - `virtual_goto_soundness`: regression tests for virtualized `Cond` and
   `Fallthrough` edges across `collapse_driver` and `reaching_driver`, on a
   mock host.
@@ -99,6 +100,12 @@ final memory and call order. `tests/integration/` is one test binary
 `fixtures/fcs_real_graphs.txt` holds 473 distinct loop-free graphs of at most
 seven blocks from real functions, one per line, terminators only: `S1,2,3` is a
 `switch`, `C1,2` a test (true target first), `B2` a branch, `R` a `return`.
+
+`fixtures/fcs_loop_graphs.txt` holds cyclic graphs, 1,347 random ones
+(`# random`) and 336 distinct ones of 2 to 16 blocks from real functions
+(`# real`). Each line is the number of `goto`s that the structuring of PR #2842
+wrote for a graph, then its terminators as above. In each part the planner may
+write at most 5% more `goto`s in total.
 
 ## Verification obligations
 

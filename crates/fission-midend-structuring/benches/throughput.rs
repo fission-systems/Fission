@@ -367,7 +367,7 @@ fn shallow_and_deep(n: usize) -> Vec<Term> {
 }
 
 /// `while (c) { .. }` in a row, three blocks each.
-fn loop_row(n: usize) -> Vec<Term> {
+fn loops(n: usize) -> Vec<Term> {
     let last = (n - 1) / 3 * 3;
     (0..=last)
         .map(|b| match b % 3 {
@@ -380,8 +380,8 @@ fn loop_row(n: usize) -> Vec<Term> {
 }
 
 /// The same, but each loop may also be left for one exit that all share.
-fn loop_row_shared_exit(n: usize) -> Vec<Term> {
-    let mut terms = loop_row(n);
+fn loops_shared_exit(n: usize) -> Vec<Term> {
+    let mut terms = loops(n);
     let exit = terms.len();
     let bodies = terms.iter_mut().skip(1).step_by(3);
     bodies.for_each(|term| {
@@ -406,10 +406,27 @@ fn loop_nest(n: usize) -> Vec<Term> {
         .collect()
 }
 
-/// Loops nested eight deep, as [`loop_nest`], one nest after another.
-fn loop_nests(n: usize) -> Vec<Term> {
-    const NEST: usize = 16;
-    let row = (n - 1) / NEST;
+/// One loop in which every second block may leave for a `return` of its own.
+fn exits(n: usize) -> Vec<Term> {
+    // Block 0, the loop's blocks `1..=end`, then one `return` for each test.
+    let tests = (n - 1) / 3;
+    let end = 2 * tests;
+    (0..=end + tests)
+        .map(|b| match b {
+            0 => Term::Br(1),
+            _ if b > end => Term::Ret,
+            _ if b % 2 == 1 => Term::Cond(b + 1, end + 1 + b / 2),
+            _ if b == end => Term::Br(1),
+            _ => Term::Br(b + 1),
+        })
+        .collect()
+}
+
+/// Loops nested sixteen deep, as [`loop_nest`], one nest after another.
+fn nest(n: usize) -> Vec<Term> {
+    // A nest is `loop_nest` without its `return`, so it goes on to the next one.
+    const NEST: usize = 32;
+    let row = n / NEST;
     let shifted = |i: usize| {
         let by = move |to: usize| i * NEST + to;
         let nest = loop_nest(NEST + 1).into_iter().take(NEST);
@@ -426,15 +443,16 @@ fn loop_nests(n: usize) -> Vec<Term> {
 /// with the function. In a `ladder` all tests share one exit.
 fn fcs_linear_planning() {
     type Shape = (&'static str, fn(usize) -> Vec<Term>);
-    let shapes: [Shape; 9] = [
+    let shapes: [Shape; 10] = [
         ("diamonds", diamonds),
         ("crossing", crossing),
         ("dispatch", dispatch),
         ("ladder", ladder),
         ("shallow_and_deep", shallow_and_deep),
-        ("loop_row", loop_row),
-        ("loop_row_shared_exit", loop_row_shared_exit),
-        ("loop_nests", loop_nests),
+        ("loops", loops),
+        ("loops_shared_exit", loops_shared_exit),
+        ("exits", exits),
+        ("nest", nest),
         ("loop_nest", loop_nest),
     ];
     let bench = |shape: &str, terms: fn(usize) -> Vec<Term>, n: usize, iters: usize| {

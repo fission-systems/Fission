@@ -9,7 +9,7 @@ use fission_midend_structuring::fcs::cert::{After, Arm, Exit, LoopForm, Region};
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::chart::{self, Config, Outcome};
 use fission_midend_structuring::fcs::check::check;
-use fission_midend_structuring::fcs::emit::materialize;
+use fission_midend_structuring::fcs::emit::{Stmt, materialize};
 use fission_midend_structuring::fcs::oracle::oracle;
 use fission_midend_structuring::fcs::planner::{MAX_DEPTH, Nodes, plan, plan_within};
 use fission_midend_structuring::fcs::rules::Scope;
@@ -1050,4 +1050,70 @@ fn real_graphs_of_up_to_seven_blocks_need_one_goto_more() {
     }
     eprintln!("real graphs: {planned_total} gotos planned, {exact_total} at best");
     assert_eq!((count, exact_total, planned_total), (473, 135, 136));
+}
+
+// ---- against PR #2842 ------------------------------------------------------
+
+/// How many `goto`s `stmts` writes, at any depth: what the loop fixture counted
+/// in the statements of PR #2842.
+fn written_gotos(stmts: &[St]) -> usize {
+    let one = |s: &St| match s {
+        Stmt::Goto(_) => 1,
+        Stmt::If { then_, else_, .. } => written_gotos(then_) + written_gotos(else_),
+        Stmt::Switch { cases, .. } => cases.iter().map(|c| written_gotos(&c.body)).sum(),
+        Stmt::Loop { body, .. } => written_gotos(body),
+        Stmt::Label(_) | Stmt::Body(_) | Stmt::Break | Stmt::Continue | Stmt::Return(_) => 0,
+    };
+    stmts.iter().map(one).sum()
+}
+
+/// One part of the loop fixture: how many graphs it has, and the `goto`s of
+/// #2842 and of the plans over all of them.
+#[derive(Default)]
+struct Part {
+    graphs: usize,
+    reference: usize,
+    planned: usize,
+    /// The graphs whose plan has more than #2842 had.
+    more: Vec<&'static str>,
+}
+
+#[test]
+fn loops_need_no_more_gotos_than_in_2842() {
+    let text: &'static str = include_str!("../../fixtures/fcs_loop_graphs.txt");
+    let [mut random, mut real] = <[Part; 2]>::default();
+    let mut part = None;
+    for line in text.lines() {
+        match line {
+            "# random" => part = Some(&mut random),
+            "# real" => part = Some(&mut real),
+            _ if line.starts_with('#') => {}
+            _ => {
+                let part = part.as_deref_mut().expect("a part before its graphs");
+                let (reference, graph) = line.split_once(' ').expect("a count and a graph");
+                let reference: usize = reference.parse().expect("a count");
+                let terms = graph.split(' ').map(read_term).collect();
+                let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
+                let gotos = written_gotos(&planned(&cfg, cfg.n(), 16).1);
+                part.graphs += 1;
+                part.reference += reference;
+                part.planned += gotos;
+                if gotos > reference {
+                    part.more.push(graph);
+                }
+            }
+        }
+    }
+    assert_eq!((random.graphs, random.reference), (1_347, 2_526));
+    assert_eq!((real.graphs, real.reference), (336, 80));
+    for (name, mut part) in [("random", random), ("real", real)] {
+        let (planned, reference, more) = (part.planned, part.reference, part.more.len());
+        eprintln!("{name}: {planned} gotos planned, {reference} in #2842, more on {more} graphs");
+        if planned * 100 > reference * 105 {
+            // By size, so that a shape that repeats stands together.
+            part.more
+                .sort_unstable_by_key(|graph| (graph.split(' ').count(), *graph));
+            panic!("{name}: {planned} / {reference}\n{}", part.more.join("\n"));
+        }
+    }
 }
