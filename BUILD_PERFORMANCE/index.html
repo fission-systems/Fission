@@ -1916,6 +1916,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#compiler-settings-for-build-host-packages-and-slow-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compiler settings for build-host packages and slow tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sharing-compiled-crates-between-local-worktrees" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sharing compiled crates between local worktrees
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sharing compiled crates between local worktrees">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#on-fission" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        On Fission
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#upgrading-the-machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading the machine
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-was-not-done" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2335,6 +2385,281 @@ so per-binary link cost is small: consolidation is a disk change there, not a
 time change, and editing one test file in a large suite costs about 10 s more
 with <code>CARGO_INCREMENTAL=0</code> (the measurement's setting; the default local
 build is incremental, which was not measured).</p>
+<h2 id="compiler-settings-for-build-host-packages-and-slow-tests">Compiler settings for build-host packages and slow tests<a class="headerlink" href="#compiler-settings-for-build-host-packages-and-slow-tests" title="Permanent link">&para;</a></h2>
+<p>Measured 2026-12-25 at <code>e3b5641da</code> on 4-vCPU <code>ubuntu-latest</code> runners (rustc
+1.101.0), one runner per variant, A B A B, each side from an empty target
+directory and user cache, no sccache or rust-cache, <code>CARGO_INCREMENTAL=0</code>.
+Values are the mean wall time of two runs; compare the two sides of one row,
+since each variant ran on a different CPU model
+(run <a href="https://github.com/fission-systems/Fission/actions/runs/51637173224">51637173224</a>).</p>
+<table>
+<thead>
+<tr>
+<th>Change</th>
+<th>What was timed</th>
+<th>Before</th>
+<th>After</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>opt-level = 0</code> for build-host packages</td>
+<td><code>nextest run --workspace --no-run</code>, clean</td>
+<td>760.8 s</td>
+<td>711.8 s</td>
+<td>-6.4%</td>
+</tr>
+<tr>
+<td></td>
+<td><code>clippy --workspace --all-targets</code>, clean</td>
+<td>162.2 s</td>
+<td>120.7 s</td>
+<td>-25.6%</td>
+</tr>
+<tr>
+<td>test <code>opt-level = 3</code> for <code>fission-sleigh</code>, <code>-pcode-ir</code>, <code>-util</code>, <code>-emulator</code></td>
+<td>clean build</td>
+<td>928.6 s</td>
+<td>979.4 s</td>
+<td>+5.5%</td>
+</tr>
+<tr>
+<td></td>
+<td>test run (11,085 tests)</td>
+<td>1029.7 s</td>
+<td>968.3 s</td>
+<td>-6.0%</td>
+</tr>
+<tr>
+<td></td>
+<td>build and tests</td>
+<td></td>
+<td></td>
+<td>-0.5%</td>
+</tr>
+<tr>
+<td></td>
+<td>rebuild after touching <code>fission-pcode-ir</code> / <code>fission-sleigh</code></td>
+<td></td>
+<td></td>
+<td>+11.6% / +13.2%</td>
+</tr>
+<tr>
+<td>test <code>opt-level = 2</code>, same crates</td>
+<td>build and tests</td>
+<td></td>
+<td></td>
+<td>-0.5%</td>
+</tr>
+<tr>
+<td></td>
+<td>rebuild after touching <code>fission-pcode-ir</code> / <code>fission-sleigh</code></td>
+<td></td>
+<td></td>
+<td>+9.4% / +11.4%</td>
+</tr>
+</tbody>
+</table>
+<p>Adopted: the build-host setting (<code>[profile.dev.package]</code> in <code>Cargo.toml</code>).
+Rejected: the test settings, whose faster tests only pay back the slower build
+and which slowed the rebuilds measured (after touching <code>fission-pcode-ir</code> or
+<code>fission-sleigh</code>).</p>
+<p>The two runs behind the adopted rows: <code>nextest</code> 770.8 and 750.8 s before,
+719.0 and 704.5 s after; <code>clippy</code> 161.1 and 163.3 s before, 120.0 and 121.3 s
+after. Runs got faster over time, which favours the second side of A B A B by
+about 1%. Rebuilds after touching <code>fission-cli</code> or <code>fission-midend-core</code> showed
+no slowdown from the unoptimized macros.</p>
+<p>Limits of the adopted setting:</p>
+<ul>
+<li>A new toolchain or an empty target directory compiles these packages; a new
+  <code>Cargo.lock</code> rebuilds only what changed. A job that restores its dependencies
+  from rust-cache is therefore expected to gain little or nothing, and a build
+  with sccache hits less than above. Neither was timed.</li>
+<li>Not measured on the development machine.</li>
+<li>The measured list had four more names. <code>unicode-ident</code> and <code>getrandom</code> are
+  runtime dependencies on some target or version, <code>miette-derive</code> is no longer
+  in the tree, and <code>rustversion</code> is not built on Linux. So the percentages are
+  for a slightly longer list, on a tree that still built <code>miette-derive</code>.</li>
+<li>The list covers the default-feature Linux build. Some feature-on and wasm
+  builds have further host-only packages, which stay optimized.</li>
+</ul>
+<p>The list is by name, so check it when dependencies change. Compare the unit
+graph with and without the list, for each target (nothing is compiled):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">for</span><span class="w"> </span>t<span class="w"> </span><span class="k">in</span><span class="w"> </span>x86_64-unknown-linux-gnu<span class="w"> </span>x86_64-pc-windows-msvc<span class="w"> </span>aarch64-apple-darwin<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">         </span>wasm32-wasip1<span class="w"> </span>wasm32-unknown-unknown<span class="w"> </span>aarch64-linux-android<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nv">RUSTC_BOOTSTRAP</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--workspace<span class="w"> </span>--all-features<span class="w"> </span>--no-run<span class="w"> </span>--locked<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span>--unit-graph<span class="w"> </span>-Z<span class="w"> </span>unstable-options<span class="w"> </span>--target<span class="w"> </span><span class="s2">"</span><span class="nv">$t</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"units-</span><span class="nv">$t</span><span class="s2">.json"</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="k">done</span>
+</span></code></pre></div>
+<p>Only units whose <code>platform</code> is <code>null</code> (host units) may differ. Pass <code>--target</code>
+for the host triple too: without it every unit has a null platform and the
+check cannot fail.</p>
+<h2 id="sharing-compiled-crates-between-local-worktrees">Sharing compiled crates between local worktrees<a class="headerlink" href="#sharing-compiled-crates-between-local-worktrees" title="Permanent link">&para;</a></h2>
+<p>The development machine compiles through sccache (<code>~/.cargo/config.toml</code>), and
+with 0.12.0 a new worktree or target directory reuses little. Measured
+2026-12-25 on a scratch crate with eight cacheable crates (path and registry
+dependencies), <strong>not on Fission</strong>, with a private <code>SCCACHE_DIR</code> and server, and
+<code>CARGO_INCREMENTAL=0</code>; hits are those of the second build:</p>
+<table>
+<thead>
+<tr>
+<th>sccache</th>
+<th>Second build</th>
+<th>Rust hits</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0.12.0</td>
+<td>linked worktree at another path</td>
+<td>4 of 8</td>
+</tr>
+<tr>
+<td>0.12.0</td>
+<td>same sources, new <code>--target-dir</code></td>
+<td>4 of 8</td>
+</tr>
+<tr>
+<td>0.12.0</td>
+<td>same sources, new <code>CARGO_TARGET_DIR</code></td>
+<td>0 of 8</td>
+</tr>
+<tr>
+<td>0.23.0</td>
+<td>linked worktree at another path</td>
+<td>4 of 8</td>
+</tr>
+<tr>
+<td>0.23.0, <code>SCCACHE_BASEDIRS_GIT_ROOT</code></td>
+<td>linked worktree at another path</td>
+<td>8 of 8</td>
+</tr>
+<tr>
+<td>0.23.0, <code>SCCACHE_BASEDIRS_GIT_ROOT</code></td>
+<td>same sources, new <code>CARGO_TARGET_DIR</code></td>
+<td>8 of 8</td>
+</tr>
+</tbody>
+</table>
+<p>Test harnesses, binaries, build scripts and (by default) proc macros are never
+cached, and neither is an incremental compile, which is what a <code>dev</code> or <code>test</code>
+build of a workspace crate is. The gain is in registry dependencies and, under
+<code>quick-release</code> and <code>release</code>, in the workspace libraries.</p>
+<h3 id="on-fission">On Fission<a class="headerlink" href="#on-fission" title="Permanent link">&para;</a></h3>
+<p>Measured 2026-12-25 at <code>e3b5641da</code> on GitHub <code>macos-15</code> runners (3-core M1,
+7 GiB, rustc 1.101.0), not on the development machine. A linked worktree at
+the same commit, with no edits, is built after another one has filled an empty
+cache. Wall seconds; a pair is two samples. <code>quick-release</code> comes from runs
+<a href="https://github.com/fission-systems/Fission/actions/runs/51637911581">51637911581</a> and
+<a href="https://github.com/fission-systems/Fission/actions/runs/51663713810">51663713810</a>, the test
+build from the second only (the first had incremental compilation off, which
+cargo does by itself in CI).</p>
+<table>
+<thead>
+<tr>
+<th>What was timed in the second worktree</th>
+<th>No sccache</th>
+<th>0.12.0</th>
+<th>0.23.0, git root</th>
+<th>and <code>SCCACHE_ALLOW_INCREMENTAL</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>quick-release</code> build of <code>fission-cli</code> (two runs)</td>
+<td>439, 379</td>
+<td>435, 396</td>
+<td>136, 127</td>
+<td>117, 113, 132</td>
+</tr>
+<tr>
+<td>test build of <code>fission-pcode</code></td>
+<td>388, 318</td>
+<td>292, 315</td>
+<td>301, 293</td>
+<td>133, 136</td>
+</tr>
+<tr>
+<td>then the first edit of <code>fission-pcode-ir</code></td>
+<td>15, 15</td>
+<td>12, 13</td>
+<td>12, 15</td>
+<td>159, 165</td>
+</tr>
+<tr>
+<td>then a second edit</td>
+<td>12, 11</td>
+<td>9, 11</td>
+<td>9, 9</td>
+<td>15, 15</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong><code>quick-release</code>:</strong> the upgrade makes a second worktree's build about three
+  times faster. With 0.12.0 it is no faster than without a cache. A branch that
+  changes crates rebuilds them and what depends on them; that was not measured.</li>
+<li><strong>Test build of <code>fission-pcode</code>:</strong> no difference between 0.12.0 and 0.23.0 is
+  visible; one configuration alone gave 388 and 318 s. <code>dev</code> builds were not
+  measured.</li>
+<li><strong><code>SCCACHE_ALLOW_INCREMENTAL</code>: do not set it</strong> (measured as <code>cache</code>). The
+  second worktree's test build halves, and the first edit after it then costs
+  about 160 s instead of 13 s. The test binary also named the other worktree's
+  sources.</li>
+<li><strong>A cold cache costs time:</strong> the first worktree's <code>quick-release</code> build took
+  410 and 404 s without sccache, 488 and 528 s with 0.12.0, and 451 and 477 s
+  with 0.23.0.</li>
+<li><strong><code>SCCACHE_CACHE_PROC_MACROS</code>:</strong> the last column also sets it; under
+  <code>quick-release</code>, where only that setting differs, it showed no consistent gain.</li>
+</ul>
+<p><code>.cargo/config.toml</code> sets <code>SCCACHE_BASEDIRS_GIT_ROOT=true</code> in <code>[env]</code>. In
+sccache v0.23.0 the client reads its environment (<code>src/cmdline.rs</code>) and sends
+it with every compile (<code>request_compile</code>, <code>src/commands.rs</code>); the server
+decides from that copy (<code>compile_uses_git_root</code>, <code>src/compiler/basedirs.rs</code>,
+called by <code>generate_hash_key</code> in <code>src/compiler/rust.rs</code>). The server's own
+environment is not consulted, so the setting needs no restart. 0.12.0 here and
+the 0.10.0 that CI installs ignore it. Checked with 0.23.0 on a scratch
+workspace: with the variable only in <code>[env]</code> and a server started without it, a
+linked worktree hit 3 of 3 path crates; without <code>[env]</code>, 0 of 3.</p>
+<p>A library shared this way keeps the paths of the checkout that compiled it, so
+a debugger or profiler can show another checkout's sources, above all under
+<code>profiling</code>. In the runs above the one test binary inspected and the
+<code>quick-release</code> <code>fission_cli</code> held no path of the first worktree with the
+git-root setting alone, although some cached <code>.rlib</code> files did; neither build
+put a cached workspace library with debug info into a binary. For the same
+reason library code may not bake <code>env!("CARGO_MANIFEST_DIR")</code> in
+(<code>scripts/check/ci_hygiene.py</code>, <code>manifest-dir</code>).</p>
+<h3 id="upgrading-the-machine">Upgrading the machine<a class="headerlink" href="#upgrading-the-machine" title="Permanent link">&para;</a></h3>
+<p>Machine-wide, so not part of any branch. Build the new version aside first, so
+that the server is stopped for seconds rather than for the length of a build:</p>
+<ol>
+<li><code>bash
+   RUSTC_WRAPPER= cargo install sccache --version 0.23.0 --locked \
+     --root "$HOME/.cache/sccache-upgrade/root" \
+     --target-dir "$HOME/.cache/sccache-upgrade/target"</code>
+   Running builds are unaffected. The empty variable builds without the wrapper
+   that <code>~/.cargo/config.toml</code> sets.</li>
+<li>Wait until <code>pgrep -lx 'cargo|rustc'</code> prints nothing: every session shares one
+   server, and stopping it can fail builds in flight. (<code>pgrep -f</code> would also
+   match the server itself, whose path contains <code>.cargo</code>.)</li>
+<li>Stop the old server with the old client, then install over it. The second
+   install reuses the first one's build:
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>sccache<span class="w"> </span>--stop-server<span class="w"> </span><span class="o">&amp;&amp;</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nv">RUSTC_WRAPPER</span><span class="o">=</span><span class="w"> </span>cargo<span class="w"> </span>install<span class="w"> </span>sccache<span class="w"> </span>--version<span class="w"> </span><span class="m">0</span>.23.0<span class="w"> </span>--locked<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span>--target-dir<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.cache/sccache-upgrade/target"</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>sccache<span class="w"> </span>--version
+</span></code></pre></div>
+   <code>~/.cache/sccache-upgrade</code> can be deleted afterwards.</li>
+<li>No machine setting has to change. A checkout shares only once it has the
+   <code>SCCACHE_BASEDIRS_GIT_ROOT</code> line in its <code>.cargo/config.toml</code>; do not set the
+   variable machine-wide, since older branches bake checkout paths into library
+   code. Leave <code>SCCACHE_ALLOW_INCREMENTAL</code> unset.</li>
+<li>To check, with nothing else building: build <code>fission-cli</code> under
+   <code>quick-release</code> in one worktree, run <code>sccache --zero-stats</code>, and build it in
+   a second worktree of the same commit. <code>sccache --show-stats</code> should count
+   almost no Rust misses (1 in the runs above, 57 with 0.12.0).</li>
+</ol>
 <h2 id="what-was-not-done">What was not done<a class="headerlink" href="#what-was-not-done" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Splitting <code>fission-pcode</code></strong>: CI is CPU-bound (concurrency 3.98/4), so a

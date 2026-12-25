@@ -2435,7 +2435,7 @@
 <tr>
 <td>Heavy</td>
 <td>Nightly or workflow dispatch</td>
-<td>Linux workspace tests, Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory</td>
+<td>Linux workspace tests with the feature suites (interactive runtime, script emulator, Sentry telemetry), Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory</td>
 </tr>
 <tr>
 <td>FreshBench full sweep</td>
@@ -2471,6 +2471,38 @@ are selected, and as one job otherwise (<code>scripts/ci/select_affected_crates.
 Two jobs build the same packages and run half of the tests each. Three jobs each
 build and run their own packages (<code>scripts/ci/split_packages.py</code>), which keeps
 packages that turn on each other's features in one job.</p>
+<p>Each test suite runs once per change:</p>
+<table>
+<thead>
+<tr>
+<th>Suite</th>
+<th>Where Fast Gate runs it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nextest and doctests of the selected packages</td>
+<td>the core jobs; doctests follow nextest in the same job, on what it built. A job that divides the tests (<code>K/2</code>) runs all the doctests in part 1; one that divides the packages runs its own packages' doctests</td>
+</tr>
+<tr>
+<td><code>fission-dynamic</code> with <code>interactive_runtime</code>, <code>fission-script</code> with <code>emulator</code></td>
+<td>the core jobs when <code>fission-cli</code> is selected, because its default features turn both on; otherwise their own steps in the extras job</td>
+</tr>
+<tr>
+<td>emulator softfloat check, alternate CLI feature checks</td>
+<td>the extras job, when the owner is selected</td>
+</tr>
+<tr>
+<td>Sentry telemetry tests</td>
+<td>the extras job when their inputs change (<code>SENTRY</code> in <code>scripts/ci/change_plan.py</code>); Heavy runs them nightly</td>
+</tr>
+<tr>
+<td>Linux debugger job (<code>test-linux-debugger</code>)</td>
+<td>only when the change selects the debugger and the core jobs do not build all of <code>fission-cli</code>, <code>fission-debug-native</code> and <code>fission-dynamic</code>, for example a change to only <code>crates/fission-dynamic/tests/</code></td>
+</tr>
+</tbody>
+</table>
+<p>The extras job is not started when none of its steps would run.</p>
 <p>CodeQL is not a required check. Pull requests analyse the workflows only; the
 Rust analysis runs on main pushes and weekly, so its findings appear after the
 merge. Dispatch <code>codeql.yml</code> on a branch to get them earlier.</p>
@@ -2493,6 +2525,23 @@ pins the corpus and scorer) runs the nightly workflow on one binary, which fails
 unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes <code>CI Summary</code> fail.</p>
+<p>A file outside <code>crates/</code> selects the crate that reads it (<code>COMPILED_IN</code> and
+<code>TEST_INPUTS</code> in <code>scripts/ci/change_plan.py</code>): <code>NOTICE</code>, <code>LICENSE</code> and
+<code>docs/schemas/</code> are compiled into <code>fission-cli</code>, <code>fission.toml</code> into
+<code>fission-core</code>, and <code>fission-cli</code>'s tests read <code>.claude-plugin/</code> and
+<code>packaging/claude-plugin/</code>. Other Markdown counts as documentation and selects
+no crate, including the README editions and <code>docs/</code> pages that a <code>fission-cli</code>
+test compiles in to check their commands. The root
+files and packaging that no build or test reads (<code>NOT_BUILD</code>, for example
+<code>flake.nix</code>, <code>orca.yaml</code>, <code>glama.json</code> and <code>packaging/nix/</code>) select no crate.
+Any other unlisted file still selects the whole workspace.</p>
+<p>These skips and mappings depend on what the crates say: <code>fission-cli</code>'s default
+features, the files with <code>cfg(feature = "sentry")</code>, and the repository files a
+source compiles in or names. <code>scripts/ci/test_gate_inputs.py</code> checks them on
+every change in the <code>Detect changes</code> job, because a Rust-only change does not
+run Script Checks.</p>
+<p>A push to <code>main</code> runs the macOS tests only when one of the four packages they
+test (<code>run_macos_test</code> in <code>scripts/ci/gate_registry.py</code>) is affected.</p>
 <h3 id="incremental-gate-registry">Incremental gate registry<a class="headerlink" href="#incremental-gate-registry" title="Permanent link">&para;</a></h3>
 <p><code>scripts/ci/gate_registry.py</code> defines the Fast Gate path/event predicates,
 package-triggered selectors, direct required job IDs and subcheck parents.
@@ -2536,7 +2585,14 @@ never a Rust dependency.
 For decompiler PRs the report-only base-vs-head job also runs the base and
 head CLIs over the same fixtures and lists per-function category changes
 (<code>verify_gate.py delta</code>), including changes among baselined functions.
-Packaging changes rehearse all five targets on PRs and merge candidates.</p>
+A change to what drives the package build rehearses all five targets on PRs
+and merge candidates: <code>cd.yml</code>, the action, fixture and scripts it uses,
+<code>install.sh</code> and <code>packaging/container/</code> (<code>RELEASE</code> in
+<code>scripts/ci/change_plan.py</code>, which <code>test_change_plan.py</code> checks against
+<code>cd.yml</code>). The release tag and downstream workflows, <code>packaging/nix/</code> and
+<code>packaging/claude-plugin/</code> are not read by it and do not. Neither do the files
+it only packs or resizes (<code>LICENSE</code>, <code>NOTICE</code>, <code>README.md</code>, <code>THIRD_PARTY.md</code>
+and <code>docs/assets/branding/icon.png</code>).</p>
 <p>Operator rollout:</p>
 <ol>
 <li>Land the workflow changes with the existing main protection settings.</li>
