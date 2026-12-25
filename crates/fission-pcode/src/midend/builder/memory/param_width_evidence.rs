@@ -31,13 +31,18 @@
 //! - A value *stored* to memory is dropped, not consumed: the ABI leaves the
 //!   upper half of an `int` argument undefined, so a 64-bit spill of it is not
 //!   a 64-bit use. The store's address is consumed.
+//! - *Moved down*: a bit of the upper half found below bit 32 of a stored
+//!   value, or of the return register where a `Return` can see it, was put
+//!   there by a shift or a truncation of the upper half (`a >> 32`). A spill
+//!   keeps every bit where it was, and code for an `int` does not compute with
+//!   undefined bits, so this is a use.
 //!
-//! A tainted value with no explicit use is neither: an implicit read (the
-//! return register, an argument register a call forwards) is not an operand
-//! of any p-code op, so it is not evidence. That direction is deliberate. A
-//! missed `long` parameter keeps the width its other reads prove (the first
-//! read's width if none does), as before this analysis existed; a wrongly
-//! proved one retypes a correct `int`.
+//! A tainted value with no explicit use is neither: an implicit read (an
+//! upper half left where it was in the return register, an argument register a
+//! call forwards) is not an operand of any p-code op, so it is not evidence.
+//! That direction is deliberate. A missed `long` parameter keeps the width its
+//! other reads prove (the first read's width if none does), as before this
+//! analysis existed; a wrongly proved one retypes a correct `int`.
 //!
 //! ISA-agnostic ([ADR 0009]): the analysis sees register-space storage
 //! partitions and p-code semantics only.
@@ -63,6 +68,12 @@ pub(crate) const FUNCTION_VISIT_BUDGET: usize = 200_000;
 
 /// Bit `i` set: bit `i` of the value may derive from the read's upper half.
 type Taint = u64;
+
+/// The bit of the return register at which a value starts, when a `Return`
+/// can see it there. A query is given one only when all the bits it follows
+/// start in the upper half of their register: finding one of them below bit 32
+/// then means it was moved down.
+pub(in crate::midend::builder) type ReturnedBit<'a> = dyn Fn(SsaValueId) -> Option<u32> + 'a;
 
 /// What one tainted operand does to the taint.
 enum Transfer {
@@ -597,6 +608,7 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     function_budget: &std::cell::Cell<usize>,
     site: LoweringSite,
     vn: &Varnode,
+    returned: &ReturnedBit<'_>,
 ) -> bool {
     let Some(op) = pcode
         .blocks
@@ -638,19 +650,29 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     if pending.is_empty() {
         return false;
     }
-    taint_reaches_a_consumer(pcode, ssa, index, function_budget, pending, Vec::new())
+    taint_reaches_a_consumer(
+        pcode,
+        ssa,
+        index,
+        function_budget,
+        pending,
+        Vec::new(),
+        Some(returned),
+    )
 }
 
 /// Whether the entry value of a register lane (an SSA value whose bytes all
 /// lie in the upper half of its register) is consumed: some op reads its
 /// bits in a way that is observable, as `upper_half_of_read_is_consumed`
-/// decides for a read. `false` is "not proved".
+/// decides for a read. `false` is "not proved". `returned` is given for a
+/// lane that holds upper-half bits only (see [`ReturnedBit`]).
 pub(in crate::midend::builder) fn upper_lane_value_is_consumed(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     index: &SsaUseIndex,
     function_budget: &std::cell::Cell<usize>,
     value: SsaValueId,
+    returned: Option<&ReturnedBit<'_>>,
 ) -> bool {
     let Some(lane) = ssa.value(value) else {
         return false;
@@ -663,6 +685,7 @@ pub(in crate::midend::builder) fn upper_lane_value_is_consumed(
         function_budget,
         Vec::new(),
         vec![(value, seed)],
+        returned,
     )
 }
 
@@ -675,19 +698,23 @@ fn taint_reaches_a_consumer(
     function_budget: &std::cell::Cell<usize>,
     mut pending: Vec<(SsaUseSite, Taint)>,
     seed_values: Vec<(SsaValueId, Taint)>,
+    returned: Option<&ReturnedBit<'_>>,
 ) -> bool {
     // Taint already explored per value; only new bits are revisited.
     let mut explored: BTreeMap<SsaValueId, Taint> = BTreeMap::new();
     let mut visited = 0usize;
-    if !expand_tainted_values(
+    match expand_tainted_values(
         index,
         function_budget,
         &mut explored,
         &mut visited,
         seed_values,
         &mut pending,
+        returned,
     ) {
-        return false;
+        Expansion::Followed => {}
+        Expansion::Returned => return true,
+        Expansion::OutOfBudget => return false,
     }
     while let Some((use_site, mask)) = pending.pop() {
         visited += 1;
@@ -711,6 +738,13 @@ fn taint_reaches_a_consumer(
         let mask = mask & size_mask(input.size.saturating_mul(8));
         if mask == 0 {
             continue;
+        }
+        if returned.is_some()
+            && user.opcode == PcodeOpcode::Store
+            && input_index == 2
+            && mask & size_mask(UPPER_HALF_START_BIT) != 0
+        {
+            return true;
         }
         let op_site = SsaOpSite {
             block: use_site.block,
@@ -760,22 +794,35 @@ fn taint_reaches_a_consumer(
                 values.push((piece.value, value_mask));
             }
         }
-        if !expand_tainted_values(
+        match expand_tainted_values(
             index,
             function_budget,
             &mut explored,
             &mut visited,
             values,
             &mut pending,
+            returned,
         ) {
-            return false;
+            Expansion::Followed => {}
+            Expansion::Returned => return true,
+            Expansion::OutOfBudget => return false,
         }
     }
     false
 }
 
+/// How [`expand_tainted_values`] ended.
+enum Expansion {
+    /// Every value was followed; their reads are queued.
+    Followed,
+    /// A `Return` sees a bit that was moved down into the return register.
+    Returned,
+    /// The search budget ran out.
+    OutOfBudget,
+}
+
 /// Follow tainted SSA values to the reads of them (queued on `pending`) and
-/// through phis. `false` means the search budget ran out.
+/// through phis.
 fn expand_tainted_values(
     index: &SsaUseIndex,
     function_budget: &std::cell::Cell<usize>,
@@ -783,11 +830,12 @@ fn expand_tainted_values(
     visited: &mut usize,
     mut values: Vec<(SsaValueId, Taint)>,
     pending: &mut Vec<(SsaUseSite, Taint)>,
-) -> bool {
+    returned: Option<&ReturnedBit<'_>>,
+) -> Expansion {
     while let Some((value, value_mask)) = values.pop() {
         *visited += 1;
         if *visited > VISIT_BUDGET || !spend(function_budget) {
-            return false;
+            return Expansion::OutOfBudget;
         }
         let seen = explored.entry(value).or_insert(0);
         let fresh = value_mask & !*seen;
@@ -795,6 +843,11 @@ fn expand_tainted_values(
             continue;
         }
         *seen |= fresh;
+        if let Some(bit) = returned.and_then(|returned| returned(value))
+            && shl(fresh, u64::from(bit)) & size_mask(UPPER_HALF_START_BIT) != 0
+        {
+            return Expansion::Returned;
+        }
         for &(next_site, piece_offset) in index.uses.get(&value).into_iter().flatten() {
             let read_mask = shl(fresh, u64::from(piece_offset.saturating_mul(8)));
             if read_mask != 0 {
@@ -805,7 +858,7 @@ fn expand_tainted_values(
             values.push((phi_output, fresh));
         }
     }
-    true
+    Expansion::Followed
 }
 
 #[cfg(test)]

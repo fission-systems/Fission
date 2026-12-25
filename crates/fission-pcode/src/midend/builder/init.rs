@@ -535,6 +535,7 @@ impl<'a> PreviewBuilder<'a> {
             register_param_walk_budget: std::cell::Cell::new(
                 memory::param_width_evidence::FUNCTION_VISIT_BUDGET,
             ),
+            register_returned_bit_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_use_index: Default::default(),
             sole_input_pieces: Default::default(),

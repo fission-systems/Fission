@@ -1268,16 +1268,69 @@ impl<'a> PreviewBuilder<'a> {
     /// part is ever used, so the plan needs its entry value whether or not
     /// `register_upper_lane_is_consumed` finds a use of it.
     fn ssa_input_lane_is_in_low_word(&self, storage: SsaStorageKey) -> bool {
-        self.ssa_input_lane_param(storage)
-            .and_then(|(register, _)| {
-                input_lane_shift(
-                    register.offset,
-                    register.size,
-                    storage,
-                    self.options.is_big_endian,
-                )
-            })
+        self.ssa_input_lane_bit(storage)
             .is_some_and(|shift| shift + storage.size * 8 <= 32)
+    }
+
+    /// Whether the lane `storage` of a parameter register holds bits of the
+    /// register's upper half only.
+    pub(super) fn ssa_input_lane_is_in_upper_half(&self, storage: SsaStorageKey) -> bool {
+        self.ssa_input_lane_bit(storage)
+            .is_some_and(|shift| shift >= 32)
+    }
+
+    /// The bit of its parameter register at which the lane `storage` starts.
+    fn ssa_input_lane_bit(&self, storage: SsaStorageKey) -> Option<u32> {
+        let (register, _) = self.ssa_input_lane_param(storage)?;
+        input_lane_shift(
+            register.offset,
+            register.size,
+            storage,
+            self.options.is_big_endian,
+        )
+    }
+
+    /// The bit of the return register at which `value` starts, when a
+    /// `Return` can see it there.
+    pub(super) fn ssa_returned_bit(&self, value: SsaValueId) -> Option<u32> {
+        if let Some(&known) = self.register_returned_bit_cache.borrow().get(&value) {
+            return known;
+        }
+        let bit = self.ssa_returned_bit_by_walk(value);
+        self.register_returned_bit_cache
+            .borrow_mut()
+            .insert(value, bit);
+        bit
+    }
+
+    fn ssa_returned_bit_by_walk(&self, value: SsaValueId) -> Option<u32> {
+        let value = self.scalar_ssa.value(value)?;
+        let storage = value.storage;
+        if !self.ssa_storage_is_return_piece(storage) {
+            return None;
+        }
+        let start = match value.definition {
+            SsaValueDefinition::Operation(site) => (site.block as usize, site.op as usize + 1),
+            SsaValueDefinition::Phi { block } => (block as usize, 0),
+            SsaValueDefinition::Input => return None,
+        };
+        let registers = self.register_namer().primary_return_registers();
+        let register = registers.iter().find(|register| {
+            register.offset <= storage.offset
+                && storage.offset + u64::from(storage.size)
+                    <= register.offset + u64::from(register.size)
+        })?;
+        // The return register's own narrow view has no lane shift: it starts
+        // at bit 0.
+        let bit = input_lane_shift(
+            register.offset,
+            register.size,
+            storage,
+            self.options.is_big_endian,
+        )
+        .unwrap_or(0);
+        self.ssa_storage_reaches_return(vec![start], storage)
+            .then_some(bit)
     }
 
     /// A binding for the entry value of an upper lane of a parameter

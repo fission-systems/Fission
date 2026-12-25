@@ -90,3 +90,77 @@ fn a_crc32_loop_of_which_only_the_low_part_is_summed_reads_no_unassigned_local()
         "{printed}"
     );
 }
+
+/// The declared type of parameter `index` of `f`.
+fn parameter_type(printed: &str, index: usize) -> String {
+    let header = printed
+        .lines()
+        .find(|line| line.contains(" f("))
+        .unwrap_or_else(|| panic!("no header:\n{printed}"));
+    let parameters = header.split_once(" f(").expect("header").1;
+    let parameter = parameters
+        .split([',', ')'])
+        .nth(index)
+        .unwrap_or_else(|| panic!("no parameter {index}:\n{printed}"));
+    let (ty, _name) = parameter.trim().rsplit_once(' ').expect("type and name");
+    ty.to_string()
+}
+
+/// `gcc -Os` (x86-64 ELF) for `uint64_t f(uint64_t a, uint8_t *b, uint32_t n)`:
+/// `for (...) a = _mm_crc32_u8((uint32_t)a, b[i]);` followed by
+/// `return (uint32_t)(a >> 32) + (uint8_t)a;`. The loop writes only the low
+/// half, and with `n == 0` the upper half returned is the caller's.
+const CRC32_UPPER_HALF_RETURNED: [u8; 35] = [
+    0x31, 0xc0, 0x39, 0xd0, 0x73, 0x0d, 0xf2, 0x0f, 0x38, 0xf0, 0x3c, 0x06, 0x48, 0xff, 0xc0, 0x89,
+    0xff, 0xeb, 0xef, 0x48, 0x89, 0xf8, 0x40, 0x0f, 0xb6, 0xff, 0x48, 0xc1, 0xe8, 0x20, 0x01, 0xf8,
+    0x89, 0xc0, 0xc3,
+];
+
+/// The same function with `a = (uint32_t)a * 33 ^ b[i];` in the loop.
+const SUM_UPPER_HALF_RETURNED: [u8; 36] = [
+    0x31, 0xc0, 0x39, 0xd0, 0x73, 0x0e, 0x6b, 0xff, 0x21, 0x0f, 0xb6, 0x0c, 0x06, 0x48, 0xff, 0xc0,
+    0x31, 0xcf, 0xeb, 0xee, 0x48, 0x89, 0xf8, 0x40, 0x0f, 0xb6, 0xff, 0x48, 0xc1, 0xe8, 0x20, 0x01,
+    0xf8, 0x89, 0xc0, 0xc3,
+];
+
+/// The `crc32` loop followed by `b[0] = a >> 40; return (uint8_t)a;`.
+const CRC32_UPPER_HALF_STORED: [u8; 33] = [
+    0x31, 0xc0, 0x39, 0xd0, 0x73, 0x0d, 0xf2, 0x0f, 0x38, 0xf0, 0x3c, 0x06, 0x48, 0xff, 0xc0, 0x89,
+    0xff, 0xeb, 0xef, 0x48, 0x89, 0xf8, 0x48, 0xc1, 0xe8, 0x28, 0x88, 0x06, 0x40, 0x0f, 0xb6, 0xc7,
+    0xc3,
+];
+
+/// Bits of a parameter's upper half that a shift moves into a returned or
+/// stored value are a use of them: the parameter is 64 bits wide, not a
+/// 32-bit one shifted by 32 or more.
+#[test]
+fn a_parameter_whose_upper_half_is_returned_or_stored_after_a_loop_is_64_bits_wide() {
+    for code in [
+        &CRC32_UPPER_HALF_RETURNED[..],
+        &SUM_UPPER_HALF_RETURNED[..],
+        &CRC32_UPPER_HALF_STORED[..],
+    ] {
+        let printed = render(code);
+        assert!(parameter_type(&printed, 0).contains("long"), "{printed}");
+        assert_eq!(
+            locals_never_assigned(&printed),
+            Vec::<String>::new(),
+            "{printed}"
+        );
+    }
+}
+
+/// Bits of a lane of the low word moved down and stored are bits of a 32-bit
+/// value: `b[0] = c >> 8; return (uint8_t)c;` after the `LOW_HALF` loop keeps
+/// `c` 32 bits wide.
+#[test]
+fn a_lane_of_the_low_word_that_is_stored_does_not_widen_the_parameter() {
+    let mut code = LOW_HALF[..37].to_vec();
+    // mov eax, edx; shr eax, 8; mov [rdi], al; movzx eax, dl; ret
+    code.extend([
+        0x89, 0xd0, 0xc1, 0xe8, 0x08, 0x88, 0x07, 0x0f, 0xb6, 0xc2, 0xc3,
+    ]);
+    let printed = render(&code);
+    let third = parameter_type(&printed, 2);
+    assert!(!third.contains("long"), "{printed}");
+}
