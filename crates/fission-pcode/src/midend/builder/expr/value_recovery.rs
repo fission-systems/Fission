@@ -1919,6 +1919,7 @@ impl<'a> PreviewBuilder<'a> {
             mask & !sub_mask
         });
 
+        let mut base_var_name: Option<String> = None;
         let mut acc: Option<PreHirExpr> = if covered_bytes == full_mask {
             None
         } else {
@@ -1952,6 +1953,9 @@ impl<'a> PreviewBuilder<'a> {
                 let name = self.ensure_live_register_binding(&raw_name, vn.size);
                 PreHirExpr::Var(name)
             };
+            if let PreHirExpr::Var(name) = &raw_base {
+                base_var_name = Some(name.clone());
+            }
             Some(PreHirExpr::Binary {
                 op: PreHirBinaryOp::And,
                 lhs: Box::new(raw_base),
@@ -1964,6 +1968,14 @@ impl<'a> PreviewBuilder<'a> {
             let op = &block.ops[idx];
             let sub_expr =
                 self.partial_definition_value(&sub_out, op, site.block_idx, idx, visiting)?;
+            // If a partial write reused the same variable as `raw_base`, that
+            // variable no longer holds the untouched upper bits of the wider
+            // register (`eax = ...; al = ...; return (uVar & ~0xff) | (u8)uVar`).
+            if let Some(base_name) = base_var_name.as_deref()
+                && matches!(strip_casts(&sub_expr), PreHirExpr::Var(name) if name == base_name)
+            {
+                return Ok(None);
+            }
             let unsigned_sub = PreHirExpr::Cast {
                 ty: type_from_size(sub_out.size, false),
                 expr: Box::new(sub_expr),
