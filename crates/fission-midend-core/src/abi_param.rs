@@ -153,7 +153,9 @@ impl AbiState {
                 &[0x120, 0x128, 0x130, 0x138, 0x140, 0x148, 0x150, 0x158]
             }
             CallingConvention::Mips32 => &[0x10, 0x14, 0x18, 0x1c],
-            CallingConvention::Mips64 => &[0x10, 0x18, 0x20, 0x28],
+            // n64 passes eight, in `$4`-`$11` (`a0`-`a3`, then what SLEIGH
+            // names `t0`-`t3`); the registers are eight bytes wide.
+            CallingConvention::Mips64 => &[0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x58],
             CallingConvention::RiscV32 => &[
                 0x2028, 0x202c, 0x2030, 0x2034, 0x2038, 0x203c, 0x2040, 0x2044,
             ],
@@ -667,10 +669,14 @@ fn hw_names_for_offset(
         (0x1c, &["a3", "A3"]),
     ];
     const MIPS64: &[(u64, &[&str])] = &[
-        (0x10, &["a0", "A0"]),
-        (0x18, &["a1", "A1"]),
-        (0x20, &["a2", "A2"]),
-        (0x28, &["a3", "A3"]),
+        (0x20, &["a0", "A0"]),
+        (0x28, &["a1", "A1"]),
+        (0x30, &["a2", "A2"]),
+        (0x38, &["a3", "A3"]),
+        (0x40, &["t0", "T0", "a4", "A4"]),
+        (0x48, &["t1", "T1", "a5", "A5"]),
+        (0x50, &["t2", "T2", "a6", "A6"]),
+        (0x58, &["t3", "T3", "a7", "A7"]),
     ];
     const RISCV32: &[(u64, &[&str])] = &[
         (0x2028, &["a0", "A0"]),
@@ -775,6 +781,34 @@ mod tests {
         assert!(float_hw_names_for_offset(CallingConvention::LoongArch64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::WindowsX64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::SystemVAmd64, 0x1200, 8).is_empty());
+    }
+
+    /// MIPS64 registers are eight bytes wide, so `$a0` (`$4`) is at byte 0x20
+    /// of the register space and the eight n64 argument registers follow.
+    #[test]
+    fn mips64_argument_registers_are_the_eight_byte_registers_four_to_eleven() {
+        let abi = AbiState::new(CallingConvention::Mips64, true, 8, 0);
+        let offsets: Vec<u64> = (4..12).map(|register| 8 * register).collect();
+        assert_eq!(abi.effective_param_offsets(), offsets);
+
+        // What a cspec resolves for `a0`, `a1`, `a2` and `a3`.
+        let resolved = AbiState::new_with_cspec(
+            CallingConvention::Mips64,
+            true,
+            8,
+            0,
+            Some(offsets[..4].to_vec()),
+            None,
+            None,
+        );
+        for abi in [abi, resolved] {
+            for (slot, name) in ["a0", "a1", "a2", "a3"].into_iter().enumerate() {
+                assert_eq!(abi.param_hw_name(slot).as_deref(), Some(name));
+                assert_eq!(abi.param_slot_for_name(name), Some(slot), "{name}");
+            }
+            // `$2` is the result register, not an argument.
+            assert_eq!(abi.param_slot_for_name("v0"), None);
+        }
     }
 
     #[test]

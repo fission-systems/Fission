@@ -22,7 +22,8 @@ pub enum CallingConvention {
     LoongArch64,
     /// MIPS 32-bit ELF ABI: first four integer args in a0-a3, return in v0.
     Mips32,
-    /// MIPS 64-bit ELF ABI: first four integer args in a0-a3, return in v0.
+    /// MIPS 64-bit ELF n64 ABI: integer args in a0-a7 (SLEIGH names a4-a7
+    /// t0-t3), return in v0.
     Mips64,
     /// x86 32-bit cdecl/stdcall calling convention (arguments passed on stack).
     X86_32,
