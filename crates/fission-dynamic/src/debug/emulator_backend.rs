@@ -106,6 +106,9 @@ pub struct EmulatorBackend {
     /// `None` leaves the machine's default (end-of-file); `Some` of an empty
     /// vector is an explicit, immediate end-of-file.
     stdin: Option<Vec<u8>>,
+    /// Entry point PC recorded when the current guest was launched, so
+    /// `ThreadInfo::start_address` stays fixed instead of following the PC.
+    start_address: Option<u64>,
 }
 
 impl EmulatorBackend {
@@ -119,6 +122,7 @@ impl EmulatorBackend {
             deadline: None,
             ttd_interval: 0,
             stdin: None,
+            start_address: None,
         }
     }
 
@@ -328,6 +332,7 @@ impl EmulatorBackend {
             // seek to: single steps never reach the run loop's recording.
             emu.record_ttd_snapshot();
         }
+        self.start_address = Some(emu.pc);
         self.emulator = Some(emu);
         if let Some(timeline) = &self.timeline {
             if let Ok(mut timeline) = timeline.lock() {
@@ -597,6 +602,7 @@ impl ExecutionBackend for EmulatorBackend {
             }
         }
         self.emulator = None;
+        self.start_address = None;
         self.last_outcome = None;
         self.events.clear();
         self.stdout_reported = 0;
@@ -1138,7 +1144,7 @@ impl ExecutionBackend for EmulatorBackend {
 
     fn get_state(&self) -> crate::debug::types::DebugState {
         let mut state = crate::debug::types::DebugState::default();
-        if let Some(emu) = &self.emulator {
+        if self.emulator.is_some() {
             state.attached_pid = Some(EMULATED_PID);
             state.main_thread_id = Some(EMULATED_THREAD_ID);
             // The machine ran to the end of the program; there is nothing
@@ -1155,7 +1161,7 @@ impl ExecutionBackend for EmulatorBackend {
                 EMULATED_THREAD_ID,
                 crate::debug::types::ThreadInfo {
                     thread_id: EMULATED_THREAD_ID,
-                    start_address: emu.pc,
+                    start_address: self.start_address.unwrap_or(0),
                     suspended: true,
                     is_main: true,
                 },
@@ -1600,6 +1606,28 @@ mod hand_change_replay_tests {
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![9]);
         backend.seek_step(0).unwrap();
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn thread_start_address_stays_the_launch_entry_across_steps() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        let initial = backend
+            .get_state()
+            .threads
+            .get(&EMULATED_THREAD_ID)
+            .expect("main thread")
+            .start_address;
+        assert_eq!(initial, START, "start_address must be the launch entry");
+        backend.single_step().expect("step");
+        let after_step = backend
+            .get_state()
+            .threads
+            .get(&EMULATED_THREAD_ID)
+            .expect("main thread")
+            .start_address;
+        assert_eq!(after_step, START, "start_address must not follow PC");
     }
 }
 
