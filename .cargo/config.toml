@@ -38,3 +38,10 @@ CARGO_TERM_COLOR = "always"
 # developer's cache directory. A value already in the environment wins, and a
 # test of the cache itself removes the variable for the process it spawns.
 FISSION_BENCHMARK_NO_CACHE = "1"
+# sccache 0.23.0 and later strip each compile's git working tree root before
+# hashing, so linked worktrees share compiled library crates. The client sends
+# this variable with every compile; older versions ignore it. A shared library
+# keeps the debug-info paths of the checkout that compiled it, and library code
+# may not bake its own path in (scripts/check/ci_hygiene.py, manifest-dir).
+# Opt out with SCCACHE_BASEDIRS_GIT_ROOT=false (docs/BUILD_PERFORMANCE.md).
+SCCACHE_BASEDIRS_GIT_ROOT = "true"

@@ -721,7 +721,7 @@ Do not add production links, shell-outs, bindings, or copied shortcuts.
 - Regression: compare existing tests and, when decompiler output can change, a FreshBench run (a slice first, then the full M1 run).
 - Report: separate mechanical change from quality improvement.
 
-### 47. Touching `utils/`
+### 47. Touching resource data
 
 Use existing loaders and manifests instead of bypassing resource configuration.
 
