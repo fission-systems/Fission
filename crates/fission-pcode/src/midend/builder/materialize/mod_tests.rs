@@ -10583,3 +10583,216 @@ fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
         "post-call `xor eax, eax` live-out return must update `rax` / return `0`:\n{rendered}"
     );
 }
+
+#[test]
+fn a_temporary_over_a_register_written_between_its_two_readers_keeps_the_old_value() {
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
+
+    // x86-64 `long f(long a, long b) { return a % b; }`: `cqo; idiv rsi`.
+    // SLEIGH forms the 128-bit dividend in a temporary, writes the quotient to
+    // rax, and only then takes the remainder of that same temporary.
+    let reg = |offset| register(RUST_SLEIGH_REGISTER_SPACE_ID, offset, 8);
+    let (rax, rdx, rsi, rdi) = (reg(0x00), reg(0x10), reg(0x30), reg(0x38));
+    let temp = |offset, size| Varnode {
+        size,
+        ..crate::midend::builder::materialize::test_support::varnode(offset)
+    };
+    let extended = temp(0x100, 16);
+    let divisor = temp(0x200, 16);
+    let high = temp(0x300, 16);
+    let shifted = temp(0x400, 16);
+    let low = temp(0x500, 16);
+    let dividend = temp(0x600, 16);
+    let quotient = temp(0x700, 16);
+    let remainder = temp(0x800, 16);
+    let body = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(rax.clone()), vec![rdi]),
+            op(
+                1,
+                PcodeOpcode::IntSExt,
+                Some(extended.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                2,
+                PcodeOpcode::SubPiece,
+                Some(rdx.clone()),
+                vec![extended, constant(8)],
+            ),
+            op(3, PcodeOpcode::IntSExt, Some(divisor.clone()), vec![rsi]),
+            op(
+                4,
+                PcodeOpcode::IntZExt,
+                Some(high.clone()),
+                vec![rdx.clone()],
+            ),
+            op(
+                5,
+                PcodeOpcode::IntLeft,
+                Some(shifted.clone()),
+                vec![high, constant(64)],
+            ),
+            op(
+                6,
+                PcodeOpcode::IntZExt,
+                Some(low.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                7,
+                PcodeOpcode::IntOr,
+                Some(dividend.clone()),
+                vec![shifted, low],
+            ),
+            op(
+                8,
+                PcodeOpcode::IntSDiv,
+                Some(quotient.clone()),
+                vec![dividend.clone(), divisor.clone()],
+            ),
+            op(
+                9,
+                PcodeOpcode::SubPiece,
+                Some(rax.clone()),
+                vec![quotient, constant(0)],
+            ),
+            op(
+                10,
+                PcodeOpcode::IntSRem,
+                Some(remainder.clone()),
+                vec![dividend, divisor],
+            ),
+            op(
+                11,
+                PcodeOpcode::SubPiece,
+                Some(rdx.clone()),
+                vec![remainder, constant(0)],
+            ),
+            op(12, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(13, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![body]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "signed_mod", 0x1000, &options).expect("render");
+
+    assert_eq!(
+        code.matches('/').count(),
+        0,
+        "the remainder is taken of the dividend, not of the quotient:\n{code}"
+    );
+    assert!(code.contains('%'), "{code}");
+}
+
+#[test]
+fn a_dividend_register_is_not_traced_back_to_a_temporary_the_divisor_reuses() {
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
+
+    // gcc -O0 `return a / b;`: `mov rax,[a]; cqo; idiv qword [b]`. Both memory
+    // operands are loaded through a temporary at the same offset.
+    let reg = |offset| register(RUST_SLEIGH_REGISTER_SPACE_ID, offset, 8);
+    let (rax, rdx, rsi, rdi) = (reg(0x00), reg(0x10), reg(0x30), reg(0x38));
+    let temp = |offset, size| Varnode {
+        size,
+        ..crate::midend::builder::materialize::test_support::varnode(offset)
+    };
+    let operand = temp(0x100, 8);
+    let extended = temp(0x200, 16);
+    let divisor = temp(0x300, 16);
+    let high = temp(0x400, 16);
+    let shifted = temp(0x500, 16);
+    let low = temp(0x600, 16);
+    let dividend = temp(0x700, 16);
+    let quotient = temp(0x800, 16);
+    let body = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(operand.clone()), vec![rdi]),
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![operand.clone()],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntSExt,
+                Some(extended.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                3,
+                PcodeOpcode::SubPiece,
+                Some(rdx.clone()),
+                vec![extended, constant(8)],
+            ),
+            op(4, PcodeOpcode::Copy, Some(operand.clone()), vec![rsi]),
+            op(
+                5,
+                PcodeOpcode::IntSExt,
+                Some(divisor.clone()),
+                vec![operand],
+            ),
+            op(6, PcodeOpcode::IntZExt, Some(high.clone()), vec![rdx]),
+            op(
+                7,
+                PcodeOpcode::IntLeft,
+                Some(shifted.clone()),
+                vec![high, constant(64)],
+            ),
+            op(
+                8,
+                PcodeOpcode::IntZExt,
+                Some(low.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                9,
+                PcodeOpcode::IntOr,
+                Some(dividend.clone()),
+                vec![shifted, low],
+            ),
+            op(
+                10,
+                PcodeOpcode::IntSDiv,
+                Some(quotient.clone()),
+                vec![dividend, divisor],
+            ),
+            op(
+                11,
+                PcodeOpcode::SubPiece,
+                Some(rax.clone()),
+                vec![quotient, constant(0)],
+            ),
+            op(12, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![body]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "signed_div", 0x1000, &options).expect("render");
+
+    let quotient_line = code
+        .lines()
+        .find(|line| line.contains('/'))
+        .unwrap_or_else(|| panic!("a division is printed:\n{code}"));
+    let (dividend_text, divisor_text) = quotient_line.split_once('/').expect("a division");
+    assert!(
+        dividend_text.contains("param_1") && !dividend_text.contains("param_2"),
+        "the dividend is the first argument:\n{code}"
+    );
+    assert!(divisor_text.contains("param_2"), "{code}");
+}
