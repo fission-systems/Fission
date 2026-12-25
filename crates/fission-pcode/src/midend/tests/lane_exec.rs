@@ -252,6 +252,13 @@ impl Machine {
                     },
                 }
             }
+            // A call to code the test does not model, or a user operation,
+            // gives zero: a byte that should come from it is checkably zero,
+            // and one that should not is checkably something else.
+            HirExpr::Call { target, ty, .. } if !target.starts_with("__") => Value {
+                bits: 0,
+                ty: ty.clone(),
+            },
             other => return Err(format!("cannot evaluate {other:?}")),
         })
     }
@@ -661,5 +668,25 @@ fn a_byte_updated_inside_a_loaded_word_is_stored_in_its_place() {
         &[&[SOURCE, DESTINATION]],
         4,
         |_, source| (dword(source) & !0xf000).to_le_bytes().to_vec(),
+    );
+}
+
+/// `mov ebx, [rdi]; mov ecx, esi; mov bh, cl; call f; mov eax, ebx;
+/// mov [r12], rax`. The call keeps EBX, and so every byte of it: the upper
+/// word was taken for clobbered, which left the read to the rules that follow
+/// one definition, and the loaded word was never read.
+#[test]
+fn a_high_byte_written_before_a_call_survives_the_copy_after_it() {
+    check_x86_64(
+        &[
+            0x53, 0x41, 0x54, 0x49, 0x89, 0xd4, 0x8b, 0x1f, 0x89, 0xf1, 0x88, 0xcf, 0xe8, 0xfb,
+            0x00, 0x00, 0x00, 0x89, 0xd8, 0x49, 0x89, 0x04, 0x24, 0x41, 0x5c, 0x5b, 0xc3,
+        ],
+        &[&[SOURCE, 0x5a, DESTINATION], &[SOURCE, 0x1ff, DESTINATION]],
+        8,
+        |arguments, source| {
+            let word = dword(source) & !0xff00 | (arguments[1] as u32 & 0xff) << 8;
+            u64::from(word).to_le_bytes().to_vec()
+        },
     );
 }
