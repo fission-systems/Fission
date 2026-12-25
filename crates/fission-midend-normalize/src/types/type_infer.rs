@@ -617,6 +617,45 @@ mod tests {
         assert_eq!(func.return_type, pointer);
     }
 
+    /// `r = (word)p; r = last; if (c) { r = 0; return 0; } return r;` with `p`
+    /// a pointer: two variables merged into one keep the first one's
+    /// assignment, which the `return` no longer reads.
+    #[test]
+    fn a_pointer_overwritten_by_a_literal_is_not_the_return_type() {
+        let int = |bits, signed| NirType::Int { bits, signed };
+        let zero = || PreHirExpr::Const(0, int(32, true));
+        let ret = |expr| PreHirStmt::Return(Some(expr), Default::default());
+        for (last, returns_pointer) in [(None, true), (Some(0), true), (Some(-1), false)] {
+            let mut p = make_binding("p");
+            p.ty = NirType::Ptr(Box::new(int(8, false)));
+            let mut r = make_binding("r");
+            r.ty = int(64, true);
+            let word = PreHirExpr::Cast {
+                ty: int(64, true),
+                expr: Box::new(PreHirExpr::Var("p".to_owned())),
+            };
+            let mut body = vec![make_assign("r", word)];
+            body.extend(
+                last.map(|value| make_assign("r", PreHirExpr::Const(value, int(32, true)))),
+            );
+            body.push(PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c".to_owned()),
+                then_body: vec![make_assign("r", zero()), ret(zero())].into(),
+                else_body: Vec::new().into(),
+            });
+            body.push(ret(PreHirExpr::Var("r".to_owned())));
+            let mut func = make_func(vec![p, r], body, int(32, true));
+            super::apply_type_inference_pass(&mut func);
+            assert_eq!(
+                matches!(func.return_type, NirType::Ptr(_)),
+                returns_pointer,
+                "last assignment {last:?}: {:?}",
+                func.return_type
+            );
+        }
+    }
+
     /// Cast expression: `x = (ulonglong)y` → x.ty inferred as `ulonglong`
     #[test]
     fn infers_type_from_cast_rhs() {

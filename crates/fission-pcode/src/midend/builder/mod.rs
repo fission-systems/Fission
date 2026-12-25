@@ -31,6 +31,7 @@ mod ssa_lane_webs;
 mod ssa_observed_bytes;
 #[cfg(test)]
 mod ssa_test_support;
+mod stale_reads;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
 use fission_midend_ssa::{scalar_ssa, ssa_live_ranges};
@@ -695,6 +696,7 @@ impl<'a> PreviewBuilder<'a> {
         if !renames.is_empty() {
             fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
         }
+        self.join_web.renamed_temps = renames.into_iter().collect();
         // Hand the refined names to the normalizer. Without this the seed
         // enters `type_flow` indistinguishable from a width guess and can never
         // propagate out of the temporary it landed on -- which is where 97.8%
@@ -936,7 +938,6 @@ impl<'a> PreviewBuilder<'a> {
         address: u64,
         checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        self.current_function_name = Some(name.to_string());
         let _build = trace_span!(
             "preview_build_hir",
             fn_name = name,
@@ -944,6 +945,30 @@ impl<'a> PreviewBuilder<'a> {
             blocks = self.pcode.blocks.len()
         )
         .entered();
+        self.run_prelude(name, address)?;
+        if self.join_web.seed.is_none()
+            && !self.join_web.repair_disabled
+            && self.join_web_may_apply()
+        {
+            let mut builder = self.clone();
+            // A clone shares these two with its original. The rebuild
+            // resumes from here as a fresh builder would, so it gets its own
+            // counters at the values the prelude left.
+            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
+                self.structuring_total_work_units.get(),
+            ));
+            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+            *checkpoint = Some(join_web::JoinWebCheckpoint {
+                builder,
+                origins: snapshot_register_origins(),
+            });
+        }
+        self.build_hir_after_prelude(name, address)
+    }
+
+    /// Everything a lowering does before it plans join webs and lowers a body.
+    fn run_prelude(&mut self, name: &str, address: u64) -> Result<(), MlilPreviewError> {
+        self.current_function_name = Some(name.to_string());
         if self.should_suppress_entry_register_params(name, address) {
             self.register_param_aliases.clear();
             self.suppress_entry_register_params = true;
@@ -964,24 +989,7 @@ impl<'a> PreviewBuilder<'a> {
         self.prime_call_result_bindings();
         self.prepare_checked_ssa_emission(scalar_ssa_checked);
         self.plan_composed_reads(scalar_ssa_checked);
-        if self.join_web.seed.is_none()
-            && !self.join_web.repair_disabled
-            && self.join_web_may_apply()
-        {
-            let mut builder = self.clone();
-            // A clone shares these two with its original. The rebuild
-            // resumes from here as a fresh builder would, so it gets its own
-            // counters at the values the prelude left.
-            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
-                self.structuring_total_work_units.get(),
-            ));
-            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
-            *checkpoint = Some(join_web::JoinWebCheckpoint {
-                builder,
-                origins: snapshot_register_origins(),
-            });
-        }
-        self.build_hir_after_prelude(name, address)
+        Ok(())
     }
 
     /// The part of a lowering that follows the prelude (heritage, call-result

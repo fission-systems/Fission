@@ -366,8 +366,13 @@ fn collect_pointer_return_evidence(
     saw_non_pointer: &mut bool,
     saw_bare_return: &mut bool,
 ) {
-    for stmt in stmts {
+    for (at, stmt) in stmts.iter().enumerate() {
         match stmt {
+            // `defs` has the first assignment of a name, and that one need not
+            // be the one the `return` reads.
+            PreHirStmt::Return(Some(expr), _) if returns_nonzero_literal(&stmts[..at], expr) => {
+                *saw_non_pointer = true;
+            }
             PreHirStmt::Return(Some(expr), _) => {
                 if let Some(pointer_ty) = pointer_return_type_for_expr(
                     expr,
@@ -497,6 +502,60 @@ fn pointer_return_type_for_binding(
             Some(ty.clone())
         }
         _ => None,
+    }
+}
+
+/// Whether some way through `before`, the statements ahead of a `return` of
+/// `expr` in its list, leaves a non-zero literal in the variable returned.
+fn returns_nonzero_literal(before: &[PreHirStmt], expr: &PreHirExpr) -> bool {
+    let name = match expr {
+        PreHirExpr::Var(name) => name,
+        PreHirExpr::Cast { expr, .. } => return returns_nonzero_literal(before, expr),
+        _ => return false,
+    };
+    for stmt in before.iter().rev() {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                rhs,
+                ..
+            } if lhs == name => return is_nonzero_literal(rhs),
+            _ if !may_run_past(stmt, name) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether control can get past `stmt` with `name` left as it was. `false` for
+/// a statement this does not follow.
+fn may_run_past(stmt: &PreHirStmt, name: &str) -> bool {
+    let through = |body: &[PreHirStmt]| body.iter().all(|stmt| may_run_past(stmt, name));
+    match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(lhs),
+            ..
+        } => lhs != name,
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => through(then_body) || through(else_body),
+        PreHirStmt::Block(body) | PreHirStmt::DoWhile { body, .. } => through(body),
+        PreHirStmt::Return(..)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue
+        | PreHirStmt::Switch { .. } => false,
+        _ => true,
+    }
+}
+
+fn is_nonzero_literal(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Const(value, _) => *value != 0,
+        PreHirExpr::Cast { expr, .. } => is_nonzero_literal(expr),
+        _ => false,
     }
 }
 

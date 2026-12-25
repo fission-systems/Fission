@@ -770,7 +770,10 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             false
         };
-        let result = self.lower_varnode_inner(vn, visiting);
+        let mut result = self.lower_varnode_inner(vn, visiting);
+        if let Ok(read) = &mut result {
+            self.note_named_read(vn, read);
+        }
         if !self.join_web.applied_is_empty() {
             self.note_join_web_read_result(vn, &result);
         }

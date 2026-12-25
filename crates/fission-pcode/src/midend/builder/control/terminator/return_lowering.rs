@@ -489,12 +489,14 @@ impl<'a> PreviewBuilder<'a> {
             let pred_term_idx = self
                 .block_terminator_index(pred_block)
                 .unwrap_or(pred_block.ops.len());
-            let Some(expr) = self.lower_primary_return_expr_from_block(
+            let outer = self.join_web.returned_from.replace(pred_pcode_idx);
+            let expr = self.lower_primary_return_expr_from_block(
                 pred_pcode_idx,
                 pred_block,
                 pred_term_idx,
-            )?
-            else {
+            );
+            self.join_web.returned_from = outer;
+            let Some(expr) = expr? else {
                 return Ok(None);
             };
             recovered.push(expr);
