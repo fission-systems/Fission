@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::slice::from_ref;
 
 use fission_midend_structuring::fcs::cert::{Arm, Cost, Edge, Exit, Region, pareto};
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
@@ -34,6 +35,7 @@ fn tables_with(n: usize, body: impl Fn(usize) -> u32) -> Tables<u32, u32> {
         bodies: (0..n).map(&body).collect(),
         terms: (0..n).map(|b| Some(100 + b as u32)).collect(),
         cases: vec![None; n],
+        empty: vec![false; n],
     }
 }
 
@@ -165,7 +167,7 @@ fn a_switch_whose_arms_meet_needs_no_goto() {
     let cfg = s01();
     let p = closed(exact(&cfg, true, None));
     assert_eq!(p.cost.g, 0);
-    let stmts = materialize(&cfg, &p.cert, &tables_of(&cfg)).unwrap();
+    let stmts = materialize(&cfg, from_ref(&p.cert), &tables_of(&cfg)).unwrap();
     let labels: Vec<_> = the_switch(&stmts)
         .iter()
         .map(|c| (c.values.clone(), c.is_default, c.body.len()))
@@ -189,8 +191,8 @@ fn a_case_never_runs_into_the_next_one() {
     // 2 is entered by the `switch` and by 1, and only one of them can be a
     // plain way in; what follows the `switch` is an arm with nothing in it.
     assert_eq!(p.cost.g, 1, "{}", p.cert.canon());
-    let stmts = materialize(&cfg, &p.cert, &tables_of(&cfg)).unwrap();
-    check(&cfg, &tables_of(&cfg), &p.cert, &stmts).unwrap();
+    let stmts = materialize(&cfg, from_ref(&p.cert), &tables_of(&cfg)).unwrap();
+    check(&cfg, &tables_of(&cfg), from_ref(&p.cert), &stmts).unwrap();
     assert!(the_switch(&stmts).iter().any(|c| c.body.is_empty()));
     assert_exact_equals_oracle(&cfg, None);
 }
@@ -200,8 +202,8 @@ fn the_checker_rejects_a_switch_that_sends_a_value_elsewhere() {
     let cfg = s01();
     let t = tables_of(&cfg);
     let p = closed(exact(&cfg, true, None));
-    let good = materialize(&cfg, &p.cert, &t).unwrap();
-    check(&cfg, &t, &p.cert, &good).expect("the plan itself is accepted");
+    let good = materialize(&cfg, from_ref(&p.cert), &t).unwrap();
+    check(&cfg, &t, from_ref(&p.cert), &good).expect("the plan itself is accepted");
     let rejects = |what: &str, change: &dyn Fn(&mut Vec<Case<u32, u32>>)| {
         let mut bad = good.clone();
         let cases = bad.iter_mut().find_map(|s| match s {
@@ -209,7 +211,7 @@ fn the_checker_rejects_a_switch_that_sends_a_value_elsewhere() {
             _ => None,
         });
         change(cases.expect("a switch"));
-        assert!(check(&cfg, &t, &p.cert, &bad).is_err(), "{what}");
+        assert!(check(&cfg, &t, from_ref(&p.cert), &bad).is_err(), "{what}");
     };
     rejects("two cases with each other's values", &|c| {
         let taken = std::mem::take(&mut c[0].values);
@@ -235,7 +237,7 @@ fn the_checker_rejects_a_switch_that_sends_a_value_elsewhere() {
             *selector = 9999;
         }
     }
-    let e = check(&cfg, &t, &p.cert, &other).expect_err("another selector");
+    let e = check(&cfg, &t, from_ref(&p.cert), &other).expect_err("another selector");
     assert_eq!(e.clause, Clause::Eval);
 }
 
@@ -371,6 +373,7 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
                 check_region(a);
                 check_region(b);
             }
+            Region::Loop { .. } => panic!("no rule forms a loop"),
         }
     }
     for cfg in [t01(), t02(), t03(), s01(), s02()] {
@@ -386,24 +389,24 @@ fn t06_polarity_mutations_are_rejected() {
     let cfg = t03();
     let t = tables(5);
     let p = closed(exact(&cfg, true, None));
-    let good = materialize(&cfg, &p.cert, &t).unwrap();
-    check(&cfg, &t, &p.cert, &good).expect("the plan itself is accepted");
+    let good = materialize(&cfg, from_ref(&p.cert), &t).unwrap();
+    check(&cfg, &t, from_ref(&p.cert), &good).expect("the plan itself is accepted");
 
     // Mutation 1: swap the arms of every Conditional in the certificate.
-    let swapped = swap_arms(&p.cert);
-    let e = check(&cfg, &t, &swapped, &good).expect_err("swapped arms");
+    let swapped = Rc::new(swap_arms(&p.cert));
+    let e = check(&cfg, &t, from_ref(&swapped), &good).expect_err("swapped arms");
     assert_eq!(e.clause, Clause::Pol, "{e:?}");
 
     // Mutation 2: flip the polarity flag of the emitted `if` only.
     let mut flipped = good.clone();
     map_ifs(&mut flipped, &mut |negated, _| *negated = !*negated);
-    let e = check(&cfg, &t, &p.cert, &flipped).expect_err("flipped polarity");
+    let e = check(&cfg, &t, from_ref(&p.cert), &flipped).expect_err("flipped polarity");
     assert_eq!(e.clause, Clause::Pol, "{e:?}");
 
     // Mutation 3: a re-lowered condition (a token the host never produced).
     let mut relowered = good.clone();
     map_ifs(&mut relowered, &mut |_, cond| *cond = 9999);
-    let e = check(&cfg, &t, &p.cert, &relowered).expect_err("re-lowered condition");
+    let e = check(&cfg, &t, from_ref(&p.cert), &relowered).expect_err("re-lowered condition");
     assert_eq!(e.clause, Clause::Pol, "{e:?}");
 }
 
@@ -502,14 +505,14 @@ fn t13_jump_into_a_sibling_list_is_not_derivable_and_is_rejected_by_c_scope() {
         block: 2,
         exit: Exit::Goto(Edge { src: 2, slot: 0 }),
     });
-    let cert = Region::Conditional {
+    let cert = Rc::new(Region::Conditional {
         block: 0,
         t: Arm::Nested(Rc::new(Region::Sequence(a, x))),
         f: Arm::Nested(b),
-    };
+    });
     let t = tables(4);
-    let stmts = materialize(&cfg, &cert, &t).unwrap();
-    let e = check(&cfg, &t, &cert, &stmts).expect_err("jump into a sibling list");
+    let stmts = materialize(&cfg, from_ref(&cert), &t).unwrap();
+    let e = check(&cfg, &t, from_ref(&cert), &stmts).expect_err("jump into a sibling list");
     assert_eq!(e.clause, Clause::Scope, "{e:?}");
     // The planner finds the goto-free diamond instead.
     assert_eq!(closed(exact(&cfg, true, None)).cost.g, 0);
@@ -521,8 +524,8 @@ fn identical_bodies_do_not_alias() {
     let cfg = t02();
     let t = tables_with(6, |_| 7);
     let p = closed(exact(&cfg, true, None));
-    let stmts = materialize(&cfg, &p.cert, &t).unwrap();
-    check(&cfg, &t, &p.cert, &stmts).expect("accepted");
+    let stmts = materialize(&cfg, from_ref(&p.cert), &t).unwrap();
+    check(&cfg, &t, from_ref(&p.cert), &stmts).expect("accepted");
     // Dropping one of the six bodies is still caught.
     let mut short = stmts.clone();
     let i = short
@@ -530,7 +533,7 @@ fn identical_bodies_do_not_alias() {
         .position(|s| matches!(s, Stmt::Body(_)))
         .unwrap();
     short.remove(i);
-    let e = check(&cfg, &t, &p.cert, &short).expect_err("a body is missing");
+    let e = check(&cfg, &t, from_ref(&p.cert), &short).expect_err("a body is missing");
     assert_eq!(e.clause, Clause::Own);
 }
 
@@ -578,7 +581,7 @@ fn exact_budget_exhaustion_is_inconclusive_never_best_so_far() {
 
 // ---- seeded campaign ------------------------------------------------------
 
-struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -587,7 +590,7 @@ impl Rng {
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 }
@@ -691,8 +694,8 @@ fn check_every_closed_derivation(cfg: &Cfg) -> u64 {
             return;
         }
         checked += 1;
-        let stmts = materialize(cfg, &c.expr, &t).expect("materialize");
-        if let Err(e) = check(cfg, &t, &c.expr, &stmts) {
+        let stmts = materialize(cfg, from_ref(&c.expr), &t).expect("materialize");
+        if let Err(e) = check(cfg, &t, from_ref(&c.expr), &stmts) {
             bad = Some((c.expr.canon(), e));
         }
     });
@@ -763,12 +766,12 @@ fn judge_mutants(cfg: &Cfg, derivable: &HashSet<String>, cert: &Region, rng: &mu
     let t = tables_of(cfg);
     let mut out = Verdicts::default();
     for _ in 0..6 {
-        let mutant = mutate(cert, rng);
-        let Ok(stmts) = materialize(cfg, &mutant, &t) else {
+        let mutant = Rc::new(mutate(cert, rng));
+        let Ok(stmts) = materialize(cfg, from_ref(&mutant), &t) else {
             continue;
         };
         out.tested += 1;
-        let ok = check(cfg, &t, &mutant, &stmts).is_ok();
+        let ok = check(cfg, &t, from_ref(&mutant), &stmts).is_ok();
         let is_derivable = derivable.contains(&mutant.canon());
         if ok && !is_derivable {
             out.accepted_underivable += 1;
@@ -829,6 +832,7 @@ fn mutate(r: &Region, rng: &mut Rng) -> Region {
                 Region::Sequence(a2, b2)
             }
         }
+        Region::Loop { .. } => panic!("no rule forms a loop"),
     }
 }
 
@@ -838,6 +842,7 @@ fn toggle_exit(exit: &Exit, block: usize, slot: u8) -> Exit {
     match exit {
         Exit::Fallthrough(_) => Exit::Goto(e),
         Exit::Goto(_) => Exit::Fallthrough(e),
+        Exit::Break(_) | Exit::Continue(_) => panic!("no rule leaves a loop"),
     }
 }
 
@@ -1078,12 +1083,12 @@ fn checker_rejects_a_program_that_starts_in_the_wrong_block() {
             },
         })
     };
-    let cert = Region::Sequence(
+    let cert = Rc::new(Region::Sequence(
         Rc::new(Region::Sequence(leaf(2, false), leaf(0, true))),
         leaf(1, true),
-    );
-    let stmts = materialize(&cfg, &cert, &t).unwrap();
-    let e = check(&cfg, &t, &cert, &stmts).expect_err("wrong entry");
+    ));
+    let stmts = materialize(&cfg, from_ref(&cert), &t).unwrap();
+    let e = check(&cfg, &t, from_ref(&cert), &stmts).expect_err("wrong entry");
     assert_eq!(e.clause, Clause::Edge, "{e:?}");
 }
 

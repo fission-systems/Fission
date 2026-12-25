@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -299,6 +300,26 @@ class AffectedPackagesTests(unittest.TestCase):
         self.assertEqual(test_partitions(others | {"fission-cli"}), 3)
         self.assertEqual(test_partitions(others - {"crate-0"} | {"fission-cli"}), 2)
         self.assertEqual(test_partitions(others | {"fission-pcode"}), 1)
+
+    def test_tomllib_workspace_metadata_matches_cargo_metadata(self):
+        cargo = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
+                cwd=REPO,
+                text=True,
+            )
+        )
+        fast = select_affected_crates.load_workspace_metadata(REPO)
+        names = {pkg["name"] for pkg in cargo["packages"]}
+        def graph(meta):
+            return {
+                pkg["name"]: (
+                    Path(pkg["manifest_path"]).parent.relative_to(REPO).as_posix(),
+                    sorted({d["name"] for d in pkg["dependencies"] if d["name"] in names}),
+                )
+                for pkg in meta["packages"]
+            }
+        self.assertEqual(graph(fast), graph(cargo))
 
     def test_the_workflow_runs_every_part_of_every_split(self):
         # A split the matrix does not know would run one job, and a part

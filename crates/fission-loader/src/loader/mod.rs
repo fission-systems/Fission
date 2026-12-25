@@ -243,6 +243,9 @@ impl LoadedBinary {
 
         // 1. Merge Go Results
         binary.go_version = go_ver.map(Arc::from);
+        if let Some(Err(error)) = &go_functions_result {
+            tracing::warn!("[Loader] No Go function names recovered: {error}");
+        }
         if let Some(Ok(go_functions)) = go_functions_result {
             // Merge Go functions into binary using a map for O(N) performance
             use std::collections::HashMap;

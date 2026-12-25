@@ -41,6 +41,20 @@ impl ProviderError {
     }
 }
 
+/// `text` from a provider, safe to print: control characters other than
+/// newline and tab are escaped, so it cannot drive the terminal.
+pub fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() && !matches!(c, '\n' | '\t') {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = match self.class {
@@ -50,10 +64,16 @@ impl fmt::Display for ProviderError {
         write!(
             f,
             "provider `{}` {state} ({}): {}",
-            self.provider, self.code, self.message
+            self.provider,
+            printable(&self.code),
+            printable(&self.message)
         )?;
         if !self.stderr_tail.is_empty() {
-            write!(f, "; its stderr ends: {}", self.stderr_tail.trim_end())?;
+            write!(
+                f,
+                "; its stderr ends: {}",
+                printable(self.stderr_tail.trim_end())
+            )?;
         }
         Ok(())
     }
