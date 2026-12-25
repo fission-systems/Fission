@@ -33,11 +33,13 @@ use super::{
     remove_local_binding, stmt_assigns_var,
 };
 use crate::analysis::defuse::{DefUseRefMap, names_read_by_initializers};
+use crate::recovery::contains_label;
 use fission_midend_core::AbiState;
 use fission_midend_core::ir::{NirBindingOrigin, NirType};
-use fission_midend_prehir::util::rename_vars_in_function_refs;
-use fission_midend_prehir::{PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt};
+use fission_midend_prehir::util::{is_pure_intrinsic_call, rename_vars_in_function_refs};
+use fission_midend_prehir::{PreHirBinding, PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt};
 use std::ops::Range;
+use std::rc::Rc;
 
 /// A view of a bank register the body reads with its entry value.
 struct EntryRead {
@@ -65,6 +67,9 @@ pub(super) fn promote_float_param_registers(func: &mut PreHirFunction, dual_pass
         return 0;
     }
     let abi = abi_state_for_func(func);
+    if func.float_shares_int_slots {
+        name_untouched_returns(func, &abi);
+    }
     let mut reads = entry_reads(func, &abi);
     if reads.is_empty() {
         return 0;
@@ -262,6 +267,165 @@ fn entry_reads(func: &PreHirFunction, abi: &AbiState) -> Vec<EntryRead> {
         .collect()
 }
 
+/// Give a float argument register that is returned by name the value the
+/// caller passed, where only conditions have run on the way to the `return`.
+///
+/// The builder refuses such a read when another path writes the register, but
+/// that path has returned by itself: a write that reached this `return` would
+/// be a statement on the way to it. Another returned value has to be a float of
+/// the same width, which says the function returns through a float register
+/// and not the bits through an integer one.
+fn name_untouched_returns(func: &mut PreHirFunction, abi: &AbiState) {
+    let mut registers: Vec<(String, usize, u32)> = func
+        .locals
+        .iter()
+        .filter(|local| local.initializer.is_none())
+        .filter_map(|local| {
+            let slot = abi.float_param_slot_for_name(&local.name)?;
+            let bits = abi.float_param_bits_for_name(&local.name)?;
+            matches!(bits, 32 | 64).then(|| (local.name.clone(), slot, bits))
+        })
+        .collect();
+    if registers.is_empty() || contains_label(&func.body) {
+        return;
+    }
+    let mut returns = Vec::new();
+    reached_returns(&mut func.body.clone(), true, &mut |value, untouched| {
+        returns.push((value.clone(), untouched));
+    });
+    registers.retain(|(name, _, bits)| {
+        let is_returned = |(value, untouched): &(Option<PreHirExpr>, bool)| {
+            *untouched && returns_name(value.as_ref(), name)
+        };
+        let mut others = returns.iter().filter(|r| !is_returned(r)).peekable();
+        returns.iter().any(is_returned)
+            && others.peek().is_some()
+            && others.all(|(value, _)| {
+                value
+                    .as_ref()
+                    .is_some_and(|value| is_float_value(func, value, *bits))
+            })
+    });
+    for (register, position, bits) in registers {
+        let entry = format!("in_{register}");
+        reached_returns(&mut func.body, true, &mut |value, untouched| {
+            if untouched && returns_name(value.as_ref(), &register) {
+                *value = Some(PreHirExpr::Var(entry.clone()));
+            }
+        });
+        if !func.locals.iter().any(|local| local.name == entry) {
+            func.locals.push(PreHirBinding {
+                name: entry,
+                ty: NirType::Float { bits },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::EntryFloatRegister { position, bits }),
+                initializer: None,
+            });
+        }
+    }
+}
+
+/// Visit every reachable `return` with whether only conditions ran on the way
+/// to it. `None` when no path leaves `stmts` at the end, else whether every
+/// path that does is still untouched.
+fn reached_returns(
+    stmts: &mut [PreHirStmt],
+    mut untouched: bool,
+    visit: &mut dyn FnMut(&mut Option<PreHirExpr>, bool),
+) -> Option<bool> {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Return(value, _) => {
+                visit(value, untouched);
+                return None;
+            }
+            PreHirStmt::Block(body) => {
+                untouched =
+                    reached_returns(Rc::<Vec<PreHirStmt>>::make_mut(body), untouched, visit)?;
+            }
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                untouched &= runs_nothing(cond);
+                let then_end =
+                    reached_returns(Rc::<Vec<PreHirStmt>>::make_mut(then_body), untouched, visit);
+                let else_end =
+                    reached_returns(Rc::<Vec<PreHirStmt>>::make_mut(else_body), untouched, visit);
+                if then_end.is_none() && else_end.is_none() {
+                    return None;
+                }
+                untouched = then_end.unwrap_or(true) && else_end.unwrap_or(true);
+            }
+            PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. }
+            | PreHirStmt::For { body, .. } => {
+                untouched = false;
+                reached_returns(Rc::<Vec<PreHirStmt>>::make_mut(body), untouched, visit);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                untouched = false;
+                for case in cases {
+                    reached_returns(
+                        Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        untouched,
+                        visit,
+                    );
+                }
+                reached_returns(Rc::<Vec<PreHirStmt>>::make_mut(default), untouched, visit);
+            }
+            _ => untouched = false,
+        }
+    }
+    Some(untouched)
+}
+
+/// Whether evaluating `cond` leaves every register as it was: it calls nothing.
+fn runs_nothing(cond: &PreHirExpr) -> bool {
+    match cond {
+        PreHirExpr::Var(_)
+        | PreHirExpr::Const(..)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::AddressOfGlobal(_) => true,
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => runs_nothing(expr),
+        PreHirExpr::Load { ptr, .. } => runs_nothing(ptr),
+        PreHirExpr::PtrOffset { base, .. } | PreHirExpr::FieldAccess { base, .. } => {
+            runs_nothing(base)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => runs_nothing(lhs) && runs_nothing(rhs),
+        PreHirExpr::Index { base, index, .. } => runs_nothing(base) && runs_nothing(index),
+        // How a floating-point comparison spells an unordered operand.
+        PreHirExpr::Call { target, args, .. } => {
+            (target == "__isnan" || is_pure_intrinsic_call(target)) && args.iter().all(runs_nothing)
+        }
+        _ => false,
+    }
+}
+
+fn returns_name(value: Option<&PreHirExpr>, name: &str) -> bool {
+    matches!(value, Some(PreHirExpr::Var(returned)) if returned == name)
+}
+
+/// Whether `value` is a floating-point number of `bits` bits.
+fn is_float_value(func: &PreHirFunction, value: &PreHirExpr, bits: u32) -> bool {
+    let float = NirType::Float { bits };
+    match value {
+        PreHirExpr::Var(name) => func
+            .params
+            .iter()
+            .chain(&func.locals)
+            .any(|binding| binding.name == *name && binding.ty == float),
+        PreHirExpr::Binary { ty, .. }
+        | PreHirExpr::Unary { ty, .. }
+        | PreHirExpr::Cast { ty, .. }
+        | PreHirExpr::Load { ty, .. }
+        | PreHirExpr::Const(_, ty) => *ty == float,
+        _ => false,
+    }
+}
+
 /// Width of the formal that starts at `position`, on the way to `read`. A
 /// parameter the body never reads is taken to be as wide as the next one, or
 /// single precision where that does not fit.
@@ -359,7 +523,6 @@ mod tests {
     use super::super::apply_entry_param_promotion_pass;
     use super::*;
     use fission_midend_core::CallingConvention;
-    use fission_midend_prehir::PreHirBinding;
 
     const UINT: NirType = NirType::Int {
         bits: 32,
@@ -894,6 +1057,54 @@ mod tests {
             assert_eq!(func.params.len(), 1, "{:?}", func.calling_convention);
             assert_eq!(func.params[0].ty, DOUBLE);
         }
+    }
+
+    /// `if (more) { return param_3 - param_4; } return xmm1_qa;`: the path
+    /// that reaches the last `return` has run nothing, so XMM1 still holds
+    /// the second argument there. Anything that could have replaced it on the
+    /// way, and a function whose other return is not a float, ends that.
+    #[test]
+    fn a_shared_slot_register_returned_untouched_is_the_float_argument() {
+        let guard = |value: PreHirExpr| PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var("more".to_string()),
+            then_body: vec![PreHirStmt::Return(Some(value), Default::default())].into(),
+            else_body: Vec::new().into(),
+        };
+        let number = || PreHirExpr::Const(0, DOUBLE);
+        let integer = || PreHirExpr::Const(0, ULONG);
+        let call = || {
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "g".to_string(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )
+        };
+        let returned = |before: Vec<PreHirStmt>, other: PreHirExpr| {
+            let mut register = entry_value("xmm1_qa", 0, 64, ULONG);
+            register.origin = None;
+            let mut func = win64_function(vec![register]);
+            func.body = before;
+            func.body.push(guard(other));
+            func.body.push(PreHirStmt::Return(
+                Some(PreHirExpr::Var("xmm1_qa".to_string())),
+                Default::default(),
+            ));
+            apply_entry_param_promotion_pass(&mut func);
+            let Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) = func.body.last() else {
+                panic!("no return: {:?}", func.body);
+            };
+            name.clone()
+        };
+
+        assert_eq!(returned(Vec::new(), number()), "param_2");
+        assert_eq!(returned(vec![store_from("p")], number()), "xmm1_qa");
+        assert_eq!(returned(vec![call()], number()), "xmm1_qa");
+        assert_eq!(returned(Vec::new(), integer()), "xmm1_qa");
     }
 
     #[test]

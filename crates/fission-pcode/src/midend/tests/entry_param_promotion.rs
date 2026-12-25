@@ -522,6 +522,41 @@ fn win64_compare_and_branch(join: i64) -> Vec<PcodeSpec> {
     ]
 }
 
+/// `comisd; jbe 1f; subsd %xmm1,%xmm0; movapd %xmm0,%xmm1; 1: movapd
+/// %xmm1,%xmm0; ret` is `return a > b ? a - b : b`. The path that did not
+/// subtract returns XMM1 as the caller left it.
+#[test]
+fn a_win64_float_register_returned_on_the_untouched_path_is_the_argument() {
+    let (xmm0, xmm1) = (win64_register(0x1200), win64_register(0x1240));
+    let code = win64_blocks(vec![
+        (vec![2, 1], win64_compare_and_branch(0x1400_1020)),
+        (
+            vec![2],
+            vec![
+                (
+                    PcodeOpcode::FloatSub,
+                    Some(xmm0.clone()),
+                    vec![xmm0.clone(), xmm1.clone()],
+                ),
+                (PcodeOpcode::Copy, Some(xmm1.clone()), vec![xmm0.clone()]),
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                (PcodeOpcode::Copy, Some(xmm0), vec![xmm1]),
+                (PcodeOpcode::Return, None, vec![cst(0, 8)]),
+            ],
+        ),
+    ]);
+    assert!(
+        code.contains("double f(double param_1, double param_2)"),
+        "{code}"
+    );
+    assert!(code.contains("return param_2;"), "{code}");
+    assert!(!code.contains("xmm1"), "{code}");
+}
+
 /// Both paths return a float argument and the shared `ret` block is left
 /// behind them, reading a register no statement assigns. The statement is
 /// unreachable and says nothing about the return type: C would convert the
