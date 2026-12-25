@@ -60,17 +60,16 @@ A user operation is classed per (processor family, name), from its spec uses:
   Ordered: writes only its declared output and reads only its inputs; no flag
            or stack-pointer write; never transfers or exits control; may read
            or write memory, or order accesses.
-A Value operation is a ValueUserOp. An Ordered one stays CALLOTHER (every
-memory-barrier site treats it as before); only sites that treat a call as
-clobbering registers or ending an argument/return scan skip it. Every other
-name is a call.
+Both stay CALLOTHER. Only sites that treat a call as clobbering registers or
+ending an argument/return scan skip a classed one; the checks for a possible
+global write count an Ordered one. Every other name is a call.
 ```
 
 A Value operation's p-code inputs do not always determine its value. The
 AArch64 SVE operations take neither the element size nor `/z` against `/m`
 predication as an input (the spec exports the same register for every
 arrangement), so `add z0.b, z0.b, z1.b` and the `.d` form lift to the same
-`SVE_add`. A `ValueUserOp` must therefore never be value-numbered, CSE'd or
+`SVE_add`. Such an operation must therefore never be value-numbered, CSE'd or
 merged by its name and inputs; nothing does today. The printed names lose the
 same information as before this change.
 
@@ -80,17 +79,16 @@ carried across one. A global is still memory, so two checks that counted only
 a value stored to a global before it is read again after it, not forwarded.
 
 A structurer may replace an edge into a shared return block with `return X`.
-That guard relied on the operation counting as a call, so it names Ordered
+That guard relied on the operation counting as a call, so it names classed
 operations: without it a barrier, `UNLOCK` or cache write in the block was
 dropped from the output.
 
-Scalar SSA emission does not read the classes: every `CALLOTHER`, ordered ones
+Scalar SSA emission does not read the classes: every `CALLOTHER`, classed ones
 included, stays a barrier to admission (a storage live across one, or a return
 register merged with what one "returns", stays off the plan). The classes
-answer what call and return recovery need. Admitting storages across an ordered
+answer what call and return recovery need. Admitting storages across a classed
 operation is a separate change of how a function prints, and it printed loops
-worse (section 5). A Value operation is a `ValueUserOp`, which emission treats
-as arithmetic, as it already treated Fission's own value operations.
+wrong or worse (section 5).
 
 ISA-agnostic check (ADR 0009):
 
@@ -115,7 +113,8 @@ pass) and AArch64 `AT_*` (address translation writes `PAR_EL1`).
 
 ## 4. Risk And Ownership Check
 
-- Existing pass that owns it: `midend/pure_userops.rs` (value operations).
+- Existing passes that own it: builder call and return recovery
+  (`PreviewBuilder::clobbers_call_registers`, `leaves_straight_line`).
 - Shared substrate: `fission_pcode_ir::UseropClass` and
   `clobbers_call_registers`, carried as `NirRenderOptions::userop_classes`.
 - New dependency: `fission-midend-core` -> `fission-pcode-ir` (the leaf), for
@@ -152,117 +151,52 @@ Result on the probes (same objects, CLI built with this change):
 Every other line of these four objects' output is unchanged, apart from the
 temporaries and types that follow from the recovered values.
 
-### Emission path
+### Emission path, tried and withdrawn
 
-As first written, this change also let scalar SSA emission admit registers
-across an Ordered operation, since the operation keeps them. Loops around
-`rdtsc`, `clflush` and `dmb`, and AArch64 `ldxr`/`stxr` loops, then read worse
-than on `e3b5641da`: temporaries and zero-extension chains, a 64-bit induction
-variable or pointer parameter split into 32-bit halves, `unsigned long long a1`
-for `int * a1`. Admission (`ssa_op_is_call_barrier` and
-`values_crossing_barriers`) therefore counts every `CALLOTHER` again, as on
-`e3b5641da`; only call and return recovery read the classes.
+Two earlier forms of this change reached scalar SSA emission, and both were
+withdrawn after execution differentials found functions that behave like their
+source on `main` and not with the change:
 
-Measured on 24 loop functions (11 x86-64, 13 AArch64), each built by gcc and
-clang at -O1 and -O2, 96 instances. Every printed function is compiled and run
-against its C source on 600 random inputs, with user operations as
-single-threaded stubs.
+- Admitting registers across an Ordered operation: loops around `rdtsc`,
+  `clflush` and `dmb`, and AArch64 `ldxr`/`stxr` loops, read worse.
+- Rewriting Value operations to `ValueUserOp`, which emission treats as
+  arithmetic: `crc32` loops reached emission and printed a lane of the checksum
+  from an unassigned local, a parameter declared 32 bits wide under a shift of
+  its upper half, or a zero-extended result returned as `int`. The changes to
+  lane admission and width evidence that answered the first two printed, on
+  AArch64 gcc -O1 and without any user operation, a zero extension as a signed
+  remainder of a `long long`. All of it is reverted.
 
-| CLI | Instances that behave like the source |
-|---|---|
-| `e3b5641da` | 81 of 96 |
-| This change, admission also reading the classes | 95 of 96 |
-| This change | 91 of 96 |
+Improving those loops is a change to emission, not to the classes.
 
-The 81 includes one accidental pass (`clflush_sum` at gcc -O1 prints a third
-parameter whose register happens to hold the sum). Among these 24 loops, every
-instance this change prints wrong is also wrong on `e3b5641da`. That does not
-hold for loops that use only part of a result (see "Partial-register loops"). Keeping the barrier gives up four
-instances that admission printed correctly: a nested `ldxr`/`stxr` loop that
-loses its sum (AArch64 gcc -O1), and three unrolled x86-64 clang -O2 loops that
-read an uninitialised remainder index or counter. Those are defects of the
-legacy path, which `e3b5641da` takes for the same functions.
+### Execution differential
 
-Where the loop probes still print differently from `e3b5641da`:
+Each function is built by gcc and clang for x86-64 and AArch64, decompiled by
+`main` at fb810d3e3 and by this change merged with it, and the printed C is
+compiled with stubs and run against the original object code on 600 random
+inputs. -O1, -O2 and -Os (plus -O3 for the last two rows).
 
-- Wrong there, right now: AArch64 gcc `atomic_add` and `atomic_add64` (printed
-  `void`), `loop_dmb` and -O2 `sum_counted` (lost sum), x86-64 gcc `loop_lock`
-  (lost sum) and `clflush_sum` (lost sum), x86-64 clang -O2 `crc_loop` (crash).
-- The early `return;` in `cas` is now `return 0;`.
-- AArch64 `lock_take`, `void` in the source, now returns its pointer, which
-  `x0` still holds.
-- Worse: loops around `crc32`, a Value operation and so ordinary arithmetic to
-  emission, print longer on clang. At -O1, x86-64 splits the 32-bit checksum
-  into halves (17 to 22 lines) and AArch64 gains a `bool` snapshot and copies
-  (19 to 28). The x86-64 -O2 loop, which crashes on `e3b5641da`, is now correct
-  and much harder to read. SSA emission does the same to call-free code on
-  `e3b5641da` (the x86-64 loop with `xor` in place of `crc32` splits the same
-  halves), so the weakness is in emission and is not fixed here. Keeping Value
-  operations off the path as well would bring back the -O2 crash.
+| Set | Instances | `main` right | This change right | Right on `main`, not here |
+|---|---|---|---|---|
+| 64-bit parameter, upper half read, `crc32` and plain, loop and straight line | 864 | 436 | 436 | 0 |
+| Fence, prefetch, flush, pause and locked update around values and calls | 660 | 172 | 219 | 0 |
+| 70 `crc32` loop shapes | 840 | 564 | 567 | 0 |
+| The same with plain arithmetic | 840 | 618 | 622 | 0 |
+| 12 `clflush`/barrier accumulators | 192 | 93 | 130 | 0 |
+| The same without the operation | 192 | 143 | 143 | 0 |
 
-### Partial-register loops
-
-Admitting Value operations into emission let loops that use only part of a
-result reach a defect of emission: the read of the low part cuts the register
-in two lanes, the upper lane's entry value is only carried, and the lane was
-refused because nothing consumes it. The whole register then went to the legacy
-path, which read an unassigned local. Call-free code had the same defect
-(`c = c * 33 ^ a[i]; return (uint16_t)c;`). A lane inside the low 32 bits is
-now admitted whether or not it is consumed.
-
-Emitting more functions also reached a type defect: a byte pointer with `+`
-already written on it was retyped to `int *` by a later four-byte access, and
-the same text then reached four times as far. TypeFlow now keeps the one-byte
-element.
-
-Measured against `fcd4666c1` with the same method as above, on 2064 instances
-(x86-64 and AArch64, gcc and clang, -O1, -O2 and -Os, plus -O3 for the last
-row):
-
-| Loop set | Instances | `fcd4666c1` | With this change |
-|---|---|---|---|
-| 70 `crc32` loop shapes | 840 | 555 | 758 |
-| The same with plain arithmetic | 840 | 616 | 705 |
-| 12 `clflush`/barrier accumulators | 192 | 93 | 130 |
-| The same without the operation | 192 | 143 | 147 |
-
-No instance that behaves like its source on `fcd4666c1` stops doing so.
-
-### Upper-half bits moved into a returned or stored value
-
-A later review found a 64-bit parameter carried through a `crc32` loop declared
-32 bits wide while its upper half was still read (`a >> 32` of a `uint`). The
-parameter's width evidence did not count a shift that moves upper-half bits
-into the return register or a stored value; the call that `crc32` used to be
-taken for had hidden this. Call-free arithmetic had the same defect on `main`.
-Such a bit found below bit 32 of a stored value, or of the return register
-where a `Return` sees it, is now a use. Only queries whose bits all start in
-the upper half use the rule.
-
-17 shapes of `uint64_t f(uint64_t a, uint8_t *b, uint32_t n)`, built by gcc and
-clang for x86-64 and AArch64 at -O1, -O2 and -Os (204 instances), run on 600
-inputs each against `main` at c3eb81a1d:
-
-| Loop body | `main` right | Before the fix | With the fix |
-|---|---|---|---|
-| `crc32` | 100 | 107 | 151 |
-| Plain arithmetic | 68 | 74 | 133 |
-
-Before the fix five instances right on `main` were wrong. Two still are
-(x86-64 gcc): a `crc32` loop followed by a select of the low byte (-O2) prints
-`(int)(char)v` for a zero-extended byte, as `main` does for the same function
-with plain arithmetic; and at -Os a zero-extended 32-bit result is now returned
-as `int`, so a caller that reads all 64 bits sign-extends it.
-
-Upper-half bits moved into a call's argument register are still not evidence, on
-`main` and here (`g(a >> 32)` prints with a 32-bit `a`).
+The output of the first set and of the last is the same text on both.
 
 Still wrong, by design or outside this change:
 
+- Loops around a classed operation go to the legacy path as on `main`, with its
+  defects (a lane read from an unassigned local among them).
 - A pointer walk whose end pointer prints as `int *` subtracts a byte count
-  from it (`v3 -= v2`). `fcd4666c1` prints this for the walk without any user
+  from it (`v3 -= v2`). `main` prints this for the walk without any user
   operation; a `clflush` accumulator now reaches it because its sum is no
   longer lost.
+- Upper-half bits moved into a call's argument register are not width evidence
+  (`g(a >> 32)` prints with a 32-bit `a`), as on `main`.
 - AArch64 `ret_umin` (C) stays `void`, and `uqsub` keeps the assembly probe
   `void`: `NEON_umin` (the D form leaves the upper half unmodelled) and
   `NEON_uqsub` (sets `FPSR.QC`) are in neither class.
@@ -270,6 +204,11 @@ Still wrong, by design or outside this change:
   recovered (`val_pshufb` prints uninitialised locals), as before.
 - The `arg_pshufb` probe prints a store through `rdx` as `sink = ...`, as
   before.
+
+One type defect found on the way stays fixed here: a byte pointer with `+`
+already written on it was retyped to `int *` by a later four-byte access, and
+the same text then reached four times as far. TypeFlow now keeps the one-byte
+element.
 
 ## 6. AI Review / Prompt Firewall
 
