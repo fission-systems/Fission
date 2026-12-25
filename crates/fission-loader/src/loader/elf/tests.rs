@@ -1813,6 +1813,7 @@ fn abs_zero_size_object_symbols_are_not_recorded_as_globals() {
         &mut Vec::new(),
         &HashMap::new(),
         &ExternalSlots::default(),
+        &mut Vec::new(),
         Endian::Little,
         EM_X86_64,
     );
@@ -1884,6 +1885,7 @@ fn abs_zero_size_object_symbols_are_not_recorded_as_globals() {
         &mut HashSet::new(),
         &mut globals32,
         &mut global_sizes32,
+        &mut Vec::new(),
         &mut Vec::new(),
         &mut Vec::new(),
         Endian::Little,
