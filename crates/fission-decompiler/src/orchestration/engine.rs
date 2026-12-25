@@ -177,6 +177,7 @@ mod tests {
                 pointer_type_aliases: std::collections::HashMap::new(),
                 typedef_aliases: std::collections::HashMap::new(),
                 database_typedefs: Default::default(),
+                caller_observes_return: false,
             },
             language_id: Some("x86:LE:64:default".to_string()),
         };
@@ -649,6 +650,7 @@ mod tests {
             pointer_type_aliases: std::collections::HashMap::new(),
             typedef_aliases: std::collections::HashMap::new(),
             database_typedefs: Default::default(),
+            caller_observes_return: false,
         };
 
         let request = make_nir_request(

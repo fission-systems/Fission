@@ -3970,3 +3970,96 @@ fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write()
         ],
     ));
 }
+
+#[test]
+fn drop_return_values_keeps_return_when_caller_observes_return() {
+    let rax = reg(0x0, 8);
+    let rdi = reg(0x38, 8);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+    let cond = uniq(0x100, 1);
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: vec![
+                    pop(
+                        0,
+                        0x1000,
+                        PcodeOpcode::IntEqual,
+                        Some(cond.clone()),
+                        vec![rdi, Varnode::constant(0, 8)],
+                    ),
+                    pop(
+                        1,
+                        0x1004,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(0x1010, 8), cond],
+                    ),
+                ],
+                successors: vec![1, 2],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1008,
+                ops: vec![pop(
+                    2,
+                    0x1008,
+                    PcodeOpcode::Copy,
+                    Some(rax),
+                    vec![Varnode::constant(42, 8)],
+                )],
+                successors: vec![2],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1010,
+                ops: vec![
+                    pop(
+                        3,
+                        0x1010,
+                        PcodeOpcode::Load,
+                        Some(rip.clone()),
+                        vec![Varnode::constant(0, 4), rsp],
+                    ),
+                    pop(4, 0x1010, PcodeOpcode::Return, None, vec![rip]),
+                ],
+                successors: vec![],
+            },
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let sample_body = || {
+        vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("v1".to_string())),
+            fission_midend_core::ir::StmtOrigin::default(),
+        )]
+    };
+
+    let without_observer = PreviewBuilder::new(&pcode, &options, None);
+    assert!(without_observer.return_register_unwritten_on_a_return_path());
+    let mut dropped = sample_body();
+    without_observer.drop_return_values(&mut dropped);
+    assert!(matches!(dropped.as_slice(), [PreHirStmt::Return(None, _)]));
+
+    let observer_ctx = crate::midend::PreviewTypeContext {
+        caller_observes_return: true,
+        ..Default::default()
+    };
+    let with_observer = PreviewBuilder::new(&pcode, &options, Some(&observer_ctx));
+    let mut kept = sample_body();
+    with_observer.drop_return_values(&mut kept);
+    assert!(matches!(
+        kept.as_slice(),
+        [PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)] if name == "v1"
+    ));
+}

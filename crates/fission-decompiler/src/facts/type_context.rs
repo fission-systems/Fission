@@ -261,19 +261,29 @@ pub(crate) fn build_nir_type_context(
             function_hints = Some(go_hints);
         }
     }
+    let mut caller_observes_return = false;
     if function_hints
         .as_ref()
         .and_then(|hints| hints.return_type_name.as_deref())
         .is_none_or(|name| name.trim().is_empty())
-        && caller_returns::internal_function_result_unobserved(binary, address)
-        && !call_name_is_shared(binary, &base, address)
     {
-        let mut hints = function_hints.unwrap_or_default();
-        hints.return_type_name = Some("void".to_string());
-        function_hints = Some(hints);
+        match caller_returns::internal_function_caller_return_status(binary, address) {
+            caller_returns::CallerReturnStatus::Unobserved => {
+                if !call_name_is_shared(binary, &base, address) {
+                    let mut hints = function_hints.unwrap_or_default();
+                    hints.return_type_name = Some("void".to_string());
+                    function_hints = Some(hints);
+                }
+            }
+            caller_returns::CallerReturnStatus::Observed => {
+                caller_observes_return = true;
+            }
+            caller_returns::CallerReturnStatus::Unknown => {}
+        }
     }
     let mut ctx = (*base).clone();
     ctx.function_hints = function_hints;
+    ctx.caller_observes_return = caller_observes_return;
     let mut typedef_seeds = Vec::new();
     if let Some(hints) = ctx.function_hints.as_ref() {
         for type_name in hints.param_type_names.values() {
@@ -503,5 +513,6 @@ pub(super) fn build_base_nir_type_context_uncached(
             .collect(),
         typedef_aliases: HashMap::new(),
         database_typedefs: Default::default(),
+        caller_observes_return: false,
     }
 }
