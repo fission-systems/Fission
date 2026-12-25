@@ -2131,6 +2131,7 @@
 <ul>
 <li><strong>Irreducible.</strong> No entry of a multi-entry cycle dominates the others, so the cycle is not a loop by 2.3. Its blocks are ordinary joins and the backward edge is a <code>goto</code>. No block is copied and no edge has to be cut first.</li>
 <li><strong><code>switch</code>.</strong> Each target with one way in is an arm; a target shared between arms is a join and stands after the <code>switch</code>. As today, a case never runs into the next; that costs a <code>goto</code> when the source did fall through. How often is not measured.</li>
+<li><strong>A comparison tree becomes a <code>switch</code> only up to a bound:</strong> the sum of its comparison depths, which is what the check walks, may be at most 65,536 (361 comparisons in a row, or a balanced tree with 4,096 ways out). A larger one stays as comparisons.</li>
 </ul>
 <h3 id="25-choices-that-affect-readability">2.5 Choices that affect readability<a class="headerlink" href="#25-choices-that-affect-readability" title="Permanent link">&para;</a></h3>
 <table>
