@@ -40,6 +40,7 @@ mod lane_exec;
 mod lane_web;
 mod lane_writes;
 mod line_provenance;
+mod loaded_value_across_writes;
 mod movw_movt_pair;
 mod noreturn_else_unwrap;
 mod normalize_arith;

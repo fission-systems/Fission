@@ -11,12 +11,24 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "binary(native_differential)"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
-# Ground truth over two nested-loop fixtures (256 planned runs each, debug
-# build): 42 s alone, 71 s in a full run, and past 120 s once when the runner
-# was loaded.
+# Ground truth over nested-loop and return-register fixtures (debug build):
+# in CI run 51762182971 these took 152.8 s (started at 1448/2149), 105.0 s,
+# and 94.0 s. Start all three first so they do not form a tail, and keep the
+# extended timeout on the first one.
 [[profile.default.overrides]]
 filter = "package(fission-dir) & test(=ground_truth_fixture_regressions::unrolled_inner_loop_remainder_starts_from_the_zeroed_counter)"
+priority = 100
 slow-timeout = { period = "120s", terminate-after = 2 }
+
+[[profile.default.overrides]]
+filter = "package(fission-dir) & (test(=ground_truth_fixture_regressions::loop_value_read_only_at_the_return_keeps_its_update) | test(=ground_truth_fixture_regressions::unrolled_loop_remainder_carries_its_counter_and_both_values))"
+priority = 100
+
+# Frontend parity shards over the SLEIGH corpus reach ~70 s in CI (shard 7
+# started at 1621/2149 in run 51762182971). Start them first too.
+[[profile.default.overrides]]
+filter = "package(fission-sleigh) & test(/^compiler::tests::frontend_parity_shard_/)"
+priority = 100
 
 # The decode differential runs ~25x its pull-request case count nightly
 # (.github/workflows/decode-differential.yml), in a debug build.

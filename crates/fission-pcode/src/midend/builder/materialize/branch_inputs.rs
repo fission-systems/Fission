@@ -57,7 +57,11 @@ impl<'a> PreviewBuilder<'a> {
                     .contains(&MaterializedVarnodeKey::new(output, op))
             })
         });
-        named || self.branch_condition_input_rewritten(block, op_idx, terminator_index)
+        // A later read across a memory write names a load's copy
+        // (`snapshot_name_for_loaded_register`).
+        named
+            || self.branch_condition_input_rewritten(block, op_idx, terminator_index)
+            || self.named_load_is_required(block, op_idx)
     }
 
     /// Whether the statement for `op` can be left out because the branch

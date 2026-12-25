@@ -8,8 +8,12 @@ use super::candidate_validation::{
     validate_subroutine_candidate, validate_subroutine_candidate_in_context,
 };
 use super::control_flow_scan::{ControlFlowReferences, scan_executable_sections};
+use super::coverage_decode::DecodeCache;
 use super::data_references::scan_data_code_pointers;
 use super::discovery_diag_enabled;
+use super::extent::{
+    StatedExtents, WalkContext, Walls, compute_extents, publish_extents, publishes_sizes,
+};
 use super::ghidra_patterns::scan_ghidra_patterns;
 use super::instruction_boundaries::{
     InstructionCoverage, is_plausible_function_boundary_for_candidate,
@@ -19,7 +23,7 @@ use super::tail_calls::scan_tail_call_targets;
 use super::targets::{
     ThunkAbi, discovery_candidate_targets, import_thunk_slot, is_target_no_return,
 };
-use super::thumb::decode_context_for_address;
+use super::thumb::{decode_context_for_address, has_settled_mode};
 use super::types::FunctionDiscoveryReport;
 use crate::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
 use crate::analysis::runtime_callback::{
@@ -542,6 +546,8 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
         binary.rebuild_function_indices();
     }
 
+    (report.extent_closed_count, report.extent_open_count) =
+        publish_function_sizes(binary, &frontend, &decodes, &executable_ranges);
     report.decode_count = decodes.decode_count();
     if discovery_diag_enabled() {
         eprintln!("DISCOVERY_DIAG: tail_stage={:?}", tail_start.elapsed());
@@ -551,6 +557,65 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
         );
     }
     report
+}
+
+/// Walk the functions that may take a size for where their control flow ends
+/// and publish the sizes that are proven. Returns how many walks closed and how
+/// many stayed open.
+fn publish_function_sizes(
+    binary: &mut LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    decodes: &DecodeCache,
+    executable_ranges: &[(u64, u64)],
+) -> (usize, usize) {
+    let isa_verified = publishes_sizes(binary);
+    if !isa_verified {
+        return (0, 0);
+    }
+    let stated = StatedExtents::of(&binary.functions);
+    let mut starts: Vec<u64> = binary
+        .functions
+        .iter()
+        .filter(|function| {
+            stated.may_take_size(function) && has_settled_mode(binary, frontend, function.address)
+        })
+        .map(|function| function.address)
+        .collect();
+    if starts.is_empty() {
+        return (0, 0);
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let mut walkable = Vec::new();
+    let (mut firm, mut inferred) = (Vec::new(), Vec::new());
+    for function in &binary.functions {
+        if function.is_scan_inferred() {
+            inferred.push(function.address);
+        } else {
+            firm.push(function.address);
+        }
+        if !function.is_import && has_settled_mode(binary, frontend, function.address) {
+            walkable.push(function.address);
+        }
+    }
+    firm.sort_unstable();
+    inferred.sort_unstable();
+    walkable.sort_unstable();
+    let walks = compute_extents(
+        &WalkContext {
+            binary,
+            frontend,
+            decodes,
+            executable_ranges,
+            walls: Walls {
+                firm: &firm,
+                inferred: &inferred,
+            },
+        },
+        &starts,
+        &walkable,
+    );
+    publish_extents(&mut binary.functions, &walks, isa_verified)
 }
 
 fn discover_entry_runtime_main(
