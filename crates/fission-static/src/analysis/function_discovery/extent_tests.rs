@@ -607,19 +607,25 @@ fn falling_past_i386_padding_after_a_call_is_open() {
     assert_eq!(walk.extent, Extent::Open(OpenReason::FallsPastFiller));
 }
 
-#[test]
-fn a_function_past_the_instruction_limit_is_open() {
-    let mut bytes = vec![0x90; 0x5000];
-    bytes[0x4fff] = 0xc3;
-    let binary = LoadedBinaryBuilder::new("long.bin".to_string(), DataBuffer::Heap(bytes))
+/// An x86-64 image whose `.text` is `code`, however long.
+fn x86_text(code: Vec<u8>) -> LoadedBinary {
+    let size = code.len() as u64;
+    LoadedBinaryBuilder::new("long.bin".to_string(), DataBuffer::Heap(code))
         .format("PE")
         .image_base(0x400000)
         .entry_point(0x401000)
         .arch_spec("x86:LE:64:default")
         .is_64bit(true)
-        .add_section(section(0x401000, 0x5000))
+        .add_section(section(0x401000, size))
         .build()
-        .expect("synthetic binary");
+        .expect("synthetic binary")
+}
+
+#[test]
+fn a_function_past_the_instruction_limit_is_open() {
+    let mut bytes = vec![0x90; 0x5000];
+    bytes[0x4fff] = 0xc3;
+    let binary = x86_text(bytes);
     let walk = walk_text(&binary, &[], &[], &[]);
     assert_eq!(walk.extent, Extent::Open(OpenReason::InstructionLimit));
 }
@@ -937,6 +943,72 @@ fn a_nop_after_a_brk_explains_nothing_on_aarch64() {
     // The run is still passed: a start past it explains it.
     let walk = walk_text(&binary, &[8], &[], &[]);
     assert_eq!(walk.extent, closed(4));
+}
+
+/// One walk reads only so much padding. Without a limit, functions that share a
+/// long run of it would each read all of it. Where the limit cuts a scan, what
+/// lies past the padding is unknown, and the extent open.
+#[test]
+fn padding_past_the_limit_leaves_the_extent_open() {
+    // hlt; int3 padding; the next function
+    let after_a_trap = |run: usize| {
+        let mut code = vec![0xf4];
+        code.resize(1 + run, 0xcc);
+        code.push(0xc3);
+        walk_text(&x86_text(code), &[1 + run as u64], &[], &[]).extent
+    };
+    assert_eq!(after_a_trap(100), closed(1));
+    assert_eq!(
+        after_a_trap(0x2000),
+        Extent::Open(OpenReason::TrapMayResume)
+    );
+
+    // jne L; hlt; int3 padding; L: hlt; int3 padding; the next function
+    let after_two_traps = |run: usize| {
+        let mut code = vec![0x0f, 0x85];
+        code.extend((run as i32 + 1).to_le_bytes());
+        for _ in 0..2 {
+            code.push(0xf4);
+            code.resize(code.len() + run, 0xcc);
+        }
+        let next = code.len() as u64;
+        code.push(0xc3);
+        walk_text(&x86_text(code), &[next], &[], &[]).extent
+    };
+    assert_eq!(after_two_traps(100), closed(108));
+    assert_eq!(
+        after_two_traps(3000),
+        Extent::Open(OpenReason::TrapMayResume),
+        "the limit is on all the scans of a walk together"
+    );
+
+    // jne L; call 0; nop padding up to a boundary; L: ret
+    let after_a_call = |to: usize| {
+        let mut code = vec![0x0f, 0x85];
+        code.extend((to as i32 - 6).to_le_bytes());
+        code.extend([0xe8, 0xf5, 0xff, 0xff, 0xff]);
+        code.resize(to, 0x90);
+        code.push(0xc3);
+        walk_text(&x86_text(code), &[], &[], &[]).extent
+    };
+    assert_eq!(after_a_call(0x20), closed(0x21));
+    assert_eq!(
+        after_a_call(0x2000),
+        Extent::Open(OpenReason::FallsPastFiller)
+    );
+
+    // bl 0; zero words; ret: a literal may lie past the zeros
+    let before_zeros = |words: usize| {
+        let mut code = vec![0x9400_0000];
+        code.resize(1 + words, 0);
+        code.push(0xd65f_03c0);
+        walk_text(&aarch64_binary(&code), &[], &[], &[]).extent
+    };
+    assert_eq!(before_zeros(4), closed(8));
+    assert_eq!(
+        before_zeros(0x800),
+        Extent::Open(OpenReason::FallsIntoLiteralPool)
+    );
 }
 
 /// Code cannot fall into data: a call just before a literal pool did not

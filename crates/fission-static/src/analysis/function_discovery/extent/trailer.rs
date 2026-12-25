@@ -37,18 +37,18 @@ impl Walker<'_> {
                 return false;
             }
             if self.is_literal(at) {
-                at += 4;
+                at = at.saturating_add(4);
             } else if let Some(length) = self.padding_length(at, self.isa.nops) {
-                at += length;
+                at = at.saturating_add(length);
             } else {
                 let Some(instruction) = self.decode(at) else {
                     if !self.is_zero(at) {
                         return false;
                     }
-                    at += 1;
+                    at = at.saturating_add(1);
                     continue;
                 };
-                let next = at + u64::from(instruction.length);
+                let next = at.saturating_add(u64::from(instruction.length));
                 // Zero all through is fill; an instruction may begin with a
                 // zero byte.
                 if (at..next).all(|at| self.is_zero(at)) {

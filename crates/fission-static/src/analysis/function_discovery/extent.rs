@@ -20,6 +20,7 @@ mod trailer;
 mod unreadable;
 mod verdicts;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fission_loader::{FunctionInfo, LoadedBinary};
@@ -44,6 +45,10 @@ use super::thumb::decode_context_for_address;
 
 /// Most instructions one walk reads.
 const INSTRUCTION_LIMIT: usize = 16_384;
+
+/// Most padding one walk reads past its calls, traps and indirect tail calls:
+/// a page of one-byte steps. Many functions may lead to the same run of it.
+const PADDING_LIMIT: usize = 4096;
 
 /// The starts known so far, each list sorted. A walk never runs into a start
 /// other than its own entry.
@@ -364,6 +369,8 @@ struct Walker<'a> {
     /// Literal-pool words read by instructions the sweep did not decode, such
     /// as a Thumb function's in an image it read as ARM.
     literals: BTreeSet<u64>,
+    /// How much more [padding](PADDING_LIMIT) is read.
+    padding_left: Cell<usize>,
     may_return: bool,
     open: Option<OpenReason>,
 }
@@ -399,6 +406,7 @@ impl<'a> Walker<'a> {
             after_call: Vec::new(),
             calls: BTreeSet::new(),
             literals: BTreeSet::new(),
+            padding_left: Cell::new(PADDING_LIMIT),
             may_return: false,
             open: None,
         }
@@ -559,7 +567,7 @@ impl<'a> Walker<'a> {
     /// Past any padding there is a firm start, code the walk read, a literal,
     /// zero fill or no instruction at all, or, on x86, the padding ran up to a
     /// function boundary. A scan-inferred start explains nothing: it may be
-    /// where the path resumes.
+    /// where the path resumes. Neither does padding past the limit.
     fn nothing_follows(&self, from: u64) -> bool {
         let mut at = from;
         loop {
@@ -569,34 +577,47 @@ impl<'a> Walker<'a> {
             {
                 return true;
             }
-            match self.padding_length(at, self.isa.nops) {
-                Some(length) => at += length,
-                None => break,
+            let Some(length) = self.padding_length(at, self.isa.nops) else {
+                break;
+            };
+            if !self.may_pass_padding() {
+                return false;
             }
+            at = at.saturating_add(length);
         }
         (self.isa.boundary_ends_trap && at > from && at % self.isa.function_alignment == 0)
             // Zero all through: an instruction may begin with a zero byte.
             || self.decode(at).is_none_or(|instruction| {
-                (at..at + u64::from(instruction.length)).all(|at| self.is_zero(at))
+                (at..at.saturating_add(u64::from(instruction.length))).all(|at| self.is_zero(at))
             })
     }
 
-    /// Whether only padding and zero bytes lie between `from` and a literal.
+    /// Whether only padding and zero bytes lie between `from` and a literal, or
+    /// may, when there are more of them than the limit.
     fn reaches_literal(&self, from: u64) -> bool {
         let mut at = from;
         while self.wall_at(at).is_none() {
             if self.is_literal(at) {
                 return true;
             }
-            if let Some(length) = self.padding_length(at, self.isa.nops) {
-                at += length;
-            } else if self.is_zero(at) {
-                at += 1;
-            } else {
-                break;
+            let length = match self.padding_length(at, self.isa.nops) {
+                Some(length) => length,
+                None if self.is_zero(at) => 1,
+                None => break,
+            };
+            if !self.may_pass_padding() {
+                return true;
             }
+            at = at.saturating_add(length);
         }
         false
+    }
+
+    /// Take one step over padding. `false` when the walk has taken all it may.
+    fn may_pass_padding(&self) -> bool {
+        let left = self.padding_left.get();
+        self.padding_left.set(left.saturating_sub(1));
+        left > 0
     }
 
     /// Whether an executable zero byte is at `address`.
@@ -677,8 +698,9 @@ impl<'a> Walker<'a> {
 
     /// Where a call's fall-through arrives when only nops lie between and it is
     /// on a function boundary: the call may not have returned, and what follows
-    /// may be the next function.
-    fn past_padding(&self, from: u64) -> Option<u64> {
+    /// may be the next function. The extent is open when that takes more padding
+    /// than the limit.
+    fn past_padding(&mut self, from: u64) -> Option<u64> {
         let mut at = from;
         while self.wall_at(at).is_none() {
             // Running into `int3` ends the path; it is not passed over.
@@ -688,7 +710,11 @@ impl<'a> Walker<'a> {
             let Some(length) = self.padding_length(at, self.isa.nops) else {
                 break;
             };
-            at += length;
+            if !self.may_pass_padding() {
+                self.open(OpenReason::FallsPastFiller);
+                return None;
+            }
+            at = at.saturating_add(length);
         }
         (at > from && at % self.isa.function_alignment == 0 && self.wall_at(at).is_none())
             .then_some(at)

@@ -240,7 +240,10 @@ impl Walker<'_> {
             .collect();
         for resume in past {
             match resume {
-                Some(next) => self.pending.push(self.past_padding(next).unwrap_or(next)),
+                Some(next) => {
+                    let resume = self.past_padding(next).unwrap_or(next);
+                    self.pending.push(resume);
+                }
                 None => self.may_return = true,
             }
         }
