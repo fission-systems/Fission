@@ -38,9 +38,6 @@ x86_64 rejects lock+* f04788963671423959aa210653186d LOCK on an instruction that
 # i386 rejects: LOCK on an instruction that cannot take it or on a register destination is #UD (SDM Vol. 2A, LOCK); both oracles print it, Fission rejects it as the CPU does
 i386 rejects lock+* f050eb97833cf5c790a28649b38354 LOCK on an instruction that cannot take it or on a register destination is #UD (SDM Vol. 2A, LOCK)
 
-# i386 accepts: LOCK on an encoding that is invalid anyway (see the inc line); candidate spec bug
-i386 accepts lock+* f0fe363788caea15cb0db40a35d75b LOCK on an encoding that is invalid anyway (see the inc line)
-
 # x86_64 rejects: APX REX2 prefix (0xD5) is not in the spec; without APX it is #UD in 64-bit mode. Extension gap
 x86_64 rejects rex2+* d5b36f0999969abcdf286a362efaac APX REX2 prefix (0xD5) is not in the spec
 
@@ -49,12 +46,6 @@ x86_64 length rex2+aad 67d500896f5676cb87a06764bc3733 0x67 then 0xD5: Fission de
 
 # x86_64 accepts: 0xD5 in 64-bit mode decoded as AAD (invalid in 64-bit mode); candidate spec bug
 x86_64 accepts rex2+* 67d55f1e6cad3d501a14b2571cdf33 0xD5 in 64-bit mode decoded as AAD (invalid in 64-bit mode)
-
-# x86_64 accepts: FE /2-/7 and FF /7 decode as INC; both are #UD (SDM Vol. 2, opcode map groups 4 and 5). Candidate spec bug
-x86_64 accepts inc ff39c39dc55c565c16616e92435a15 FE /2-/7 and FF /7 decode as INC
-
-# i386 accepts: FE /2-/7 and FF /7 decode as INC; both are #UD (SDM Vol. 2, opcode map groups 4 and 5). Candidate spec bug
-i386 accepts inc fe16b52cb9a782c88917737b3f3a1d FE /2-/7 and FF /7 decode as INC
 
 # x86_64 accepts: AAA is invalid in 64-bit mode; candidate spec bug
 x86_64 accepts aaa 674ff237340e17ca20342d85a30119 AAA is invalid in 64-bit mode
