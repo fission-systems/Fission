@@ -302,7 +302,8 @@ and you pass one with `--addr`. Stripped binaries have no names to select by;
 use `list` and `--addr`.
 
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
-With `--json`, `function.size_bytes` is the recorded extent as an integer, or
+With `--json`, `function.size_bytes` is the recorded extent as an integer (stated
+by the file, or computed from control flow where every path is explained), or
 `null` with `function.size_unknown_reason: "not_recorded"` when no extent was
 recorded and the listing runs to the first return; `function.size` is the older
 string form of the same value. An address no discovered function covers fails
@@ -1013,7 +1014,9 @@ resolved bundle). Its output fields are `functiondb_considered`,
 `functiondb_matched`, `functiondb_matches`, `functiondb_databases` and
 `functiondb_functions`; `--function` reports `functiondb_matched` and
 `functiondb_matches`. Matching compares raw and relocation-normalized SHA-256
-fingerprints against each record's `relocations` mask.
+fingerprints against each record's `relocations` mask. A record with fewer than
+32 bytes outside that mask matches nothing: such code is the same in unrelated
+functions.
 
 `decomp` uses the same FunctionDB tables automatically: matching names become
 `StrongFunctionDb` facts (above loader symbols), so

@@ -22,7 +22,7 @@ use super::types::FunctionDiscoveryReport;
 use crate::analysis::persisted::{decode_addresses, encode_addresses, slot_in};
 
 /// Namespace and payload layout of the stored outcome.
-const PERSISTED: (&str, u32) = ("function-discovery", 1);
+const PERSISTED: (&str, u32) = ("function-discovery", 2);
 
 /// Everything discovery changed and reported.
 #[derive(Debug, Clone)]
@@ -138,13 +138,17 @@ impl DiscoveryOutcome {
             jump_target_count,
             accepted_function_count,
             unsupported_runtime,
+            extent_closed_count,
+            extent_open_count,
         } = report;
         out.usize(*decoded_instruction_count)
             .usize(*decode_count)
             .usize(*call_target_count)
             .usize(*jump_target_count)
             .usize(*accepted_function_count)
-            .bool(*unsupported_runtime);
+            .bool(*unsupported_runtime)
+            .usize(*extent_closed_count)
+            .usize(*extent_open_count);
         out.digest(state_after);
     }
 
@@ -165,6 +169,8 @@ impl DiscoveryOutcome {
                 jump_target_count: input.usize()?,
                 accepted_function_count: input.usize()?,
                 unsupported_runtime: input.bool()?,
+                extent_closed_count: input.usize()?,
+                extent_open_count: input.usize()?,
             },
             state_after: input.digest()?,
         })
@@ -287,6 +293,8 @@ mod tests {
                 jump_target_count: 3,
                 accepted_function_count: 1,
                 unsupported_runtime: false,
+                extent_closed_count: 4,
+                extent_open_count: 5,
             }
         }
     }
@@ -321,6 +329,32 @@ mod tests {
         discover_or_replay(None, &mut third, fake_discovery(&runs));
         assert_eq!(runs.get(), 2);
         assert_eq!(third.state_fingerprint(), first.state_fingerprint());
+    }
+
+    #[test]
+    fn a_replayed_outcome_keeps_sizes() {
+        let (_dir, store) = temp_store();
+        let sizing = |binary: &mut LoadedBinary| {
+            binary.functions[0].size = 0x20;
+            FunctionDiscoveryReport {
+                extent_closed_count: 1,
+                extent_open_count: 2,
+                ..Default::default()
+            }
+        };
+        let mut first = program();
+        discover_or_replay(Some(store.clone()), &mut first, sizing);
+        assert_eq!(store.counters().stores, 1);
+
+        let mut second = program();
+        let report = discover_or_replay(Some(store), &mut second, |_| {
+            unreachable!("the stored outcome replays")
+        });
+        assert_eq!(second.functions[0].size, 0x20);
+        assert_eq!(
+            (report.extent_closed_count, report.extent_open_count),
+            (1, 2)
+        );
     }
 
     #[test]
