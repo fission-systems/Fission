@@ -10,12 +10,13 @@ The feature list in `Cargo.toml`.
 
 ## Who uses it
 
-`fission-core`, `fission-knowledge`, `fission-solver`, `fission-mcp` and
-`fission-provider`; every other crate that needs it reaches it through them.
+`fission-core`, `fission-knowledge`, `fission-solver` and `fission-provider`;
+every other crate that needs it reaches it through them.
 
 ## Changing it
 
-`python3 scripts/check/feature_unification.py` lists each unit only a `-p` build has.
+`python3 scripts/check/feature_unification.py` lists each third-party unit only a `-p` build has
+(x86-64 Linux test graph; ADR 0042 says what it does not cover).
 `target` units go under `[dependencies]`, `host` units under
 `[build-dependencies]`.
 Add it here with `default-features = false`, or a default feature can add a

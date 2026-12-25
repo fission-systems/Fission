@@ -31,9 +31,6 @@
 //! binary of its own: the server and the CLI it runs always come from the same
 //! build.
 
-// Feature unification only (ADR 0042).
-use fission_workspace_hack as _;
-
 mod model;
 mod process;
 mod protocol;

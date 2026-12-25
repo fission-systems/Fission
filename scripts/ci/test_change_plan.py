@@ -316,6 +316,14 @@ class ChangePlanTests(unittest.TestCase):
         self.assertTrue(plan(["docs/CLI.md"], "push")[1]["run_lint"])
         self.assertFalse(plan(["docs/CLI.md"], "pull_request")[1]["run_lint"])
 
+    def test_the_feature_check_runs_when_only_its_script_changes(self):
+        lint = ".github/workflows/reusable-lint-format.yml"
+        script = "scripts/check/feature_unification.py"
+        self.assertIn(f"run: python3 {script}\n", (ROOT / lint).read_text())
+        for event in ("pull_request", "merge_group"):
+            self.assertTrue(plan([script], event)[1]["run_lint"])
+            self.assertFalse(plan(["scripts/check/doc_drift.py"], event)[1]["run_lint"])
+
     def test_docs_do_not_select_runtime_jobs(self):
         for path in ("docs/CLI.md", "mkdocs.yml"):
             lane, jobs = plan([path], "pull_request")

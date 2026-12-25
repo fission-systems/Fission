@@ -422,8 +422,11 @@ are now a `Vec`, and the tree is indexed by id once.
 | `fission-emulator` `integration`, test-seconds | 1,266 | 698 |
 
 The decoded templates, register maps and userops of all 381 images were
-identical before and after. Suites that do not load a `.sla` moved by under 1%
-in the same two runs (`fission-pcode` 148 to 148 test-seconds).
+identical before and after. All "after" numbers in this table are from the
+commit that made this change alone, before `main` with #2898 was merged into
+the branch and before the changes below: the 1,511 s is not a measurement of
+the branch as merged. Suites that do not load a `.sla` moved by under 1% in the
+same two runs (`fission-pcode` 148 to 148 test-seconds).
 
 **`rhai` at opt-level 0 in dev and test.** Rebuilding `rhai` and
 `fission-script`: 181 CPU-s at 3, 118 at 1, 37 at 0. `fission-script`'s

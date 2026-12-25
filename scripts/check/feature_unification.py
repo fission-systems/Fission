@@ -11,6 +11,10 @@ crates/fission-workspace-hack/Cargo.toml: under `[dependencies]` for a
 
 The unit graph is unstable Cargo output, read here through RUSTC_BOOTSTRAP;
 nothing is compiled. Each run first checks the comparison on synthetic graphs.
+
+Not covered: path packages (a workspace crate whose own features differ between
+the two selections, as fission-script, fission-dynamic and fission-debug-native
+do, is still built twice), and any graph but the x86-64 Linux test one.
 """
 
 from __future__ import annotations
@@ -23,22 +27,26 @@ import sys
 TARGET = "x86_64-unknown-linux-gnu"
 HACK = "fission-workspace-hack"
 
-# Packages that do not reach the hack, each for a reason. Selecting one alone
-# may build its own few dependencies twice.
+# Packages this check skips, each for a reason. All but fission-wasm do not
+# reach the hack, so selecting one alone may build its few dependencies twice.
 EXEMPT = {
     "fission-analysis-protocol": "protocol types; nothing but serde",
     "fission-evidence": "leaf (tests/integration/leaf.rs)",
+    "fission-mcp": "no Fission crate dependency but fission-util on Windows (docs/PROJECT_MAP.md)",
     "fission-pcode-ir": "workspace leaf (fission-fuzz dependency_boundary.rs)",
-    "fission-slacomp": "no third-party dependencies of its own",
+    "fission-slacomp": "no third-party dependency but flate2, for its tests",
     "fission-sleigh-specs": "data only, built under fission-core",
     "fission-util": "leaf: only OS bindings",
-    # wasm-only consumer of fission-cli without its default features.
-    "fission-wasm": "built for wasm32, which the hack leaves alone",
+    # Reaches the hack through fission-core, but the hack is empty there.
+    "fission-wasm": "shipped for wasm32, where the hack has no dependencies",
 }
 
 
 def third_party(graph: dict) -> set[tuple[str, str, str, str]]:
     """(package, kind, side, features) of every unit that is not a path package."""
+    # Two empty graphs would agree. A selection always has its own package.
+    if not graph["units"]:
+        raise ValueError("Cargo's unit graph is empty: nothing was compared")
     units = set()
     for unit in graph["units"]:
         package = unit["pkg_id"]
@@ -80,6 +88,12 @@ def self_test() -> None:
     host = third_party({"units": [unit("registry+x#serde@1.0.0", None, "rc", "std")]})
     assert len(host - workspace) == 1
     assert not workspace - workspace
+    try:
+        third_party({"units": []})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an empty unit graph was accepted")
 
 
 def main() -> int:
@@ -101,7 +115,7 @@ def main() -> int:
     if failures:
         print(f"feature-unification: {len(failures)} units only a -p build has; see {HACK}")
         return 1
-    print("feature-unification: ok")
+    print(f"feature-unification: ok (third-party units, {TARGET})")
     return 0
 
 

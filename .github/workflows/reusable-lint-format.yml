@@ -90,7 +90,7 @@ jobs:
         run: cargo machete
 
       # Reads the resolved graph, builds nothing, and takes seconds.
-      - name: Features agree between -p and --workspace
+      - name: Third-party features agree between -p and --workspace (Linux x86-64)
         run: python3 scripts/check/feature_unification.py
 
       # Only when the build used sccache: otherwise this would start a server.

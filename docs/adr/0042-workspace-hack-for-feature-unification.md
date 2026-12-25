@@ -23,10 +23,10 @@ disk. `resolver.feature-unification` would fix it but needs nightly.
 ## Decision
 
 `crates/fission-workspace-hack` has no code and names the differing features.
-`fission-core`, `fission-knowledge`, `fission-solver`, `fission-mcp` and
-`fission-provider` depend on it; the rest reach it through them. Crates with a
-leaf or zero-dependency contract do not (listed with reasons in
-`scripts/check/feature_unification.py`), and nothing applies to wasm32.
+`fission-core`, `fission-knowledge`, `fission-solver` and `fission-provider`
+depend on it; the rest reach it through them. Crates with a leaf or
+zero-dependency contract, `fission-mcp` among them, do not (listed with reasons
+in `scripts/check/feature_unification.py`), and nothing applies to wasm32.
 
 It is maintained by hand. `scripts/check/feature_unification.py` (CI: lint
 job; `cargo xtask preflight`) fails when a `-p` selection has a third-party
@@ -49,5 +49,9 @@ to run or time.
 - A new crate, dependency or feature can make the check fail; add the entry it
   names.
 - A Cargo release that changes the unit graph format can break the check.
-- The check reads the Linux x86-64 graph. A difference that appears only on
-  macOS or Windows is not detected.
+- The check reads the Linux x86-64 test graph. A difference that appears only
+  on macOS, Windows or wasm32 is not detected.
+- The check compares third-party packages only. A workspace crate whose own
+  features differ between the two selections (`fission-script`,
+  `fission-dynamic`, `fission-debug-native`) is still built twice, and the
+  check does not report it.

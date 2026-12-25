@@ -825,7 +825,6 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "fission-util",
- "fission-workspace-hack",
  "libc",
  "serde_json",
 ]
