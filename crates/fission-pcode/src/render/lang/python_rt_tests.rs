@@ -222,3 +222,20 @@ fn python_rt_frame_slots_and_strings_never_meet() {
          assert frame.slot(16) == 0xBFF00000 - 16",
     );
 }
+
+#[test]
+fn python_rt_carry_scarry_and_sborrow_match_pcode_overflow_semantics() {
+    check(
+        "assert carry(0xffffffff, 1, 32) is True\n\
+         assert carry(0xfffffffe, 1, 32) is False\n\
+         assert carry(0xff, 1, 8) is True\n\
+         assert scarry(0x7fffffff, 1, 32) is True\n\
+         assert scarry(0x7ffffffe, 1, 32) is False\n\
+         assert scarry(-0x80000000, -1, 32) is True\n\
+         assert scarry(127, 1, 8) is True\n\
+         assert sborrow(-0x80000000, 1, 32) is True\n\
+         assert sborrow(0x7fffffff, -1, 32) is True\n\
+         assert sborrow(5, 10, 32) is False\n\
+         assert sborrow(-128, 1, 8) is True",
+    );
+}

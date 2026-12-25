@@ -448,6 +448,29 @@ fn known_variadic_api_without_stream_keeps_its_typed_prefix() {
 }
 
 #[test]
+fn flag_intrinsics_emit_self_contained_c_definitions_at_operand_width() {
+    let params = Some(vec!["int".to_string(), "int".to_string()]);
+    let carry = render_called_extern("__carry", &NirType::Bool, None, params.clone());
+    let scarry = render_called_extern("__scarry", &NirType::Bool, None, params.clone());
+    let sborrow = render_called_extern("__sborrow", &NirType::Bool, None, params);
+    assert!(
+        carry.starts_with("static inline _Bool __carry(int a, int b)"),
+        "{carry}"
+    );
+    assert!(carry.contains("(unsigned int)(ua + ub) < ua"), "{carry}");
+    assert!(
+        scarry.starts_with("static inline _Bool __scarry(int a, int b)"),
+        "{scarry}"
+    );
+    assert!(scarry.contains(">> 31"), "{scarry}");
+    assert!(
+        sborrow.starts_with("static inline _Bool __sborrow(int a, int b)"),
+        "{sborrow}"
+    );
+    assert!(sborrow.contains(">> 31"), "{sborrow}");
+}
+
+#[test]
 fn file_surface_uses_stdio_header_instead_of_synthesized_aliases() {
     let file_ptr = NirType::Ptr(Box::new(NirType::Unknown));
     let char_ptr = NirType::Ptr(Box::new(NirType::Int {
