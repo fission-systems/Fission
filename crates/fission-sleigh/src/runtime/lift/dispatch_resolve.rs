@@ -532,11 +532,7 @@ impl<'a> DispatchCfgFacts<'a> {
             // A sample the seed's width folds back into the range already
             // tried says nothing new.
             let value = value & size_mask;
-            // A large value may enter only when its low half is within the
-            // bound: a check of that half (`cmp ebx, n`) on the whole index
-            // register (`[table + rbx*4]`). Such an index reads gigabytes past
-            // the table, never one of the entries after the bound.
-            if value > EXHAUSTIVE && enters_dispatch(value)? && value & 0xffff_ffff >= cases {
+            if value > EXHAUSTIVE && enters_dispatch(value)? {
                 return None;
             }
         }
