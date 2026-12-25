@@ -571,6 +571,17 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
             .in_ci(LINT_WORKFLOW, "Unused dependencies");
         machete.requires = Some("cargo-machete");
         checks.push(machete);
+        checks.push(
+            Check::new(
+                "feature-unification",
+                "python3",
+                &["scripts/check/feature_unification.py"],
+            )
+            .in_ci(
+                LINT_WORKFLOW,
+                "Third-party features agree between -p and --workspace (Linux x86-64)",
+            ),
+        );
     }
 
     if selection.job("run_pass_gate") {
@@ -1601,6 +1612,7 @@ mod tests {
                 "clippy",
                 "unrun-tests",
                 "unused-deps",
+                "feature-unification",
                 "pass-gate-patterns",
                 "max-structuring-passes",
                 "owner-boundaries",
@@ -2052,7 +2064,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 27, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 28, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

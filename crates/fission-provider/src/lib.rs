@@ -10,6 +10,9 @@
 
 #![forbid(unsafe_code)]
 
+// Feature unification only (ADR 0042).
+use fission_workspace_hack as _;
+
 mod error;
 mod framing;
 mod manifest;

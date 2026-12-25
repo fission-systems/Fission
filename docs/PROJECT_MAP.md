@@ -41,13 +41,14 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-crypto` | Known cryptographic constants (AES S-boxes, CRC tables, SHA/MD5 constants, ChaCha sigma, ...) computed from their definitions, and a byte scanner that finds them (leaf; no workspace dependencies); reached through `fission_cli search --crypto` |
 | `crates/fission-causal` | Experimental CSIC (RFC #1101 Track B): one-variable counterfactual interventions on emulator replays; no production dependents |
 | [`crates/fission-cli`](https://github.com/fission-systems/Fission/tree/main/crates/fission-cli) | CLI product (`fission_cli`) |
-| `crates/fission-mcp` | MCP server core for `fission_cli mcp`: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into `fission_cli`, not a binary, and no Fission crate dependency (the tool table and flags stay in `fission-cli`) |
+| `crates/fission-mcp` | MCP server core for `fission_cli mcp`: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into `fission_cli`, not a binary, and no Fission crate dependency except `fission-util` on Windows (the tool table and flags stay in `fission-cli`) |
 | `crates/fission-wasm` | The CLI's JSON contract (`info`, `list`, `disasm`, `decomp --addr`) and an emulator debug session as a `wasm32-wasip1` module: bytes in, JSON out, resources embedded, no filesystem, no processes; a library and contract, no UI (see its README) |
 | [`crates/fission-script`](https://github.com/fission-systems/Fission/tree/main/crates/fission-script) | Rust-native embedded scripting (Rhai) for read-only binary automation |
 | [`crates/fission-decompiler`](https://github.com/fission-systems/Fission/tree/main/crates/fission-decompiler) | Decompilation orchestration, Rust-Sleigh bridge, routing/workers |
 | [`crates/fission-sleigh`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh) | Sleigh decode/lift; CFG skeleton. `specs/` is the SLEIGH spec source, crate `fission-sleigh-specs`, compiled into the binary (ADR 0022) |
 | [`crates/fission-slacomp`](https://github.com/fission-systems/Fission/tree/main/crates/fission-slacomp) | SLEIGH compiler (`.slaspec` to `.sla`, `fission_slacomp`); builds each language from `crates/fission-sleigh/specs` on first use, checked against `compiled.sha256` (#1199) |
 | [`crates/fission-sleigh/specs`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh/specs) | Crate `fission-sleigh-specs`: the SLEIGH spec source (`languages/`, manifests, `compiled.sha256`) and the build step that compiles it into `fission_cli` (ADR 0022); see its [README](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/README.md) |
+| [`crates/fission-workspace-hack`](../crates/fission-workspace-hack) | No code: pins third-party dependency features so `-p` and `--workspace` builds agree (ADR 0042) |
 
 ## Top-level directories
 

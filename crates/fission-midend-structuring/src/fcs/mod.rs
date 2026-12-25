@@ -12,6 +12,7 @@
 //! - [`rules`]: interface algebra and inference rules (§4);
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
+//! - `bound`: what a full chart must spend, known before it is filled;
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
 //! - [`census`]: every decline reason of a function (diagnostics only);
@@ -20,6 +21,7 @@
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
+mod bound;
 pub mod census;
 pub mod cert;
 pub mod cfg;
@@ -36,7 +38,7 @@ pub mod view;
 
 pub use cert::{Arm, Cost, Edge, Exit, Region};
 pub use cfg::{Cfg, Decline, Term};
-pub use chart::{Config, Family, Label, Mode, Outcome, Plan, plan};
+pub use chart::{Config, Family, Label, LastPlan, Mode, Outcome, Plan, plan};
 pub use check::{CheckError, Clause, check};
 pub use emit::{Case, CaseTable, Stmt, Tables, materialize};
 pub use oracle::{OracleResult, oracle};

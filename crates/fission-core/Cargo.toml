@@ -11,6 +11,8 @@ keywords = ["fission", "decompiler", "reverse-engineering", "ghidra"]
 categories = ["development-tools::debugging"]
 
 [dependencies]
+# Feature unification only (ADR 0042).
+fission-workspace-hack = { path = "../fission-workspace-hack" }
 anyhow = "1.0"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
