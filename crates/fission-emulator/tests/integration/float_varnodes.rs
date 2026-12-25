@@ -617,7 +617,7 @@ fn binary_float_nan_propagation_respects_nan_policy() {
     );
 }
 
-const TEST_CODE: u64 = 0x5000_0000;
+pub(crate) const TEST_CODE: u64 = 0x5000_0000;
 
 fn setup_machine(fixture: &str, code: &[u8], pad_word: &[u8], count: u64) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1425,7 +1425,12 @@ fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
 /// is `insn` (the bytes as the guest stores them), padded with `pad`. The ARM
 /// ELF only supplies the `LoadedBinary`; no Linux image is applied (its
 /// register names are the v7 frontend's). Runs exactly one instruction.
-fn one_insn_machine(language: &str, arch: ArchInfo, insn: [u8; 4], pad: [u8; 4]) -> Emulator {
+pub(crate) fn one_insn_machine(
+    language: &str,
+    arch: ArchInfo,
+    insn: [u8; 4],
+    pad: [u8; 4],
+) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-loader/fixtures/arm_mixed_mode.elf");
     let mut binary = LoadedBinary::from_file(&path).expect("load");

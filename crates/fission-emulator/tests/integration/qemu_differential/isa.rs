@@ -224,7 +224,7 @@ pub const SPARC64: Isa = Isa {
     elf_machine: 43,
     elf_flags: 0,
     triple: "sparcv9",
-    attributes: "",
+    attributes: "+vis",
     qemu: "sparc64",
     cpu: "",
     cases: include_str!("cases/sparc64.txt"),

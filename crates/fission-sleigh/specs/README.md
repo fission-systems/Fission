@@ -167,6 +167,10 @@ and logged here.
 | 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Advanced SIMD user ops pass the operands the instruction reads (accumulator, lane size, complex pair, the source of a scalar narrow) and name the right operation and destination; the by-element SUDOT/USDOT/BFDOT forms lift; control: the unchanged source passed all digests first and no other digest moved | `apply_aarch64_neon_operands.py` |
 | 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | `SQABS` saturates (p-code for a scalar, the new `NEON_sqabs` user op for a vector); the fixed-point `.4H`/`.8H` `SCVTF`/`UCVTF` read their own shift and the fixed-point `UCVTF` passes `fbits` in 4 bytes; control: no other digest moved | `apply_aarch64_neon_sat_abs_int_to_fp.py` |
 | 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | A user op writing a B, H, S, D or 64-bit vector destination (NEON and SVE), and the W-register destinations of the SVE scalar and FEAT_CSSC forms, zero the rest of the register as plain p-code forms do; control: no other digest moved | `apply_aarch64_userop_dest_zero_extend.py` |
+| 2026-12-25 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | NEON saturating shifts lifted as plain shifts, half-precision and VFP fixed-point VCVT and `vcvt.f16.{s32,u32}` lifted wrongly; control: no other digest moved | `apply_arm_neon_shift_vcvt.py` |
+| 2026-12-25 | `Hexagon/hexagon` | Circular addressing passes CS0/CS1 and computes the whole I increment; `decbin` writes P0; control: no other digest moved | `apply_hexagon_circular_and_decbin.py` |
+| 2026-12-25 | `Sparc/SparcV9_{32,64}` | VIS reads and writes GSR, `pdist` reads rd, `edge*` set the condition codes, and the instructions with an integer destination (`alignaddr[l]`, `array*`, `edge*`, `fpcmp*`) discard a write to `%g0`; control: no other digest moved | `apply_sparc_vis_state.py` |
+| 2026-12-25 | `MIPS/*` (6) | microMIPS `eret`/`eretnc`/`deret` were empty; control: no other digest moved | `apply_mips_micro_exception_return.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -675,7 +679,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   exists beside `stdcx.` (only where `ppc_isa.sinc`, which has its own, is not included), and `stwcx.`/`stdcx.` store RS, set CR0 and clear the reservation;
   `mfxer`/`mtxer` read and write the SO, OV and CA flags; `lhbrx`/`lwbrx` reverse in little-endian
   mode too; the FP record forms put OX in CR1, not CR3. Not changed: arithmetic does not compute OV32
-  and CA32, and `lbarx`/`lharx`/`stbcx.`/`sthcx.` still store a user op's result. Re-apply with
+  and CA32. (`lbarx`/`lharx`/`stbcx.`/`sthcx.` became p-code with
+  `apply_powerpc_vsx_operations.py`, below.) Re-apply with
   `scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py`.
 - `MIPS/{mips,mips32Instructions,mips64Instructions,mipsfloat}.sinc`: `clz`/`clo` count in the low
   word; `drotrv` complements the shift against 64; `c.cond.{s,d}`, `bc1{f,t}[l]`, `mov{f,t}` use the
@@ -702,7 +707,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `tableidx*`, `packhl`, `mem{b,ub}h`, the float conversions and others are fixed (the script lists
   them). Checked against QEMU 8.2.2 only (`qemu_differential::hexagon`): the manual was not
   available. Not changed: `decbin`, `sfrecipa`, `sfinvsqrta`, `sffixup*`, the `:scale` products,
-  `dfmpy{fix,ll,lh,hh}`, circular addressing and USR.OVF of vector saturation. Re-apply with
+  `dfmpy{fix,ll,lh,hh}`, circular addressing and USR.OVF of vector saturation (`decbin`'s
+  predicate and circular addressing were fixed later, below). Re-apply with
   `scripts/sleigh/apply_hexagon_lane_operations.py`.
 - `PowerPC/{altivec,vsx,ppc_isa,FPRC,ppc_common,ppc_instructions}.sinc`, `ppc_64_{be,le}.slaspec` and
   the new `ppc_lanes.sinc`: AltiVec, VSX and the instructions since ISA 2.05 are p-code with Fission's
@@ -751,6 +757,41 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   packet runs FORWARD (the register takes the loaded value), EXEC (the vector instructions read and
   compute) and RESTORE (a `.tmp` register takes back what it held), then the sections it had.
   Re-apply with `scripts/sleigh/apply_hexagon_hvx_forwarding.py`, after the script above.
+- `ARM/{ARMneon,ARMv8}.sinc`: VQSHL and VQRSHL (register), VQSHL (immediate) and VQSHLU are
+  saturating lane operations (ADR 0036). Upstream gave all but VQRSHL the user op of VSHL, so
+  saturation was lost, and modelled VQRSHL (register) with the immediate tables, so its count came
+  out of the instruction bits instead of `Vn` and the 8-bit forms with `Vn` below d8 did not decode.
+  The half-precision fixed-point VCVT forms say their lane size, the VFP forms their half precision;
+  every unsigned fixed to floating-point VFP form lifted in the other direction; the Q-register
+  `.f16.{s16,u16}` patterns matched VSHR's opcode, so `vshr.{s,u}32 qd,qm,#imm` lifted as a
+  conversion; and `vcvt.f16.{s32,u32}` converted only the low half of the integer. The Q-register
+  saturating shifts make their all-ones lanes with `~` on a 16-byte zero: `sext(-1:8)` printed as
+  a 64-bit mask, zero in the upper half. The saturating
+  shifts and `vcvt.f16.{s32,u32}` are checked against qemu-arm 8.2 (`arm_neon_semantics`, its
+  recorded values); the fixed-point VCVT forms are pinned by their lifted operands
+  (`arm_spec_defects`), not executed. Not changed: FPSCR.QC, the rounding modes, `vrshl`/`vrshr`,
+  whose user ops drop the signedness, and the fixed-point VCVT forms stay user ops the emulator does
+  not execute. Re-apply with `scripts/sleigh/apply_arm_neon_shift_vcvt.py`.
+- `Hexagon/{hexagon.sinc,hexagon.slaspec}`: `circularAdd` takes the circular start register
+  (`circularAdd(Rx, inc, Mu, CSu)`, which the emulator now executes), the `++I:circ(Mu)` increment
+  is the signed, scaled I of the PRM instead of its low byte, and `decbin` writes P0 through
+  `decbinPredicate`. Circular addressing is checked against QEMU 8.2.2
+  (`qemu_differential::hexagon`); the manual was not available. QEMU 8.2.2 writes P0 (0 or 1) on
+  `decbin`; the emulator does not execute `decbin`, so the values are not compared. Re-apply with
+  `scripts/sleigh/apply_hexagon_circular_and_decbin.py`.
+- `Sparc/SparcVIS.sinc`: `alignaddr[l]` is p-code that writes GSR.align; `faligndata`,
+  `fpack16`, `fpack32` and `fpackfix` take GSR, `pdist` takes the `rd` it adds to, and
+  `edge{8,16,32}[l]` set icc and xcc. `faligndata` stays a user op, which the emulator executes:
+  its p-code is a logical shift right of a doubleword, and the decompiler prints that as `>>` on a
+  signed value. `alignaddr[l]`, `array{8,16,32}`, `edge*` and `fpcmp*` write their destination
+  through `RD`, so a write to `%g0` is discarded (upstream wrote the `rd` field, which stored into
+  it). The alignment instructions are checked against QEMU 8.2.2 (`qemu_differential::sparc64`);
+  the state the others now name follows the VIS definitions of those instructions and nothing here
+  executes them. The other VIS operations stay user ops. Re-apply with
+  `scripts/sleigh/apply_sparc_vis_state.py`.
+- `MIPS/mipsmicro.sinc`: microMIPS `eret`, `eretnc` and `deret`, which were empty, return through
+  EPC or DEPC as the MIPS32 `eret` does. Re-apply with
+  `scripts/sleigh/apply_mips_micro_exception_return.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
