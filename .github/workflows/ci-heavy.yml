@@ -83,6 +83,7 @@ jobs:
         with:
           shared-key: native-debugger-${{ runner.os }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
         uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
@@ -153,6 +154,7 @@ jobs:
         with:
           shared-key: fission-compile-surface-${{ runner.os }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile every feature configuration
         run: scripts/audit/compile_surface.sh
 
