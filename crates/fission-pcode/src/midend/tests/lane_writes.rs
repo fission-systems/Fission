@@ -482,3 +482,19 @@ fn caller_bytes_left_in_a_register_add_no_parameter() {
     ]);
     assert!(!signature(&code).contains("param_3"), "{code}");
 }
+
+/// `movups xmm1, [rdx]; pcmpeqd xmm0, xmm0; pxor xmm1, xmm0; movups [rdi],
+/// xmm1` inverts 16 bytes. The all-ones vector compares a register with
+/// itself, so it is not made from what that register held on entry.
+#[test]
+fn a_register_compared_with_itself_is_not_an_entry_value() {
+    let code = render_x86_64(&[
+        0x0f, 0x10, 0x0a, // movups xmm1, xmmword ptr [rdx]
+        0x66, 0x0f, 0x76, 0xc0, // pcmpeqd xmm0, xmm0
+        0x66, 0x0f, 0xef, 0xc8, // pxor xmm1, xmm0
+        0x0f, 0x11, 0x0f, // movups xmmword ptr [rdi], xmm1
+        0xc3,
+    ]);
+    assert_fully_recovered(&code);
+    assert!(code.contains("4294967295"), "{code}");
+}

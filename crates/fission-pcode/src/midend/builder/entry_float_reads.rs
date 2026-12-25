@@ -230,7 +230,7 @@ fn replaces_register(op: &PcodeOp, vn: &Varnode) -> bool {
 
 /// `x ^ x`, `x - x` and `x == x` make a constant out of any register; they
 /// are no evidence that it held an argument.
-fn is_self_cancelling(op: &PcodeOp) -> bool {
+pub(super) fn is_self_cancelling(op: &PcodeOp) -> bool {
     matches!(
         op.opcode,
         PcodeOpcode::IntXor

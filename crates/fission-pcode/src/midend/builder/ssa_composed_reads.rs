@@ -31,7 +31,7 @@
 //! The plan is made once from scalar SSA, before any block is lowered, so that
 //! every definition knows whether a later read needs its value.
 
-use super::entry_float_reads::is_float_operation;
+use super::entry_float_reads::{is_float_operation, is_self_cancelling};
 use super::ssa_checked::ScalarSsaChecked;
 use super::ssa_observed_bytes::whole_read_mask;
 use super::*;
@@ -526,7 +526,9 @@ impl<'a> PreviewBuilder<'a> {
                     let Some(op) = self.operation_at(at) else {
                         continue;
                     };
+                    // `x == x` is not made from what `x` held.
                     if matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::CallOther)
+                        || is_self_cancelling(op)
                         || self.constant_piece(at, &storage).is_some()
                     {
                         continue;
