@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from change_plan import (
@@ -41,17 +42,53 @@ WORKSPACE_WIDE_PATHS = {
 }
 
 
-def affected_packages(
-    changed_paths: list[str], metadata: dict | None = None, root: Path = ROOT
-) -> set[str]:
-    if metadata is None:
-        metadata = json.loads(
+def load_workspace_metadata(root: Path = ROOT) -> dict:
+    """Read workspace member names, manifest paths and deps via stdlib tomllib.
+
+    Matches `cargo metadata --no-deps --format-version 1 --locked` for the
+    fields `affected_packages` reads (~7 ms vs ~600 ms locally) and lets CI's
+    `Detect changes` job skip installing Rust. Falls back to `cargo metadata`
+    if `workspace.members` uses glob syntax.
+    """
+    workspace_toml = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    members = workspace_toml.get("workspace", {}).get("members", [])
+    if any(any(ch in member for ch in "*?[") for member in members):
+        return json.loads(
             subprocess.check_output(
                 ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
                 cwd=root,
                 text=True,
             )
         )
+    packages = []
+    for member in members:
+        manifest_path = root / member / "Cargo.toml"
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        name = data["package"]["name"]
+        dep_names: set[str] = set()
+        scopes = [data, *data.get("target", {}).values()]
+        for scope in scopes:
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for dep_key, dep_spec in scope.get(section, {}).items():
+                    if isinstance(dep_spec, dict) and "package" in dep_spec:
+                        dep_names.add(dep_spec["package"])
+                    else:
+                        dep_names.add(dep_key)
+        packages.append(
+            {
+                "name": name,
+                "manifest_path": str(manifest_path),
+                "dependencies": [{"name": dep} for dep in sorted(dep_names)],
+            }
+        )
+    return {"packages": packages}
+
+
+def affected_packages(
+    changed_paths: list[str], metadata: dict | None = None, root: Path = ROOT
+) -> set[str]:
+    if metadata is None:
+        metadata = load_workspace_metadata(root)
     packages = {package["name"]: package for package in metadata["packages"]}
     manifest_dirs = {
         Path(package["manifest_path"]).parent.relative_to(root).as_posix(): name
