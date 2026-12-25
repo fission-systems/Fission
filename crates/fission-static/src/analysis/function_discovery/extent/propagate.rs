@@ -2,8 +2,8 @@
 //! functions it calls return. A walk that waits for its dispatches is made again
 //! with them resolved.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use rayon::prelude::*;
 
@@ -59,27 +59,30 @@ pub(in super::super) fn compute_extents(
         return walks;
     }
     // Names the stack and frame registers.
-    let registers = OnceCell::new();
-    let mut dispatches: BTreeMap<u64, FunctionDispatches> = BTreeMap::new();
-    let mut followed: BTreeMap<u64, Walk> = BTreeMap::new();
-    // One function at a time: a lifted function is large, and several at once
-    // would be the peak of the whole analysis. There are few.
-    for start in awaiting {
-        let max_bytes = max_bytes(start);
-        let no_return = verdicts.no_return();
-        let read = nearby_dispatches(cx, start, no_return, max_bytes).or_else(|| {
-            let registers =
-                registers.get_or_init(|| fission_cspec::register_namer_for_binary(cx.binary));
-            let known =
-                resolve_function_dispatches(cx.binary, cx.frontend, registers, start, max_bytes)?;
-            let walk = walk_extent(cx, start, no_return, Some(&known));
-            Some((known, walk))
-        });
-        if let Some((known, walk)) = read {
-            dispatches.insert(start, known);
-            followed.insert(start, walk);
-        }
-    }
+    let registers = OnceLock::new();
+    let no_return = verdicts.no_return();
+    let (dispatches, mut followed): (BTreeMap<u64, FunctionDispatches>, BTreeMap<u64, Walk>) =
+        awaiting
+            .into_par_iter()
+            .filter_map(|start| {
+                let max_bytes = max_bytes(start);
+                let (known, walk) =
+                    nearby_dispatches(cx, start, no_return, max_bytes).or_else(|| {
+                        let registers = registers
+                            .get_or_init(|| fission_cspec::register_namer_for_binary(cx.binary));
+                        let known = resolve_function_dispatches(
+                            cx.binary,
+                            cx.frontend,
+                            registers,
+                            start,
+                            max_bytes,
+                        )?;
+                        let walk = walk_extent(cx, start, no_return, Some(&known));
+                        Some((known, walk))
+                    })?;
+                Some(((start, known), (start, walk)))
+            })
+            .unzip();
     cut_at_calls(&mut followed, &mut verdicts, |start, no_return| {
         walk_extent(cx, start, no_return, dispatches.get(&start))
     });
