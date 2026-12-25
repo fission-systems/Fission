@@ -511,3 +511,60 @@ fn stubbed_call_executes_its_delay_slot_before_reading_arguments() {
         flow.delay_slots
     );
 }
+
+/// A static executable's startup code fills each IFUNC's GOT slot from an
+/// `IRELATIVE` relocation. A call skips startup, so the harness does it.
+#[test]
+fn a_call_reaches_an_ifunc_through_its_irelative_slot() {
+    // 0x1000: jmp qword ptr [rip+0xffa]  -> slot at 0x2000   (PLT entry)
+    // 0x1010: lea rax, [rip+0x9]; ret    -> 0x1020           (resolver)
+    // 0x1020: mov eax, 5; ret                                (chosen function)
+    let mut code = vec![0u8; 0x1008];
+    code[..6].copy_from_slice(&[0xff, 0x25, 0xfa, 0x0f, 0x00, 0x00]);
+    code[0x10..0x18].copy_from_slice(&[0x48, 0x8d, 0x05, 0x09, 0x00, 0x00, 0x00, 0xc3]);
+    code[0x20..0x26].copy_from_slice(&[0xb8, 0x05, 0x00, 0x00, 0x00, 0xc3]);
+    // The slot points back at the PLT entry, as an unfilled one does.
+    code[0x1000..].copy_from_slice(&0x1000u64.to_le_bytes());
+    let section = |name: &str, at: u64, offset: u64, size: u64, executable: bool| {
+        fission_loader::loader::SectionInfo {
+            name: name.into(),
+            virtual_address: at,
+            virtual_size: size,
+            file_offset: offset,
+            file_size: size,
+            is_executable: executable,
+            is_readable: true,
+            is_writable: !executable,
+        }
+    };
+    let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        "static.bin".into(),
+        fission_loader::loader::DataBuffer::Heap(code),
+    )
+    .format("ELF64")
+    .is_64bit(true)
+    .image_base(0x1000)
+    .entry_point(0x1000)
+    .add_section(section(".text", 0x1000, 0, 0x1000, true))
+    .add_section(section(".got.plt", 0x2000, 0x1000, 8, false))
+    .add_relocations([fission_loader::loader::RelocationEntry {
+        address: 0x2000,
+        r_type: 37, // R_X86_64_IRELATIVE
+        size: 8,
+        addend: 0x1010,
+        symbol_name: None,
+        symbol_address: None,
+    }])
+    .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+        "ELF64",
+        0x1000,
+        "x86:LE:64:default",
+        "gcc",
+        "test",
+    ))
+    .build()
+    .expect("build static x86-64 binary");
+    let mut harness = EmulatorHarness::from_binary(binary, Some(256)).expect("harness");
+    let outcome = harness.call(0x1000, &[]).expect("call");
+    assert!(matches!(outcome, CallOutcome::Returned(5)), "{outcome:?}");
+}

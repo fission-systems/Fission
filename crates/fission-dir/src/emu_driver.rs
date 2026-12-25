@@ -1030,6 +1030,8 @@ impl EmulatorHarness {
         // that wants them back says so through `set_host_files`.
         emu.vfs.host_files = fission_emulator::os::vfs::HostFiles::Deny;
 
+        fission_emulator::os::linux::irelative::fill_irelative_slots(&mut emu)?;
+
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
         let baseline_process = ProcessBaseline::capture(&emu);

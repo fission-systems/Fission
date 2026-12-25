@@ -381,6 +381,12 @@ impl Harness {
                 .context("no unmapped address left for the return sentinel")?;
         }
 
+        // A function is entered without the startup code that fills these; a
+        // whole program, or a run to a snapshot point, runs it.
+        if matches!(spec, HarnessSpec::Function { .. }) && opts.snapshot_at.is_none() {
+            fission_emulator::os::linux::irelative::fill_irelative_slots(&mut emu)?;
+        }
+
         let checkpoint = ConcolicPathState::capture(&emu)
             .context("this guest's state cannot be checkpointed")?;
         let base_inst = emu.inst_count;
