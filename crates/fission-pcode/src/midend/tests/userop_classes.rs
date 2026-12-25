@@ -191,6 +191,9 @@ fn passed_arguments(code: &str) -> Vec<&str> {
     let Some((arguments, _)) = call else {
         return Vec::new();
     };
+    if arguments.is_empty() {
+        return Vec::new();
+    }
     arguments
         .split(", ")
         .map(|argument| assigned_value(code, argument))
@@ -275,31 +278,27 @@ fn a_value_loaded_before_an_ordered_user_operation_stays_loaded_before_it() {
     let table = [(9, "DataMemoryBarrier")];
     let loaded = |address: Varnode| load(reg(0x4000, 4), address);
     for (what, address) in [("a parameter", x(4)), ("a global", cst(0x60_1000, 8))] {
-        for (use_, body) in [
-            ("returned", vec![loaded(address.clone()), barrier()]),
-            ("passed", vec![loaded(address.clone()), barrier(), call()]),
-        ] {
-            let code = aarch64(&table, &body);
-            let barrier_line = line_of(&code, "DataMemoryBarrier(");
-            let read = code
-                .lines()
-                .position(|line| !line.starts_with("extern ") && line.contains(" = *"))
-                .or_else(|| {
-                    code.lines()
-                        .position(|line| line.contains(" = ") && line.contains("601000"))
-                });
-            assert!(
-                read.is_some_and(|read| read < barrier_line),
-                "{what}, {use_}:\n{code}"
-            );
-            let after: Vec<&str> = code.lines().skip(barrier_line + 1).collect();
-            assert!(
-                after
-                    .iter()
-                    .all(|line| !line.contains('*') && !line.contains("601000")),
-                "{what}, {use_}: read again after the barrier:\n{code}"
-            );
-        }
+        let body = [loaded(address.clone()), barrier()];
+        let code = aarch64(&table, &body);
+        let barrier_line = line_of(&code, "DataMemoryBarrier(");
+        let read = code
+            .lines()
+            .position(|line| !line.starts_with("extern ") && line.contains(" = *"))
+            .or_else(|| {
+                code.lines()
+                    .position(|line| line.contains(" = ") && line.contains("601000"))
+            });
+        assert!(
+            read.is_some_and(|read| read < barrier_line),
+            "{what}:\n{code}"
+        );
+        let after: Vec<&str> = code.lines().skip(barrier_line + 1).collect();
+        assert!(
+            after
+                .iter()
+                .all(|line| !line.contains('*') && !line.contains("601000")),
+            "{what}: read again after the barrier:\n{code}"
+        );
     }
 }
 
@@ -313,32 +312,29 @@ fn a_global_read_before_an_ordered_user_operation_is_not_read_after_it() {
         space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
         ..uniq(0x900, 8)
     };
-    for (use_, register, tail) in [("returned", RAX, None), ("passed", RDI, Some(call()))] {
-        let mut body = vec![
-            copy(temporary.clone(), 0),
-            (
-                PcodeOpcode::Copy,
-                Some(reg(register, 8)),
-                vec![uniq(0x60_1000, 8)],
-            ),
-            userop(9, None, vec![]),
-        ];
-        body.extend(tail);
-        let code = x86_64(&[(9, "LOCK")], &body);
-        let lock = line_of(&code, "LOCK(");
-        assert!(
-            code.lines()
-                .take(lock)
-                .any(|line| line.contains(" = ") && line.contains("601000")),
-            "{use_}:\n{code}"
-        );
-        assert!(
-            code.lines()
-                .skip(lock + 1)
-                .all(|line| !line.contains("601000")),
-            "{use_}: read again after the operation:\n{code}"
-        );
-    }
+    let body = [
+        copy(temporary.clone(), 0),
+        (
+            PcodeOpcode::Copy,
+            Some(reg(RAX, 8)),
+            vec![uniq(0x60_1000, 8)],
+        ),
+        userop(9, None, vec![]),
+    ];
+    let code = x86_64(&[(9, "LOCK")], &body);
+    let lock = line_of(&code, "LOCK(");
+    assert!(
+        code.lines()
+            .take(lock)
+            .any(|line| line.contains(" = ") && line.contains("601000")),
+        "{code}"
+    );
+    assert!(
+        code.lines()
+            .skip(lock + 1)
+            .all(|line| !line.contains("601000")),
+        "read again after the operation:\n{code}"
+    );
 }
 
 /// What was stored to a global before an ordered operation is not forwarded
@@ -818,23 +814,6 @@ fn store32(address: Varnode, value: Varnode) -> Op {
     (PcodeOpcode::Store, None, vec![cst(3, 4), address, value])
 }
 
-/// `sub esp, k`.
-fn sub_esp(k: i64) -> Op {
-    (
-        PcodeOpcode::IntSub,
-        Some(reg(ESP, 4)),
-        vec![reg(ESP, 4), cst(k, 4)],
-    )
-}
-
-/// `push value` at `address`.
-fn push32(address: u64, value: Varnode) -> [(u64, Op); 2] {
-    [
-        (address, sub_esp(4)),
-        (address, store32(reg(ESP, 4), value)),
-    ]
-}
-
 /// `call` at `address`: the return address stored, then the transfer.
 fn call32(address: u64) -> [(u64, Op); 2] {
     [
@@ -871,20 +850,6 @@ fn fence32(address: u64) -> [(u64, Op); 5] {
         (address, store32(reg(ESP, 4), uniq(0x204, 4))),
         (address, userop(2, None, vec![])),
     ]
-}
-
-/// `__sync_synchronize(); ext2(17, 34);` as `gcc -m32 -O1` lays it out:
-/// `lock or [esp], 0; sub esp, 8; push 34; push 17; call`.
-#[test]
-fn a_locked_stack_word_is_not_an_x86_32_argument_of_the_call_after_it() {
-    let mut body = fence32(0x40_1000).to_vec();
-    body.push((0x40_1005, sub_esp(8)));
-    body.extend(push32(0x40_1008, cst(34, 4)));
-    body.extend(push32(0x40_100a, cst(17, 4)));
-    body.extend(call32(0x40_100c));
-    body.push(ret32(0x40_1011));
-    let code = x86_32(&body);
-    assert_eq!(passed_arguments(&code), ["17", "34"], "{code}");
 }
 
 /// `lock or [esp], 0; call`: the fence's own store is at the slot a first

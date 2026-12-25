@@ -60,9 +60,11 @@ A user operation is classed per (processor family, name), from its spec uses:
   Ordered: writes only its declared output and reads only its inputs; no flag
            or stack-pointer write; never transfers or exits control; may read
            or write memory, or order accesses.
-Both stay CALLOTHER. Only sites that treat a call as clobbering registers or
-ending an argument/return scan skip a classed one; the checks for a possible
-global write count an Ordered one. Every other name is a call.
+Both stay CALLOTHER. Only sites that end the scan for a returned value, or
+take a call for something that destroys a register value, skip a classed one;
+the checks for a possible global write count an Ordered one. What a call is
+passed is recovered as before: every CALLOTHER ends those scans. Every other
+name is a call.
 ```
 
 A Value operation's p-code inputs do not always determine its value. The
@@ -113,8 +115,9 @@ pass) and AArch64 `AT_*` (address translation writes `PAR_EL1`).
 
 ## 4. Risk And Ownership Check
 
-- Existing passes that own it: builder call and return recovery
-  (`PreviewBuilder::clobbers_call_registers`, `leaves_straight_line`).
+- Existing passes that own it: builder return recovery
+  (`PreviewBuilder::clobbers_call_registers`); the argument scans keep their
+  own reading (`ends_argument_reach`, and a stop at any control-flow op).
 - Shared substrate: `fission_pcode_ir::UseropClass` and
   `clobbers_call_registers`, carried as `NirRenderOptions::userop_classes`.
 - New dependency: `fission-midend-core` -> `fission-pcode-ir` (the leaf), for
@@ -143,10 +146,10 @@ Result on the probes (same objects, CLI built with this change):
 |---|---|---|
 | x86 `ret_crc` (C) | `void`; `*p * 3` lost | `v1 = *a1 * 3; *a2 = crc32(*a2, 5); return v1;` |
 | x86 asm `lock inc`, `xchg`, `crc32`, `pshufb` after the sum | `void` | `return a1 + a2;` |
-| x86 asm arguments, `lock inc` / `pshufb`, `call` | `sink()` | `sink(5, 7)` |
+| x86 asm arguments, `lock inc` / `pshufb`, `call` | `sink()` | `sink()` (unchanged) |
 | AArch64 `ret_prfm`, `ret_tbl` (C) | `void` | `return a2 + 2;`, `return a1 + a2;` |
-| AArch64 asm `dmb`, `prfm`, `yield`, `ldaxr`/`stlxr` after the sum | `void` | `return a1 + a2;` (the sum is computed before the loop) |
-| AArch64 asm arguments, `dmb`, `bl` | `sink()` | `sink(5, 7)` |
+| AArch64 asm `dmb`, `prfm`, `tbl` after the sum | `void` | `return a1 + a2;` |
+| AArch64 asm arguments, `dmb`, `bl` | `sink()` | `sink()` (unchanged) |
 
 Every other line of these four objects' output is unchanged, apart from the
 temporaries and types that follow from the recovered values.
@@ -169,38 +172,57 @@ source on `main` and not with the change:
 
 Improving those loops is a change to emission, not to the classes.
 
+### Argument recovery, tried and withdrawn
+
+An earlier form also read a call's arguments past a classed operation. A
+differential over calls, which counts the arguments of every printed call,
+found functions right on `main` and not with that form:
+
+- 32-bit x86: the `[esp]` that `lock or [esp], 0` rewrites (GCC's memory
+  fence) was passed as an argument, or in place of one.
+- x86-64: a `push` that only aligns the stack became a ninth argument.
+- AArch64: the argument registers are where the function computes, so a call
+  that takes nothing was passed a value computed before a barrier.
+
+The register, stack, reaching-definition and stack-address scans, and a
+callee's register write set, therefore read every `CALLOTHER` as before.
+
 ### Execution differential
 
 Each function is built by gcc and clang for x86-64 and AArch64, decompiled by
-`main` at b52eb30a0 and by this change merged with it, and the printed C is
+`main` at 1f242b6eb and by this change merged with it, and the printed C is
 compiled with stubs and run against the original object code on 600 random
-inputs. -O1, -O2 and -Os (plus -O3 for the last two rows).
+inputs. -O1, -O2 and -Os (plus -O3 for the flush sets).
 
 | Set | Instances | `main` right | This change right | Right on `main`, not here |
 |---|---|---|---|---|
 | 64-bit parameter, upper half read, `crc32` and plain, loop and straight line | 864 | 437 | 437 | 0 |
 | Fence, prefetch, flush, pause and locked update around values and calls | 660 | 213 | 283 | 0 |
 | 70 `crc32` loop shapes | 840 | 567 | 570 | 0 |
-| The same with plain arithmetic | 840 | 618 | 622 | 0 |
+| The same with plain arithmetic, first 36 shapes | 432 | 323 | 323 | 0 |
 | 12 `clflush`/barrier accumulators | 192 | 93 | 130 | 0 |
 | The same without the operation | 192 | 145 | 145 | 0 |
 
-The output of the first set and of the last is the same text on both.
+Calls around user operations: C functions that call 0 to 9 arguments around
+atomics, fences, prefetches and (per ISA) `mfence`, `rdtsc`, `crc32`, `yield`,
+`dsb`, built by gcc and clang for x86-64, 32-bit x86 (PIC and not, with a
+frame pointer) and AArch64 (LL/SC and LSE) at -O1, -O2 and -Os. The printed C
+is linked with the callees and run on 600 random inputs, and every printed
+call must have its callee's argument count.
 
-The same sets built for 32-bit x86 by clang (-O1, -O2, -Os): 873 instances, 428
-right on `main`, 511 right with this change, none right on `main` and not here.
+| Set | Instances | `main` right | This change right | Right on `main`, not here |
+|---|---|---|---|---|
+| Calls after a classed operation | 1152 | 807 | 810 | 0 |
+| The same, with the parameters also stored first | 1152 | 880 | 884 | 0 |
+| The same, with the parameters stored after the call | 1152 | 917 | 922 | 0 |
+| Callees that perform a classed operation | 266 | 164 | 164 | 0 |
 
 Still wrong, by design or outside this change:
 
+- A call after a classed operation loses the arguments staged before it, as on
+  `main`.
 - Loops around a classed operation go to the legacy path as on `main`, with its
   defects (a lane read from an unassigned local among them).
-- Three AArch64 gcc `clflush` walks that were already wrong no longer compile:
-  a register local is printed under a parameter's name, which `main` does to
-  other functions too.
-- A pointer walk whose end pointer prints as `int *` subtracts a byte count
-  from it (`v3 -= v2`). `main` prints this for the walk without any user
-  operation; a `clflush` accumulator now reaches it because its sum is no
-  longer lost.
 - Upper-half bits moved into a call's argument register are not width evidence
   (`g(a >> 32)` prints with a 32-bit `a`), as on `main`.
 - AArch64 `ret_umin` (C) stays `void`, and `uqsub` keeps the assembly probe
@@ -208,8 +230,6 @@ Still wrong, by design or outside this change:
   `NEON_uqsub` (sets `FPSR.QC`) are in neither class.
 - XMM and vector parameters that are only read by a user operation are not
   recovered (`val_pshufb` prints uninitialised locals), as before.
-- The `arg_pshufb` probe prints a store through `rdx` as `sink = ...`, as
-  before.
 
 One type defect found on the way stays fixed here: a byte pointer with `+`
 already written on it was retyped to `int *` by a later four-byte access, and
