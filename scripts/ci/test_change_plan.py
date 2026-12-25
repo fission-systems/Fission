@@ -119,6 +119,8 @@ class ChangePlanTests(unittest.TestCase):
         for path, job in (
             ("crates/fission-debug-native/tests/compatibility/macos_live.rs", "run_platform_debugger"),
             ("crates/fission-debug-native/src/linux/debugger.rs", "run_platform_debugger"),
+            # The live suite debugs through this runner on Windows (ADR 0041).
+            ("crates/fission-provider/src/session.rs", "run_platform_debugger"),
             ("crates/fission-solver/tests/differential.rs", "run_solver_diff"),
             ("crates/fission-emulator/tests/native_differential/main.rs", "run_native_diff"),
             ("crates/fission-sleigh/tests/integration/decode_differential/mod.rs", "run_decode_diff"),
@@ -315,6 +317,14 @@ class ChangePlanTests(unittest.TestCase):
         # Two green PRs broke main's build; the next push changed only docs.
         self.assertTrue(plan(["docs/CLI.md"], "push")[1]["run_lint"])
         self.assertFalse(plan(["docs/CLI.md"], "pull_request")[1]["run_lint"])
+
+    def test_the_feature_check_runs_when_only_its_script_changes(self):
+        lint = ".github/workflows/reusable-lint-format.yml"
+        script = "scripts/check/feature_unification.py"
+        self.assertIn(f"run: python3 {script}\n", (ROOT / lint).read_text())
+        for event in ("pull_request", "merge_group"):
+            self.assertTrue(plan([script], event)[1]["run_lint"])
+            self.assertFalse(plan(["scripts/check/doc_drift.py"], event)[1]["run_lint"])
 
     def test_docs_do_not_select_runtime_jobs(self):
         for path in ("docs/CLI.md", "mkdocs.yml"):

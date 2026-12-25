@@ -10,13 +10,16 @@
 
 #![forbid(unsafe_code)]
 
+// Feature unification only (ADR 0042).
+use fission_workspace_hack as _;
+
 mod error;
 mod framing;
 mod manifest;
 mod provenance;
 mod session;
 
-pub use error::{ErrorClass, ProviderError};
+pub use error::{ErrorClass, ProviderError, printable};
 pub use manifest::{Exec, Filesystem, Manifest, ManifestLimits, ManifestNamespace, Permissions};
 pub use provenance::{Confinement, Provenance};
-pub use session::{CallError, LaunchOptions, Session, Timeouts};
+pub use session::{CallError, LaunchOptions, MAX_QUEUED_NOTIFICATIONS, Session, Timeouts};

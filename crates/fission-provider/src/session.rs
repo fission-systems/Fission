@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,10 +14,11 @@ use fission_plugin_protocol::{
     DEFAULT_MAX_FRAME_BYTES, Error, HelloParams, HelloV1Result, Limits, MAX_FRAME_BYTES_CEILING,
     NamespaceInfo, NamespaceRef, Notification, Outcome, Peer, Response, VERSION_V1, codes,
 };
+use fission_util::process_tree::ProcessTree;
 use fission_util::tempdir::{TempDir, tempdir};
 use serde_json::{Value, json};
 
-use crate::error::{ErrorClass, ProviderError};
+use crate::error::{ErrorClass, ProviderError, printable};
 use crate::framing::{Incoming, read_frames};
 use crate::manifest::Manifest;
 use crate::provenance::{Confinement, Provenance};
@@ -25,6 +26,15 @@ use crate::provenance::{Confinement, Provenance};
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 const NOTIFICATIONS_PER_SECOND: u32 = 1000;
+/// The most notifications a session keeps for a caller that reads none.
+pub const MAX_QUEUED_NOTIFICATIONS: usize = 1024;
+/// The most bytes of them, except that one notification always fits.
+const MAX_QUEUED_BYTES: usize = 4 << 20;
+/// Messages the reader thread holds for the session.
+const RECEIVE_QUEUE: usize = 64;
+/// Frames waiting for the provider to read its input. Fission has one request
+/// in flight; the rest are refusals of the provider's own.
+const SEND_QUEUE: usize = 1024;
 const STDERR_RING_BYTES: usize = 64 * 1024;
 const STDERR_SHOWN_BYTES: usize = 4 * 1024;
 
@@ -76,7 +86,12 @@ pub enum CallError {
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Remote(error) => write!(f, "{}: {}", error.code, error.message),
+            Self::Remote(error) => write!(
+                f,
+                "{}: {}",
+                printable(&error.code),
+                printable(&error.message)
+            ),
             Self::Broken(error) => error.fmt(f),
         }
     }
@@ -92,7 +107,7 @@ enum Wait {
 
 /// The provider process, run as its manifest says: only the environment
 /// variables it lists, in its scratch directory, with piped streams.
-fn spawn(manifest: &Manifest, cache: &Path, scratch: &Path) -> std::io::Result<Child> {
+fn spawn(manifest: &Manifest, cache: &Path, scratch: &Path) -> std::io::Result<ProcessTree> {
     let mut command = Command::new(&manifest.exec.path);
     command.args(&manifest.exec.args).env_clear();
     for name in &manifest.permissions.env {
@@ -107,25 +122,27 @@ fn spawn(manifest: &Manifest, cache: &Path, scratch: &Path) -> std::io::Result<C
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    own_process_group(&mut command);
-    command.spawn()
+    // Ctrl+C at the terminal must reach Fission only: the provider learns of it
+    // from the end of its input, and can release the target first.
+    ProcessTree::spawn(&mut command)
 }
 
 /// The threads that move bytes between Fission and the provider.
 struct Pipes {
-    input: Sender<Vec<u8>>,
+    input: SyncSender<Vec<u8>>,
     output: Receiver<Incoming>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
     stderr_done: Arc<AtomicBool>,
 }
 
 impl Pipes {
-    fn attach(child: &mut Child, max_receive: usize, budget: u64) -> Self {
-        let (input, frames) = mpsc::channel::<Vec<u8>>();
-        let (sender, output) = mpsc::sync_channel(64);
+    fn attach(child: &mut ProcessTree, max_receive: usize, budget: u64) -> Self {
+        let (input, frames) = mpsc::sync_channel::<Vec<u8>>(SEND_QUEUE);
+        let (sender, output) = mpsc::sync_channel(RECEIVE_QUEUE);
+        let (stdin, stdout, stderr_pipe) = child.take_pipes();
         let stderr = Arc::new(Mutex::new(VecDeque::new()));
         let stderr_done = Arc::new(AtomicBool::new(false));
-        if let Some(mut stdin) = child.stdin.take() {
+        if let Some(mut stdin) = stdin {
             std::thread::spawn(move || {
                 for frame in frames {
                     if stdin
@@ -138,12 +155,12 @@ impl Pipes {
                 }
             });
         }
-        if let Some(stdout) = child.stdout.take() {
+        if let Some(stdout) = stdout {
             std::thread::spawn(move || {
                 read_frames(BufReader::new(stdout), max_receive, budget, &sender);
             });
         }
-        if let Some(pipe) = child.stderr.take() {
+        if let Some(pipe) = stderr_pipe {
             let (ring, done) = (Arc::clone(&stderr), Arc::clone(&stderr_done));
             std::thread::spawn(move || keep_tail(pipe, &ring, &done));
         }
@@ -173,13 +190,13 @@ fn request_timeout(manifest: &Manifest, options: &LaunchOptions) -> Duration {
         .min(MAX_REQUEST_TIMEOUT)
 }
 
-/// A provider that has answered `hello`. Dropping it kills the process;
-/// [`Session::shutdown`] first lets it release what it holds.
+/// A provider that has answered `hello`. Dropping it kills the process and
+/// what it started; [`Session::shutdown`] first lets it release what it holds.
 pub struct Session {
     provider: String,
-    child: Child,
+    child: ProcessTree,
     /// Frames for the writer thread; `None` once the input is closed.
-    input: Option<Sender<Vec<u8>>>,
+    input: Option<SyncSender<Vec<u8>>>,
     output: Receiver<Incoming>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
     stderr_done: Arc<AtomicBool>,
@@ -190,10 +207,14 @@ pub struct Session {
     /// The largest frame the provider accepts.
     max_send: usize,
     namespaces: Vec<NamespaceInfo>,
-    notifications: VecDeque<Notification>,
+    /// Notifications nobody has taken yet, with the size of their frames.
+    notifications: VecDeque<(Notification, usize)>,
+    queued_bytes: usize,
     /// Start and size of the current one-second notification window.
     window: (Instant, u32),
     dead: bool,
+    /// Why the process was stopped, repeated to every later call.
+    first_failure: Option<ProviderError>,
     shut_down: bool,
     provenance: Provenance,
     _scratch: TempDir,
@@ -235,8 +256,10 @@ impl Session {
             max_send: DEFAULT_MAX_FRAME_BYTES as usize,
             namespaces: Vec::new(),
             notifications: VecDeque::new(),
+            queued_bytes: 0,
             window: (Instant::now(), 0),
             dead: false,
+            first_failure: None,
             shut_down: false,
             provenance: Provenance {
                 provider: id,
@@ -291,8 +314,10 @@ impl Session {
             )
         })?;
         let deadline = Instant::now() + options.timeouts.handshake;
-        let id = self.send_request("hello", params);
-        let outcome = match self.wait(id, deadline) {
+        let answer = self
+            .send_request("hello", params)
+            .and_then(|id| self.wait(id, deadline));
+        let outcome = match answer {
             Ok(outcome) => outcome,
             Err(Wait::Deadline) => {
                 return Err(self.unusable(
@@ -352,6 +377,11 @@ impl Session {
         Ok(())
     }
 
+    /// The provider's id, as its manifest names it.
+    pub fn id(&self) -> &str {
+        &self.provider
+    }
+
     /// The namespace as `hello` described it.
     pub fn namespace(&self, name: &str, version: u32) -> Option<&NamespaceInfo> {
         fission_plugin_protocol::find_namespace(&self.namespaces, name, version)
@@ -379,7 +409,7 @@ impl Session {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.send(frame);
+        self.send(frame).map_err(CallError::Broken)?;
         match self.wait(id, Instant::now() + self.request_timeout) {
             Ok(Outcome::Ok { result }) => Ok(result),
             Ok(Outcome::Err { error }) => Err(CallError::Remote(error.normalized())),
@@ -394,7 +424,8 @@ impl Session {
         let waited = self.request_timeout;
         self.send(line(&json!({
             "version": VERSION_V1, "method": "$/cancel", "params": {"id": id},
-        })));
+        })))
+        .map_err(CallError::Broken)?;
         let message = format!("`{method}` took longer than {waited:?}");
         match self.wait(id, Instant::now() + self.cancel_grace) {
             // A callee that cannot cancel finishes, and its result counts.
@@ -413,20 +444,36 @@ impl Session {
         }
     }
 
-    /// The next notification, waiting up to `timeout` for one.
+    /// A notification read before the last response, without reading more.
+    pub fn queued_notification(&mut self) -> Option<Notification> {
+        let (notification, bytes) = self.notifications.pop_front()?;
+        self.queued_bytes -= bytes;
+        Some(notification)
+    }
+
+    /// The next notification, waiting up to `timeout` for one. What the
+    /// provider had already sent by then is still read, so that a zero timeout
+    /// finds it, but no more than that.
     pub fn next_notification(
         &mut self,
         timeout: Duration,
     ) -> Result<Option<Notification>, ProviderError> {
         let deadline = Instant::now() + timeout;
+        let mut late = 0;
         loop {
-            if let Some(notification) = self.notifications.pop_front() {
+            if let Some(notification) = self.queued_notification() {
                 return Ok(Some(notification));
             }
             if self.dead || self.shut_down {
                 return Err(self.gone());
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                if late == RECEIVE_QUEUE {
+                    return Ok(None);
+                }
+                late += 1;
+            }
             match self.receive(remaining) {
                 Ok(None) => {}
                 Ok(Some(response)) => {
@@ -451,14 +498,18 @@ impl Session {
         if self.dead {
             return Err(CallError::Broken(self.gone()));
         }
-        let id = self.send_request("$/shutdown", json!({}));
-        let answer = self.wait(id, Instant::now() + self.shutdown_grace);
+        let deadline = Instant::now() + self.shutdown_grace;
+        let answer = self
+            .send_request("$/shutdown", json!({}))
+            .and_then(|id| self.wait(id, deadline));
         self.input = None;
         let exit_by = Instant::now() + self.shutdown_grace;
-        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < exit_by {
+        while !self.child.has_exited() && Instant::now() < exit_by {
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.reap();
+        // Nothing, once it has exited by itself: a process it left running may
+        // be a target it launched and released.
+        self.child.kill();
         match answer {
             Ok(Outcome::Ok { .. }) => Ok(()),
             Ok(Outcome::Err { error }) => Err(CallError::Remote(error.normalized())),
@@ -481,18 +532,24 @@ impl Session {
 
     /// Send a request without checking the provider's frame limit: `hello`
     /// precedes it, and `$/shutdown` is tiny.
-    fn send_request(&mut self, method: &str, params: Value) -> u64 {
+    fn send_request(&mut self, method: &str, params: Value) -> Result<u64, Wait> {
         let id = self.next_id;
         let frame = self.request_frame(method, params);
         self.next_id += 1;
-        self.send(frame);
-        id
+        self.send(frame).map_err(Wait::Broken)?;
+        Ok(id)
     }
 
-    /// A send that fails shows as the end of the provider's output.
-    fn send(&mut self, frame: Vec<u8>) {
-        if let Some(input) = &self.input {
-            let _ = input.send(frame);
+    /// Hand a frame to the writer thread. An input that is closed shows as the
+    /// end of the provider's output; one that is not being read ends the
+    /// session here.
+    fn send(&mut self, frame: Vec<u8>) -> Result<(), ProviderError> {
+        let sent = self.input.as_ref().map(|input| input.try_send(frame));
+        match sent {
+            Some(Err(TrySendError::Full(_))) => {
+                Err(self.kill(codes::RESOURCE_EXHAUSTED, "does not read its input"))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -558,16 +615,22 @@ impl Session {
         }
         if value.get("method").is_some() {
             if let Some(id) = value.get("id") {
+                // Echoed below: a number keeps the refusal small.
+                let Some(id) = id.as_u64() else {
+                    return Err(violation(self));
+                };
                 self.send(line(&json!({
                     "version": VERSION_V1,
                     "id": id,
                     "error": {"code": codes::UNSUPPORTED, "message": "Fission offers no namespace"},
-                })));
+                })))
+                .map_err(Wait::Broken)?;
                 return Ok(None);
             }
             return match serde_json::from_value(value) {
                 Ok(notification) => {
-                    self.queue(notification);
+                    self.queue(notification, frame.len())
+                        .map_err(Wait::Broken)?;
                     Ok(None)
                 }
                 Err(_) => Err(violation(self)),
@@ -582,17 +645,41 @@ impl Session {
         }
     }
 
-    fn queue(&mut self, notification: Notification) {
+    /// Keep a notification for the caller, within the rate and the bounds. A
+    /// stop changes what the host believes about the target, so it is never
+    /// dropped: it takes the place of others, and a provider that fills the
+    /// queue with stops is stopped itself.
+    fn queue(&mut self, notification: Notification, bytes: usize) -> Result<(), ProviderError> {
+        let is_stop = |notification: &Notification| notification.method == "debug.stopped";
         if self.window.0.elapsed() >= Duration::from_secs(1) {
             self.window = (Instant::now(), 0);
         }
         self.window.1 = self.window.1.saturating_add(1);
-        // A stop changes what the host believes about the target: never drop it.
-        if self.window.1 > NOTIFICATIONS_PER_SECOND && notification.method != "debug.stopped" {
+        let stop = is_stop(&notification);
+        if !stop && (self.window.1 > NOTIFICATIONS_PER_SECOND || self.queue_is_full(bytes)) {
             self.provenance.notifications_dropped += 1;
-        } else {
-            self.notifications.push_back(notification);
+            return Ok(());
         }
+        while self.queue_is_full(bytes) {
+            let other = self.notifications.iter().position(|(n, _)| !is_stop(n));
+            let Some((_, freed)) = other.and_then(|at| self.notifications.remove(at)) else {
+                return Err(self.kill(
+                    codes::RESOURCE_EXHAUSTED,
+                    "sent more unread stops than Fission keeps",
+                ));
+            };
+            self.queued_bytes -= freed;
+            self.provenance.notifications_dropped += 1;
+        }
+        self.queued_bytes += bytes;
+        self.notifications.push_back((notification, bytes));
+        Ok(())
+    }
+
+    /// Whether `bytes` more would pass a bound.
+    fn queue_is_full(&self, bytes: usize) -> bool {
+        self.notifications.len() >= MAX_QUEUED_NOTIFICATIONS
+            || (!self.notifications.is_empty() && self.queued_bytes + bytes > MAX_QUEUED_BYTES)
     }
 
     fn failure(&self, code: &str, message: impl Into<String>) -> ProviderError {
@@ -605,8 +692,16 @@ impl Session {
         }
     }
 
+    /// Later calls fail with `transport` (RFC 0001 section 6.4), and still
+    /// say why the provider was stopped: the call that saw it may have been a
+    /// poll whose error nobody kept.
     fn gone(&self) -> ProviderError {
-        self.failure(codes::TRANSPORT, "the provider is no longer running")
+        let mut error = self.failure(codes::TRANSPORT, "the provider is no longer running");
+        if let Some(first) = &self.first_failure {
+            error.message = format!("{}: {}", error.message, first.message);
+            error.stderr_tail.clone_from(&first.stderr_tail);
+        }
+        error
     }
 
     /// A handshake that cannot be accepted: stop the process.
@@ -616,19 +711,22 @@ impl Session {
         error
     }
 
-    /// Stop the process and describe why, with the end of its stderr.
+    /// Stop the process and what it started, and describe why, with the end of
+    /// its stderr.
     fn kill(&mut self, code: &str, message: impl Into<String>) -> ProviderError {
         self.dead = true;
         self.input = None;
-        self.reap();
-        // The pipe closes with the process, unless something it started holds
-        // it; do not wait long for that.
+        self.child.kill();
+        // The pipe closes with the process, unless something out of reach
+        // holds it; do not wait long for that.
         let until = Instant::now() + Duration::from_millis(500);
         while !self.stderr_done.load(Ordering::Acquire) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
         let error = self.failure(code, message);
-        self.with_stderr(error)
+        let error = self.with_stderr(error);
+        self.first_failure.get_or_insert_with(|| error.clone());
+        error
     }
 
     /// `error` with the last of what the provider wrote to stderr.
@@ -640,19 +738,12 @@ impl Session {
         }
         error
     }
-
-    fn reap(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.input = None;
-        self.reap();
+        self.child.kill();
     }
 }
 
@@ -681,20 +772,74 @@ fn keep_tail(mut pipe: impl Read, ring: &Mutex<VecDeque<u8>>, done: &AtomicBool)
     done.store(true, Ordering::Release);
 }
 
-/// Ctrl+C at the terminal must reach Fission only: the provider learns of it
-/// from the end of its input, and can release the target first.
-#[cfg(unix)]
-fn own_process_group(command: &mut Command) {
-    use std::os::unix::process::CommandExt as _;
-    command.process_group(0);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[cfg(windows)]
-fn own_process_group(command: &mut Command) {
-    use std::os::windows::process::CommandExt as _;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.creation_flags(CREATE_NEW_PROCESS_GROUP);
-}
+    /// A session whose provider had already sent `frames`: the threads are left
+    /// out, so what is read of them does not depend on timing.
+    fn session_with(frames: &[Vec<u8>]) -> (Session, Receiver<Vec<u8>>) {
+        let mut command = Command::new(std::env::current_exe().expect("this test"));
+        command
+            .arg("--list")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (sender, output) = mpsc::sync_channel(frames.len());
+        for frame in frames {
+            sender
+                .send(Incoming::Frame(frame.clone()))
+                .expect("room for every frame");
+        }
+        let (input, sent) = mpsc::sync_channel(SEND_QUEUE);
+        let session = Session {
+            provider: "test".to_string(),
+            child: ProcessTree::spawn(&mut command).expect("spawn"),
+            input: Some(input),
+            output,
+            stderr: Arc::default(),
+            stderr_done: Arc::new(AtomicBool::new(true)),
+            next_id: 0,
+            request_timeout: Duration::ZERO,
+            cancel_grace: Duration::ZERO,
+            shutdown_grace: Duration::ZERO,
+            max_send: DEFAULT_MAX_FRAME_BYTES as usize,
+            namespaces: Vec::new(),
+            notifications: VecDeque::new(),
+            queued_bytes: 0,
+            window: (Instant::now(), 0),
+            dead: false,
+            first_failure: None,
+            shut_down: false,
+            provenance: Provenance {
+                provider: "test".to_string(),
+                version: String::new(),
+                sha256: String::new(),
+                pinned: false,
+                confinement: Confinement::without_launcher(),
+                notifications_dropped: 0,
+            },
+            _scratch: tempdir().expect("scratch"),
+        };
+        (session, sent)
+    }
 
-#[cfg(not(any(unix, windows)))]
-fn own_process_group(_command: &mut Command) {}
+    #[test]
+    fn a_wait_for_a_notification_ends_while_the_provider_goes_on() {
+        let ask = br#"{"version":1,"id":7,"method":"analysis.info","params":{}}"#;
+        let (mut session, _sent) = session_with(&vec![ask.to_vec(); 3 * RECEIVE_QUEUE]);
+        let notification = session.next_notification(Duration::ZERO).expect("alive");
+        assert!(notification.is_none());
+        let unread = session.output.try_iter().count();
+        assert_eq!(unread, 2 * RECEIVE_QUEUE, "it read on past its deadline");
+    }
+
+    #[test]
+    fn a_zero_wait_finds_a_stop_behind_other_messages() {
+        let ask = br#"{"version":1,"id":7,"method":"analysis.info","params":{}}"#;
+        let stop = br#"{"version":1,"method":"debug.stopped","params":{"reason":"step"}}"#;
+        let (mut session, _sent) = session_with(&[ask.to_vec(), ask.to_vec(), stop.to_vec()]);
+        let notification = session.next_notification(Duration::ZERO).expect("alive");
+        assert_eq!(notification.expect("the stop").method, "debug.stopped");
+    }
+}

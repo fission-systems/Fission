@@ -296,3 +296,18 @@ args = ["x86"]
 id = "x86_inc_reg_opcode"
 form = "in-out"
 args = ["x86/lockable.sinc"]
+
+[[patch]]
+id = "aarch64_neon_operands"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_neon_sat_abs_int_to_fp"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64instructions.sinc"]
+
+[[patch]]
+id = "aarch64_userop_dest_zero_extend"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64sve.sinc", "AARCH64/AARCH64base.sinc"]

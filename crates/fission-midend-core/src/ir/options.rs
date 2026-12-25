@@ -851,6 +851,59 @@ pub struct NirStructTypeHint {
 }
 
 impl NirRenderOptions {
+    /// The calling convention `binary`'s SLEIGH language, and then its format,
+    /// name.
+    pub fn calling_convention_of(binary: &LoadedBinary) -> CallingConvention {
+        let fmt_upper = binary.format.to_ascii_uppercase();
+        let sleigh_language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
+        let lang_upper = sleigh_language.to_ascii_uppercase();
+        if lang_upper.starts_with("AARCH64:") {
+            CallingConvention::AArch64
+        } else if lang_upper.starts_with("ARM:") {
+            CallingConvention::Arm32
+        } else if lang_upper.starts_with("POWERPC:") {
+            if binary.is_64bit {
+                CallingConvention::PowerPc64
+            } else {
+                CallingConvention::PowerPc32
+            }
+        } else if lang_upper.starts_with("LOONGARCH:") {
+            if binary.is_64bit {
+                CallingConvention::LoongArch64
+            } else {
+                CallingConvention::LoongArch32
+            }
+        } else if lang_upper.starts_with("MIPS:") {
+            if binary.is_64bit {
+                CallingConvention::Mips64
+            } else {
+                CallingConvention::Mips32
+            }
+        } else if lang_upper.starts_with("RISCV:") {
+            if binary.is_64bit {
+                CallingConvention::RiscV64
+            } else {
+                CallingConvention::RiscV32
+            }
+        } else if lang_upper.starts_with("X86:") {
+            if binary.is_64bit {
+                if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
+                    CallingConvention::SystemVAmd64
+                } else {
+                    CallingConvention::WindowsX64
+                }
+            } else {
+                CallingConvention::X86_32
+            }
+        } else {
+            // Non-x86 architectures without a dedicated CallingConvention arm
+            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
+            // imported processors, ...) rely on their own `.cspec` and `.sla`
+            // instead of silently inheriting an x86-64 ABI table.
+            CallingConvention::Generic
+        }
+    }
+
     pub fn from_loaded_binary(binary: &LoadedBinary) -> Self {
         let inner = binary.inner();
         let sections = inner
@@ -963,54 +1016,7 @@ impl NirRenderOptions {
         let compiler_spec_id =
             load_spec.map(|spec| spec.pair.compiler_spec_id.as_str().to_string());
 
-        let fmt_upper = binary.format.to_ascii_uppercase();
-        let sleigh_language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
-        let lang_upper = sleigh_language.to_ascii_uppercase();
-        let calling_convention = if lang_upper.starts_with("AARCH64:") {
-            CallingConvention::AArch64
-        } else if lang_upper.starts_with("ARM:") {
-            CallingConvention::Arm32
-        } else if lang_upper.starts_with("POWERPC:") {
-            if binary.is_64bit {
-                CallingConvention::PowerPc64
-            } else {
-                CallingConvention::PowerPc32
-            }
-        } else if lang_upper.starts_with("LOONGARCH:") {
-            if binary.is_64bit {
-                CallingConvention::LoongArch64
-            } else {
-                CallingConvention::LoongArch32
-            }
-        } else if lang_upper.starts_with("MIPS:") {
-            if binary.is_64bit {
-                CallingConvention::Mips64
-            } else {
-                CallingConvention::Mips32
-            }
-        } else if lang_upper.starts_with("RISCV:") {
-            if binary.is_64bit {
-                CallingConvention::RiscV64
-            } else {
-                CallingConvention::RiscV32
-            }
-        } else if lang_upper.starts_with("X86:") {
-            if binary.is_64bit {
-                if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
-                    CallingConvention::SystemVAmd64
-                } else {
-                    CallingConvention::WindowsX64
-                }
-            } else {
-                CallingConvention::X86_32
-            }
-        } else {
-            // Non-x86 architectures without a dedicated CallingConvention arm
-            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
-            // imported processors, ...) rely on their own `.cspec` and `.sla`
-            // instead of silently inheriting an x86-64 ABI table.
-            CallingConvention::Generic
-        };
+        let calling_convention = Self::calling_convention_of(binary);
 
         let pointer_size = if binary.is_64bit {
             8
