@@ -114,8 +114,13 @@ impl LineTrace<'_> {
                 return;
             }
             match expr {
-                HirExpr::Call { target, .. }
-                    if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT => {}
+                HirExpr::Call { target, args, .. }
+                    if fission_midend_core::labels::value_marker_surface(target).is_some() =>
+                {
+                    for arg in args {
+                        collect(arg, sites, depth + 1);
+                    }
+                }
                 HirExpr::Call { origin, args, .. } => {
                     sites.push(*origin);
                     for arg in args {
