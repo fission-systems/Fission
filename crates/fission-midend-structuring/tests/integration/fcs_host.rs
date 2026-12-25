@@ -12,15 +12,14 @@ use std::collections::HashMap;
 use fission_midend_core::ir::{
     IndirectControlSurface, StmtOrigin, UnsupportedControlEvidence, UnsupportedControlFamily,
 };
-use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp, negate_expr};
+use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
-use fission_midend_structuring::fcs::chart::{Config, LastPlan, Mode};
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
-    CaptureOrder, HostConfig, HostDecline, HostOutcome, commit_by_fcs, preview_by_fcs,
+    CaptureOrder, HostConfig, HostDecline, HostOutcome, HostPlan, commit_by_fcs, preview_by_fcs,
     structure_by_fcs, structure_by_fcs_detailed,
 };
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
@@ -224,13 +223,12 @@ fn has_goto(list: &[PreHirStmt]) -> bool {
 fn diamond_emits_a_goto_free_body_that_follows_the_cfg() {
     let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
     let mut host = host_of(&terms);
-    let HostOutcome::Emitted { plan, body } =
+    let HostOutcome::Emitted { body, .. } =
         structure_by_fcs_detailed(&mut host, &config()).unwrap()
     else {
         panic!("diamond must be emitted");
     };
-    assert_eq!(plan.cost.g, 0, "the diamond needs no goto");
-    assert!(!has_goto(&body));
+    assert!(!has_goto(&body), "the diamond needs no goto");
     for vals in every_valuation(terms.len()) {
         assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals));
     }
@@ -272,14 +270,33 @@ fn a_cyclic_cfg_is_declined_by_admission() {
     }
 }
 
-/// The graph has no limit any more; what the host asks FCS for still has.
+/// The answers that the bits of `seed`, repeated, give to `n` tests.
+fn answers(n: usize, seed: u64) -> HashMap<String, bool> {
+    (0..n)
+        .map(|b| (format!("c{b}"), seed >> (b % 64) & 1 == 1))
+        .collect()
+}
+
+/// Nothing stops at 64 blocks: 65 in a row, and 40 diamonds in a row.
 #[test]
-fn a_function_over_the_host_limit_is_still_declined() {
+fn a_function_of_any_size_is_planned() {
     let next = |b: usize| if b == 64 { T::Ret } else { T::Br(b + 1) };
-    let mut host = host_of(&(0..65).map(next).collect::<Vec<_>>());
-    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
-        other => panic!("expected a size decline, got {other:?}"),
+    let row: Vec<T> = (0..65).map(next).collect();
+    let diamond = |i: usize| {
+        let b = 3 * i;
+        [T::Cond(b + 1, b + 2), T::Br(b + 3), T::Br(b + 3)]
+    };
+    let diamonds: Vec<T> = (0..40).flat_map(diamond).chain([T::Ret]).collect();
+    for terms in [row, diamonds] {
+        let outcome = structure_by_fcs_detailed(&mut host_of(&terms), &config()).unwrap();
+        let HostOutcome::Emitted { body, .. } = outcome else {
+            panic!("{} blocks: {outcome:?}", terms.len());
+        };
+        assert!(!has_goto(&body));
+        for seed in [0, u64::MAX, 0x9249_2492_4924_9249, 0x5DEE_CE66_D1CE_4E5B] {
+            let vals = answers(terms.len(), seed);
+            assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals));
+        }
     }
 }
 
@@ -290,26 +307,6 @@ fn virtualized_edges_are_declined() {
     match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
         HostOutcome::Declined(HostDecline::VirtualOrIrreducible) => {}
         other => panic!("expected a virtual-edge decline, got {other:?}"),
-    }
-}
-
-/// An Exact run that exhausts its own budget gives no output (RFC §5.3), and
-/// is reported as inconclusive rather than as best-so-far.
-#[test]
-fn an_exhausted_exact_budget_is_inconclusive() {
-    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
-    let mut host = host_of(&terms);
-    let cfg = HostConfig {
-        fcs: Config {
-            mode: Mode::Exact,
-            exact_budget: Some(1),
-            ..Config::default()
-        },
-        ..HostConfig::default()
-    };
-    match structure_by_fcs_detailed(&mut host, &cfg).unwrap() {
-        HostOutcome::Inconclusive { .. } => {}
-        other => panic!("expected inconclusive, got {other:?}"),
     }
 }
 
@@ -587,8 +584,16 @@ fn host_with_values(terms: &[T], own: &[(usize, usize)]) -> MockVirtualGotoHost 
 }
 
 fn assert_follows_with_values(terms: &[T], own: &[(usize, usize)]) -> Vec<PreHirStmt> {
+    assert_plan_follows(terms, own, &config())
+}
+
+fn assert_plan_follows(
+    terms: &[T],
+    own: &[(usize, usize)],
+    config: &HostConfig,
+) -> Vec<PreHirStmt> {
     let mut host = host_with_values(terms, own);
-    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let outcome = structure_by_fcs_detailed(&mut host, config).unwrap();
     let HostOutcome::Emitted { body, .. } = outcome else {
         panic!("{terms:?} with {own:?}: {outcome:?}");
     };
@@ -723,30 +728,37 @@ fn joined_return() -> (Cfg, HostTables) {
     (Cfg::new(terms).unwrap(), tables)
 }
 
-/// `if (cond) return value;` in place of the one the view's block 1 ends with.
-fn guard(view: &mut View, cond: PreHirExpr, value: &str) {
-    let leaf = PreHirStmt::Return(Some(PreHirExpr::Var(value.into())), StmtOrigin::NONE);
-    *view.tables.bodies[1].last_mut().unwrap() = PreHirStmt::If {
-        cond,
-        then_body: vec![leaf].into(),
-        else_body: vec![].into(),
-        origin: StmtOrigin::NONE,
-    };
+/// The graph of `view` with another terminator for `node`.
+fn rewire(view: &mut View, node: usize, term: Term) {
+    let mut terms: Vec<Term> = (0..view.cfg.n()).map(|b| view.cfg.term(b)).collect();
+    terms[node] = term;
+    view.cfg = Cfg::new(terms).unwrap();
 }
 
-/// What each says of [`joined_return`] that the host did not.
-const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 10] = [
-    ("one edge's value on another", Clause::Edge, |v| {
-        guard(v, cond_var(1), "v2")
+/// What each says of [`joined_return`] that the host did not. Nodes 0 to 4 are
+/// the blocks; node 5 is the `return` of block 1's true arm.
+const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 13] = [
+    ("another edge's value on an arm", Clause::Edge, |v| {
+        v.tables.terms[5] = Some(returning("v2"))
+    }),
+    ("the join's value on an arm", Clause::Edge, |v| {
+        v.tables.terms[5] = Some(returning("r"))
     }),
     ("the wrong arm leaves", Clause::Edge, |v| {
-        guard(v, negate_expr(cond_var(1)), "v1")
+        rewire(v, 1, Term::Cond(3, 5))
+    }),
+    ("a second edge to an arm's return", Clause::Own, |v| {
+        rewire(v, 3, Term::Cond(4, 5))
+    }),
+    ("an arm's return with a body", Clause::Own, |v| {
+        v.tables.bodies[5].push(assign_const("b", 5));
+        v.tables.empty[5] = false;
+    }),
+    ("an arm's return that goes on", Clause::Own, |v| {
+        rewire(v, 5, Term::Br(4))
     }),
     ("another block's test", Clause::Edge, |v| {
-        guard(v, cond_var(0), "v1")
-    }),
-    ("a guard that is gone", Clause::Edge, |v| {
-        v.tables.bodies[1].pop();
+        v.tables.terms[1] = v.tables.terms[0].clone()
     }),
     ("the join's value on an edge", Clause::Edge, |v| {
         v.tables.terms[2] = Some(returning("r"))
@@ -762,9 +774,7 @@ const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 10] = [
         v.tables.empty.pop();
     }),
     ("swapped arms", Clause::Edge, |v| {
-        let mut terms: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();
-        terms[0] = Term::Cond(2, 1);
-        v.cfg = Cfg::new(terms).unwrap();
+        rewire(v, 0, Term::Cond(2, 1))
     }),
     ("a block that stands twice", Clause::Own, |v| {
         v.blocks[3] = 0
@@ -799,42 +809,122 @@ fn the_checker_rejects_a_view_that_changes_the_function() {
     assert_eq!(clause_of(&view), Err(Clause::Edge));
 }
 
-/// A commit takes the plan its preview made. One `LastPlan` carried through
-/// many functions never gives one the plan of another: every body is the one a
-/// caller without it gets.
+/// The view of blocks without a table, with these edge returns, and what the
+/// check says of it after `change`.
+fn view_of(terms: &[Term], own: &EdgeReturns, change: fn(&mut View)) -> (View, Result<(), Clause>) {
+    let n = terms.len();
+    let leaf = |b: usize| match terms[b] {
+        Term::Cond(..) => Some(HostTerm::Cond(cond_var(b), StmtOrigin::NONE)),
+        Term::Ret => Some(returning("r")),
+        _ => None,
+    };
+    let tables = Tables {
+        bodies: (0..n).map(|b| vec![assign_const("b", b as i64)]).collect(),
+        terms: (0..n).map(leaf).collect(),
+        cases: vec![None; n],
+        empty: vec![false; n],
+    };
+    let from = Original {
+        cfg: &Cfg::new(terms.to_vec()).unwrap(),
+        tables: &tables,
+        own,
+        computes_only: &vec![false; n],
+        widths: &Default::default(),
+    };
+    let mut view = rewrite(from).unwrap();
+    change(&mut view);
+    let said = check_view(from, &view).map_err(|e| e.clause);
+    (view, said)
+}
+
+/// `if (c0) { b1 } else return v;`: the `return` is a node, and the block that
+/// tests stays as it was.
 #[test]
-fn a_commit_reuses_the_plan_of_its_preview_and_of_nothing_else() {
+fn an_arms_own_return_is_a_node() {
+    let terms = [Term::Cond(1, 2), Term::Br(2), Term::Ret];
+    let own = EdgeReturns::from([((0, 2), returning("v"))]);
+    let (view, said) = view_of(&terms, &own, |_| {});
+    assert_eq!(said, Ok(()));
+    assert_eq!(view.blocks, [0, 1, 2]);
+    assert_eq!(view.cfg.n(), view.blocks.len() + 1);
+    assert_eq!(view.cfg.term(0), Term::Cond(1, 3));
+    assert_eq!(view.tables.terms[3], Some(returning("v")));
+    assert!(view.tables.bodies[3].is_empty());
+    let is_if = |s: &PreHirStmt| matches!(s, PreHirStmt::If { .. });
+    assert!(!view.tables.bodies.iter().flatten().any(is_if));
+}
+
+/// Two arms with a `return` each: exchanged, each is some edge's, but not its
+/// own.
+#[test]
+fn two_arms_own_returns_are_not_exchanged() {
+    let terms = [Term::Cond(1, 3), Term::Cond(2, 3), Term::Br(3), Term::Ret];
+    let own = EdgeReturns::from([((0, 3), returning("v0")), ((1, 3), returning("v1"))]);
+    let (view, said) = view_of(&terms, &own, |_| {});
+    assert_eq!((view.blocks.len(), view.cfg.n(), said), (4, 6, Ok(())));
+    let (_, said) = view_of(&terms, &own, |v| v.tables.terms.swap(4, 5));
+    assert_eq!(said, Err(Clause::Edge));
+}
+
+/// Every label that a list has or jumps to, nested ones included.
+fn labels(list: &[PreHirStmt], placed: &mut Vec<String>, wanted: &mut Vec<String>) {
+    for s in list {
+        match s {
+            PreHirStmt::Label(l) => placed.push(l.clone()),
+            PreHirStmt::Goto(l) => wanted.push(l.clone()),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                labels(then_body, placed, wanted);
+                labels(else_body, placed, wanted);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The control of the stop rule. An arm's own `return` has no block and no
+/// label, so it stands in the arm.
+#[test]
+fn the_seed_jumps_along_every_edge_it_can() {
+    type Function<'a> = (&'a [T], &'a [(usize, usize)], usize);
+    let functions: [Function; 3] = [
+        (&[T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret], &[], 4),
+        (&[T::Cond(1, 2), T::Br(2), T::Ret], &[(0, 2)], 2),
+        // Both ways out of block 1 return.
+        (
+            &[T::Cond(1, 2), T::Cond(2, 3), T::Ret, T::Ret],
+            &[(0, 2), (1, 2)],
+            2,
+        ),
+    ];
+    let seed = HostConfig {
+        plan: HostPlan::AllGotos,
+        ..config()
+    };
+    for (terms, own, jumps) in functions {
+        let body = assert_plan_follows(terms, own, &seed);
+        let (mut placed, mut wanted) = (Vec::new(), Vec::new());
+        labels(&body, &mut placed, &mut wanted);
+        assert_eq!(wanted.len(), jumps, "{body:#?}");
+        assert!(wanted.iter().all(|l| placed.contains(l)), "{body:#?}");
+    }
+}
+
+/// A preview shows what the commit after it on the same host gives.
+#[test]
+fn a_commit_gives_what_its_preview_showed() {
     let mut rng = 0x0f1e_2d3c_4b5a_6978u64;
-    let mut shared = LastPlan::default();
     for i in 0..60 {
-        // Few blocks, so that equal graphs come up as well.
         let terms = random_terms(&mut rng, 3 + i % 4);
         let fresh = structure_by_fcs(&mut host_of(&terms), &config()).unwrap();
         assert!(fresh.is_some(), "{terms:?}");
-        let before = shared.planned();
         let mut host = host_of(&terms);
-        let preview = preview_by_fcs(&mut host, &config(), &mut shared).unwrap();
-        let previewed = shared.planned();
-        let body = commit_by_fcs(&mut host, &config(), &mut shared).unwrap();
+        let preview = preview_by_fcs(&mut host, &config()).unwrap();
+        let body = commit_by_fcs(&mut host, &config()).unwrap();
         assert_eq!(preview, fresh, "{terms:?}");
         assert_eq!(body, fresh, "{terms:?}");
-        assert!(previewed <= before + 1);
-        assert_eq!(shared.planned(), previewed, "planned twice: {terms:?}");
     }
-    assert!(shared.planned() > 30, "{}", shared.planned());
-
-    // The same graph with another budget is another plan.
-    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
-    let starved = HostConfig {
-        fcs: Config {
-            exact_budget: Some(1),
-            ..Config::default()
-        },
-        ..HostConfig::default()
-    };
-    let mut plans = LastPlan::default();
-    let preview = preview_by_fcs(&mut host_of(&terms), &config(), &mut plans);
-    assert!(preview.unwrap().is_some());
-    let commit = commit_by_fcs(&mut host_of(&terms), &starved, &mut plans);
-    assert!(commit.unwrap().is_none());
 }

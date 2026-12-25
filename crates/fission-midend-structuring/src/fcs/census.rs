@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
-use super::host::{HOST_MAX_BLOCKS, has_out_of_band_entry, has_virtual_or_irreducible};
+use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
 use super::view::{case_table, edges_with_own_return, host_term, leaves_function};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
@@ -108,8 +108,7 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
     .unwrap_or_else(|_| BTreeSet::from(["lowering-failed"]))
 }
 
-/// Every reason that applies, sorted. Empty when nothing above the planner
-/// stands in the way (the planner's own budget may still run out).
+/// Every reason that applies, sorted. Empty when nothing stands in the way.
 pub fn decline_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str> {
     if host.block_count() == 0 {
         return BTreeSet::from(["empty"]);
@@ -117,7 +116,6 @@ pub fn decline_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static st
     let mut out = terminator_reasons(host);
     let succ = host.successors();
     let structural = [
-        ("too-many-blocks", host.block_count() > HOST_MAX_BLOCKS),
         ("cyclic", is_cyclic(succ)),
         ("unreachable", has_unreachable(succ)),
         ("virtual-or-irreducible", has_virtual_or_irreducible(host)),

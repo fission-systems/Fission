@@ -14,12 +14,11 @@ use fission_midend_structuring::cfg_analysis::util::{
 };
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
-use fission_midend_structuring::fcs::host::HostConfig;
 use fission_midend_structuring::fcs::planner::{self, Nodes};
 use fission_midend_structuring::fcs::seed::all_gotos;
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
 use fission_midend_structuring::fcs::{
-    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan,
+    CaseTable, Cfg, Config, Outcome, Tables, Term, check, materialize, plan,
 };
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -228,7 +227,8 @@ fn crossing(n: usize) -> Vec<Term> {
         .collect()
 }
 
-/// FCS planning alone, as a host run configures it (Exact, with a budget).
+/// The exhaustive planner alone (Exact, with a budget), which the one-pass
+/// planner is measured against.
 /// `work` and the outcome are part of the line: they must not move when only
 /// the speed does.
 fn fcs_planning() {
@@ -239,7 +239,10 @@ fn fcs_planning() {
         ("dispatch", dispatch),
         ("crossing", crossing),
     ];
-    let config = HostConfig::default().fcs;
+    let config = Config {
+        exact_budget: Some(200_000),
+        ..Config::default()
+    };
     for (shape, terms) in shapes {
         for n in [4usize, 6, 8, 10, 12] {
             let cfg = Cfg::new(terms(n)).expect("an admitted graph");
@@ -321,7 +324,7 @@ fn fcs_checking() {
     for (shape, terms) in shapes {
         for n in sizes {
             let cfg = Cfg::new(terms(n)).expect("an admitted graph");
-            let (tables, cert) = (numbered_tables(&cfg), all_gotos(&cfg));
+            let (tables, cert) = (numbered_tables(&cfg), all_gotos(&cfg, cfg.n()));
             let stmts = materialize(&cfg, &cert, &tables).expect("emitted");
             assert_eq!(check(&cfg, &tables, &cert, &stmts), Ok(()));
             measure_for_a_while(&format!("fcs_emit_{shape}_n{n}"), || {
