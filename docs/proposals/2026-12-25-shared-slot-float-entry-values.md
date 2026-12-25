@@ -33,7 +33,9 @@ swc1 $f12,0($a1)                            ->  void sf_store(double a1, uint *a
   whose value the register holds: a lane-written XMM0 that was not composed
   reached the pass as `xmm0_qa` and became the integer destination pointer.
 - [x] Builder/materialize: `entry_float_reads` rejected shared-slot ABIs, so
-  there was no proof-based reading to use instead.
+  there was no proof-based reading to use instead. Store lowering typed a
+  stored entry value by its size alone, because a variable carries no type
+  there.
 
 ## 3. Generality / Invariant Proof
 
@@ -43,12 +45,16 @@ A read of the low-order bytes of slot i's float register that no write or call
 on any path from the entry has replaced is the caller's argument i: the first
 bytes of the register on a little-endian target, the last on a big-endian one.
 
-The slot is the position of the formal. A slot the integer side already holds
-(a variadic callee finds a floating-point argument in both registers) keeps its
-formal, and the float read is a view of that storage. A formal narrower than
-the read does not hold the value, and the read stays unrecovered.
+The slot is the position of the formal. An argument arrives in one register of
+its slot, except that a Win64 variadic callee finds a floating-point one in
+both. Only there is an integer formal of the slot the float argument too, and
+the float read a view of its storage; elsewhere the read stays unrecovered. A
+formal narrower than the read does not hold the value, and the read stays
+unrecovered.
 
-A read of the bits is a load from the formal's storage, not a conversion.
+A read of the bits is a load from the formal's storage, not a conversion. A
+store of the number is typed as the number, so that a pointer another access
+made an integer's does not convert it.
 
 A read nothing proves stays an unassigned local: an honest unknown.
 ```
@@ -74,15 +80,52 @@ Comparable coverage:
 - New or changed owner-to-owner dependency: none.
 - Telemetry impact: none.
 - Known cases that must not change: independent float banks, integer formals.
-  One change reaches them on purpose: entry values read only inside a loop or a
-  `switch` were not seen, and their formals were lost.
+  Two changes reach the independent banks on purpose: entry values read only
+  inside a loop or a `switch` were not seen, so their formals were lost; and a
+  store of an entry value now takes the value's float type.
 - Known limits: 16-byte and upper-lane reads stay unrecovered, so `movd`,
   `movq` and vector arguments print as honest unknowns; a skipped slot gets no
   placeholder formal, as for integer registers.
+- Found and left alone: the built-in MIPS64 integer register names use 32-bit
+  offsets (`0x20` is read as `a2`), so a leftover `a2` can be numbered as the
+  first parameter; one pointer variable gets one element type, so a store of
+  the other class through it converts (`d[1] = 9221120237041090560` through a
+  `double *`, before and after).
 
 ## 5. Validation Matrix
 
-Filled in the pull request.
+Before is `e3b5641da`; after is this change. Both `quick-release`.
+
+Differential execution: each decompiled function is compiled beside its source
+and both are called through the source's prototype (`ms_abi` on x86-64 for
+Win64, `qemu-mips64` and `qemu-mips64el` for MIPS64), 400 inputs each, argument
+registers poisoned before every call, results compared bit for bit. 191 checks:
+Win64 at O0 to O2, x86-64 SysV at O2, MIPS64 of both endians at O2.
+
+| | before | after |
+|---|---:|---:|
+| equal, with the source's return type class | 58 | 90 |
+| equal only under another return type (can pass on a leftover register) | 25 | 24 |
+
+- No function equal before is unequal after.
+- Signatures that lost a parameter: Win64 `movd`, `movq` and `movmskps` of a
+  float argument read all 16 bytes of XMM0, so four functions print an
+  unassigned `undefined16` where they printed the parameter converted by value.
+- A MIPS64 variadic function that was right by accident now reads an unassigned
+  `double`: its `a2` is numbered as the first parameter (see section 4).
+- `verify --tier ground-truth` on the Win64 16-byte copy and swap: diverged
+  before (stores the destination pointer) and after (stores an unassigned
+  local; the load is lost among the lane copies, which nothing composes).
+- `verify` gate: no new divergence, all 54 baseline entries reproduce, no
+  per-function change in 912 tier results.
+- `decomp --all`: none of the 63 gate fixtures differ; 3 of 879 functions of an
+  x86-64 `libm` differ (pointer element types `double` for `unsigned long
+  long`); none of 831 of an AArch64 `libm`.
+- Each new test failed without the code it covers, except the negative control
+  `a_shared_slot_register_name_alone_is_not_a_formal`, which passes either way.
+- The three touched crates' tests also pass with this change applied to
+  `origin/main` at `3442355e1`.
+- Not run: the FreshBench sample set (no M2 corpus is frozen).
 
 ## 6. AI Review / Prompt Firewall
 
