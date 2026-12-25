@@ -21,15 +21,23 @@ impl<'a> PreviewBuilder<'a> {
         // An address the function only ever dereferences is not a value: the
         // access resolves to the slot on its own, and lowering the arithmetic
         // as `&local` would leave a materialised assignment nothing reads.
+        let is_sp_fp_copy = op.opcode == PcodeOpcode::Copy
+            && op.inputs.first().is_some_and(|input| {
+                self.is_stack_pointer_operand(input) || self.is_frame_pointer_operand(input)
+            })
+            && op.output.as_ref().is_some_and(|out| {
+                !self.is_stack_pointer_operand(out) && !self.is_frame_pointer_operand(out)
+            });
         if !self.output_is_used_as_a_value(op)
             || (self.lowering_memory_pointer && self.stack_frame_backing.is_none())
-            || !matches!(
-                op.opcode,
-                PcodeOpcode::IntAdd
-                    | PcodeOpcode::IntSub
-                    | PcodeOpcode::PtrAdd
-                    | PcodeOpcode::PtrSub
-            )
+            || (!is_sp_fp_copy
+                && !matches!(
+                    op.opcode,
+                    PcodeOpcode::IntAdd
+                        | PcodeOpcode::IntSub
+                        | PcodeOpcode::PtrAdd
+                        | PcodeOpcode::PtrSub
+                ))
         {
             return None;
         }
