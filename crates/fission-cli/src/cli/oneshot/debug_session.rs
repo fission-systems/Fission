@@ -501,6 +501,17 @@ fn drain_events(backend: &mut dyn ExecutionBackend) -> (Vec<Value>, Option<anyho
     (events, failure)
 }
 
+/// Run one command line, then read the events it left.
+fn run_command(
+    backend: &mut dyn ExecutionBackend,
+    thread_id: u32,
+    line: &str,
+) -> (Result<Value>, Vec<Value>) {
+    let outcome = parse_command(line).and_then(|command| execute(backend, thread_id, command));
+    let (events, failure) = drain_events(backend);
+    (with_failure(outcome, failure), events)
+}
+
 /// What a command answers when the provider broke while its events were read:
 /// the provider's failure, which ends the session.
 fn with_failure(outcome: Result<Value>, failure: Option<anyhow::Error>) -> Result<Value> {
@@ -631,10 +642,7 @@ fn interactive_command(
     backend_name: &str,
     writer: &mut impl Write,
 ) -> Result<Option<InteractiveEndReason>> {
-    let outcome =
-        parse_command(command_line).and_then(|command| execute(backend, thread_id, command));
-    let (events, broken) = drain_events(backend);
-    let outcome = with_failure(outcome, broken);
+    let (outcome, events) = run_command(backend, thread_id, command_line);
     let state = session_state_json(backend, thread_id);
     let mut failure = None;
     let (status, result, error) = match outcome {
@@ -912,10 +920,8 @@ pub fn run_session(
     let mut failed = false;
     let mut provider_failure = None;
     for line in &commands {
-        let outcome = parse_command(line)
-            .and_then(|command| execute(session.debugger.as_mut(), thread_id, command));
-        let (events, broken) = drain_events(session.debugger.as_mut());
-        let mut entry = match with_failure(outcome, broken) {
+        let (outcome, events) = run_command(session.debugger.as_mut(), thread_id, line);
+        let mut entry = match outcome {
             Ok(mut value) => {
                 if let Some(map) = value.as_object_mut() {
                     map.insert("status".into(), json!("ok"));
@@ -1179,6 +1185,56 @@ mod thread_selection_tests {
         assert_eq!(cleanup["error"], "I/O error: boom");
     }
 
+    /// A provider that breaks the protocol is met while the events after a
+    /// command are read, whatever the command itself answered.
+    #[test]
+    fn a_provider_failure_while_reading_events_ends_the_session() {
+        let broken = || {
+            fission_core::FissionError::Io(std::io::Error::other(fission_provider::ProviderError {
+                provider: "fake".to_string(),
+                class: fission_provider::ErrorClass::Failed,
+                code: "transport".to_string(),
+                message: "invalid `debug.stopped`".to_string(),
+                stderr_tail: String::new(),
+            }))
+        };
+        let step = || (MAIN, DebugEvent::SingleStep { thread_id: MAIN }, None);
+        // The second command fails by itself first.
+        for line in ["continue", "seek 1"] {
+            let mut backend = ScriptedThreads::at_loader_breakpoint(vec![step()]);
+            backend.poll_failure = Some(broken());
+            let (outcome, events) = run_command(&mut backend, MAIN, line);
+            let error = outcome.expect_err("the provider broke");
+            assert!(is_provider_failure(&error), "{line}: {error:#}");
+            assert_eq!(events.len(), usize::from(line == "continue"));
+
+            let mut backend = ScriptedThreads::at_loader_breakpoint(vec![step()]);
+            backend.poll_failure = Some(broken());
+            let mut frame = Vec::new();
+            let ended = interactive_command(
+                &mut backend,
+                MAIN,
+                1,
+                line,
+                "session",
+                &Value::Null,
+                "provider",
+                &mut frame,
+            );
+            let error = ended.err().expect("the session ends");
+            assert!(is_provider_failure(&error), "{line}: {error:#}");
+            let frame: Value = serde_json::from_slice(&frame).expect("one frame");
+            assert_eq!(frame["status"], "error", "{frame:#}");
+        }
+
+        // Any other failed poll only means there are no more events.
+        let mut backend = ScriptedThreads::at_loader_breakpoint(vec![step()]);
+        backend.poll_failure = Some(fission_core::FissionError::debug("nothing to wait for"));
+        let (outcome, events) = run_command(&mut backend, MAIN, "continue");
+        outcome.expect("the command succeeded");
+        assert_eq!(events.len(), 1);
+    }
+
     const PID: u32 = 4242;
     const MAIN: u32 = 100;
     const WORKER: u32 = 200;
@@ -1190,6 +1246,8 @@ mod thread_selection_tests {
         script: VecDeque<(u32, DebugEvent, Option<u64>)>,
         pending: VecDeque<(u32, DebugEvent)>,
         last_stop: Option<String>,
+        /// What the poll after the last pending event fails with, once.
+        poll_failure: Option<fission_core::FissionError>,
     }
 
     impl ScriptedThreads {
@@ -1205,6 +1263,7 @@ mod thread_selection_tests {
                 script: script.into(),
                 pending: VecDeque::new(),
                 last_stop: None,
+                poll_failure: None,
             };
             for (thread, pc, is_main) in [(MAIN, 0x1000, true), (WORKER, 0x2000, false)] {
                 backend.state.threads.insert(
@@ -1287,7 +1346,10 @@ mod thread_selection_tests {
         fn poll_event(&mut self, _timeout_ms: u32) -> fission_core::Result<Option<DebugEvent>> {
             // A stopped target raises nothing new; a poll returns only what
             // the last resume produced, and never moves the selection.
-            Ok(self.pending.pop_front().map(|(_, event)| event))
+            match self.pending.pop_front() {
+                Some((_, event)) => Ok(Some(event)),
+                None => self.poll_failure.take().map_or(Ok(None), Err),
+            }
         }
         fn set_sw_breakpoint(&mut self, _address: u64) -> fission_core::Result<()> {
             Ok(())

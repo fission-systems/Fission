@@ -16,8 +16,9 @@ deadlines, and records where its answers came from. `fission_cli debug
   `PROVIDER_CACHE` and `PROVIDER_SCRATCH`.
 - Frame, total-output and notification caps, bounded queues in both
   directions, and a deadline on every request and every wait.
-- A provider that is killed is killed with every process it started. One that
-  exits by itself may leave processes behind, such as a target it released.
+- The processes a provider started are ended with it when it is killed, crashes
+  or exits before the host has its answer to `$/shutdown`. One that exits by
+  itself after that may leave processes behind, such as a target it released.
 
 ## What it does not do
 

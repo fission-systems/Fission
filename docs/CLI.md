@@ -770,14 +770,18 @@ Set `limits.request_timeout_ms` above the longest wait the provider makes on its
 own. A request that runs past it is cancelled, and a provider that does not
 answer the cancel is killed, with every process it started. **Killing a
 debugger can end the process it is debugging** (Windows does). The default is
-10 seconds; the WinDbg provider waits
-up to 30 seconds in `attach`, `step` and `detach`, hence 40 above.
+10 seconds; the WinDbg provider waits up to 30 seconds in `attach`, `step` and
+`detach`, hence 40 above.
 
 The provider is not sandboxed: its environment is cleared except for the names
 in `permissions.env`, and network, filesystem and child processes are reported
 as unconfined. A `sha256` member pins the executable; a mismatch starts
-nothing. Processes a provider leaves behind when it exits by itself, or moves
-out of its process group, are not ended.
+nothing.
+
+Processes the provider started are ended with it when Fission kills it, and
+also when it crashes or exits before Fission has its answer to `$/shutdown`.
+They are left alone when it exits by itself after that, and when they left its
+process group.
 
 A provider may send 256 MiB in one session. Fission keeps up to 1,024 unread
 notifications (4 MiB); further ones are dropped and counted, except stops. A
