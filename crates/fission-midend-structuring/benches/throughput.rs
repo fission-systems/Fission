@@ -5,7 +5,7 @@
 //! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench throughput`
 
 use fission_midend_core::ir::{NirType, StmtOrigin};
-use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::bdd::GuardBdds;
 use fission_midend_structuring::boolean;
 use fission_midend_structuring::cfg_analysis::DominanceFrontier;
@@ -331,6 +331,7 @@ fn fcs_checking() {
             });
         }
     }
+    fcs_views(&sizes);
     let (own, widths) = (EdgeReturns::new(), Widths::new());
     for n in sizes {
         let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
@@ -348,6 +349,90 @@ fn fcs_checking() {
         measure_for_a_while(&format!("fcs_check_view_n{n}"), || {
             let _ = black_box(check_view(black_box(from), &view));
         });
+    }
+}
+
+/// Comparisons of `x`, each asked when the one before it said no, and three
+/// `return`s. Block `b` asks `x op step * (b + 1)` and assigns a variable that
+/// nothing reads.
+fn comparisons(n: usize, op: PreHirBinaryOp, step: usize) -> (Cfg, HostTables) {
+    let count = n - 3;
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let constant = |value: usize| PreHirExpr::Const(value as i64, u32_ty.clone());
+    let is_test = |b: usize| b < count;
+    let next = |b: usize| if is_test(b + 1) { b + 1 } else { n - 1 };
+    let term = |b: usize| match is_test(b) {
+        true => Term::Cond(count + b % 2, next(b)),
+        false => Term::Ret,
+    };
+    let cfg = Cfg::new((0..n).map(term).collect()).expect("an admitted graph");
+    let mut tables = host_tables(&cfg);
+    for b in (0..n).filter(|&b| is_test(b)) {
+        let test = PreHirExpr::Binary {
+            op,
+            lhs: Box::new(var("x")),
+            rhs: Box::new(constant(step * (b + 1))),
+            ty: NirType::Bool,
+        };
+        tables.terms[b] = Some(HostTerm::Cond(test, StmtOrigin::NONE));
+        tables.bodies[b].push(PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(format!("t{b}")),
+            rhs: constant(1),
+            origin: StmtOrigin::NONE,
+        });
+        tables.empty[b] = false;
+    }
+    (cfg, tables)
+}
+
+/// The view with its check, and without.
+fn fcs_views(sizes: &[usize]) {
+    let (own, widths) = (EdgeReturns::new(), Widths::new());
+    let joined = |n| {
+        let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
+        let tables = host_tables(&cfg);
+        (cfg, tables)
+    };
+    type Shape<'a> = (&'a str, &'a dyn Fn(usize) -> (Cfg, HostTables));
+    use PreHirBinaryOp::{Eq, Lt};
+    // One `switch`, of values next to each other and far apart; and tests of
+    // ranges, which are no `switch`: too long to list, and only just too long.
+    let shapes: [Shape; 5] = [
+        ("diamonds", &joined),
+        ("comparisons", &|n| comparisons(n, Eq, 1)),
+        ("sparse", &|n| comparisons(n, Eq, 100_003)),
+        ("ranges", &|n| comparisons(n, Lt, 100_003)),
+        ("short_ranges", &|n| comparisons(n, Lt, 5)),
+    ];
+    for (shape, function) in shapes {
+        for &n in sizes {
+            let (cfg, tables) = function(n);
+            let from = Original {
+                cfg: &cfg,
+                tables: &tables,
+                own: &own,
+                computes_only: &vec![true; n],
+                widths: &widths,
+            };
+            let view = rewrite(from).expect("a view");
+            assert_eq!(check_view(from, &view), Ok(()));
+            let is_switch = view.tables.cases[0].is_some();
+            assert_eq!(is_switch, ["comparisons", "sparse"].contains(&shape));
+            let start = Instant::now();
+            let _ = black_box(rewrite(from).map(|view| check_view(from, &view)));
+            let once = start.elapsed().as_nanos().max(1);
+            let iters = (50_000_000 / once).clamp(3, 1_000) as usize;
+            measure(&format!("fcs_view_{shape}_n{n}"), iters, || {
+                let view = rewrite(black_box(from)).expect("a view");
+                let _ = black_box(check_view(from, &view));
+            });
+            measure(&format!("fcs_view_rewrite_{shape}_n{n}"), iters, || {
+                let _ = black_box(rewrite(black_box(from)));
+            });
+        }
     }
 }
 

@@ -1003,3 +1003,181 @@ fn a_cycle_of_missing_blocks_is_rejected() {
     let e = check_view(fixture.original(), &view).expect_err("folded");
     assert_eq!(e.clause, Clause::Case, "{e:?}");
 }
+
+#[test]
+fn a_view_with_a_second_entry_is_rejected() {
+    let terms = vec![Term::Cond(1, 2), Term::Br(3), Term::Br(3), Term::Ret];
+    let two_ways_in = Cfg::whole(terms.clone(), vec![0, 1]).unwrap();
+    let mut fixture = numbered(terms);
+    let good = rewrite(fixture.original()).unwrap();
+    assert_eq!(check_view(fixture.original(), &good), Ok(()));
+
+    let mut view = good.clone();
+    view.cfg = two_ways_in.clone();
+    let e = check_view(fixture.original(), &view).expect_err("the view");
+    assert_eq!(e.clause, Clause::Edge, "{e:?}");
+
+    fixture.cfg = two_ways_in;
+    for view in [&good, &view] {
+        let e = check_view(fixture.original(), view).expect_err("the function");
+        assert_eq!(e.clause, Clause::Edge, "{e:?}");
+    }
+}
+
+// ---- loops -----------------------------------------------------------------
+
+/// The `default` of the `switch` starts the next round.
+#[test]
+fn comparisons_that_jump_back_are_one_switch() {
+    let fixture = numbered(vec![
+        Term::Br(1),
+        Term::Cond(3, 2),
+        Term::Cond(4, 1),
+        Term::Ret,
+        Term::Ret,
+    ]);
+    let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(view.blocks, [0, 1, 3, 4]);
+    let table = CaseTable::new(vec![(1, 2), (2, 3)], Some(1));
+    assert_eq!(view.tables.cases[1], Some(table));
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+
+    // Its cases exchanged.
+    let mut wrong = view;
+    wrong.tables.cases[1] = Some(CaseTable::new(vec![(1, 3), (2, 2)], Some(1)));
+    let e = check_view(fixture.original(), &wrong).expect_err("exchanged");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+}
+
+#[test]
+fn the_first_block_never_folds_into_a_later_one() {
+    let widths = || Widths::from([("x".to_string(), 32)]);
+    // Into its own `switch`.
+    let mut own = numbered(vec![
+        Term::Cond(2, 1),
+        Term::Cond(3, 0),
+        Term::Ret,
+        Term::Ret,
+    ]);
+    own.widths = widths();
+    let view = rewrite(own.original()).unwrap();
+    assert_eq!(view.blocks, [0, 2, 3]);
+    assert_eq!(check_view(own.original(), &view), Ok(()));
+
+    // Into that of block 2, which nothing but the start of the function stops.
+    let mut later = numbered(vec![
+        Term::Cond(3, 1),
+        Term::Br(2),
+        Term::Cond(4, 0),
+        Term::Ret,
+        Term::Ret,
+    ]);
+    later.widths = widths();
+    let view = rewrite(later.original()).unwrap();
+    assert_eq!(view.blocks, [0, 1, 2, 3, 4]);
+    assert_eq!(check_view(later.original(), &view), Ok(()));
+}
+
+/// What a comparison computes is read in the next round.
+#[test]
+fn a_comparison_read_in_the_next_round_is_not_folded() {
+    let mut fixture = numbered(vec![
+        Term::Br(1),
+        Term::Cond(3, 2),
+        Term::Cond(4, 1),
+        Term::Ret,
+        Term::Ret,
+    ]);
+    fixture.tables.bodies[2] = vec![assign("t", test(Op::Eq, 0, 7))];
+    fixture.tables.empty[2] = false;
+    let folded = rewrite(fixture.original()).unwrap();
+    assert_eq!(folded.blocks, [0, 1, 3, 4]);
+
+    let read = assign("y", var("t"));
+    fixture.tables.bodies[1] = vec![read.clone()];
+    fixture.tables.empty[1] = false;
+    let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(view.blocks, [0, 1, 2, 3, 4]);
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+    let mut wrong = folded;
+    wrong.tables.bodies[1] = vec![read];
+    wrong.tables.empty[1] = false;
+    let e = check_view(fixture.original(), &wrong).expect_err("read later");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+}
+
+// ---- which values the check tries ------------------------------------------
+
+/// Block 2 sends 57 where it sends 5, and says so by two constants: one of its
+/// own and one of its own or of the dispatching block. A table without 57 is
+/// wrong for that value and its neighbours only.
+#[test]
+fn a_value_that_two_constants_make_is_tried() {
+    let three_more = || binary(Op::Add, var("x"), 3, U32);
+    let equal = |lhs, k| binary(Op::Eq, lhs, k, NirType::Bool);
+    let either = |other: PreHirExpr| PreHirExpr::Binary {
+        op: Op::LogicalOr,
+        lhs: Box::new(test(Op::Eq, 0, 5)),
+        rhs: Box::new(other),
+        ty: NirType::Bool,
+    };
+    let across = (vec![assign("y", three_more())], equal(var("y"), 60));
+    let within = (vec![], equal(three_more(), 60));
+    for (root, other) in [across, within] {
+        let mut fixture = fixture();
+        fixture.tables.empty[0] = root.is_empty();
+        fixture.tables.bodies[0] = root;
+        fixture.tables.terms[2] = Some(HostTerm::Cond(either(other), StmtOrigin::NONE));
+        let mut view = rewrite(self::fixture().original()).unwrap();
+        view.tables.empty[0] = fixture.tables.empty[0];
+        view.tables.bodies[0].clone_from(&fixture.tables.bodies[0]);
+        let mut checked = |values: &[(i64, usize)]| {
+            view.tables.cases[0] = Some(CaseTable::new(values.to_vec(), Some(3)));
+            check_view(fixture.original(), &view)
+        };
+        assert_eq!(checked(&[(1, 1), (2, 2), (5, 1), (57, 1)]), Ok(()));
+        let e = checked(&[(1, 1), (2, 2), (5, 1)]).expect_err("57");
+        assert_eq!(e.clause, Clause::Case, "{e:?}");
+    }
+}
+
+/// The same where a folded table is asked for `x + 3`: it lists 8 and 60.
+#[test]
+fn a_value_that_a_table_lists_moved_is_tried() {
+    let mut fixture = numbered(vec![
+        Term::Cond(2, 1),
+        Term::switch([2, 3]),
+        Term::Ret,
+        Term::Ret,
+    ]);
+    fixture.widths = Widths::from([("x".to_string(), 32)]);
+    let three_more = binary(Op::Add, var("x"), 3, U32);
+    fixture.tables.terms[1] = Some(HostTerm::Switch(three_more, StmtOrigin::NONE));
+    fixture.tables.cases[1] = Some(CaseTable::new(vec![(8, 2), (60, 2)], Some(3)));
+    fixture.tables.bodies[1].clear();
+    fixture.tables.empty[1] = true;
+    let good = rewrite(fixture.original()).unwrap();
+    assert_eq!(good.blocks, [0, 2, 3]);
+    let table = |values: &[(i64, usize)]| Some(CaseTable::new(values.to_vec(), Some(2)));
+    assert_eq!(good.tables.cases[0], table(&[(0, 1), (5, 1), (57, 1)]));
+    assert_eq!(check_view(fixture.original(), &good), Ok(()));
+    let mut wrong = good;
+    wrong.tables.cases[0] = table(&[(0, 1), (5, 1)]);
+    let e = check_view(fixture.original(), &wrong).expect_err("57");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+}
+
+/// The check finds a value in a table by halves.
+#[test]
+fn a_table_out_of_order_is_rejected() {
+    let fixture = fixture();
+    let good = rewrite(fixture.original()).unwrap();
+    for values in [[(2, 2), (1, 1), (5, 1)], [(1, 1), (2, 2), (2, 1)]] {
+        let mut view = good.clone();
+        let default = Some(3);
+        let values = values.to_vec();
+        view.tables.cases[0] = Some(CaseTable { values, default });
+        let e = check_view(fixture.original(), &view).expect_err("out of order");
+        assert_eq!(e.clause, Clause::Case, "{e:?}");
+    }
+}

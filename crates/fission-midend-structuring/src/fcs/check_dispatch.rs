@@ -17,7 +17,7 @@ use fission_midend_prehir::{
 
 use super::cfg::Term;
 use super::check_view::Places;
-use super::dispatch::{Original, Widths};
+use super::dispatch::{Original, Readers, Widths};
 use super::emit::CaseTable;
 use super::view::{HostTerm, View};
 use crate::guarded_tail_pure::count_var_reads_expr;
@@ -96,8 +96,12 @@ struct Machine<'a> {
     value: u64,
     /// The selector was assigned on the way: reading it gives what it holds now.
     is_past: bool,
-    /// What each variable assigned on the way holds, if that is known.
+    /// What each variable the dispatching block assigned holds, if that is
+    /// known.
     known: HashMap<&'a str, Option<Part>>,
+    /// The same for the folded block that is run now, in order. What it assigns
+    /// no other block reads ([`Readers::is_droppable`]), so it ends with it.
+    own: Vec<(&'a str, Option<Part>)>,
 }
 
 impl<'a> Machine<'a> {
@@ -145,7 +149,13 @@ impl<'a> Machine<'a> {
         }
         match expr {
             PreHirExpr::Const(value, _) => Some(Part::whole(*value as u64)),
-            PreHirExpr::Var(name) => *self.known.get(name.as_str())?,
+            PreHirExpr::Var(name) => {
+                let own = self.own.iter().rev().find(|(own, _)| own == name);
+                match own {
+                    Some(&(_, value)) => value,
+                    None => *self.known.get(name.as_str())?,
+                }
+            }
             PreHirExpr::Cast { ty, expr } => Some(self.eval(expr)?.cast(width(ty)?)),
             PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
@@ -205,8 +215,9 @@ impl<'a> Machine<'a> {
         compared(op, sides, bits)
     }
 
-    /// Run one statement. `None` when it is not an assignment to a variable.
-    fn step(&mut self, stmt: &'a PreHirStmt) -> Option<()> {
+    /// Run one statement: the variable it assigns and the value. `None` when it
+    /// is not an assignment to a variable.
+    fn step(&mut self, stmt: &'a PreHirStmt) -> Option<(&'a str, Option<Part>)> {
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
@@ -217,8 +228,7 @@ impl<'a> Machine<'a> {
         };
         let value = self.eval(rhs);
         self.is_past |= count_var_reads_expr(self.selector, name) > 0;
-        self.known.insert(name, value);
-        Some(())
+        Some((name, value))
     }
 }
 
@@ -236,6 +246,7 @@ pub(super) struct DispatchCheck<'a> {
     pub from: Original<'a>,
     pub view: &'a View,
     pub places: &'a Places,
+    pub readers: &'a Readers<'a>,
     pub root: usize,
     pub at: usize,
 }
@@ -274,11 +285,17 @@ impl<'a> DispatchCheck<'a> {
             value,
             is_past: false,
             known: HashMap::new(),
+            own: Vec::new(),
         };
         for stmt in &self.from.tables.bodies[self.root] {
-            if machine.step(stmt).is_none() || machine.is_past {
-                machine.is_past = false;
-                machine.known.clear();
+            match machine.step(stmt) {
+                Some((name, value)) if !machine.is_past => {
+                    machine.known.insert(name, value);
+                }
+                _ => {
+                    machine.is_past = false;
+                    machine.known.clear();
+                }
             }
         }
         machine
@@ -310,8 +327,10 @@ impl<'a> DispatchCheck<'a> {
                 Exit::By(_, to) if self.is_folded((b, to)) => b = to,
                 _ => return Some(exit),
             }
+            machine.own.clear();
             for stmt in &self.from.tables.bodies[b] {
-                machine.step(stmt)?;
+                let assigned = machine.step(stmt)?;
+                machine.own.push(assigned);
             }
         }
     }
@@ -329,40 +348,46 @@ impl<'a> DispatchCheck<'a> {
         }
     }
 
-    /// Every constant the dispatch compares with or lists.
-    fn constants(&self, folded: &[usize]) -> BTreeSet<i64> {
-        let mut out = BTreeSet::from([0]);
-        for &b in [self.root].iter().chain(folded) {
-            for stmt in &self.from.tables.bodies[b] {
-                if let PreHirStmt::Assign { rhs, .. } = stmt {
-                    constants_in(rhs, &mut out);
-                }
+    /// Every constant block `b` computes or compares with.
+    fn constants(&self, b: usize) -> BTreeSet<i64> {
+        let mut out = BTreeSet::new();
+        for stmt in &self.from.tables.bodies[b] {
+            if let PreHirStmt::Assign { rhs, .. } = stmt {
+                constants_in(rhs, &mut out);
             }
-            if let Some(HostTerm::Cond(e, _) | HostTerm::Switch(e, _)) = &self.from.tables.terms[b]
-            {
-                constants_in(e, &mut out);
-            }
-            let listed = self.from.tables.cases[b].iter();
-            out.extend(listed.flat_map(|t| t.values.iter().map(|(value, _)| value)));
+        }
+        if let Some(HostTerm::Cond(e, _) | HostTerm::Switch(e, _)) = &self.from.tables.terms[b] {
+            constants_in(e, &mut out);
         }
         out
     }
 
-    /// One value of every kind: a comparison of `x + a` with `b` turns at
-    /// `b - a`.
+    /// One value of every kind: a comparison of `x + a` with `b`, or a table
+    /// asked for `x + a` that lists `b`, turns at `b - a`.
+    ///
+    /// Both constants are the block's own or the dispatching block's: what one
+    /// folded block computes, no other reads ([`Readers::is_droppable`]).
     fn probes(&self, table: &CaseTable, folded: &[usize]) -> BTreeSet<i64> {
-        let constants = self.constants(folded);
-        let sums = (constants.iter()).flat_map(|a| constants.iter().map(move |b| (a, b)));
-        let turns = sums.flat_map(|(a, b)| [b.wrapping_sub(*a), b.wrapping_add(*a)]);
+        let at_the_root = self.constants(self.root);
+        let mut turns = BTreeSet::new();
+        for &b in [self.root].iter().chain(folded) {
+            let own = self.constants(b);
+            let listed = self.from.tables.cases[b].iter();
+            let listed = listed.flat_map(|t| t.values.iter().map(|(value, _)| value));
+            let compared: BTreeSet<i64> = own.iter().chain(listed).chain([&0]).copied().collect();
+            for &a in at_the_root.iter().chain(&own).chain([&0]) {
+                turns.extend(
+                    compared
+                        .iter()
+                        .flat_map(|&b| [b.wrapping_sub(a), b.wrapping_add(a), a.wrapping_sub(b)]),
+                );
+            }
+        }
         let listed = table.values.iter().map(|(value, _)| *value);
         let edges = [i64::MIN, i64::MAX, i64::from(i32::MIN), i64::from(i32::MAX)];
         let around = |v: i64| [v.wrapping_sub(1), v, v.wrapping_add(1)];
-        turns
-            .chain(listed)
-            .chain(edges)
-            .flat_map(around)
-            .chain([-1])
-            .collect()
+        let kinds = turns.into_iter().chain(listed).chain(edges);
+        kinds.flat_map(around).collect()
     }
 
     /// The type of the selector. A variable has none of its own here; it is as
@@ -400,8 +425,14 @@ impl<'a> DispatchCheck<'a> {
             return Err("the table and the graph name different blocks".into());
         }
         let folded = self.folded()?;
-        if let Some(b) = folded.iter().find(|&&b| !self.from.is_droppable(b)) {
+        if let Some(b) = folded.iter().find(|&&b| !self.readers.is_droppable(b)) {
             return Err(format!("folded block {b} does more than compare"));
+        }
+        let root = [self.root];
+        let blocks = root.iter().chain(&folded);
+        let mut tables = blocks.filter_map(|&b| self.from.tables.cases[b].as_ref());
+        if !is_in_order(table) || !tables.all(is_in_order) {
+            return Err("a table lists a value twice, or not in order".into());
         }
         let mut left_by = BTreeSet::new();
         let selector_type = self.selector_type(selector, &folded);
@@ -468,9 +499,15 @@ fn compared_width(expr: &PreHirExpr) -> Option<u32> {
     }
 }
 
+/// Whether the table lists its values ascending and once each.
+fn is_in_order(table: &CaseTable) -> bool {
+    table.values.is_sorted_by(|(x, _), (y, _)| x < y)
+}
+
+/// Where a table that [`is_in_order`] sends `value`.
 fn looked_up(table: &CaseTable, value: i64) -> Option<usize> {
-    let mut listed = table.values.iter().filter(|(v, _)| *v == value);
-    listed.next().map(|&(_, to)| to).or(table.default)
+    let listed = table.values.binary_search_by_key(&value, |&(v, _)| v);
+    listed.map_or(table.default, |at| Some(table.values[at].1))
 }
 
 fn constants_in(expr: &PreHirExpr, out: &mut BTreeSet<i64>) {

@@ -4,14 +4,20 @@
 use std::rc::Rc;
 use std::slice::from_ref;
 
+use fission_midend_core::ir::{NirType, StmtOrigin};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr};
 use fission_midend_structuring::fcs::cert::{Arm, Edge, Exit, Region};
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::check::{Clause, check};
+use fission_midend_structuring::fcs::check_view::check_view;
+use fission_midend_structuring::fcs::dispatch::{Original, Widths};
 use fission_midend_structuring::fcs::emit::{Stmt, materialize};
 use fission_midend_structuring::fcs::seed::all_gotos;
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
 
 use crate::fcs::Rng;
 use crate::fcs_run::{follows, tables};
+use crate::virtual_goto_soundness::assign_const;
 
 /// Run `f` where a recursion per block would not fit.
 fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
@@ -184,4 +190,61 @@ fn a_switch_lists_its_targets_once_and_ascending() {
         let terms = vec![Term::Switch(listed.into()), Term::Ret, Term::Ret];
         assert_eq!(Cfg::new(terms).unwrap_err(), Decline::BadTarget);
     }
+}
+
+/// `x == 0`, `x == 1` and so on, `count` of them, each asked when the one before
+/// it said no. The answers lead to two `return`s in turn, no answer to a third.
+/// Each comparison also assigns a variable that nothing reads.
+fn comparisons(count: usize) -> (Cfg, HostTables) {
+    let asked = |b: usize| Term::Cond(count + b % 2, if b + 1 < count { b + 1 } else { count + 2 });
+    let terms = (0..count).map(asked);
+    let cfg = Cfg::new(terms.chain([Term::Ret, Term::Ret, Term::Ret]).collect());
+    let is = |b: usize| PreHirExpr::Binary {
+        op: PreHirBinaryOp::Eq,
+        lhs: Box::new(PreHirExpr::Var("x".into())),
+        rhs: Box::new(PreHirExpr::Const(
+            b as i64,
+            NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        )),
+        ty: NirType::Bool,
+    };
+    let term = |b: usize| match b < count {
+        true => HostTerm::Cond(is(b), StmtOrigin::NONE),
+        false => HostTerm::Ret(None, StmtOrigin::NONE),
+    };
+    let body = |b: usize| match b < count {
+        true => vec![assign_const(&format!("t{b}"), 1)],
+        false => vec![],
+    };
+    let n = count + 3;
+    let tables = HostTables {
+        bodies: (0..n).map(body).collect(),
+        terms: (0..n).map(|b| Some(term(b))).collect(),
+        cases: vec![None; n],
+        empty: (0..n).map(|b| b >= count).collect(),
+    };
+    (cfg.expect("admitted"), tables)
+}
+
+#[test]
+fn four_thousand_comparisons_in_a_row() {
+    on_a_small_stack(|| {
+        let count = 4_096;
+        let (cfg, tables) = comparisons(count);
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &EdgeReturns::new(),
+            computes_only: &vec![true; cfg.n()],
+            widths: &Widths::new(),
+        };
+        let view = rewrite(from).expect("a view");
+        assert_eq!(view.blocks, [0, count, count + 1, count + 2]);
+        let listed = view.tables.cases[0].as_ref().map(|t| t.values.len());
+        assert_eq!(listed, Some(count));
+        assert_eq!(check_view(from, &view), Ok(()));
+    });
 }
