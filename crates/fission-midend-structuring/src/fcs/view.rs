@@ -229,8 +229,10 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
         bodies: Vec::with_capacity(pieces.len()),
         terms: Vec::with_capacity(pieces.len()),
         cases: Vec::with_capacity(pieces.len()),
+        empty: Vec::with_capacity(pieces.len()),
     };
     for piece in pieces {
+        tables.empty.push(piece.body.is_empty());
         tables.bodies.push(piece.body);
         tables.terms.push(piece.leaf);
         tables.cases.push(piece.cases);
@@ -513,6 +515,7 @@ pub(super) fn capture<H: StructuringHost>(
     Ok(Capture {
         widths: widths_compared(host, &bodies, &terms),
         tables: Tables {
+            empty: bodies.iter().map(Vec::is_empty).collect(),
             bodies,
             terms,
             cases,
@@ -587,6 +590,8 @@ pub(super) fn drop_jump_targets(captured: &mut Capture, cfg: &Cfg, own: &EdgeRet
             Ok(written.is_none_or(|(name, _)| from.is_read_after(b, vec![name])))
         };
         let keep = statements_ahead_of_the_target_computation(body, selector, &mut read_later);
-        captured.tables.bodies[b].truncate(keep.unwrap_or(usize::MAX));
+        let tables = &mut captured.tables;
+        tables.bodies[b].truncate(keep.unwrap_or(usize::MAX));
+        tables.empty[b] = tables.bodies[b].is_empty();
     }
 }

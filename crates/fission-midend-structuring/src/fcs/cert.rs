@@ -67,6 +67,103 @@ fn cmp_numbers((x, after_x): (usize, u8), (y, after_y): (usize, u8)) -> Ordering
 pub enum Exit {
     Fallthrough(Edge),
     Goto(Edge),
+    /// These two belong to the innermost loop.
+    Break(Edge),
+    Continue(Edge),
+}
+
+impl Exit {
+    /// The first byte of the exit in a canonical string.
+    fn canon_tag(self) -> u8 {
+        match self {
+            Exit::Fallthrough(_) => b'~',
+            Exit::Goto(_) => b'>',
+            Exit::Break(_) => b'b',
+            Exit::Continue(_) => b'c',
+        }
+    }
+
+    /// The jump, if there is one.
+    fn write_jump(self, s: &mut String) {
+        match self {
+            Exit::Fallthrough(_) => {}
+            Exit::Goto(e) => e.write_canon(s),
+            Exit::Break(e) | Exit::Continue(e) => {
+                s.push(self.canon_tag().into());
+                e.write_canon(s);
+            }
+        }
+    }
+
+    /// The order of what a `Transfer` arm writes, each followed by `next`.
+    fn cmp_canon(self, other: Exit, next: u8) -> Ordering {
+        match (self, other) {
+            (Exit::Goto(x), Exit::Goto(y))
+            | (Exit::Break(x), Exit::Break(y))
+            | (Exit::Continue(x), Exit::Continue(y)) => x.cmp_canon(y, next),
+            _ => self.canon_tag().cmp(&other.canon_tag()),
+        }
+    }
+}
+
+/// Where control goes when a loop is left by `break`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// To whatever is next in the text.
+    Flow,
+    /// To this block, by a `goto` behind the loop.
+    Goto(usize),
+    /// By a `break` or `continue` behind the loop, of the loop around.
+    Break,
+    Continue,
+}
+
+impl After {
+    /// The first byte in a canonical string.
+    fn canon_tag(self) -> u8 {
+        match self {
+            After::Flow => b'~',
+            After::Goto(_) => b'>',
+            After::Break => b'b',
+            After::Continue => b'c',
+        }
+    }
+
+    fn write_canon(self, s: &mut String) {
+        s.push(self.canon_tag().into());
+        if let After::Goto(to) = self {
+            let _ = write!(s, "{to}");
+        }
+    }
+
+    /// The order of what [`After::write_canon`] writes, each followed by `next`.
+    fn cmp_canon(self, other: After, next: u8) -> Ordering {
+        match (self, other) {
+            (After::Goto(x), After::Goto(y)) => cmp_numbers((x, next), (y, next)),
+            _ => self.canon_tag().cmp(&other.canon_tag()),
+        }
+    }
+}
+
+/// Where a loop asks whether to go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopForm {
+    /// `while (1) { .. }`
+    Forever,
+    /// `while (c) { .. }`
+    While,
+    /// `do { .. } while (c);`
+    DoWhile,
+}
+
+impl LoopForm {
+    fn canon_tag(self) -> u8 {
+        match self {
+            LoopForm::Forever => b'f',
+            LoopForm::While => b'w',
+            LoopForm::DoWhile => b'd',
+        }
+    }
 }
 
 /// One arm of a `Conditional` or a `Switch`. The edge a nested arm realizes is
@@ -97,15 +194,14 @@ impl Arm {
     fn canon_tag(&self) -> u8 {
         match self {
             Arm::Nested(_) => b'{',
-            Arm::Transfer(Exit::Fallthrough(_)) => b'~',
-            Arm::Transfer(Exit::Goto(_)) => b'>',
+            Arm::Transfer(exit) => exit.canon_tag(),
         }
     }
 
     fn cmp_canon(&self, other: &Arm, next: u8) -> Ordering {
         match (self, other) {
             (Arm::Nested(x), Arm::Nested(y)) => x.cmp_canon_before(y, b'}'),
-            (Arm::Transfer(Exit::Goto(x)), Arm::Transfer(Exit::Goto(y))) => x.cmp_canon(*y, next),
+            (Arm::Transfer(x), Arm::Transfer(y)) => x.cmp_canon(*y, next),
             _ => self.canon_tag().cmp(&other.canon_tag()),
         }
     }
@@ -137,6 +233,13 @@ pub enum Region {
         arms: Vec<Arm>,
     },
     Sequence(Rc<Region>, Rc<Region>),
+    /// `body` again and again. It starts at the block every round starts at,
+    /// and its end leads there. No rule of the chart forms one.
+    Loop {
+        form: LoopForm,
+        body: Rc<Region>,
+        after: After,
+    },
 }
 
 impl Region {
@@ -147,6 +250,7 @@ impl Region {
             Region::Return(b) => *b,
             Region::Conditional { block, .. } | Region::Switch { block, .. } => *block,
             Region::Sequence(a, _) => a.entry(),
+            Region::Loop { body, .. } => body.entry(),
         }
     }
 
@@ -167,12 +271,13 @@ impl Region {
         match self {
             Region::Basic { exit, .. } => match exit {
                 Exit::Fallthrough(_) => b'B',
-                Exit::Goto(_) => b'G',
+                _ => b'G',
             },
             Region::Return(_) => b'R',
             Region::Conditional { .. } => b'C',
             Region::Switch { .. } => b'W',
             Region::Sequence(..) => b'S',
+            Region::Loop { .. } => b'L',
         }
     }
 
@@ -201,13 +306,16 @@ impl Region {
             (
                 Region::Basic {
                     block: x,
-                    exit: Exit::Goto(to_x),
+                    exit: by_x,
                 },
                 Region::Basic {
                     block: y,
-                    exit: Exit::Goto(to_y),
+                    exit: by_y,
                 },
-            ) => blocks(x, y, b'>').then_with(|| to_x.cmp_canon(*to_y, next)),
+            ) if self.canon_tag() == other.canon_tag() => {
+                cmp_numbers((*x, by_x.canon_tag()), (*y, by_y.canon_tag()))
+                    .then_with(|| by_x.cmp_canon(*by_y, next))
+            }
             (
                 Region::Conditional {
                     block: x,
@@ -233,6 +341,20 @@ impl Region {
             (Region::Sequence(x1, x2), Region::Sequence(y1, y2)) => x1
                 .cmp_canon_before(y1, b',')
                 .then_with(|| x2.cmp_canon_before(y2, b')')),
+            (
+                Region::Loop {
+                    form: fx,
+                    body: bx,
+                    after: ax,
+                },
+                Region::Loop {
+                    form: fy,
+                    body: by,
+                    after: ay,
+                },
+            ) => (fx.canon_tag().cmp(&fy.canon_tag()))
+                .then_with(|| bx.cmp_canon_before(by, b','))
+                .then_with(|| ax.cmp_canon(*ay, b')')),
             _ => self.canon_tag().cmp(&other.canon_tag()),
         }
     }
@@ -242,11 +364,9 @@ impl Region {
             Region::Basic { block, exit } => {
                 let _ = match exit {
                     Exit::Fallthrough(_) => write!(s, "B{block}"),
-                    Exit::Goto(_) => write!(s, "G{block}"),
+                    _ => write!(s, "G{block}"),
                 };
-                if let Exit::Goto(e) = exit {
-                    e.write_canon(s);
-                }
+                exit.write_jump(s);
             }
             Region::Return(b) => {
                 let _ = write!(s, "R{b}");
@@ -273,6 +393,15 @@ impl Region {
                 b.write_canon(s);
                 s.push(')');
             }
+            Region::Loop { form, body, after } => {
+                s.push('L');
+                s.push(form.canon_tag().into());
+                s.push('(');
+                body.write_canon(s);
+                s.push(',');
+                after.write_canon(s);
+                s.push(')');
+            }
         }
     }
 
@@ -284,7 +413,7 @@ impl Region {
                 s.push('}');
             }
             Arm::Transfer(Exit::Fallthrough(_)) => s.push('~'),
-            Arm::Transfer(Exit::Goto(e)) => e.write_canon(s),
+            Arm::Transfer(exit) => exit.write_jump(s),
         }
     }
 
@@ -298,6 +427,7 @@ impl Region {
                 arms.iter().fold(1 << block, |own, arm| own | arm.own())
             }
             Region::Sequence(a, b) => a.own() | b.own(),
+            Region::Loop { body, .. } => body.own(),
         }
     }
 }

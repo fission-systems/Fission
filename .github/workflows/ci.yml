@@ -110,12 +110,6 @@ jobs:
         shell: bash
         run: python3 scripts/ci/change_plan.py --paths "$RUNNER_TEMP/fission-changed-paths.txt" >> "$GITHUB_OUTPUT"
 
-      - name: Install Rust for package impact selection
-        if: steps.filter.outputs.run_tests == 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-
       - name: Resolve affected crate suites
         id: impact
         if: steps.filter.outputs.run_tests == 'true'
@@ -145,7 +139,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: fission-shared-debug-cli-${{ runner.os }}
+          shared-key: fission-debug-cli-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and seal the debug CLI
         run: |
@@ -180,6 +174,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -206,6 +201,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.SHARED_DEBUG_CLI != 'true'
         with:
+          shared-key: fission-debug-cli-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build local debug CLI
         if: env.SHARED_DEBUG_CLI != 'true'
@@ -262,6 +258,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
