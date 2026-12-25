@@ -4052,6 +4052,76 @@ fn int_sext_views_its_source_as_signed_at_the_input_width() {
     );
 }
 
+/// `cqo` and one-operand `imul`/`idiv` sign-extend 64 bits into 128. An
+/// unsigned-typed source needs the signed view there too, and a constant takes
+/// the signed type itself: `(__int128)0xffffffffffffffffULL` is `2^64 - 1`.
+#[test]
+fn int_sext_into_128_bits_views_its_64_bit_source_as_signed() {
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let lower = |source: Varnode, before: Vec<PcodeOp>| {
+        let mut wide = varnode(0x510);
+        wide.size = 16;
+        let mut ops = before;
+        let at = ops.len() as u32;
+        ops.push(op(
+            at,
+            PcodeOpcode::IntSExt,
+            Some(wide.clone()),
+            vec![source],
+        ));
+        ops.push(op(
+            at + 1,
+            PcodeOpcode::Return,
+            None,
+            vec![constant(0), wide.clone()],
+        ));
+        let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+        let options = test_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: at as usize + 1,
+        });
+        let lowered = builder
+            .lower_varnode(&wide, &mut HashSet::default())
+            .expect("lower the sign-extended value");
+        let PreHirExpr::Cast { ty, expr } = lowered else {
+            panic!("expected the widening cast: {lowered:?}");
+        };
+        assert_eq!(
+            ty,
+            NirType::Int {
+                bits: 128,
+                signed: true
+            }
+        );
+        *expr
+    };
+
+    assert_eq!(
+        lower(constant_sized(u64::MAX as i64, 8), Vec::new()),
+        PreHirExpr::Const(-1, i64_ty.clone())
+    );
+
+    let merged = unique_sized(0x500, 8);
+    let operand = lower(
+        merged.clone(),
+        vec![op(
+            0,
+            PcodeOpcode::IntOr,
+            Some(merged),
+            vec![register(0x38, 8), constant_sized(1, 8)],
+        )],
+    );
+    assert!(
+        matches!(&operand, PreHirExpr::Cast { ty, .. } if *ty == i64_ty),
+        "the operand must be viewed as a signed 64-bit value: {operand:?}"
+    );
+}
+
 /// A SUBPIECE of a sign extension has the upper sign bits, but INT_ZEXT
 /// must discard anything outside that SUBPIECE's own width.
 #[test]
@@ -7732,6 +7802,22 @@ fn int_div_and_rem_read_unsigned_lanes_of_a_signed_carrier() {
         assert_eq!(op, expected);
         assert_eq!(lhs, viewed("rcx", 32, false), "{opcode:?} lhs");
         assert_eq!(rhs, viewed("rdx", 32, false), "{opcode:?} rhs");
+    }
+}
+
+#[test]
+fn int_div_and_rem_state_the_unsigned_view_of_an_unsigned_carrier() {
+    // `Div` / `Mod` do not say which division they are, and type recovery can
+    // retype the carrier as signed after lowering.
+    for opcode in [PcodeOpcode::IntDiv, PcodeOpcode::IntRem] {
+        let (_, lhs, rhs) = operands(lower_signedness_sensitive_op(
+            opcode,
+            register(0x08, 8),
+            register(0x10, 8),
+            false,
+        ));
+        assert_eq!(lhs, viewed("rcx", 64, false), "{opcode:?} lhs");
+        assert_eq!(rhs, viewed("rdx", 64, false), "{opcode:?} rhs");
     }
 }
 

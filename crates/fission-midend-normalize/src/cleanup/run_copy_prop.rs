@@ -36,6 +36,7 @@ use crate::cleanup::expr_reads_memory;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
+use super::c_reading::reads_other_signedness;
 use super::scratch_liveness::is_builder_minted_temp;
 
 const MAX_ROUNDS: usize = 8;
@@ -430,8 +431,9 @@ fn subst_expr(
     // would have produced for the unfolded `(T)dst`.
     if let PreHirExpr::Cast { ty, expr: inner } = e
         && let PreHirExpr::Var(n) = inner.as_ref()
-        && map.contains_key(n)
+        && let Some(plain) = map.get(n)
         && let Some((value, value_ty)) = views.get(n)
+        && !reads_the_same_bits(ty, plain, value_ty)
     {
         let mut operand = value.clone();
         if let (
@@ -489,7 +491,13 @@ fn subst_expr(
         | PreHirExpr::Load { ptr: expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::FieldAccess { base: expr, .. } => subst_expr(expr, map, views, changed),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
+        PreHirExpr::Binary { op, lhs, rhs, .. } => {
+            // C divides in its operands' types, so a converted operand keeps
+            // the conversion here as it does under a cast.
+            if matches!(op, PreHirBinaryOp::Div | PreHirBinaryOp::Mod) {
+                keep_converted_operand(lhs, map, views);
+                keep_converted_operand(rhs, map, views);
+            }
             subst_expr(lhs, map, views, changed);
             subst_expr(rhs, map, views, changed);
         }
@@ -514,6 +522,40 @@ fn subst_expr(
         }
         PreHirExpr::AggregateCopy { src, .. } => subst_expr(src, map, views, changed),
     }
+}
+
+/// Whether `(to)x` reads the same bits from the plain substitute of `x` as
+/// from its view: a computed value's view only restates it in `x`'s type, which
+/// no cast that does not widen can tell apart.
+fn reads_the_same_bits(to: &NirType, plain: &PreHirExpr, held: &NirType) -> bool {
+    !matches!(plain, PreHirExpr::Var(_) | PreHirExpr::Cast { .. })
+        && matches!(
+            (to, held),
+            (NirType::Int { bits: to, .. }, NirType::Int { bits: held, .. }) if to <= held
+        )
+}
+
+/// `dst` as `(D)dst`, `D` its own type, when its alias carries a conversion:
+/// the substitution then spells that conversion out.
+fn keep_converted_operand(
+    operand: &mut PreHirExpr,
+    map: &HashMap<String, PreHirExpr>,
+    views: &AliasViews,
+) {
+    let PreHirExpr::Var(name) = operand else {
+        return;
+    };
+    let Some((value, ty)) = views.get(name) else {
+        return;
+    };
+    if map.get(name) == Some(value) {
+        return;
+    }
+    let read = std::mem::replace(operand, PreHirExpr::Const(0, NirType::Unknown));
+    *operand = PreHirExpr::Cast {
+        ty: ty.clone(),
+        expr: Box::new(read),
+    };
 }
 
 fn subst_stmt(
@@ -662,13 +704,64 @@ fn convert_int(value: PreHirExpr, from: &NirType, to: &NirType) -> Option<PreHir
     })
 }
 
+/// The type C reads a computed `value` of the `declared` variable's width in.
+/// `None` for other widths and below `int`, where C computes in `int`
+/// whatever the signedness.
+fn computed_read_type(
+    value: &PreHirExpr,
+    declared: &NirType,
+    types: &HashMap<String, NirType>,
+) -> Option<NirType> {
+    let NirType::Int { bits, signed } = *declared else {
+        return None;
+    };
+    let NirType::Int { bits: of, .. } = expr_type(value) else {
+        return None;
+    };
+    if of != bits || bits < 32 {
+        return None;
+    }
+    let other = reads_other_signedness(value, types, bits, signed);
+    Some(NirType::Int {
+        bits,
+        signed: signed != other,
+    })
+}
+
+/// A constant assigned to a `declared` variable of the same width and the
+/// other signedness, as a constant of the variable's type.
+fn converted_constant(value: &PreHirExpr, declared: &NirType) -> Option<PreHirExpr> {
+    let PreHirExpr::Const(
+        value,
+        NirType::Int {
+            bits: from,
+            signed: from_signed,
+        },
+    ) = value
+    else {
+        return None;
+    };
+    let NirType::Int { bits, signed } = *declared else {
+        return None;
+    };
+    if bits != *from || signed == *from_signed || bits > 64 {
+        return None;
+    }
+    let value = if signed && bits < 64 {
+        (*value << (64 - bits)) >> (64 - bits)
+    } else {
+        *value
+    };
+    Some(PreHirExpr::Const(value, declared.clone()))
+}
+
 /// For `dst = rhs`, `rhs` being the right-hand side after substitution: the
 /// expression over the alias root with `dst`'s exact value and type, composing
 /// the conversion of every step. `rhs` is either the alias root variable
 /// (`n`, the variable it read before substitution, may itself carry a view) or
 /// a cast to an integer type (a cast-copy: the assignment then converts again
-/// from the cast's type to `dst`'s). `None` when `dst` needs no spelling out
-/// or an operand is not an integer.
+/// from the cast's type to `dst`'s), or a computed value of `dst`'s width.
+/// `None` when `dst` needs no spelling out or an operand is not an integer.
 fn alias_explicit_value(
     dst: &str,
     n: Option<&str>,
@@ -682,6 +775,7 @@ fn alias_explicit_value(
         .filter(|n| *n != dst)
         .and_then(|n| views.get(n))
         .map(|(value, ty)| (value.clone(), ty.clone()));
+    let continues = inherited.is_some();
     let (base, base_ty) = match (inherited, rhs) {
         (Some(base), _) => base,
         (None, PreHirExpr::Var(root)) => (rhs.clone(), types.get(root.as_str())?.clone()),
@@ -692,14 +786,21 @@ fn alias_explicit_value(
                 ..
             },
         ) => (rhs.clone(), cast_ty.clone()),
-        _ => return None,
+        // A constant is retyped instead ([`converted_constant`]).
+        (None, PreHirExpr::Const(..)) => return None,
+        (None, computed) => (
+            computed.clone(),
+            computed_read_type(computed, types.get(dst)?, types)?,
+        ),
     };
     let dst_ty = types.get(dst)?;
     let value = convert_int(base, &base_ty, dst_ty)?;
-    // A bare root needing no conversion needs no view. A cast-copy always
-    // gets one: its value is a `dst`-typed expression that a cast over `dst`
-    // must see spelled the way the canonicalizer spells it for `dst`.
-    (matches!(rhs, PreHirExpr::Cast { .. }) || value != *rhs).then(|| (value, dst_ty.clone()))
+    // A bare root needing no conversion needs no view. A cast-copy or a
+    // computed value always gets one: its value is a `dst`-typed expression
+    // that a cast over `dst` must see spelled the way the canonicalizer spells
+    // it for `dst`, and the canonicalizer only does that for variables.
+    (continues || !matches!(rhs, PreHirExpr::Var(_)) || value != *rhs)
+        .then(|| (value, dst_ty.clone()))
 }
 
 /// `dst = root` where reading the bare `root` in place of `dst` cannot denote
@@ -925,11 +1026,17 @@ fn run(
                 if let Some(view) = explicit {
                     views.insert(dst.clone(), view);
                 }
-                map.insert(dst.clone(), rhs.clone());
+                let converted = types
+                    .get(dst)
+                    .and_then(|declared| converted_constant(rhs, declared));
+                map.insert(dst.clone(), converted.unwrap_or_else(|| rhs.clone()));
             } else if foldable.contains(dst) && reads.get(dst).copied().unwrap_or(0) == 1 {
                 // Single-read expression folding: the one consumer must be in
                 // this same run, which the substitution below enforces because
                 // the map is dropped at every boundary.
+                if let Some(view) = explicit {
+                    views.insert(dst.clone(), view);
+                }
                 map.insert(dst.clone(), rhs.clone());
                 folded.insert(dst.clone());
             }
@@ -1415,6 +1522,19 @@ mod tests {
             PreHirExpr::Const(v, NirType::Int { bits, signed }) => {
                 (mask_bits(*v as u64, *bits), (*bits, *signed))
             }
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let (a, at) = eval_expr(f, lhs, env);
+                let (b, bt) = eval_expr(f, rhs, env);
+                // Both operands have one type of `int` rank or above here.
+                assert_eq!(at, bt);
+                assert!(at.0 >= 32);
+                (a | b, at)
+            }
             other => panic!("unexpected expression {other:?}"),
         }
     }
@@ -1593,6 +1713,143 @@ mod tests {
 
     /// The split address computation Glaurung's module doc names:
     /// `t = i + 4; p = base + t` becomes one expression.
+    fn or(a: PreHirExpr, b: PreHirExpr, ty: NirType) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(a),
+            rhs: Box::new(b),
+            ty,
+        }
+    }
+
+    /// `xVar1: long long = C1 | C2`, an unsigned node, folded under a widening
+    /// cast or a remainder must still be read as the `long long` it was
+    /// assigned to.
+    #[test]
+    fn folding_a_computed_value_keeps_the_conversion_the_assignment_made() {
+        let signed = int_ty(64, true);
+        let value = || {
+            or(
+                PreHirExpr::Const(0x8888_8888_8888_0000_u64 as i64, int_ty(64, false)),
+                PreHirExpr::Const(34953, int_ty(64, false)),
+                int_ty(64, false),
+            )
+        };
+        let folded = |read: PreHirExpr| {
+            let mut xvar = temp("xVar1");
+            xvar.ty = signed.clone();
+            let mut out = local("out");
+            out.ty = signed.clone();
+            let mut f = func(
+                vec![xvar, out],
+                vec![set("xVar1", value()), set("out", read)],
+            );
+            assert!(propagate_copies_in_runs(&mut f));
+            let [PreHirStmt::Assign { rhs, .. }] = f.body.as_slice() else {
+                panic!("{}", render(&f));
+            };
+            rhs.clone()
+        };
+        let kept = PreHirExpr::Cast {
+            ty: signed.clone(),
+            expr: Box::new(value()),
+        };
+
+        let widened = folded(cast_to((128, true), var("xVar1")));
+        assert_eq!(widened, cast_to((128, true), kept.clone()));
+
+        let remainder = |lhs: PreHirExpr| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mod,
+            lhs: Box::new(lhs),
+            rhs: Box::new(PreHirExpr::Const(16, signed.clone())),
+            ty: signed.clone(),
+        };
+        assert_eq!(folded(remainder(var("xVar1"))), remainder(kept));
+
+        // Sums and narrowing casts read the same bits either way.
+        assert_eq!(folded(add(var("xVar1"), k(1))), add(value(), k(1)));
+        for narrow in [(32, true), (64, false)] {
+            assert_eq!(
+                folded(cast_to(narrow, var("xVar1"))),
+                cast_to(narrow, value())
+            );
+        }
+    }
+
+    /// A constant takes the type of the variable it was assigned to.
+    #[test]
+    fn folding_a_constant_alias_takes_the_declared_type() {
+        let mut xvar = temp("xVar1");
+        xvar.ty = int_ty(32, true);
+        let mut out = local("out");
+        out.ty = int_ty(64, true);
+        let mut f = func(
+            vec![xvar, out],
+            vec![
+                set("xVar1", PreHirExpr::Const(0xffff_fffc, int_ty(32, false))),
+                set("out", cast_to((64, true), var("xVar1"))),
+            ],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        let [PreHirStmt::Assign { rhs, .. }] = f.body.as_slice() else {
+            panic!("{}", render(&f));
+        };
+        assert_eq!(
+            *rhs,
+            cast_to((64, true), PreHirExpr::Const(-4, int_ty(32, true)))
+        );
+    }
+
+    /// `xVar1 = narrow | narrow; out = (T)xVar1` over every 32- and 64-bit
+    /// signedness of the source, the node and the variable.
+    #[test]
+    fn folding_a_computed_value_preserves_the_canonicalized_value() {
+        let mut total = 0;
+        for width in [32, 64] {
+            for source in [false, true] {
+                for node in [false, true] {
+                    for declared in [false, true] {
+                        for outer in INT_TYS {
+                            let mk = || {
+                                let value = or(var("narrow"), var("narrow"), int_ty(width, node));
+                                func(
+                                    vec![
+                                        binding("narrow", (width, source), false),
+                                        binding("xVar1", (width, declared), true),
+                                        binding("out", outer, false),
+                                    ],
+                                    vec![
+                                        set("xVar1", value),
+                                        set("out", cast_to(outer, var("xVar1"))),
+                                    ],
+                                )
+                            };
+                            let mut reference = mk();
+                            crate::cleanup::canonicalize_extension_binding_casts_over_variables(
+                                &mut reference,
+                            );
+                            let mut folded = mk();
+                            assert!(propagate_copies_in_runs(&mut folded));
+                            crate::cleanup::canonicalize_extension_binding_casts_over_variables(
+                                &mut folded,
+                            );
+                            total += 1;
+                            for x in SIGN_BIT_INPUTS {
+                                assert_eq!(
+                                    run_body(&folded, x),
+                                    run_body(&reference, x),
+                                    "{width} {source} {node} {declared} {outer:?} {x:#x}: {:?}",
+                                    folded.body
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(total, 128);
+    }
+
     #[test]
     fn folds_a_single_read_expression_into_its_one_consumer() {
         let mut f = func(

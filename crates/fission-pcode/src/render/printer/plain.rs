@@ -306,6 +306,10 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 (format!("({})0x{:x}", print_type(ty), *value as u64), 110)
             } else {
                 let inner = widened_constant_literal(ty, expr)
+                    .or_else(|| {
+                        let view = extension_view(ty, expr, &NoBindings)?;
+                        Some(format!("({view}){}", print_expr_prec(expr, 110, depth + 1)))
+                    })
                     .unwrap_or_else(|| print_expr_prec(expr, 110, depth + 1));
                 (format!("({}){}", print_type(ty), inner), 110)
             }
@@ -316,7 +320,12 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 HirUnaryOp::Not => "!",
                 HirUnaryOp::BitNot => "~",
             };
-            let inner = separate_unary_minus(symbol, print_expr_prec(expr, 110, depth + 1));
+            let restore = match op {
+                HirUnaryOp::Not => None,
+                _ => restores_signed(expr, Reader::Unary, &NoBindings),
+            };
+            let operand = print_restored_plain(expr, restore, 110, depth);
+            let inner = separate_unary_minus(symbol, operand);
             (format!("{symbol}{inner}"), 110)
         }
         HirExpr::Binary { op, lhs, rhs, ty } => {
@@ -346,15 +355,49 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 let operand_ty = |operand: &HirExpr| compare_operand_type(operand, |_| None);
                 let [lhs_cast, rhs_cast] =
                     operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
-                let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast
-                {
-                    Some(cast) => {
-                        format!("({cast}){}", print_expr_prec(operand, 110, depth + 1))
+                let [lhs_view, rhs_view] = unsigned_compare_casts(*op, lhs, rhs, &NoBindings);
+                let print_operand = |operand: &HirExpr,
+                                     cast: Option<&str>,
+                                     view: Option<(u32, String)>,
+                                     is_lhs: bool,
+                                     parent_prec| {
+                    if let Some(cast) = cast {
+                        return format!("({cast}){}", print_expr_prec(operand, 110, depth + 1));
                     }
-                    None => print_expr_prec(operand, parent_prec, depth + 1),
+                    let other = if is_lhs { rhs } else { lhs };
+                    if let Some(literal) = respelled_operand(*op, operand, other, &NoBindings) {
+                        return literal;
+                    }
+                    if let Some((bits, name)) = view
+                        && shift_view_of(operand, &NoBindings).is_none()
+                    {
+                        let operand = view_target(operand, bits, &NoBindings);
+                        return format!("({name}){}", print_expr_prec(operand, 110, depth + 1));
+                    }
+                    let other = if is_lhs { rhs } else { lhs };
+                    let reader = Reader::Binary {
+                        op: *op,
+                        is_lhs,
+                        other,
+                    };
+                    let restore = restores_signed(operand, reader, &NoBindings);
+                    print_restored_plain(operand, restore, parent_prec, depth)
                 };
-                let mut lhs_str = print_operand(lhs, lhs_cast, prec);
-                let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
+                let shift = (*op == HirBinaryOp::Shr)
+                    .then(|| shift_view(lhs, rhs, None, &NoBindings))
+                    .flatten();
+                let mut lhs_str = match shift {
+                    Some(view) => {
+                        let operand = view_target(lhs, view.bits, &NoBindings);
+                        format!(
+                            "({}){}",
+                            view.cast,
+                            print_expr_prec(operand, 110, depth + 1)
+                        )
+                    }
+                    None => print_operand(lhs, lhs_cast, lhs_view, true, prec),
+                };
+                let mut rhs_str = print_operand(rhs, rhs_cast, rhs_view, false, rhs_parent_prec);
                 // Same rule the ctx-aware path applies: a pointer cannot be an
                 // operand of `* / % & | ^ << >>`, and cannot sit on the right
                 // of `-` or opposite another pointer under `+`.
@@ -407,8 +450,11 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             // The conditional operator is right-associative: its condition
             // cannot itself be an unparenthesized conditional expression.
             let cond = print_expr_prec(cond, prec + 1, depth + 1);
-            let then_expr = print_expr_prec(then_expr, prec, depth + 1);
-            let else_expr = print_expr_prec(else_expr, prec, depth + 1);
+            let arm = |arm: &HirExpr, other: &HirExpr| {
+                let restore = restores_signed(arm, Reader::Arm(other), &NoBindings);
+                print_restored_plain(arm, restore, prec, depth)
+            };
+            let (then_expr, else_expr) = (arm(then_expr, else_expr), arm(else_expr, then_expr));
             (format!("{cond} ? {then_expr} : {else_expr}"), prec)
         }
         HirExpr::Call {
@@ -519,6 +565,26 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         format!("({text})")
     } else {
         text
+    }
+}
+
+/// `expr` printed, cast back to `restore` when it is given.
+fn print_restored_plain(
+    expr: &HirExpr,
+    restore: Option<String>,
+    parent_prec: u8,
+    depth: usize,
+) -> String {
+    match restore {
+        Some(signed) => {
+            let text = format!("({signed}){}", print_expr_prec(expr, 110, depth + 1));
+            if parent_prec > 110 {
+                format!("({text})")
+            } else {
+                text
+            }
+        }
+        None => print_expr_prec(expr, parent_prec, depth + 1),
     }
 }
 

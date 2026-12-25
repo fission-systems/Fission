@@ -1190,7 +1190,7 @@ fn seed_folds_keep_stores_to_global_and_protected_memory_targets() {
     let mut self_update = vec![assign("g", const_i(5)), add_one("g")];
     let self_before = self_update.clone();
     assert!(
-        !fold_self_update_after_seed(&mut self_update, &globals, &globals),
+        !fold_self_update_after_seed(&mut self_update, &HashMap::new(), &globals, &globals),
         "a global seed update must keep both stores"
     );
     assert_eq!(self_update, self_before);
@@ -1207,7 +1207,7 @@ fn seed_folds_keep_stores_to_global_and_protected_memory_targets() {
     ];
     let transform_before = transform.clone();
     assert!(
-        !fold_seed_transform(&mut transform, &globals, &globals),
+        !fold_seed_transform(&mut transform, &HashMap::new(), &globals, &globals),
         "a global transform seed must keep the seed store"
     );
     assert_eq!(transform, transform_before);
@@ -1319,6 +1319,7 @@ fn seed_folds_drop_a_stack_slot_store_only_when_nothing_can_read_it() {
     let mut adjacent = vec![seed(), assign("local_4", sub(const_i(43)))];
     assert!(fold_self_update_after_seed(
         &mut adjacent,
+        &HashMap::new(),
         &globals,
         &protected
     ));
@@ -1329,18 +1330,25 @@ fn seed_folds_drop_a_stack_slot_store_only_when_nothing_can_read_it() {
         assign("y", const_i(1)),
         assign("local_4", sub(const_i(43))),
     ];
-    assert!(fold_seed_transform(&mut across_pure, &globals, &protected));
+    assert!(fold_seed_transform(
+        &mut across_pure,
+        &HashMap::new(),
+        &globals,
+        &protected
+    ));
     assert_eq!(across_pure.last(), folded.last());
 
     let mut update_loads = vec![seed(), assign("local_4", sub(load()))];
     let before = update_loads.clone();
     assert!(!fold_self_update_after_seed(
         &mut update_loads,
+        &HashMap::new(),
         &globals,
         &protected
     ));
     assert!(!fold_seed_transform(
         &mut update_loads,
+        &HashMap::new(),
         &globals,
         &protected
     ));
@@ -1353,7 +1361,12 @@ fn seed_folds_drop_a_stack_slot_store_only_when_nothing_can_read_it() {
             assign("local_4", sub(const_i(43))),
         ];
         let before = across.clone();
-        assert!(!fold_seed_transform(&mut across, &globals, &protected));
+        assert!(!fold_seed_transform(
+            &mut across,
+            &HashMap::new(),
+            &globals,
+            &protected
+        ));
         assert_eq!(across, before);
     }
 }
@@ -2022,7 +2035,14 @@ fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
                 &globals,
                 &mut refused,
             );
-            let change = inline_single_use_in_stmts(&mut found, &formal, &defs, &uses, &globals);
+            let change = inline_single_use_in_stmts(
+                &mut found,
+                &formal,
+                &defs,
+                &uses,
+                &HashMap::new(),
+                &globals,
+            );
             assert_eq!(found, expected, "case {case}");
             assert_eq!(change, expected_change, "case {case}");
             assert_eq!(change, found != body, "case {case}");
@@ -2040,5 +2060,171 @@ fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
         "the generated lists must hold every case: {inlined} with an inline \
          ({inlined_by_its_own_counts} by the function's own counts), {unchanged} without, \
          {refused_by_the_count} targets that use the name more than once"
+    );
+}
+
+/// `s` holds `a | 1` converted to `long long`, so `(__int128)s` sign-extends
+/// it; `(__int128)(a | 1)` of an `unsigned long long` would not. The inlined
+/// definition keeps the conversion where C would see its loss, and only there.
+#[test]
+fn inlining_keeps_the_conversion_the_assignment_made() {
+    let (i64_ty, u64_ty, i128_ty) = (int_ty(64, true), int_ty(64, false), int_ty(128, true));
+    let binding = |name: &str, ty: &NirType| NirBinding {
+        ty: ty.clone(),
+        ..local(name)
+    };
+    let cast = |ty: &NirType, expr: HirExpr| HirExpr::Cast {
+        ty: ty.clone(),
+        expr: Box::new(expr),
+    };
+    let bin = |op, lhs, rhs, ty: &NirType| HirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: ty.clone(),
+    };
+    let merged = || {
+        bin(
+            HirBinaryOp::Or,
+            HirExpr::Var("a".into()),
+            HirExpr::Const(1, u64_ty.clone()),
+            &u64_ty,
+        )
+    };
+    let inlined = |definition: HirExpr, read: HirExpr| {
+        let mut func = HirFunction {
+            name: "f".into(),
+            params: vec![binding("a", &u64_ty)],
+            locals: vec![binding("s", &i64_ty)],
+            return_type: i64_ty.clone(),
+            body: vec![assign("s", definition), ret(read)],
+            ..Default::default()
+        };
+        assert!(inline_single_use_pure_assigns(&mut func, &HashSet::new()));
+        let [HirStmt::Return(Some(read), _)] = func.body.as_slice() else {
+            panic!("{:?}", func.body);
+        };
+        read.clone()
+    };
+    let s = || HirExpr::Var("s".into());
+    let held = || cast(&i64_ty, merged());
+
+    assert_eq!(
+        inlined(merged(), cast(&i128_ty, s())),
+        cast(&i128_ty, held())
+    );
+    let quotient = |lhs| {
+        bin(
+            HirBinaryOp::Div,
+            lhs,
+            HirExpr::Const(3, i64_ty.clone()),
+            &i64_ty,
+        )
+    };
+    assert_eq!(inlined(merged(), quotient(s())), quotient(held()));
+    // The node says `long long`; C reads `a | 1` of an unsigned `a` anyway.
+    let typed_signed = bin(
+        HirBinaryOp::Or,
+        HirExpr::Var("a".into()),
+        HirExpr::Const(1, u64_ty.clone()),
+        &i64_ty,
+    );
+    assert_eq!(
+        inlined(typed_signed.clone(), cast(&i128_ty, s())),
+        cast(&i128_ty, cast(&i64_ty, typed_signed))
+    );
+    // The same 64 bits either way.
+    let sum = |lhs| {
+        bin(
+            HirBinaryOp::Add,
+            lhs,
+            HirExpr::Const(3, i64_ty.clone()),
+            &i64_ty,
+        )
+    };
+    assert_eq!(inlined(merged(), sum(s())), sum(merged()));
+    // A constant takes the type it is converted to.
+    assert_eq!(
+        inlined(HirExpr::Const(-1, u64_ty.clone()), cast(&i128_ty, s())),
+        cast(&i128_ty, HirExpr::Const(-1, i64_ty.clone()))
+    );
+}
+
+/// `x = seed; x = f(x)` folds to `x = f(seed)`, which drops the conversion the
+/// first assignment made. With `x` a `long long` and an unsigned 64-bit seed,
+/// `(__int128)x` sign-extends and `(__int128)(5 | 0x8000000000000000ULL)` does
+/// not (`smulh` by a `movk`-built constant).
+#[test]
+fn seed_folds_keep_the_conversion_the_assignment_made() {
+    let (i64_ty, u64_ty, i128_ty) = (int_ty(64, true), int_ty(64, false), int_ty(128, true));
+    let cast = |ty: &NirType, expr: HirExpr| HirExpr::Cast {
+        ty: ty.clone(),
+        expr: Box::new(expr),
+    };
+    let bin = |op, lhs, rhs, ty: &NirType| HirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: ty.clone(),
+    };
+    let seed_typed = |ty: &NirType| {
+        bin(
+            HirBinaryOp::Or,
+            HirExpr::Const(5, i64_ty.clone()),
+            HirExpr::Const(i64::MIN, u64_ty.clone()),
+            ty,
+        )
+    };
+    let seed = || seed_typed(&u64_ty);
+    let held = || cast(&i64_ty, seed());
+    let types = HashMap::from([("x".to_string(), i64_ty.clone())]);
+    let none = HashSet::new();
+    let x = || HirExpr::Var("x".into());
+    let three = || HirExpr::Const(3, i64_ty.clone());
+
+    let product = |read: HirExpr| {
+        bin(
+            HirBinaryOp::Mul,
+            HirExpr::Var("a".into()),
+            cast(&i128_ty, read),
+            &i128_ty,
+        )
+    };
+    let mut transform = vec![assign("x", seed()), assign("x", product(x()))];
+    assert!(fold_seed_transform(&mut transform, &types, &none, &none));
+    assert_eq!(transform, vec![assign("x", product(held()))]);
+
+    let mut quotient = vec![
+        assign("x", seed()),
+        assign("x", bin(HirBinaryOp::Div, x(), three(), &i64_ty)),
+    ];
+    assert!(fold_self_update_after_seed(
+        &mut quotient,
+        &types,
+        &none,
+        &none
+    ));
+    assert_eq!(
+        quotient,
+        vec![assign("x", bin(HirBinaryOp::Div, held(), three(), &i64_ty))]
+    );
+
+    // The same 64 bits either way.
+    let mut sum = vec![
+        assign("x", seed()),
+        assign("x", bin(HirBinaryOp::Add, x(), three(), &i64_ty)),
+    ];
+    assert!(fold_self_update_after_seed(&mut sum, &types, &none, &none));
+    assert_eq!(
+        sum,
+        vec![assign("x", bin(HirBinaryOp::Add, seed(), three(), &i64_ty))]
+    );
+
+    // The node says `long long`; the sign-bit literal is unsigned to C anyway.
+    let mut typed_signed = vec![assign("x", seed_typed(&i64_ty)), assign("x", product(x()))];
+    assert!(fold_seed_transform(&mut typed_signed, &types, &none, &none));
+    assert_eq!(
+        typed_signed,
+        vec![assign("x", product(cast(&i64_ty, seed_typed(&i64_ty))))]
     );
 }

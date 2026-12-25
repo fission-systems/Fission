@@ -491,6 +491,9 @@ pub fn recognize_compiler_runtime_division(expr: &PreHirExpr) -> Option<PreHirEx
 }
 
 fn cast_runtime_div_arg(expr: PreHirExpr, bits: u32, signed: bool) -> PreHirExpr {
+    if !signed {
+        return unsigned_dividend(&expr, bits);
+    }
     let target_ty = NirType::Int { bits, signed };
     if expr_type(&expr) == target_ty {
         expr
@@ -502,7 +505,8 @@ fn cast_runtime_div_arg(expr: PreHirExpr, bits: u32, signed: bool) -> PreHirExpr
     }
 }
 
-/// The dividend of an unsigned `/` or `%` that replaces a bit operation.
+/// An operand of an unsigned `/` or `%` that replaces a bit operation or a
+/// runtime helper call.
 ///
 /// `x & (2^k - 1)` and a logical `x >> k` do not depend on how `x` is typed,
 /// but `%` and `/` do: lowering carries their signedness only in the operand
@@ -510,13 +514,16 @@ fn cast_runtime_div_arg(expr: PreHirExpr, bits: u32, signed: bool) -> PreHirExpr
 /// operand with truncation toward zero. Left bare, `x` declared `long long`
 /// would print `x % 281474976710656`, which keeps the sign of a negative `x`
 /// where the mask cleared it. The rewrite therefore states the unsigned view
-/// unless the operand is already known to have it.
+/// even where the operand reads unsigned now: type recovery can still retype
+/// the binding as signed, and C types an operator by its operands, not by its
+/// node (`a | b` of two `long long` is one). Only a view or a constant already
+/// says it. The printer drops a cast C does not need.
 fn unsigned_dividend(lhs: &PreHirExpr, bits: u32) -> PreHirExpr {
     let unsigned = NirType::Int {
         bits,
         signed: false,
     };
-    if expr_type(lhs) == unsigned {
+    if matches!(lhs, PreHirExpr::Cast { ty, .. } | PreHirExpr::Const(_, ty) if *ty == unsigned) {
         return lhs.clone();
     }
     PreHirExpr::Cast {
@@ -1680,6 +1687,82 @@ mod remainder_tests {
         );
         // Positive control: at `k == 1` the logical bias is the sign bit itself.
         assert!(normalize_signed_power_of_two_div(&div(1, 32, 1, &i32_ty, &u32_ty)).is_some());
+    }
+
+    /// `a | b` of two `long long` is one to C, whatever its node says, so a
+    /// computed dividend needs the view as much as a bare variable does.
+    #[test]
+    fn a_computed_dividend_of_a_rewritten_division_is_viewed_unsigned() {
+        let u64_ty = int(64, false);
+        let u32_ty = int(32, false);
+        let merged = bin(PreHirBinaryOp::Or, var("x"), var("y"), u64_ty.clone());
+        let mask = bin(
+            PreHirBinaryOp::And,
+            merged.clone(),
+            konst(15, u64_ty.clone()),
+            u64_ty.clone(),
+        );
+        let PreHirExpr::Binary { lhs, .. } =
+            recognize_mod_div_power_of_two(&mask).expect("mask is a remainder")
+        else {
+            panic!("mask must become %");
+        };
+        assert_eq!(*lhs, cast(u64_ty.clone(), merged.clone()));
+
+        let shr = bin(
+            PreHirBinaryOp::Shr,
+            merged.clone(),
+            konst(4, u32_ty.clone()),
+            u64_ty.clone(),
+        );
+        let PreHirExpr::Binary { lhs, .. } =
+            recognize_mod_div_power_of_two(&shr).expect("shift is a quotient")
+        else {
+            panic!("logical shift must become /");
+        };
+        assert_eq!(*lhs, cast(u64_ty.clone(), merged));
+
+        // The runtime helpers' operands follow the same rule.
+        let dividend = bin(PreHirBinaryOp::Add, var("x"), var("y"), u32_ty.clone());
+        let call = PreHirExpr::Call {
+            target: "__aeabi_uidiv".to_string(),
+            args: vec![dividend.clone(), konst(7, u32_ty.clone())],
+            ty: u32_ty.clone(),
+            origin: Default::default(),
+        };
+        let PreHirExpr::Binary { lhs, rhs, .. } =
+            recognize_compiler_runtime_division(&call).expect("a runtime division")
+        else {
+            panic!("the helper call must become /");
+        };
+        assert_eq!(*lhs, cast(u32_ty.clone(), dividend));
+        assert_eq!(*rhs, konst(7, u32_ty));
+    }
+
+    /// The expression pipeline runs again over its own result, and a cast to
+    /// the node type of its operand reads as an identity there. Under `/` and
+    /// `%` it is the operand's domain and stays.
+    #[test]
+    fn a_later_normalization_keeps_the_unsigned_view_of_a_computed_dividend() {
+        let u64_ty = int(64, false);
+        let merged = bin(PreHirBinaryOp::Or, var("x"), var("y"), u64_ty.clone());
+        let mut expr = bin(
+            PreHirBinaryOp::And,
+            merged.clone(),
+            konst(15, u64_ty.clone()),
+            u64_ty.clone(),
+        );
+        crate::pipeline::normalize_expr(&mut expr);
+        crate::pipeline::normalize_expr(&mut expr);
+        let PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mod,
+            lhs,
+            ..
+        } = expr
+        else {
+            panic!("mask must become %: {expr:?}");
+        };
+        assert_eq!(*lhs, cast(u64_ty, merged));
     }
 
     /// `1 << 63` has no positive constant: it wraps to `i64::MIN`, which a

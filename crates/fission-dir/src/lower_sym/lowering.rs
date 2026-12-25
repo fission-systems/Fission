@@ -696,7 +696,7 @@ macro_rules! define_lower_sym {
                         // operands; otherwise the printed code does not mean
                         // this node, and the concrete tier refuses it too.
                         let c_type = |expr: &$Expr, ty: &NirType| match printed_literal(expr) {
-                            Some(value) => crate::eval::printed_const_type(value),
+                            Some(value) => crate::eval::printed_const_type(value, ty),
                             None => ty.clone(),
                         };
                         // A literal the printer writes with another value than

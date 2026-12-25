@@ -1,6 +1,7 @@
 //! Variable mention queries and in-place substitution over HIR trees.
 
 use super::*;
+use fission_midend_core::util::expr_type;
 
 pub(super) fn expr_mentions_var(expr: &HirExpr, name: &str) -> bool {
     match expr {
@@ -161,6 +162,256 @@ pub(super) fn replace_var_in_stmt(stmt: &mut HirStmt, name: &str, replacement: &
     }
 }
 
+/// Whether C could tell `source` from `source` converted to `declared`.
+///
+/// An integer conversion shows when it truncates, when it makes a negative
+/// value of a narrower signed one unsigned, or when C reads the source in the
+/// other signedness at that width.
+pub(super) fn conversion_is_visible(
+    declared: &NirType,
+    source: &HirExpr,
+    types: &HashMap<String, NirType>,
+) -> bool {
+    let NirType::Int { bits, signed } = *declared else {
+        return false;
+    };
+    let source_ty = match source {
+        HirExpr::Var(name) => types.get(name).cloned(),
+        other => Some(expr_type(other)),
+    };
+    let Some(NirType::Int {
+        bits: from,
+        signed: from_signed,
+    }) = source_ty
+    else {
+        return false;
+    };
+    if from < bits {
+        return from_signed && !signed;
+    }
+    from > bits || from_signed != signed || reads_unsigned(source, types, bits) == signed
+}
+
+/// Whether C reads `expr` as unsigned at `bits`: the usual arithmetic
+/// conversions over the declared types of its variables. A node's type does
+/// not decide it: `a | 1` of an `unsigned long long` is one.
+fn reads_unsigned(expr: &HirExpr, types: &HashMap<String, NirType>, bits: u32) -> bool {
+    let unsigned = |ty: &NirType| matches!(ty, NirType::Int { bits: of, signed: false } if *of >= bits.max(32));
+    match expr {
+        HirExpr::Var(name) => types.get(name).is_some_and(unsigned),
+        HirExpr::Cast { ty, .. }
+        | HirExpr::Load { ty, .. }
+        | HirExpr::Call { ty, .. }
+        | HirExpr::FieldAccess { ty, .. }
+        | HirExpr::Index { elem_ty: ty, .. } => unsigned(ty),
+        HirExpr::Unary { op, expr, .. } => {
+            !matches!(op, HirUnaryOp::Not) && reads_unsigned(expr, types, bits)
+        }
+        HirExpr::Binary { op, lhs, rhs, .. } => match op {
+            HirBinaryOp::Add
+            | HirBinaryOp::Sub
+            | HirBinaryOp::Mul
+            | HirBinaryOp::Div
+            | HirBinaryOp::Mod
+            | HirBinaryOp::And
+            | HirBinaryOp::Or
+            | HirBinaryOp::Xor => {
+                reads_unsigned(lhs, types, bits) || reads_unsigned(rhs, types, bits)
+            }
+            HirBinaryOp::Shl | HirBinaryOp::Shr | HirBinaryOp::Sar => {
+                reads_unsigned(lhs, types, bits)
+            }
+            _ => false,
+        },
+        HirExpr::Select {
+            then_expr,
+            else_expr,
+            ..
+        } => reads_unsigned(then_expr, types, bits) || reads_unsigned(else_expr, types, bits),
+        // The one constant spelled unsigned on its own is the 64-bit sign bit.
+        HirExpr::Const(value, ty) => *value == i64::MIN && unsigned(ty),
+        HirExpr::AddressOfGlobal(_)
+        | HirExpr::AddressOfLocal(_)
+        | HirExpr::PtrOffset { .. }
+        | HirExpr::AggregateCopy { .. } => false,
+    }
+}
+
+/// Replace the reads of `name` in `stmt` with `value`, the definition assigned
+/// to it, keeping the conversion that assignment made wherever C would notice
+/// losing it.
+pub(super) fn substitute_definition(
+    stmt: &mut HirStmt,
+    name: &str,
+    value: &HirExpr,
+    types: &HashMap<String, NirType>,
+) {
+    let mut value = value.clone();
+    if let Some(declared) = types.get(name)
+        && conversion_is_visible(declared, &value, types)
+    {
+        // A constant takes the type it is converted to.
+        match (&value, declared) {
+            (
+                HirExpr::Const(constant, NirType::Int { bits, .. }),
+                NirType::Int { bits: to, .. },
+            ) if bits == to => value = HirExpr::Const(*constant, declared.clone()),
+            _ => keep_declared_conversion(stmt, name, declared),
+        }
+    }
+    replace_var_in_stmt(stmt, name, &value);
+}
+
+/// Before `name` is replaced by its definition, keep the conversion that the
+/// assignment to `name` made wherever C would notice losing it.
+///
+/// Under a widening cast (C extends by the operand's signedness) and under
+/// `/` or `%` (C divides in the operands' signedness) each use of `name` is
+/// read at `declared`: with `s: long long`, `s = a | 1` of an `unsigned long
+/// long`, `(__int128)s` sign-extends and `(__int128)(a | 1)` does not.
+pub(super) fn keep_declared_conversion(stmt: &mut HirStmt, name: &str, declared: &NirType) {
+    let NirType::Int { bits, .. } = *declared else {
+        return;
+    };
+    for_each_stmt_expr_mut(stmt, &mut |expr| {
+        view_reads(expr, name, declared, bits, false)
+    });
+}
+
+fn view_reads(expr: &mut HirExpr, name: &str, declared: &NirType, bits: u32, observed: bool) {
+    match expr {
+        HirExpr::Var(var) => {
+            if observed && var == name {
+                let read = std::mem::replace(expr, HirExpr::Const(0, NirType::Unknown));
+                *expr = HirExpr::Cast {
+                    ty: declared.clone(),
+                    expr: Box::new(read),
+                };
+            }
+        }
+        HirExpr::Cast { ty, expr } => {
+            // A cast no wider than the variable reads the same bits either way.
+            let widens = matches!(ty, NirType::Int { bits: to, .. } if *to > bits);
+            view_reads(expr, name, declared, bits, widens);
+        }
+        HirExpr::Binary { op, lhs, rhs, .. } => {
+            let observed = observed || matches!(op, HirBinaryOp::Div | HirBinaryOp::Mod);
+            view_reads(lhs, name, declared, bits, observed);
+            view_reads(rhs, name, declared, bits, observed);
+        }
+        HirExpr::Unary { expr, .. } => view_reads(expr, name, declared, bits, observed),
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            view_reads(cond, name, declared, bits, false);
+            view_reads(then_expr, name, declared, bits, observed);
+            view_reads(else_expr, name, declared, bits, observed);
+        }
+        HirExpr::Call { args, .. } => {
+            for arg in args {
+                view_reads(arg, name, declared, bits, false);
+            }
+        }
+        HirExpr::Load { ptr, .. }
+        | HirExpr::PtrOffset { base: ptr, .. }
+        | HirExpr::FieldAccess { base: ptr, .. }
+        | HirExpr::AggregateCopy { src: ptr, .. } => view_reads(ptr, name, declared, bits, false),
+        HirExpr::Index { base, index, .. } => {
+            view_reads(base, name, declared, bits, false);
+            view_reads(index, name, declared, bits, false);
+        }
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) | HirExpr::Const(..) => {}
+    }
+}
+
+/// Visit every expression a statement evaluates.
+fn for_each_stmt_expr_mut(stmt: &mut HirStmt, visit: &mut impl FnMut(&mut HirExpr)) {
+    match stmt {
+        HirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                HirLValue::Var(_) => {}
+                HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
+                    visit(ptr)
+                }
+                HirLValue::Index { base, index, .. } => {
+                    visit(base);
+                    visit(index);
+                }
+            }
+            visit(rhs);
+        }
+        HirStmt::Expr(expr, _)
+        | HirStmt::Return(Some(expr), _)
+        | HirStmt::VaStart { va_list: expr, .. } => visit(expr),
+        HirStmt::Return(None, _)
+        | HirStmt::Label(_)
+        | HirStmt::Goto(_)
+        | HirStmt::Break
+        | HirStmt::Continue => {}
+        HirStmt::Block(body) => {
+            for stmt in body {
+                for_each_stmt_expr_mut(stmt, visit);
+            }
+        }
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+            visit(cond);
+            for stmt in body {
+                for_each_stmt_expr_mut(stmt, visit);
+            }
+        }
+        HirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            visit(cond);
+            for stmt in then_body.iter_mut().chain(else_body) {
+                for_each_stmt_expr_mut(stmt, visit);
+            }
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            if let Some(stmt) = init {
+                for_each_stmt_expr_mut(stmt, visit);
+            }
+            if let Some(cond) = cond {
+                visit(cond);
+            }
+            if let Some(stmt) = update {
+                for_each_stmt_expr_mut(stmt, visit);
+            }
+            for stmt in body {
+                for_each_stmt_expr_mut(stmt, visit);
+            }
+        }
+        HirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            visit(expr);
+            for case in cases {
+                for stmt in &mut case.body {
+                    for_each_stmt_expr_mut(stmt, visit);
+                }
+            }
+            for stmt in default {
+                for_each_stmt_expr_mut(stmt, visit);
+            }
+        }
+    }
+}
+
 /// Occurrences of `name` in `expr`.
 pub(super) fn count_var_mentions(expr: &HirExpr, name: &str) -> usize {
     match expr {
@@ -189,43 +440,5 @@ pub(super) fn count_var_mentions(expr: &HirExpr, name: &str) -> usize {
         }
         HirExpr::Call { args, .. } => args.iter().map(|a| count_var_mentions(a, name)).sum(),
         _ => 0,
-    }
-}
-
-/// Replace every `Var(name)` in `expr` with `value`.
-pub(super) fn substitute_var(expr: &mut HirExpr, name: &str, value: &HirExpr) {
-    match expr {
-        HirExpr::Var(n) if n == name => *expr = value.clone(),
-        HirExpr::Var(_) => {}
-        HirExpr::Cast { expr: inner, .. }
-        | HirExpr::Unary { expr: inner, .. }
-        | HirExpr::Load { ptr: inner, .. }
-        | HirExpr::PtrOffset { base: inner, .. }
-        | HirExpr::FieldAccess { base: inner, .. }
-        | HirExpr::AggregateCopy { src: inner, .. } => substitute_var(inner, name, value),
-        HirExpr::Binary { lhs, rhs, .. } => {
-            substitute_var(lhs, name, value);
-            substitute_var(rhs, name, value);
-        }
-        HirExpr::Index { base, index, .. } => {
-            substitute_var(base, name, value);
-            substitute_var(index, name, value);
-        }
-        HirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            substitute_var(cond, name, value);
-            substitute_var(then_expr, name, value);
-            substitute_var(else_expr, name, value);
-        }
-        HirExpr::Call { args, .. } => {
-            for a in args {
-                substitute_var(a, name, value);
-            }
-        }
-        _ => {}
     }
 }

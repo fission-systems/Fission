@@ -6,21 +6,76 @@ use crate::render::lang::decode_string_literal;
 use std::borrow::Cow;
 use std::fmt::Write;
 
-/// The literal of an unsigned 64-bit constant with bit 63 set under a cast to a
-/// type wider than 64 bits. Spelled `-1`, C would widen it by its sign.
-pub(super) fn widened_constant_literal(to: &NirType, expr: &HirExpr) -> Option<String> {
+/// The most negative `long long`: `9223372036854775808` has no signed 64-bit
+/// type, so `-9223372036854775808` is `__int128` to gcc and unsigned to clang.
+///
+/// An unsigned constant with the same bits keeps that negative spelling: the
+/// tree types the indefinite result of a float-to-int conversion unsigned and
+/// reads the whole expression as signed, which `...ULL` would undo.
+/// [`respelled_operand`](super::signedness::respelled_operand) spells it
+/// unsigned where the operator needs that.
+pub(super) const SIGNED_INT64_MIN: &str = "(-9223372036854775807LL - 1)";
+
+/// The width and unsigned C literal of an unsigned constant that
+/// [`print_const`] writes as a negative number. `(T)c` of a `T` constant prints
+/// as the bare literal, so such a cast is looked through.
+pub(super) fn unsigned_spelling(expr: &HirExpr) -> Option<(u32, String)> {
+    let expr = match expr {
+        HirExpr::Cast { ty, expr } if matches!(expr.as_ref(), HirExpr::Const(_, inner) if inner == ty) => {
+            expr
+        }
+        other => other,
+    };
     let HirExpr::Const(
         value,
-        NirType::Int {
-            bits: 64,
+        ty @ NirType::Int {
+            bits,
             signed: false,
         },
     ) = expr
     else {
         return None;
     };
-    let wider = type_byte_size(to).is_some_and(|size| size > 8);
-    (*value < 0 && wider).then(|| format!("0x{:x}ULL", *value as u64))
+    if !matches!(bits, 8 | 16 | 32 | 64) || !print_const(*value, ty).starts_with('-') {
+        return None;
+    }
+    let raw = *value as u64 & (u64::MAX >> (64 - bits));
+    let text = match bits {
+        8 | 16 => raw.to_string(),
+        32 => format!("0x{raw:x}U"),
+        _ => format!("0x{raw:x}ULL"),
+    };
+    Some((*bits, text))
+}
+
+/// The literal of an unsigned constant converted to a wider type, where its
+/// default spelling would be read otherwise.
+///
+/// Spelled `-1`, C widens a constant by its sign, so a zero extension takes
+/// [`unsigned_spelling`]. A 64-bit constant cast to `__int128` is the other
+/// case (`cqo`, one-operand `imul`): the signed destination states a sign
+/// extension, which `-1` already is; only the most negative value, spelled
+/// unsigned by [`print_const`], needs its signed form.
+pub(super) fn widened_constant_literal(to: &NirType, expr: &HirExpr) -> Option<String> {
+    if let (
+        NirType::Int {
+            bits: 128,
+            signed: true,
+        },
+        HirExpr::Const(value, NirType::Int { bits: 64, .. }),
+    ) = (to, expr)
+    {
+        return (*value == i64::MIN).then(|| SIGNED_INT64_MIN.to_string());
+    }
+    // A conversion to `float` is signed (`INT2FLOAT`): the constant keeps its
+    // signed value there.
+    if matches!(to, NirType::Float { .. }) {
+        return None;
+    }
+    let (bits, text) = unsigned_spelling(expr)?;
+    type_byte_size(to)
+        .is_some_and(|size| u64::from(size) * 8 > u64::from(bits))
+        .then_some(text)
 }
 
 /// The type a relational operand is read at: its own HIR type, or for a bare
@@ -67,15 +122,19 @@ pub(super) fn operand_casts(
     op: HirBinaryOp,
     operands: [(&HirExpr, &NirType); 2],
 ) -> [Option<&'static str>; 2] {
-    // `4294967295 << 64` would be a shift of a 64-bit literal.
-    if matches!(
-        (op, operands[0].0),
-        (
-            HirBinaryOp::Shl,
-            HirExpr::Const(_, NirType::Int { bits: 128, .. })
-        )
-    ) {
-        return [Some("unsigned __int128"), None];
+    // A literal has no 128-bit type: `4294967295 << 64` or `-1 >> 64` would
+    // be a shift of an `int` or a `long long` by more than its width.
+    if let (
+        HirBinaryOp::Shl | HirBinaryOp::Shr | HirBinaryOp::Sar,
+        HirExpr::Const(_, NirType::Int { bits: 128, signed }),
+    ) = (op, operands[0].0)
+    {
+        let name = if *signed {
+            "__int128"
+        } else {
+            "unsigned __int128"
+        };
+        return [Some(name), None];
     }
     if !matches!(
         op,
@@ -415,6 +474,9 @@ pub(super) fn print_const(value: i64, ty: &NirType) -> String {
         // immediates (`0x80000000`) even when the NIR type is still unsigned.
         // Do *not* rewrite other high-bit unsigned constants (e.g. carry masks
         // like 0xFFFFFFFC) — those must stay decimal-unsigned for semantics.
+        if bits == 64 && raw == sign_bit && *signed {
+            return SIGNED_INT64_MIN.to_string();
+        }
         if signed_val < 0 && (*signed || raw == sign_bit) {
             return signed_val.to_string();
         }

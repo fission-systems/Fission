@@ -15,7 +15,7 @@ pub(super) fn try_elide_hir_cast(
     // (T)x where x already has type T (via var decl) → print x
     if let HirExpr::Var(name) = expr {
         if let Some(vt) = ctx.var_types.get(name.as_str()) {
-            if *vt == ty {
+            if *vt == ty && declared_as(name, ty, ctx) {
                 return Some(print_expr_prec_ctx(expr, parent_prec, depth + 1, ctx));
             }
         }
@@ -73,6 +73,7 @@ pub(super) fn try_elide_hir_cast(
         // widened to 64 bits.  For a wider source the inner cast truncates.
         if *outer_bits >= *inner_bits
             && expr_unsigned_integer_width(inner, ctx).is_some_and(|bits| bits <= *inner_bits)
+            && reads_within(inner, *inner_bits, ctx)
         {
             if *outer_bits == *inner_bits {
                 return Some(print_expr_prec_ctx(inner, parent_prec, depth + 1, ctx));
@@ -204,6 +205,12 @@ pub(super) fn print_expr_prec_ctx(
                 let expr_is_ptr = ctx.expr_is_pointer(expr);
                 let target_is_int = !matches!(ty, NirType::Ptr(_));
                 let inner = widened_constant_literal(ty, expr)
+                    .or_else(|| print_low_bits(expr, low_bits_of(ty)?, 110, depth, ctx))
+                    .or_else(|| {
+                        let view = extension_view(ty, expr, ctx)?;
+                        let operand = print_expr_prec_ctx(expr, 110, depth + 1, ctx);
+                        Some(format!("({view}){operand}"))
+                    })
                     .unwrap_or_else(|| print_expr_prec_ctx(expr, 110, depth + 1, ctx));
                 if expr_is_ptr && target_is_int {
                     (
@@ -221,8 +228,12 @@ pub(super) fn print_expr_prec_ctx(
                 HirUnaryOp::Not => "!",
                 HirUnaryOp::BitNot => "~",
             };
-            let inner =
-                separate_unary_minus(symbol, print_expr_prec_ctx(expr, 110, depth + 1, ctx));
+            let restore = match op {
+                HirUnaryOp::Not => None,
+                _ => restores_signed(expr, Reader::Unary, ctx),
+            };
+            let operand = print_restored(expr, restore, 110, depth, ctx);
+            let inner = separate_unary_minus(symbol, operand);
             if matches!(op, HirUnaryOp::Neg | HirUnaryOp::BitNot) && ctx.expr_is_pointer(expr) {
                 (format!("{symbol}(unsigned long long){inner}"), 110)
             } else {
@@ -237,15 +248,64 @@ pub(super) fn print_expr_prec_ctx(
             };
             let [lhs_cast, rhs_cast] =
                 operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
-            let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
-                Some(cast) => format!(
-                    "({cast}){}",
-                    print_expr_prec_ctx(operand, 110, depth + 1, ctx)
-                ),
-                None => print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx),
+            let [lhs_view, rhs_view] = unsigned_compare_casts(*op, lhs, rhs, ctx);
+            let print_operand = |operand: &HirExpr,
+                                 cast: Option<&str>,
+                                 view: Option<(u32, String)>,
+                                 is_lhs: bool,
+                                 parent_prec| {
+                if let Some(cast) = cast {
+                    return format!(
+                        "({cast}){}",
+                        print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                    );
+                }
+                let other = if is_lhs { rhs } else { lhs };
+                if let Some(literal) = respelled_operand(*op, operand, other, ctx) {
+                    return literal;
+                }
+                if let Some((bits, name)) = view {
+                    // A viewed shift already is unsigned.
+                    if shift_view_of(operand, ctx).is_none() {
+                        let operand = view_target(operand, bits, ctx);
+                        return format!(
+                            "({name}){}",
+                            print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                        );
+                    }
+                }
+                let other = if is_lhs { rhs } else { lhs };
+                if *op == HirBinaryOp::And
+                    && let Some(read) = mask_bits(other)
+                    && let Some(text) = print_low_bits(operand, read, parent_prec, depth, ctx)
+                {
+                    return text;
+                }
+                let reader = Reader::Binary {
+                    op: *op,
+                    is_lhs,
+                    other,
+                };
+                let restore = restores_signed(operand, reader, ctx);
+                print_restored(operand, restore, parent_prec, depth, ctx)
             };
-            let mut lhs_str = print_operand(lhs, lhs_cast, prec);
-            let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
+            let shift = (*op == HirBinaryOp::Shr)
+                .then(|| shift_view(lhs, rhs, None, ctx))
+                .flatten();
+            // Each operand is printed once: a second print per level would
+            // double the work at every level of a shift chain.
+            let mut lhs_str = match shift {
+                Some(view) => {
+                    let operand = view_target(lhs, view.bits, ctx);
+                    format!(
+                        "({}){}",
+                        view.cast,
+                        print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                    )
+                }
+                None => print_operand(lhs, lhs_cast, lhs_view, true, prec),
+            };
+            let mut rhs_str = print_operand(rhs, rhs_cast, rhs_view, false, rhs_parent_prec);
 
             // `if (local_4 == 258)` where local_4 holds WaitForSingleObject's
             // result: name the literal after the group that return carries.
@@ -327,8 +387,11 @@ pub(super) fn print_expr_prec_ctx(
             // The conditional operator is right-associative: its condition
             // cannot itself be an unparenthesized conditional expression.
             let cond = print_expr_prec_ctx(cond, prec + 1, depth + 1, ctx);
-            let then_expr = print_expr_prec_ctx(then_expr, prec, depth + 1, ctx);
-            let else_expr = print_expr_prec_ctx(else_expr, prec, depth + 1, ctx);
+            let arm = |arm: &HirExpr, other: &HirExpr| {
+                let restore = restores_signed(arm, Reader::Arm(other), ctx);
+                print_restored(arm, restore, prec, depth, ctx)
+            };
+            let (then_expr, else_expr) = (arm(then_expr, else_expr), arm(else_expr, then_expr));
             (format!("{cond} ? {then_expr} : {else_expr}"), prec)
         }
         HirExpr::Call {
@@ -441,6 +504,72 @@ pub(super) fn print_expr_prec_ctx(
     } else {
         text
     }
+}
+
+/// `expr` printed, cast back to `restore` when it is given.
+fn print_restored(
+    expr: &HirExpr,
+    restore: Option<String>,
+    parent_prec: u8,
+    depth: usize,
+    ctx: &PrintCtx<'_>,
+) -> String {
+    match restore {
+        Some(signed) => {
+            let text = format!(
+                "({signed}){}",
+                print_expr_prec_ctx(expr, 110, depth + 1, ctx)
+            );
+            if parent_prec > 110 {
+                format!("({text})")
+            } else {
+                text
+            }
+        }
+        None => print_expr_prec_ctx(expr, parent_prec, depth + 1, ctx),
+    }
+}
+
+/// A logical shift of which only the low `read` bits are kept, when those are
+/// the same without the unsigned view; `None` for everything else.
+fn print_low_bits(
+    expr: &HirExpr,
+    read: u32,
+    parent_prec: u8,
+    depth: usize,
+    ctx: &PrintCtx<'_>,
+) -> Option<String> {
+    let HirExpr::Binary {
+        op: op @ HirBinaryOp::Shr,
+        lhs,
+        rhs,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    if shift_view(lhs, rhs, None, ctx).is_none() || shift_view(lhs, rhs, Some(read), ctx).is_some()
+    {
+        return None;
+    }
+    let prec = binary_precedence(*op);
+    let text = format!(
+        "{} >> {}",
+        print_expr_prec_ctx(lhs, prec, depth + 1, ctx),
+        print_expr_prec_ctx(rhs, prec + 1, depth + 1, ctx)
+    );
+    Some(if prec < parent_prec {
+        format!("({text})")
+    } else {
+        text
+    })
+}
+
+/// `expr` as the value converted to `ty`.
+fn print_converted_value(expr: &HirExpr, ty: Option<&NirType>, ctx: &PrintCtx<'_>) -> String {
+    ty.and_then(|ty| widened_constant_literal(ty, expr))
+        .or_else(|| print_low_bits(expr, low_bits_of(ty?)?, 0, 0, ctx))
+        .unwrap_or_else(|| print_expr_with_ctx(expr, ctx))
 }
 
 /// `printed`, stepping by bytes when it is the address of a global. A string
@@ -634,6 +763,19 @@ pub(super) fn try_compound_assignment(
     else {
         return None;
     };
+    // HIR elides a cast to the type the variable is declared with, so `v / n`
+    // whose operand view says what `v` already is reads as `v /= n`.
+    let lhs_expr = match lhs_expr.as_ref() {
+        HirExpr::Cast { ty, expr }
+            if matches!(op, HirBinaryOp::Div | HirBinaryOp::Mod)
+                && matches!(ctx.profile, PrintProfile::Hir)
+                && ctx.var_types.get(var_name.as_str()) == Some(&ty)
+                && declared_as(var_name, ty, ctx) =>
+        {
+            expr
+        }
+        _ => lhs_expr,
+    };
     let HirExpr::Var(lhs_name) = lhs_expr.as_ref() else {
         return None;
     };
@@ -661,6 +803,11 @@ pub(super) fn try_compound_assignment(
         ));
     }
 
+    // `v >>= n` would shift `v` in its declared type.
+    if *op == HirBinaryOp::Shr && shift_view(lhs_expr, rhs_expr, None, ctx).is_some() {
+        return None;
+    }
+
     if matches!(op, HirBinaryOp::Add) && matches!(rhs_expr.as_ref(), HirExpr::Const(1, _)) {
         return Some(format!("{}++;", var_name));
     }
@@ -681,7 +828,8 @@ pub(super) fn try_compound_assignment(
         _ => return None,
     };
 
-    let mut rhs_str = print_expr_with_ctx(rhs_expr, ctx);
+    let mut rhs_str = respelled_operand(*op, rhs_expr, lhs_expr, ctx)
+        .unwrap_or_else(|| print_expr_with_ctx(rhs_expr, ctx));
     // The compound form hides an operand, but C still reads it: `x &= p` is
     // `x & p`, and `x += p` is pointer plus pointer when x is one too.
     if ctx.operand_prints_as_pointer(rhs_expr)
@@ -696,15 +844,21 @@ pub(super) fn try_compound_assignment(
 }
 
 pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCtx<'_>) -> String {
-    let HirLValue::Var(var_name) = lhs else {
-        return print_expr_with_ctx(rhs, ctx);
+    let stored_ty = match lhs {
+        HirLValue::Var(name) => ctx.var_types.get(name.as_str()).copied(),
+        HirLValue::Deref { ty, .. } => Some(ty),
+        HirLValue::Index { elem_ty, .. } => Some(elem_ty),
+        HirLValue::FieldAccess { .. } => None,
     };
-    let Some(lhs_ty) = ctx.var_types.get(var_name.as_str()) else {
-        return print_expr_with_ctx(rhs, ctx);
+    let HirLValue::Var(var_name) = lhs else {
+        return print_converted_value(rhs, stored_ty, ctx);
+    };
+    let Some(lhs_ty) = stored_ty else {
+        return print_converted_value(rhs, stored_ty, ctx);
     };
     let rhs_str = ctx
         .bit_preserving_read(rhs, lhs_ty)
-        .unwrap_or_else(|| print_expr_with_ctx(rhs, ctx));
+        .unwrap_or_else(|| print_converted_value(rhs, stored_ty, ctx));
     match lhs_ty {
         NirType::Ptr(_) => {
             if !ctx.expr_has_pointer_like_result(rhs) {
@@ -729,7 +883,7 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
 pub(super) fn print_return_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
     let expr_str = ctx
         .bit_preserving_read(expr, ctx.return_type)
-        .unwrap_or_else(|| print_expr_with_ctx(expr, ctx));
+        .unwrap_or_else(|| print_converted_value(expr, Some(ctx.return_type), ctx));
     match ctx.return_type {
         NirType::Ptr(_) if !ctx.expr_has_pointer_like_result(expr) => {
             format!("({})({expr_str})", print_type(ctx.return_type))
