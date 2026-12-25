@@ -1209,6 +1209,9 @@ impl<'a> PreviewBuilder<'a> {
                 ty: type_from_size(vn.size, false),
             };
         }
+        if let Some(name) = self.options.indirect_global_names.get(&vn.offset) {
+            return PreHirExpr::AddressOfGlobal(name.clone());
+        }
         if let Some(name) = self.options.global_names.get(&vn.offset) {
             return PreHirExpr::Var(name.clone());
         }
@@ -1788,6 +1791,11 @@ impl<'a> PreviewBuilder<'a> {
                     }
                     classified
                 }),
+            None if self.output_is_mapped_global_memory(vn)
+                && let Some(name) = self.options.indirect_global_names.get(&vn.offset) =>
+            {
+                Ok(PreHirExpr::AddressOfGlobal(name.clone()))
+            }
             None if let Some(name) = self.options.global_names.get(&vn.offset) => {
                 Ok(PreHirExpr::Var(name.clone()))
             }

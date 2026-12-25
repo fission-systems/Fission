@@ -121,13 +121,27 @@ impl<'a> PreviewBuilder<'a> {
             .map(|(_, _, name)| sanitize_c_identifier(name))
     }
 
-    pub(super) fn resolve_relocated_pointer(
+    pub(in crate::midend::builder) fn resolve_relocated_pointer(
         &self,
         ptr: &Varnode,
         budget: usize,
     ) -> Option<ResolvedGlobalPointer> {
         if budget == 0 {
             return None;
+        }
+        if !ptr.is_constant
+            && self.output_is_mapped_global_memory(ptr)
+            && let Some(name) = self
+                .options
+                .indirect_global_names
+                .get(&ptr.offset)
+                .filter(|name| !name.is_empty())
+        {
+            return Some(ResolvedGlobalPointer {
+                name: sanitize_c_identifier(name),
+                byte_offset: 0,
+                global_size: None,
+            });
         }
         if ptr.is_constant
             && let Some(name) = self

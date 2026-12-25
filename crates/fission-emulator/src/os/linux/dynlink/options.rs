@@ -233,10 +233,15 @@ pub fn is_bound_got_slot(state: &MachineState, binary: &LoadedBinary, val: u64) 
     {
         return false;
     }
-    let in_main_image = binary.inner().sections.iter().any(|section| {
-        val >= section.virtual_address && val - section.virtual_address < section.virtual_size
+    // A bound GLOB_DAT slot for a global defined in the main image points into
+    // its writable/read-only data section; only an executable section (a PLT
+    // stub) can hold an unbound lazy-binding target.
+    let in_main_exec = binary.inner().sections.iter().any(|section| {
+        section.is_executable
+            && val >= section.virtual_address
+            && val - section.virtual_address < section.virtual_size
     });
-    !in_main_image && state.page_map.is_mapped(val)
+    !in_main_exec && state.page_map.is_mapped(val)
 }
 
 /// Runtime table for deferred PLT/GOT binding.

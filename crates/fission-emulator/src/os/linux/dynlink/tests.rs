@@ -1185,3 +1185,40 @@ fn riscv64_and_loongarch64_hle_relocators_apply_reject_and_rollback() {
         assert_eq!(untouched, 0xdead_beef, "{label} rollback");
     }
 }
+
+#[test]
+fn is_bound_got_slot_preserves_main_data_section_and_rejects_exec_stub() {
+    let data = testdata("x64_needs_prelinked.elf");
+    let binary = LoadedBinary::from_bytes(data, "fixture".into()).unwrap();
+    let exec_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| s.is_executable && s.virtual_size > 0)
+        .expect("executable section")
+        .virtual_address;
+    let data_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| !s.is_executable && s.virtual_address != 0 && s.virtual_size > 0)
+        .expect("data section")
+        .virtual_address;
+    let mut state = MachineState::new();
+    state
+        .page_map
+        .map_region(exec_addr & !0xfff, 0x1000, prot::RX, true);
+    state
+        .page_map
+        .map_region(data_addr & !0xfff, 0x1000, prot::RW, true);
+
+    assert!(
+        !super::is_bound_got_slot(&state, &binary, exec_addr),
+        "executable main-image address (PLT stub) {exec_addr:#x} must not be treated as bound"
+    );
+    assert!(
+        super::is_bound_got_slot(&state, &binary, data_addr),
+        "bound data-section global address {data_addr:#x} must be preserved (mapped={})",
+        state.page_map.is_mapped(data_addr)
+    );
+}
