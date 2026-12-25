@@ -4,6 +4,8 @@ mod phi_latch;
 mod provenance;
 mod seed;
 mod shape;
+mod web;
+pub(in crate::midend::builder) use web::PhiFlow;
 
 pub(in crate::midend::builder) use shape::{BlockKeyScan, LoopCarriedDefinitionProof};
 
@@ -371,6 +373,17 @@ impl<'a> PreviewBuilder<'a> {
 
         // Otherwise, if some op in the same loop body updates `vn`, use that
         // update's binding for this read (LOAD [eax] before ADD eax, 4).
+        self.loop_writer_binding_name(vn, site)
+    }
+
+    /// The variable of the first loop-carried write of `vn` in the smallest
+    /// loop around `site`, other than the one at `site`: the variable reads of
+    /// `vn` in that loop resolve to.
+    fn loop_writer_binding_name(
+        &mut self,
+        vn: &Varnode,
+        site: crate::midend::builder::LoweringSite,
+    ) -> Option<String> {
         // Must temporarily set current_lowering_site to the update op — binding
         // helpers debug_assert that site matches the carried definition.
         let loop_body_idxs: Vec<usize> = self

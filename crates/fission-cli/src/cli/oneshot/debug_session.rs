@@ -17,10 +17,11 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 
 use crate::cli::args::{DebugCommand, DebugSessionArgs, MemoryBpKindArg};
+use fission_debug_native::PlatformDebugger;
 use fission_dynamic::debug::traits::ExecutionBackend;
 use fission_dynamic::debug::types as debug_types_alias;
 use fission_dynamic::debug::types::{DebugStatus, MemoryBpKind};
-use fission_dynamic::debug::{DebugSession, DebugSessionBuilder, PlatformDebugger};
+use fission_dynamic::debug::{DebugSession, DebugSessionBuilder};
 
 /// A session over the emulator or this host's live debugger: the one place the
 /// CLI names the live debugger.

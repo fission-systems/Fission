@@ -45,12 +45,12 @@ jobs:
           tool: nextest
       - name: Linux live debugger
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked --no-tests=fail -p fission-dynamic --features interactive_runtime --test compatibility
+        run: cargo nextest run --locked --no-tests=fail -p fission-debug-native --test compatibility
       - name: Windows live debugger
         if: runner.os == 'Windows'
         # Not the default PowerShell: it goes on past a failing native
         # command, and the step took the last command's status, so a failing
-        # fission-dynamic run was hidden by a passing CLI run after it.
+        # fission-debug-native run was hidden by a passing CLI run after it.
         #
         # `compatibility::windows_live` builds its targets for x86-64 and for
         # x86 (run under WOW64): the 1.0 promise covers both, and a missing
@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
-          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(compatibility)'
+          cargo nextest run --locked --no-tests=fail -p fission-debug-native --features windows_native_debugger -E 'test(windows_native_backend_) | binary(compatibility)'
           cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'

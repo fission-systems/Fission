@@ -39,6 +39,7 @@ members = [
     "crates/fission-causal",
     "crates/fission-crypto",
     "crates/fission-wasm",
+    "crates/fission-debug-native",
     "xtask",
 ]
 

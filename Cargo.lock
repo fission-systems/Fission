@@ -586,6 +586,7 @@ dependencies = [
  "fission-analysis-protocol",
  "fission-core",
  "fission-crypto",
+ "fission-debug-native",
  "fission-decompiler",
  "fission-dir",
  "fission-dynamic",
@@ -648,6 +649,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-debug-native"
+version = "1.2.0"
+dependencies = [
+ "fission-core",
+ "fission-dynamic",
+ "fission-loader",
+ "fission-ttd",
+ "libc",
+ "nix",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "fission-decompiler"
 version = "1.2.0"
 dependencies = [
@@ -669,7 +684,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -708,14 +722,11 @@ dependencies = [
  "fission-loader",
  "fission-sleigh",
  "fission-ttd",
- "libc",
- "nix",
  "rkyv",
  "serde",
  "serde_json",
  "thiserror",
  "tracing",
- "windows",
 ]
 
 [[package]]
@@ -811,9 +822,9 @@ name = "fission-mcp"
 version = "1.2.0"
 dependencies = [
  "anyhow",
+ "fission-util",
  "libc",
  "serde_json",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
