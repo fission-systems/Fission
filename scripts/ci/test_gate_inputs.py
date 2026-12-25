@@ -28,6 +28,24 @@ def names_file(entry):
     return re.compile(r'"(?:[^"\n]*/)?' + tail + '"')
 
 
+def compiled_in_from_outside():
+    """(repository path, crate) for each file outside `crates/` a crate compiles in.
+
+    `include_str!` and `include_bytes!` are how a crate compiles a file in.
+    Markdown is documentation to the gates.
+    """
+    reach = re.compile(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"')
+    found = set()
+    for source in rust_sources():
+        parts = source.relative_to(REPO).parts
+        owner = parts[1] if parts[0] == "crates" else parts[0]
+        targets = reach.findall(source.read_text(errors="replace"))
+        paths = [Path(os.path.normpath(source.parent / t)).relative_to(REPO).as_posix() for t in targets]
+        found |= {(path, owner) for path in paths
+                  if not path.startswith("crates/") and not path.endswith(".md")}
+    return found
+
+
 class GateInputTests(unittest.TestCase):
     def test_fission_cli_defaults_enable_what_its_selection_replaces(self):
         # `unless_package` and `covered_by` rest on this: with fission-cli in a
@@ -63,22 +81,11 @@ class GateInputTests(unittest.TestCase):
             self.assertTrue(list(REPO.glob(prefix + "*")), prefix)
 
     def test_every_compiled_in_file_outside_crates_selects_its_reader(self):
-        # What the tables rest on: `include_str!` and `include_bytes!` are how
-        # a crate compiles a file in. Markdown is documentation to the gates.
-        reach = re.compile(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"')
         metadata = {"packages": [
             {"name": f.parent.name, "manifest_path": str(f), "dependencies": []}
             for f in [*REPO.glob("crates/*/Cargo.toml"), REPO / "xtask/Cargo.toml"]
         ]}
-        found = set()
-        for source in rust_sources():
-            owner = source.relative_to(REPO).parts
-            owner = owner[1] if owner[0] == "crates" else owner[0]
-            for target in reach.findall(source.read_text(errors="replace")):
-                path = Path(os.path.normpath(source.parent / target))
-                path = path.relative_to(REPO).as_posix()
-                if not path.startswith("crates/") and not path.endswith(".md"):
-                    found.add((path, owner))
+        found = compiled_in_from_outside()
         self.assertIn(("NOTICE", "fission-cli"), found)
         self.assertIn(("fission.toml", "fission-core"), found)
         for path, owner in sorted(found):
