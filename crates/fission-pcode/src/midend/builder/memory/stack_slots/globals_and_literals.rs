@@ -102,9 +102,24 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         use_site: Option<LoweringSite>,
     ) -> Option<String> {
-        let name = self.relocation_in_instruction(op.address)?;
-        self.link_time_address(ptr, 16, use_site)?;
-        Some(sanitize_c_identifier(name))
+        let name = sanitize_c_identifier(self.relocation_in_instruction(op.address)?);
+        let address = self.link_time_address(ptr, 16, use_site)?;
+        // A TLS symbol is not in the symbol table presentation declares
+        // storage from, so a store to its name would be dropped as a write to
+        // an unread local. Keep the address instead.
+        if address.thread_relative && self.global_name_addresses(&name).is_empty() {
+            return None;
+        }
+        Some(name)
+    }
+
+    /// The addresses of the global symbols spelled `name`.
+    fn global_name_addresses(&self, name: &str) -> &[u64] {
+        self.global_name_index
+            .get_or_init(|| {
+                fission_midend_core::ir::GlobalNameIndex::of(&self.options.global_names)
+            })
+            .addresses(name)
     }
 
     /// The first named relocation inside the instruction at `address`.

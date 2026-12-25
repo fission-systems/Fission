@@ -95,7 +95,8 @@ fn a_store_does_not_take_the_next_instructions_relocation() {
         ],
         &options,
     );
-    assert!(rendered.contains("*param_1 = param_2;"), "{rendered}");
+    // The printer calls a parameter it sees stored or loaded through `ptr`.
+    assert!(rendered.contains("*ptr = param_2;"), "{rendered}");
     assert!(!rendered.contains("sink = "), "{rendered}");
 }
 
@@ -118,7 +119,7 @@ fn a_load_does_not_take_the_next_instructions_relocation() {
         ],
         &options,
     );
-    assert!(rendered.contains("return *param_1;"), "{rendered}");
+    assert!(rendered.contains("return *ptr;"), "{rendered}");
     assert!(!rendered.contains("sink"), "{rendered}");
 }
 
@@ -142,7 +143,7 @@ fn a_fixed_width_store_does_not_take_the_following_calls_relocation() {
         ],
         &options,
     );
-    assert!(rendered.contains("*param_1 = param_2;"), "{rendered}");
+    assert!(rendered.contains("*ptr = param_2;"), "{rendered}");
     assert!(!rendered.contains("sink = "), "{rendered}");
 }
 
@@ -206,7 +207,7 @@ fn a_relocated_immediate_does_not_rename_the_destination() {
         ],
         &options,
     );
-    assert!(rendered.contains("*param_1 = "), "{rendered}");
+    assert!(rendered.contains("*ptr = "), "{rendered}");
     assert!(!rendered.contains("counter = "), "{rendered}");
 }
 
@@ -268,6 +269,7 @@ fn a_segment_relative_store_is_named_by_its_own_relocation() {
         for field in [4, 5] {
             let mut options = sysv_options();
             relocate(&mut options, BASE + field, "pcpu");
+            global(&mut options, 0x200000, "pcpu", 8);
             let ptr = uniq(0x100, 8);
             let rendered = render(
                 vec![
@@ -295,6 +297,39 @@ fn a_segment_relative_store_is_named_by_its_own_relocation() {
             );
         }
     }
+}
+
+/// A TLS symbol is not a global symbol, so a store given its name would be a
+/// write to a local nobody reads, and presentation would delete it. It stays a
+/// store through the thread pointer.
+#[test]
+fn a_thread_local_store_is_not_dropped() {
+    let mut options = sysv_options();
+    relocate(&mut options, BASE + 5, "tls_var");
+    let pointer = uniq(0x100, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::IntAdd,
+                Some(pointer.clone()),
+                vec![reg(FS_OFFSET, 8), cst(-4, 8)],
+            ),
+            at(
+                1,
+                BASE,
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 8), pointer, reg(RDI, 8)],
+            ),
+            at(2, BASE + 9, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("fs_offset"), "{rendered}");
+    assert!(rendered.contains("= param_1;"), "{rendered}");
+    assert!(!rendered.contains("tls_var"), "{rendered}");
 }
 
 /// Control: a load from a slot that holds a symbol's address (a GOT entry)
