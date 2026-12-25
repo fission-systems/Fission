@@ -43,23 +43,10 @@ pub struct Original<'a> {
     pub widths: &'a Widths,
 }
 
-/// The bits of the names compared with a constant that has no type.
+/// How many bits the host declares the variables to have. Nothing else says how
+/// wide a name is: a constant it is compared with, a cast of it or a sum may be
+/// of a part of it.
 pub type Widths = HashMap<String, u32>;
-
-/// Every name in `expr` compared with a constant that has no type.
-pub(super) fn compared_untyped<'e>(expr: &'e PreHirExpr, out: &mut Vec<&'e str>) {
-    match expr {
-        PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => {
-            compared_untyped(expr, out);
-        }
-        PreHirExpr::Binary { lhs, rhs, .. } => match (&**lhs, &**rhs) {
-            (PreHirExpr::Var(name), PreHirExpr::Const(_, NirType::Unknown))
-            | (PreHirExpr::Const(_, NirType::Unknown), PreHirExpr::Var(name)) => out.push(name),
-            _ => [lhs, rhs].iter().for_each(|e| compared_untyped(e, out)),
-        },
-        _ => {}
-    }
-}
 
 fn term_reads(term: Option<&HostTerm>, name: &str) -> bool {
     match term {
@@ -530,6 +517,46 @@ fn bits_compared(ty: &NirType, tested: &PreHirExpr, widths: &Widths) -> Option<u
     }
 }
 
+/// Whether every variable that `expr` widens, cuts or adds to has the low `bits`
+/// that are looked at. Under a cast to so many bits it need not: that is a value
+/// of its own.
+fn holds_the_bits(expr: &PreHirExpr, bits: u32, widths: &Widths) -> bool {
+    match expr {
+        PreHirExpr::Var(name) => widths.get(name).is_some_and(|&own| own >= bits),
+        PreHirExpr::Cast { ty, expr } => {
+            let is_own = matches!(**expr, PreHirExpr::Var(_)) && int_bits(ty) == Some(bits);
+            is_own || holds_the_bits(expr, bits, widths)
+        }
+        PreHirExpr::Binary {
+            op: Op::Add | Op::Sub,
+            lhs,
+            rhs,
+            ..
+        } if matches!(**rhs, PreHirExpr::Const(..)) => holds_the_bits(lhs, bits, widths),
+        _ => true,
+    }
+}
+
+/// `base`, the low `bits` of which are tested, spelled so that it has no more.
+/// `None` when its width is not known.
+fn spelled(base: PreHirExpr, bits: u32, widths: &Widths) -> Option<PreHirExpr> {
+    let own = match &base {
+        PreHirExpr::Var(name) => widths.get(name).copied(),
+        _ => int_bits(&expr_type(&base)),
+    };
+    match own? {
+        own if own == bits => Some(base),
+        own if own > bits && matches!(base, PreHirExpr::Var(_)) => Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits,
+                signed: false,
+            },
+            expr: Box::new(base),
+        }),
+        _ => None,
+    }
+}
+
 /// A comparison of a value with a constant.
 fn comparison(op: Op, sides: (&PreHirExpr, &PreHirExpr), widths: &Widths) -> Option<Test> {
     let (lhs, rhs) = sides;
@@ -542,10 +569,16 @@ fn comparison(op: Op, sides: (&PreHirExpr, &PreHirExpr), widths: &Widths) -> Opt
         });
     }
     let bits = bits_compared(ty, tested, widths).filter(|bits| (1..=64).contains(bits))?;
-    if int_bits(&expr_type(tested)).is_some_and(|b| b != bits) {
+    // A variable compared as it stands is compared whole.
+    let own = match tested {
+        PreHirExpr::Var(name) => Some(*widths.get(name)?),
+        _ => int_bits(&expr_type(tested)),
+    };
+    if own.is_some_and(|own| own != bits) || !holds_the_bits(tested, bits, widths) {
         return None;
     }
     let (base, offset) = affine(tested, bits);
+    let base = spelled(base, bits, widths)?;
     let holds = moved_down(&satisfying(op, value as u64, bits)?, bits, offset);
     Some(Test { base, bits, holds })
 }
@@ -572,11 +605,40 @@ fn test_of(cond: &PreHirExpr, widths: &Widths) -> Option<Test> {
 
 // ---- what a block tests, in terms of what was there when it began ----------
 
+/// Whether the variable `name` holds all of `value`, and no more, once that is
+/// assigned: it is declared as wide, or `value` is the answer of a test.
+fn is_kept(name: &str, value: &PreHirExpr, widths: &Widths) -> bool {
+    let bits = match value {
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            ..
+        } => return true,
+        PreHirExpr::Binary { op, .. } if !matches!(op, Op::Add | Op::Sub | Op::And | Op::Or) => {
+            return matches!(expr_type(value), NirType::Bool) || is_comparison(*op);
+        }
+        PreHirExpr::Var(from) => widths.get(from).copied(),
+        _ => int_bits(&expr_type(value)),
+    };
+    bits.is_some() && bits == widths.get(name).copied()
+}
+
+fn is_comparison(op: Op) -> bool {
+    let orders = matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge);
+    let signed = matches!(op, Op::SLt | Op::SLe | Op::SGt | Op::SGe);
+    orders || signed || matches!(op, Op::Eq | Op::Ne | Op::LogicalAnd | Op::LogicalOr)
+}
+
 /// `expr`, read at the end of `body`, in terms of the names at its start.
-fn before(expr: &PreHirExpr, body: &[PreHirStmt]) -> Option<PreHirExpr> {
+fn before(expr: &PreHirExpr, body: &[PreHirStmt], widths: &Widths) -> Option<PreHirExpr> {
     let mut expr = expr.clone();
     for stmt in body.iter().rev() {
         let (name, value) = computed(stmt)?;
+        if count_var_reads_expr(&expr, name) == 0 {
+            continue;
+        }
+        if !is_kept(name, value, widths) {
+            return None;
+        }
         replace_var_in_expr(&mut expr, name, value);
     }
     Some(expr)
@@ -584,7 +646,7 @@ fn before(expr: &PreHirExpr, body: &[PreHirStmt]) -> Option<PreHirExpr> {
 
 /// A condition that is a variable of its own, as the comparison `body` gave it,
 /// if that still means the same at the end.
-fn unfolded(cond: &PreHirExpr, body: &[PreHirStmt]) -> PreHirExpr {
+fn unfolded(cond: &PreHirExpr, body: &[PreHirStmt], widths: &Widths) -> PreHirExpr {
     let mut test = cond;
     while let PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } = test {
         test = expr;
@@ -600,7 +662,8 @@ fn unfolded(cond: &PreHirExpr, body: &[PreHirStmt]) -> PreHirExpr {
             continue;
         }
         let mut later = body[at + 1..].iter().filter_map(computed);
-        if later.any(|(other, _)| count_var_reads_expr(value, other) > 0) {
+        let is_changed = later.any(|(other, _)| count_var_reads_expr(value, other) > 0);
+        if is_changed || !is_kept(name, value, widths) {
             break;
         }
         let mut cond = cond.clone();
@@ -641,14 +704,16 @@ fn copied(expr: &PreHirExpr, bits: u32) -> Option<Source<'_>> {
 /// was copy: comparisons of `x` and of a copy of `x` test one value.
 struct Copies<'a> {
     bits: u32,
+    widths: &'a Widths,
     source: HashMap<&'a str, Source<'a>>,
 }
 
 impl<'a> Copies<'a> {
     /// The copies that agree in the low `bits`.
-    fn at_the_end_of(body: &'a [PreHirStmt], bits: u32) -> Copies<'a> {
+    fn at_the_end_of(body: &'a [PreHirStmt], bits: u32, widths: &'a Widths) -> Copies<'a> {
         let mut copies = Copies {
             bits,
+            widths,
             source: HashMap::new(),
         };
         for stmt in body {
@@ -664,7 +729,10 @@ impl<'a> Copies<'a> {
     fn assign(&mut self, name: &'a str, value: &'a PreHirExpr) {
         self.source.remove(name);
         self.source.retain(|_, from| from.name != name);
-        let Some(from) = copied(value, self.bits).filter(|from| from.name != name) else {
+        let is_kept = self.is_declared(name, |own| own >= self.bits)
+            && holds_the_bits(value, self.bits, self.widths);
+        let Some(from) = copied(value, self.bits).filter(|from| is_kept && from.name != name)
+        else {
             return;
         };
         let first = self.source.get(from.name).copied().unwrap_or(Source {
@@ -673,6 +741,10 @@ impl<'a> Copies<'a> {
         });
         let is_cast = first.is_cast || from.is_cast;
         self.source.insert(name, Source { is_cast, ..first });
+    }
+
+    fn is_declared(&self, name: &str, is: impl Fn(u32) -> bool) -> bool {
+        self.widths.get(name).is_some_and(|&bits| is(bits))
     }
 
     /// `base` by the first name that had its value.
@@ -686,10 +758,12 @@ impl<'a> Copies<'a> {
         let var = PreHirExpr::Var(from.name.to_string());
         let ty = match spelled {
             PreHirExpr::Cast { ty, .. } => ty.clone(),
-            _ if from.is_cast => NirType::Int {
-                bits: self.bits,
-                signed: false,
-            },
+            _ if from.is_cast || !self.is_declared(from.name, |own| own == self.bits) => {
+                NirType::Int {
+                    bits: self.bits,
+                    signed: false,
+                }
+            }
             _ => return var,
         };
         PreHirExpr::Cast {
@@ -764,7 +838,7 @@ impl<'a> Blocks<'a> {
     fn test(&self, b: usize) -> Option<&Test> {
         let test = || match &self.from.tables.terms[b] {
             Some(HostTerm::Cond(cond, _)) => {
-                let cond = before(cond, &self.from.tables.bodies[b])?;
+                let cond = before(cond, &self.from.tables.bodies[b], self.from.widths)?;
                 test_of(&cond, self.from.widths)
             }
             _ => None,
@@ -816,7 +890,7 @@ impl<'a> Tree<'_, 'a> {
                 split(reach, &test.holds, (t, f))
             }
             (Term::Switch(_), Some(HostTerm::Switch(selector, _))) => {
-                self.sent_by_table(b, &before(selector, body)?, reach)?
+                self.sent_by_table(b, &before(selector, body, self.from.widths)?, reach)?
             }
             _ => return None,
         };
@@ -855,7 +929,18 @@ impl<'a> Tree<'_, 'a> {
         };
         if int_bits(&ty).is_none_or(|bits| bits == self.bits) {
             let (base, offset) = affine(selector, self.bits);
-            if offset == 0 && *bare(&self.copies.resolve(base)) == *bare(&self.base) {
+            // A variable as it stands is all of the value, or a copy of it made
+            // wider.
+            let is_whole = match selector {
+                PreHirExpr::Var(name) => {
+                    let first = self.copies.source.get(name.as_str());
+                    let is_all = |name| self.copies.is_declared(name, |own| own == self.bits);
+                    is_all(name) || first.is_some_and(|from| is_all(from.name))
+                }
+                _ => true,
+            };
+            let base = self.copies.resolve(base);
+            if offset == 0 && is_whole && *bare(&base) == *bare(&self.base) {
                 return typed(value).or(Some(extended(value, self.bits, extends_sign)));
             }
         }
@@ -896,6 +981,9 @@ impl<'a> Tree<'_, 'a> {
         reach: &Values,
     ) -> Option<Vec<(usize, Values)>> {
         let offset = self.table_offset(selector)?;
+        if !holds_the_bits(selector, self.bits, self.from.widths) {
+            return None;
+        }
         let table = self.from.tables.cases[b].as_ref()?;
         let mut listed: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
         for &(value, target) in table.values.iter() {
@@ -1040,12 +1128,12 @@ fn grown<'t, 'a>(blocks: &'t Blocks<'a>, b: usize) -> Option<Tree<'t, 'a>> {
         return None;
     };
     let body = &from.tables.bodies[b];
-    let test = test_of(&unfolded(cond, body), from.widths)?;
+    let test = test_of(&unfolded(cond, body, from.widths), from.widths)?;
     let sent = split(&Values::all(test.bits), &test.holds, (t, f));
     if !only_computes(&test.base) || sent.iter().any(|(_, set)| set.is_empty()) {
         return None;
     }
-    let copies = Copies::at_the_end_of(body, test.bits);
+    let copies = Copies::at_the_end_of(body, test.bits, from.widths);
     let mut tree = Tree {
         blocks,
         from,
@@ -1161,6 +1249,10 @@ mod tests {
         PreHirExpr::Var("x".into())
     }
 
+    fn declared() -> Widths {
+        Widths::from([("x".to_string(), 32)])
+    }
+
     fn compare(op: Op, value: i64) -> PreHirExpr {
         PreHirExpr::Binary {
             op,
@@ -1201,8 +1293,7 @@ mod tests {
         ];
         for (op, machine) in ops {
             for constant in edges {
-                let test =
-                    test_of(&compare(op, i64::from(constant as i32)), &Widths::new()).unwrap();
+                let test = test_of(&compare(op, i64::from(constant as i32)), &declared()).unwrap();
                 for value in edges
                     .iter()
                     .flat_map(|e| [e.wrapping_sub(1), *e, e.wrapping_add(1)])
@@ -1231,7 +1322,7 @@ mod tests {
             rhs: Box::new(PreHirExpr::Const(3, u32_ty())),
             ty: NirType::Bool,
         };
-        let test = test_of(&shifted, &Widths::new()).unwrap();
+        let test = test_of(&shifted, &declared()).unwrap();
         assert_eq!(test.base, x());
         assert_eq!(test.holds.ranges, [(5, 8)]);
         let outside = PreHirExpr::Unary {
@@ -1239,7 +1330,7 @@ mod tests {
             expr: Box::new(shifted),
             ty: NirType::Bool,
         };
-        let outside = test_of(&outside, &Widths::new());
+        let outside = test_of(&outside, &declared());
         assert_eq!(
             outside.unwrap().holds.ranges,
             [(0, 4), (9, u64::from(u32::MAX))]
@@ -1297,7 +1388,9 @@ mod tests {
             rhs,
             origin: StmtOrigin::NONE,
         };
-        let copied = |body: &[PreHirStmt], name| Copies::at_the_end_of(body, 32).resolve(var(name));
+        let widths = ["a", "b", "x"].map(|name| (name.to_string(), 32)).into();
+        let copied =
+            |body: &[PreHirStmt], name| Copies::at_the_end_of(body, 32, &widths).resolve(var(name));
         let mut body = vec![assign("a", var("x")), assign("b", var("a"))];
         assert_eq!(copied(&body, "b"), var("x"));
         body.push(assign("a", PreHirExpr::Const(1, u32_ty())));
@@ -1318,9 +1411,6 @@ mod tests {
         assert!(test_of(&test, &Widths::new()).is_none());
         let widths = Widths::from([("x".to_string(), 32)]);
         assert_eq!(test_of(&test, &widths).unwrap().bits, 32);
-        let mut names = Vec::new();
-        compared_untyped(&test, &mut names);
-        assert_eq!(names, ["x"]);
     }
 
     #[test]

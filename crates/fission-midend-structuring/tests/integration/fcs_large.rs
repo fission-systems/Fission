@@ -269,7 +269,7 @@ fn viewed((cfg, tables): &(Cfg, HostTables)) -> (Vec<usize>, Option<usize>) {
         tables,
         own: &EdgeReturns::new(),
         computes_only: &vec![true; cfg.n()],
-        widths: &Widths::new(),
+        widths: &Widths::from([("x".to_string(), 32)]),
     };
     let view = rewrite(from).expect("a view");
     assert_eq!(check_view(from, &view), Ok(()));

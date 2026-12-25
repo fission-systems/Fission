@@ -79,6 +79,11 @@ fn test_name(name: &str, (op, add, k): (Op, i64, i64)) -> PreHirExpr {
     test
 }
 
+fn declared(names: &[(&str, u32)]) -> Widths {
+    let of = names.iter().map(|&(name, bits)| (name.to_string(), bits));
+    of.collect()
+}
+
 fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
         origin: StmtOrigin::NONE,
@@ -738,7 +743,7 @@ fn fixture() -> Fixture {
             empty: vec![true, false, true, false, false, false],
         },
         own: EdgeReturns::new(),
-        widths: Widths::new(),
+        widths: declared(&[("x", 32)]),
     }
 }
 
@@ -870,6 +875,8 @@ fn copying_fixture() -> Fixture {
     for (b, k) in [1, 2, 5].into_iter().enumerate() {
         fixture.tables.terms[b] = compared(&format!("t{b}"), k);
     }
+    let copies = [("t0", 32), ("t1", 32), ("t2", 32), ("w", 64), ("x", 32)];
+    fixture.widths = declared(&copies);
     fixture
 }
 
@@ -888,6 +895,7 @@ fn a_comparison_of_more_bits_is_not_of_the_same_value() {
     let mut good = rewrite(copying_fixture().original()).unwrap();
     let mut fixture = copying_fixture();
     fixture.tables.bodies[0][0] = assign("w", var("x"));
+    fixture.widths.insert("x".into(), 64);
     good.tables.bodies[0].clone_from(&fixture.tables.bodies[0]);
     let five = PreHirExpr::Const(
         5,
@@ -933,7 +941,7 @@ fn numbered(terms: Vec<Term>) -> Fixture {
         },
         cfg: Cfg::whole(terms, vec![0]).unwrap(),
         own: EdgeReturns::new(),
-        widths: Widths::new(),
+        widths: declared(&[("x", 32)]),
     }
 }
 
@@ -1125,6 +1133,7 @@ fn a_value_that_two_constants_make_is_tried() {
     let within = (vec![], equal(three_more(), 60));
     for (root, other) in [across, within] {
         let mut fixture = fixture();
+        fixture.widths.insert("y".into(), 32);
         fixture.tables.empty[0] = root.is_empty();
         fixture.tables.bodies[0] = root;
         fixture.tables.terms[2] = Some(HostTerm::Cond(either(other), StmtOrigin::NONE));
@@ -1359,6 +1368,7 @@ fn table_behind(bits: u32, wide: u32, (add, listed): (i64, i64)) -> Fixture {
         Term::Ret,
         Term::Ret,
     ]);
+    fixture.widths = declared(&[("x", bits)]);
     let first = typed(Op::Eq, 7, bits, NirType::Bool);
     fixture.tables.terms[0] = Some(HostTerm::Cond(first, StmtOrigin::NONE));
     let index = typed(Op::Add, add, wide, int(wide));
@@ -1403,32 +1413,140 @@ fn a_sum_wider_than_the_selector_does_not_go_round_with_it() {
     }
 }
 
+/// `lhs == 7` and `lhs == 9`, or two of them, at `bits`.
+fn seven_and_nine(bits: u32, sides: [PreHirExpr; 2], names: &[(&str, u32)]) -> Fixture {
+    let ty = NirType::Int {
+        bits,
+        signed: false,
+    };
+    let equal = |(lhs, k)| PreHirExpr::Binary {
+        op: Op::Eq,
+        lhs: Box::new(lhs),
+        rhs: Box::new(PreHirExpr::Const(k, ty.clone())),
+        ty: NirType::Bool,
+    };
+    let mut fixture = row_of(sides.into_iter().zip([7, 9]).map(equal).collect());
+    fixture.widths = declared(names);
+    fixture
+}
+
+/// The view the rewriter builds of `fixture` is right, and this is its selector
+/// if that is one `switch`.
+fn selector_of(fixture: &Fixture) -> Option<PreHirExpr> {
+    let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+    match &view.tables.terms[0] {
+        Some(HostTerm::Switch(selector, _)) => Some(selector.clone()),
+        _ => None,
+    }
+}
+
+const NARROW: [(u32, u32); 2] = [(8, 32), (32, 64)];
+
 /// 263 ends in the byte 7. That all tests are of a byte does not make `x` one.
 #[test]
 fn a_cast_does_not_say_how_wide_the_selector_is() {
-    let u8_ty = NirType::Int {
-        bits: 8,
-        signed: false,
-    };
-    let equal = |lhs, k| PreHirExpr::Binary {
-        op: Op::Eq,
-        lhs: Box::new(lhs),
-        rhs: Box::new(PreHirExpr::Const(k, u8_ty.clone())),
-        ty: NirType::Bool,
-    };
-    let byte = || cast(8, var("x"));
-    let mut fixture = row_of(vec![equal(byte(), 7), equal(byte(), 9)]);
-    let checked = |fixture: &Fixture, selector| checked_row(fixture, selector, &[&[7], &[9]]);
-    assert_eq!(checked(&fixture, var("x")), Err(Clause::Case));
-    assert_eq!(checked(&fixture, byte()), Ok(()));
-    let view = rewrite(fixture.original()).unwrap();
-    assert_eq!(check_view(fixture.original(), &view), Ok(()));
-    assert_eq!(view.blocks, [0, 2, 3, 4]);
-    for (declared, expected) in [(32, Err(Clause::Case)), (8, Ok(()))] {
-        fixture.widths = Widths::from([("x".to_string(), declared)]);
-        assert_eq!(checked(&fixture, var("x")), expected);
+    for (bits, wide) in NARROW {
+        let part = || cast(bits, var("x"));
+        for names in [&[][..], &[("x", wide)], &[("x", bits)]] {
+            let fixture = seven_and_nine(bits, [part(), part()], names);
+            let checked = |selector| checked_row(&fixture, selector, &[&[7], &[9]]);
+            assert_eq!(checked(part()), Ok(()));
+            let is_whole = names == [("x", bits)];
+            assert_eq!(checked(var("x")).is_ok(), is_whole, "{bits} {names:?}");
+            assert_eq!(selector_of(&fixture), Some(part()));
+        }
     }
-    // Without a cast it is as wide as what it is compared with.
-    let fixture = row_of(vec![equal(var("x"), 7), equal(byte(), 9)]);
-    assert_eq!(checked(&fixture, var("x")), Ok(()));
+}
+
+/// `(x + 1):u8 == 7` holds for 262 too when `x` is wider: the sum cuts it.
+#[test]
+fn a_sum_does_not_say_how_wide_the_selector_is() {
+    for (bits, wide) in NARROW {
+        let ty = NirType::Int {
+            bits,
+            signed: false,
+        };
+        let sum = || PreHirExpr::Binary {
+            op: Op::Add,
+            lhs: Box::new(var("x")),
+            rhs: Box::new(PreHirExpr::Const(1, ty.clone())),
+            ty: ty.clone(),
+        };
+        let part = cast(bits, var("x"));
+        let cases = [
+            (&[][..], [false, false], None),
+            (&[("x", wide)], [false, true], Some(part.clone())),
+            (&[("x", bits)], [true, true], Some(var("x"))),
+        ];
+        for (names, [whole, cut], built) in cases {
+            let fixture = seven_and_nine(bits, [sum(), sum()], names);
+            let checked = |selector| checked_row(&fixture, selector, &[&[6], &[8]]).is_ok();
+            assert_eq!(checked(var("x")), whole, "{bits} {names:?}");
+            assert_eq!(checked(part.clone()), cut, "{bits} {names:?}");
+            assert_eq!(selector_of(&fixture), built, "{bits} {names:?}");
+        }
+    }
+}
+
+/// `x == 7`, compared at fewer bits than `x` is declared with, or `x` not
+/// declared: neither says what the other bits do.
+#[test]
+fn a_comparison_does_not_say_how_wide_the_selector_is() {
+    for (bits, wide) in NARROW {
+        let part = || cast(bits, var("x"));
+        for sides in [[var("x"), part()], [var("x"), var("x")]] {
+            for names in [&[][..], &[("x", wide)], &[("x", bits)]] {
+                let fixture = seven_and_nine(bits, sides.clone(), names);
+                let is_known = names == [("x", bits)];
+                for selector in [var("x"), part()] {
+                    let checked = checked_row(&fixture, selector, &[&[7], &[9]]);
+                    assert_eq!(checked.is_ok(), is_known, "{bits} {names:?}");
+                }
+                assert_eq!(
+                    selector_of(&fixture).is_some(),
+                    is_known,
+                    "{bits} {names:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `c = x`, where `c` is declared narrower: it holds a part of `x`.
+#[test]
+fn a_copy_holds_as_many_bits_as_it_is_declared_with() {
+    for (own, is_whole) in [(Some(8), false), (None, false), (Some(32), true)] {
+        let equal = |k| binary(Op::Eq, var("c"), k, NirType::Bool);
+        let mut fixture = row_of(vec![test(Op::Eq, 0, 7), equal(9)]);
+        fixture.tables.bodies[1] = vec![assign("c", var("x"))];
+        fixture.tables.empty[1] = false;
+        fixture
+            .widths
+            .extend(own.map(|bits| ("c".to_string(), bits)));
+        let checked = checked_row(&fixture, var("x"), &[&[7], &[9]]);
+        assert_eq!(checked.is_ok(), is_whole, "{own:?}");
+        assert_eq!(selector_of(&fixture).is_some(), is_whole, "{own:?}");
+    }
+}
+
+/// A table stays the table it was, whatever is known of what it is asked for.
+#[test]
+fn a_table_by_itself_needs_no_width() {
+    let mut fixture = numbered(vec![Term::switch([1, 2]), Term::Ret, Term::Ret]);
+    fixture.widths.clear();
+    fixture.tables.terms[0] = Some(HostTerm::Switch(var("x"), StmtOrigin::NONE));
+    fixture.tables.cases[0] = Some(CaseTable::new(vec![(4, 1), (6, 1)], Some(2)));
+    let good = rewrite(fixture.original()).unwrap();
+    assert_eq!(check_view(fixture.original(), &good), Ok(()));
+    for wrong in [
+        CaseTable::new(vec![(4, 1)], Some(2)),
+        CaseTable::new(vec![(4, 1), (5, 1), (6, 1)], Some(2)),
+        CaseTable::new(vec![(4, 2), (6, 2)], Some(1)),
+    ] {
+        let mut view = rewrite(fixture.original()).unwrap();
+        view.tables.cases[0] = Some(wrong);
+        let e = check_view(fixture.original(), &view).expect_err("another table");
+        assert_eq!(e.clause, Clause::Case, "{e:?}");
+    }
 }

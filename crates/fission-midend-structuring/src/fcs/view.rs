@@ -27,10 +27,11 @@ use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
 use super::cert::Edge;
 use super::cfg::{Cfg, Term};
-use super::dispatch::{Dispatch, Original, Widths, compared_untyped, computed, find};
+use super::dispatch::{Dispatch, Original, Widths, computed, find};
 use super::emit::{CaseTable, Tables};
 use super::host::HostDecline;
 use crate::collapse_driver::is_register_moves;
+use crate::guarded_tail_pure::for_each_expr_var_name;
 use crate::helpers::recovered_switch_case_values;
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
@@ -549,7 +550,7 @@ pub(super) fn capture<H: StructuringHost>(
     }
     let bodies: Vec<HostBody> = bodies.into_iter().flatten().collect();
     Ok(Capture {
-        widths: widths_compared(host, &bodies, &terms),
+        widths: declared_widths(host, &bodies, &terms),
         tables: Tables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
             bodies,
@@ -562,20 +563,26 @@ pub(super) fn capture<H: StructuringHost>(
     })
 }
 
-/// What the host knows of the names compared with a constant without a type.
-fn widths_compared<H: StructuringHost>(
+/// How wide the host declares every variable that a comparison, a table or an
+/// assignment reads or writes.
+fn declared_widths<H: StructuringHost>(
     host: &H,
     bodies: &[HostBody],
     terms: &[Option<HostTerm>],
 ) -> Widths {
-    let assigned = bodies.iter().flatten().filter_map(computed);
-    let tested = terms.iter().flatten().filter_map(|term| match term {
-        HostTerm::Cond(cond, _) => Some(cond),
-        _ => None,
-    });
-    let mut names = Vec::new();
-    for expr in assigned.map(|(_, value)| value).chain(tested) {
-        compared_untyped(expr, &mut names);
+    let mut names = HashSet::new();
+    for (name, value) in bodies.iter().flatten().filter_map(computed) {
+        names.insert(name);
+        for_each_expr_var_name(value, &mut |name| {
+            names.insert(name);
+        });
+    }
+    for term in terms.iter().flatten() {
+        if let HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _) = term {
+            for_each_expr_var_name(expr, &mut |name| {
+                names.insert(name);
+            });
+        }
     }
     let known = |name: &str| Some((name.to_string(), host.variable_bits(name)?));
     names.into_iter().filter_map(known).collect()

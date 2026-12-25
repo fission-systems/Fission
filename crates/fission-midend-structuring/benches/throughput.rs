@@ -332,7 +332,7 @@ fn fcs_checking() {
         }
     }
     fcs_views(&sizes);
-    let (own, widths) = (EdgeReturns::new(), Widths::new());
+    let (own, widths) = (EdgeReturns::new(), Widths::from([("x".to_string(), 32)]));
     for n in sizes {
         let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
         let tables = host_tables(&cfg);
@@ -414,7 +414,7 @@ fn balanced(n: usize) -> (Cfg, HostTables) {
 /// The view with its check, and without.
 fn fcs_views(sizes: &[usize]) {
     use PreHirBinaryOp::{Eq, Lt};
-    let (own, widths) = (EdgeReturns::new(), Widths::new());
+    let (own, widths) = (EdgeReturns::new(), Widths::from([("x".to_string(), 32)]));
     let joined = |n| {
         let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
         let tables = host_tables(&cfg);

@@ -91,42 +91,27 @@ enum Kind {
 struct Read {
     /// The fewest bits it was cut to or compared at.
     least: u32,
-    /// The fewest and the most bits it was compared at.
-    compared: Option<(u32, u32)>,
     /// A value without a type was made wider.
     is_widened: bool,
-    /// A selector without a type was compared, or computed with, uncut: it is
-    /// as wide as that.
-    is_uncut: bool,
 }
 
 impl Read {
     const NOT: Read = Read {
         least: 64,
-        compared: None,
         is_widened: false,
-        is_uncut: false,
     };
 
     fn and(self, other: Read) -> Read {
-        let compared = match (self.compared, other.compared) {
-            (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
-            (one, two) => one.or(two),
-        };
         Read {
             least: self.least.min(other.least),
-            compared,
             is_widened: self.is_widened || other.is_widened,
-            is_uncut: self.is_uncut || other.is_uncut,
         }
     }
 
-    fn at(bits: u32, is_uncut: bool) -> Read {
+    fn at(bits: u32) -> Read {
         Read {
             least: bits,
-            compared: Some((bits, bits)),
             is_widened: false,
-            is_uncut,
         }
     }
 }
@@ -138,8 +123,10 @@ struct Part {
     known: u32,
     /// The value has these bits only, but nothing says how it is extended.
     is_untyped: bool,
-    /// No cast was made of the selector, which has no type, to get here.
-    is_uncut: bool,
+    /// It is a variable as it stands, declared this wide.
+    declared: Option<u32>,
+    /// It is the answer of a comparison, 0 or 1.
+    is_answer: bool,
     kind: Kind,
     read: Read,
 }
@@ -150,7 +137,8 @@ impl Part {
             value,
             known: 64,
             is_untyped: false,
-            is_uncut: false,
+            declared: None,
+            is_answer: false,
             kind: Kind::Same,
             read: Read::NOT,
         }
@@ -165,6 +153,7 @@ impl Part {
     fn answer(self, other: Part, kind: Kind, is_yes: bool) -> Part {
         Part {
             kind,
+            is_answer: true,
             read: self.read.and(other.read),
             ..Part::whole(u64::from(is_yes))
         }
@@ -193,6 +182,30 @@ struct Machine<'a> {
 }
 
 impl<'a> Machine<'a> {
+    /// How wide the host declares a variable. Nothing else says it: a constant
+    /// it is compared with, a cast of it or a sum may be of a part of it.
+    fn declared(&self, name: &str) -> Option<u32> {
+        let bits = self.widths.get(name).copied();
+        bits.filter(|bits| (1..=64).contains(bits))
+    }
+
+    /// What the variable `name` holds once `part` is assigned to it.
+    fn stored(&self, name: &str, part: Part) -> Option<Part> {
+        if part.is_answer {
+            return Some(part);
+        }
+        let bits = self.declared(name)?;
+        let mut part = self.widened(part, bits);
+        part.declared = Some(bits);
+        if part.known >= bits {
+            (part.known, part.is_untyped) = (bits, bits < 64);
+            if part.kind == Kind::Moved {
+                part.read.least = part.read.least.min(bits);
+            }
+        }
+        Some(part)
+    }
+
     /// What reading `expr` gives because the selector is fixed: `expr` is the
     /// selector up to the sign of the cast around it, or the `x` of `(uint)x`,
     /// of which that cast says the low bits only.
@@ -205,11 +218,17 @@ impl<'a> Machine<'a> {
         };
         let is_selector = match (expr, self.selector) {
             _ if expr == self.selector => true,
-            (PreHirExpr::Var(_), PreHirExpr::Cast { ty, expr: same }) if **same == *expr => {
-                let (known, _) = width(ty)?;
+            (PreHirExpr::Var(name), PreHirExpr::Cast { ty, expr: same }) if **same == *expr => {
+                let ((cast, _), declared) = (width(ty)?, self.declared(name)?);
                 return Some(Part {
-                    known,
+                    known: cast.min(declared),
+                    is_untyped: declared <= cast && declared < 64,
+                    declared: Some(declared),
                     kind: Kind::Moved,
+                    read: Read {
+                        least: declared,
+                        ..Read::NOT
+                    },
                     ..Part::whole(self.value)
                 });
             }
@@ -230,7 +249,7 @@ impl<'a> Machine<'a> {
             None => Part {
                 known: self.bits,
                 is_untyped: self.bits < 64,
-                is_uncut: true,
+                declared: Some(self.bits),
                 ..Part::whole(self.value)
             },
         };
@@ -257,6 +276,7 @@ impl<'a> Machine<'a> {
             value: extended(part.value, (bits, signed)),
             known: 64,
             is_untyped: false,
+            declared: None,
             ..part
         }
     }
@@ -294,10 +314,11 @@ impl<'a> Machine<'a> {
                     None => *self.known.get(name.as_str())?,
                 }
             }
-            PreHirExpr::Cast { ty, expr } => Some(Part {
-                is_uncut: false,
-                ..self.cast(self.eval(expr)?, width(ty)?)
-            }),
+            PreHirExpr::Cast { ty, expr } => {
+                let mut part = self.cast(self.eval(expr)?, width(ty)?);
+                part.declared = None;
+                Some(part)
+            }
             PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr,
@@ -336,7 +357,7 @@ impl<'a> Machine<'a> {
         match (type_bits(lhs), type_bits(rhs)) {
             (Some(x), Some(y)) if x != y => None,
             (None, None) => [lhs, rhs].iter().find_map(|side| match side {
-                PreHirExpr::Var(name) => self.widths.get(name).copied(),
+                PreHirExpr::Var(name) => self.declared(name),
                 _ => None,
             }),
             (x, y) => x.or(y),
@@ -376,7 +397,8 @@ impl<'a> Machine<'a> {
             value,
             known: a.known.min(b.known),
             is_untyped: false,
-            is_uncut: a.is_uncut || b.is_uncut,
+            declared: None,
+            is_answer: false,
             kind,
             read: a.read.and(b.read),
         };
@@ -386,6 +408,11 @@ impl<'a> Machine<'a> {
     /// `a op b` on values `bits` wide.
     fn compare(&self, op: Op, (a, b): (Part, Part), bits: u32) -> Option<Part> {
         use Kind::{Level, Moved, Other, Same};
+        // A variable compared as it stands is compared whole.
+        let is_whole = |part: Part| part.declared.is_none_or(|declared| declared == bits);
+        if !is_whole(a) || !is_whole(b) {
+            return None;
+        }
         let is_yes = compared(op, (a.low(bits)?, b.low(bits)?), bits)?;
         let kind = match (a.kind, b.kind) {
             (Same, Same) => Same,
@@ -398,7 +425,7 @@ impl<'a> Machine<'a> {
         self.turn(b, ends.into_iter().chain([a.value]));
         let mut answer = a.answer(b, kind, is_yes);
         if a.kind == Moved || b.kind == Moved {
-            answer.read = answer.read.and(Read::at(bits, a.is_uncut || b.is_uncut));
+            answer.read = answer.read.and(Read::at(bits));
         }
         Some(answer)
     }
@@ -432,7 +459,7 @@ impl<'a> Machine<'a> {
         else {
             return None;
         };
-        let value = self.eval(rhs);
+        let value = self.eval(rhs).and_then(|part| self.stored(name, part));
         self.is_past |= count_var_reads_expr(self.selector, name) > 0;
         Some((name, value))
     }
@@ -543,7 +570,10 @@ impl<'a> DispatchCheck<'a> {
                 Some(Exit::By(b, if decision != 0 { t } else { f }))
             }
             (Term::Switch(_), HostTerm::Switch(expr, _)) => {
-                let bits = type_bits(expr).unwrap_or(machine.bits);
+                let bits = match expr {
+                    PreHirExpr::Var(name) => machine.declared(name)?,
+                    _ => type_bits(expr).unwrap_or(machine.bits),
+                };
                 let to = sent_by(tables.cases[b].as_ref()?, decision, bits)?;
                 Some(to.map_or(Exit::Never, |to| Exit::By(b, to)))
             }
@@ -613,48 +643,50 @@ impl<'a> DispatchCheck<'a> {
         Ok((turns.into_inner(), read))
     }
 
-    /// The type of the selector. A variable has none of its own here; it is as
-    /// wide as what it is compared with, which must be one width. A cast of it
-    /// says nothing of the bits it drops.
-    fn selector_type(&self, expr: &'a PreHirExpr, folded: &[usize]) -> Result<(u32, bool), String> {
-        if let Some(own) = width(&expr_type(expr)) {
-            return Ok(own);
-        }
-        let unknown = Selector {
-            expr,
-            bits: 64,
-            extends_sign: true,
-        };
-        let declared = match expr {
+    /// The type of the selector. A variable has none of its own here; the host
+    /// declares how wide it is.
+    fn selector_type(&self, expr: &PreHirExpr) -> Result<(u32, bool), String> {
+        let declared = || match expr {
             PreHirExpr::Var(name) => self.from.widths.get(name).copied(),
             _ => None,
         };
-        let declared = declared.filter(|bits| (1..=64).contains(bits));
-        let read = self.turns(unknown, folded)?.1;
-        match read.compared {
-            Some((least, most)) if least != most => {
-                Err("the selector is compared at two widths".into())
+        let bits = || declared().filter(|bits| (1..=64).contains(bits));
+        width(&expr_type(expr))
+            .or_else(|| bits().map(|bits| (bits, false)))
+            .ok_or_else(|| "nothing says how wide the selector is".into())
+    }
+
+    /// The table of the block itself, asked for the same: whatever that is, each
+    /// value goes where it went.
+    fn same_table(&self, from: &CaseTable, table: &CaseTable) -> Result<(), String> {
+        let is_same =
+            |node: Option<usize>, to| node.is_some_and(|node| self.is_where(node, (self.root, to)));
+        let mut left_by = BTreeSet::new();
+        for &(value, _) in from.values.iter().chain(&table.values) {
+            let Some(to) = looked_up(from, value) else {
+                continue;
+            };
+            if !is_same(looked_up(table, value), to) {
+                return Err(format!("value {value} does not go to {to}"));
             }
-            Some((bits, _)) if read.is_uncut || declared == Some(bits) => Ok((bits, false)),
-            Some(_) => Err("only a part of the selector is compared".into()),
-            None => Ok((declared.unwrap_or(64), false)),
+            left_by.insert((self.root, to));
         }
+        if let Some(to) = from.default {
+            if !is_same(table.default, to) {
+                return Err(format!("the default is not {to}"));
+            }
+            left_by.insert((self.root, to));
+        }
+        self.every_way_out_is_taken(&[], &left_by)
     }
 
     /// Whether every `case` says one value however the selector is extended.
-    fn is_plain(
-        &self,
-        table: &CaseTable,
-        ty: (u32, bool),
-        is_typed: bool,
-        folded: &[usize],
-    ) -> bool {
+    fn is_plain(table: &CaseTable, ty: (u32, bool), is_typed: bool) -> bool {
         let (bits, _) = ty;
         let mut listed = table.values.iter().map(|&(value, _)| value);
         match bits >= 32 {
             true => listed.all(|value| as_printed(value, ty) == value),
-            // The original table says the same of the same selector.
-            false if is_typed || folded.is_empty() => true,
+            false if is_typed => true,
             false => listed.all(|value| (0..1 << (bits - 1)).contains(&value)),
         }
     }
@@ -679,9 +711,18 @@ impl<'a> DispatchCheck<'a> {
         if !is_in_order(table) || !tables.all(is_in_order) {
             return Err("a table lists a value twice, or not in order".into());
         }
-        let ty = self.selector_type(selector, &folded)?;
+        if folded.is_empty()
+            && let (Some(HostTerm::Switch(own, _)), Some(from)) = (
+                &self.from.tables.terms[self.root],
+                &self.from.tables.cases[self.root],
+            )
+            && own == selector
+        {
+            return self.same_table(from, table);
+        }
+        let ty = self.selector_type(selector)?;
         let is_typed = width(&expr_type(selector)).is_some();
-        if !self.is_plain(table, ty, is_typed, &folded) {
+        if !Self::is_plain(table, ty, is_typed) {
             return Err("a table lists what the selector may not hold as printed".into());
         }
         let extended_by = |extends_sign| Selector {
@@ -900,7 +941,7 @@ mod tests {
     #[test]
     fn a_value_is_what_a_variable_of_that_width_gives() {
         let x = PreHirExpr::Var("x".into());
-        let widths = Widths::new();
+        let widths = Widths::from([("x".to_string(), 8)]);
         let (mut rng, mut answers, mut asked) = (0x2545_f491_4f6c_dd1d, 0, 0);
         for round in 0..100_000 {
             let expr = random(&mut rng, &x, 4);
@@ -942,7 +983,7 @@ mod tests {
             ty: int(8, signed),
             expr: Box::new(x.clone()),
         };
-        let widths = Widths::new();
+        let widths = Widths::from([("x".to_string(), 8)]);
         let (mut rng, mut known, mut changing) = (0x9e37_79b9_7f4a_7c15, 0, 0);
         for round in 0..200_000 {
             let selector = [&x, &typed(false), &typed(true)][round % 3].clone();
