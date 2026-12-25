@@ -96,8 +96,11 @@ use crate::space::{
     RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID,
 };
 
+mod straight_run;
 #[cfg(test)]
 mod tests;
+
+pub use straight_run::StraightRun;
 
 /// Byte order used to place the bytes of a multi-byte value into storage.
 ///
@@ -479,31 +482,22 @@ impl ConditionalConstantAnalysis {
         seed: &[(Varnode, u64)],
         query: &Varnode,
     ) -> Option<u64> {
-        let unique_space = function_unique_space_id(func)?;
-        let tracked = TrackedSpaces::for_unique_space(unique_space);
-        let order = self.config.byte_order;
-        let mut env = Env::default();
-        for (vn, value) in seed {
-            if vn.is_constant || !tracked.contains(vn.space_id) || !(1..=8).contains(&vn.size) {
-                return None;
-            }
-            write_bytes(&mut env, vn, *value & mask(vn.size), order);
-        }
-        if ops.iter().any(|op| {
-            matches!(
-                op.opcode,
-                PcodeOpcode::Branch
-                    | PcodeOpcode::CBranch
-                    | PcodeOpcode::BranchInd
-                    | PcodeOpcode::Return
-            )
-        }) {
-            return None;
-        }
-        for op in ops {
-            self.transfer(&mut env, op, &tracked);
-        }
-        read_bytes(&env, query, order)
+        let (seeds, values): (Vec<_>, Vec<_>) = seed.iter().cloned().unzip();
+        self.straight_run(func, ops, &seeds, query)?.value(&values)
+    }
+
+    /// [`Self::value_after_ops`] read once for many seed values: the ops that
+    /// `query` rests on, or `None` when no value of `seeds` gives an answer.
+    #[must_use]
+    pub fn straight_run(
+        &self,
+        func: &PcodeFunction,
+        ops: &[PcodeOp],
+        seeds: &[Varnode],
+        query: &Varnode,
+    ) -> Option<StraightRun> {
+        let tracked = TrackedSpaces::for_unique_space(function_unique_space_id(func)?);
+        StraightRun::new(ops, seeds, query, &tracked, self.config.byte_order)
     }
 
     fn transfer(&self, env: &mut Env, op: &PcodeOp, tracked: &TrackedSpaces) {

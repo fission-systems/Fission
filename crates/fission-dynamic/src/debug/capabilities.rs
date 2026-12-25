@@ -26,6 +26,8 @@ pub enum DebugBackendKind {
     /// Pure-Rust gdb Remote Serial Protocol (`gdb-remote://`) client.
     #[serde(rename = "gdb_remote")]
     GdbRemote,
+    /// A provider process serving `debug/1` (RFC 0001).
+    Provider,
     /// A third-party backend that has not declared its identity.
     Unknown,
 }

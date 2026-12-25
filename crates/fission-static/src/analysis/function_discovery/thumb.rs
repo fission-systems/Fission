@@ -81,6 +81,22 @@ pub fn decided_low_bit_mode(
     (!binary.holds_low_bit_mode_code()).then_some(false)
 }
 
+/// Whether a fact says which mode the function at `address` runs in, so that
+/// every reader starts it in that one. A default is a guess: a reader whose
+/// decode fails in it takes the other mode. And an ARM or Thumb function does
+/// not start on an odd address: that bit names the mode, not a byte.
+pub(super) fn has_settled_mode(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    address: u64,
+) -> bool {
+    // A language without a low-bit mode has only the one.
+    if frontend.low_bit_code_mode_override().is_none() {
+        return true;
+    }
+    address & 1 == 0 && decided_low_bit_mode(binary, frontend, address, None).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decided_low_bit_mode, decode_context_for_address};

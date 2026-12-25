@@ -14,7 +14,11 @@ deadlines, and records where its answers came from. `fission_cli debug
 - Unknown manifest keys are refused, and a pinned `sha256` must match.
 - The environment is cleared except for the manifest's `env` names,
   `PROVIDER_CACHE` and `PROVIDER_SCRATCH`.
-- Frame, total-output and notification caps, and a deadline on every request.
+- Frame, total-output and notification caps, bounded queues in both
+  directions, and a deadline on every request and every wait.
+- The processes a provider started are ended with it when it is killed, crashes
+  or exits before the host has its answer to `$/shutdown`. One that exits by
+  itself after that may leave processes behind, such as a target it released.
 
 ## What it does not do
 

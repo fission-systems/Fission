@@ -54,7 +54,17 @@ command -v sccache >/dev/null 2>&1 || disable "sccache is not on PATH"
 #   SCCACHE_IGNORE_SERVER_IO_ERROR=1: if the server goes away mid-compile, the
 #     client compiles that unit locally instead of failing it. This covers only
 #     the client/server connection; a compiler error is returned as it is.
+#   SCCACHE_GHA_RW_MODE: only pushes to main write to the shared GitHub Actions
+#     cache (entries written on PR/merge-queue refs cannot be read by other refs
+#     and evicted main's caches past the 10 GB repo cap). Callers can override.
 export SCCACHE_GHA_ENABLED=true
+if [ -z "${SCCACHE_GHA_RW_MODE:-}" ]; then
+  if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+    export SCCACHE_GHA_RW_MODE=READ_WRITE
+  else
+    export SCCACHE_GHA_RW_MODE=READ_ONLY
+  fi
+fi
 export SCCACHE_IDLE_TIMEOUT=0
 export SCCACHE_IGNORE_SERVER_IO_ERROR=1
 export SCCACHE_ERROR_LOG="${RUNNER_TEMP}/sccache.log"
@@ -109,10 +119,11 @@ misses="$(printf '%s\n' "$stats" | sed -n 's/^Cache misses[[:space:]]*\([0-9]*\)
 
 {
   echo "SCCACHE_GHA_ENABLED=true"
+  echo "SCCACHE_GHA_RW_MODE=${SCCACHE_GHA_RW_MODE}"
   echo "SCCACHE_IDLE_TIMEOUT=0"
   echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
   echo "SCCACHE_ERROR_LOG=${SCCACHE_ERROR_LOG}"
   echo "RUSTC_WRAPPER=sccache"
 } >> "$GITHUB_ENV"
 echo "enabled=true" >> "$GITHUB_OUTPUT"
-echo "sccache is up and serving from ${location}"
+echo "sccache (${SCCACHE_GHA_RW_MODE}) is up and serving from ${location}"

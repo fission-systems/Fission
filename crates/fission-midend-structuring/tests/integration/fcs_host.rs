@@ -16,11 +16,12 @@ use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
-use fission_midend_structuring::fcs::chart::{Config, Mode};
+use fission_midend_structuring::fcs::chart::{Config, LastPlan, Mode};
 use fission_midend_structuring::fcs::check::check_view;
 use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
-    CaptureOrder, HostConfig, HostDecline, HostOutcome, structure_by_fcs, structure_by_fcs_detailed,
+    CaptureOrder, HostConfig, HostDecline, HostOutcome, commit_by_fcs, preview_by_fcs,
+    structure_by_fcs, structure_by_fcs_detailed,
 };
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
 use fission_midend_structuring::fcs::{Cfg, Clause, Tables, Term};
@@ -706,6 +707,7 @@ fn joined_return() -> (Cfg, HostTables) {
         bodies: (0..5).map(|b| vec![assign_const("b", b)]).collect(),
         terms: vec![test(0), test(1), None, None, Some(returning("r"))],
         cases: vec![None; 5],
+        empty: vec![false; 5],
     };
     (Cfg::new(terms).unwrap(), tables)
 }
@@ -722,7 +724,7 @@ fn guard(view: &mut View, cond: PreHirExpr, value: &str) {
 }
 
 /// What each says of [`joined_return`] that the host did not.
-const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 8] = [
+const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 10] = [
     ("one edge's value on another", Clause::Edge, |v| {
         guard(v, cond_var(1), "v2")
     }),
@@ -739,7 +741,14 @@ const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 8] = [
         v.tables.terms[2] = Some(returning("r"))
     }),
     ("a changed body", Clause::Edge, |v| {
-        v.tables.bodies[3].clear()
+        v.tables.bodies[3].clear();
+        v.tables.empty[3] = true;
+    }),
+    ("statements called nothing", Clause::Prov, |v| {
+        v.tables.empty[3] = true
+    }),
+    ("an entry of the table gone", Clause::Prov, |v| {
+        v.tables.empty.pop();
     }),
     ("swapped arms", Clause::Edge, |v| {
         let mut terms: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();
@@ -777,4 +786,44 @@ fn the_checker_rejects_a_view_that_changes_the_function() {
     more.insert((3, 4), returning("r"));
     let view = rewrite(original(&more)).unwrap();
     assert_eq!(clause_of(&view), Err(Clause::Edge));
+}
+
+/// A commit takes the plan its preview made. One `LastPlan` carried through
+/// many functions never gives one the plan of another: every body is the one a
+/// caller without it gets.
+#[test]
+fn a_commit_reuses_the_plan_of_its_preview_and_of_nothing_else() {
+    let mut rng = 0x0f1e_2d3c_4b5a_6978u64;
+    let mut shared = LastPlan::default();
+    for i in 0..60 {
+        // Few blocks, so that equal graphs come up as well.
+        let terms = random_terms(&mut rng, 3 + i % 4);
+        let fresh = structure_by_fcs(&mut host_of(&terms), &config()).unwrap();
+        assert!(fresh.is_some(), "{terms:?}");
+        let before = shared.planned();
+        let mut host = host_of(&terms);
+        let preview = preview_by_fcs(&mut host, &config(), &mut shared).unwrap();
+        let previewed = shared.planned();
+        let body = commit_by_fcs(&mut host, &config(), &mut shared).unwrap();
+        assert_eq!(preview, fresh, "{terms:?}");
+        assert_eq!(body, fresh, "{terms:?}");
+        assert!(previewed <= before + 1);
+        assert_eq!(shared.planned(), previewed, "planned twice: {terms:?}");
+    }
+    assert!(shared.planned() > 30, "{}", shared.planned());
+
+    // The same graph with another budget is another plan.
+    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
+    let starved = HostConfig {
+        fcs: Config {
+            exact_budget: Some(1),
+            ..Config::default()
+        },
+        ..HostConfig::default()
+    };
+    let mut plans = LastPlan::default();
+    let preview = preview_by_fcs(&mut host_of(&terms), &config(), &mut plans);
+    assert!(preview.unwrap().is_some());
+    let commit = commit_by_fcs(&mut host_of(&terms), &starved, &mut plans);
+    assert!(commit.unwrap().is_none());
 }

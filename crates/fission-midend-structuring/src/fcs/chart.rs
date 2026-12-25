@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::bound;
 use super::cert::{Cost, Region, pareto};
 use super::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
 use super::rules::{
@@ -17,7 +18,7 @@ pub const MAX_CHART_N: usize = 20;
 
 /// Which owned sets a Restricted or Bounded chart may form (RFC §5.2). The
 /// seed derivation is injected outside the family either way.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Family {
     /// Every owned set (Exact mode).
     All,
@@ -25,7 +26,7 @@ pub enum Family {
     Intervals(Vec<usize>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Same derivation space as the Oracle, safe prunings only.
     Exact,
@@ -35,7 +36,7 @@ pub enum Mode {
     Bounded(Family, u64),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub mode: Mode,
     /// Height cap; `None` means `n` (a derivation cannot be taller).
@@ -85,7 +86,8 @@ pub struct Plan {
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Declined(Decline),
-    /// The budget ran out in Exact mode: no output.
+    /// The budget ran out in Exact mode, or was certain to: no output. `work`
+    /// is one more than the budget either way.
     Inconclusive {
         work: u64,
     },
@@ -381,6 +383,8 @@ impl Chart<'_> {
     /// Fill the table in increasing owned-set order. S3 drops what already
     /// costs lexicographically more than the incumbent.
     fn fill(&mut self, incumbent: Option<(u32, u32, u32)>) -> Result<(), Exhausted> {
+        #[cfg(test)]
+        reference_tests::FILLED.with(|filled| filled.set(filled.get() + 1));
         let mut survivors = Survivors::within(incumbent);
         for r in 1..=self.ctx.cfg.all() {
             if !self.in_family(r) {
@@ -397,6 +401,9 @@ impl Chart<'_> {
 
 /// A7 and A8: the height cap to use, or why the function is declined.
 fn admit(cfg: &Cfg, config: &Config) -> Result<u32, Decline> {
+    if !cfg.is_loop_free() {
+        return Err(Decline::Cyclic);
+    }
     let n = cfg.n();
     let max = config.max_n.min(MAX_CHART_N);
     if n > max {
@@ -434,6 +441,13 @@ pub fn plan(cfg: &Cfg, config: &Config) -> Outcome {
         .as_ref()
         .map(|c| c.cost.lex())
         .filter(|_| config.s3);
+    if let (Label::Exact, Some(budget)) = (label, budget)
+        && bound::exceeds(cfg, budget)
+    {
+        return Outcome::Inconclusive {
+            work: budget.saturating_add(1),
+        };
+    }
     let mut chart = Chart {
         ctx,
         members: family_masks(&family),
@@ -448,6 +462,36 @@ pub fn plan(cfg: &Cfg, config: &Config) -> Outcome {
         };
     }
     finish(&chart, exhausted, label, seed_cand)
+}
+
+/// The plan made last, for a caller that plans one function twice: to look at
+/// the result, then to commit it. It holds one plan and lives as long as that
+/// caller lets it, so nothing passes between functions or threads.
+#[derive(Debug, Default)]
+pub struct LastPlan {
+    last: Option<(Cfg, Config, Outcome)>,
+    planned: usize,
+}
+
+impl LastPlan {
+    /// What [`plan`] gives, without planning when the last graph and
+    /// configuration were the same.
+    pub fn plan(&mut self, cfg: &Cfg, config: &Config) -> Outcome {
+        match &self.last {
+            Some((c, with, outcome)) if c == cfg && with == config => outcome.clone(),
+            _ => {
+                let outcome = plan(cfg, config);
+                self.planned += 1;
+                self.last = Some((cfg.clone(), config.clone(), outcome.clone()));
+                outcome
+            }
+        }
+    }
+
+    /// How many times a plan was made rather than reused.
+    pub fn planned(&self) -> usize {
+        self.planned
+    }
 }
 
 /// The best closed candidate of the chart, against the seed when the family

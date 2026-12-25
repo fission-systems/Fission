@@ -153,7 +153,7 @@ impl EmulatorBackend {
             RunOutcome::HitWatchpoint(hit) => Some(DebugEvent::WatchpointHit {
                 address: hit.address,
                 size: hit.size,
-                write: hit.write,
+                write: Some(hit.write),
                 pc: hit.pc,
                 procedure: hit.procedure,
                 thread_id: EMULATED_THREAD_ID,

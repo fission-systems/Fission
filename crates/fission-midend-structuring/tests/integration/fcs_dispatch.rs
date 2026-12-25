@@ -734,6 +734,7 @@ fn fixture() -> Fixture {
                 end(),
             ],
             cases: vec![None; 6],
+            empty: vec![true, false, true, false, false, false],
         },
         own: EdgeReturns::new(),
         widths: Widths::new(),
@@ -772,6 +773,26 @@ fn the_checker_rejects_a_view_whose_switch_sends_a_value_elsewhere() {
     });
 }
 
+/// A `while` leaves out the body of its test's block if the table calls it
+/// empty, so the view's table says so of each node, and rightly.
+#[test]
+fn a_view_says_which_of_its_bodies_are_empty() {
+    let mut fixture = fixture();
+    // The arm of block 3 gets a node that is only its `return`.
+    let value = HostTerm::Ret(Some(var("x")), StmtOrigin::NONE);
+    fixture.own = EdgeReturns::from([((0, 3), value.clone()), ((2, 3), value)]);
+    let good = rewrite(fixture.original()).unwrap();
+    assert_eq!(good.blocks, [0, 4, 5]);
+    assert_eq!(good.tables.empty, [true, false, false, true]);
+    assert_eq!(check_view(fixture.original(), &good), Ok(()));
+    for node in 0..4 {
+        let mut view = good.clone();
+        view.tables.empty[node] ^= true;
+        let e = check_view(fixture.original(), &view).expect_err("a wrong entry");
+        assert_eq!(e.clause, Clause::Prov, "{node}: {e:?}");
+    }
+}
+
 /// The same `switch` over blocks that may not go: one that is read later, one
 /// with another way in, one that acts.
 #[test]
@@ -792,6 +813,7 @@ fn the_checker_rejects_a_folded_block_that_is_still_needed() {
         ty: NirType::Unknown,
     };
     acts.tables.bodies[2].push(assign("z", call));
+    acts.tables.empty[2] = false;
     let e = check_view(acts.original(), &good).expect_err("acts");
     assert_eq!(e.clause, Clause::Case, "{e:?}");
 }
@@ -830,6 +852,7 @@ fn copying_fixture() -> Fixture {
     fixture.tables.bodies[0] = vec![assign("w", cast(64, var("x"))), copy("t0")];
     fixture.tables.bodies[1] = vec![copy("t1")];
     fixture.tables.bodies[2] = vec![copy("t2")];
+    fixture.tables.empty = vec![false; 6];
     for (b, k) in [1, 2, 5].into_iter().enumerate() {
         fixture.tables.terms[b] = compared(&format!("t{b}"), k);
     }
