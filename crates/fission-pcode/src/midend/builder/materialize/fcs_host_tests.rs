@@ -17,7 +17,7 @@ use crate::midend::builder::materialize::test_support::{
 };
 use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
 use fission_midend_structuring::collapse_driver::structure_by_match_fold;
-use fission_midend_structuring::fcs::chart::{Config, Family, Mode};
+use fission_midend_structuring::fcs::chart::{Config, Family, LastPlan, Mode};
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, preview_by_fcs, structure_by_fcs,
     structure_by_fcs_detailed,
@@ -805,9 +805,13 @@ fn the_research_preview_matches_the_commit_and_leaves_the_host_alone() {
         let want = baseline(&mut prepared(&pcode, &options, ctx, plan_accepted));
 
         let mut previewed = prepared(&pcode, &options, ctx, plan_accepted);
-        let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
-            .unwrap()
-            .expect("the diamond is admitted");
+        let preview = preview_by_fcs(
+            &mut previewed,
+            &HostConfig::default(),
+            &mut LastPlan::default(),
+        )
+        .unwrap()
+        .expect("the diamond is admitted");
         assert_eq!(
             baseline(&mut previewed),
             want,
@@ -880,9 +884,13 @@ fn each_edge_into_a_shared_return_join_returns_what_the_pcode_does() {
             let fresh = || prepared(&pcode, &options, ctx, plan_accepted);
             let want = baseline(&mut fresh());
             let mut previewed = fresh();
-            let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
-                .unwrap()
-                .unwrap_or_else(|| panic!("{shape}, plan_accepted={plan_accepted}: declined"));
+            let preview = preview_by_fcs(
+                &mut previewed,
+                &HostConfig::default(),
+                &mut LastPlan::default(),
+            )
+            .unwrap()
+            .unwrap_or_else(|| panic!("{shape}, plan_accepted={plan_accepted}: declined"));
             assert_eq!(baseline(&mut previewed), want, "a preview changed the host");
             let (_, body) =
                 body_of(structure_by_fcs_detailed(&mut fresh(), &HostConfig::default()).unwrap());
@@ -955,9 +963,13 @@ fn a_tail_jump_is_placed_as_the_host_states_it() {
     );
 
     let mut previewed = prepared_any(&pcode, &options);
-    let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
-        .unwrap()
-        .expect("a tail jump is admitted");
+    let preview = preview_by_fcs(
+        &mut previewed,
+        &HostConfig::default(),
+        &mut LastPlan::default(),
+    )
+    .unwrap()
+    .expect("a tail jump is admitted");
     assert_eq!(baseline(&mut previewed), want, "a preview changed the host");
 
     let mut committed = prepared_any(&pcode, &options);

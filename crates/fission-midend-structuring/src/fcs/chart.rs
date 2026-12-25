@@ -4,18 +4,21 @@
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::bound;
 use super::cert::{Cost, Region, pareto};
 use super::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
 use super::rules::{
-    ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seed, seq, switch, switch_sets,
+    ArmIn, Cand, Ctx, Scope, cond_region, cond_sets_ok, cond_shape, leaves, seed, seq_region,
+    seq_shape, switch_region, switch_sets, switch_shape,
 };
+use super::survivors::{Survivors, rank};
 
 /// Largest `n` the dense table supports (`2^n` owned sets).
 pub const MAX_CHART_N: usize = 20;
 
 /// Which owned sets a Restricted or Bounded chart may form (RFC §5.2). The
 /// seed derivation is injected outside the family either way.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Family {
     /// Every owned set (Exact mode).
     All,
@@ -23,7 +26,7 @@ pub enum Family {
     Intervals(Vec<usize>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Same derivation space as the Oracle, safe prunings only.
     Exact,
@@ -33,7 +36,7 @@ pub enum Mode {
     Bounded(Family, u64),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub mode: Mode,
     /// Height cap; `None` means `n` (a derivation cannot be taller).
@@ -83,47 +86,12 @@ pub struct Plan {
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Declined(Decline),
-    /// The budget ran out in Exact mode: no output.
+    /// The budget ran out in Exact mode, or was certain to: no output. `work`
+    /// is one more than the budget either way.
     Inconclusive {
         work: u64,
     },
     Closed(Plan),
-}
-
-/// Total order `(G, D, A, h, certificate)`; the last part makes it
-/// deterministic. Writing a certificate out is most of what sorting costs, so
-/// sort with a cached key.
-fn rank(c: &Cand) -> ((u32, u32, u32, u32), String) {
-    let cost = (c.cost.g, c.cost.d, c.cost.a, c.cost.h);
-    (cost, c.expr.canon())
-}
-
-/// Same `(entry, cont, ext)`, offers at least `y`'s labels, and costs no more.
-fn weakly_dominates(x: &Cand, y: &Cand) -> bool {
-    x.entry == y.entry
-        && x.cont == y.cont
-        && x.ext == y.ext
-        && x.top & y.top == y.top
-        && x.cost.le(&y.cost)
-}
-
-/// S1 and S2 within one owned set. Deterministic: the list is sorted first and
-/// of two mutually dominating candidates the later one is dropped.
-fn prune(mut list: Vec<Cand>) -> Vec<Cand> {
-    list.sort_by_cached_key(|c| (rank(c), c.key()));
-    let keep: Vec<bool> = (0..list.len())
-        .map(|i| {
-            !(0..list.len()).any(|j| {
-                j != i
-                    && weakly_dominates(&list[j], &list[i])
-                    && (!weakly_dominates(&list[i], &list[j]) || j < i)
-            })
-        })
-        .collect();
-    list.into_iter()
-        .zip(keep)
-        .filter_map(|(c, k)| k.then_some(c))
-        .collect()
 }
 
 struct Work {
@@ -132,10 +100,20 @@ struct Work {
 }
 
 impl Work {
-    /// Count one rule application; `false` once the budget is spent.
-    fn tick(&mut self) -> bool {
-        self.used += 1;
-        self.budget.map_or(true, |b| self.used <= b)
+    /// Count `n` rule applications. The one that exceeds the budget is the last
+    /// one counted.
+    fn spend(&mut self, n: usize) -> Result<(), Exhausted> {
+        let used = self.used.saturating_add(n as u64);
+        match self.budget {
+            Some(budget) if used > budget => {
+                self.used = budget.saturating_add(1);
+                Err(Exhausted)
+            }
+            _ => {
+                self.used = used;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -161,12 +139,29 @@ fn product<'a, X, Y>(xs: &'a [X], ys: &'a [Y]) -> impl Iterator<Item = (&'a X, &
     xs.iter().flat_map(move |x| ys.iter().map(move |y| (x, y)))
 }
 
-/// COND's test block, its successors, and how the rest is split into arms.
-#[derive(Clone, Copy)]
-struct CondSplit {
-    block: usize,
-    succs: (usize, usize),
-    owned: (u64, u64),
+/// The owned sets the true arm of a test can have when the arms own `rest` and
+/// the test goes to `st` or `sf`. An arm that owns blocks owns its target, and
+/// the other arm may not (C1, C3'), so any other set has no candidate.
+fn true_arm_sets(rest: u64, st: usize, sf: usize) -> impl Iterator<Item = u64> {
+    let (t, f) = (rest & (1 << st), rest & (1 << sf));
+    let (always, maybe) = match (t != 0, f != 0) {
+        (true, true) => (t, rest & !t & !f),
+        (true, false) => (rest, 0),
+        (false, _) => (0, 0),
+    };
+    let owned = t != 0 || f != 0 || rest == 0;
+    let sets = owned.then(|| submasks(maybe).map(move |set| set | always));
+    sets.into_iter().flatten()
+}
+
+/// How an arm that goes to `entry` can be filled: a transfer when it owns
+/// nothing, the candidates of its owned set entered there otherwise.
+fn arm_inputs(list: &[Cand], set: u64, entry: usize) -> Vec<ArmIn<'_>> {
+    if set == 0 {
+        return vec![ArmIn::Fall, ArmIn::Goto];
+    }
+    let entered = list.iter().filter(|c| c.entry == entry);
+    entered.map(ArmIn::Nested).collect()
 }
 
 /// The work budget ran out.
@@ -220,6 +215,9 @@ struct Chart<'a> {
     members: Option<HashSet<u64>>,
     work: Work,
     table: Vec<Vec<Cand>>,
+    /// The length of each list in `table`. Most are empty, and this is what a
+    /// walk over all splits of a set reads.
+    sizes: Vec<u32>,
 }
 
 impl Chart<'_> {
@@ -227,56 +225,30 @@ impl Chart<'_> {
         self.members.as_ref().is_none_or(|m| m.contains(&r))
     }
 
-    /// The arm candidates for owned set `rs`: a transfer for the empty set, the
-    /// table entries entered at `entry` otherwise.
-    fn arm_choices(&self, rs: u64, entry: usize) -> Vec<ArmChoice> {
-        if rs == 0 {
-            return vec![ArmChoice::Fall, ArmChoice::Goto];
-        }
-        self.table[rs as usize]
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.entry == entry)
-            .map(|(i, _)| ArmChoice::Nested(i))
-            .collect()
+    /// Whether an arm can own `set`: nothing, or what has a candidate.
+    fn fillable(&self, set: u64) -> bool {
+        set == 0 || self.sizes[set as usize] != 0
     }
 
-    /// COND over the split `owned = (rt, rf)` of `block`'s arms.
-    fn cond_split(&mut self, split: CondSplit, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
-        let CondSplit {
-            block: b,
-            succs: (st, sf),
-            owned: (rt, rf),
-        } = split;
-        let usable = (rt == 0 || self.in_family(rt)) && (rf == 0 || self.in_family(rf));
-        if !usable || !cond_sets_ok(&self.ctx, b, rt, rf) {
-            return Ok(());
-        }
-        let (ats, afs) = (self.arm_choices(rt, st), self.arm_choices(rf, sf));
-        for (at, af) in product(&ats, &afs) {
-            if !self.work.tick() {
-                return Err(Exhausted);
-            }
-            let a = at.resolve(&self.table[rt as usize]);
-            let f = af.resolve(&self.table[rf as usize]);
-            formed.extend(cond(&self.ctx, b, a, f));
-        }
-        Ok(())
-    }
-
-    fn cond_candidates(&mut self, r: u64, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
+    fn cond_candidates(&mut self, r: u64, out: &mut Survivors) -> Result<(), Exhausted> {
         for b in bits(r) {
             let Term::Cond(st, sf) = self.ctx.cfg.term(b) else {
                 continue;
             };
             let rest = r & !(1 << b);
-            for rt in submasks(rest) {
-                let split = CondSplit {
-                    block: b,
-                    succs: (st, sf),
-                    owned: (rt, rest ^ rt),
-                };
-                self.cond_split(split, formed)?;
+            for rt in true_arm_sets(rest, st, sf) {
+                let rf = rest ^ rt;
+                if !(self.fillable(rt) && self.fillable(rf) && cond_sets_ok(&self.ctx, b, rt, rf)) {
+                    continue;
+                }
+                let ats = arm_inputs(&self.table[rt as usize], rt, st);
+                let afs = arm_inputs(&self.table[rf as usize], rf, sf);
+                self.work.spend(ats.len() * afs.len())?;
+                for (at, af) in product(&ats, &afs) {
+                    if let Some(shape) = cond_shape(&self.ctx, b, at, af) {
+                        out.offer(shape, || cond_region(b, at, af));
+                    }
+                }
             }
         }
         Ok(())
@@ -320,10 +292,8 @@ impl Chart<'_> {
         for &set in sets {
             let choices = self.switch_arm(cont, set);
             let mut next = Vec::new();
+            self.work.spend(kept.len() * choices.len())?;
             for (so_far, arm) in product(&kept, &choices) {
-                if !self.work.tick() {
-                    return Err(Exhausted);
-                }
                 let mut chosen = so_far.chosen.clone();
                 chosen.extend(&arm.chosen);
                 let joined = SomeArms {
@@ -350,7 +320,7 @@ impl Chart<'_> {
         conts
     }
 
-    fn switch_candidates(&mut self, r: u64, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
+    fn switch_candidates(&mut self, r: u64, out: &mut Survivors) -> Result<(), Exhausted> {
         for b in bits(r) {
             let Some(sets) = switch_sets(&self.ctx, b, r & !(1 << b)) else {
                 continue;
@@ -359,60 +329,71 @@ impl Chart<'_> {
                 continue;
             }
             for cont in self.switch_conts(&sets) {
-                let kept = self.switch_arms(cont, &sets)?;
-                formed.extend(kept.iter().filter_map(|arms| {
+                for arms in self.switch_arms(cont, &sets)? {
                     let filled = arms.chosen.iter().zip(&sets);
                     let filled = filled.map(|(c, &(_, set))| c.resolve(&self.table[set as usize]));
-                    let made = switch(&self.ctx, b, &filled.collect::<Vec<_>>())?;
-                    (made.cont == cont).then_some(made)
-                }));
-            }
-        }
-        Ok(())
-    }
-
-    fn seq_candidates(&mut self, r: u64, formed: &mut Vec<Cand>) -> Result<(), Exhausted> {
-        let splits: Vec<u64> = proper_submasks(r)
-            .filter(|&r1| self.in_family(r1) && self.in_family(r ^ r1))
-            .collect();
-        for r1 in splits {
-            let (left, right) = (&self.table[r1 as usize], &self.table[(r ^ r1) as usize]);
-            for (c1, c2) in product(left, right) {
-                if !self.work.tick() {
-                    return Err(Exhausted);
+                    let filled: Vec<ArmIn> = filled.collect();
+                    match switch_shape(&self.ctx, b, &filled) {
+                        Some(shape) if shape.cont == cont => {
+                            out.offer(shape, || switch_region(&self.ctx, b, &filled));
+                        }
+                        _ => {}
+                    }
                 }
-                formed.extend(seq(&self.ctx, c1, c2));
             }
         }
         Ok(())
     }
 
-    /// Every candidate derivable for owned set `r` from smaller sets.
-    fn form(&mut self, r: u64) -> Result<Vec<Cand>, Exhausted> {
-        let mut formed: Vec<Cand> = Vec::new();
+    fn seq_candidates(&mut self, r: u64, out: &mut Survivors) -> Result<(), Exhausted> {
+        let size = |set: u64| self.sizes[set as usize] as usize;
+        let splits = proper_submasks(r).map(|r1| (r1, r ^ r1));
+        let splits: Vec<(u64, u64)> = splits
+            .filter(|&(r1, r2)| size(r1) != 0 && size(r2) != 0)
+            .collect();
+        let pairs = splits.iter().map(|&(r1, r2)| size(r1) * size(r2)).sum();
+        self.work.spend(pairs)?;
+        for (r1, r2) in splits {
+            let (left, right) = (&self.table[r1 as usize], &self.table[r2 as usize]);
+            let entering = (self.ctx.cfg.edges_into(r1), self.ctx.cfg.edges_into(r2));
+            for (c1, c2) in product(left, right) {
+                if let Some(shape) = seq_shape(&self.ctx, c1, c2, entering) {
+                    out.offer(shape, || seq_region(c1, c2));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Offer every candidate derivable for owned set `r` from smaller sets.
+    fn form(&mut self, r: u64, out: &mut Survivors) -> Result<(), Exhausted> {
         if r.count_ones() == 1 {
-            formed.extend(leaves(&self.ctx, r.trailing_zeros() as usize));
+            for leaf in leaves(&self.ctx, r.trailing_zeros() as usize) {
+                out.offer(leaf.shape(), || Region::clone(&leaf.expr));
+            }
         }
-        self.cond_candidates(r, &mut formed)?;
-        self.switch_candidates(r, &mut formed)?;
+        self.cond_candidates(r, out)?;
+        self.switch_candidates(r, out)?;
         if r.count_ones() >= 2 {
-            self.seq_candidates(r, &mut formed)?;
+            self.seq_candidates(r, out)?;
         }
-        Ok(formed)
+        Ok(())
     }
 
     /// Fill the table in increasing owned-set order. S3 drops what already
     /// costs lexicographically more than the incumbent.
     fn fill(&mut self, incumbent: Option<(u32, u32, u32)>) -> Result<(), Exhausted> {
+        #[cfg(test)]
+        reference_tests::FILLED.with(|filled| filled.set(filled.get() + 1));
+        let mut survivors = Survivors::within(incumbent);
         for r in 1..=self.ctx.cfg.all() {
             if !self.in_family(r) {
                 continue;
             }
-            let mut formed = self.form(r)?;
-            if let Some(inc) = incumbent {
-                formed.retain(|c| c.cost.lex() <= inc);
-            }
-            self.table[r as usize] = prune(formed);
+            self.form(r, &mut survivors)?;
+            let kept = survivors.take_sorted();
+            self.sizes[r as usize] = kept.len() as u32;
+            self.table[r as usize] = kept;
         }
         Ok(())
     }
@@ -457,11 +438,19 @@ pub fn plan(cfg: &Cfg, config: &Config) -> Outcome {
         .as_ref()
         .map(|c| c.cost.lex())
         .filter(|_| config.s3);
+    if let (Label::Exact, Some(budget)) = (label, budget)
+        && bound::exceeds(cfg, budget)
+    {
+        return Outcome::Inconclusive {
+            work: budget.saturating_add(1),
+        };
+    }
     let mut chart = Chart {
         ctx,
         members: family_masks(&family),
         work: Work { used: 0, budget },
         table: vec![Vec::new(); 1usize << cfg.n()],
+        sizes: vec![0; 1usize << cfg.n()],
     };
     let exhausted = chart.fill(incumbent).is_err();
     if exhausted && label == Label::Exact {
@@ -470,6 +459,36 @@ pub fn plan(cfg: &Cfg, config: &Config) -> Outcome {
         };
     }
     finish(&chart, exhausted, label, seed_cand)
+}
+
+/// The plan made last, for a caller that plans one function twice: to look at
+/// the result, then to commit it. It holds one plan and lives as long as that
+/// caller lets it, so nothing passes between functions or threads.
+#[derive(Debug, Default)]
+pub struct LastPlan {
+    last: Option<(Cfg, Config, Outcome)>,
+    planned: usize,
+}
+
+impl LastPlan {
+    /// What [`plan`] gives, without planning when the last graph and
+    /// configuration were the same.
+    pub fn plan(&mut self, cfg: &Cfg, config: &Config) -> Outcome {
+        match &self.last {
+            Some((c, with, outcome)) if c == cfg && with == config => outcome.clone(),
+            _ => {
+                let outcome = plan(cfg, config);
+                self.planned += 1;
+                self.last = Some((cfg.clone(), config.clone(), outcome.clone()));
+                outcome
+            }
+        }
+    }
+
+    /// How many times a plan was made rather than reused.
+    pub fn planned(&self) -> usize {
+        self.planned
+    }
 }
 
 /// The best closed candidate of the chart, against the seed when the family
@@ -491,7 +510,7 @@ fn finish(chart: &Chart, exhausted: bool, label: Label, seed_cand: Option<Cand>)
     if label != Label::Exact {
         closed.extend(seed_cand);
     }
-    let Some(best) = closed.into_iter().min_by_key(rank) else {
+    let Some(best) = closed.into_iter().min_by(rank) else {
         return Outcome::Inconclusive { work };
     };
     let chose_seed = label != Label::Exact && seed_expr.is_some_and(|e| e == best.expr);
@@ -504,3 +523,7 @@ fn finish(chart: &Chart, exhausted: bool, label: Label, seed_cand: Option<Cand>)
         work,
     })
 }
+
+#[cfg(test)]
+#[path = "chart_reference_tests.rs"]
+mod reference_tests;

@@ -68,13 +68,15 @@ pub enum Decline {
 }
 
 /// An admitted acyclic CFG with entry block 0.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cfg {
     terms: Vec<Term>,
     succ: Vec<u64>,
     pred: Vec<u64>,
     /// Every edge, by source then slot; an edge set is a set of positions here.
     edges: Vec<Edge>,
+    /// The edges into each block, as an edge set.
+    into: Vec<u128>,
 }
 
 /// Why block `b`'s terminator (one of `n` blocks) is not admissible.
@@ -172,11 +174,17 @@ impl Cfg {
         if edges.len() > MAX_EDGES {
             return Err(Decline::TooManyBlocks);
         }
+        let mut into = vec![0u128; n];
+        let targets = terms.iter().flat_map(Term::targets);
+        for (at, target) in targets.enumerate() {
+            into[target] |= 1 << at;
+        }
         Ok(Cfg {
             terms,
             succ,
             pred,
             edges,
+            into,
         })
     }
 
@@ -228,6 +236,11 @@ impl Cfg {
     /// The edges of an edge set, by source then slot.
     pub fn edges_in(&self, set: u128) -> impl Iterator<Item = Edge> + '_ {
         ones(set).map(|at| self.edges[at])
+    }
+
+    /// The edges whose target is in the block set, as an edge set.
+    pub fn edges_into(&self, set: u64) -> u128 {
+        bits(set).fold(0, |acc, b| acc | self.into[b])
     }
 
     /// Successor set of one block.
