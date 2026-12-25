@@ -225,7 +225,7 @@ fn parse_surface_array_type(surface: &str, pointer_size: u32) -> Option<SurfaceA
     })
 }
 
-fn surface_scalar_type(surface: &str) -> Option<NirType> {
+pub(in crate::midend) fn surface_scalar_type(surface: &str) -> Option<NirType> {
     let words = surface
         .split_whitespace()
         .filter(|word| !matches!(*word, "const" | "volatile" | "restrict"))
