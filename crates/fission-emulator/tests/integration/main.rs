@@ -15,6 +15,7 @@
 
 mod aarch64_isa_semantics;
 mod arm_neon_semantics;
+mod runtime_startup_syscalls;
 // Shared by `corpus_dev_sweep` and `hle_coverage_smoke`; declared once here so
 // the binary loads it once (clippy::duplicate_mod).
 #[path = "../common/hle_coverage.rs"]

@@ -3,6 +3,7 @@ pub mod dynlink;
 pub mod image_info;
 pub mod libc;
 pub mod loader;
+pub mod process_io;
 pub mod signal;
 pub mod stdio;
 pub mod syscall;
@@ -43,6 +44,9 @@ pub(crate) fn guest_load(emu: &Emulator, bytes: &[u8]) -> u64 {
     crate::pcode::state::decode_u64(bytes, emu.state.spaces_layout.big_endian)
 }
 use fission_loader::loader::LoadedBinary;
+
+/// The wall-clock second a guest starts at. Fixed, so runs repeat.
+pub(crate) const GUEST_EPOCH_SECONDS: u64 = 1_700_000_000;
 
 pub const MAGIC_BASE: u64 = 0xFFFFFFF100000000;
 pub const MAGIC_BASE_32: u64 = 0x7FFF_0000;
@@ -208,6 +212,23 @@ impl LinuxEnv {
         simos.register_syscall(262, Box::new(syscall::SysNewfstatat));
         simos.register_syscall(302, Box::new(syscall::SysPrlimit64));
         simos.register_syscall(318, Box::new(syscall::SysGetrandom));
+        for (number, procedure) in [
+            (
+                7,
+                Box::new(process_io::SysPoll) as Box<dyn crate::os::procedure::SimProcedure>,
+            ),
+            (23, Box::new(process_io::SysSelect)),
+            (28, Box::new(process_io::SysMadvise)),
+            (72, Box::new(process_io::SysFcntl)),
+            (89, Box::new(syscall::SysReadlink)),
+            (99, Box::new(process_io::SysSysinfo)),
+            (131, Box::new(process_io::SysSigaltstack)),
+            (204, Box::new(process_io::SysSchedGetaffinity)),
+            (270, Box::new(process_io::SysPselect6)),
+            (271, Box::new(process_io::SysPpoll)),
+        ] {
+            simos.register_syscall(number, procedure);
+        }
 
         simos
     }
@@ -247,6 +268,7 @@ impl LinuxEnv {
             syscall,
             14 | 15
                 | 24
+                | 35
                 | 39
                 | 56
                 | 60
@@ -259,6 +281,7 @@ impl LinuxEnv {
                 | 200
                 | 202
                 | 218
+                | 230
                 | 231
                 | 234
         ) {
@@ -278,6 +301,18 @@ impl LinuxEnv {
                 syscall::SysRtSigreturn.run(emu)
             }
             24 => scheduler.sched_yield(emu),
+            35 => {
+                use crate::os::procedure::SimProcedure;
+                process_io::SysNanosleep
+                    .run(emu)
+                    .and_then(|_| scheduler.yield_to_next(emu))
+            }
+            230 => {
+                use crate::os::procedure::SimProcedure;
+                process_io::SysClockNanosleep
+                    .run(emu)
+                    .and_then(|_| scheduler.yield_to_next(emu))
+            }
             39 => scheduler.getpid(emu),
             56 => scheduler.clone_thread(emu),
             60 => scheduler.exit_thread(emu),

@@ -288,6 +288,15 @@ impl PageMap {
         self.coalesce_mappings();
     }
 
+    /// The parts of `[start, end)` that are anonymous and writable.
+    pub fn anonymous_writable_ranges(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        self.mappings[self.overlapping(start, end)]
+            .iter()
+            .filter(|m| m.anon && m.prot & prot::WRITE != 0)
+            .map(|m| (m.start.max(start), m.end.min(end)))
+            .collect()
+    }
+
     /// Map `[start, start+len)` with the given protection. Overlapping pages
     /// are replaced while unaffected portions of partially overlapped
     /// mappings are preserved.

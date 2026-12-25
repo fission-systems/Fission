@@ -382,31 +382,48 @@ impl SimProcedure for SysOpenat {
 }
 
 /// Read only symlinks explicitly present in the guest VFS; never follow a host path.
+fn read_guest_link(
+    emu: &mut Emulator,
+    path_ptr: u64,
+    buf: u64,
+    bufsiz: usize,
+) -> Result<HleResult> {
+    let path = match read_string(emu, path_ptr) {
+        Ok(path) => path,
+        Err(_) => {
+            emu.set_syscall_return((-14i64) as u64)?; // EFAULT
+            return Ok(HleResult::Continue);
+        }
+    };
+    let Some(target) = emu.vfs.readlink(&path) else {
+        emu.set_syscall_return((-2i64) as u64)?; // ENOENT
+        return Ok(HleResult::Continue);
+    };
+    let bytes = target.as_bytes();
+    let count = bytes.len().min(bufsiz);
+    if count > 0 {
+        ram_write(emu, buf, &bytes[..count])?;
+    }
+    emu.set_syscall_return(count as u64)?;
+    Ok(HleResult::Continue)
+}
+
 pub struct SysReadlinkat;
 impl SimProcedure for SysReadlinkat {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let _dirfd = emu.syscall_arg(0) as i64;
-        let path_ptr = emu.syscall_arg(1);
-        let buf = emu.syscall_arg(2);
+        let (path, buf) = (emu.syscall_arg(1), emu.syscall_arg(2));
         let bufsiz = emu.syscall_arg(3) as usize;
-        let path = match read_string(emu, path_ptr) {
-            Ok(path) => path,
-            Err(_) => {
-                emu.set_syscall_return((-14i64) as u64)?; // EFAULT
-                return Ok(HleResult::Continue);
-            }
-        };
-        let Some(target) = emu.vfs.readlink(&path) else {
-            emu.set_syscall_return((-2i64) as u64)?; // ENOENT
-            return Ok(HleResult::Continue);
-        };
-        let bytes = target.as_bytes();
-        let count = bytes.len().min(bufsiz);
-        if count > 0 {
-            ram_write(emu, buf, &bytes[..count])?;
-        }
-        emu.set_syscall_return(count as u64)?;
-        Ok(HleResult::Continue)
+        read_guest_link(emu, path, buf, bufsiz)
+    }
+}
+
+pub struct SysReadlink;
+impl SimProcedure for SysReadlink {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let (path, buf) = (emu.syscall_arg(0), emu.syscall_arg(1));
+        let bufsiz = emu.syscall_arg(2) as usize;
+        read_guest_link(emu, path, buf, bufsiz)
     }
 }
 
@@ -1120,11 +1137,11 @@ impl SimProcedure for SysClockGettime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tp = emu.syscall_arg(1);
         // timespec { time_t tv_sec; long tv_nsec; }: two guest words.
-        let sec: i64 = 1_700_000_000;
-        let nsec: i64 = 0;
+        let sec = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
+        let nsec = emu.slept_ns % 1_000_000_000;
         let mut buf = Vec::with_capacity(16);
-        buf.extend_from_slice(&super::guest_word(emu, sec as u64));
-        buf.extend_from_slice(&super::guest_word(emu, nsec as u64));
+        buf.extend_from_slice(&super::guest_word(emu, sec));
+        buf.extend_from_slice(&super::guest_word(emu, nsec));
         ram_write(emu, tp, &buf)?;
         emu.set_syscall_return(0)?;
         Ok(HleResult::Continue)
@@ -1136,11 +1153,11 @@ impl SimProcedure for SysGettimeofday {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tv = emu.syscall_arg(0);
         if tv != 0 {
-            let sec: i64 = 1_700_000_000;
-            let usec: i64 = 0;
+            let sec = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
+            let usec = emu.slept_ns % 1_000_000_000 / 1_000;
             let mut buf = Vec::with_capacity(16);
-            buf.extend_from_slice(&super::guest_word(emu, sec as u64));
-            buf.extend_from_slice(&super::guest_word(emu, usec as u64));
+            buf.extend_from_slice(&super::guest_word(emu, sec));
+            buf.extend_from_slice(&super::guest_word(emu, usec));
             ram_write(emu, tv, &buf)?;
         }
         emu.set_syscall_return(0)?;
@@ -1152,12 +1169,12 @@ pub struct SysTime;
 impl SimProcedure for SysTime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tloc = emu.syscall_arg(0);
-        let t: i64 = 1_700_000_000;
+        let t = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
         if tloc != 0 {
-            let bytes = super::guest_word(emu, t as u64);
+            let bytes = super::guest_word(emu, t);
             ram_write(emu, tloc, &bytes)?;
         }
-        emu.set_syscall_return(t as u64)?;
+        emu.set_syscall_return(t)?;
         Ok(HleResult::Continue)
     }
 }
