@@ -577,8 +577,7 @@ pub(super) fn callee_context_key(
 /// the language's userop names out, so they are looked up here.
 pub(super) fn with_value_userops(binary: &LoadedBinary, pcode: PcodeFunction) -> PcodeFunction {
     let userops = crate::pipeline::rust_sleigh::language_userops(binary);
-    let classes = crate::pipeline::rust_sleigh::language_userop_classes(binary);
-    fission_pcode::with_plain_pure_userops(&pcode, &userops, &classes).unwrap_or(pcode)
+    fission_pcode::with_plain_pure_userops(&pcode, &userops).unwrap_or(pcode)
 }
 
 /// Decode a direct callee's whole body, through the process-wide p-code cache.
