@@ -7,6 +7,7 @@
 //! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`,
 //! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`,
 //! `apply_loongarch_vector_operations.py`, `apply_s390x_operations.py`,
+//! `apply_hexagon_circular_and_decbin.py`, `apply_sparc_vis_state.py`,
 //! `apply_riscv_fclass_and_vector_config.py`) or pins a neighbouring
 //! value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
@@ -297,6 +298,67 @@ fn a_fused_operation_on_a_nan_is_refused_where_propagation_is_unverified() {
 }
 
 const SPARC_CASES: &[Case] = &[
+    // alignaddr %o0,%o1,%o2
+    Case {
+        name: "alignaddr_aligns_the_sum_down",
+        code: "95b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("o2", 0x8000),
+    },
+    Case {
+        name: "alignaddr_records_the_offset_in_gsr",
+        code: "95b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("GSR", 0x5),
+    },
+    // alignaddr %o0,%o1,%g0
+    Case {
+        name: "alignaddr_to_g0_still_sets_gsr",
+        code: "81b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("GSR", 0x5),
+    },
+    Case {
+        name: "alignaddr_to_g0_leaves_g0_zero",
+        code: "81b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("g0", 0x0),
+    },
+    // alignaddrl %o0,%o1,%o2
+    Case {
+        name: "alignaddrl_records_the_negated_offset_in_gsr",
+        code: "95b20349",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("GSR", 0x3),
+    },
+    // faligndata %f0,%f2,%f4
+    Case {
+        name: "faligndata_extracts_at_gsr_align",
+        code: "89b00902",
+        regs: &[
+            ("GSR", 0x1b),
+            ("fd0", 0x0011223344556677),
+            ("fd2", 0x8899aabbccddeeff),
+        ],
+        mem: 0x0,
+        out: ("fd4", 0x33445566778899aa),
+    },
+    Case {
+        name: "faligndata_at_offset_zero_keeps_the_first_source",
+        code: "89b00902",
+        regs: &[
+            ("GSR", 0x18),
+            ("fd0", 0x0011223344556677),
+            ("fd2", 0x8899aabbccddeeff),
+        ],
+        mem: 0x0,
+        out: ("fd4", 0x0011223344556677),
+    },
     // brz,pt %o0, 1f; mov 1, %o0; mov 2, %o1; 1: nop
     Case {
         name: "brz_tests_the_register_before_the_delay_slot",
@@ -1995,6 +2057,56 @@ const MIPS_R6_CASES: &[Case] = &[
 ];
 
 const HEXAGON_CASES: &[Case] = &[
+    // r0 = memw(r1++#4:circ(m0)): the buffer is [cs0, cs0 + length), wherever it starts
+    Case {
+        name: "circular_increment_wraps_at_the_end_of_the_cs0_buffer",
+        code: "20c08199",
+        regs: &[("r1", 0x8020), ("m0", 32), ("cs0", 0x8004)],
+        mem: 0x0,
+        out: ("r1", 0x8004),
+    },
+    // r1:0 = memd(r2++#-8:circ(m0))
+    Case {
+        name: "circular_decrement_wraps_below_cs0",
+        code: "e0c1c299",
+        regs: &[("r2", 0x8008), ("m0", 32), ("cs0", 0x8004)],
+        mem: 0x0,
+        out: ("r2", 0x8020),
+    },
+    // r0 = memw(r1++I:circ(m1)) with I = -2 words, against cs1
+    Case {
+        name: "circular_i_increment_is_signed_scaled_and_uses_cs1",
+        code: "00e28199",
+        regs: &[
+            ("r1", 0x8008),
+            ("m1", 0xf0fc0020),
+            ("cs0", 0x8100),
+            ("cs1", 0x8004),
+        ],
+        mem: 0x0,
+        out: ("r1", 0x8020),
+    },
+    // memh(r1++I:circ(m1)) = r2 with I = 200 halfwords: I has more than seven bits
+    Case {
+        name: "circular_i_increment_keeps_its_high_bits",
+        code: "02e241a9",
+        regs: &[
+            ("r1", 0x8100),
+            ("m1", 0x10900400),
+            ("cs1", 0x8000),
+            ("r2", 0x1234),
+        ],
+        mem: 0x0,
+        out: ("r1", 0x8290),
+    },
+    // r0 = memw(r1++#4:circ(m0)) with K = 3: the buffer is 32-byte aligned and CS is unused
+    Case {
+        name: "circular_increment_with_a_k_field_ignores_cs",
+        code: "20c08199",
+        regs: &[("r1", 0x8054), ("m0", 0x03000018), ("cs0", 0x8004)],
+        mem: 0x0,
+        out: ("r1", 0x8040),
+    },
     // r1:0 = vmpyweh(r3:2,r5:4):<<1:rnd:sat
     Case {
         name: "vmpyweh_scales_rounds_and_saturates",
