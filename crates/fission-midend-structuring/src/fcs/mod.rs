@@ -7,21 +7,26 @@
 //! `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`; section numbers in the
 //! module docs refer to it. No quality, speed or novelty claim is made.
 //!
-//! - [`cfg`]: the abstract CFG and its admission (§2);
+//! - [`cfg`]: the abstract CFG and its admission (§2), of any size;
+//! - [`bitset`]: a small CFG as bit sets, for what enumerates sets of blocks;
 //! - [`cert`]: the grammar as a certificate, and the cost vector (§3, §6);
 //! - [`rules`]: interface algebra and inference rules (§4);
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
 //! - `bound`: what a full chart must spend, known before it is filled;
+//! - [`planner`]: one pass over the dominator tree, for loop-free graphs of any
+//!   size; only tests call it;
 //! - [`seed`]: the certificate with every edge a `goto`, for any graph;
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
+//! - [`check_view`]: the same for the graph planned over (ADR 0038);
 //! - [`census`]: every decline reason of a function (diagnostics only);
 //! - [`dispatch`]: the blocks that choose one way by one value (ADR 0038, P2);
 //! - [`view`]: the abstract graph and every question put to the host (ADR 0038);
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
+pub mod bitset;
 mod bound;
 pub mod census;
 pub mod cert;
@@ -29,10 +34,12 @@ pub mod cfg;
 pub mod chart;
 pub mod check;
 mod check_dispatch;
+pub mod check_view;
 pub mod dispatch;
 pub mod emit;
 pub mod host;
 pub mod oracle;
+pub mod planner;
 pub mod rules;
 pub mod seed;
 mod survivors;

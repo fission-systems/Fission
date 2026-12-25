@@ -932,3 +932,22 @@ memh_r_2_r_h: memh(r8+#2) = r0.h
 memb_r_1_acc_r: memb(r8+#1) += r0
 memw_r_4_nac_r: memw(r8+#4) -= r0
 memw_r_0_setbit_7: memw(r8+#0) = setbit(#7)
+# Circular addressing. The buffer starts at r8 and CS0/CS1 hold its start;
+# M0/M1 hold the length (bits 16:0), K (27:24) and, for I:circ, I (31:28, 23:17).
+# The pointer starts inside the buffer, at an offset out of r2.
+memw_circ0_p4: cs0 = r8; r11 = #16; m0 = r11; r10 = and(r2,#12); r10 = add(r8,r10); r0 = memw(r10++#4:circ(m0)); r1 = sub(r10,r8)
+memw_circ0_m4: cs0 = r8; r11 = #16; m0 = r11; r10 = and(r2,#12); r10 = add(r8,r10); r0 = memw(r10++#-4:circ(m0)); r1 = sub(r10,r8)
+memd_circ1_m8: cs1 = r8; r11 = #24; m1 = r11; r10 = and(r2,#16); r10 = add(r8,r10); r1:0 = memd(r10++#-8:circ(m1)); r2 = sub(r10,r8)
+memh_circ0_p2: cs0 = r8; r11 = #12; m0 = r11; r10 = and(r2,#6); r10 = add(r8,r10); r0 = memh(r10++#2:circ(m0)); r1 = sub(r10,r8)
+memb_circ1_p3: cs1 = r8; r11 = #5; m1 = r11; r10 = and(r2,#3); r10 = add(r8,r10); r0 = memb(r10++#3:circ(m1)); r1 = sub(r10,r8)
+memw_circ_start: r11 = add(r8,#16); cs0 = r11; r11 = #12; m0 = r11; r10 = and(r2,#8); r10 = add(r8,r10); r10 = add(r10,#16); r0 = memw(r10++#8:circ(m0)); r1 = sub(r10,r8)
+memw_circ0_I3: cs0 = r8; r11 = ##0x00060020; m0 = r11; r10 = and(r2,#28); r10 = add(r8,r10); r0 = memw(r10++I:circ(m0)); r1 = sub(r10,r8)
+memw_circ1_Im3: cs1 = r8; r11 = ##0xf0fa0020; m1 = r11; r10 = and(r2,#28); r10 = add(r8,r10); r0 = memw(r10++I:circ(m1)); r1 = sub(r10,r8)
+memd_circ0_I2: cs0 = r8; r11 = ##0x00040020; m0 = r11; r10 = and(r2,#24); r10 = add(r8,r10); r1:0 = memd(r10++I:circ(m0)); r2 = sub(r10,r8)
+memh_circ0_I200: cs0 = r8; r11 = ##0x1090019a; m0 = r11; r10 = and(r2,#62); r10 = add(r8,r10); r0 = memh(r10++I:circ(m0)); r1 = sub(r10,r8)
+memb_circ0_Im5: cs0 = r8; r11 = ##0xf0f60014; m0 = r11; r10 = and(r2,#15); r10 = add(r8,r10); r0 = memb(r10++I:circ(m0)); r1 = sub(r10,r8)
+memw_circK2: r11 = #0; cs0 = r11; r11 = ##0x0200000c; m0 = r11; r10 = and(r2,#8); r10 = add(r8,r10); r0 = memw(r10++#4:circ(m0)); r1 = sub(r10,r8)
+memw_circK2_m: r11 = ##0x0200000c; m0 = r11; r10 = and(r2,#8); r10 = add(r8,r10); r0 = memw(r10++#-4:circ(m0)); r1 = sub(r10,r8)
+memw_circ_store: cs0 = r8; r11 = #16; m0 = r11; r10 = and(r2,#12); r10 = add(r8,r10); memw(r10++#4:circ(m0)) = r4; r1:0 = memd(r8+#0); r3:2 = memd(r8+#8); r4 = sub(r10,r8)
+memb_circ_store: cs1 = r8; r11 = #8; m1 = r11; r10 = and(r2,#7); r10 = add(r8,r10); memb(r10++#-1:circ(m1)) = r4; r1:0 = memd(r8+#0); r2 = sub(r10,r8)
+membh_circ: cs0 = r8; r11 = #8; m0 = r11; r10 = and(r2,#6); r10 = add(r8,r10); r0 = membh(r10++#2:circ(m0)); r1 = sub(r10,r8)

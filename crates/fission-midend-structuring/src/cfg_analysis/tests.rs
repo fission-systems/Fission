@@ -332,3 +332,70 @@ fn follow_blocks_of_another_cfg_are_not_the_kept_ones() {
     assert_eq!(&follow[..], &expected[..]);
     assert_ne!(follow.len(), kept.len());
 }
+
+/// `0 -> 1 -> 0`, and an unreachable `2 -> 1`. Block 0 has a predecessor, so
+/// `compute` takes block 2 for the only root.
+#[test]
+fn from_entry_ignores_other_roots() {
+    let successors = vec![vec![1], vec![0], vec![1]];
+    let predecessors = build_predecessor_index_map(&successors);
+    let tree = ImmDomTree::from_entry(0, &successors, &predecessors);
+    let idoms = [0, 1, 2].map(|b| tree.immediate_dominator(b));
+    assert_eq!(idoms, [None, Some(0), None]);
+
+    let all_roots = ImmDomTree::compute(&successors, &predecessors);
+    assert_eq!(all_roots.immediate_dominator(1), Some(2));
+}
+
+/// How many steps up the tree `from_entry` takes for `successors`.
+fn climbed_from_entry(successors: &[Vec<usize>]) -> usize {
+    let predecessors = build_predecessor_index_map(successors);
+    let before = util::CLIMBED.get();
+    let tree = ImmDomTree::from_entry(0, successors, &predecessors);
+    let steps = util::CLIMBED.get() - before;
+    assert_eq!(tree, ImmDomTree::compute(successors, &predecessors));
+    steps
+}
+
+/// `if (bad) goto cleanup;` in a row: every test leads to the next and to one
+/// exit, whose predecessors lie at every depth of the tree.
+#[test]
+fn from_entry_climbs_a_row_of_tests_once() {
+    for tests in [512, 1_024, 4_096] {
+        let exit = tests + 1;
+        let row = (0..tests).map(|b| vec![b + 1, exit]);
+        let successors: Vec<Vec<usize>> = row.chain([vec![exit], vec![]]).collect();
+        let steps = climbed_from_entry(&successors);
+        assert!(steps <= 4 * tests, "{steps} steps for {tests} tests");
+    }
+}
+
+#[test]
+fn from_entry_gives_the_reference_tree_whatever_the_order_of_predecessors() {
+    let mut state = 0xB7E1_5162_8AED_2A6Bu64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for round in 0..400 {
+        let n = 2 + round % 30;
+        // Every block is entered from one before it; the other edges go anywhere.
+        let mut successors = vec![Vec::new(); n];
+        for b in 1..n {
+            successors[below(b)].push(b);
+        }
+        for _ in 0..below(2 * n) {
+            let (from, to) = (below(n), below(n));
+            if !successors[from].contains(&to) {
+                successors[from].push(to);
+            }
+        }
+        let predecessors = build_predecessor_index_map(&successors);
+        let tree = ImmDomTree::from_entry(0, &successors, &predecessors);
+        let idoms: Vec<Option<usize>> = (0..n).map(|b| tree.immediate_dominator(b)).collect();
+        let want = reference_immediate_dominators(&successors, 0);
+        assert_eq!(idoms, want, "{successors:?}");
+    }
+}

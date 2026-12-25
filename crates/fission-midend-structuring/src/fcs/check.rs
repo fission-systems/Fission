@@ -26,15 +26,12 @@
 //! into the next.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use super::cfg::{Cfg, Term};
-use super::check_dispatch::DispatchCheck;
-use super::dispatch::Original;
 use super::emit::{Case, CaseTable, LoopTest, Stmt, Tables};
-use super::view::{EdgeReturns, HostTables, HostTerm, View};
-use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
 /// The clause of RFC §7 that rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +55,7 @@ pub struct CheckError {
     pub detail: String,
 }
 
-fn err<X>(clause: Clause, detail: impl Into<String>) -> Result<X, CheckError> {
+pub(super) fn err<X>(clause: Clause, detail: impl Into<String>) -> Result<X, CheckError> {
     Err(CheckError {
         clause,
         detail: detail.into(),
@@ -123,10 +120,10 @@ impl Item {
     }
 }
 
-fn note_target(cfg: &Cfg, e: Edge, set: &mut u64) -> Result<(), CheckError> {
+fn note_target(cfg: &Cfg, e: Edge, set: &mut [bool]) -> Result<(), CheckError> {
     match cfg.edge_target(e) {
         Some(t) => {
-            *set |= 1 << t;
+            set[t] = true;
             Ok(())
         }
         None => err(Clause::Malformed, format!("edge {e:?} is not in the CFG")),
@@ -136,7 +133,7 @@ fn note_target(cfg: &Cfg, e: Edge, set: &mut u64) -> Result<(), CheckError> {
 fn scan_arms<'a>(
     cfg: &Cfg,
     arms: impl IntoIterator<Item = &'a Arm>,
-    set: &mut u64,
+    set: &mut [bool],
 ) -> Result<(), CheckError> {
     arms.into_iter().try_for_each(|arm| match arm {
         Arm::Transfer(Exit::Goto(e)) => note_target(cfg, *e, set),
@@ -146,7 +143,7 @@ fn scan_arms<'a>(
 }
 
 /// Every block that some `goto` targets, so those blocks get a label.
-fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> {
+fn scan_targets(cfg: &Cfg, r: &Region, set: &mut [bool]) -> Result<(), CheckError> {
     match r {
         Region::Basic {
             exit: Exit::Goto(e),
@@ -155,16 +152,20 @@ fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> 
         Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => scan_arms(cfg, [t, f], set),
         Region::Switch { arms, .. } => scan_arms(cfg, arms, set),
-        Region::Sequence(a, b) => {
-            scan_targets(cfg, a, set)?;
-            scan_targets(cfg, b, set)
+        // Expansion relies on this: a sequence of none starts at no block.
+        Region::Sequence(items) if items.len() < 2 => {
+            err(Clause::Malformed, "a sequence of fewer than two regions")
+        }
+        Region::Sequence(items) => {
+            let mut items = items.iter();
+            items.try_for_each(|item| scan_targets(cfg, item, set))
         }
         Region::Loop { body, after, .. } => {
             if let After::Goto(to) = after {
                 if *to >= cfg.n() {
                     return err(Clause::Malformed, format!("no block {to} behind a loop"));
                 }
-                *set |= 1 << to;
+                set[*to] = true;
             }
             scan_targets(cfg, body, set)
         }
@@ -217,16 +218,16 @@ fn expand_return(cfg: &Cfg, b: usize, label: bool) -> Result<Vec<Item>, CheckErr
 /// What expansion reads while it walks the certificate.
 struct Expander<'a> {
     cfg: &'a Cfg,
-    /// The labels not placed yet. The outermost thing that starts at a block has
-    /// its label.
-    targeted: Cell<u64>,
+    /// The blocks whose labels are not placed yet. The outermost thing that
+    /// starts at a block has its label.
+    targeted: Vec<Cell<bool>>,
     /// The blocks whose bodies print nothing.
     empty: &'a [bool],
 }
 
 impl Expander<'_> {
     /// One arm: `None` is the omitted (fallthrough) arm.
-    fn arm(&self, block: usize, a: &Arm, slot: u8) -> Result<Option<Vec<Item>>, CheckError> {
+    fn arm(&self, block: usize, a: &Arm, slot: u32) -> Result<Option<Vec<Item>>, CheckError> {
         let edge = Edge { src: block, slot };
         let want = self.cfg.edge_target(edge).unwrap();
         match a {
@@ -255,9 +256,7 @@ impl Expander<'_> {
 
     /// Whether `b` has a label, which then stands here and nowhere further in.
     fn take_label(&self, b: usize) -> bool {
-        let left = self.targeted.get();
-        self.targeted.set(left & !(1 << b));
-        left & (1 << b) != 0
+        self.targeted[b].take()
     }
 
     fn repeated(
@@ -331,14 +330,14 @@ impl Expander<'_> {
         let Term::Switch(targets) = self.cfg.term(block) else {
             return err(Clause::Malformed, format!("block {block} is not a Switch"));
         };
-        if arms.len() != targets.count_ones() as usize {
+        if arms.len() != targets.len() {
             return err(
                 Clause::Case,
                 format!("block {block} has {} arms", arms.len()),
             );
         }
         let mut lists = Vec::with_capacity(arms.len());
-        for ((slot, arm), target) in (0u8..).zip(arms).zip(super::cfg::bits(targets)) {
+        for ((slot, arm), &target) in (0u32..).zip(arms).zip(targets.iter()) {
             lists.push((target, self.arm(block, arm, slot)?.unwrap_or_default()));
         }
         Ok(vec![Item {
@@ -355,27 +354,16 @@ impl Expander<'_> {
             Region::Return(b) => expand_return(self.cfg, *b, label(*b)),
             Region::Conditional { block, t, f } => self.cond(*block, (t, f), label(*block)),
             Region::Switch { block, arms } => self.switch(*block, arms, label(*block)),
-            Region::Sequence(a, b) => {
-                let mut v = self.region(a)?;
-                v.extend(self.region(b)?);
-                Ok(v)
+            Region::Sequence(list) => {
+                let mut items = Vec::with_capacity(list.len());
+                for part in list {
+                    items.extend(self.region(part)?);
+                }
+                Ok(items)
             }
             Region::Loop { form, body, after } => self.repeated(*form, (body, *after)),
         }
     }
-}
-
-fn expand(
-    (cfg, empty): (&Cfg, &[bool]),
-    r: &Region,
-    targeted: u64,
-) -> Result<Vec<Item>, CheckError> {
-    let expander = Expander {
-        cfg,
-        targeted: Cell::new(targeted),
-        empty,
-    };
-    expander.region(r)
 }
 
 // ---- comparison with the emitted statements -----------------------------
@@ -471,18 +459,36 @@ fn compare_if<B: PartialEq, T: PartialEq>(
     compare(else_, tables, e2)
 }
 
-/// The one block that every label of `case` leads to in `table`.
-fn case_target<B, T>(table: &CaseTable, case: &Case<B, T>) -> Option<usize> {
-    let listed = |v: &i64| {
-        let mut entries = table.values.iter().filter(|(value, _)| value == v);
-        entries.next().map(|&(_, block)| block)
-    };
-    let mut leads_to: Vec<Option<usize>> = case.values.iter().map(listed).collect();
-    if case.is_default {
-        leads_to.push(table.default);
+/// The one block that every label of `case` leads to, where `listed` has the
+/// block of each value.
+fn case_target<B, T>(
+    listed: &BTreeMap<i64, usize>,
+    default: Option<usize>,
+    case: &Case<B, T>,
+) -> Option<usize> {
+    let values = case.values.iter().map(|value| listed.get(value).copied());
+    let mut leads_to = values.chain(case.is_default.then_some(default));
+    let first = leads_to.next()?;
+    leads_to.all(|to| to == first).then_some(first)?
+}
+
+/// The case that leads to each block; `None` if more than one does.
+fn cases_by_target<'a, B, T>(
+    table: &CaseTable,
+    cases: &'a [Case<B, T>],
+) -> BTreeMap<usize, Option<&'a Case<B, T>>> {
+    let mut listed = BTreeMap::new();
+    for &(value, block) in &table.values {
+        listed.entry(value).or_insert(block);
     }
-    let first = *leads_to.first()?;
-    leads_to.iter().all(|to| *to == first).then_some(first)?
+    let mut own = BTreeMap::new();
+    for case in cases {
+        if let Some(target) = case_target(&listed, table.default, case) {
+            let only = own.entry(target).and_modify(|only| *only = None);
+            only.or_insert(Some(case));
+        }
+    }
+    own
 }
 
 /// C-case: the emitted values and `default` are the table's, each once.
@@ -518,12 +524,10 @@ fn compare_switch<B: PartialEq, T: PartialEq>(
         Some(table) if same_labels(table, cases) && cases.len() == arms.len() => table,
         _ => return err(Clause::Case, format!("case labels of block {b}")),
     };
+    let own = cases_by_target(table, cases);
     for (target, items) in arms {
-        let mut own = cases
-            .iter()
-            .filter(|c| case_target(table, c) == Some(*target));
-        match (own.next(), own.next()) {
-            (Some(case), None) => compare(items, tables, &case.body)?,
+        match own.get(target) {
+            Some(Some(case)) => compare(items, tables, &case.body)?,
             _ => return err(Clause::Case, format!("cases of block {b} for {target}")),
         }
     }
@@ -711,7 +715,7 @@ impl Realized {
         }
     }
 
-    fn case(src: usize, slot: u8, to: Option<usize>) -> Realized {
+    fn case(src: usize, slot: u32, to: Option<usize>) -> Realized {
         Realized {
             edge: Edge { src, slot },
             to,
@@ -720,7 +724,7 @@ impl Realized {
         }
     }
 
-    fn in_if(src: usize, slot: u8, to: Option<usize>) -> Realized {
+    fn in_if(src: usize, slot: u32, to: Option<usize>) -> Realized {
         Realized {
             edge: Edge { src, slot },
             to,
@@ -756,7 +760,7 @@ fn flow(list: &[Item], around: Around, out: &mut Vec<Realized>) {
                     broken: None,
                     ..nested
                 };
-                for (slot, (_, arm)) in (0u8..).zip(arms) {
+                for (slot, (_, arm)) in (0u32..).zip(arms) {
                     out.push(Realized::case(item.b, slot, first(arm, nested)));
                     flow(arm, nested, out);
                 }
@@ -820,16 +824,14 @@ impl Legal {
 }
 
 /// Every `goto` sees its label, and every `break` and `continue` its loop. The
-/// flow says so too, but only of those that control reaches.
-fn scope(list: &[Item], legal: Legal, visible: &mut Vec<u64>) -> Result<(), CheckError> {
-    let here = list
-        .iter()
-        .filter(|i| i.b != JUMP_ITEM && i.label)
-        .fold(0u64, |m, i| m | (1 << i.b));
-    visible.push(here);
+/// flow says so too, but only of those that control reaches. `visible` has the
+/// blocks with a label in a list around this one; no block has two.
+fn scope(list: &[Item], legal: Legal, visible: &mut [bool]) -> Result<(), CheckError> {
+    let labels = || list.iter().filter(|i| i.b != JUMP_ITEM && i.label);
+    labels().for_each(|i| visible[i.b] = true);
     for item in list {
         if let Tail::Goto(l) = &item.term
-            && !visible.iter().any(|m| m & (1 << l) != 0)
+            && !visible[*l]
         {
             return err(
                 Clause::Scope,
@@ -848,7 +850,7 @@ fn scope(list: &[Item], legal: Legal, visible: &mut Vec<u64>) -> Result<(), Chec
             scope(nested, legal.inside(&item.term), visible)?;
         }
     }
-    visible.pop();
+    labels().for_each(|i| visible[i.b] = false);
     Ok(())
 }
 
@@ -971,16 +973,22 @@ pub fn check<B: PartialEq, T: PartialEq>(
         );
     }
     // Entries after the first have a label, whether or not a `goto` needs it.
+    let mut targeted = vec![false; cfg.n()];
     let later_entries = cfg.entries().iter().skip(1);
-    let mut targeted = later_entries.fold(0u64, |set, b| set | 1 << b);
+    later_entries.for_each(|&b| targeted[b] = true);
     for region in cert {
         scan_targets(cfg, region, &mut targeted)?;
     }
+    let expander = Expander {
+        cfg,
+        targeted: targeted.into_iter().map(Cell::new).collect(),
+        empty: &tables.empty,
+    };
     let mut starts = Vec::with_capacity(cert.len());
     let mut realized = Vec::new();
     let mut items = Vec::new();
     for region in cert {
-        let list = expand((cfg, &tables.empty), region, targeted)?;
+        let list = expander.region(region)?;
         starts.push(first(&list, Around::default()));
         flow(&list, Around::default(), &mut realized);
         items.extend(list);
@@ -992,204 +1000,5 @@ pub fn check<B: PartialEq, T: PartialEq>(
     check_entry_block(cfg, &starts)?;
     check_realized_edges(cfg, &realized)?;
     // C-scope.
-    scope(&items, Legal::default(), &mut Vec::new())
-}
-
-// ---- the view -------------------------------------------------------------
-
-/// A view next to the original function, as [`check_view`] compares them.
-struct Comparison<'a> {
-    from: Original<'a>,
-    view: &'a View,
-    cfg: &'a Cfg,
-    tables: &'a HostTables,
-    own: &'a EdgeReturns,
-}
-
-/// What `if (test) return value;` at the end of a node says: which arm of
-/// `cond` leaves, and with what.
-fn read_guard<'a>(stmt: &'a PreHirStmt, cond: &PreHirExpr) -> Option<(u8, &'a PreHirStmt)> {
-    let PreHirStmt::If {
-        cond: test,
-        then_body,
-        else_body,
-        ..
-    } = stmt
-    else {
-        return None;
-    };
-    let slot = match test == cond {
-        true => 0,
-        false if *test == negate_expr(cond.clone()) => 1,
-        false => return None,
-    };
-    match (then_body.as_slice(), else_body.is_empty()) {
-        ([leaf], true) => Some((slot, leaf)),
-        _ => None,
-    }
-}
-
-impl Comparison<'_> {
-    /// The edge `b -> x` is realized by the way out of node `at`: a `return`
-    /// with the edge's own value, or the edge itself.
-    fn leaves_by(&self, at: usize, b: usize, x: usize) -> bool {
-        let view = self.view;
-        match (self.own.get(&(b, x)), view.cfg.term(at)) {
-            (Some(value), Term::Ret) => view.tables.terms[at].as_ref() == Some(value),
-            (None, Term::Br(to)) => view.blocks[to] == x,
-            _ => false,
-        }
-    }
-
-    /// One arm of block `b` leaves by a guard at the end of node `at`, and the
-    /// other is the node's way out.
-    fn is_guarded(&self, at: usize, b: usize, targets: [usize; 2]) -> bool {
-        let Some(HostTerm::Cond(cond, _)) = &self.tables.terms[b] else {
-            return false;
-        };
-        let Some((last, rest)) = self.view.tables.bodies[at].split_last() else {
-            return false;
-        };
-        let Some((slot, PreHirStmt::Return(value, _))) = read_guard(last, cond) else {
-            return false;
-        };
-        let (left, other) = (targets[slot as usize], targets[1 - slot as usize]);
-        let states_the_edge = matches!(
-            self.own.get(&(b, left)),
-            Some(HostTerm::Ret(want, _)) if want == value
-        );
-        states_the_edge && rest == self.tables.bodies[b] && self.leaves_by(at, b, other)
-    }
-
-    fn same_body(&self, at: usize, b: usize) -> bool {
-        self.view.tables.bodies[at] == self.tables.bodies[b]
-    }
-
-    fn same_body_and_term(&self, at: usize, b: usize) -> bool {
-        self.same_body(at, b) && self.view.tables.terms[at] == self.tables.terms[b]
-    }
-
-    /// The edge `b -> x` has no value of its own, and node `to` is block `x`.
-    fn enters(&self, b: usize, x: usize, to: usize) -> bool {
-        !self.own.contains_key(&(b, x)) && self.view.blocks[to] == x
-    }
-
-    /// Node `at` is block `b`: its body, its terminator, and each of its edges
-    /// where it was or at the `return` it has of its own.
-    fn is_block(&self, at: usize, b: usize) -> bool {
-        match (self.cfg.term(b), self.view.cfg.term(at)) {
-            (Term::Br(x), _) => self.same_body(at, b) && self.leaves_by(at, b, x),
-            (Term::Cond(t, f), Term::Cond(to_t, to_f)) => {
-                let arms = [(t, to_t), (f, to_f)];
-                self.same_body_and_term(at, b) && arms.iter().all(|&(x, to)| self.enters(b, x, to))
-            }
-            (Term::Cond(t, f), _) => self.is_guarded(at, b, [t, f]),
-            (Term::Ret, is) => is == Term::Ret && self.same_body_and_term(at, b),
-            // A dispatch, checked by itself.
-            (Term::Switch(_), _) => false,
-        }
-    }
-
-    /// Node `at` is block `b` ending in a `switch`.
-    fn check_dispatch(&self, at: usize, b: usize) -> Result<(), CheckError> {
-        if !self.same_body(at, b) {
-            return err(
-                Clause::Own,
-                format!("node {at} has not the body of block {b}"),
-            );
-        }
-        let dispatch = DispatchCheck {
-            from: self.from,
-            view: self.view,
-            root: b,
-            at,
-        };
-        (dispatch.run()).or_else(|why| err(Clause::Case, format!("block {b}: {why}")))
-    }
-
-    /// Block `b` may be missing only if nothing enters it any more: it is a
-    /// `return` whose every way in has its own, or one of the comparisons that a
-    /// `switch` stands for. The check of that `switch` follows every edge into
-    /// it, so here it is enough that some block leads to it.
-    fn may_be_absent(&self, b: usize) -> bool {
-        let mut into = super::cfg::bits(self.cfg.pred(b));
-        let is_left_by_returns = |p: usize| self.own.contains_key(&(p, b));
-        match self.cfg.term(b) {
-            Term::Ret => b != 0 && into.all(is_left_by_returns),
-            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|p| self.dispatches(p)),
-            Term::Br(_) => false,
-        }
-    }
-
-    /// Block `b` ends in a `switch` in the view, or is folded into one.
-    fn dispatches(&self, b: usize) -> bool {
-        match self.view.blocks.iter().position(|&x| x == b) {
-            Some(at) => matches!(self.view.cfg.term(at), Term::Switch(_)),
-            None => {
-                self.cfg.term(b).is_decision()
-                    && super::cfg::bits(self.cfg.pred(b)).any(|p| self.dispatches(p))
-            }
-        }
-    }
-
-    /// Block `b` stands at one node that is it, or is rightly missing.
-    fn check_place(&self, b: usize) -> Result<(), CheckError> {
-        let nodes = self.view.blocks.iter().enumerate();
-        let places: Vec<usize> = nodes.filter(|&(_, x)| *x == b).map(|(i, _)| i).collect();
-        match places.as_slice() {
-            &[at] if matches!(self.view.cfg.term(at), Term::Switch(_)) => {
-                self.check_dispatch(at, b)
-            }
-            &[at] if self.is_block(at, b) => Ok(()),
-            &[at] => err(Clause::Edge, format!("node {at} is not block {b}")),
-            [] if self.may_be_absent(b) => Ok(()),
-            [] => err(Clause::Own, format!("block {b} is missing from the view")),
-            _ => err(Clause::Own, format!("block {b} stands at two nodes")),
-        }
-    }
-}
-
-/// Accept iff `view` is the original CFG with exactly the edges in `own`
-/// replaced by a `return` where they leave, and comparisons of one value
-/// replaced by the `switch` that sends every value the same way: every other
-/// block once with its body and terminator, every edge realized once.
-pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
-    let Original {
-        cfg, tables, own, ..
-    } = from;
-    let n = view.cfg.n();
-    let sizes = [
-        view.tables.bodies.len(),
-        view.tables.terms.len(),
-        view.tables.cases.len(),
-        view.tables.empty.len(),
-    ];
-    if sizes != [n; 4] || view.blocks.len() > n {
-        return err(Clause::Prov, "the view's table does not cover every node");
-    }
-    // `check` takes the table's word for it.
-    let bodies = view.tables.bodies.iter().map(Vec::is_empty);
-    if !bodies.eq(view.tables.empty.iter().copied()) {
-        return err(Clause::Prov, "the view is wrong about which body is empty");
-    }
-    if view.blocks.first() != Some(&0) {
-        return err(Clause::Edge, "the view does not start at block 0");
-    }
-    // A node that is no block is one arm's `return`; which one, the check of
-    // the `switch` says, so it may be entered from nowhere else.
-    let entered_by_a_switch = |node: usize| {
-        let mut into = super::cfg::bits(view.cfg.pred(node));
-        into.all(|p| matches!(view.cfg.term(p), Term::Switch(_)))
-    };
-    if !(view.blocks.len()..n).all(entered_by_a_switch) {
-        return err(Clause::Own, "a node stands for no block");
-    }
-    let compared = Comparison {
-        from,
-        view,
-        cfg,
-        tables,
-        own,
-    };
-    (0..cfg.n()).try_for_each(|b| compared.check_place(b))
+    scope(&items, Legal::default(), &mut vec![false; cfg.n()])
 }
