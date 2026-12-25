@@ -33,11 +33,6 @@ A register that scalar SSA emission declines is named write by write, and the
 lowering of a read picks one of those names. Nothing checked that the name still
 had the register's value where the expression is read.
 
-A second owner, `promote_pointer_return_from_casts` (normalize), took the first
-assignment of a returned variable as evidence of a pointer return even when a
-non-zero literal replaces it before the `return`. A variable that follows a
-register has more assignments, which exposed this.
-
 ## 3. Generality / Invariant Proof
 
 Generalized rule:
