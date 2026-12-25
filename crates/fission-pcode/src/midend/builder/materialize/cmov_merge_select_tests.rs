@@ -359,22 +359,110 @@ fn cmov_as_the_last_write_of_one_side() -> PcodeFunction {
     }
 }
 
-#[test]
-fn a_cmov_is_not_the_unconditional_value_its_block_passes_to_the_join() {
+fn render_x64(pcode: &PcodeFunction) -> Result<String, MlilPreviewError> {
     use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
-    let pcode = cmov_as_the_last_write_of_one_side();
     let mut options = test_options();
     options.calling_convention = crate::midend::CallingConvention::SystemVAmd64;
     options.format = "ELF64".to_string();
     options.pe_x64_only = false;
     crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    render_mlil_preview(pcode, "cmov_last_write", 0x1000, &options)
+}
 
-    let code = render_mlil_preview(&pcode, "cmov_last_write", 0x1000, &options).expect("render");
+#[test]
+fn a_cmov_is_not_the_unconditional_value_its_block_passes_to_the_join() {
+    let code = render_x64(&cmov_as_the_last_write_of_one_side()).expect("render");
 
     // 300 is what the block leaves when the cmov does not move.
     assert!(
-        code.contains("300"),
-        "the value the cmov keeps was folded away:\n{code}"
+        code.contains("xVar1 = 300;")
+            && code.contains("xVar0 = param_2 != 0;")
+            && code.contains("xVar0 ? (uint)xVar1 : 200;"),
+        "the value the cmov keeps was folded away or the arms are swapped:\n{code}"
+    );
+}
+
+/// `if (rdi >= 2) { <moves> } else { r8 = 100 }`, then one store of `r8` (the
+/// fifth argument) after the join. Each move is a predicated `r8 = value` that
+/// its own condition skips, given as the condition's p-code and the value, and
+/// nothing else in the block writes `r8`.
+fn predicated_moves_on_one_side(moves: Vec<(PcodeOpcode, Vec<Varnode>, i64)>) -> PcodeFunction {
+    let mut pcode = cmov_as_the_last_write_of_one_side();
+    let (r8, r8d) = (reg(0x80, 8), reg(0x80, 4));
+    let mut ops = vec![pcode.blocks[1].ops[0].clone()];
+    // The last move ends where the block's closing branch is, at 0x1020.
+    let start = 0x1020 - 4 * moves.len() as u64;
+    for (index, (opcode, inputs, value)) in (0u32..).zip(moves) {
+        let (seq, address) = (20 + index * 3, start + u64::from(index) * 4);
+        let skip = uniq(0x40, 1);
+        ops.push(mk(seq, address, opcode, Some(skip.clone()), inputs));
+        ops.push(cbranch(seq + 1, address, address + 4, skip));
+        ops.push(mk(
+            seq + 2,
+            address,
+            PcodeOpcode::Copy,
+            Some(r8.clone()),
+            vec![Varnode::constant(value, 8)],
+        ));
+    }
+    ops.extend(pcode.blocks[1].ops.pop());
+    pcode.blocks[1].ops = ops;
+    pcode.blocks[2].ops[0].output = Some(r8);
+    pcode.blocks[3].ops[0].inputs[2] = r8d;
+    pcode
+}
+
+#[test]
+fn a_cmov_with_no_earlier_write_in_its_block_keeps_the_value_that_reached_it() {
+    let zero = reg(0x206, 1);
+    let code = render_x64(&predicated_moves_on_one_side(vec![(
+        PcodeOpcode::BoolNegate,
+        vec![zero],
+        200,
+    )]))
+    .expect("render");
+    assert!(
+        code.contains("= param_2 != 0;") && code.contains("? param_5 : 200;"),
+        "the skipped move does not leave the argument in place:\n{code}"
+    );
+}
+
+#[test]
+fn opposite_predicated_moves_leave_no_earlier_value() {
+    let zero = reg(0x206, 1);
+    let code = render_x64(&predicated_moves_on_one_side(vec![
+        (PcodeOpcode::BoolNegate, vec![zero.clone()], 200),
+        (
+            PcodeOpcode::IntNotEqual,
+            vec![zero, Varnode::constant(0, 1)],
+            300,
+        ),
+    ]))
+    .expect("render");
+    // One of the two always moves, so the argument is never what is stored.
+    assert!(
+        code.contains("= param_2 == 0;")
+            && code.contains("? 200 : 300;")
+            && !code.contains("param_5"),
+        "a value neither move leaves is read:\n{code}"
+    );
+}
+
+#[test]
+fn independent_predicated_moves_can_both_be_skipped() {
+    let (zero, rdi) = (reg(0x206, 1), reg(0x38, 8));
+    let code = render_x64(&predicated_moves_on_one_side(vec![
+        (PcodeOpcode::BoolNegate, vec![zero], 200),
+        (
+            PcodeOpcode::IntNotEqual,
+            vec![rdi, Varnode::constant(7, 8)],
+            300,
+        ),
+    ]))
+    .expect("render");
+    assert!(
+        code.contains("? param_5 : 200 : 300;"),
+        "a path that skips both moves is lost:\n{code}"
     );
 }
