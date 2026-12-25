@@ -36,9 +36,9 @@ judged by `fission_cli verify`, not by goto count.
   - `fcs`: Frontier-Constrained Structuring, an experiment (opt-in,
     `FISSION_FCS=1`): a planner writes a certificate, `emit` turns it into
     statements, and an independent checker compares both with the graph. The
-    exhaustive `chart` plans small loop-free functions; the one-pass `planner`
-    takes any graph with one entry, loops included, and is called by tests and
-    benches only.
+    one-pass `planner` takes any graph with one entry, loops included; the
+    `host` adapter gives it loop-free functions of any size. The exhaustive
+    `chart` is called by tests and benches only.
 - **Lowering** of each construct as free functions: `conditionals`
   (`if`, short-circuit), `loops` (`while`, `for`, `do-while`, infinite
   loops), `switch` (including compare-chain parsing), `guarded_tail`,
