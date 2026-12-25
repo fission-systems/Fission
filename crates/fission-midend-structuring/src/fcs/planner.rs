@@ -1,5 +1,5 @@
 //! The one-pass planner (`docs/proposals/2026-12-25-fcs-linear-planner.md`,
-//! section 2), so far for graphs without loops.
+//! section 2), for any graph with one entry.
 //!
 //! Code nests as the dominator tree does. A block whose only way in is a branch
 //! of `D` stands inside that branch; a *join*, which has several, stands behind
@@ -8,39 +8,68 @@
 //! to choose is the order of several joins and which arm of an `if` to nest.
 //! There is no search and no budget.
 //!
+//! A loop is one item of its list ([`loops`]). What it holds stands in its body,
+//! where the head comes next, and what it has moved behind itself are its joins,
+//! which follow it in the same list.
+//!
+//! An edge is *backward* if it does not lead on in reverse postorder. A cycle
+//! with several entries needs no rule of its own: its entries are joins, and the
+//! edge back is a `goto`.
+//!
 //! The joins are ordered bottom-up ([`Shape::new`]), and the text is laid out
-//! top-down ([`Planner::list`]). Both ask which edges leave the text of a block
-//! at its very end. The last thing in a block's text is its last join, or each
-//! of its arms if it has no join, so those blocks form a forest, and an edge
-//! leaves the text of `s` at its end iff its source is under `s` there.
+//! top-down ([`Planner::list`]). Both ask which edges leave an item at its very
+//! end. The last thing in a block's text is its last join, or each of its arms
+//! if it has no join, so the items form a forest, and an edge leaves the text of
+//! `s` at its end iff its source is under `s` there. A loop is left at its end by
+//! its last join, or by a `break` if it has none.
+
+mod loops;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use super::cert::{Arm, Edge, Exit, Region};
+use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use super::cfg::{Cfg, Decline, Term};
 use crate::cfg_analysis::ImmDomTree;
+use loops::Loops;
 
-/// Lists nested deeper than this are not made for a block that can have a label.
+/// Lists nested deeper than this are not made for a block that can have a label,
+/// nor for the body of a loop.
 pub const MAX_DEPTH: usize = 64;
 
-/// One certificate for `cfg`, always.
-///
-/// Nodes `0..named` are host blocks and can have a label (`View::blocks.len()`).
-/// The others must be leaves with one way in; none is ever jumped to.
-/// `Err(Decline::Cyclic)` unless `cfg.is_loop_free()`.
-pub fn plan(cfg: &Cfg, named: usize) -> Result<Rc<Region>, Decline> {
-    if !cfg.is_loop_free() {
-        return Err(Decline::Cyclic);
+/// What the planner has to know of the nodes besides the graph.
+#[derive(Clone, Copy)]
+pub struct Nodes<'a> {
+    /// Nodes `0..named` are host blocks and can have a label. The others must be
+    /// leaves with one way in; none is ever jumped to.
+    pub named: usize,
+    /// `Tables::empty`: which bodies print nothing.
+    pub empty: &'a [bool],
+}
+
+/// One certificate for `cfg`, any graph whose one entry is block 0.
+/// `Err(Decline::BadEntry)` for several entries; nothing else fails.
+pub fn plan(cfg: &Cfg, nodes: Nodes<'_>) -> Result<Rc<Region>, Decline> {
+    if cfg.entries().len() != 1 {
+        return Err(Decline::BadEntry);
     }
     debug_assert!(
-        (named..cfg.n()).all(|b| cfg.succ(b).is_empty() && is_arm(cfg, b)),
+        (nodes.named..cfg.n()).all(|b| cfg.succ(b).is_empty() && cfg.pred(b).len() == 1),
         "a node without a label is a leaf with one way in"
     );
-    let shape = Shape::new(cfg);
-    let planner = Planner { cfg, named, shape };
-    Ok(in_a_row(planner.list(0, None, 0)))
+    let graph = Graph::new(cfg, nodes.named);
+    let loops = Loops::new(&graph);
+    let shape = Shape::new(&graph, &loops);
+    let mut planner = Planner {
+        graph: &graph,
+        loops: &loops,
+        shape: &shape,
+        empty: nodes.empty,
+        is_unmade: vec![false; cfg.n()],
+        open: Vec::new(),
+    };
+    Ok(in_a_row(planner.list(Item::Whole(0), Place::default())))
 }
 
 /// The regions of `items` in a row; one alone is itself.
@@ -51,88 +80,238 @@ fn in_a_row(mut items: Vec<Rc<Region>>) -> Rc<Region> {
     }
 }
 
-/// Whether `b` has one way in, which is then a branch of its dominator.
-fn is_arm(cfg: &Cfg, b: usize) -> bool {
-    cfg.pred(b).len() == 1
+// ---- the graph and its dominator tree --------------------------------------
+
+struct Graph<'a> {
+    cfg: &'a Cfg,
+    /// Nodes from here on have no label.
+    named: usize,
+    /// Reverse postorder, and the position of each block in it.
+    rpo: Vec<usize>,
+    rank: Vec<usize>,
+    /// The immediate dominator, and the blocks it is that of.
+    parent: Vec<Option<usize>>,
+    children: Vec<Vec<usize>>,
+    /// The numbers of the blocks in the dominator tree.
+    spans: Vec<(usize, usize)>,
+    /// The ways into the block, without the edges of its own loop. If there is
+    /// one, it is a branch of the block's dominator.
+    ways: Vec<usize>,
 }
 
-// ---- bottom-up: the order of the joins -------------------------------------
-
-/// A forest that grows by linking roots, asked for the root over a block.
-struct Roots(Vec<usize>);
-
-impl Roots {
-    fn of(&mut self, mut b: usize) -> usize {
-        while self.0[b] != b {
-            self.0[b] = self.0[self.0[b]];
-            b = self.0[b];
-        }
-        b
-    }
-}
-
-/// What is known of each block before any text is laid out.
-struct Shape {
-    /// The joins the block dominates immediately, in the order of the text.
-    joins: Vec<Vec<usize>>,
-    /// How many blocks the block dominates, itself included.
-    size: Vec<usize>,
-    ends: Ends,
-}
-
-impl Shape {
-    fn new(cfg: &Cfg) -> Shape {
+impl Graph<'_> {
+    fn new(cfg: &Cfg, named: usize) -> Graph<'_> {
         let n = cfg.n();
         let lists = |of: fn(&Cfg, usize) -> &[usize]| -> Vec<Vec<usize>> {
             (0..n).map(|b| of(cfg, b).to_vec()).collect()
         };
         let tree = ImmDomTree::from_entry(0, &lists(Cfg::succ), &lists(Cfg::pred));
+        let parent: Vec<_> = (0..n).map(|b| tree.immediate_dominator(b)).collect();
         let rpo = cfg.rpo();
-        let mut joins = vec![Vec::new(); n];
-        for &b in &rpo {
-            if let Some(d) = tree.immediate_dominator(b)
-                && !is_arm(cfg, b)
-            {
-                joins[d].push(b);
+        let mut rank = vec![0; n];
+        let mut children = vec![Vec::new(); n];
+        for (at, &b) in rpo.iter().enumerate() {
+            rank[b] = at;
+            if let Some(d) = parent[b] {
+                children[d].push(b);
             }
         }
+        let mut graph = Graph {
+            cfg,
+            named,
+            spans: spans(&rpo, &parent),
+            rpo,
+            rank,
+            parent,
+            children,
+            ways: Vec::new(),
+        };
+        let enters = |b: usize| {
+            let into = cfg.pred(b).iter();
+            into.filter(|&&p| !graph.dominates(b, p)).count()
+        };
+        graph.ways = (0..n).map(enters).collect();
+        graph
+    }
 
-        let mut size = vec![1; n];
-        let mut order = JoinOrder::new(cfg, &rpo);
-        // A block stands before what it dominates.
-        for &d in rpo.iter().rev() {
-            if !joins[d].is_empty() {
-                joins[d] = order.sorted(d, &joins[d]);
-            }
-            let targets = cfg.term(d).targets();
-            let arms: Vec<usize> = targets.into_iter().filter(|&t| is_arm(cfg, t)).collect();
-            size[d] += (arms.iter().chain(&joins[d]))
-                .map(|&b| size[b])
-                .sum::<usize>();
-            order.finish(d, &arms, &joins[d]);
-        }
-        let ends = Ends::new(cfg, &rpo, &order);
-        Shape { joins, size, ends }
+    /// Whether every path to `b` passes `d`.
+    fn dominates(&self, d: usize, b: usize) -> bool {
+        contains(&self.spans, d, b)
+    }
+
+    fn is_switch(&self, b: usize) -> bool {
+        matches!(self.cfg.term(b), Term::Switch(_))
+    }
+
+    fn is_backward(&self, from: usize, to: usize) -> bool {
+        self.rank[from] >= self.rank[to]
     }
 }
 
+/// The nodes of a forest numbered so that those under one node follow it
+/// directly: the number of each, and the first number past those under it. In
+/// `order` a node comes after its parent; one that is not there has no number.
+fn spans(order: &[usize], parent: &[Option<usize>]) -> Vec<(usize, usize)> {
+    let mut count = vec![1; parent.len()];
+    for &x in order.iter().rev() {
+        if let Some(p) = parent[x] {
+            count[p] += count[x];
+        }
+    }
+    let mut spans = vec![(0, 0); parent.len()];
+    let mut free = vec![0; parent.len()];
+    let mut free_root = 0;
+    for &x in order {
+        let next = match parent[x] {
+            Some(p) => &mut free[p],
+            None => &mut free_root,
+        };
+        let number = *next;
+        *next += count[x];
+        free[x] = number + 1;
+        spans[x] = (number, number + count[x]);
+    }
+    spans
+}
+
+/// Whether `x` is `over` or under it.
+fn contains(spans: &[(usize, usize)], over: usize, x: usize) -> bool {
+    (spans[over].0..spans[over].1).contains(&spans[x].0)
+}
+
+/// A forest that grows by linking roots, asked for the root over a node.
+struct Roots(Vec<usize>);
+
+impl Roots {
+    fn of(&mut self, mut x: usize) -> usize {
+        while self.0[x] != x {
+            self.0[x] = self.0[self.0[x]];
+            x = self.0[x];
+        }
+        x
+    }
+}
+
+// ---- bottom-up: the order of the joins -------------------------------------
+
+/// What stands innermost around each block in the text, as far as a `break` can
+/// tell: a loop, or a `switch` or nothing (`None`).
+struct Around<'a> {
+    graph: &'a Graph<'a>,
+    loops: &'a Loops,
+    /// Around the block's item, and around the block itself, which for a head is
+    /// its own loop.
+    item: Vec<Option<usize>>,
+    block: Vec<Option<usize>>,
+}
+
+impl<'a> Around<'a> {
+    fn new(graph: &'a Graph<'a>, loops: &'a Loops) -> Around<'a> {
+        let n = graph.cfg.n();
+        let (mut item, mut block) = (vec![None; n], vec![None; n]);
+        for &b in &graph.rpo {
+            item[b] = match (loops.moved_by[b], graph.parent[b]) {
+                (Some(h), _) => item[h],
+                (None, Some(d)) if graph.is_switch(d) && graph.ways[b] == 1 => None,
+                (None, Some(d)) => block[d],
+                (None, None) => None,
+            };
+            block[b] = match loops.is_head[b] {
+                true => Some(b),
+                false => item[b],
+            };
+        }
+        Around {
+            graph,
+            loops,
+            item,
+            block,
+        }
+    }
+
+    /// The loops that a `break` for the edge leaves, from the inside: `to` is the
+    /// follow of each, and no `switch` stands between two of them. More than
+    /// [`MAX_DEPTH`] do not all become loops, so those further out are left out.
+    fn left_by(&self, from: usize, to: usize) -> impl Iterator<Item = usize> + '_ {
+        let innermost = self.block[from].filter(|_| !self.graph.is_switch(from));
+        let loops = std::iter::successors(innermost, |&h| self.item[h]);
+        let left = loops.take_while(move |&h| self.loops.follow[h] == Some(to));
+        left.take(MAX_DEPTH)
+    }
+}
+
+/// What is known of each block before any text is laid out.
+struct Shape {
+    /// The joins the block dominates immediately, in the order of the text,
+    /// without what a loop has moved.
+    joins: Vec<Vec<usize>>,
+    /// Of a head: the joins of its loop, in the order of the text.
+    behind: Vec<Vec<usize>>,
+    /// How many blocks the block's item holds, with all that follows from it.
+    size: Vec<usize>,
+    ends: Ends,
+}
+
+impl Shape {
+    fn new(graph: &Graph, loops: &Loops) -> Shape {
+        let n = graph.cfg.n();
+        let mut joins = vec![Vec::new(); n];
+        let mut behind = vec![Vec::new(); n];
+        let mut size = vec![1; n];
+        let mut order = JoinOrder::new(graph, loops);
+        // A block stands before what it dominates.
+        for &d in graph.rpo.iter().rev() {
+            let children = graph.children[d].iter().copied();
+            let children = children.filter(|&b| loops.moved_by[b].is_none());
+            let (arms, inner): (Vec<usize>, Vec<usize>) =
+                children.partition(|&b| graph.ways[b] == 1);
+            joins[d] = order.behind_block(d, &arms, &inner);
+            if loops.is_head[d] {
+                behind[d] = order.behind_loop(d);
+            }
+            let held = arms.iter().chain(&joins[d]).chain(&behind[d]);
+            size[d] += held.map(|&b| size[b]).sum::<usize>();
+        }
+        let ends = Ends::new(&order);
+        Shape {
+            joins,
+            behind,
+            size,
+            ends,
+        }
+    }
+}
+
+/// The edges to the follow of a loop that a `break` of it can take, those of
+/// loops inside it included.
+#[derive(Clone, Copy, Default)]
+struct Breaks {
+    forward: usize,
+    backward: usize,
+}
+
 /// Orders the joins of one block after another, dominated blocks first.
+///
+/// A node is a block alone (`b`) or a loop with its joins (`n + h`). The item of
+/// a head is its loop, and that of any other block the block.
 struct JoinOrder<'a> {
-    cfg: &'a Cfg,
-    /// The position in reverse postorder.
-    rank: Vec<usize>,
-    /// The finished blocks under the immediate dominator that took them in: the
-    /// root over a block is the child of the current block that dominates it.
+    graph: &'a Graph<'a>,
+    loops: &'a Loops,
+    around: Around<'a>,
+    /// By head.
+    breaks: Vec<Breaks>,
+    /// The finished blocks under the block or loop that took them in: the root
+    /// over a block is the one of the current children that it stands in.
     within: Roots,
-    /// The same for what ends a text: the root over a block is the outermost
-    /// text that ends where the block's does.
+    /// The same for the nodes that end a text: the root over a node is the
+    /// outermost text that ends where the node's does.
     ending: Roots,
     /// The links of `ending` as they were made.
     ends_in: Vec<Option<usize>>,
     /// Whether the block has no join, so that its own edges leave its text at
-    /// the end.
+    /// the end; whether the loop has none, so that its `break`s do.
     is_last: Vec<bool>,
-    /// How many edges leave the block's text at its end.
+    /// How many forward edges leave the node's text at its end.
     tail: Vec<usize>,
     /// Of a join not placed yet: the edges into it from joins not placed yet,
     /// and those from the text just in front.
@@ -144,21 +323,31 @@ struct JoinOrder<'a> {
     falls_into: Vec<Vec<usize>>,
 }
 
-impl JoinOrder<'_> {
-    fn new<'a>(cfg: &'a Cfg, rpo: &[usize]) -> JoinOrder<'a> {
-        let n = cfg.n();
-        let mut rank = vec![0; n];
-        for (at, &b) in rpo.iter().enumerate() {
-            rank[b] = at;
+impl<'a> JoinOrder<'a> {
+    fn new(graph: &'a Graph<'a>, loops: &'a Loops) -> JoinOrder<'a> {
+        let n = graph.cfg.n();
+        let around = Around::new(graph, loops);
+        let mut breaks = vec![Breaks::default(); n];
+        for from in 0..n {
+            for &to in graph.cfg.succ(from) {
+                for h in around.left_by(from, to) {
+                    match graph.is_backward(from, to) {
+                        true => breaks[h].backward += 1,
+                        false => breaks[h].forward += 1,
+                    }
+                }
+            }
         }
         JoinOrder {
-            cfg,
-            rank,
+            graph,
+            loops,
+            around,
+            breaks,
             within: Roots((0..n).collect()),
-            ending: Roots((0..n).collect()),
-            ends_in: vec![None; n],
-            is_last: vec![false; n],
-            tail: vec![0; n],
+            ending: Roots((0..2 * n).collect()),
+            ends_in: vec![None; 2 * n],
+            is_last: vec![false; 2 * n],
+            tail: vec![0; 2 * n],
             waits: vec![0; n],
             falling: vec![0; n],
             leads_to: vec![Vec::new(); n],
@@ -166,17 +355,29 @@ impl JoinOrder<'_> {
         }
     }
 
-    /// Read every edge into the `joins` of `d`; the joins fallen into from `d`
-    /// itself and from its arms. Such an edge comes from `d` or from under one
-    /// of its children.
+    /// Whether the edge leaves the item of `child`, which holds `from`, at its
+    /// end.
+    fn falls_out_of(&mut self, child: usize, from: usize, to: usize) -> bool {
+        let item = self.loops.item(child);
+        let mut ends_the_item = |node| self.ending.of(node) == item;
+        let mut left = self.around.left_by(from, to);
+        self.is_last[from] && ends_the_item(from) || left.any(|h| ends_the_item(self.loops.item(h)))
+    }
+
+    /// Read every forward edge into the `joins` behind block or loop `d` that
+    /// comes from under one of its children; the joins fallen into from its arms.
     fn read_edges(&mut self, d: usize, joins: &[usize]) -> Vec<usize> {
-        let cfg = self.cfg;
+        let graph = self.graph;
         let mut fallen = Vec::new();
         for &j in joins {
-            for &from in cfg.pred(j) {
+            let into = graph.cfg.pred(j).iter();
+            for &from in into.filter(|&&from| !graph.is_backward(from, j)) {
                 let child = self.within.of(from);
-                let falls = from == d || (self.is_last[from] && self.ending.of(from) == child);
-                if child != d && !is_arm(cfg, child) {
+                if child == d {
+                    continue;
+                }
+                let falls = self.falls_out_of(child, from, j);
+                if graph.ways[child] != 1 || self.loops.moved_by[child].is_some() {
                     self.waits[j] += 1;
                     self.leads_to[child].push(j);
                     if falls {
@@ -190,16 +391,19 @@ impl JoinOrder<'_> {
         fallen
     }
 
-    /// The `joins` of `d` in the order of the text. One waits for every other
-    /// that leads to it. Of those that wait for none, the one most edges fall
-    /// into comes next; if none is fallen into, one that nothing leaves at the
-    /// end; then the first in reverse postorder.
-    fn sorted(&mut self, d: usize, joins: &[usize]) -> Vec<usize> {
-        let mut fallen = self.read_edges(d, joins);
+    /// The `joins` behind one block or loop in the order of the text, where
+    /// `fallen` are those fallen into from in front, once per edge. A join waits
+    /// for every other that leads to it. Of those that wait for none, the one most
+    /// edges fall into comes next; if none is fallen into, one that nothing leaves
+    /// at the end; then the first in reverse postorder.
+    fn sorted(&mut self, joins: &[usize], mut fallen: Vec<usize>) -> Vec<usize> {
+        let rank = &self.graph.rank;
+        // Whether something leaves the join at the end.
+        let goes_on = |tail: &[usize], j: usize| tail[self.loops.item(j)] > 0;
         // Those that nothing leaves at the end, and the others.
         let mut ready = [BTreeSet::new(), BTreeSet::new()];
         for &j in joins.iter().filter(|&&j| self.waits[j] == 0) {
-            ready[usize::from(self.tail[j] > 0)].insert((self.rank[j], j));
+            ready[usize::from(goes_on(&self.tail, j))].insert((rank[j], j));
         }
         let mut sorted = Vec::with_capacity(joins.len());
         while sorted.len() < joins.len() {
@@ -208,22 +412,22 @@ impl JoinOrder<'_> {
             }
             let free = fallen.iter().copied().filter(|&j| self.waits[j] == 0);
             let most = free.max_by_key(|&j| {
-                let ends = self.tail[j] == 0;
-                (self.falling[j], ends, Reverse(self.rank[j]))
+                let ends = !goes_on(&self.tail, j);
+                (self.falling[j], ends, Reverse(rank[j]))
             });
             for &j in &fallen {
                 self.falling[j] = 0;
             }
             let any = || ready.iter().find_map(|set| set.first()).map(|&(_, j)| j);
             let Some(j) = most.or_else(any) else {
-                unreachable!("without a cycle some join waits for none");
+                unreachable!("forward edges make no cycle, so some join waits for none");
             };
-            ready[usize::from(self.tail[j] > 0)].remove(&(self.rank[j], j));
+            ready[usize::from(goes_on(&self.tail, j))].remove(&(rank[j], j));
             sorted.push(j);
             for to in std::mem::take(&mut self.leads_to[j]) {
                 self.waits[to] -= 1;
                 if self.waits[to] == 0 {
-                    ready[usize::from(self.tail[to] > 0)].insert((self.rank[to], to));
+                    ready[usize::from(goes_on(&self.tail, to))].insert((rank[to], to));
                 }
             }
             fallen = std::mem::take(&mut self.falls_into[j]);
@@ -231,76 +435,116 @@ impl JoinOrder<'_> {
         sorted
     }
 
-    /// `d` takes in its children: its arms and its ordered `joins`.
-    fn finish(&mut self, d: usize, arms: &[usize], joins: &[usize]) {
-        for &child in arms.iter().chain(joins) {
+    /// `d` takes in its children: its `arms` and its `joins`, which are given back
+    /// in order.
+    fn behind_block(&mut self, d: usize, arms: &[usize], joins: &[usize]) -> Vec<usize> {
+        let graph = self.graph;
+        let own = graph.cfg.succ(d).iter().copied();
+        let own: Vec<usize> = own.filter(|&to| !self.loops.is_arm(graph, d, to)).collect();
+        let mut fallen = self.read_edges(d, joins);
+        let is_join = |&to: &usize| self.loops.above(graph, to) == Some(d);
+        fallen.extend(own.iter().copied().filter(is_join));
+        let sorted = self.sorted(joins, fallen);
+        for &child in arms.iter().chain(&sorted) {
             self.within.0[child] = d;
         }
-        let last = match joins.last() {
-            Some(last) => std::slice::from_ref(last),
-            None => {
-                self.is_last[d] = true;
-                self.tail[d] = self.cfg.succ(d).len() - arms.len();
-                arms
-            }
-        };
-        for &child in last {
-            self.ending.0[child] = d;
-            self.ends_in[child] = Some(d);
-            self.tail[d] += self.tail[child];
+        if let Some(&last) = sorted.last() {
+            self.end_with(d, last);
+            return sorted;
         }
+        self.is_last[d] = true;
+        self.tail[d] = own.iter().filter(|&&to| !graph.is_backward(d, to)).count();
+        for &arm in arms {
+            self.end_with(d, arm);
+        }
+        sorted
+    }
+
+    /// The loop of `h`, whose body is finished, takes in its joins, which are
+    /// given back in order.
+    fn behind_loop(&mut self, h: usize) -> Vec<usize> {
+        let loops = self.loops;
+        let (node, joins) = (loops.item(h), &loops.moved[h]);
+        let breaks = self.breaks[h].forward;
+        if joins.is_empty() {
+            self.is_last[node] = true;
+            self.tail[node] = breaks;
+            return Vec::new();
+        }
+        let mut fallen = self.read_edges(h, joins);
+        let follow = loops.follow[h].into_iter();
+        fallen.extend(follow.flat_map(|f| std::iter::repeat_n(f, breaks)));
+        let sorted = self.sorted(joins, fallen);
+        for &join in &sorted {
+            self.within.0[join] = h;
+        }
+        if let Some(&last) = sorted.last() {
+            self.end_with(node, last);
+        }
+        sorted
+    }
+
+    /// The text of `node` ends where the item of `last` does.
+    fn end_with(&mut self, node: usize, last: usize) {
+        let last = self.loops.item(last);
+        self.ending.0[last] = node;
+        self.ends_in[last] = Some(node);
+        self.tail[node] += self.tail[last];
     }
 }
 
-/// Which edges leave the text of a block at its end.
+/// Which edges leave the text of a node at its end.
 struct Ends {
-    /// The blocks numbered so that those under one block in the forest follow it
-    /// directly: its number, and the first number past them.
-    under: Vec<(usize, usize)>,
-    /// For each block the numbers, ascending, of the blocks that lead to it from
-    /// the end of their own text.
-    into: Vec<Vec<usize>>,
+    /// The nodes numbered so that those under one in the forest follow it.
+    spans: Vec<(usize, usize)>,
+    /// For each block the numbers, ascending, of the nodes that lead to it from
+    /// the end of their own text, by forward edges and by backward ones.
+    forward: Vec<Vec<usize>>,
+    backward: Vec<Vec<usize>>,
 }
 
 impl Ends {
-    /// Every block is finished in `order`. In `rpo` it comes after the block whose
-    /// text it ends.
-    fn new(cfg: &Cfg, rpo: &[usize], order: &JoinOrder) -> Ends {
-        let n = cfg.n();
-        let mut count = vec![1; n];
-        for &b in rpo.iter().rev() {
-            if let Some(parent) = order.ends_in[b] {
-                count[parent] += count[b];
+    /// Every block and loop is finished in `order`.
+    fn new(order: &JoinOrder) -> Ends {
+        let (graph, loops) = (order.graph, order.loops);
+        let n = graph.cfg.n();
+        // In reverse postorder a node comes after the one whose text it ends.
+        let of_block = |&b: &usize| [Some(b), loops.is_head[b].then(|| loops.item(b))];
+        let nodes: Vec<usize> = graph.rpo.iter().flat_map(of_block).flatten().collect();
+        let spans = spans(&nodes, &order.ends_in);
+        let mut by_number = vec![0; nodes.len()];
+        nodes.iter().for_each(|&x| by_number[spans[x].0] = x);
+
+        let (mut forward, mut backward) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+        for (number, &x) in by_number.iter().enumerate() {
+            if !order.is_last[x] {
+                continue;
+            }
+            if let Some(h) = x.checked_sub(n) {
+                let breaks = order.breaks[h];
+                if let Some(to) = loops.follow[h] {
+                    forward[to].extend((breaks.forward > 0).then_some(number));
+                    backward[to].extend((breaks.backward > 0).then_some(number));
+                }
+                continue;
+            }
+            for &to in graph.cfg.succ(x) {
+                match graph.is_backward(x, to) {
+                    true => backward[to].push(number),
+                    false => forward[to].push(number),
+                }
             }
         }
-        let mut under = vec![(0, 0); n];
-        let mut by_number = vec![0; n];
-        let mut free = vec![0; n];
-        let mut free_root = 0;
-        for &b in rpo {
-            let next = match order.ends_in[b] {
-                Some(parent) => &mut free[parent],
-                None => &mut free_root,
-            };
-            let number = *next;
-            *next += count[b];
-            free[b] = number + 1;
-            under[b] = (number, number + count[b]);
-            by_number[number] = b;
+        Ends {
+            spans,
+            forward,
+            backward,
         }
-        let mut into = vec![Vec::new(); n];
-        for (number, &b) in by_number.iter().enumerate() {
-            if order.is_last[b] {
-                cfg.succ(b).iter().for_each(|&to| into[to].push(number));
-            }
-        }
-        Ends { under, into }
     }
 
-    /// Whether an edge to `to` leaves the text of `b` at its end.
-    fn lead_to(&self, b: usize, to: usize) -> bool {
-        let (first, past) = self.under[b];
-        let from = &self.into[to];
+    /// Whether one of the nodes numbered `from` stands at the end of `node`.
+    fn has_one_under(&self, node: usize, from: &[usize]) -> bool {
+        let (first, past) = self.spans[node];
         let at = from.partition_point(|&number| number < first);
         from.get(at).is_some_and(|&number| number < past)
     }
@@ -308,42 +552,162 @@ impl Ends {
 
 // ---- top-down: the text ----------------------------------------------------
 
+/// What stands in a list.
+#[derive(Clone, Copy)]
+enum Item {
+    /// A block with all that follows from it. That of a head is its loop.
+    Whole(usize),
+    /// A head without its loop: the first item of the loop's body.
+    Head(usize),
+}
+
+/// Where a list stands.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    /// The lists around it.
+    depth: usize,
+    /// The block that comes next in the text.
+    next: Option<usize>,
+    /// Where `continue` and `break` lead, if they are legal.
+    again: Option<usize>,
+    broken: Option<usize>,
+}
+
+/// How an edge is written.
+enum Way {
+    Fallthrough,
+    Continue,
+    Break,
+    Goto,
+}
+
+/// How many statements belong to a loop that is being laid out.
+#[derive(Default)]
+struct Jumps {
+    breaks: usize,
+    continues: usize,
+}
+
 struct Planner<'a> {
-    cfg: &'a Cfg,
-    named: usize,
-    shape: Shape,
+    graph: &'a Graph<'a>,
+    loops: &'a Loops,
+    shape: &'a Shape,
+    empty: &'a [bool],
+    /// The heads whose loops are too deep to be written as one.
+    is_unmade: Vec<bool>,
+    /// The loops around, the innermost last.
+    open: Vec<Jumps>,
 }
 
 impl Planner<'_> {
-    /// The text of `start` and all it dominates, in a list with `depth` lists
-    /// around it. `next` is the block behind that text.
-    fn list(&self, start: usize, next: Option<usize>, depth: usize) -> Vec<Rc<Region>> {
+    /// The text of `start` in a list at `place`.
+    fn list(&mut self, start: Item, place: Place) -> Vec<Rc<Region>> {
+        let shape = self.shape;
         let mut regions = Vec::new();
-        let mut work = vec![(start, next)];
-        while let Some((d, next)) = work.pop() {
-            let nests = self.nested(d, next, depth);
-            let items = self.behind(d, &nests);
-            let after = items.first().copied().or(next);
-            regions.push(Rc::new(self.region(d, &nests, after, depth)));
+        let mut work = vec![(start, place.next)];
+        while let Some((item, next)) = work.pop() {
+            let place = Place { next, ..place };
+            let items = match item {
+                Item::Whole(h) if self.loops.is_head[h] => {
+                    let joins = &shape.behind[h];
+                    if place.depth < MAX_DEPTH {
+                        let next = joins.first().copied().or(next);
+                        regions.push(Rc::new(self.repeated(h, Place { next, ..place })));
+                        whole(joins)
+                    } else {
+                        // What a `break` alone could reach stands where it is
+                        // reached from.
+                        self.is_unmade[h] = true;
+                        let named = joins.iter().filter(|&&b| b < self.graph.named);
+                        let joins: Vec<usize> = named.copied().collect();
+                        let head = std::iter::once((Item::Head(h), h));
+                        head.chain(whole(&joins)).collect()
+                    }
+                }
+                Item::Whole(d) | Item::Head(d) => {
+                    let nests = self.nested(d, place);
+                    let items = self.behind(d, &nests);
+                    let next = items.first().copied().or(next);
+                    regions.push(Rc::new(self.region(d, &nests, Place { next, ..place })));
+                    whole(&items)
+                }
+            };
             let mut next = next;
-            for item in items.into_iter().rev() {
+            for (item, entry) in items.into_iter().rev() {
                 work.push((item, next));
-                next = Some(item);
+                next = Some(entry);
             }
         }
         regions
     }
 
+    /// The loop of `h` alone.
+    fn repeated(&mut self, h: usize, place: Place) -> Region {
+        let inside = Place {
+            depth: place.depth + 1,
+            next: Some(h),
+            again: Some(h),
+            broken: self.loops.follow[h],
+        };
+        self.open.push(Jumps::default());
+        let body = self.list(Item::Head(h), inside);
+        let jumps = self.open.pop().unwrap_or_default();
+        let form = if self.empty[h] && body.first().is_some_and(|r| asks_to_go_on(r)) {
+            LoopForm::While
+        } else if jumps.continues == 0 && body.last().is_some_and(|r| asks_to_go_on(r)) {
+            LoopForm::DoWhile
+        } else {
+            LoopForm::Forever
+        };
+        let after = match self.loops.follow[h].filter(|_| jumps.breaks > 0) {
+            None => After::Flow,
+            Some(to) => match self.way(to, place) {
+                Way::Fallthrough => After::Flow,
+                Way::Continue => After::Continue,
+                Way::Break => After::Break,
+                Way::Goto => After::Goto(to),
+            },
+        };
+        let body = in_a_row(body);
+        Region::Loop { form, body, after }
+    }
+
+    /// How control gets from `place` to `to`.
+    fn way(&mut self, to: usize, place: Place) -> Way {
+        let to = Some(to);
+        if to == place.next {
+            return Way::Fallthrough;
+        }
+        let Some(jumps) = self.open.last_mut() else {
+            return Way::Goto;
+        };
+        if to == place.again {
+            jumps.continues += 1;
+            Way::Continue
+        } else if to == place.broken {
+            jumps.breaks += 1;
+            Way::Break
+        } else {
+            Way::Goto
+        }
+    }
+
+    /// Whether `s` stands where `d` leads to it and nowhere else.
+    fn is_arm(&self, d: usize, s: usize) -> bool {
+        let is_left_there = |h: usize| self.is_unmade[h] && s >= self.graph.named;
+        self.loops.is_arm(self.graph, d, s) || self.loops.moved_by[s].is_some_and(is_left_there)
+    }
+
     /// For each target of `d`, whether it is nested in `d`'s statement.
-    fn nested(&self, d: usize, next: Option<usize>, depth: usize) -> Nests {
-        let term = self.cfg.term(d);
+    fn nested(&self, d: usize, place: Place) -> Nests {
+        let term = self.graph.cfg.term(d);
         let lifted = match term {
-            Term::Cond(t, f) => self.lifted(d, (t, f), next),
+            Term::Cond(t, f) => self.lifted(d, (t, f), place.next),
             _ => None,
         };
         let is_nested = |&s: &usize| {
-            let has_room = depth < MAX_DEPTH || s >= self.named;
-            term.is_decision() && is_arm(self.cfg, s) && Some(s) != lifted && has_room
+            let has_room = place.depth < MAX_DEPTH || s >= self.graph.named;
+            term.is_decision() && self.is_arm(d, s) && Some(s) != lifted && has_room
         };
         let targets = term.targets();
         let nested = targets.iter().map(is_nested).collect();
@@ -355,17 +719,26 @@ impl Planner<'_> {
     }
 
     /// The arm of an `if` that stands behind it instead: one whose sibling does
-    /// not go on to what follows both, so that no `goto` has to step over it.
+    /// not go on to what follows both, so that no `goto` has to step over it. If
+    /// that is either, the larger one; then one that ends in an edge to what
+    /// follows, which is then a backward one.
     fn lifted(&self, d: usize, (t, f): (usize, usize), next: Option<usize>) -> Option<usize> {
         let first = self.shape.joins[d].first().copied().or(next);
-        let falls = |s| match is_arm(self.cfg, s) {
-            true => first.is_some_and(|to| self.shape.ends.lead_to(s, to)),
+        let ends = &self.shape.ends;
+        let ends_in = |s, edges: &[Vec<usize>]| {
+            first.is_some_and(|to| ends.has_one_under(self.loops.item(s), &edges[to]))
+        };
+        let falls = |s| match self.is_arm(d, s) {
+            true => ends_in(s, &ends.forward),
             false => Some(s) == first,
         };
-        let may_lift = |s, sibling| is_arm(self.cfg, s) && !falls(sibling);
+        let may_lift = |s, sibling| self.is_arm(d, s) && !falls(sibling);
         match (may_lift(t, f), may_lift(f, t)) {
-            (true, true) if self.shape.size[f] > self.shape.size[t] => Some(f),
-            (true, _) => Some(t),
+            (true, true) => {
+                let price = |s| (self.shape.size[s], ends_in(s, &ends.backward));
+                Some(if price(f) > price(t) { f } else { t })
+            }
+            (true, false) => Some(t),
             (false, true) => Some(f),
             (false, false) => None,
         }
@@ -376,44 +749,76 @@ impl Planner<'_> {
     fn behind(&self, d: usize, nests: &Nests) -> Vec<usize> {
         let slots = nests.targets.iter().zip(&nests.nested);
         let left =
-            slots.filter(|&(&s, nested)| is_arm(self.cfg, s) && !nested && Some(s) != nests.lifted);
+            slots.filter(|&(&s, nested)| self.is_arm(d, s) && !nested && Some(s) != nests.lifted);
         let items = nests.lifted.into_iter().chain(left.map(|(&s, _)| s));
         items.chain(self.shape.joins[d].iter().copied()).collect()
     }
 
-    /// `d` alone with what is nested in it. `after` is the block behind it.
-    fn region(&self, d: usize, nests: &Nests, after: Option<usize>, depth: usize) -> Region {
-        let exit = |slot: usize| {
-            let edge = Edge {
-                src: d,
-                slot: slot as u32,
-            };
-            match Some(nests.targets[slot]) == after {
-                true => Exit::Fallthrough(edge),
-                false => Exit::Goto(edge),
-            }
-        };
-        let arm = |slot: usize| match nests.nested[slot] {
-            true => Arm::Nested(in_a_row(self.list(nests.targets[slot], after, depth + 1))),
-            false => Arm::Transfer(exit(slot)),
-        };
-        match self.cfg.term(d) {
+    /// `d` alone with what is nested in it, at `place`.
+    fn region(&mut self, d: usize, nests: &Nests, place: Place) -> Region {
+        match self.graph.cfg.term(d) {
             Term::Br(_) => Region::Basic {
                 block: d,
-                exit: exit(0),
+                exit: self.exit((d, 0), nests, place),
             },
             Term::Cond(..) => Region::Conditional {
                 block: d,
-                t: arm(0),
-                f: arm(1),
+                t: self.arm((d, 0), nests, place),
+                f: self.arm((d, 1), nests, place),
             },
-            Term::Switch(targets) => Region::Switch {
-                block: d,
-                arms: (0..targets.len()).map(arm).collect(),
-            },
+            Term::Switch(targets) => {
+                // A `break` in there would leave the `switch`.
+                let broken = None;
+                let inside = Place { broken, ..place };
+                let arm = |slot| self.arm((d, slot), nests, inside);
+                Region::Switch {
+                    block: d,
+                    arms: (0..targets.len()).map(arm).collect(),
+                }
+            }
             Term::Ret => Region::Return(d),
         }
     }
+
+    fn arm(&mut self, (d, slot): (usize, usize), nests: &Nests, place: Place) -> Arm {
+        if !nests.nested[slot] {
+            return Arm::Transfer(self.exit((d, slot), nests, place));
+        }
+        let depth = place.depth + 1;
+        let start = Item::Whole(nests.targets[slot]);
+        Arm::Nested(in_a_row(self.list(start, Place { depth, ..place })))
+    }
+
+    fn exit(&mut self, (src, slot): (usize, usize), nests: &Nests, place: Place) -> Exit {
+        let edge = Edge {
+            src,
+            slot: slot as u32,
+        };
+        match self.way(nests.targets[slot], place) {
+            Way::Fallthrough => Exit::Fallthrough(edge),
+            Way::Continue => Exit::Continue(edge),
+            Way::Break => Exit::Break(edge),
+            Way::Goto => Exit::Goto(edge),
+        }
+    }
+}
+
+/// The items of `blocks`, each with the block it is entered at.
+fn whole(blocks: &[usize]) -> Vec<(Item, usize)> {
+    blocks.iter().map(|&b| (Item::Whole(b), b)).collect()
+}
+
+/// Whether `region` is a test that leaves the loop or goes on.
+fn asks_to_go_on(region: &Region) -> bool {
+    use Exit::{Break, Fallthrough};
+    let Region::Conditional { t, f, .. } = region else {
+        return false;
+    };
+    matches!(
+        (t, f),
+        (Arm::Transfer(Break(_)), Arm::Transfer(Fallthrough(_)))
+            | (Arm::Transfer(Fallthrough(_)), Arm::Transfer(Break(_)))
+    )
 }
 
 /// What becomes of the targets of one block.

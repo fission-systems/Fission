@@ -13,7 +13,8 @@ use fission_midend_structuring::cfg_analysis::util::{
     compute_rpo, cooper_intersect, reachable_from, reverse_reachable_from,
 };
 use fission_midend_structuring::fcs::host::HostConfig;
-use fission_midend_structuring::fcs::{Cfg, Outcome, Term, plan, planner};
+use fission_midend_structuring::fcs::planner::{self, Nodes};
+use fission_midend_structuring::fcs::{Cfg, Outcome, Term, plan};
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -269,21 +270,85 @@ fn shallow_and_deep(n: usize) -> Vec<Term> {
         .collect()
 }
 
+/// `while (c) { .. }` in a row, three blocks each.
+fn loop_row(n: usize) -> Vec<Term> {
+    let last = (n - 1) / 3 * 3;
+    (0..=last)
+        .map(|b| match b % 3 {
+            _ if b == last => Term::Ret,
+            0 => Term::Cond(b + 1, b + 3),
+            1 => Term::Br(b + 1),
+            _ => Term::Br(b - 2),
+        })
+        .collect()
+}
+
+/// The same, but each loop may also be left for one exit that all share.
+fn loop_row_shared_exit(n: usize) -> Vec<Term> {
+    let mut terms = loop_row(n);
+    let exit = terms.len();
+    let bodies = terms.iter_mut().skip(1).step_by(3);
+    bodies.for_each(|term| {
+        if let Term::Br(next) = *term {
+            *term = Term::Cond(next, exit);
+        }
+    });
+    terms.push(Term::Ret);
+    terms
+}
+
+/// Loops in one another: n/2 heads, each the first block of the body of the one
+/// before, and then their last blocks, which repeat them from the inside out.
+fn loop_nest(n: usize) -> Vec<Term> {
+    let depth = (n - 1) / 2;
+    (0..=2 * depth)
+        .map(|b| match b {
+            _ if b < depth => Term::Br(b + 1),
+            _ if b == 2 * depth => Term::Ret,
+            _ => Term::Cond(2 * depth - 1 - b, b + 1),
+        })
+        .collect()
+}
+
+/// Loops nested eight deep, as [`loop_nest`], one nest after another.
+fn loop_nests(n: usize) -> Vec<Term> {
+    const NEST: usize = 16;
+    let row = (n - 1) / NEST;
+    let shifted = |i: usize| {
+        let by = move |to: usize| i * NEST + to;
+        let nest = loop_nest(NEST + 1).into_iter().take(NEST);
+        nest.map(move |term| match term {
+            Term::Br(x) => Term::Br(by(x)),
+            Term::Cond(t, f) => Term::Cond(by(t), by(f)),
+            other => other,
+        })
+    };
+    (0..row).flat_map(shifted).chain([Term::Ret]).collect()
+}
+
 /// The one-pass planner: on the diamonds of [`fcs_planning`], and how it grows
 /// with the function. In a `ladder` all tests share one exit.
 fn fcs_linear_planning() {
     type Shape = (&'static str, fn(usize) -> Vec<Term>);
-    let shapes: [Shape; 5] = [
+    let shapes: [Shape; 9] = [
         ("diamonds", diamonds),
         ("crossing", crossing),
         ("dispatch", dispatch),
         ("ladder", ladder),
         ("shallow_and_deep", shallow_and_deep),
+        ("loop_row", loop_row),
+        ("loop_row_shared_exit", loop_row_shared_exit),
+        ("loop_nests", loop_nests),
+        ("loop_nest", loop_nest),
     ];
     let bench = |shape: &str, terms: fn(usize) -> Vec<Term>, n: usize, iters: usize| {
-        let cfg = Cfg::new(terms(n)).expect("the shape is admitted");
+        let cfg = Cfg::whole(terms(n), vec![0]).expect("the shape is admitted");
+        let nodes = Nodes {
+            named: cfg.n(),
+            empty: &vec![false; cfg.n()],
+        };
         let plan_once = || {
-            black_box(planner::plan(black_box(&cfg), cfg.n())).expect("planned");
+            black_box(planner::plan(black_box(&cfg), nodes)).expect("planned");
         };
         measure(&format!("fcs_linear_plan_{shape}_n{n}"), iters, plan_once);
         measure_alloc(&format!("alloc_fcs_linear_plan_{shape}_n{n}"), 1, plan_once);

@@ -37,7 +37,8 @@ judged by `fission_cli verify`, not by goto count.
     `FISSION_FCS=1`): a planner writes a certificate, `emit` turns it into
     statements, and an independent checker compares both with the graph. The
     exhaustive `chart` plans small loop-free functions; the one-pass `planner`
-    has no size limit and is called by tests and benches only.
+    takes any graph with one entry, loops included, and is called by tests and
+    benches only.
 - **Lowering** of each construct as free functions: `conditionals`
   (`if`, short-circuit), `loops` (`while`, `for`, `do-while`, infinite
   loops), `switch` (including compare-chain parsing), `guarded_tail`,
@@ -87,9 +88,10 @@ final memory and call order. `tests/integration/` is one test binary
 - `fcs`, `fcs_dispatch`, `fcs_host`, `fcs_large`, `fcs_loops`: the FCS chart,
   exhaustive Oracle and checker, `switch`es, the host adapter, graphs of any
   size, and loops; `fcs_run` is their shared interpreter;
-- `fcs_planner`: the one-pass FCS planner: shapes, random graphs, and its
-  `goto` count against the exhaustive search on every graph of up to five
-  blocks, on random ones, and on `fixtures/fcs_real_graphs.txt`;
+- `fcs_planner`: the one-pass FCS planner: shapes, random graphs with and
+  without cycles, and its `goto` count against the exhaustive search on every
+  loop-free graph of up to five blocks, on random ones, and on
+  `fixtures/fcs_real_graphs.txt`;
 - `virtual_goto_soundness`: regression tests for virtualized `Cond` and
   `Fallthrough` edges across `collapse_driver` and `reaching_driver`, on a
   mock host.
