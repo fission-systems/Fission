@@ -69,6 +69,9 @@ pub enum HostDecline {
 /// Measured (quick-release, one 12-block, 8-conditional function from a real
 /// binary): about 370 thousand applications per second, 100,000 in 0.18 s,
 /// 10,000,000 in 27 s, and no end in sight (12 minutes, 4 GB) with no budget.
+/// That was before candidates were pruned as they are formed (2026-12-25):
+/// spending the whole budget on this function now takes 34 million instructions
+/// instead of 723 million (macOS, arm64).
 /// The planner's own `max_n = 12` admits such a function, so a host run bounds
 /// the work; exhausting it is `Inconclusive` and FCS emits nothing (RFC §5.3).
 pub const HOST_EXACT_BUDGET: u64 = 200_000;

@@ -42,6 +42,32 @@ pub struct Cand {
     pub expr: Rc<Region>,
 }
 
+/// A candidate without its expression. A rule finds this much first, so what is
+/// dropped for its interface or its cost never needs a certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub own: u64,
+    pub entry: usize,
+    pub top: u64,
+    pub cont: Option<usize>,
+    pub ext: u128,
+    pub cost: Cost,
+}
+
+impl Shape {
+    pub fn with(self, expr: Rc<Region>) -> Cand {
+        Cand {
+            own: self.own,
+            entry: self.entry,
+            top: self.top,
+            cont: self.cont,
+            ext: self.ext,
+            cost: self.cost,
+            expr,
+        }
+    }
+}
+
 /// The chart key: candidates with different keys are never compared by cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key {
@@ -53,6 +79,17 @@ pub struct Key {
 }
 
 impl Cand {
+    pub fn shape(&self) -> Shape {
+        Shape {
+            own: self.own,
+            entry: self.entry,
+            top: self.top,
+            cont: self.cont,
+            ext: self.ext,
+            cost: self.cost,
+        }
+    }
+
     pub fn key(&self) -> Key {
         Key {
             own: self.own,
@@ -239,16 +276,6 @@ fn arms_cost_and_ext<'a>(
     (cost, ext)
 }
 
-/// The pending edges of `ext` whose target lies inside `own`.
-fn edges_landing_inside<'a>(
-    ctx: &'a Ctx<'_>,
-    ext: u128,
-    own: u64,
-) -> impl Iterator<Item = Edge> + 'a {
-    (ctx.cfg.edges_in(ext))
-        .filter(move |&e| ctx.cfg.edge_target(e).is_some_and(|t| own & bit(t) != 0))
-}
-
 /// The scope-dependent treatment of pending gotos that land inside the
 /// result: `None` rejects the candidate, otherwise the remaining pending set.
 ///
@@ -258,11 +285,10 @@ fn edges_landing_inside<'a>(
 /// Rejecting it removes dead candidates and no closed derivation. Under F
 /// every label of the function is visible, so such an edge resolves here.
 fn settle_pending(ctx: &Ctx, own: u64, ext: u128) -> Option<u128> {
-    let mut inside = edges_landing_inside(ctx, ext, own).peekable();
+    let inside = ext & ctx.cfg.edges_into(own);
     match ctx.scope {
-        Scope::E if inside.peek().is_some() => None,
-        Scope::E => Some(ext),
-        Scope::F => Some(inside.fold(ext, |left, e| left & !ctx.cfg.edge_bit(e))),
+        Scope::E => (inside == 0).then_some(ext),
+        Scope::F => Some(ext & !inside),
     }
 }
 
@@ -274,19 +300,6 @@ fn arm_region(a: &ArmIn, e: Edge) -> Arm {
     }
 }
 
-/// C5, C1, C2, C3 (stated for the checker): the arm choice is admissible
-/// before any interface is computed.
-fn arms_admissible(
-    ctx: &Ctx,
-    b: usize,
-    (at, af): (&ArmIn, &ArmIn),
-    (st, sf): (usize, usize),
-) -> bool {
-    !matches!((at, af), (ArmIn::Fall, ArmIn::Fall))
-        && arms_enter_at_targets(at, af, st, sf)
-        && cond_sets_ok(ctx, b, nested_own(at), nested_own(af))
-}
-
 /// I3 and C6 / I2 for the result `own` offering `top`, leaving by `cont`.
 fn result_interface_ok(ctx: &Ctx, own: u64, top: u64, cont: Option<usize>) -> bool {
     !cont.is_some_and(|k| own & bit(k) != 0) && entering_edges_target_offered(ctx, own, top)
@@ -294,14 +307,35 @@ fn result_interface_ok(ctx: &Ctx, own: u64, top: u64, cont: Option<usize>) -> bo
 
 /// COND (RFC §4.2).
 pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
+    // C2 and C3, stated for the checker.
+    if !cond_sets_ok(ctx, b, nested_own(&at), nested_own(&af)) {
+        return None;
+    }
+    let shape = cond_shape(ctx, b, &at, &af)?;
+    Some(shape.with(Rc::new(cond_region(b, &at, &af))))
+}
+
+/// The certificate of COND over these arms.
+pub(super) fn cond_region(b: usize, at: &ArmIn, af: &ArmIn) -> Region {
+    Region::Conditional {
+        block: b,
+        t: arm_region(at, Edge { src: b, slot: 0 }),
+        f: arm_region(af, Edge { src: b, slot: 1 }),
+    }
+}
+
+/// COND without its certificate, over arms whose owned sets passed
+/// [`cond_sets_ok`].
+pub(super) fn cond_shape(ctx: &Ctx, b: usize, at: &ArmIn, af: &ArmIn) -> Option<Shape> {
     let Term::Cond(st, sf) = ctx.cfg.term(b) else {
         return None;
     };
-    if !arms_admissible(ctx, b, (&at, &af), (st, sf)) {
+    // C5 and C1.
+    if matches!((at, af), (ArmIn::Fall, ArmIn::Fall)) || !arms_enter_at_targets(at, af, st, sf) {
         return None;
     }
-    let cont = merged_cont([(&at, st), (&af, sf)])?;
-    let own = bit(b) | nested_own(&at) | nested_own(&af);
+    let cont = merged_cont([(at, st), (af, sf)])?;
+    let own = bit(b) | nested_own(at) | nested_own(af);
     let top = match ctx.scope {
         Scope::E => bit(b),
         Scope::F => own,
@@ -309,24 +343,18 @@ pub fn cond(ctx: &Ctx, b: usize, at: ArmIn, af: ArmIn) -> Option<Cand> {
     if !result_interface_ok(ctx, own, top, cont) {
         return None;
     }
-    let edges2 = [Edge { src: b, slot: 0 }, Edge { src: b, slot: 1 }];
-    let (cost, ext) = arms_cost_and_ext(ctx, [(&at, edges2[0]), (&af, edges2[1])]);
+    let (true_edge, false_edge) = (Edge { src: b, slot: 0 }, Edge { src: b, slot: 1 });
+    let (cost, ext) = arms_cost_and_ext(ctx, [(at, true_edge), (af, false_edge)]);
     if cost.h > ctx.h_max {
         return None;
     }
-    let ext = settle_pending(ctx, own, ext)?;
-    Some(Cand {
+    Some(Shape {
         own,
         entry: b,
         top,
         cont,
-        ext,
+        ext: settle_pending(ctx, own, ext)?,
         cost,
-        expr: Rc::new(Region::Conditional {
-            block: b,
-            t: arm_region(&at, edges2[0]),
-            f: arm_region(&af, edges2[1]),
-        }),
     })
 }
 
@@ -387,6 +415,21 @@ fn switch_arms_admissible(ctx: &Ctx, b: usize, own: u64, arms: &[ArmIn]) -> bool
 /// those of COND, for any number of arms. A `case` never runs into the next: an
 /// arm that ends where another begins gets there by `goto`.
 pub fn switch(ctx: &Ctx, b: usize, arms: &[ArmIn]) -> Option<Cand> {
+    let shape = switch_shape(ctx, b, arms)?;
+    Some(shape.with(Rc::new(switch_region(ctx, b, arms))))
+}
+
+/// The certificate of SWITCH over these arms.
+pub(super) fn switch_region(ctx: &Ctx, b: usize, arms: &[ArmIn]) -> Region {
+    let arms = arms.iter().zip(ctx.cfg.edges_of(b));
+    Region::Switch {
+        block: b,
+        arms: arms.map(|(arm, e)| arm_region(arm, e)).collect(),
+    }
+}
+
+/// SWITCH without its certificate.
+pub(super) fn switch_shape(ctx: &Ctx, b: usize, arms: &[ArmIn]) -> Option<Shape> {
     let targets = ctx.cfg.term(b).targets();
     let own = arms.iter().fold(bit(b), |own, arm| own | nested_own(arm));
     if !switch_arms_admissible(ctx, b, own, arms) {
@@ -405,40 +448,40 @@ pub fn switch(ctx: &Ctx, b: usize, arms: &[ArmIn]) -> Option<Cand> {
     if cost.h > ctx.h_max {
         return None;
     }
-    let ext = settle_pending(ctx, own, ext)?;
-    let arms = arms.iter().zip(edges).map(|(arm, e)| arm_region(arm, e));
-    Some(Cand {
+    Some(Shape {
         own,
         entry: b,
         top,
         cont,
-        ext,
+        ext: settle_pending(ctx, own, ext)?,
         cost,
-        expr: Rc::new(Region::Switch {
-            block: b,
-            arms: arms.collect(),
-        }),
     })
 }
 
 /// Q2 for one operand: the edges of `from` that land in `into` must land on
 /// an offered label. `None` is a violation; otherwise the resolved edges.
-fn resolve_across(ctx: &Ctx, from: &Cand, into: &Cand) -> Option<u128> {
-    let mut resolved = 0u128;
-    for e in ctx.cfg.edges_in(from.ext) {
-        let t = ctx.cfg.edge_target(e)?;
-        if into.own & bit(t) != 0 {
-            if into.top & bit(t) == 0 {
-                return None;
-            }
-            resolved |= ctx.cfg.edge_bit(e);
-        }
-    }
-    Some(resolved)
+/// `entering` is every edge into `into`'s owned set.
+fn resolve_across(ctx: &Ctx, from: &Cand, into: &Cand, entering: u128) -> Option<u128> {
+    let resolved = from.ext & entering;
+    let hidden = |edges: u128| edges & ctx.cfg.edges_into(into.own & !into.top) != 0;
+    (resolved == 0 || !hidden(resolved)).then_some(resolved)
 }
 
 /// SEQ (RFC §4.2).
 pub fn seq(ctx: &Ctx, h1: &Cand, h2: &Cand) -> Option<Cand> {
+    let entering = (ctx.cfg.edges_into(h1.own), ctx.cfg.edges_into(h2.own));
+    let shape = seq_shape(ctx, h1, h2, entering)?;
+    Some(shape.with(Rc::new(seq_region(h1, h2))))
+}
+
+/// The certificate of SEQ.
+pub(super) fn seq_region(h1: &Cand, h2: &Cand) -> Region {
+    Region::Sequence(Rc::clone(&h1.expr), Rc::clone(&h2.expr))
+}
+
+/// SEQ without its certificate. `entering` is every edge into the owned set of
+/// each operand, which all pairs of one split share.
+pub(super) fn seq_shape(ctx: &Ctx, h1: &Cand, h2: &Cand, entering: (u128, u128)) -> Option<Shape> {
     if h1.own & h2.own != 0 {
         return None;
     }
@@ -451,16 +494,15 @@ pub fn seq(ctx: &Ctx, h1: &Cand, h2: &Cand) -> Option<Cand> {
         return None;
     }
     // Q2: gotos into the other operand must land on an offered label.
-    let res1 = resolve_across(ctx, h1, h2)?;
-    let res2 = resolve_across(ctx, h2, h1)?;
-    Some(Cand {
+    let res1 = resolve_across(ctx, h1, h2, entering.1)?;
+    let res2 = resolve_across(ctx, h2, h1, entering.0)?;
+    Some(Shape {
         own: h1.own | h2.own,
         entry: h1.entry,
         top: h1.top | h2.top,
         cont: h2.cont,
         ext: (h1.ext & !res1) | (h2.ext & !res2),
         cost: h1.cost.add(&h2.cost),
-        expr: Rc::new(Region::Sequence(Rc::clone(&h1.expr), Rc::clone(&h2.expr))),
     })
 }
 
