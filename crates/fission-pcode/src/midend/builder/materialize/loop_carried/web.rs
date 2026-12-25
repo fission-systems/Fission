@@ -48,83 +48,129 @@ fn recomputed_reads(
     pcode: &crate::pcode::PcodeFunction,
     ssa: &fission_midend_core::ir::NirScalarSsa,
 ) -> Vec<RecomputedRead> {
-    let operands: rustc_hash::FxHashMap<SsaValueId, Vec<SsaValueId>> = ssa
-        .phis
-        .values()
-        .flatten()
-        .map(|phi| {
-            let operands = phi.operands.iter().map(|operand| operand.value);
-            (phi.output, operands.collect())
-        })
-        .collect();
-    let op_at = |block: u32, op: u32| {
-        let block = pcode.blocks.get(block as usize)?;
-        block.ops.get(op as usize)
-    };
-    let mut found = Vec::new();
+    let mut walk = BackWalk::new(pcode, ssa);
     for (site, pieces) in &ssa.operation_inputs {
-        let Some(user) = op_at(site.block, site.op) else {
-            continue;
-        };
-        let input = user.inputs.get(site.input as usize);
-        if !has_statement(user) || !input.is_some_and(may_have_no_statement) {
-            continue;
-        }
         let consumed = SsaOpSite {
             block: site.block,
             op: site.op,
         };
-        // Each value, with whether the walk back to it has left the block.
-        let mut pending: Vec<(SsaValueId, bool)> =
-            pieces.iter().map(|piece| (piece.value, false)).collect();
+        if walk.uses_a_value_without_a_statement(consumed, site.input) {
+            walk.walk_back(consumed, pieces.iter().map(|piece| piece.value));
+        }
+    }
+    walk.found
+}
+
+/// Follows values without a statement back to the registers they are computed
+/// from.
+struct BackWalk<'a> {
+    pcode: &'a crate::pcode::PcodeFunction,
+    ssa: &'a fission_midend_core::ir::NirScalarSsa,
+    /// The operands of each phi.
+    operands: rustc_hash::FxHashMap<SsaValueId, Vec<SsaValueId>>,
+    found: Vec<RecomputedRead>,
+}
+
+impl<'a> BackWalk<'a> {
+    fn new(
+        pcode: &'a crate::pcode::PcodeFunction,
+        ssa: &'a fission_midend_core::ir::NirScalarSsa,
+    ) -> Self {
+        let phis = ssa.phis.values().flatten();
+        let operands = phis.map(|phi| {
+            let operands = phi.operands.iter().map(|operand| operand.value);
+            (phi.output, operands.collect())
+        });
+        Self {
+            pcode,
+            ssa,
+            operands: operands.collect(),
+            found: Vec::new(),
+        }
+    }
+
+    fn op_at(&self, at: SsaOpSite) -> Option<&'a PcodeOp> {
+        let block = self.pcode.blocks.get(at.block as usize)?;
+        block.ops.get(at.op as usize)
+    }
+
+    /// The values the operation at `at` reads through its `input`.
+    fn values_read(&self, at: SsaOpSite, input: u32) -> impl Iterator<Item = SsaValueId> + 'a {
+        let site = SsaUseSite {
+            block: at.block,
+            op: at.op,
+            input,
+        };
+        let pieces = self.ssa.operation_inputs.get(&site);
+        pieces.into_iter().flatten().map(|piece| piece.value)
+    }
+
+    fn uses_a_value_without_a_statement(&self, at: SsaOpSite, input: u32) -> bool {
+        self.op_at(at).is_some_and(|op| {
+            let input = op.inputs.get(input as usize);
+            has_statement(op) && input.is_some_and(may_have_no_statement)
+        })
+    }
+
+    /// Walk back from the values `consumed` uses, keeping with each whether the
+    /// walk has left the block.
+    fn walk_back(&mut self, consumed: SsaOpSite, used: impl Iterator<Item = SsaValueId>) {
+        let mut pending: Vec<(SsaValueId, bool)> = used.map(|value| (value, false)).collect();
         let mut seen = BTreeSet::new();
-        while let Some((value, mut left)) = pending.pop() {
-            if !seen.insert((value, left)) {
-                continue;
-            }
-            let Some(definition) = ssa.value(value).map(|value| value.definition) else {
-                continue;
-            };
-            let computed = match definition {
-                SsaValueDefinition::Operation(computed) => computed,
-                SsaValueDefinition::Phi { .. } => {
-                    let operands = operands.get(&value).into_iter().flatten();
-                    pending.extend(operands.map(|&operand| (operand, true)));
-                    continue;
-                }
-                SsaValueDefinition::Input => continue,
-            };
-            let Some(op) = op_at(computed.block, computed.op) else {
-                continue;
-            };
-            if has_statement(op) {
-                continue;
-            }
-            left |= computed.block != site.block;
-            for (index, input) in (0u32..).zip(&op.inputs) {
-                if input.is_constant {
-                    continue;
-                }
-                if left && is_register_space_id(input.space_id) {
-                    found.push(RecomputedRead {
-                        register: input.clone(),
-                        computed,
-                        consumed,
-                    });
-                }
-                if may_have_no_statement(input) {
-                    let at = SsaUseSite {
-                        block: computed.block,
-                        op: computed.op,
-                        input: index,
-                    };
-                    let pieces = ssa.operation_inputs.get(&at).into_iter().flatten();
-                    pending.extend(pieces.map(|piece| (piece.value, left)));
-                }
+        while let Some(next) = pending.pop() {
+            if seen.insert(next) {
+                pending.extend(self.behind(next, consumed));
             }
         }
     }
-    found
+
+    /// What to look at behind a value: the operands of its phi, or what the
+    /// operation computing it takes.
+    fn behind(
+        &mut self,
+        (value, left): (SsaValueId, bool),
+        consumed: SsaOpSite,
+    ) -> Vec<(SsaValueId, bool)> {
+        match self.ssa.value(value).map(|value| value.definition) {
+            Some(SsaValueDefinition::Operation(computed)) => {
+                let left = left || computed.block != consumed.block;
+                let values = self.step_back(computed, consumed, left);
+                values.into_iter().map(|value| (value, left)).collect()
+            }
+            Some(SsaValueDefinition::Phi { .. }) => {
+                let operands = self.operands.get(&value).into_iter().flatten();
+                operands.map(|&operand| (operand, true)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Record the registers the operation at `computed` reads, when the walk
+    /// has left the block of `consumed`, and return the values without a
+    /// statement it takes. An operation with a statement ends the walk.
+    fn step_back(
+        &mut self,
+        computed: SsaOpSite,
+        consumed: SsaOpSite,
+        left: bool,
+    ) -> Vec<SsaValueId> {
+        let Some(op) = self.op_at(computed).filter(|op| !has_statement(op)) else {
+            return Vec::new();
+        };
+        let inputs = || (0u32..).zip(&op.inputs).filter(|(_, vn)| !vn.is_constant);
+        if left {
+            let registers = inputs().filter(|(_, vn)| is_register_space_id(vn.space_id));
+            self.found.extend(registers.map(|(_, vn)| RecomputedRead {
+                register: vn.clone(),
+                computed,
+                consumed,
+            }));
+        }
+        inputs()
+            .filter(|(_, vn)| may_have_no_statement(vn))
+            .flat_map(|(index, _)| self.values_read(computed, index))
+            .collect()
+    }
 }
 
 /// Whether `op` is printed where it stands: it has an effect other than a value
@@ -1386,6 +1432,55 @@ mod tests {
         );
     }
 
+    /// The one-byte register at `offset`, as a flag is.
+    fn flag(offset: u64) -> Varnode {
+        Varnode {
+            size: 1,
+            ..reg(offset)
+        }
+    }
+
+    /// The flags of x86 `cmp ecx, esi`.
+    fn compare_ecx_with_esi() -> Vec<PcodeOp> {
+        let (ecx, esi) = (0x04, 0x18);
+        let (cf, zf, sf, of) = (flag(0x200), flag(0x206), flag(0x207), flag(0x20b));
+        let zero = Varnode::constant(0, 4);
+        let compare = |opcode, output: Varnode| op(opcode, Some(output), vec![reg(ecx), reg(esi)]);
+        vec![
+            compare(PcodeOpcode::IntLess, cf),
+            compare(PcodeOpcode::IntSBorrow, of),
+            compare(PcodeOpcode::IntSub, uniq(0x940, 4)),
+            op(
+                PcodeOpcode::IntSLess,
+                Some(sf),
+                vec![uniq(0x940, 4), zero.clone()],
+            ),
+            op(PcodeOpcode::IntEqual, Some(zf), vec![uniq(0x940, 4), zero]),
+        ]
+    }
+
+    /// The block after the `je`: what it does with the flags, then its branch.
+    fn later_block(later: LaterBlock) -> Vec<PcodeOp> {
+        let edx = 0x08;
+        let (cf, sf, of) = (flag(0x200), flag(0x207), flag(0x20b));
+        // A flag no instruction tests, as ARM's shifter carry mostly is.
+        let spare = flag(0x208);
+        let condition = uniq(0x950, 1);
+        let differ = |sign: Varnode| {
+            let flags = vec![sign, of.clone()];
+            op(PcodeOpcode::IntNotEqual, Some(condition.clone()), flags)
+        };
+        let mut ops = match later {
+            LaterBlock::Tests => vec![differ(sf)],
+            LaterBlock::TestsACopy => vec![copy(spare.clone(), sf), differ(spare)],
+            LaterBlock::CopiesOnly => {
+                vec![copy(spare, cf), not_positive(condition.clone(), reg(edx))]
+            }
+        };
+        ops.push(branch_if(condition, to(6)));
+        ops
+    }
+
     /// A count in `ecx`: `dec ecx` in one block, then `cmp ecx, esi; je` and,
     /// in the next, `jl`, which computes the compare again. `ecx` takes `edx`
     /// before the `je` or between the two branches.
@@ -1393,60 +1488,16 @@ mod tests {
         write_in_later_block: bool,
         later: LaterBlock,
     ) -> PcodeFunction {
-        let (ecx, edx, esi) = (0x04, 0x08, 0x18);
-        let flag = |offset: u64| Varnode {
-            size: 1,
-            ..reg(offset)
-        };
-        let (cf, zf, sf, of) = (flag(0x200), flag(0x206), flag(0x207), flag(0x20b));
-        let zero = Varnode::constant(0, 4);
-        let compare =
-            |opcode, output: &Varnode| op(opcode, Some(output.clone()), vec![reg(ecx), reg(esi)]);
-        let mut tested = vec![
-            compare(PcodeOpcode::IntLess, &cf),
-            compare(PcodeOpcode::IntSBorrow, &of),
-            compare(PcodeOpcode::IntSub, &uniq(0x940, 4)),
-            op(
-                PcodeOpcode::IntSLess,
-                Some(sf.clone()),
-                vec![uniq(0x940, 4), zero.clone()],
-            ),
-            op(
-                PcodeOpcode::IntEqual,
-                Some(zf.clone()),
-                vec![uniq(0x940, 4), zero],
-            ),
-        ];
-        let mut after = Vec::new();
+        let (ecx, edx) = (0x04, 0x08);
+        let mut tested = compare_ecx_with_esi();
+        let mut after = later_block(later);
         let write = copy(reg(ecx), reg(edx));
         if write_in_later_block {
-            after.push(write);
+            after.insert(0, write);
         } else {
             tested.push(write);
         }
-        tested.push(branch_if(zf, to(6)));
-        // A flag no instruction tests, as ARM's shifter carry mostly is.
-        let spare = flag(0x208);
-        match later {
-            LaterBlock::Tests => after.push(op(
-                PcodeOpcode::IntNotEqual,
-                Some(uniq(0x950, 1)),
-                vec![sf, of],
-            )),
-            LaterBlock::TestsACopy => {
-                after.push(copy(spare.clone(), sf));
-                after.push(op(
-                    PcodeOpcode::IntNotEqual,
-                    Some(uniq(0x950, 1)),
-                    vec![spare, of],
-                ));
-            }
-            LaterBlock::CopiesOnly => {
-                after.push(copy(spare, cf));
-                after.push(not_positive(uniq(0x950, 1), reg(edx)));
-            }
-        }
-        after.push(branch_if(uniq(0x950, 1), to(6)));
+        tested.push(branch_if(flag(0x206), to(6)));
 
         let mut blocks = loop_head_blocks();
         blocks.truncate(1);
