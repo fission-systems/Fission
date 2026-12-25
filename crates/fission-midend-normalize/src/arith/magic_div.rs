@@ -181,7 +181,9 @@ fn substitute(
     if *budget == 0 {
         return false;
     }
-    *budget -= 1;
+    if !is_view(expr, ctx) {
+        *budget -= 1;
+    }
     match expr {
         PreHirExpr::Var(name) => {
             if !trackable(name, ctx) {
@@ -191,7 +193,7 @@ fn substitute(
                 return false;
             }
             if let Some(tracked) = live.get(name.as_str()) {
-                let node_count = count_nodes(&tracked.value);
+                let node_count = value_nodes(&tracked.value, ctx);
                 if node_count > *budget {
                     return false;
                 }
@@ -211,6 +213,34 @@ fn substitute(
         // tracked locals, so no reaching-definition fact is built on them.
         _ => false,
     }
+}
+
+/// Whether `expr` only states how an operand of the same width is read
+/// (`(ulonglong)x`), as an unsigned operator does.
+fn is_view(expr: &PreHirExpr, ctx: &Ctx) -> bool {
+    let PreHirExpr::Cast {
+        ty: NirType::Int {
+            bits,
+            signed: false,
+        },
+        expr: source,
+    } = expr
+    else {
+        return false;
+    };
+    value_bits(source, ctx) == Some(*bits)
+}
+
+/// The nodes of `expr` that count against [`MAX_RESOLVED_NODES`]. A view is
+/// not one: a recovery that fits must not be lost because a definition states
+/// the signedness of its operands.
+fn value_nodes(expr: &PreHirExpr, ctx: &Ctx) -> usize {
+    let below = match expr {
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => value_nodes(expr, ctx),
+        PreHirExpr::Binary { lhs, rhs, .. } => value_nodes(lhs, ctx) + value_nodes(rhs, ctx),
+        _ => 0,
+    };
+    below + usize::from(!is_view(expr, ctx))
 }
 
 fn count_nodes(expr: &PreHirExpr) -> usize {
@@ -1275,6 +1305,68 @@ mod tests {
         };
         assert_eq!(*op, PreHirBinaryOp::Div);
         assert_eq!(**lhs, cast(w32, var("x")));
+    }
+
+    /// A definition that states the unsigned view of its operands is not a
+    /// larger value: the division read from it is still recovered. Losing it
+    /// printed a zero-extended quotient where the sign extension was kept only
+    /// by the recovered `int` division.
+    #[test]
+    fn stated_views_do_not_spend_the_resolution_budget() {
+        let s32 = i(32, true);
+        let u32_ty = i(32, false);
+        let s64 = i(64, true);
+        let term = || {
+            bin(
+                PreHirBinaryOp::Mod,
+                cast(u32_ty.clone(), var("a")),
+                konst(7, u32_ty.clone()),
+                u32_ty.clone(),
+            )
+        };
+        // Six terms: within the budget on their own, past it with six views.
+        let value = (1..6).fold(term(), |sum, _| {
+            bin(PreHirBinaryOp::Add, sum, term(), u32_ty.clone())
+        });
+        let product = bin(
+            PreHirBinaryOp::Mul,
+            cast(s64.clone(), var("t")),
+            konst(1_717_986_919, s64.clone()),
+            s64.clone(),
+        );
+        let high = bin(
+            PreHirBinaryOp::Sar,
+            product,
+            konst(33, u32_ty.clone()),
+            s64.clone(),
+        );
+        let sign = bin(
+            PreHirBinaryOp::Sar,
+            var("t"),
+            konst(31, u32_ty.clone()),
+            s32.clone(),
+        );
+        let quotient = bin(
+            PreHirBinaryOp::Sub,
+            cast(u32_ty.clone(), high),
+            sign,
+            u32_ty.clone(),
+        );
+        let mut func = function(
+            vec![("a", s32.clone()), ("t", s32.clone()), ("q", s32.clone())],
+            vec![
+                assign("t", value),
+                assign("q", quotient),
+                PreHirStmt::Return(Some(var("q")), Default::default()),
+            ],
+        );
+        assert!(recognize_magic_division_in_function(&mut func));
+        let quotient = last_assign_rhs(&func, "q");
+        let PreHirExpr::Binary { op, rhs, .. } = strip_casts(&quotient) else {
+            panic!("expected a division, got {quotient:?}");
+        };
+        assert_eq!(*op, PreHirBinaryOp::Div);
+        assert_eq!(**rhs, konst(5, s32));
     }
 
     /// `t = (u128)x * M; t = t >> 64; t = (u64)t >> k` for a 64-bit dividend.

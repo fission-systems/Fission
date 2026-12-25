@@ -61,6 +61,18 @@ The same operands lose their signedness after the creators have stated it:
 - The printer spelled a 64-bit constant as unsigned under a signed 128-bit cast,
   which zero-extends where the tree sign-extends.
 
+A stated view is also a node that other passes see, and two of them read it
+wrongly:
+
+- `integer_viewed_memory` takes a same-width cast for a possible conversion from
+  floating point, so `(ulonglong)*p / 4` stopped counting as an integer read and
+  `p` could become a `double *`. Under `/`, `%`, `>>` and `&`, an unsigned cast
+  of a value already typed as an integer of that width is a view. A load that
+  only float operations consume is typed `Float`, so it stays a conversion.
+- The constant-division recovery bounds the expression it resolves at 64 nodes.
+  The views pushed one probe past the bound, and the unrecovered form printed a
+  zero-extended quotient. Views do not count against the bound.
+
 ## 3. Generality / Invariant Proof
 
 Generalized rule:
