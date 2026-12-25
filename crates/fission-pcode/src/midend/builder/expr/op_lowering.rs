@@ -247,6 +247,8 @@ impl<'a> PreviewBuilder<'a> {
                             offset: global.byte_offset,
                         }
                     })
+                } else if let Some(value) = self.relocated_symbol_read(op, load_ty.clone()) {
+                    Ok(value)
                 } else if let Some(addr) = self.resolve_global_address(&op.inputs[1], 16)
                     && let Some(value) = self.read_readonly_scalar_from_binary(addr, out.size)
                 {

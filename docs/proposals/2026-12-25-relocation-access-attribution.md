@@ -67,7 +67,18 @@ operand. It may name a p-code Load or Store only if
 ```
 
 (a) uses the next p-code instruction address as the extent, bounded by the
-longest instruction a relocation can lie inside. (c) is a separate commit.
+longest instruction a relocation can lie inside. (c) is a separate commit: the
+location is the symbol when the accessed address lies in it and is neither an
+import slot nor code.
+
+Two further conditions keep a name from changing what the code does:
+
+- A thread or segment relative access is named only when the symbol is a global
+  symbol. A TLS symbol is not one, and presentation deletes a store to a name it
+  does not declare.
+- A symbol without a size (an undefined one) covers an offset only while the
+  address stays outside every mapped section, so a GOT slot is not read as part
+  of it.
 
 ISA-agnostic check (ADR 0009):
 
@@ -109,6 +120,9 @@ Comparable coverage:
   accesses through a register-based link-time base (i386 GOT in `ebx`, MIPS and
   RISC-V `gp`, PowerPC `r2`/`r13`), which need a relocation kind from the
   loader.
+- Not covered: TLS variables print as thread-pointer offsets. Naming them needs
+  the loader to carry `STT_TLS` symbols as storage, and in a relocatable object
+  the unapplied TPOFF field leaves the offset at 0.
 
 ## 5. Validation Matrix
 

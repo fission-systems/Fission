@@ -13,6 +13,22 @@ struct LinkTimeAddress {
     value: u64,
 }
 
+/// What the relocation inside a memory instruction says about its access.
+struct RelocatedAccess {
+    name: String,
+    /// Where in the symbol the access reads or writes, when it accesses the
+    /// symbol itself; `None` when it goes through a slot holding the symbol's
+    /// address (a GOT or literal-pool entry).
+    place: Option<SymbolPlace>,
+}
+
+/// A byte offset into a symbol, and the symbol's size when it has one.
+#[derive(Debug, Clone, Copy)]
+struct SymbolPlace {
+    offset: i64,
+    size: Option<u64>,
+}
+
 impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend) fn nir_type_byte_size(&self, ty: &NirType) -> Option<u64> {
         match ty {
@@ -52,30 +68,42 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// The symbol `name` accessed at `place`: the object itself when the
+    /// access covers it, else a typed dereference of its address.
+    fn symbol_lvalue(&self, name: String, place: SymbolPlace, ty: NirType) -> PreHirLValue {
+        if place.offset == 0 {
+            return self.global_lvalue_at_zero_offset(name, place.size, ty);
+        }
+        PreHirLValue::Deref {
+            ptr: Box::new(PreHirExpr::PtrOffset {
+                base: Box::new(PreHirExpr::AddressOfGlobal(name)),
+                offset: place.offset,
+            }),
+            ty,
+        }
+    }
+
     pub(in crate::midend::builder) fn try_global_memory_lvalue(
         &self,
         op: &PcodeOp,
         ptr: &Varnode,
         ty: NirType,
     ) -> Option<PreHirLValue> {
-        if let Some(name) = self.relocation_for_access(op, ptr, self.current_lowering_site) {
+        if let Some(access) = self.relocation_for_access(op, ptr, self.current_lowering_site) {
+            if let Some(place) = access.place {
+                return Some(self.symbol_lvalue(access.name, place, ty));
+            }
             let global_size = self
                 .resolve_global_address(ptr, 16)
                 .and_then(|addr| self.options.global_sizes.get(&addr).copied());
-            return Some(self.global_lvalue_at_zero_offset(name, global_size, ty));
+            return Some(self.global_lvalue_at_zero_offset(access.name, global_size, ty));
         }
         if let Some(global) = self.resolve_relocated_pointer(ptr, 16) {
-            return Some(if global.byte_offset == 0 {
-                self.global_lvalue_at_zero_offset(global.name, global.global_size, ty)
-            } else {
-                PreHirLValue::Deref {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
-                        offset: global.byte_offset,
-                    }),
-                    ty,
-                }
-            });
+            let place = SymbolPlace {
+                offset: global.byte_offset,
+                size: global.global_size,
+            };
+            return Some(self.symbol_lvalue(global.name, place, ty));
         }
         let addr = self.resolve_global_address(ptr, 16)?;
         let global_size = self.options.global_sizes.get(&addr).copied();
@@ -84,6 +112,22 @@ impl<'a> PreviewBuilder<'a> {
             .get(&addr)
             .cloned()
             .map(|name| self.global_lvalue_at_zero_offset(name, global_size, ty))
+    }
+
+    /// What a `Load` that reads a relocated symbol itself yields: the value at
+    /// that place in it (`return ext_g;`), not the symbol's address.
+    pub(in crate::midend::builder) fn relocated_symbol_read(
+        &self,
+        op: &PcodeOp,
+        ty: NirType,
+    ) -> Option<PreHirExpr> {
+        let access =
+            self.relocation_for_access(op, op.inputs.get(1)?, self.current_lowering_site)?;
+        match self.symbol_lvalue(access.name, access.place?, ty) {
+            PreHirLValue::Var(name) => Some(PreHirExpr::Var(name)),
+            PreHirLValue::Deref { ptr, ty } => Some(PreHirExpr::Load { ptr, ty }),
+            PreHirLValue::Index { .. } | PreHirLValue::FieldAccess { .. } => None,
+        }
     }
 
     /// The symbol a relocation names as the location the `Load` or `Store`
@@ -101,16 +145,25 @@ impl<'a> PreviewBuilder<'a> {
         op: &PcodeOp,
         ptr: &Varnode,
         use_site: Option<LoweringSite>,
-    ) -> Option<String> {
+    ) -> Option<RelocatedAccess> {
         let name = sanitize_c_identifier(self.relocation_in_instruction(op.address)?);
         let address = self.link_time_address(ptr, 16, use_site)?;
-        // A TLS symbol is not in the symbol table presentation declares
-        // storage from, so a store to its name would be dropped as a write to
-        // an unread local. Keep the address instead.
-        if address.thread_relative && self.global_name_addresses(&name).is_empty() {
-            return None;
+        let mut place = self.place_in_symbol(&name, address.value);
+        if address.thread_relative {
+            // A TLS symbol is not in the symbol table presentation declares
+            // storage from, so a store to its name would be dropped as a
+            // write to an unread local. Keep the address instead.
+            if self.global_name_addresses(&name).is_empty() {
+                return None;
+            }
+            // A slot is never addressed from a thread or segment base. The
+            // offset of an unapplied relocation is not in the bytes.
+            place = place.or(Some(SymbolPlace {
+                offset: 0,
+                size: None,
+            }));
         }
-        Some(name)
+        Some(RelocatedAccess { name, place })
     }
 
     /// The addresses of the global symbols spelled `name`.
@@ -120,6 +173,53 @@ impl<'a> PreviewBuilder<'a> {
                 fission_midend_core::ir::GlobalNameIndex::of(&self.options.global_names)
             })
             .addresses(name)
+    }
+
+    /// Where `address` lies in the symbol `name`, when that location is part
+    /// of the symbol. An import slot is named after the symbol but holds its
+    /// address. Code is never read or written as data, so an address in an
+    /// executable section is a slot or an unrelocated `adrp` page, not the
+    /// symbol.
+    fn place_in_symbol(&self, name: &str, address: u64) -> Option<SymbolPlace> {
+        let is_slot_or_code = self.binary.is_some_and(|binary| {
+            let binary = binary.inner();
+            binary.iat_symbols.contains_key(&address)
+                || binary.sections.iter().any(|section| {
+                    section.is_executable
+                        && address
+                            .checked_sub(section.virtual_address)
+                            .is_some_and(|offset| offset < section.virtual_size)
+                })
+        });
+        if is_slot_or_code {
+            return None;
+        }
+        let starts = self.global_name_addresses(name);
+        let &start = starts[..starts.partition_point(|&start| start <= address)].last()?;
+        let offset = address - start;
+        let size = self
+            .options
+            .global_sizes
+            .get(&start)
+            .copied()
+            .filter(|&size| size > 0);
+        // A defined symbol must contain the address. An undefined one lives
+        // outside every mapped section and has no size, so any offset from it
+        // that stays outside them is its own.
+        let inside = offset == 0
+            || match size {
+                Some(size) => offset < size,
+                None => {
+                    !self.options.is_mapped_global(start) && !self.options.is_mapped_global(address)
+                }
+            };
+        if !inside {
+            return None;
+        }
+        Some(SymbolPlace {
+            offset: i64::try_from(offset).ok()?,
+            size,
+        })
     }
 
     /// The first named relocation inside the instruction at `address`.
@@ -337,9 +437,14 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return None;
         }
-        if let Some(name) = self.relocation_for_access(op, &op.inputs[1], use_site) {
+        if let Some(access) = self.relocation_for_access(op, &op.inputs[1], use_site) {
+            // Reading the symbol itself yields its value, not its address
+            // (`relocated_symbol_read`).
+            if access.place.is_some() {
+                return None;
+            }
             return Some(ResolvedGlobalPointer {
-                name,
+                name: access.name,
                 byte_offset: 0,
                 global_size: None,
             });

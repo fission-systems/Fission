@@ -362,3 +362,224 @@ fn a_slot_load_still_yields_the_symbols_address() {
     );
     assert!(rendered.contains("return &ext_g;"), "{rendered}");
 }
+
+/// `load(address)` with the instruction's relocation naming `name`, as an
+/// AArch64 `adrp; ldr` pair does.
+fn relocated_load(options: &mut MlilPreviewOptions, address: i64, name: &str) -> String {
+    relocate(options, BASE + 4, name);
+    let pointer = uniq(0x100, 8);
+    render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(pointer.clone()),
+                vec![cst(address, 8)],
+            ),
+            at(
+                1,
+                BASE + 4,
+                PcodeOpcode::Load,
+                Some(reg(X0, 8)),
+                vec![cst(3, 8), pointer],
+            ),
+            at(2, BASE + 8, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ],
+        options,
+    )
+}
+
+/// A direct access reads the symbol itself: `return ext_g;`, not
+/// `return &ext_g;`.
+#[test]
+fn a_direct_load_yields_the_symbols_value() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    global(&mut options, 0x200000, "ext_g", 8);
+    let rendered = relocated_load(&mut options, 0x200000, "ext_g");
+    assert!(rendered.contains("return ext_g;"), "{rendered}");
+}
+
+/// An access past the symbol's start keeps its offset. An undefined symbol
+/// has no size, and its addend may reach past it.
+#[test]
+fn a_direct_load_keeps_the_offset_into_the_symbol() {
+    for (start, size) in [(0x200000, Some(32)), (0x900000, None)] {
+        let mut options = preview_options_for(CallingConvention::AArch64);
+        options.global_names.insert(start, "ext_s".to_string());
+        if let Some(size) = size {
+            options.global_sizes.insert(start, size);
+        }
+        let rendered = relocated_load(&mut options, start as i64 + 16, "ext_s");
+        assert!(
+            rendered.contains("return *(unsigned long long *)((uint8_t *)(&ext_s) + 16);"),
+            "size {size:?}:\n{rendered}"
+        );
+    }
+}
+
+/// RISC-V adds its `%lo` field as a temporary holding the constant.
+#[test]
+fn a_direct_load_through_a_computed_constant_yields_the_value() {
+    let mut options = preview_options_for(CallingConvention::RiscV64);
+    relocate(&mut options, BASE + 4, "ext_g");
+    global(&mut options, 0x200010, "ext_g", 8);
+    let a0 = reg(0x2050, 8);
+    let a5 = reg(0x2078, 8);
+    let low = uniq(0x100, 8);
+    let pointer = uniq(0x108, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(a5.clone()),
+                vec![cst(0x200000, 8)],
+            ),
+            at(
+                1,
+                BASE + 4,
+                PcodeOpcode::Copy,
+                Some(low.clone()),
+                vec![cst(0x10, 8)],
+            ),
+            at(
+                2,
+                BASE + 4,
+                PcodeOpcode::IntAdd,
+                Some(pointer.clone()),
+                vec![a5, low],
+            ),
+            at(
+                3,
+                BASE + 4,
+                PcodeOpcode::Load,
+                Some(a0),
+                vec![cst(3, 8), pointer],
+            ),
+            at(4, BASE + 8, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("return ext_g;"), "{rendered}");
+}
+
+/// `mov %gs:pcpu,%rax` reads this CPU's value, not its address.
+#[test]
+fn a_segment_relative_load_yields_the_value() {
+    let mut options = sysv_options();
+    relocate(&mut options, BASE + 5, "pcpu");
+    global(&mut options, 0x200000, "pcpu", 8);
+    let pointer = uniq(0x100, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::IntAdd,
+                Some(pointer.clone()),
+                vec![reg(GS_OFFSET, 8), cst(0x40, 8)],
+            ),
+            at(
+                1,
+                BASE,
+                PcodeOpcode::Load,
+                Some(reg(RAX, 8)),
+                vec![cst(3, 8), pointer],
+            ),
+            at(2, BASE + 9, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ],
+        &options,
+    );
+    assert!(rendered.contains("return pcpu;"), "{rendered}");
+}
+
+/// `gp->x = v`: the loaded pointer is `gp`'s value, so the store goes through
+/// it and does not overwrite `gp`.
+#[test]
+fn a_store_through_a_loaded_global_pointer_goes_through_it() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    relocate(&mut options, BASE + 4, "gp");
+    global(&mut options, 0x200000, "gp", 8);
+    let pointer = uniq(0x100, 8);
+    let loaded = reg(0x4040, 8);
+    let rendered = render(
+        vec![
+            at(
+                0,
+                BASE,
+                PcodeOpcode::Copy,
+                Some(pointer.clone()),
+                vec![cst(0x200000, 8)],
+            ),
+            at(
+                1,
+                BASE + 4,
+                PcodeOpcode::Load,
+                Some(loaded.clone()),
+                vec![cst(3, 8), pointer],
+            ),
+            at(
+                2,
+                BASE + 8,
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 8), loaded, reg(X0, 8)],
+            ),
+            at(3, BASE + 12, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ],
+        &options,
+    );
+    assert!(
+        rendered.contains("*(unsigned long long *)(gp) = param_1;"),
+        "{rendered}"
+    );
+}
+
+/// A GOT or import slot is named after its symbol, but it holds the symbol's
+/// address: loading it yields `&ext_g`.
+#[test]
+fn a_load_from_an_import_slot_yields_the_symbols_address() {
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    relocate(&mut options, BASE + 4, "ext_g");
+    global(&mut options, 0x200000, "ext_g", 8);
+    let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        "slot.elf".to_string(),
+        fission_loader::loader::DataBuffer::Heap(vec![]),
+    )
+    .format("ELF64")
+    .is_64bit(true)
+    .add_iat_symbol(0x200000, "ext_g".to_string())
+    .build()
+    .expect("binary");
+    let pointer = uniq(0x100, 8);
+    let ops = vec![
+        at(
+            0,
+            BASE,
+            PcodeOpcode::Copy,
+            Some(pointer.clone()),
+            vec![cst(0x200000, 8)],
+        ),
+        at(
+            1,
+            BASE + 4,
+            PcodeOpcode::Load,
+            Some(reg(X0, 8)),
+            vec![cst(3, 8), pointer],
+        ),
+        at(2, BASE + 8, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+    ];
+    let rendered = render_mlil_preview_with_binary_and_context(
+        &one_block(ops),
+        "probe",
+        BASE,
+        &options,
+        Some(&binary),
+        None,
+        None,
+    )
+    .expect("preview render should succeed");
+    assert!(rendered.contains("return &ext_g;"), "{rendered}");
+}
