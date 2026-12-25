@@ -1572,7 +1572,8 @@ fn x86_64_pushed_argument_below_an_rbp_frame_is_no_local() {
 /// first) takes nothing, and `push rbx; call g; pop rbx` saves the caller's
 /// `rbx` and reads it back. Dropped as staged arguments, the first store
 /// vanished from the output and the second left the `pop` reading a slot
-/// nothing wrote.
+/// nothing wrote. The save is looked for in the body the builder makes, which
+/// is where it was dropped.
 #[test]
 fn x86_64_pushes_a_call_does_not_take_keep_their_stores() {
     let mut options = preview_options_for(CallingConvention::SystemVAmd64);
@@ -1691,15 +1692,16 @@ fn x86_64_pushes_a_call_does_not_take_keep_their_stores() {
     }
     let func = PcodeFunction { blocks };
 
+    let built = crate::midend::build_raw_hir(&func, "caller", 0x1000, &options, None, None)
+        .expect("a body");
+    let built = format!("{:?}", built.body);
+    let is_save = |stmt: &str| stmt.contains("rhs: Var(\"rbx\")") && stmt.contains("local_");
+    assert!(built.split("Assign {").any(is_save), "{built}");
+
+    // Nothing reads the saved value in the end, so the output has no save.
     let code = render_mlil_preview(&func, "caller", 0x1000, &options).expect("preview render");
-    let kept_the_constant = code.contains("4660");
-    let kept_the_save = code
-        .lines()
-        .any(|line| line.trim_start().starts_with("local_") && line.trim_end().ends_with("= rbx;"));
-    assert!(
-        kept_the_constant && kept_the_save,
-        "kept_the_constant={kept_the_constant} kept_the_save={kept_the_save}\n{code}"
-    );
+    assert!(code.contains("4660"), "{code}");
+    assert!(!code.contains("rbx"), "{code}");
 }
 
 /// Ghidra `X86FunctionPurgeAnalyzer` scorecard item, isolated to just the
