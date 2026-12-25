@@ -626,7 +626,11 @@ fn promote_direct_param_register_reads(func: &mut PreHirFunction) -> usize {
     if !renames.is_empty() {
         rename_vars_in_function_refs(func, &renames);
     }
-    promotions += float_bank::promote_float_param_registers(func);
+    // Only a Win64 variadic callee gets a float argument in both registers of
+    // its slot; asked before the renames above removed the register names.
+    let dual_passed = abi == CallingConvention::WindowsX64
+        && (variadic_evidence || func.variadic_fixed_arity.is_some());
+    promotions += float_bank::promote_float_param_registers(func, dual_passed);
     promotions
 }
 

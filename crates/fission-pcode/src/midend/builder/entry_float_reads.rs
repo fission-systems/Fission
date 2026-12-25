@@ -89,6 +89,20 @@ impl<'a> PreviewBuilder<'a> {
         Some(PreHirExpr::Var(name))
     }
 
+    /// The type of `expr` when it is the variable of a float argument's entry
+    /// value, which `expr_type` does not know.
+    pub(super) fn entry_float_value_type(&self, expr: &PreHirExpr) -> Option<NirType> {
+        let PreHirExpr::Var(name) = expr else {
+            return None;
+        };
+        let binding = self.temps.get(name)?;
+        matches!(
+            binding.origin,
+            Some(NirBindingOrigin::EntryFloatRegister { .. })
+        )
+        .then(|| binding.ty.clone())
+    }
+
     fn float_bank_abi(&self) -> fission_midend_core::AbiState {
         fission_midend_core::AbiState::new_with_cspec(
             self.options.calling_convention,
@@ -506,6 +520,44 @@ mod tests {
             )],
         )]);
         assert!(read_at(&pcode, &options, (0, 0)).is_none());
+    }
+
+    /// A store writes the register's bytes, so its type follows the argument.
+    /// Typed by its size alone, a pointer another access made an integer's
+    /// converted the value (`((ulonglong *)d)[i] = x`).
+    #[test]
+    fn a_stored_argument_gives_the_store_its_type() {
+        for calling_convention in [
+            CallingConvention::WindowsX64,
+            CallingConvention::SystemVAmd64,
+        ] {
+            let options = options(calling_convention);
+            let xmm0 = options.cspec_float_param_offsets.clone().expect("a bank")[0];
+            let value = varnode(UNIQUE_SPACE_ID, 0x200, 8);
+            let pcode = function(vec![(
+                vec![],
+                vec![
+                    op(PcodeOpcode::Copy, Some(value.clone()), vec![reg(xmm0, 8)]),
+                    op(
+                        PcodeOpcode::Store,
+                        None,
+                        vec![Varnode::constant(3, 4), reg(0x08, 8), value],
+                    ),
+                ],
+            )]);
+            let mut builder = PreviewBuilder::new(&pcode, &options, None);
+            let statements = builder
+                .lower_block_stmts(&pcode.blocks[0])
+                .expect("lowering");
+            let stored = statements.iter().find_map(|statement| match statement {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Deref { ty, .. },
+                    ..
+                } => Some(ty.clone()),
+                _ => None,
+            });
+            assert_eq!(stored, Some(NirType::Float { bits: 64 }), "{statements:?}");
+        }
     }
 
     fn negation(offset: u64, size: u32) -> PcodeFunction {

@@ -14,9 +14,11 @@
 //!
 //! Where the two share their slots (Win64, MIPS64), the position is the slot,
 //! and a formal is numbered as the integer register of the same slot would be.
-//! A variadic callee finds a floating-point argument in both registers of its
-//! slot; the integer side's formal then stays, and the float read is a view of
-//! its storage.
+//! An argument arrives in one register of its slot, except that a Win64
+//! variadic callee finds a floating-point one in both. Only there does the
+//! integer side's formal hold the float argument too, and the float read is a
+//! view of its storage; elsewhere that formal is another argument (or none at
+//! all), and the float read stays unrecovered.
 //!
 //! A floating-point read is the parameter itself and takes its name. A read
 //! of the bits, or at another width, sees the parameter's storage: C would
@@ -54,8 +56,9 @@ struct BankFormal {
 }
 
 /// Give every entry value of a float argument register its formal. Returns how
-/// many formals and views were made.
-pub(super) fn promote_float_param_registers(func: &mut PreHirFunction) -> usize {
+/// many formals and views were made. `dual_passed` says the callee gets a
+/// floating-point argument in the integer register of its slot too.
+pub(super) fn promote_float_param_registers(func: &mut PreHirFunction, dual_passed: bool) -> usize {
     if func.float_param_offsets.is_empty() {
         return 0;
     }
@@ -70,7 +73,7 @@ pub(super) fn promote_float_param_registers(func: &mut PreHirFunction) -> usize 
     });
 
     let (formals, mut promotions) = if func.float_shares_int_slots {
-        shared_slot_formals(func, &reads)
+        shared_slot_formals(func, &reads, dual_passed)
     } else {
         independent_bank_formals(func, &abi, &reads)
     };
@@ -159,10 +162,14 @@ fn independent_bank_formals(
     (formals, promotions)
 }
 
-/// Formals of shared slots: the position is the slot. A slot the integer side
-/// already holds keeps its formal; otherwise the float read is the formal, as
-/// wide as the widest read of it.
-fn shared_slot_formals(func: &mut PreHirFunction, reads: &[EntryRead]) -> (Vec<BankFormal>, usize) {
+/// Formals of shared slots: the position is the slot. A slot without a formal
+/// gets a float one, as wide as the widest read of it. A float formal it
+/// already has is the argument; an integer one is it only when `dual_passed`.
+fn shared_slot_formals(
+    func: &mut PreHirFunction,
+    reads: &[EntryRead],
+    dual_passed: bool,
+) -> (Vec<BankFormal>, usize) {
     let pointer_bits = abi_pointer_size(func.is_64bit, func.calling_convention) * 8;
     let mut formals: Vec<BankFormal> = Vec::new();
     let mut promotions = 0usize;
@@ -175,9 +182,10 @@ fn shared_slot_formals(func: &mut PreHirFunction, reads: &[EntryRead]) -> (Vec<B
         let held = func.params.iter().find(|binding| binding.name == param);
         let (bits, is_float) = match held.map(|binding| &binding.ty) {
             Some(NirType::Float { bits }) => (*bits, true),
-            Some(NirType::Int { bits, .. }) => (*bits, false),
-            Some(NirType::Ptr(_) | NirType::Unknown) => (pointer_bits, false),
-            // What storage another type has is not known here.
+            Some(NirType::Int { bits, .. }) if dual_passed => (*bits, false),
+            Some(NirType::Ptr(_) | NirType::Unknown) if dual_passed => (pointer_bits, false),
+            // Another register's argument, or a type whose storage is not
+            // known here.
             Some(_) => continue,
             None => {
                 if func
@@ -716,13 +724,14 @@ mod tests {
         );
     }
 
-    /// A variadic callee finds a floating-point argument in both registers of
-    /// its slot. Where the integer side holds the slot, the float read is a
-    /// view of that formal, not a conversion of its value.
+    /// A Win64 variadic callee finds a floating-point argument in both
+    /// registers of its slot. Where the integer side holds the slot, the float
+    /// read is a view of that formal, not a conversion of its value.
     #[test]
     fn a_shared_slot_the_integer_side_holds_is_read_as_storage() {
         let mut func = win64_function(vec![entry_float("in_xmm0_qa", 0, 64)]);
         func.params.push(integer_param(0, ULONG));
+        func.variadic_fixed_arity = Some(1);
 
         assert!(apply_entry_param_promotion_pass(&mut func));
 
@@ -734,6 +743,25 @@ mod tests {
         assert_eq!(stored_name(&func.body[1]), "low1");
     }
 
+    /// Anywhere else an argument is in one register of its slot, so an integer
+    /// formal there is another argument's bits (or not an argument at all).
+    #[test]
+    fn a_shared_slot_the_integer_side_holds_is_no_view_without_dual_passing() {
+        let win64 = win64_function(vec![entry_float("in_xmm0_qa", 0, 64)]);
+        // MIPS64 passes a variadic callee's named arguments in one register.
+        let mut mips64 = mips64_function(vec![entry_float("in_f12", 0, 64)]);
+        mips64.variadic_fixed_arity = Some(1);
+        for mut func in [win64, mips64] {
+            func.params.push(integer_param(0, ULONG));
+            let name = func.locals[0].name.clone();
+
+            apply_entry_param_promotion_pass(&mut func);
+
+            assert_eq!(signature(&func), [("param_1", ULONG)]);
+            assert_eq!(stored_name(&func.body[0]), name);
+        }
+    }
+
     /// A formal narrower than the read does not hold the value.
     #[test]
     fn a_read_wider_than_the_slots_formal_stays_unrecovered() {
@@ -743,6 +771,7 @@ mod tests {
         };
         let mut func = win64_function(vec![entry_float("in_xmm0_qa", 0, 64)]);
         func.params.push(integer_param(0, int32.clone()));
+        func.variadic_fixed_arity = Some(1);
 
         apply_entry_param_promotion_pass(&mut func);
 
