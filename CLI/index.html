@@ -3155,6 +3155,13 @@ with <code>function_not_found</code> under <code>--contract v1</code>.</p>
 has fails with <code>function_not_found</code>; a name that stands for several addresses
 fails with <code>function_ambiguous</code> and lists them, and you pass one with <code>--addr</code>.
 Stripped binaries have no names to select by; use <code>list</code> and <code>--addr</code>.</p>
+<p>A function that only partly lifts (an instruction does not decode or has no
+p-code semantics, or a decode limit ran out) still prints what was lifted, and
+says so everywhere: a <code>WARNING: incomplete function</code> comment heads the code, a
+warning goes to stderr, the <code>--json</code> row carries <code>incomplete_lift</code> (<code>cause</code>,
+<code>address</code> when one instruction is to blame, <code>message</code>), and <code>--contract v1</code>
+adds a <code>lift_incomplete</code> warning, which <code>--fail-on-partial</code> turns into
+<code>partial_failure</code>. <code>verify</code> reports no tier of such a function as equivalent.</p>
 <p>Common variants:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--ghidra-compat
 </span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--json
@@ -5479,7 +5486,7 @@ Lines protocol, <code>schema</code> and plain <code>skill</code> return their ow
 <tr>
 <td>4</td>
 <td>partial</td>
-<td>Some batch items failed and <code>--fail-on-partial</code> was given.</td>
+<td>Some batch items failed, or a function was only partly lifted, and <code>--fail-on-partial</code> was given.</td>
 </tr>
 <tr>
 <td>5</td>
