@@ -12,6 +12,7 @@ use fission_sleigh::runtime::DecodedFlowKind;
 
 use super::super::targets::is_memory_varnode;
 use super::code::Code;
+use super::running::{Lifted, runs};
 use super::{Callees, Walk, WalkContext, Walker};
 
 /// Most instructions of a path to a dispatch that are looked at.
@@ -21,9 +22,7 @@ const PATH_LIMIT: usize = 64;
 /// cannot be read. The walk is then as open with the function's dispatches
 /// resolved as it is without.
 ///
-/// `false` says nothing. A path is taken to be one that runs: a branch on a
-/// constant, which the resolver sees through, is not looked for. `max_bytes`
-/// bounds the function.
+/// `false` says nothing. `max_bytes` bounds the function.
 pub(in super::super) fn has_unreadable_dispatch(
     cx: &WalkContext<'_>,
     entry: u64,
@@ -37,9 +36,10 @@ pub(in super::super) fn has_unreadable_dispatch(
         return false;
     }
     let code = Code::of(&walker, max_bytes, &no_tables);
-    walk.awaited_jumps
-        .iter()
-        .any(|&jump| Path::to(&walker, &code, jump).adds_unknown_base())
+    walk.awaited_jumps.iter().any(|&jump| {
+        let mut path = Path::to(&walker, &code, jump);
+        path.adds_unknown_base() && path.runs()
+    })
 }
 
 /// What a value rests on.
@@ -73,6 +73,19 @@ impl<'a> Path<'a> {
             addresses,
             lifted: Vec::new(),
         }
+    }
+
+    /// Whether the resolver takes the path to be one that runs. It rules none
+    /// out where it has no facts.
+    fn runs(&self) -> bool {
+        if self.code.repeats_an_instruction {
+            return true;
+        }
+        let mut addresses = self.addresses.clone();
+        if let Some(first) = addresses.pop() {
+            addresses.extend(self.code.way_to(first, |_, _| false));
+        }
+        runs(&mut Lifted::new(self.walker), self.code, &addresses)
     }
 
     /// The ops of the path's `index`th instruction from the jump back.
