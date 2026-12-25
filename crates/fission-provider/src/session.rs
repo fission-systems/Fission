@@ -310,6 +310,11 @@ impl Session {
         Ok(())
     }
 
+    /// The provider's id, as its manifest names it.
+    pub fn id(&self) -> &str {
+        &self.provider
+    }
+
     /// The namespace as `hello` described it.
     pub fn namespace(&self, name: &str, version: u32) -> Option<&NamespaceInfo> {
         fission_plugin_protocol::find_namespace(&self.namespaces, name, version)

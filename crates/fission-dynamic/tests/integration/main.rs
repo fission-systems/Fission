@@ -21,6 +21,7 @@ mod event_bus;
 mod forensic_memory_evidence;
 mod gdb_remote;
 mod live_acquisition_epochs;
+mod provider_transcripts;
 mod windows_pe_session;
 
 #[test]

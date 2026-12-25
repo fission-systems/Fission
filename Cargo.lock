@@ -730,6 +730,8 @@ dependencies = [
  "fission-emulator",
  "fission-evidence",
  "fission-loader",
+ "fission-plugin-protocol",
+ "fission-provider",
  "fission-sleigh",
  "fission-ttd",
  "rkyv",

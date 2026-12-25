@@ -222,6 +222,7 @@ fn provenance_records_the_digest_and_whether_it_was_pinned() {
     let unpinned = stub("ok");
     let digest = unpinned.manifest.verify_executable().expect("digest");
     let session = Session::start(&unpinned.manifest, &unpinned.options).expect("start");
+    assert_eq!(session.id(), "stub");
     let provenance = serde_json::to_value(session.provenance()).expect("serialize");
     assert_eq!(
         provenance,

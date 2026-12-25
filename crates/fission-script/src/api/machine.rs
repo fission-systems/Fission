@@ -656,6 +656,9 @@ fn event_map(event: &DebugEvent) -> Map {
         DebugEvent::SingleStep { .. } => {
             set("event", Dynamic::from("single_step".to_string()));
         }
+        DebugEvent::Interrupted { .. } => {
+            set("event", Dynamic::from("interrupted".to_string()));
+        }
         DebugEvent::OutputString { message } => {
             set("event", Dynamic::from("output".to_string()));
             set("message", Dynamic::from(message.clone()));

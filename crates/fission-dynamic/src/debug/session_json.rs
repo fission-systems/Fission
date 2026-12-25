@@ -81,6 +81,9 @@ pub fn event_json(event: &DebugEvent) -> Value {
             "address": format!("0x{address:x}"),
             "first_chance": first_chance,
         }),
+        DebugEvent::Interrupted { thread_id } => json!({
+            "event": "interrupted", "thread_id": thread_id,
+        }),
         DebugEvent::OutputString { message } => json!({
             "event": "output", "message": message,
         }),

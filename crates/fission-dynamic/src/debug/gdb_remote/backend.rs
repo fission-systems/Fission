@@ -561,7 +561,7 @@ impl GdbRemoteBackend {
                         DebugEvent::Exception {
                             code: u32::from(signal),
                             address: pc,
-                            first_chance: true,
+                            first_chance: Some(true),
                         },
                     )
                 } else {
@@ -571,7 +571,7 @@ impl GdbRemoteBackend {
                         DebugEvent::Exception {
                             code: u32::from(signal),
                             address: pc,
-                            first_chance: true,
+                            first_chance: Some(true),
                         },
                     )
                 };
