@@ -1,8 +1,8 @@
 # ADR 0038: One structurer: the FCS architecture
 
 **Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
-removal conditions and decision 5); decisions 1 to 5, steps P3 to P5 and the
-removal conditions amended 2026-12-25  
+removal conditions and decision 5); decisions 1 to 5, steps P1 (its PHI half)
+and P3 to P5 and the removal conditions amended 2026-12-25  
 **Last verified:** 2026-12-24, against the change that lands the structurer
 behind `FISSION_FCS` on its own (see "What has landed" below)  
 **Related:** [ADR 0006](0006-decompiler-quality-change-gate.md),
@@ -290,11 +290,14 @@ design is not implemented yet. A "design step" is a row of its delivery table
 - **Copies (decisions 1 and 5).** Only a `return` with an empty body and no call
   may be copied, and such a block need not be placed on its own if every edge
   into it prints the `return`. A tail jump is printed once and other edges
-  `goto` it; no other shared tail is copied, which settles the choice decision 5
-  left to Plan's cost.
+  `goto` it, and no other shared tail is copied. This answers, for now, the
+  choice decision 5 left to Plan's cost: the `for` loops the rule gives up are
+  counted at design step 10, and the rule is revisited then (design section 11).
 - **Decision 2.** There is no Partition stage: the stages are View, Plan, Emit
   and Check. The planner handles loops itself (design section 2.3), and the
-  composition of region candidates in decision 2's text was the chart's.
+  composition of region candidates in decision 2's text was the chart's. The
+  View does choose part of the shape, with the `switch` and `&&`/`||` folds
+  (design section 2.5), so "choose a shape" is no longer outside it.
 - **Decision 3.** One planner plans every region in one pass over the dominator
   tree. The exhaustive search leaves production at every size and stays as a
   test reference for up to 7 blocks (owner, 2026-12-25). Evidence: 135 gotos for
@@ -306,19 +309,24 @@ design is not implemented yet. A "design step" is a row of its delivery table
   function the View refuses (design section 2.7) also gets it, with a counted
   reason: only the planner never declines.
 - **Roadmap.** P3 is design steps 2 to 7. P4 (hierarchical search, sparse
-  chart) is dropped. P5 is design steps 8 to 10. FCS chooses `while` and `do`,
-  and the checker checks them; `for` stays in normalize. Builder and normalize
-  fixes in design steps 1, 6b and 10 do change default output, each in its own
-  pull request.
-- **P1, and what has landed.** P1's PHI half is design step 1
-  (`split_joins.rs`) plus whatever the loop experiment names (design section 8).
-  After that, #2689 is closed and its other repairs are not carried over. #2842
-  is taken apart into that section's pull requests and closed too.
+  chart) is dropped. P5 is design steps 8 to 10, and its whole-M1 condition no
+  longer applies. FCS chooses `while` and `do`, and the checker checks them;
+  `for` stays in normalize. Builder and normalize fixes in design steps 1, 6b
+  and 10 do change default output, each in its own pull request.
+- **P1, and what has landed.** P1's PHI half is design step 1 (`split_joins.rs`
+  and the other three repairs that step lands) plus what the loop experiment
+  names (design section 8). After that, #2689 is closed and its repairs in
+  neither are not carried over. #2842 is taken apart into that section's pull
+  requests and closed too.
+- **Default.** FCS becomes the default (design step 11) on all of design section
+  9, including `verify` with checked runs, and the owner's decision.
 - **Removal conditions.** M1 is retired, and these rows are replaced:
   - "Semantic regressions": the stop rule of design section 8, on `verify` with
     checked runs.
   - "FreshBench distance" and "Copied code and gotos": the count gate
-    re-measured at step 6c (design section 9); the other counts are reference.
+    re-measured at step 6c (design section 9), which asks at most #2842's gotos
+    and at least its `switch`es on functions both give a body. The counts
+    against default output are reference.
   - "Structuring time": less structuring CPU in total and on each of the 27
     binaries timed in design section 9.
   - "Runaway search": no longer applies; the measures of design section 9 hold
@@ -326,8 +334,9 @@ design is not implemented yet. A "design step" is a row of its delivery table
 
   A quality claim or a release still waits for a frozen M2 corpus.
 - **What this engine does not decide.** Choices of structure that affect
-  readability are made in the planner (design section 1); no later layer picks
-  among forms that FCS offers with a cost.
+  readability are made in the View (the `switch` and `&&`/`||` folds) and the
+  planner; no later layer picks among forms offered with a cost.
 - **Consequences.** The result is not the best within each region either, since
-  the planner searches nothing. P4's repeated comparison no longer applies;
-  design step 4 compares the planner with the exhaustive search.
+  the planner does not search over whole plans. P4's repeated comparison no
+  longer applies; design step 4 compares the planner with the exhaustive search.
+  The point about pieces with several exits no longer applies either.
