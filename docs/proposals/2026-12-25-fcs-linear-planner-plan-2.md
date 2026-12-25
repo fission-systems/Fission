@@ -425,7 +425,11 @@ Throwaway trees only; the result is a report outside the repository and a list o
 | M is not; some A-x is | required too (design section 8), and also check that the pair it hides behind is |
 | M is, and A is as well | no known repair helps. VERIFY the seed arm: `diverged` there is a new host defect, fixed as a K PR; otherwise it is a fault in FCS, fixed on its lane's branch, and M and A run again |
 
-  A repair that `carriers` or `stale` builds on is required with it (table in Task 2). `saves` is required already (OmaQ `0x40ff3b`): check that switching it off shows that, which is the experiment's own positive control. **If it does not, the experiment is broken; fix it before using any result.**
+  A repair that `carriers` or `stale` builds on is required with it (table in Task 2). `saves` is required already.
+
+  The experiment has two positive controls. **If either does not fire, the experiment is broken; fix it before using any result.**
+  - *Unset reads:* OmaQ `0x40ff3b`, arm A against A-`saves`. The verdict stays `equivalent`, because nothing uses the values read, so check `undefined_reads`: it gains `every_path` entries. A new `every_path` read means that the repair is required, whatever the verdict.
+  - *Verdicts:* iotkit `0x17c20` and `0x19930`, arm A against A-`stale`: `equivalent` (32 of 32 runs) becomes `diverged` (12 of 12).
 - [ ] **Step 4: Report** the required list, each with its functions, verdicts and checked runs; the newly `diverged` functions with their cause; the number of functions that `verify` could not judge. A repair not on the list is not carried over (owner decision 5 of the design).
 
 ---

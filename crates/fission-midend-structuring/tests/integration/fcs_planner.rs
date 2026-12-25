@@ -406,6 +406,28 @@ fn loops_in_a_row_that_share_an_exit() {
     assert_looped(terms, &[], &want);
 }
 
+/// A `do` with eight early `return`s, each reached from `ways` tests, and then
+/// another loop. Not all of these can be tried as the follow, but the loop is.
+#[test]
+fn many_early_returns_do_not_hide_the_next_loop() {
+    for ways in [1, 2] {
+        let last = 8 * ways + 1;
+        let (next, end) = (last + 1, last + 2);
+        let test = |b: usize| Cond(b + 1, end + 1 + (b - 1) / ways);
+        let mut terms = vec![Br(1)];
+        terms.extend((1..last).map(test));
+        terms.extend([Cond(1, next), Cond(next, end), Ret]);
+        terms.extend((0..8).map(|_| Ret));
+        let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
+        let (region, stmts) = planned(&cfg, cfg.n(), 64);
+        assert_eq!(strangers(&cfg, &region, &[]), 0, "{}", shape(&stmts));
+        // Two tests that share a `return` fall out of their `if`s to it.
+        assert!(gotos(&cfg, &region).is_empty());
+        let after = format!(" do({next}) while {next} {end} return");
+        assert!(shape(&stmts).ends_with(&after), "{}", shape(&stmts));
+    }
+}
+
 /// Block 1 begins a loop that holds the loops of 2 and 4 and ends with the test 6,
 /// behind which 7 returns. `last` is where the loop of 4 is left for.
 fn loops_before_a_last_test(last: usize, named: usize) -> String {

@@ -15,7 +15,9 @@
 //! A loop in a tail is no part of the loop in front of it, and a reader would
 //! take it for one if it stood inside. So the follow is chosen to keep the fewest
 //! such loops first, and the fewest `goto`s second: loops in a row that share an
-//! exit stand in a row, and each jumps to the exit.
+//! exit stand in a row, and each jumps to the exit. That holds among the follows
+//! tried, the tails that hold loops before others, and a loop has one follow: of
+//! two tails that hold a loop and do not lead to one another, one stays inside.
 //!
 //! Only the loops around `h` take something out of its text, so all of one level are
 //! decided in one walk up the dominator tree. There are at most [`super::MAX_DEPTH`]
@@ -362,7 +364,8 @@ impl<'a> Walk<'a> {
             .collect();
         tried.sort_unstable_by_key(|&t| {
             let b = tails.blocks[t];
-            (Reverse(self.graph.ways[b]), rank[b])
+            let loops = self.summaries[b].loops;
+            (Reverse(loops), Reverse(self.graph.ways[b]), rank[b])
         });
         tried.truncate(TRIED_TAILS);
         options.extend(tried.into_iter().filter_map(|t| tails.behind(t, text)));
