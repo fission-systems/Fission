@@ -175,8 +175,9 @@ single-threaded stubs.
 | This change | 91 of 96 |
 
 The 81 includes one accidental pass (`clflush_sum` at gcc -O1 prints a third
-parameter whose register happens to hold the sum). Every instance this change
-prints wrong is also wrong on `e3b5641da`. Keeping the barrier gives up four
+parameter whose register happens to hold the sum). Among these 24 loops, every
+instance this change prints wrong is also wrong on `e3b5641da`. That does not
+hold for loops that use only part of a result (see "Partial-register loops"). Keeping the barrier gives up four
 instances that admission printed correctly: a nested `ldxr`/`stxr` loop that
 loses its sum (AArch64 gcc -O1), and three unrolled x86-64 clang -O2 loops that
 read an uninitialised remainder index or counter. Those are defects of the
@@ -199,8 +200,40 @@ Where the loop probes still print differently from `e3b5641da`:
   halves), so the weakness is in emission and is not fixed here. Keeping Value
   operations off the path as well would bring back the -O2 crash.
 
+### Partial-register loops
+
+Admitting Value operations into emission let loops that use only part of a
+result reach a defect of emission: the read of the low part cuts the register
+in two lanes, the upper lane's entry value is only carried, and the lane was
+refused because nothing consumes it. The whole register then went to the legacy
+path, which read an unassigned local. Call-free code had the same defect
+(`c = c * 33 ^ a[i]; return (uint16_t)c;`). A lane inside the low 32 bits is
+now admitted whether or not it is consumed.
+
+Emitting more functions also reached a type defect: a byte pointer with `+`
+already written on it was retyped to `int *` by a later four-byte access, and
+the same text then reached four times as far. TypeFlow now keeps the one-byte
+element.
+
+Measured against `fcd4666c1` with the same method as above, on 2064 instances
+(x86-64 and AArch64, gcc and clang, -O1, -O2 and -Os, plus -O3 for the last
+row):
+
+| Loop set | Instances | `fcd4666c1` | With this change |
+|---|---|---|---|
+| 70 `crc32` loop shapes | 840 | 555 | 758 |
+| The same with plain arithmetic | 840 | 616 | 705 |
+| 12 `clflush`/barrier accumulators | 192 | 93 | 130 |
+| The same without the operation | 192 | 143 | 147 |
+
+No instance that behaves like its source on `fcd4666c1` stops doing so.
+
 Still wrong, by design or outside this change:
 
+- A pointer walk whose end pointer prints as `int *` subtracts a byte count
+  from it (`v3 -= v2`). `fcd4666c1` prints this for the walk without any user
+  operation; a `clflush` accumulator now reaches it because its sum is no
+  longer lost.
 - AArch64 `ret_umin` (C) stays `void`, and `uqsub` keeps the assembly probe
   `void`: `NEON_umin` (the D form leaves the upper half unmodelled) and
   `NEON_uqsub` (sets `FPSR.QC`) are in neither class.
