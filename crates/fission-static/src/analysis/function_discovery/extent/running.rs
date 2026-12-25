@@ -6,6 +6,8 @@
 //! there that it does not rule out, so along one such path nothing it knows is
 //! missed: what that path leaves unknown, the resolver does not know either.
 
+use std::collections::BTreeSet;
+
 use fission_pcode_ir::pcode::optimizer::passes::{
     ByteOrder, ConditionalConstConfig, ConditionalConstantAnalysis,
 };
@@ -13,10 +15,11 @@ use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Var
 use fission_sleigh::runtime::DecodedFlowKind;
 use rustc_hash::FxHashMap;
 
+use super::super::targets::is_memory_varnode;
 use super::Walker;
 use super::code::Code;
 
-/// The ops of the instructions looked at.
+/// The instructions looked at, each lifted once.
 pub(super) struct Lifted<'a> {
     walker: &'a Walker<'a>,
     ops: FxHashMap<u64, Option<Vec<PcodeOp>>>,
@@ -36,45 +39,89 @@ impl<'a> Lifted<'a> {
             .or_insert_with(|| self.walker.lift(address))
             .as_deref()
     }
-}
 
-/// The ops of a stretch of a path.
-struct Ops(PcodeFunction);
-
-impl Ops {
-    fn new() -> Self {
-        Self(PcodeFunction {
+    /// The value `vn` has after the instructions at `path`, in the order they
+    /// run, where nothing is known before the first. `Err` when one of them does
+    /// not lift.
+    ///
+    /// They are read from the last back, and only as far as something `vn` rests
+    /// on is not explained: what one unknown goes into is unknown. A write that
+    /// only a condition makes is taken for one that is made. The resolver knows
+    /// nothing after it, so that can only make more look fixed than is.
+    fn value(&mut self, path: &[u64], vn: &Varnode) -> Result<Option<u64>, Unlifted> {
+        let mut needed = BTreeSet::new();
+        if !need(&mut needed, vn) {
+            return Ok(None);
+        }
+        let mut from = path.len();
+        while !needed.is_empty() {
+            let Some(before) = from.checked_sub(1) else {
+                return Ok(None);
+            };
+            from = before;
+            for op in self.at(path[from]).ok_or(Unlifted)?.iter().rev() {
+                if matches!(
+                    op.opcode,
+                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+                ) && !needed.is_empty()
+                {
+                    return Ok(None);
+                }
+                let Some(output) = &op.output else { continue };
+                let mut written = false;
+                for byte in bytes(output) {
+                    written |= needed.remove(&byte);
+                }
+                if written
+                    && (op.opcode == PcodeOpcode::Load
+                        || !op.inputs.iter().all(|input| need(&mut needed, input)))
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        let mut ops = Vec::new();
+        for &at in &path[from..] {
+            let lifted = self.at(at).ok_or(Unlifted)?;
+            ops.extend(lifted.iter().filter(|op| !is_control(op.opcode)).cloned());
+        }
+        let function = PcodeFunction {
             blocks: vec![PcodeBasicBlock {
                 index: 0,
                 start_address: 0,
                 successors: Vec::new(),
-                ops: Vec::new(),
+                ops,
             }],
-        })
-    }
-
-    /// Take the ops of one instruction. A write that only a condition makes is
-    /// taken for one that is made: the resolver knows nothing after it, so that
-    /// can only make more look fixed than is.
-    fn push(&mut self, ops: &[PcodeOp]) {
-        self.0.blocks[0]
-            .ops
-            .extend(ops.iter().filter(|op| !is_control(op.opcode)).cloned());
-    }
-
-    /// The value `vn` has after them on every run of the path.
-    fn value(&self, walker: &Walker<'_>, vn: &Varnode) -> Option<u64> {
-        let byte_order = if walker.cx.binary.is_little_endian() {
+        };
+        let byte_order = if self.walker.cx.binary.is_little_endian() {
             ByteOrder::Little
         } else {
             ByteOrder::Big
         };
-        ConditionalConstantAnalysis::new(ConditionalConstConfig {
+        Ok(ConditionalConstantAnalysis::new(ConditionalConstConfig {
             byte_order,
             ..ConditionalConstConfig::default()
         })
-        .value_after_ops(&self.0, &self.0.blocks[0].ops, &[], vn)
+        .value_after_ops(&function, &function.blocks[0].ops, &[], vn))
     }
+}
+
+/// An instruction does not lift alone.
+struct Unlifted;
+
+/// Add the storage of `vn` to `needed`. `false` when it is in memory, of which
+/// the resolver knows nothing.
+fn need(needed: &mut BTreeSet<(u64, u64)>, vn: &Varnode) -> bool {
+    if vn.is_constant {
+        return true;
+    }
+    needed.extend(bytes(vn));
+    !is_memory_varnode(vn)
+}
+
+fn bytes(vn: &Varnode) -> impl Iterator<Item = (u64, u64)> + use<> {
+    let (space, offset) = (vn.space_id, vn.offset);
+    (0..u64::from(vn.size)).map(move |at| (space, offset.wrapping_add(at)))
 }
 
 fn is_control(opcode: PcodeOpcode) -> bool {
@@ -84,16 +131,14 @@ fn is_control(opcode: PcodeOpcode) -> bool {
     )
 }
 
-/// The instructions of the path `backwards`, each with the one after it, in the
+/// The instructions of the path `backwards` in the order they run, in the
 /// stretches that calls leave: past a call nothing before it is known.
-fn stretches(code: &Code, backwards: &[u64]) -> Vec<Vec<(u64, Option<u64>)>> {
+fn stretches(code: &Code, backwards: &[u64]) -> Vec<Vec<u64>> {
     let mut stretches = vec![Vec::new()];
-    for (index, &at) in backwards.iter().enumerate().rev() {
-        let onward = index.checked_sub(1).map(|index| backwards[index]);
-        stretches
-            .last_mut()
-            .expect("there is one from the start")
-            .push((at, onward));
+    for &at in backwards.iter().rev() {
+        if let Some(stretch) = stretches.last_mut() {
+            stretch.push(at);
+        }
         if code.flow(at) == Some(DecodedFlowKind::Call) {
             stretches.push(Vec::new());
         }
@@ -105,43 +150,41 @@ fn stretches(code: &Code, backwards: &[u64]) -> Vec<Vec<(u64, Option<u64>)>> {
 /// runs: no branch on it is known to go elsewhere. `false` when that cannot be
 /// told.
 pub(super) fn runs(lifted: &mut Lifted<'_>, code: &Code, backwards: &[u64]) -> bool {
-    let walker = lifted.walker;
-    if backwards.last() != Some(&walker.entry) {
-        return false;
-    }
-    stretches(code, backwards).iter().all(|stretch| {
-        // Nothing after the last branch matters to one.
-        let branches = stretch
-            .iter()
-            .rposition(|&(at, onward)| onward.is_some() && code.ends_block(at))
-            .map_or(0, |last| last + 1);
-        let mut before = Ops::new();
-        stretch[..branches].iter().all(|&(at, onward)| {
-            let Some(ops) = lifted.at(at) else {
-                return false;
-            };
-            if !code.ends_block(at) {
-                before.push(ops);
-                return true;
-            }
-            let last = ops.last().filter(|op| op.opcode == PcodeOpcode::CBranch);
-            let conditions = ops.iter().filter(|op| op.opcode == PcodeOpcode::CBranch);
-            let branch = match (conditions.count(), last) {
-                (0, _) => None,
-                (1, Some(last)) => Some(last.clone()),
-                _ => return false,
-            };
-            before.push(ops);
-            branch.is_none_or(|branch| {
-                let (target, next) = (walker.destination(&branch), code.end(at));
-                branch.inputs.get(1).is_some_and(|condition| {
-                    before
-                        .value(walker, condition)
-                        .is_none_or(|value| onward == if value == 0 { next } else { target })
-                })
+    backwards.last() == Some(&lifted.walker.entry)
+        && stretches(code, backwards).iter().all(|stretch| {
+            // A call, which ends a stretch, goes on whatever holds.
+            (1..stretch.len()).all(|next| {
+                let (path, onward) = (&stretch[..next], stretch[next]);
+                !code.ends_block(path[next - 1]) || goes_to(lifted, code, path, onward)
             })
         })
-    })
+}
+
+/// Whether the jump that ends `path` may go on to `onward`.
+fn goes_to(lifted: &mut Lifted<'_>, code: &Code, path: &[u64], onward: u64) -> bool {
+    let at = path[path.len() - 1];
+    if code.flow(at) == Some(DecodedFlowKind::Jump) && !code.splits_an_instruction {
+        return true;
+    }
+    let walker = lifted.walker;
+    let Some(ops) = lifted.at(at) else {
+        return false;
+    };
+    let mut branches = ops.iter().filter(|op| op.opcode == PcodeOpcode::CBranch);
+    let (branch, last) = match (branches.next(), branches.next()) {
+        (None, _) => return true,
+        (Some(branch), None) => (branch, ops.last()),
+        _ => return false,
+    };
+    let (Some(condition), true) = (branch.inputs.get(1).cloned(), last == Some(branch)) else {
+        return false;
+    };
+    let (target, next) = (walker.destination(branch), code.end(at));
+    match lifted.value(path, &condition) {
+        Ok(None) => true,
+        Ok(Some(value)) => Some(onward) == if value == 0 { next } else { target },
+        Err(Unlifted) => false,
+    }
 }
 
 /// Whether the path `backwards` leaves unknown everything that `block`, the
@@ -153,14 +196,8 @@ pub(super) fn leaves_unknown(
     backwards: &[u64],
     block: &[PcodeOp],
 ) -> bool {
-    let mut before = Ops::new();
-    for &(at, _) in stretches(code, backwards).last().into_iter().flatten() {
-        let Some(ops) = lifted.at(at) else {
-            return false;
-        };
-        before.push(ops);
-    }
-    let walker = lifted.walker;
+    let stretches = stretches(code, backwards);
+    let before = stretches.last().map_or(&[][..], Vec::as_slice);
     let mut written: Vec<&Varnode> = Vec::new();
     let mut asked: Vec<&Varnode> = Vec::new();
     block.iter().all(|op| {
@@ -169,7 +206,7 @@ pub(super) fn leaves_unknown(
                 return true;
             }
             asked.push(vn);
-            before.value(walker, vn).is_none()
+            matches!(lifted.value(before, vn), Ok(None))
         });
         written.extend(&op.output);
         unknown
