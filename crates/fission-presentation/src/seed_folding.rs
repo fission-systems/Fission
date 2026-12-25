@@ -22,6 +22,7 @@ use super::*;
 /// [`protected_store_targets`]); it includes `globals`.
 pub(super) fn fold_seed_transform(
     stmts: &mut Vec<HirStmt>,
+    types: &HashMap<String, NirType>,
     globals: &HashSet<String>,
     protected: &HashSet<String>,
 ) -> bool {
@@ -63,13 +64,13 @@ pub(super) fn fold_seed_transform(
                 && count_var_mentions(transform, x1) == 1
                 && (expr_is_presentation_pure(transform) || expr_is_movable_read(transform)) =>
             {
-                let mut folded = transform.clone();
-                substitute_var(&mut folded, x1, seed);
-                Some(HirStmt::Assign {
+                let mut folded = HirStmt::Assign {
                     origin: origin.or(*seed_origin),
                     lhs: HirLValue::Var(x1.clone()),
-                    rhs: folded,
-                })
+                    rhs: transform.clone(),
+                };
+                substitute_definition(&mut folded, x1, seed, types);
+                Some(folded)
             }
             _ => None,
         };
@@ -82,7 +83,7 @@ pub(super) fn fold_seed_transform(
         i += 1;
     }
     for stmt in stmts.iter_mut() {
-        changed |= fold_seed_transform_in_children(stmt, globals, protected);
+        changed |= fold_seed_transform_in_children(stmt, types, globals, protected);
     }
     changed
 }
@@ -140,28 +141,29 @@ fn next_redefinition_of_seed(
 
 fn fold_seed_transform_in_children(
     stmt: &mut HirStmt,
+    types: &HashMap<String, NirType>,
     globals: &HashSet<String>,
     protected: &HashSet<String>,
 ) -> bool {
     match stmt {
         HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-            fold_seed_transform(body, globals, protected)
+            fold_seed_transform(body, types, globals, protected)
         }
         HirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            fold_seed_transform(then_body, globals, protected)
-                | fold_seed_transform(else_body, globals, protected)
+            fold_seed_transform(then_body, types, globals, protected)
+                | fold_seed_transform(else_body, types, globals, protected)
         }
-        HirStmt::For { body, .. } => fold_seed_transform(body, globals, protected),
+        HirStmt::For { body, .. } => fold_seed_transform(body, types, globals, protected),
         HirStmt::Switch { cases, default, .. } => {
             let mut changed = false;
             for case in cases.iter_mut() {
-                changed |= fold_seed_transform(&mut case.body, globals, protected);
+                changed |= fold_seed_transform(&mut case.body, types, globals, protected);
             }
-            changed | fold_seed_transform(default, globals, protected)
+            changed | fold_seed_transform(default, types, globals, protected)
         }
         _ => false,
     }
@@ -196,6 +198,7 @@ fn seed_store_is_unobservable<'a>(
 /// Fold `x = seed; x = x ⊕ rhs` into `x = seed ⊕ rhs` when pure.
 pub(super) fn fold_self_update_after_seed(
     stmts: &mut Vec<HirStmt>,
+    types: &HashMap<String, NirType>,
     globals: &HashSet<String>,
     protected: &HashSet<String>,
 ) -> bool {
@@ -231,16 +234,18 @@ pub(super) fn fold_self_update_after_seed(
                 && (expr_is_presentation_pure(bin_rhs) || expr_is_movable_read(bin_rhs))
                 && !expr_mentions_var(bin_rhs, x1) =>
             {
-                Some(HirStmt::Assign {
+                let mut folded = HirStmt::Assign {
                     origin: origin.or(*seed_origin),
                     lhs: HirLValue::Var(x1.clone()),
                     rhs: HirExpr::Binary {
                         op: *op,
-                        lhs: Box::new(seed.clone()),
+                        lhs: bin_lhs.clone(),
                         rhs: bin_rhs.clone(),
                         ty: ty.clone(),
                     },
-                })
+                };
+                substitute_definition(&mut folded, x1, seed, types);
+                Some(folded)
             }
             _ => None,
         };
@@ -257,36 +262,37 @@ pub(super) fn fold_self_update_after_seed(
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                changed |= fold_self_update_after_seed(body, globals, protected);
+                changed |= fold_self_update_after_seed(body, types, globals, protected);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= fold_self_update_after_seed(then_body, globals, protected);
-                changed |= fold_self_update_after_seed(else_body, globals, protected);
+                changed |= fold_self_update_after_seed(then_body, types, globals, protected);
+                changed |= fold_self_update_after_seed(else_body, types, globals, protected);
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init_stmt) = init {
                     if let HirStmt::Block(b) = init_stmt.as_mut() {
-                        changed |= fold_self_update_after_seed(b, globals, protected);
+                        changed |= fold_self_update_after_seed(b, types, globals, protected);
                     }
                 }
                 if let Some(upd) = update {
                     if let HirStmt::Block(b) = upd.as_mut() {
-                        changed |= fold_self_update_after_seed(b, globals, protected);
+                        changed |= fold_self_update_after_seed(b, types, globals, protected);
                     }
                 }
-                changed |= fold_self_update_after_seed(body, globals, protected);
+                changed |= fold_self_update_after_seed(body, types, globals, protected);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= fold_self_update_after_seed(&mut case.body, globals, protected);
+                    changed |=
+                        fold_self_update_after_seed(&mut case.body, types, globals, protected);
                 }
-                changed |= fold_self_update_after_seed(default, globals, protected);
+                changed |= fold_self_update_after_seed(default, types, globals, protected);
             }
             _ => {}
         }

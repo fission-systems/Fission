@@ -120,12 +120,20 @@ fn apply_hir_presentation_passes(
     // seen with nothing run after it, so the seed folds keep every one of
     // those and may fold another slot's across pure expressions.
     let protected_stores = protected_store_targets(func, globals);
+    // The declarations, which no pass in the loop changes.
+    let types: HashMap<String, NirType> = func
+        .params
+        .iter()
+        .chain(&func.locals)
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect();
     for _ in 0..16 {
         let mut changed = false;
         changed |= flatten_redundant_blocks(&mut func.body);
         changed |= propagate_pure_var_aliases(func, globals);
-        changed |= fold_self_update_after_seed(&mut func.body, file_globals, &protected_stores);
-        changed |= fold_seed_transform(&mut func.body, file_globals, &protected_stores);
+        changed |=
+            fold_self_update_after_seed(&mut func.body, &types, file_globals, &protected_stores);
+        changed |= fold_seed_transform(&mut func.body, &types, file_globals, &protected_stores);
         // Shared `goto L; ... L: return e` → direct returns (enables if-else recovery).
         changed |= goto_recovery::expand_goto_shared_returns(&mut func.body);
         changed |= collapse_trivial_assign_returns(&mut func.body, globals);

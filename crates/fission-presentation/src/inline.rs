@@ -187,20 +187,7 @@ pub(super) fn inline_single_use_in_stmts(
                     i += 1;
                     continue;
                 }
-                let mut rhs = rhs;
-                if let Some(declared) = types.get(&name) {
-                    if conversion_is_visible(declared, &rhs, types) {
-                        // A constant takes the type it is converted to.
-                        if let HirExpr::Const(value, NirType::Int { bits, .. }) = &rhs
-                            && matches!(declared, NirType::Int { bits: to, .. } if to == bits)
-                        {
-                            rhs = HirExpr::Const(*value, declared.clone());
-                        } else {
-                            keep_declared_conversion(&mut stmts[target], &name, declared);
-                        }
-                    }
-                }
-                replace_var_in_stmt(&mut stmts[target], &name, &rhs);
+                substitute_definition(&mut stmts[target], &name, &rhs, types);
                 stmts.remove(i);
                 changed = true;
                 continue;

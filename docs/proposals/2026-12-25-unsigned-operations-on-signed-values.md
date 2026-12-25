@@ -52,11 +52,12 @@ The same operands lose their signedness after the creators have stated it:
 - The second normalization of an expression dropped the unsigned view under
   `Div`/`Mod` when the operand's node already read as unsigned.
 - Folding a variable's definition into its use (the temporary inliner, copy
-  propagation after structuring, and the two presentation inliners) replaced the
-  variable with a value C reads in the other signedness, so the conversion the
-  assignment made was gone under a widening cast or a division. A sign extension
-  assigned to an unsigned variable printed as a zero extension this way, and the
-  other way around.
+  propagation after structuring, the two presentation inliners and the two seed
+  folds) replaced the variable with a value C reads in the other signedness, so
+  the conversion the assignment made was gone under a widening cast or a
+  division. A sign extension assigned to an unsigned variable printed as a zero
+  extension this way, and the other way around. A `movk`-built constant folded
+  into a signed multiply-high was zero-extended once it was spelled unsigned.
 - The printer spelled a 64-bit constant as unsigned under a signed 128-bit cast,
   which zero-extends where the tree sign-extends.
 

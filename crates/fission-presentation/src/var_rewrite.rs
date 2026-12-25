@@ -228,12 +228,38 @@ fn reads_unsigned(expr: &HirExpr, types: &HashMap<String, NirType>, bits: u32) -
             else_expr,
             ..
         } => reads_unsigned(then_expr, types, bits) || reads_unsigned(else_expr, types, bits),
-        HirExpr::Const(..)
-        | HirExpr::AddressOfGlobal(_)
+        // The one constant spelled unsigned on its own is the 64-bit sign bit.
+        HirExpr::Const(value, ty) => *value == i64::MIN && unsigned(ty),
+        HirExpr::AddressOfGlobal(_)
         | HirExpr::AddressOfLocal(_)
         | HirExpr::PtrOffset { .. }
         | HirExpr::AggregateCopy { .. } => false,
     }
+}
+
+/// Replace the reads of `name` in `stmt` with `value`, the definition assigned
+/// to it, keeping the conversion that assignment made wherever C would notice
+/// losing it.
+pub(super) fn substitute_definition(
+    stmt: &mut HirStmt,
+    name: &str,
+    value: &HirExpr,
+    types: &HashMap<String, NirType>,
+) {
+    let mut value = value.clone();
+    if let Some(declared) = types.get(name)
+        && conversion_is_visible(declared, &value, types)
+    {
+        // A constant takes the type it is converted to.
+        match (&value, declared) {
+            (
+                HirExpr::Const(constant, NirType::Int { bits, .. }),
+                NirType::Int { bits: to, .. },
+            ) if bits == to => value = HirExpr::Const(*constant, declared.clone()),
+            _ => keep_declared_conversion(stmt, name, declared),
+        }
+    }
+    replace_var_in_stmt(stmt, name, &value);
 }
 
 /// Before `name` is replaced by its definition, keep the conversion that the
@@ -414,43 +440,5 @@ pub(super) fn count_var_mentions(expr: &HirExpr, name: &str) -> usize {
         }
         HirExpr::Call { args, .. } => args.iter().map(|a| count_var_mentions(a, name)).sum(),
         _ => 0,
-    }
-}
-
-/// Replace every `Var(name)` in `expr` with `value`.
-pub(super) fn substitute_var(expr: &mut HirExpr, name: &str, value: &HirExpr) {
-    match expr {
-        HirExpr::Var(n) if n == name => *expr = value.clone(),
-        HirExpr::Var(_) => {}
-        HirExpr::Cast { expr: inner, .. }
-        | HirExpr::Unary { expr: inner, .. }
-        | HirExpr::Load { ptr: inner, .. }
-        | HirExpr::PtrOffset { base: inner, .. }
-        | HirExpr::FieldAccess { base: inner, .. }
-        | HirExpr::AggregateCopy { src: inner, .. } => substitute_var(inner, name, value),
-        HirExpr::Binary { lhs, rhs, .. } => {
-            substitute_var(lhs, name, value);
-            substitute_var(rhs, name, value);
-        }
-        HirExpr::Index { base, index, .. } => {
-            substitute_var(base, name, value);
-            substitute_var(index, name, value);
-        }
-        HirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            substitute_var(cond, name, value);
-            substitute_var(then_expr, name, value);
-            substitute_var(else_expr, name, value);
-        }
-        HirExpr::Call { args, .. } => {
-            for a in args {
-                substitute_var(a, name, value);
-            }
-        }
-        _ => {}
     }
 }
