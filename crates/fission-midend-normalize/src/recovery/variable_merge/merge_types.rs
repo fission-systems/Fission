@@ -1,3 +1,4 @@
+use crate::HashMap;
 use crate::prelude::*;
 
 pub(super) fn unify_types_for_merge(t1: &NirType, t2: &NirType) -> Option<NirType> {
@@ -41,6 +42,34 @@ pub(super) fn force_unify_types_for_merge(t1: &NirType, t2: &NirType) -> NirType
     } else {
         t2.clone()
     }
+}
+
+/// How much a local's type says it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Width {
+    /// 0 or 1, which is less than a byte holds.
+    Bool,
+    Bytes(u32),
+}
+
+/// The width of each local whose type says one.
+pub(super) fn declared_widths(locals: &[PreHirBinding], is_64bit: bool) -> HashMap<&str, Width> {
+    let width = |ty: &NirType| match ty {
+        NirType::Bool => Some(Width::Bool),
+        NirType::Ptr(_) if !is_64bit => Some(Width::Bytes(4)),
+        ty => type_byte_size(ty).map(Width::Bytes),
+    };
+    locals
+        .iter()
+        .filter_map(|local| Some((local.name.as_str(), width(&local.ty)?)))
+        .collect()
+}
+
+/// Whether `a` and `b` are as wide as each other, as far as their types say. A
+/// copy between two widths cuts or extends the value, so the two are not equal
+/// after it and one variable cannot do for both.
+pub(super) fn same_width(widths: &HashMap<&str, Width>, a: &str, b: &str) -> bool {
+    widths.get(a).zip(widths.get(b)).is_none_or(|(a, b)| a == b)
 }
 
 pub(super) fn type_byte_size(ty: &NirType) -> Option<u32> {
