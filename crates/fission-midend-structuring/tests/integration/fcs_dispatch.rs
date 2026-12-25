@@ -1338,3 +1338,97 @@ fn a_selector_made_wider_has_to_say_how() {
         assert_eq!(checked, expected, "{selector:?} is {is}");
     }
 }
+
+/// `x == 7`, compared at `bits`, and then a table asked for `x + add`, computed
+/// at `wide` bits, that lists `listed`.
+fn table_behind(bits: u32, wide: u32, (add, listed): (i64, i64)) -> Fixture {
+    let int = |bits| NirType::Int {
+        bits,
+        signed: false,
+    };
+    let typed = |op, k, of: u32, ty| PreHirExpr::Binary {
+        op,
+        lhs: Box::new(var("x")),
+        rhs: Box::new(PreHirExpr::Const(k, int(of))),
+        ty,
+    };
+    let mut fixture = numbered(vec![
+        Term::Cond(2, 1),
+        Term::switch([3, 4]),
+        Term::Ret,
+        Term::Ret,
+        Term::Ret,
+    ]);
+    let first = typed(Op::Eq, 7, bits, NirType::Bool);
+    fixture.tables.terms[0] = Some(HostTerm::Cond(first, StmtOrigin::NONE));
+    let index = typed(Op::Add, add, wide, int(wide));
+    fixture.tables.terms[1] = Some(HostTerm::Switch(index, StmtOrigin::NONE));
+    fixture.tables.cases[1] = Some(CaseTable::new(vec![(listed, 3)], Some(4)));
+    fixture.tables.bodies[1].clear();
+    fixture.tables.empty[1] = true;
+    fixture
+}
+
+/// `x` is made wider before 200 is added: 60 gives 260, which is not listed.
+#[test]
+fn a_sum_wider_than_the_selector_does_not_go_round_with_it() {
+    let cases = [
+        (8, 32, (200, 4), 60, false),
+        (32, 64, (3, 2), -1, false),
+        (8, 32, (200, 260), 60, true),
+        (32, 64, (3, 9), 6, true),
+        (32, 32, (3, 2), -1, true),
+    ];
+    for (bits, wide, table, label, is_right) in cases {
+        let fixture = table_behind(bits, wide, table);
+        let terms = vec![Term::switch([1, 2, 3]), Term::Ret, Term::Ret, Term::Ret];
+        let mut view = view_of(&fixture, &[0, 2, 3, 4], terms);
+        let mut listed = vec![(7, 1), (label, 2)];
+        listed.sort_unstable();
+        view.tables.terms[0] = Some(HostTerm::Switch(var("x"), StmtOrigin::NONE));
+        view.tables.cases[0] = Some(CaseTable::new(listed, Some(3)));
+        let checked = check_view(fixture.original(), &view);
+        assert_eq!(
+            checked.is_ok(),
+            is_right,
+            "{bits} {wide} {table:?}: {checked:?}"
+        );
+        let own = rewrite(fixture.original()).unwrap();
+        assert_eq!(check_view(fixture.original(), &own), Ok(()));
+        assert_eq!(
+            !own.blocks.contains(&1),
+            is_right,
+            "{bits} {wide} {table:?}"
+        );
+    }
+}
+
+/// 263 ends in the byte 7. That all tests are of a byte does not make `x` one.
+#[test]
+fn a_cast_does_not_say_how_wide_the_selector_is() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let equal = |lhs, k| PreHirExpr::Binary {
+        op: Op::Eq,
+        lhs: Box::new(lhs),
+        rhs: Box::new(PreHirExpr::Const(k, u8_ty.clone())),
+        ty: NirType::Bool,
+    };
+    let byte = || cast(8, var("x"));
+    let mut fixture = row_of(vec![equal(byte(), 7), equal(byte(), 9)]);
+    let checked = |fixture: &Fixture, selector| checked_row(fixture, selector, &[&[7], &[9]]);
+    assert_eq!(checked(&fixture, var("x")), Err(Clause::Case));
+    assert_eq!(checked(&fixture, byte()), Ok(()));
+    let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+    assert_eq!(view.blocks, [0, 2, 3, 4]);
+    for (declared, expected) in [(32, Err(Clause::Case)), (8, Ok(()))] {
+        fixture.widths = Widths::from([("x".to_string(), declared)]);
+        assert_eq!(checked(&fixture, var("x")), expected);
+    }
+    // Without a cast it is as wide as what it is compared with.
+    let fixture = row_of(vec![equal(var("x"), 7), equal(byte(), 9)]);
+    assert_eq!(checked(&fixture, var("x")), Ok(()));
+}

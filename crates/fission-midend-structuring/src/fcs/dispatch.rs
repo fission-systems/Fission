@@ -339,6 +339,11 @@ impl Values {
         self.complement().and(&other.complement()).complement()
     }
 
+    fn contains(&self, value: u64) -> bool {
+        let at = self.ranges.partition_point(|&(_, high)| high < value);
+        self.ranges.get(at).is_some_and(|&(low, _)| low <= value)
+    }
+
     fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }
@@ -395,10 +400,12 @@ fn bare(base: &PreHirExpr) -> &PreHirExpr {
     }
 }
 
-/// `expr` as `base + offset`, `bits` wide.
+/// `expr` as `base + offset`, `bits` wide. A sum of fewer bits goes round
+/// before that, so it is a base.
 fn affine(expr: &PreHirExpr, bits: u32) -> (PreHirExpr, u64) {
     let expr = normal(expr, bits);
-    if let PreHirExpr::Binary { op, lhs, rhs, .. } = &expr
+    if let PreHirExpr::Binary { op, lhs, rhs, ty } = &expr
+        && int_bits(ty).is_none_or(|own| own >= bits)
         && let PreHirExpr::Const(value, _) = **rhs
     {
         let offset = match op {
@@ -832,6 +839,56 @@ impl<'a> Tree<'_, 'a> {
         (*bare(&self.copies.resolve(base)) == *bare(&self.base)).then_some(offset)
     }
 
+    /// What `selector` is when the compared value is `value`, which is extended
+    /// this way where it has no type that says how.
+    fn index_at(&self, selector: &PreHirExpr, value: u64, extends_sign: bool) -> Option<u64> {
+        let extended = |value: u64, bits: u32, signed: bool| match signed {
+            true => (((value << (64 - bits)) as i64) >> (64 - bits)) as u64,
+            false => value & Values::all(bits).max,
+        };
+        let ty = expr_type(selector);
+        let typed = |value| match &ty {
+            NirType::Int { bits, signed } if (1..=64).contains(bits) => {
+                Some(extended(value, *bits, *signed))
+            }
+            _ => None,
+        };
+        if int_bits(&ty).is_none_or(|bits| bits == self.bits) {
+            let (base, offset) = affine(selector, self.bits);
+            if offset == 0 && *bare(&self.copies.resolve(base)) == *bare(&self.base) {
+                return typed(value).or(Some(extended(value, self.bits, extends_sign)));
+            }
+        }
+        match selector {
+            PreHirExpr::Cast { expr, .. } => typed(self.index_at(expr, value, extends_sign)?),
+            PreHirExpr::Binary { op, lhs, rhs, .. } => {
+                let PreHirExpr::Const(by, _) = **rhs else {
+                    return None;
+                };
+                let lhs = self.index_at(lhs, value, extends_sign)?;
+                match op {
+                    Op::Add => typed(lhs.wrapping_add(by as u64)),
+                    Op::Sub => typed(lhs.wrapping_sub(by as u64)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a table asked for `selector` finds `listed` at `value`. The
+    /// `offset` between them is counted round in the bits compared, and a wider
+    /// `selector` goes round elsewhere.
+    fn is_asked_for(&self, selector: &PreHirExpr, listed: u64, value: u64) -> bool {
+        let bits = int_bits(&expr_type(selector)).unwrap_or(self.bits);
+        let is_same = |index: u64| (index ^ listed) & Values::all(bits).max == 0;
+        let ways = [true, false];
+        bits == self.bits && int_bits(&expr_type(selector)).is_some()
+            || ways
+                .iter()
+                .all(|&way| self.index_at(selector, value, way).is_some_and(is_same))
+    }
+
     fn sent_by_table(
         &self,
         b: usize,
@@ -844,6 +901,10 @@ impl<'a> Tree<'_, 'a> {
         for &(value, target) in table.values.iter() {
             if Some(target) != table.default {
                 let one = Values::round(self.bits, (value as u64).wrapping_sub(offset), 1);
+                let at = one.ranges[0].0;
+                if reach.contains(at) && !self.is_asked_for(selector, value as u64, at) {
+                    return None;
+                }
                 listed.entry(target).or_default().extend(one.ranges);
             }
         }

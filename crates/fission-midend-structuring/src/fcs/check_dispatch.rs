@@ -95,6 +95,9 @@ struct Read {
     compared: Option<(u32, u32)>,
     /// A value without a type was made wider.
     is_widened: bool,
+    /// A selector without a type was compared, or computed with, uncut: it is
+    /// as wide as that.
+    is_uncut: bool,
 }
 
 impl Read {
@@ -102,6 +105,7 @@ impl Read {
         least: 64,
         compared: None,
         is_widened: false,
+        is_uncut: false,
     };
 
     fn and(self, other: Read) -> Read {
@@ -113,14 +117,16 @@ impl Read {
             least: self.least.min(other.least),
             compared,
             is_widened: self.is_widened || other.is_widened,
+            is_uncut: self.is_uncut || other.is_uncut,
         }
     }
 
-    fn at(bits: u32) -> Read {
+    fn at(bits: u32, is_uncut: bool) -> Read {
         Read {
             least: bits,
             compared: Some((bits, bits)),
             is_widened: false,
+            is_uncut,
         }
     }
 }
@@ -132,6 +138,8 @@ struct Part {
     known: u32,
     /// The value has these bits only, but nothing says how it is extended.
     is_untyped: bool,
+    /// No cast was made of the selector, which has no type, to get here.
+    is_uncut: bool,
     kind: Kind,
     read: Read,
 }
@@ -142,6 +150,7 @@ impl Part {
             value,
             known: 64,
             is_untyped: false,
+            is_uncut: false,
             kind: Kind::Same,
             read: Read::NOT,
         }
@@ -221,6 +230,7 @@ impl<'a> Machine<'a> {
             None => Part {
                 known: self.bits,
                 is_untyped: self.bits < 64,
+                is_uncut: true,
                 ..Part::whole(self.value)
             },
         };
@@ -251,11 +261,17 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn cast(&self, mut part: Part, (bits, signed): (u32, bool)) -> Part {
+    /// A value without a type, made wider when it has fewer than `bits`.
+    fn widened(&self, mut part: Part, bits: u32) -> Part {
         if part.is_untyped && part.known < bits {
             part = self.typed(part, (part.known, self.extends_sign));
             part.read.is_widened = true;
         }
+        part
+    }
+
+    fn cast(&self, part: Part, (bits, signed): (u32, bool)) -> Part {
+        let mut part = self.widened(part, bits);
         if part.known < bits {
             return part;
         }
@@ -278,7 +294,10 @@ impl<'a> Machine<'a> {
                     None => *self.known.get(name.as_str())?,
                 }
             }
-            PreHirExpr::Cast { ty, expr } => Some(self.cast(self.eval(expr)?, width(ty)?)),
+            PreHirExpr::Cast { ty, expr } => Some(Part {
+                is_uncut: false,
+                ..self.cast(self.eval(expr)?, width(ty)?)
+            }),
             PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr,
@@ -288,10 +307,7 @@ impl<'a> Machine<'a> {
                 Some(holds.answer(holds, holds.kind, holds.value == 0))
             }
             PreHirExpr::Binary { op, lhs, rhs, ty } => match op {
-                Op::Add | Op::Sub | Op::And | Op::Or => {
-                    let value = self.arithmetic(*op, lhs, rhs)?;
-                    Some(width(ty).map_or(value, |as_type| self.cast(value, as_type)))
-                }
+                Op::Add | Op::Sub | Op::And | Op::Or => self.arithmetic(*op, (lhs, rhs), width(ty)),
                 _ => self.test(*op, lhs, rhs),
             },
             _ => None,
@@ -327,10 +343,22 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// The low bits of a result need no more than those of the operands.
-    fn arithmetic(&self, op: Op, lhs: &PreHirExpr, rhs: &PreHirExpr) -> Option<Part> {
+    /// `a op b` as a value of type `ty`. The low bits of a result need no more
+    /// than those of the operands; for the others an operand is made as wide as
+    /// the result before, not after. How wide a result without a type is, is not
+    /// known, so only its low bits are.
+    fn arithmetic(
+        &self,
+        op: Op,
+        (lhs, rhs): (&PreHirExpr, &PreHirExpr),
+        ty: Option<(u32, bool)>,
+    ) -> Option<Part> {
         use Kind::{Level, Moved, Other, Same};
-        let (a, b) = (self.eval(lhs)?, self.eval(rhs)?);
+        let operand = |expr| {
+            let part = self.eval(expr)?;
+            Some(ty.map_or(part, |(bits, _)| self.widened(part, bits)))
+        };
+        let (a, b) = (operand(lhs)?, operand(rhs)?);
         let value = match op {
             Op::Add => a.value.wrapping_add(b.value),
             Op::Sub => a.value.wrapping_sub(b.value),
@@ -344,13 +372,15 @@ impl<'a> Machine<'a> {
             (Same, Moved) if op == Op::Add => Moved,
             _ => Other,
         };
-        Some(Part {
+        let result = Part {
             value,
             known: a.known.min(b.known),
-            is_untyped: a.is_untyped || b.is_untyped,
+            is_untyped: false,
+            is_uncut: a.is_uncut || b.is_uncut,
             kind,
             read: a.read.and(b.read),
-        })
+        };
+        Some(ty.map_or(result, |ty| self.cast(result, ty)))
     }
 
     /// `a op b` on values `bits` wide.
@@ -368,7 +398,7 @@ impl<'a> Machine<'a> {
         self.turn(b, ends.into_iter().chain([a.value]));
         let mut answer = a.answer(b, kind, is_yes);
         if a.kind == Moved || b.kind == Moved {
-            answer.read = answer.read.and(Read::at(bits));
+            answer.read = answer.read.and(Read::at(bits, a.is_uncut || b.is_uncut));
         }
         Some(answer)
     }
@@ -584,7 +614,8 @@ impl<'a> DispatchCheck<'a> {
     }
 
     /// The type of the selector. A variable has none of its own here; it is as
-    /// wide as what it is compared with, which must be one width.
+    /// wide as what it is compared with, which must be one width. A cast of it
+    /// says nothing of the bits it drops.
     fn selector_type(&self, expr: &'a PreHirExpr, folded: &[usize]) -> Result<(u32, bool), String> {
         if let Some(own) = width(&expr_type(expr)) {
             return Ok(own);
@@ -594,17 +625,19 @@ impl<'a> DispatchCheck<'a> {
             bits: 64,
             extends_sign: true,
         };
-        match self.turns(unknown, folded)?.1.compared {
-            Some((least, most)) if least == most => Ok((least, false)),
-            Some(_) => Err("the selector is compared at two widths".into()),
-            None => {
-                let own = match expr {
-                    PreHirExpr::Var(name) => self.from.widths.get(name).copied(),
-                    _ => None,
-                };
-                let own = own.filter(|bits| (1..=64).contains(bits));
-                Ok((own.unwrap_or(64), false))
+        let declared = match expr {
+            PreHirExpr::Var(name) => self.from.widths.get(name).copied(),
+            _ => None,
+        };
+        let declared = declared.filter(|bits| (1..=64).contains(bits));
+        let read = self.turns(unknown, folded)?.1;
+        match read.compared {
+            Some((least, most)) if least != most => {
+                Err("the selector is compared at two widths".into())
             }
+            Some((bits, _)) if read.is_uncut || declared == Some(bits) => Ok((bits, false)),
+            Some(_) => Err("only a part of the selector is compared".into()),
+            None => Ok((declared.unwrap_or(64), false)),
         }
     }
 
@@ -771,7 +804,7 @@ mod tests {
             let value = [0, 1, 3, 100, 127, 128, 255, 256, 300, -1, -3][below(rng, 11)];
             return match below(rng, 5) {
                 0..3 => selector.clone(),
-                _ => PreHirExpr::Const(value, ty),
+                _ => PreHirExpr::Const(extended(value as u64, width(&ty).unwrap()) as i64, ty),
             };
         }
         let mut inner = || Box::new(random(rng, selector, depth - 1));
@@ -805,6 +838,99 @@ mod tests {
             _ => (tests[below(rng, tests.len())], NirType::Bool),
         };
         PreHirExpr::Binary { op, lhs, rhs, ty }
+    }
+
+    /// `value` as the type holds it.
+    fn held(value: i128, (bits, signed): (u32, bool)) -> i128 {
+        let low = value.rem_euclid(1 << bits);
+        match signed && low >= 1 << (bits - 1) {
+            true => low - (1 << bits),
+            false => low,
+        }
+    }
+
+    /// What C computes for `expr` when `x` is a variable of type `declared`:
+    /// the value and its type. It shares nothing with the check.
+    fn reference(expr: &PreHirExpr, x: i128, declared: (u32, bool)) -> (i128, (u32, bool)) {
+        let of = |ty: &NirType| match ty {
+            NirType::Int { bits, signed } => (*bits, *signed),
+            _ => (1, false),
+        };
+        let truth = |is: bool| (i128::from(is), (1, false));
+        let eval = |expr| reference(expr, x, declared);
+        match expr {
+            PreHirExpr::Var(_) => (held(x, declared), declared),
+            PreHirExpr::Const(value, ty) => (held(i128::from(*value), of(ty)), of(ty)),
+            PreHirExpr::Cast { ty, expr } => (held(eval(expr).0, of(ty)), of(ty)),
+            PreHirExpr::Unary { expr, .. } => truth(eval(expr).0 == 0),
+            PreHirExpr::Binary { op, lhs, rhs, ty } => {
+                let ((a, wide), (b, other)) = (eval(lhs), eval(rhs));
+                let [(ua, ub), (sa, sb)] = [false, true].map(|signed| {
+                    let ty = (wide.0.max(other.0), signed);
+                    (held(a, ty), held(b, ty))
+                });
+                let number = |value| (held(value, of(ty)), of(ty));
+                match op {
+                    Op::Add => number(a + b),
+                    Op::Sub => number(a - b),
+                    Op::And => number(a & b),
+                    Op::Or => number(a | b),
+                    Op::LogicalAnd => truth(a != 0 && b != 0),
+                    Op::LogicalOr => truth(a != 0 || b != 0),
+                    Op::Eq => truth(ua == ub),
+                    Op::Ne => truth(ua != ub),
+                    Op::Lt => truth(ua < ub),
+                    Op::Le => truth(ua <= ub),
+                    Op::Gt => truth(ua > ub),
+                    Op::Ge => truth(ua >= ub),
+                    Op::SLt => truth(sa < sb),
+                    Op::SLe => truth(sa <= sb),
+                    Op::SGt => truth(sa > sb),
+                    Op::SGe => truth(sa >= sb),
+                    _ => unreachable!("not made here"),
+                }
+            }
+            _ => unreachable!("not made here"),
+        }
+    }
+
+    /// What the check evaluates is what C computes when `x` has 8 bits, signed
+    /// or not, as an answer and as what a table is asked for. What reads fewer
+    /// bits of it is refused.
+    #[test]
+    fn a_value_is_what_a_variable_of_that_width_gives() {
+        let x = PreHirExpr::Var("x".into());
+        let widths = Widths::new();
+        let (mut rng, mut answers, mut asked) = (0x2545_f491_4f6c_dd1d, 0, 0);
+        for round in 0..100_000 {
+            let expr = random(&mut rng, &x, 4);
+            let signed = round % 2 == 0;
+            for v in [0, 3, 56, 60, 127, 128, 200, 253, 255] {
+                let machine = Machine {
+                    widths: &widths,
+                    selector: &x,
+                    value: v,
+                    bits: 8,
+                    extends_sign: signed,
+                    turns: None,
+                    is_past: false,
+                    known: HashMap::new(),
+                    own: Vec::new(),
+                };
+                let (is, _) = reference(&expr, i128::from(v), (8, signed));
+                let is_accepted = |part: &Part| part.read.least >= 8;
+                if let Some(part) = machine.holds(&expr).filter(is_accepted) {
+                    assert_eq!(part.value != 0, is != 0, "{v}, {signed}: {expr:?}");
+                    answers += 1;
+                }
+                let index = machine.index(&expr).filter(is_accepted);
+                if let (Some(part), true) = (index, expr != x) {
+                    assert_eq!(part.value, is as u64, "{v}, {signed}: {expr:?}");
+                    asked += 1;
+                }
+            }
+        }
+        assert!(answers > 50_000 && asked > 50_000, "{answers} {asked}");
     }
 
     /// Every answer about an 8-bit selector is the answer about the last value
