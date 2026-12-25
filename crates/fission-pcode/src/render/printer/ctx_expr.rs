@@ -229,7 +229,7 @@ pub(super) fn print_expr_prec_ctx(
                 (format!("{symbol}{inner}"), 110)
             }
         }
-        HirExpr::Binary { op, lhs, rhs, .. } => {
+        HirExpr::Binary { op, lhs, rhs, ty } => {
             let prec = binary_precedence(*op);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
             let operand_ty = |operand: &HirExpr| {
@@ -310,6 +310,12 @@ pub(super) fn print_expr_prec_ctx(
                         prec,
                     )
                 }
+            } else if *op == HirBinaryOp::Shl {
+                wrap_narrow_shift_left(
+                    format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
+                    ty,
+                    prec,
+                )
             } else {
                 (
                     format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),

@@ -389,6 +389,12 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                             prec,
                         )
                     }
+                } else if *op == HirBinaryOp::Shl {
+                    wrap_narrow_shift_left(
+                        format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
+                        ty,
+                        prec,
+                    )
                 } else {
                     (
                         format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),

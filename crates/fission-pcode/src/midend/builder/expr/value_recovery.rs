@@ -1748,7 +1748,7 @@ impl<'a> PreviewBuilder<'a> {
             && input.size < output.size
     }
 
-    fn varnode_ranges_overlap(
+    pub(in crate::midend::builder) fn varnode_ranges_overlap(
         lhs_offset: u64,
         lhs_size: u32,
         rhs_offset: u64,

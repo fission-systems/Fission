@@ -3970,3 +3970,85 @@ fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write()
         ],
     ));
 }
+
+#[test]
+fn x64_partial_return_write_splices_into_covering_return_register() {
+    let rax = reg(0x0, 8);
+    let eax = reg(0x0, 4);
+    let ax = reg(0x0, 2);
+    let ah = reg(0x1, 1);
+    let edi = reg(0x38, 4);
+    let dl = reg(0x10, 1);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+
+    let make_fn = |partial_op: PcodeOp| PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            ops: vec![
+                pop(
+                    0,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![edi.clone()],
+                ),
+                pop(
+                    1,
+                    0x1000,
+                    PcodeOpcode::IntZExt,
+                    Some(rax.clone()),
+                    vec![eax.clone()],
+                ),
+                partial_op,
+                pop(
+                    3,
+                    0x1008,
+                    PcodeOpcode::Load,
+                    Some(rip.clone()),
+                    vec![Varnode::constant(0, 4), rsp.clone()],
+                ),
+                pop(4, 0x1008, PcodeOpcode::Return, None, vec![rip.clone()]),
+            ],
+            successors: vec![],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+
+    // `mov eax, edi; mov ah, dl; ret` must preserve both the untouched bytes of
+    // `eax` and the updated byte in `ah`.
+    let ah_pcode = make_fn(pop(2, 0x1004, PcodeOpcode::Copy, Some(ah), vec![dl]));
+    let ah_code =
+        render_mlil_preview(&ah_pcode, "splice_ah", 0x1000, &options).expect("render splice_ah");
+    assert!(
+        ah_code.contains("-65281") || ah_code.contains("ff00ff"),
+        "expected ah splice mask in:\n{ah_code}"
+    );
+    assert!(
+        ah_code.contains("<< 8"),
+        "expected ah shifted by 8 in:\n{ah_code}"
+    );
+
+    // `mov eax, edi; mov ax, 0x1234; ret` must keep the upper half of `eax`.
+    let ax_pcode = make_fn(pop(
+        2,
+        0x1004,
+        PcodeOpcode::Copy,
+        Some(ax),
+        vec![Varnode::constant(0x1234, 2)],
+    ));
+    let ax_code =
+        render_mlil_preview(&ax_pcode, "splice_ax", 0x1000, &options).expect("render splice_ax");
+    assert!(
+        ax_code.contains("-65536") || ax_code.contains("ffff0000"),
+        "expected ax splice mask in:\n{ax_code}"
+    );
+}

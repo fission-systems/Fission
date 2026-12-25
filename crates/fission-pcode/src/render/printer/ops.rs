@@ -228,6 +228,16 @@ pub(super) fn separate_unary_minus(symbol: &str, inner: String) -> String {
     }
 }
 
+/// Truncate a narrow left shift (`0 < bits < 32`) back to its IR width so C
+/// integer promotion does not leak shifted-out high bits into the result.
+pub(super) fn wrap_narrow_shift_left(rendered: String, ty: &NirType, prec: u8) -> (String, u8) {
+    if matches!(ty, NirType::Int { bits, .. } if *bits > 0 && *bits < 32) {
+        (format!("({})({rendered})", print_type(ty)), 110)
+    } else {
+        (rendered, prec)
+    }
+}
+
 /// Format an IEEE 754 `f32`/`f64` constant bit pattern as a round-tripping C
 /// floating literal (using C99 hex-float or GCC/Clang `__builtin_*` forms for
 /// non-decimal values such as infinities, `-0.0`, and NaN payloads).

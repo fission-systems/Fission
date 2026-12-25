@@ -254,6 +254,17 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if let Some(wide_vn) = self.partial_return_splice_target(block, term_idx, &ret_vn)
+            && let Some(spliced) = self.with_lowering_site(
+                LoweringSite {
+                    block_idx,
+                    op_idx: term_idx,
+                },
+                |this| this.try_lower_spliced_partial_register(&wide_vn, &mut HashSet::default()),
+            )?
+        {
+            return Ok(Some(spliced));
+        }
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);
@@ -270,6 +281,76 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             expr
         }))
+    }
+
+    /// When a same-block write strictly inside a wider primary return register
+    /// follows a covering write (without zero-extending to the full width, e.g.
+    /// `ax` or `ah` written after `eax`/`rax`), return the wider register so
+    /// [`Self::try_lower_spliced_partial_register`] merges the updated bytes
+    /// with the untouched ones.
+    pub(super) fn partial_return_splice_target(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+        ret_vn: &Varnode,
+    ) -> Option<Varnode> {
+        let start = self
+            .last_register_barrier(block, term_idx)
+            .map_or(0, |idx| idx + 1);
+        let ret_end = ret_vn.offset.saturating_add(u64::from(ret_vn.size));
+        let mut wide: Option<(usize, Varnode)> = None;
+        for (idx, op) in block.ops.iter().enumerate().take(term_idx).skip(start) {
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if output.is_constant
+                || output.space_id != ret_vn.space_id
+                || !matches!(output.size, 2 | 4 | 8)
+                || !self.register_namer().is_primary_return_register(output)
+            {
+                continue;
+            }
+            let out_end = output.offset.saturating_add(u64::from(output.size));
+            let covers_ret = output.offset <= ret_vn.offset && ret_end <= out_end;
+            if covers_ret && wide.as_ref().is_none_or(|(_, cur)| output.size >= cur.size) {
+                wide = Some((idx, output.clone()));
+            }
+        }
+        let (wide_idx, wide_vn) = wide?;
+        let wide_end = wide_vn.offset.saturating_add(u64::from(wide_vn.size));
+        let last_overlap = block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .skip(wide_idx + 1)
+            .rev()
+            .find_map(|(_, op)| {
+                let output = op.output.as_ref()?;
+                if output.is_constant
+                    || output.space_id != wide_vn.space_id
+                    || !Self::varnode_ranges_overlap(
+                        output.offset,
+                        output.size,
+                        wide_vn.offset,
+                        wide_vn.size,
+                    )
+                {
+                    return None;
+                }
+                Some(output)
+            })?;
+        let last_end = last_overlap
+            .offset
+            .saturating_add(u64::from(last_overlap.size));
+        let strictly_inside = last_overlap.offset >= wide_vn.offset
+            && last_end <= wide_end
+            && last_overlap.size < wide_vn.size;
+        let zero_extends = self.register_key_zero_extends(
+            &VarnodeKey::from(last_overlap),
+            &VarnodeKey::from(&wide_vn),
+        );
+        (strictly_inside && !zero_extends).then_some(wide_vn)
     }
 
     /// A register pair write (`R1R0`) at the primary return location is only
