@@ -41,6 +41,7 @@ members = [
     "crates/fission-wasm",
     "crates/fission-debug-native",
     "crates/fission-provider",
+    "crates/fission-workspace-hack",
     "xtask",
 ]
 
@@ -155,6 +156,11 @@ thiserror-impl.opt-level = 0
 tiny-keccak.opt-level = 0
 tracing-attributes.opt-level = 0
 version_check.opt-level = 0
+
+# The script engine is the dependency that costs most to optimize, and no test
+# spends its time in it (docs/BUILD_PERFORMANCE.md, "Test start-up and feature sets").
+[profile.dev.package.rhai]
+opt-level = 0
 
 [profile.wasm-dev]
 inherits = "dev"
