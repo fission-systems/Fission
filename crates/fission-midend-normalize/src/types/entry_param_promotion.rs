@@ -615,14 +615,7 @@ fn promote_direct_param_register_reads(func: &mut PreHirFunction) -> usize {
             {
                 continue;
             }
-            let abi = abi_state_for_func(func);
-            let ty = match abi.float_param_bits_for_name(&hw) {
-                Some(bits @ (32 | 64)) if abi.float_param_slot_for_name(&hw).is_some() => {
-                    NirType::Float { bits }
-                }
-                _ => param_ty_for_abi(func),
-            };
-            ensure_param_binding(func, slot, ty);
+            ensure_param_binding(func, slot, param_ty_for_abi(func));
             renames.push((hw, param_name.clone()));
             promoted = true;
         }
@@ -633,7 +626,12 @@ fn promote_direct_param_register_reads(func: &mut PreHirFunction) -> usize {
     if !renames.is_empty() {
         rename_vars_in_function_refs(func, &renames);
     }
-    promotions += float_bank::promote_independent_float_param_registers(func);
+    // Only a Win64 variadic callee gets a float argument in both registers of
+    // its slot, and only a declared arity says it is one: the shape
+    // `detect_variadic_register_save` looks for (a read of R8 or R9, a call
+    // with more than four arguments) is that of many fixed functions.
+    let dual_passed = abi == CallingConvention::WindowsX64 && func.variadic_fixed_arity.is_some();
+    promotions += float_bank::promote_float_param_registers(func, dual_passed);
     promotions
 }
 
@@ -820,16 +818,21 @@ fn hw_name_for_slot(func: &PreHirFunction, slot: usize) -> Option<String> {
     abi_state_for_func(func).param_hw_name(slot)
 }
 
-/// The parameter registers a function's body reads, with the slots the ABI
-/// gives each.
+/// The integer parameter registers a function's body reads, with the slot the
+/// ABI gives each.
 ///
 /// Which names a slot has follows from the body and from the ABI fields of
 /// the function, and from no binding, so one walk of the body answers for
 /// every slot while the promotion adds its formals.
+///
+/// Float registers are not among them, even where float and integer registers
+/// share their slots: a register's name says nothing about whose value it
+/// holds. The builder marks the reads that see the caller's float argument
+/// ([`NirBindingOrigin::EntryFloatRegister`]).
 struct ParamRegistersInBody {
     abi: AbiState,
-    /// Each register name read, with its integer slot and its float slot.
-    read: Vec<(String, Option<usize>, Option<usize>)>,
+    /// Each register name read, with its slot.
+    read: Vec<(String, usize)>,
 }
 
 impl ParamRegistersInBody {
@@ -843,12 +846,7 @@ impl ParamRegistersInBody {
         }
         let read = body_vars
             .into_iter()
-            .filter_map(|name| {
-                let slot = abi.param_slot_for_name(name);
-                let float_slot = abi.float_param_slot_for_name(name);
-                (slot.is_some() || float_slot.is_some())
-                    .then(|| (name.to_owned(), slot, float_slot))
-            })
+            .filter_map(|name| Some((name.to_owned(), abi.param_slot_for_name(name)?)))
             .collect();
         Self { abi, read }
     }
@@ -860,9 +858,8 @@ impl ParamRegistersInBody {
         if let Some(hw) = self.abi.param_hw_name(slot) {
             names.insert(hw);
         }
-        names.extend(self.abi.float_param_hw_names(slot));
-        for (name, int_slot, float_slot) in &self.read {
-            if *int_slot == Some(slot) || *float_slot == Some(slot) {
+        for (name, name_slot) in &self.read {
+            if *name_slot == slot {
                 names.insert(name.clone());
             }
         }
@@ -884,15 +881,12 @@ fn hardware_names_for_slot(func: &PreHirFunction, slot: usize) -> Vec<String> {
     if let Some(hw) = abi.param_hw_name(slot) {
         names.insert(hw);
     }
-    names.extend(abi.float_param_hw_names(slot));
     let mut body_vars = HashSet::default();
     for stmt in &func.body {
         collect_var_names_in_stmt(stmt, &mut body_vars);
     }
     for name in body_vars {
-        if abi.param_slot_for_name(name) == Some(slot)
-            || abi.float_param_slot_for_name(name) == Some(slot)
-        {
+        if abi.param_slot_for_name(name) == Some(slot) {
             names.insert(name.to_string());
         }
     }
@@ -1429,17 +1423,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn grouped_non_x86_float_param_regs_promote_with_cspec_bit_width() {
+    /// `return f12 + f13` on a slot-pairing ABI with a cspec register table.
+    fn mips_float_add(locals: Vec<PreHirBinding>, lhs: &str, rhs: &str) -> PreHirFunction {
         use fission_midend_core::FloatParamReg;
 
-        let mut func = PreHirFunction {
+        PreHirFunction {
             name: "mips_float_add".to_string(),
+            locals,
             body: vec![PreHirStmt::Return(
                 Some(PreHirExpr::Binary {
                     op: fission_midend_prehir::PreHirBinaryOp::Add,
-                    lhs: Box::new(PreHirExpr::Var("f12".to_string())),
-                    rhs: Box::new(PreHirExpr::Var("f13".to_string())),
+                    lhs: Box::new(PreHirExpr::Var(lhs.to_string())),
+                    rhs: Box::new(PreHirExpr::Var(rhs.to_string())),
                     ty: NirType::Float { bits: 64 },
                 }),
                 Default::default(),
@@ -1470,7 +1465,23 @@ mod tests {
             ],
             float_shares_int_slots: true,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn grouped_non_x86_float_param_regs_promote_with_cspec_bit_width() {
+        let entry = |name: &str, position, bits| PreHirBinding {
+            name: name.to_string(),
+            ty: NirType::Float { bits },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::EntryFloatRegister { position, bits }),
+            initializer: None,
         };
+        let mut func = mips_float_add(
+            vec![entry("in_f12", 0, 64), entry("in_f13_32", 1, 32)],
+            "in_f12",
+            "in_f13_32",
+        );
 
         assert!(apply_entry_param_promotion_pass(&mut func));
         assert_eq!(func.params.len(), 2);
@@ -1478,6 +1489,11 @@ mod tests {
         assert_eq!(func.params[0].ty, NirType::Float { bits: 64 });
         assert_eq!(func.params[1].name, "param_2");
         assert_eq!(func.params[1].ty, NirType::Float { bits: 32 });
+
+        // The same registers read by name alone are not the arguments.
+        let mut func = mips_float_add(Vec::new(), "f12", "f13");
+        assert!(!apply_entry_param_promotion_pass(&mut func));
+        assert!(func.params.is_empty());
     }
 
     fn register_name_walks(run: impl FnOnce()) -> usize {
@@ -1731,7 +1747,7 @@ mod tests {
         let shapes = abi_shapes();
         let mut slots_named = 0usize;
         let mut slots_with_a_spelling_from_the_body = 0usize;
-        let mut slots_with_a_float_register_from_the_body = 0usize;
+        let mut float_registers_read_for_a_slot = 0usize;
         let mut slots_without_a_name = 0usize;
         for seed in 0..2000u64 {
             let mut rng = Rng::new(seed);
@@ -1750,28 +1766,36 @@ mod tests {
                     "seed {seed}, slot {slot}"
                 );
                 let own = abi.param_hw_name(slot);
-                let own_float = abi.float_param_hw_names(slot);
-                let from_the_body =
-                    |name: &&String| Some(*name) != own.as_ref() && !own_float.contains(*name);
+                let from_the_body = |name: &&String| Some(*name) != own.as_ref();
                 slots_named += usize::from(!names.is_empty());
                 slots_without_a_name += usize::from(names.is_empty());
                 slots_with_a_spelling_from_the_body +=
                     usize::from(names.iter().any(|name| from_the_body(&name)));
-                slots_with_a_float_register_from_the_body +=
-                    usize::from(names.iter().any(|name| {
-                        from_the_body(&name) && abi.float_param_slot_for_name(name) == Some(slot)
-                    }));
+                assert!(
+                    names
+                        .iter()
+                        .all(|name| abi.float_param_slot_for_name(name).is_none()),
+                    "seed {seed}, slot {slot}: a float register names a formal: {names:?}"
+                );
+                let mut read = HashSet::default();
+                for stmt in &func.body {
+                    collect_var_names_in_stmt(stmt, &mut read);
+                }
+                float_registers_read_for_a_slot += usize::from(
+                    read.iter()
+                        .any(|name| abi.float_param_slot_for_name(name) == Some(slot)),
+                );
             }
         }
         assert!(
             slots_named > 4800
-                && slots_with_a_spelling_from_the_body > 540
-                && slots_with_a_float_register_from_the_body > 180
+                && slots_with_a_spelling_from_the_body > 360
+                && float_registers_read_for_a_slot > 180
                 && slots_without_a_name > 1000,
             "the generated bodies no longer exercise the register names: slots_named \
              {slots_named}, slots_with_a_spelling_from_the_body \
-             {slots_with_a_spelling_from_the_body}, slots_with_a_float_register_from_the_body \
-             {slots_with_a_float_register_from_the_body}, slots_without_a_name \
+             {slots_with_a_spelling_from_the_body}, float_registers_read_for_a_slot \
+             {float_registers_read_for_a_slot}, slots_without_a_name \
              {slots_without_a_name}"
         );
     }

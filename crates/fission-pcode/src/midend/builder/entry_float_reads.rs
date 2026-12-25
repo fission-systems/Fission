@@ -1,16 +1,17 @@
 //! Reads of the value a floating-point argument register holds on entry.
 //!
-//! Where the ABI counts float and integer registers separately, a float
-//! argument has no slot of its own in the integer-slot model, so the read
-//! cannot be named `param_N` here: its place in the signature is known only
-//! once the integer formals are settled. What the p-code does settle here is
-//! which reads still see the caller's value and whether they use it as a
-//! number or as a bit pattern. Each kind gets one variable that nothing
+//! A float argument cannot be named `param_N` here. Where the ABI counts
+//! float and integer registers separately, its place in the signature is known
+//! only once the integer formals are settled; where the two share their slots,
+//! the integer side may already hold the slot. What the p-code does settle
+//! here is which reads still see the caller's value and whether they use it as
+//! a number or as a bit pattern. Each kind gets one variable that nothing
 //! assigns, with [`NirBindingOrigin::EntryFloatRegister`] saying where it
 //! came from; the entry-parameter pass turns those into formals.
 //!
 //! Keeping the hardware name instead would merge the argument with whatever
-//! the function later writes to the same register.
+//! the function later writes to the same register, and no later pass can tell
+//! from the name whether the value was the caller's.
 
 use super::*;
 
@@ -32,32 +33,92 @@ impl<'a> PreviewBuilder<'a> {
     /// The variable for a read of `vn` that no path has replaced since the
     /// entry; `None` for every other read.
     pub(super) fn entry_float_register_read(&mut self, vn: &Varnode) -> Option<PreHirExpr> {
-        if vn.is_constant
-            || !is_register_space_id(vn.space_id)
-            || !matches!(vn.size, 2 | 4 | 8)
-            || self.suppress_entry_register_params
-            || self.options.cspec_float_shares_int_slots
-        {
-            return None;
-        }
         let site = self.current_lowering_site?;
-        let register = self.entry_float_register(vn)?;
         let block_idx = self.pcode_block_idx(site.block_idx);
-        if *register.replaced_before.get(block_idx)? {
-            return None;
-        }
+        let register = self.unreplaced_entry_float_register(vn, block_idx, site.op_idx)?;
         let ops = &self.pcode.blocks[block_idx].ops;
-        if ops[..site.op_idx.min(ops.len())]
-            .iter()
-            .any(|op| replaces_register(op, vn))
-        {
-            return None;
-        }
         let as_bits = match ops.get(site.op_idx) {
             Some(op) if is_self_cancelling(op) => return None,
             Some(op) => self.reads_as_bits(ops, site.op_idx, op, vn, TEMPORARY_COPY_DEPTH),
             None => false,
         };
+        Some(self.entry_float_variable(&register, as_bits))
+    }
+
+    /// The float argument a value returned in a float register still is, when
+    /// the write at `def_idx` ends a chain of whole copies of it, through
+    /// integer registers too (`dmfc1`, `dmtc1`), with no call or branch on the
+    /// way. The bits end in a float register, so the number is what returns.
+    ///
+    /// Only in a function of one block: the return type comes from every value
+    /// returned, and naming the number on one path of several would make C
+    /// convert it where the others return integers.
+    pub(in crate::midend::builder) fn entry_float_value_returned(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        block_idx: usize,
+        def_idx: usize,
+    ) -> Option<PreHirExpr> {
+        if self.pcode.blocks.len() != 1 {
+            return None;
+        }
+        let ops = block.ops.get(..=def_idx)?;
+        let returned = ops[def_idx].output.as_ref()?;
+        let in_float_register = self
+            .sla_hw_name(returned.offset, returned.size)
+            .is_some_and(|name| self.float_bank_abi().is_float_register(&name));
+        // A branch inside the block guards a conditional move.
+        if !in_float_register || ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch) {
+            return None;
+        }
+        let mut source = whole_copy_source(&ops[def_idx])?.clone();
+        let mut at = def_idx;
+        while let Some(prior) = ops[..at]
+            .iter()
+            .rposition(|op| replaces_register(op, &source))
+        {
+            if ops[prior].output.as_ref() != Some(&source) {
+                return None;
+            }
+            source = whole_copy_source(&ops[prior])?.clone();
+            at = prior;
+        }
+        let register = self.unreplaced_entry_float_register(&source, block_idx, at)?;
+        Some(self.entry_float_variable(&register, false))
+    }
+
+    /// The float argument register `vn` names, if nothing has replaced its
+    /// value on any path from the entry to `op_idx` of `block_idx`.
+    fn unreplaced_entry_float_register(
+        &self,
+        vn: &Varnode,
+        block_idx: usize,
+        op_idx: usize,
+    ) -> Option<std::rc::Rc<EntryFloatRegister>> {
+        if vn.is_constant
+            || !is_register_space_id(vn.space_id)
+            || !matches!(vn.size, 2 | 4 | 8)
+            || self.suppress_entry_register_params
+        {
+            return None;
+        }
+        let register = self.entry_float_register(vn)?;
+        if *register.replaced_before.get(block_idx)? {
+            return None;
+        }
+        let ops = &self.pcode.blocks[block_idx].ops;
+        if ops[..op_idx.min(ops.len())]
+            .iter()
+            .any(|op| replaces_register(op, vn))
+        {
+            return None;
+        }
+        Some(register)
+    }
+
+    /// The variable holding the entry value of `register`, as a number or as
+    /// its bit pattern.
+    fn entry_float_variable(&mut self, register: &EntryFloatRegister, as_bits: bool) -> PreHirExpr {
         let (name, ty) = if as_bits {
             (
                 format!("in_{}_bits", register.name),
@@ -86,20 +147,66 @@ impl<'a> PreviewBuilder<'a> {
                 }),
                 initializer: None,
             });
-        Some(PreHirExpr::Var(name))
+        PreHirExpr::Var(name)
+    }
+
+    /// The entry value of the low `width` bytes that a `SubPiece` takes out of
+    /// a whole float argument register, as `movd` and `movq` do. It is
+    /// returned as it is: the variable already has the lane's width, and a
+    /// cast would convert a float-typed value.
+    pub(in crate::midend) fn entry_float_lane_read(
+        &mut self,
+        wide: &Varnode,
+        width: u32,
+        byte_offset: i64,
+    ) -> Option<PreHirExpr> {
+        // A narrower register is read whole and then cut.
+        if wide.size <= 8 || width > wide.size || byte_offset != 0 {
+            return None;
+        }
+        let low = if self.options.is_big_endian {
+            wide.size - width
+        } else {
+            0
+        };
+        self.entry_float_register_read(&Varnode {
+            space_id: wide.space_id,
+            offset: wide.offset + u64::from(low),
+            size: width,
+            is_constant: false,
+            constant_val: 0,
+        })
+    }
+
+    /// The type of `expr` when it is the variable of a float argument's entry
+    /// value, which `expr_type` does not know.
+    pub(super) fn entry_float_value_type(&self, expr: &PreHirExpr) -> Option<NirType> {
+        let PreHirExpr::Var(name) = expr else {
+            return None;
+        };
+        let binding = self.temps.get(name)?;
+        matches!(
+            binding.origin,
+            Some(NirBindingOrigin::EntryFloatRegister { .. })
+        )
+        .then(|| binding.ty.clone())
     }
 
     fn float_bank_abi(&self) -> fission_midend_core::AbiState {
-        fission_midend_core::AbiState::new(
+        fission_midend_core::AbiState::new_with_cspec(
             self.options.calling_convention,
             self.options.is_64bit,
             self.options.pointer_size,
             0,
+            self.options.cspec_param_offsets.clone(),
+            None,
+            None,
         )
         .with_float_params(
             self.options.cspec_float_param_offsets.clone(),
             self.options.cspec_float_shares_int_slots,
         )
+        .with_float_param_regs(self.options.cspec_float_param_regs.clone())
     }
 
     fn entry_float_register(&self, vn: &Varnode) -> Option<std::rc::Rc<EntryFloatRegister>> {
@@ -107,23 +214,53 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(known) = self.entry_float_registers.borrow().get(&key) {
             return known.clone();
         }
-        let found = self.sla_hw_name(vn.offset, vn.size).and_then(|name| {
-            let abi = self.float_bank_abi();
-            let carrier = abi.independent_float_param_carrier_for_name(&name)?;
-            let positions = abi.independent_float_bank_positions(&name)?;
-            (carrier.bits == vn.size * 8).then(|| {
+        let found = self
+            .float_argument_register(vn)
+            .map(|(name, bits, position)| {
                 std::rc::Rc::new(EntryFloatRegister {
-                    name: name.to_ascii_lowercase(),
-                    bits: carrier.bits,
-                    position: positions.start,
+                    name,
+                    bits,
+                    position,
                     replaced_before: self.blocks_reached_after_replacing(vn),
                 })
-            })
-        });
+            });
         self.entry_float_registers
             .borrow_mut()
             .insert(key, found.clone());
         found
+    }
+
+    /// The variable name, width and position of the float argument `vn` reads.
+    /// A register of an independent bank is read at its own width. Where float
+    /// and integer registers share their slots, the slot is the position, and
+    /// a narrower value is the low-order part of the slot's register.
+    fn float_argument_register(&self, vn: &Varnode) -> Option<(String, u32, usize)> {
+        let abi = self.float_bank_abi();
+        let bits = vn.size * 8;
+        let name = self
+            .sla_hw_name(vn.offset, vn.size)
+            .map(|name| name.to_ascii_lowercase());
+        if abi.float_shares_int_slots {
+            let slot =
+                abi.shared_float_param_slot(vn.offset, vn.size, self.options.is_big_endian)?;
+            let aliases = abi.cspec_float_param_regs.as_deref()?.get(slot)?;
+            // A part with no register of its own is named after the whole one
+            // (`f12`), so its width goes into the variable's name.
+            let named_at_this_width = name.filter(|name| {
+                aliases
+                    .iter()
+                    .any(|alias| alias.bits == bits && alias.name.eq_ignore_ascii_case(name))
+            });
+            let name = match named_at_this_width {
+                Some(name) => name,
+                None => format!("{}_{bits}", aliases.first()?.name.to_ascii_lowercase()),
+            };
+            return Some((name, bits, slot));
+        }
+        let name = name?;
+        let carrier = abi.independent_float_param_carrier_for_name(&name)?;
+        let positions = abi.independent_float_bank_positions(&name)?;
+        (carrier.bits == bits).then_some((name, bits, positions.start))
     }
 
     /// Blocks some path enters with `vn` already written or behind a call.
@@ -154,7 +291,14 @@ impl<'a> PreviewBuilder<'a> {
         depth: u32,
     ) -> bool {
         match op.opcode {
-            PcodeOpcode::Copy | PcodeOpcode::Cast => {
+            // A lane taken out of the whole register moves as a copy does.
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::SubPiece
+                if op.opcode != PcodeOpcode::SubPiece
+                    || op
+                        .inputs
+                        .iter()
+                        .all(|input| VarnodeKey::from(input) != VarnodeKey::from(vn)) =>
+            {
                 let Some(output) = op.output.as_ref() else {
                     return false;
                 };
@@ -226,6 +370,15 @@ fn replaces_register(op: &PcodeOp, vn: &Varnode) -> bool {
                 && output.offset < vn.offset + u64::from(vn.size)
                 && vn.offset < output.offset + u64::from(output.size)
         })
+}
+
+/// What a `Copy` that moves its whole input reads.
+fn whole_copy_source(op: &PcodeOp) -> Option<&Varnode> {
+    let output = op.output.as_ref()?;
+    (op.opcode == PcodeOpcode::Copy)
+        .then(|| op.inputs.first())
+        .flatten()
+        .filter(|input| input.size == output.size)
 }
 
 /// `x ^ x`, `x - x` and `x == x` make a constant out of any register; they
@@ -474,28 +627,204 @@ mod tests {
         assert!(read_at(&pcode, &options, (0, 0)).is_none());
     }
 
-    /// Where the two banks share their slots the slot already names the
-    /// parameter; outside the argument registers there is nothing to name.
+    /// A store writes the register's bytes, so its type follows the argument.
+    /// Typed by its size alone, a pointer another access made an integer's
+    /// converted the value (`((ulonglong *)d)[i] = x`).
     #[test]
-    fn only_an_independent_argument_bank_is_read_this_way() {
-        let read = |offset| {
-            function(vec![(
+    fn a_stored_argument_gives_the_store_its_type() {
+        for calling_convention in [
+            CallingConvention::WindowsX64,
+            CallingConvention::SystemVAmd64,
+        ] {
+            let options = options(calling_convention);
+            let xmm0 = options.cspec_float_param_offsets.clone().expect("a bank")[0];
+            let value = varnode(UNIQUE_SPACE_ID, 0x200, 8);
+            let pcode = function(vec![(
                 vec![],
-                vec![op(
-                    PcodeOpcode::FloatNeg,
-                    Some(reg(offset, 4)),
-                    vec![reg(offset, 4)],
-                )],
-            )])
-        };
-        let windows = options(CallingConvention::WindowsX64);
-        let xmm0 = windows.cspec_float_param_offsets.clone().expect("a bank")[0];
-        assert!(read_at(&read(xmm0), &windows, (0, 0)).is_none());
+                vec![
+                    op(PcodeOpcode::Copy, Some(value.clone()), vec![reg(xmm0, 8)]),
+                    op(
+                        PcodeOpcode::Store,
+                        None,
+                        vec![Varnode::constant(3, 4), reg(0x08, 8), value],
+                    ),
+                ],
+            )]);
+            let mut builder = PreviewBuilder::new(&pcode, &options, None);
+            let statements = builder
+                .lower_block_stmts(&pcode.blocks[0])
+                .expect("lowering");
+            let stored = statements.iter().find_map(|statement| match statement {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Deref { ty, .. },
+                    ..
+                } => Some(ty.clone()),
+                _ => None,
+            });
+            assert_eq!(stored, Some(NirType::Float { bits: 64 }), "{statements:?}");
+        }
+    }
 
+    fn negation(offset: u64, size: u32) -> PcodeFunction {
+        function(vec![(
+            vec![],
+            vec![op(
+                PcodeOpcode::FloatNeg,
+                Some(reg(offset, size)),
+                vec![reg(offset, size)],
+            )],
+        )])
+    }
+
+    /// Outside the argument registers there is nothing to name.
+    #[test]
+    fn only_an_argument_register_is_read_this_way() {
         let (sysv, xmm0, xmm1, _) = sysv();
-        assert!(read_at(&read(xmm0), &sysv, (0, 0)).is_some());
+        assert!(read_at(&negation(xmm0, 4), &sysv, (0, 0)).is_some());
         let xmm8 = xmm0 + 8 * (xmm1 - xmm0);
-        assert!(read_at(&read(xmm8), &sysv, (0, 0)).is_none());
+        assert!(read_at(&negation(xmm8, 4), &sysv, (0, 0)).is_none());
+    }
+
+    /// The name, bank position and width of the variable the first read of
+    /// `pcode` gets, if it is an entry value.
+    fn formal_at(
+        pcode: &PcodeFunction,
+        options: &MlilPreviewOptions,
+    ) -> Option<(String, usize, u32)> {
+        let mut builder = PreviewBuilder::new(pcode, options, None);
+        let vn = pcode.blocks[0].ops[0].inputs[0].clone();
+        let site = LoweringSite {
+            block_idx: 0,
+            op_idx: 0,
+        };
+        let PreHirExpr::Var(name) =
+            builder.with_lowering_site(site, |builder| builder.entry_float_register_read(&vn))?
+        else {
+            panic!("not a variable");
+        };
+        let Some(NirBindingOrigin::EntryFloatRegister { position, bits }) =
+            builder.temps[&name].origin
+        else {
+            panic!("{name} is not an entry value");
+        };
+        Some((name, position, bits))
+    }
+
+    fn formal(name: &str, position: usize, bits: u32) -> Option<(String, usize, u32)> {
+        Some((name.to_string(), position, bits))
+    }
+
+    /// Where the two banks share their slots, the read is the argument of the
+    /// slot its register belongs to, at the width read.
+    #[test]
+    fn a_shared_slot_read_is_the_argument_of_its_slot() {
+        let windows = options(CallingConvention::WindowsX64);
+        let bank = windows.cspec_float_param_offsets.clone().expect("a bank");
+        let stride = bank[1] - bank[0];
+        assert_eq!(
+            formal_at(&negation(bank[0], 8), &windows),
+            formal("in_xmm0_qa", 0, 64)
+        );
+        assert_eq!(
+            formal_at(&negation(bank[1], 4), &windows),
+            formal("in_xmm1_da", 1, 32)
+        );
+        // Upper lanes and the registers past the four slots are not arguments.
+        assert_eq!(formal_at(&negation(bank[1] + 4, 4), &windows), None);
+        assert_eq!(formal_at(&negation(bank[3] + stride, 8), &windows), None);
+    }
+
+    fn mips64(is_big_endian: bool) -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions {
+            calling_convention: CallingConvention::Mips64,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".into(),
+            is_big_endian,
+            ..Default::default()
+        };
+        sync_preview_cspec(&mut options);
+        options
+    }
+
+    /// A single-precision argument is the low-order word of its 64-bit
+    /// register: the first bytes on a little-endian target, the last on a
+    /// big-endian one.
+    #[test]
+    fn a_narrower_shared_slot_read_is_the_low_order_part_of_the_register() {
+        for big_endian in [false, true] {
+            let options = mips64(big_endian);
+            let f13 = options.cspec_float_param_offsets.clone().expect("a bank")[1];
+            let (low, high) = if big_endian {
+                (f13 + 4, f13)
+            } else {
+                (f13, f13 + 4)
+            };
+            assert_eq!(
+                formal_at(&negation(low, 4), &options),
+                formal("in_f13_32", 1, 32),
+                "big endian: {big_endian}"
+            );
+            assert_eq!(formal_at(&negation(high, 4), &options), None);
+            assert_eq!(
+                formal_at(&negation(f13, 8), &options),
+                formal("in_f13", 1, 64)
+            );
+        }
+    }
+
+    /// `dmfc1 $4, $f12; jr $ra; dmtc1 $4, $f0` hands the argument back. The
+    /// bits pass through an integer register but leave in a float one, so the
+    /// number is returned, not its bit pattern.
+    #[test]
+    fn an_argument_returned_through_an_integer_register_is_returned_as_the_number() {
+        let options = mips64(true);
+        let f12 = options.cspec_float_param_offsets.clone().expect("a bank")[0];
+        let f0 = f12 - 12 * 8;
+        let (a0, ra, pc) = (reg(0x20, 8), reg(0xf8, 8), reg(0x100, 8));
+        let pcode = function(vec![(
+            vec![],
+            vec![
+                op(PcodeOpcode::Copy, Some(a0.clone()), vec![reg(f12, 8)]),
+                op(PcodeOpcode::Copy, Some(pc.clone()), vec![ra]),
+                op(PcodeOpcode::Copy, Some(reg(f0, 8)), vec![a0]),
+                op(PcodeOpcode::Return, None, vec![pc]),
+            ],
+        )]);
+        let code = crate::midend::render_mlil_preview(&pcode, "same", 0x1000, &options)
+            .expect("preview render");
+        assert!(code.contains("double same(double a1)"), "{code}");
+        assert!(code.contains("return a1;"), "{code}");
+    }
+
+    /// `mov.s $f24, $f12` keeps a float in the float registers; `mfc1` moves
+    /// its bits out.
+    #[test]
+    fn a_move_between_shared_slot_float_registers_reads_the_value() {
+        let options = mips64(true);
+        let bank = options.cspec_float_param_offsets.clone().expect("a bank");
+        let low_word_of_f12 = bank[0] + 4;
+        let low_word_of_f24 = low_word_of_f12 + 12 * 8;
+        let v0 = 0x10;
+        let pcode = function(vec![(
+            vec![],
+            vec![
+                op(
+                    PcodeOpcode::Copy,
+                    Some(reg(low_word_of_f24, 4)),
+                    vec![reg(low_word_of_f12, 4)],
+                ),
+                op(
+                    PcodeOpcode::IntSExt,
+                    Some(reg(v0, 8)),
+                    vec![reg(low_word_of_f12, 4)],
+                ),
+            ],
+        )]);
+        let value = Some(("in_f12_32".to_string(), FLOAT));
+        let bits = Some(("in_f12_32_bits".to_string(), UINT));
+        assert_eq!(read_at(&pcode, &options, (0, 0)), value);
+        assert_eq!(read_at(&pcode, &options, (0, 1)), bits);
     }
     /// Nothing in the function assigns the argument, so the check that every
     /// read has a definition used to refuse the plan of the whole function,

@@ -500,6 +500,30 @@ impl<'a> PrintCtx<'a> {
         declared_size != access_size
     }
 
+    /// Whether `pointer[i] = value` would convert what the machine stores bit
+    /// for bit: the access and the value agree on integer or floating-point,
+    /// and the declared pointee is of the other class. A value of the pointee's
+    /// class (a float moved by an integer instruction) needs no cast.
+    fn store_would_convert(&self, pointer: &str, access_ty: &NirType, value: &HirExpr) -> bool {
+        let Some(NirType::Ptr(pointee)) = self.var_types.get(pointer).copied() else {
+            return false;
+        };
+        let value_class = match value {
+            HirExpr::Var(name) => self
+                .var_types
+                .get(name.as_str())
+                .and_then(|ty| is_floating(ty)),
+            // A loaded value prints with the class of what it is read through.
+            HirExpr::Load { .. } | HirExpr::Index { .. } | HirExpr::FieldAccess { .. } => None,
+            // Zero has the same bits in both classes.
+            HirExpr::Const(0, _) => None,
+            other => is_floating(&crate::render::expr_type(other)),
+        };
+        value_class.is_some()
+            && value_class == is_floating(access_ty)
+            && is_floating(pointee).is_some_and(|pointee| Some(pointee) != value_class)
+    }
+
     /// Whether a pointer RHS carries a machine-side pointee width that differs
     /// from the declaration selected for `name`. This keeps an internal cast
     /// such as `(unsigned long long *)...` from becoming an incompatible
@@ -560,6 +584,16 @@ impl<'a> PrintCtx<'a> {
                     && !self.direct_var_has_aggregate_access_mismatch(name, access_ty)
                     && !self.direct_var_has_scalar_access_width_mismatch(name, access_ty)
             })
+    }
+}
+
+/// `Some(true)` for a floating-point type, `Some(false)` for an integer one,
+/// `None` for anything else.
+fn is_floating(ty: &NirType) -> Option<bool> {
+    match ty {
+        NirType::Float { .. } => Some(true),
+        NirType::Int { .. } | NirType::Bool => Some(false),
+        _ => None,
     }
 }
 

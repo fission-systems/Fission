@@ -153,7 +153,9 @@ impl AbiState {
                 &[0x120, 0x128, 0x130, 0x138, 0x140, 0x148, 0x150, 0x158]
             }
             CallingConvention::Mips32 => &[0x10, 0x14, 0x18, 0x1c],
-            CallingConvention::Mips64 => &[0x10, 0x18, 0x20, 0x28],
+            // n64 passes eight, in `$4`-`$11` (`a0`-`a3`, then what SLEIGH
+            // names `t0`-`t3`); the registers are eight bytes wide.
+            CallingConvention::Mips64 => &[0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x58],
             CallingConvention::RiscV32 => &[
                 0x2028, 0x202c, 0x2030, 0x2034, 0x2038, 0x203c, 0x2040, 0x2044,
             ],
@@ -310,6 +312,44 @@ impl AbiState {
         independent_float_carrier_for_name(self.abi, offsets, self.pointer_size, name)
     }
 
+    /// The slot whose float register an access of `size` bytes at
+    /// register-space `offset` reads a value from, on an ABI that pairs the
+    /// float and integer registers slot by slot. The access is the whole
+    /// register or its low-order part, which holds a narrower value: the first
+    /// bytes on a little-endian target, the last on a big-endian one.
+    pub fn shared_float_param_slot(
+        &self,
+        offset: u64,
+        size: u32,
+        is_big_endian: bool,
+    ) -> Option<usize> {
+        if !self.float_shares_int_slots || size == 0 {
+            return None;
+        }
+        let offsets = self.cspec_float_param_offsets.as_deref()?;
+        let registers = self.cspec_float_param_regs.as_deref()?;
+        let integers = self.effective_param_offsets();
+        let size = u64::from(size);
+        offsets
+            .iter()
+            .zip(registers)
+            .enumerate()
+            .find_map(|(slot, (&start, aliases))| {
+                // Where a slot's two classes are one register, a read of it
+                // does not say which of them it sees.
+                if integers.get(slot) == Some(&start) {
+                    return None;
+                }
+                let bytes = u64::from(aliases.first()?.bits / 8);
+                let low_part = if is_big_endian {
+                    offset.checked_add(size)? == start.checked_add(bytes)?
+                } else {
+                    offset == start
+                };
+                (size <= bytes && low_part).then_some(slot)
+            })
+    }
+
     /// Positions of the independent float bank that a register named `name`
     /// covers, at any width.
     pub fn independent_float_bank_positions(&self, name: &str) -> Option<std::ops::Range<usize>> {
@@ -322,7 +362,8 @@ impl AbiState {
     }
 
     /// Whether `name` is a floating-point register, or a view of one, on an
-    /// ABI with an independent float bank -- an argument register or not.
+    /// ABI whose float registers have a table here -- an argument register or
+    /// not.
     pub fn is_float_register(&self, name: &str) -> bool {
         self.float_register_positions(name).is_some()
     }
@@ -345,6 +386,7 @@ impl AbiState {
                 let digits = register.split('_').next().unwrap_or(register);
                 (digits.parse().ok()?, 1)
             }
+            CallingConvention::Mips64 => (parse_register_index(&lower, 'f')?, 1),
             _ => return None,
         };
         let start = index.checked_mul(span)?;
@@ -627,10 +669,14 @@ fn hw_names_for_offset(
         (0x1c, &["a3", "A3"]),
     ];
     const MIPS64: &[(u64, &[&str])] = &[
-        (0x10, &["a0", "A0"]),
-        (0x18, &["a1", "A1"]),
-        (0x20, &["a2", "A2"]),
-        (0x28, &["a3", "A3"]),
+        (0x20, &["a0", "A0"]),
+        (0x28, &["a1", "A1"]),
+        (0x30, &["a2", "A2"]),
+        (0x38, &["a3", "A3"]),
+        (0x40, &["t0", "T0", "a4", "A4"]),
+        (0x48, &["t1", "T1", "a5", "A5"]),
+        (0x50, &["t2", "T2", "a6", "A6"]),
+        (0x58, &["t3", "T3", "a7", "A7"]),
     ];
     const RISCV32: &[(u64, &[&str])] = &[
         (0x2028, &["a0", "A0"]),
@@ -735,6 +781,34 @@ mod tests {
         assert!(float_hw_names_for_offset(CallingConvention::LoongArch64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::WindowsX64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::SystemVAmd64, 0x1200, 8).is_empty());
+    }
+
+    /// MIPS64 registers are eight bytes wide, so `$a0` (`$4`) is at byte 0x20
+    /// of the register space and the eight n64 argument registers follow.
+    #[test]
+    fn mips64_argument_registers_are_the_eight_byte_registers_four_to_eleven() {
+        let abi = AbiState::new(CallingConvention::Mips64, true, 8, 0);
+        let offsets: Vec<u64> = (4..12).map(|register| 8 * register).collect();
+        assert_eq!(abi.effective_param_offsets(), offsets);
+
+        // What a cspec resolves for `a0`, `a1`, `a2` and `a3`.
+        let resolved = AbiState::new_with_cspec(
+            CallingConvention::Mips64,
+            true,
+            8,
+            0,
+            Some(offsets[..4].to_vec()),
+            None,
+            None,
+        );
+        for abi in [abi, resolved] {
+            for (slot, name) in ["a0", "a1", "a2", "a3"].into_iter().enumerate() {
+                assert_eq!(abi.param_hw_name(slot).as_deref(), Some(name));
+                assert_eq!(abi.param_slot_for_name(name), Some(slot), "{name}");
+            }
+            // `$2` is the result register, not an argument.
+            assert_eq!(abi.param_slot_for_name("v0"), None);
+        }
     }
 
     #[test]
@@ -962,6 +1036,61 @@ mod tests {
         let win64 = AbiState::new(CallingConvention::WindowsX64, true, 8, 0)
             .with_float_params(Some(vec![0x1200]), true);
         assert_eq!(win64.independent_float_bank_positions("xmm0_qa"), None);
+    }
+
+    #[test]
+    fn a_shared_slot_is_read_by_the_low_order_part_of_its_register() {
+        let register = |name: &str, bits| {
+            vec![FloatParamReg {
+                name: name.to_string(),
+                bits,
+            }]
+        };
+        let mips = AbiState::new_with_cspec(
+            CallingConvention::Mips64,
+            true,
+            8,
+            0,
+            Some(vec![0x20, 0x28]),
+            None,
+            None,
+        )
+        .with_float_params(Some(vec![0x1060, 0x1068]), true)
+        .with_float_param_regs(Some(vec![register("f12", 64), register("f13", 64)]));
+        for big_endian in [false, true] {
+            let (low, high) = if big_endian { (4, 0) } else { (0, 4) };
+            assert_eq!(
+                mips.shared_float_param_slot(0x1068 + low, 4, big_endian),
+                Some(1)
+            );
+            assert_eq!(mips.shared_float_param_slot(0x1060, 8, big_endian), Some(0));
+            assert_eq!(
+                mips.shared_float_param_slot(0x1060 + high, 4, big_endian),
+                None
+            );
+            assert_eq!(mips.shared_float_param_slot(0x1060, 16, big_endian), None);
+            assert_eq!(mips.shared_float_param_slot(0x1070, 8, big_endian), None);
+        }
+        assert!(mips.is_float_register("f24"));
+        assert!(!mips.is_float_register("fcsr"));
+        assert!(!mips.is_float_register("v0"));
+
+        // One register for both classes says nothing about which one a read
+        // sees; an independent bank has no slots to name.
+        let one_file = AbiState::new_with_cspec(
+            CallingConvention::Generic,
+            true,
+            8,
+            0,
+            Some(vec![0x30]),
+            None,
+            None,
+        )
+        .with_float_params(Some(vec![0x30]), true)
+        .with_float_param_regs(Some(vec![register("r3", 64)]));
+        assert_eq!(one_file.shared_float_param_slot(0x30, 8, false), None);
+        let independent = mips.clone().with_float_params(Some(vec![0x1060]), false);
+        assert_eq!(independent.shared_float_param_slot(0x1060, 8, false), None);
     }
 
     #[test]

@@ -574,6 +574,10 @@ impl<'a> PreviewBuilder<'a> {
             {
                 return Ok(None);
             }
+            let block_idx = self.pcode_block_idx(idx);
+            if let Some(expr) = self.entry_float_value_returned(block, block_idx, ret_op_idx) {
+                return Ok(Some(expr));
+            }
             let ret_vn = self
                 .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
                 .unwrap_or(ret_vn);

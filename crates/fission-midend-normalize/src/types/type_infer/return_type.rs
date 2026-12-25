@@ -7,6 +7,7 @@
 
 use super::{DefEntry, infer_type_for_binding};
 use crate::prelude::*;
+use crate::recovery::contains_label;
 use crate::{HashMap, HashSet};
 
 /// Re-derive the function's return type from its `return` statements.
@@ -34,7 +35,19 @@ pub(super) fn rederive_return_type(
     }
     // Collect ALL non-Unknown return candidates across the whole body.
     let mut candidates: Vec<NirType> = Vec::new();
-    collect_return_types(body, defs, known_binding_types, &mut candidates);
+    collect_return_types(body, defs, known_binding_types, false, &mut candidates);
+
+    // A return no path reaches must not overrule a float that every reachable
+    // return agrees on. Structuring can leave the `return` of a join block
+    // behind arms that have all returned, and it reads the raw return
+    // register: an integer by name, whatever the arms return.
+    let mut reached: Vec<NirType> = Vec::new();
+    collect_return_types(body, defs, known_binding_types, true, &mut reached);
+    if matches!(reached.first(), Some(NirType::Float { .. }))
+        && reached.iter().all(|t| t == &reached[0])
+    {
+        candidates = reached;
+    }
 
     if candidates.is_empty() {
         return;
@@ -508,15 +521,43 @@ fn is_zero_constant_return(expr: &PreHirExpr) -> bool {
     }
 }
 
-/// Collect all non-Unknown return expression types from a statement list.
+/// Collect all non-Unknown return expression types from a statement list,
+/// skipping the statements no path reaches if `reached_only` is set.
 fn collect_return_types(
     stmts: &[PreHirStmt],
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
+    reached_only: bool,
     out: &mut Vec<NirType>,
 ) {
+    let mut reached = true;
     for stmt in stmts {
-        collect_return_types_stmt(stmt, defs, known_binding_types, out);
+        reached = reached || contains_label(std::slice::from_ref(stmt));
+        if reached || !reached_only {
+            collect_return_types_stmt(stmt, defs, known_binding_types, reached_only, out);
+            reached = completes_normally(stmt);
+        }
+    }
+}
+
+/// Whether control can pass from `stmt` to the statement after it.
+fn completes_normally(stmt: &PreHirStmt) -> bool {
+    fn list(stmts: &[PreHirStmt]) -> bool {
+        stmts.iter().fold(true, |reached, stmt| {
+            (reached || contains_label(std::slice::from_ref(stmt))) && completes_normally(stmt)
+        })
+    }
+    match stmt {
+        PreHirStmt::Return(..) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
+            false
+        }
+        PreHirStmt::Block(body) => list(body),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => list(then_body) || list(else_body),
+        _ => true,
     }
 }
 
@@ -524,6 +565,7 @@ fn collect_return_types_stmt(
     stmt: &PreHirStmt,
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
+    reached_only: bool,
     out: &mut Vec<NirType>,
 ) {
     match stmt {
@@ -549,24 +591,28 @@ fn collect_return_types_stmt(
                 out.push(ty);
             }
         }
-        PreHirStmt::Block(stmts) => collect_return_types(stmts, defs, known_binding_types, out),
+        PreHirStmt::Block(stmts) => {
+            collect_return_types(stmts, defs, known_binding_types, reached_only, out)
+        }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            collect_return_types(then_body, defs, known_binding_types, out);
-            collect_return_types(else_body, defs, known_binding_types, out);
+            collect_return_types(then_body, defs, known_binding_types, reached_only, out);
+            collect_return_types(else_body, defs, known_binding_types, reached_only, out);
         }
         PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-            collect_return_types(body, defs, known_binding_types, out);
+            collect_return_types(body, defs, known_binding_types, reached_only, out);
         }
-        PreHirStmt::For { body, .. } => collect_return_types(body, defs, known_binding_types, out),
+        PreHirStmt::For { body, .. } => {
+            collect_return_types(body, defs, known_binding_types, reached_only, out)
+        }
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases {
-                collect_return_types(&case.body, defs, known_binding_types, out);
+                collect_return_types(&case.body, defs, known_binding_types, reached_only, out);
             }
-            collect_return_types(default, defs, known_binding_types, out);
+            collect_return_types(default, defs, known_binding_types, reached_only, out);
         }
         _ => {}
     }
@@ -578,7 +624,7 @@ fn infer_return_type_from_body(
     known_binding_types: &HashMap<String, NirType>,
 ) -> NirType {
     let mut candidates = Vec::new();
-    collect_return_types(stmts, defs, known_binding_types, &mut candidates);
+    collect_return_types(stmts, defs, known_binding_types, false, &mut candidates);
     candidates
         .into_iter()
         .find(|t| *t != NirType::Unknown)
@@ -591,7 +637,7 @@ fn infer_return_type_stmt(
     known_binding_types: &HashMap<String, NirType>,
 ) -> Option<NirType> {
     let mut out = Vec::new();
-    collect_return_types_stmt(stmt, defs, known_binding_types, &mut out);
+    collect_return_types_stmt(stmt, defs, known_binding_types, false, &mut out);
     out.into_iter().find(|t| *t != NirType::Unknown)
 }
 

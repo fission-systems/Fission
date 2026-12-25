@@ -89,6 +89,13 @@ impl<'a> PreviewBuilder<'a> {
             .output
             .as_ref()
             .ok_or(MlilPreviewError::UnsupportedExprPieceShape)?;
+        let byte_offset =
+            const_offset(&op.inputs[1]).ok_or(MlilPreviewError::UnsupportedExprPieceShape)?;
+        // Before the whole register is lowered, which has no name here.
+        if let Some(argument) = self.entry_float_lane_read(&op.inputs[0], output.size, byte_offset)
+        {
+            return Ok(argument);
+        }
         let base = self.lower_varnode(&op.inputs[0], visiting)?;
         let base_expr_signed = matches!(expr_type(&base), NirType::Int { signed: true, .. });
         let base_def_signed = self.lookup_def_site(&op.inputs[0]).is_some_and(|(_, def)| {
@@ -105,8 +112,6 @@ impl<'a> PreviewBuilder<'a> {
         });
         let output_signed = base_expr_signed || base_def_signed;
         let output_ty = type_from_size(output.size, output_signed);
-        let byte_offset =
-            const_offset(&op.inputs[1]).ok_or(MlilPreviewError::UnsupportedExprPieceShape)?;
         if let Some(lane) =
             self.lower_register_subpiece_lane(&op.inputs[0], output, byte_offset, visiting)?
         {

@@ -10,7 +10,7 @@ pub(super) fn print_stmt_ctx(stmt: &HirStmt, ctx: &PrintCtx<'_>) -> String {
             } else {
                 format!(
                     "{} = {};",
-                    print_lvalue_ctx(lhs, 0, ctx),
+                    print_store_target(lhs, rhs, ctx),
                     print_assignment_rhs(lhs, rhs, ctx)
                 )
             }

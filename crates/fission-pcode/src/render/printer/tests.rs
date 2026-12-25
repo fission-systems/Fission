@@ -605,6 +605,74 @@ fn pointer_scalar_compound_assignment_renders_c_safe_cast_assignment() {
     assert!(!rendered.contains("local_d *= 2;"), "{rendered}");
 }
 
+/// A store moves the bits of its value. Where the declared pointee is of the
+/// other class (integer or floating-point) than both the access and the value,
+/// the access type has to be named, or C converts the value.
+#[test]
+fn a_store_across_float_and_integer_storage_names_the_access_type() {
+    let word = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let float = NirType::Float { bits: 32 };
+    let binding = |name: &str, ty: NirType| NirBinding {
+        name: name.to_string(),
+        ty,
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let store = |index: i64, elem_ty: &NirType, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Index {
+            base: Box::new(HirExpr::Var("p".to_string())),
+            index: Box::new(HirExpr::Const(index, word.clone())),
+            elem_ty: elem_ty.clone(),
+        },
+        rhs,
+    };
+    let hir = HirFunction {
+        name: "store".to_string(),
+        locals: vec![
+            binding("p", NirType::Ptr(Box::new(float.clone()))),
+            binding("y", word.clone()),
+            binding("x", float.clone()),
+        ],
+        return_type: NirType::Unknown,
+        body: vec![
+            store(1, &word, HirExpr::Var("y".to_string())),
+            store(2, &word, HirExpr::Const(0x3f80_0000, word.clone())),
+            // Zero has the same bits in both classes.
+            store(3, &word, HirExpr::Const(0, word.clone())),
+            store(4, &float, HirExpr::Var("x".to_string())),
+            // A float moved by an integer instruction keeps its pointee.
+            store(5, &word, HirExpr::Var("x".to_string())),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Var("p".to_string())),
+                    ty: word.clone(),
+                },
+                rhs: HirExpr::Var("y".to_string()),
+            },
+        ],
+        ..HirFunction::default()
+    };
+
+    let rendered = print_hir_function(&hir);
+
+    for line in [
+        "((uint *)(p))[1] = y;",
+        "((uint *)(p))[2] = 1065353216;",
+        "p[3] = 0;",
+        "p[4] = x;",
+        "p[5] = x;",
+        "*(uint *)(p) = y;",
+    ] {
+        assert!(rendered.contains(line), "missing `{line}`:\n{rendered}");
+    }
+}
+
 #[test]
 fn rotate_style_word_width_shift_is_guarded_at_zero_count() {
     let u32_ty = NirType::Int {

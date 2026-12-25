@@ -500,18 +500,18 @@ impl<'a> PreviewBuilder<'a> {
                             };
                             // If the lowered RHS is float-typed but the lvalue
                             // was sized as int (copy/zext chain), align Deref ty.
+                            let rhs_ty = this
+                                .entry_float_value_type(&rhs)
+                                .unwrap_or_else(|| expr_type(&rhs));
                             let lhs = match lhs {
                                 PreHirLValue::Deref { ptr, ty }
                                     if matches!(
-                                        (expr_type(&rhs), &ty),
+                                        (&rhs_ty, &ty),
                                         (NirType::Float { bits: rb }, NirType::Int { bits: ib, .. })
-                                            if rb == *ib
+                                            if rb == ib
                                     ) =>
                                 {
-                                    PreHirLValue::Deref {
-                                        ptr,
-                                        ty: expr_type(&rhs),
-                                    }
+                                    PreHirLValue::Deref { ptr, ty: rhs_ty }
                                 }
                                 other => other,
                             };
