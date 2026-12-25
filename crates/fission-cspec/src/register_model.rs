@@ -787,6 +787,30 @@ impl RegisterNamer {
             CallingConvention::X86_32 => "fs_offset",
             _ => return false,
         };
+        self.is_pointer_register_named(vn, &[name])
+    }
+
+    /// Whether this exact register holds a segment or thread-pointer base: the
+    /// run-time anchor of a link-time offset, as in `%fs:`/`%gs:` TLS and
+    /// per-CPU accesses on x86 or `tp`-relative TLS.
+    pub fn is_thread_or_segment_base(&self, vn: &Varnode) -> bool {
+        let names: &[&str] = match self.abi {
+            CallingConvention::SystemVAmd64
+            | CallingConvention::WindowsX64
+            | CallingConvention::X86_32 => &["fs_offset", "gs_offset"],
+            CallingConvention::AArch64 => &["tpidr_el0", "tpidrro_el0", "tpidr_el1"],
+            CallingConvention::RiscV32
+            | CallingConvention::RiscV64
+            | CallingConvention::LoongArch32
+            | CallingConvention::LoongArch64 => &["tp"],
+            _ => return false,
+        };
+        self.is_pointer_register_named(vn, names)
+    }
+
+    /// Whether `vn` is exactly a pointer-sized register spelled as one of
+    /// `names`.
+    fn is_pointer_register_named(&self, vn: &Varnode, names: &[&str]) -> bool {
         if !is_register_space_id(vn.space_id) || vn.size != self.pointer_size {
             return false;
         }
@@ -794,7 +818,7 @@ impl RegisterNamer {
             .as_ref()
             .and_then(|map| map.get(&(vn.offset, vn.size)).map(String::as_str))
             .or_else(|| self.model.as_ref()?.exact_name_for(vn.offset, vn.size))
-            .is_some_and(|register| register.eq_ignore_ascii_case(name))
+            .is_some_and(|register| names.iter().any(|name| register.eq_ignore_ascii_case(name)))
     }
 
     /// Returns the hardware register name at the given offset and size, if recognized.

@@ -1,21 +1,19 @@
 use super::*;
 
-impl<'a> PreviewBuilder<'a> {
-    pub(in crate::midend::builder) fn try_global_lvalue(
-        &self,
-        op: &PcodeOp,
-        ptr: &Varnode,
-    ) -> Option<String> {
-        if let Some(name) = self.relocation_name_for_pcode_op(op.address) {
-            return Some(name);
-        }
-        if let Some(name) = self.resolve_relocated_pointer_symbol(ptr, 16) {
-            return Some(name);
-        }
-        let addr = self.resolve_global_address(ptr, 16)?;
-        self.options.global_names.get(&addr).cloned()
-    }
+/// The longest instruction a relocation site is looked for in. It bounds an
+/// extent the p-code cannot, when an instruction lifts to no p-code or the
+/// function has a gap.
+const MAX_RELOCATED_INSTRUCTION_BYTES: u64 = 16;
 
+/// An address the linker fixed: a constant, or a constant offset from a
+/// thread or segment base.
+#[derive(Debug, Clone, Copy)]
+struct LinkTimeAddress {
+    thread_relative: bool,
+    value: u64,
+}
+
+impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend) fn nir_type_byte_size(&self, ty: &NirType) -> Option<u64> {
         match ty {
             NirType::Bool => Some(1),
@@ -60,7 +58,7 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         ty: NirType,
     ) -> Option<PreHirLValue> {
-        if let Some(name) = self.relocation_name_for_pcode_op(op.address) {
+        if let Some(name) = self.relocation_for_access(op, ptr, self.current_lowering_site) {
             let global_size = self
                 .resolve_global_address(ptr, 16)
                 .and_then(|addr| self.options.global_sizes.get(&addr).copied());
@@ -88,37 +86,156 @@ impl<'a> PreviewBuilder<'a> {
             .map(|name| self.global_lvalue_at_zero_offset(name, global_size, ty))
     }
 
-    fn resolve_relocated_pointer_symbol(&self, ptr: &Varnode, budget: usize) -> Option<String> {
-        self.resolve_relocated_pointer(ptr, budget)
-            .filter(|global| global.byte_offset == 0)
-            .map(|global| global.name)
+    /// The symbol a relocation names as the location the `Load` or `Store`
+    /// `op` accesses through `ptr`, read at `use_site`.
+    ///
+    /// A relocation patches bytes of one instruction and describes one
+    /// link-time operand, so it names the access only when its site lies
+    /// inside `op`'s instruction and the accessed address is fixed at link
+    /// time. Object files and `--emit-relocs` images keep a relocation for
+    /// every such operand: the next instruction's (`str x0, [x1]; bl sink`)
+    /// or another operand of this one (`tbl(,%rax,8)`) would otherwise
+    /// replace the pointer with the symbol.
+    fn relocation_for_access(
+        &self,
+        op: &PcodeOp,
+        ptr: &Varnode,
+        use_site: Option<LoweringSite>,
+    ) -> Option<String> {
+        let name = self.relocation_in_instruction(op.address)?;
+        self.link_time_address(ptr, 16, use_site)?;
+        Some(sanitize_c_identifier(name))
     }
 
-    pub(in crate::midend::builder) fn relocation_name_for_pcode_op(
-        &self,
-        address: u64,
-    ) -> Option<String> {
-        // PE base-relocation and MinGW pseudo-relocation use-sites may be
-        // retained with an empty value when no symbol identity is available.
-        // They remain useful through `contains_key` for relocation presence,
-        // but an empty marker is not a valid C identifier or global pointer
-        // name and must never become `AddressOfGlobal("")`.
-        if let Some(name) = self.options.relocation_names.get(&address) {
-            return (!name.is_empty()).then(|| sanitize_c_identifier(name));
+    /// The first named relocation inside the instruction at `address`.
+    ///
+    /// A use-site kept with an empty name (a PE base relocation, a MinGW
+    /// pseudo-relocation) marks presence only: it is not a C identifier and
+    /// must never become `AddressOfGlobal("")`.
+    fn relocation_in_instruction(&self, address: u64) -> Option<&str> {
+        let relocations = &self.options.relocation_names;
+        if relocations.is_empty() {
+            return None;
         }
-        let max_inline_reloc_delta = u64::from(self.options.pointer_size.min(4));
-        self.options
-            .relocation_names
-            .iter()
-            .filter_map(|(&reloc_addr, name)| {
-                if name.is_empty() {
-                    return None;
-                }
-                let delta = reloc_addr.checked_sub(address)?;
-                (delta > 0 && delta <= max_inline_reloc_delta).then_some((delta, reloc_addr, name))
+        (address..self.instruction_extent_end(address))
+            .find_map(|site| relocations.get(&site).filter(|name| !name.is_empty()))
+            .map(String::as_str)
+    }
+
+    /// One past the last byte of the instruction at `address`. P-code ops
+    /// carry no length, so the next instruction address the function's p-code
+    /// names bounds it. The function's last instruction has no such bound and
+    /// gets a short field past its opcode.
+    fn instruction_extent_end(&self, address: u64) -> u64 {
+        let starts = self.instruction_starts.get_or_init(|| {
+            let mut starts: Vec<u64> = self
+                .pcode
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .map(|op| op.address)
+                .collect();
+            starts.sort_unstable();
+            starts.dedup();
+            starts
+        });
+        match starts.get(starts.partition_point(|&start| start <= address)) {
+            Some(&next) => next.min(address.saturating_add(MAX_RELOCATED_INSTRUCTION_BYTES)),
+            None => address.saturating_add(u64::from(self.options.pointer_size.min(4)) + 1),
+        }
+    }
+
+    /// `ptr` as an address the linker fixed, when it is one: built from
+    /// constants alone, or a constant offset from a thread or segment base
+    /// (`%gs:` per-CPU, TLS). A relocation says nothing about an address that
+    /// depends on a general register at run time.
+    ///
+    /// Unlike [`Self::resolve_global_address`] this takes either operand of an
+    /// addition as a computed constant: a RISC-V `%lo` field is added as a
+    /// temporary that holds the constant.
+    fn link_time_address(
+        &self,
+        ptr: &Varnode,
+        budget: usize,
+        use_site: Option<LoweringSite>,
+    ) -> Option<LinkTimeAddress> {
+        let absolute = |value| LinkTimeAddress {
+            thread_relative: false,
+            value,
+        };
+        if ptr.is_constant {
+            return Some(absolute(ptr.offset));
+        }
+        if self.register_namer().is_thread_or_segment_base(ptr) {
+            return Some(LinkTimeAddress {
+                thread_relative: true,
+                value: 0,
+            });
+        }
+        if budget == 0 {
+            return None;
+        }
+        let (site, op) = self.lookup_def_site_at(ptr, use_site)?;
+        let input =
+            |index: usize| self.link_time_address(op.inputs.get(index)?, budget - 1, Some(site));
+        // Arithmetic other than adding to it does not keep a base.
+        let constant = |index: usize| input(index).filter(|address| !address.thread_relative);
+        let combine = |lhs: LinkTimeAddress, rhs: LinkTimeAddress, value: u64| {
+            (!(lhs.thread_relative && rhs.thread_relative)).then(|| LinkTimeAddress {
+                thread_relative: lhs.thread_relative || rhs.thread_relative,
+                value,
             })
-            .min_by_key(|(delta, reloc_addr, _)| (*delta, *reloc_addr))
-            .map(|(_, _, name)| sanitize_c_identifier(name))
+        };
+        let resolved = match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => input(0)?,
+            PcodeOpcode::IntSExt => {
+                let source = input(0)?;
+                let bits = op.inputs.first()?.size.checked_mul(8)?;
+                let value = if (1..64).contains(&bits) {
+                    let shift = 64 - bits;
+                    (((source.value << shift) as i64) >> shift) as u64
+                } else {
+                    source.value
+                };
+                LinkTimeAddress { value, ..source }
+            }
+            PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
+                let (lhs, rhs) = (input(0)?, input(1)?);
+                combine(lhs, rhs, lhs.value.wrapping_add(rhs.value))?
+            }
+            PcodeOpcode::IntSub => {
+                let (lhs, rhs) = (input(0)?, constant(1)?);
+                combine(lhs, rhs, lhs.value.wrapping_sub(rhs.value))?
+            }
+            PcodeOpcode::PtrAdd => {
+                let base = input(0)?;
+                let delta = constant(1)?.value.wrapping_mul(constant(2)?.value);
+                LinkTimeAddress {
+                    value: base.value.wrapping_add(delta),
+                    ..base
+                }
+            }
+            PcodeOpcode::IntMult => absolute(constant(0)?.value.wrapping_mul(constant(1)?.value)),
+            PcodeOpcode::IntOr => absolute(constant(0)?.value | constant(1)?.value),
+            PcodeOpcode::IntAnd => absolute(constant(0)?.value & constant(1)?.value),
+            PcodeOpcode::IntXor => absolute(constant(0)?.value ^ constant(1)?.value),
+            PcodeOpcode::IntLeft => {
+                let shift = u32::try_from(constant(1)?.value).ok()?;
+                absolute(constant(0)?.value.checked_shl(shift).unwrap_or(0))
+            }
+            PcodeOpcode::IntRight => {
+                let shift = u32::try_from(constant(1)?.value).ok()?;
+                absolute(constant(0)?.value.checked_shr(shift).unwrap_or(0))
+            }
+            _ => return None,
+        };
+        let bits = op.output.as_ref()?.size.checked_mul(8)?;
+        let value = if (1..64).contains(&bits) {
+            resolved.value & ((1_u64 << bits) - 1)
+        } else {
+            resolved.value
+        };
+        Some(LinkTimeAddress { value, ..resolved })
     }
 
     pub(super) fn resolve_relocated_pointer(
@@ -142,12 +259,12 @@ impl<'a> PreviewBuilder<'a> {
                 global_size: self.options.global_sizes.get(&ptr.offset).copied(),
             });
         }
-        let (_, op) = self.lookup_def_site(ptr)?;
+        let (site, op) = self.lookup_def_site(ptr)?;
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
                 self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)
             }
-            PcodeOpcode::Load => self.resolve_relocated_load_pointer(op, budget - 1),
+            PcodeOpcode::Load => self.resolve_relocated_load_pointer(op, budget - 1, Some(site)),
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
                 let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
                 let delta = signed_const_displacement(op.inputs.get(1)?)?;
@@ -200,11 +317,12 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         op: &PcodeOp,
         budget: usize,
+        use_site: Option<LoweringSite>,
     ) -> Option<ResolvedGlobalPointer> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return None;
         }
-        if let Some(name) = self.relocation_name_for_pcode_op(op.address) {
+        if let Some(name) = self.relocation_for_access(op, &op.inputs[1], use_site) {
             return Some(ResolvedGlobalPointer {
                 name,
                 byte_offset: 0,

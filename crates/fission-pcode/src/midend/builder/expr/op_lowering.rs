@@ -236,7 +236,9 @@ impl<'a> PreviewBuilder<'a> {
                     Ok(peb_expr)
                 } else if let Some(teb_expr) = self.try_teb_field_var(&op.inputs[1]) {
                     Ok(teb_expr)
-                } else if let Some(global) = self.resolve_relocated_load_pointer(op, 16) {
+                } else if let Some(global) =
+                    self.resolve_relocated_load_pointer(op, 16, self.current_lowering_site)
+                {
                     Ok(if global.byte_offset == 0 {
                         PreHirExpr::AddressOfGlobal(global.name)
                     } else {

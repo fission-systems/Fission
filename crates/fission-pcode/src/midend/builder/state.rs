@@ -191,6 +191,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// lookup behind it is taken once, not once per name read.
     pub(crate) global_name_index:
         std::sync::OnceLock<std::sync::Arc<fission_midend_core::ir::GlobalNameIndex>>,
+    /// Every instruction address the p-code names, ascending: what bounds an
+    /// instruction's extent for `relocation_for_access`.
+    pub(in crate::midend::builder) instruction_starts: std::cell::OnceCell<Vec<u64>>,
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,

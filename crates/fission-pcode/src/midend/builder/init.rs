@@ -488,6 +488,7 @@ impl<'a> PreviewBuilder<'a> {
             opaque_global_index: std::sync::OnceLock::new(),
             sized_global_index: std::sync::OnceLock::new(),
             global_name_index: std::sync::OnceLock::new(),
+            instruction_starts: std::cell::OnceCell::new(),
             load_address_bindings: HashSet::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
