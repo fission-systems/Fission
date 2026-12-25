@@ -941,6 +941,113 @@ fn inlining_keeps_the_extension_a_wider_binding_held() {
     );
 }
 
+/// `xVar0: long long = a | b` of `unsigned long long` inlined into a signed
+/// 128-bit operand or a remainder must still be read as the `long long` it was
+/// assigned to.
+#[test]
+fn inlining_keeps_how_c_reads_a_computed_binding() {
+    let sized = |bits, signed| NirType::Int { bits, signed };
+    let (u64_ty, i64_ty, i128_ty) = (sized(64, false), sized(64, true), sized(128, true));
+    let value = PreHirExpr::Binary {
+        op: PreHirBinaryOp::Or,
+        lhs: Box::new(PreHirExpr::Var("a".to_string())),
+        rhs: Box::new(PreHirExpr::Var("b".to_string())),
+        ty: u64_ty.clone(),
+    };
+    let var = || PreHirExpr::Var("xVar0".to_string());
+    let cast = |ty: &NirType, expr: PreHirExpr| PreHirExpr::Cast {
+        ty: ty.clone(),
+        expr: Box::new(expr),
+    };
+    let bindings: crate::HashMap<String, NirType> = [
+        ("xVar0".to_string(), i64_ty.clone()),
+        ("a".to_string(), u64_ty.clone()),
+        ("b".to_string(), u64_ty.clone()),
+    ]
+    .into_iter()
+    .collect();
+    let inlined = |read: PreHirExpr| {
+        let mut stmts = vec![
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("xVar0".to_string()),
+                rhs: value.clone(),
+            },
+            PreHirStmt::Return(Some(read), Default::default()),
+        ];
+        assert!(inline_single_use_temps_with_bindings(
+            &mut stmts,
+            &HashSet::default(),
+            Some(&bindings)
+        ));
+        let [PreHirStmt::Return(Some(read), _)] = stmts.as_slice() else {
+            panic!("expected one return, got {stmts:?}");
+        };
+        read.clone()
+    };
+
+    assert_eq!(
+        inlined(cast(&i128_ty, var())),
+        cast(&i128_ty, cast(&i64_ty, value.clone()))
+    );
+    let remainder = |lhs| PreHirExpr::Binary {
+        op: PreHirBinaryOp::Mod,
+        lhs: Box::new(lhs),
+        rhs: Box::new(PreHirExpr::Const(16, i64_ty.clone())),
+        ty: i64_ty.clone(),
+    };
+    assert_eq!(
+        inlined(remainder(var())),
+        remainder(cast(&i64_ty, value.clone()))
+    );
+    // Negative control: an unsigned widening reads the value as C does.
+    let u128_ty = sized(128, false);
+    assert_eq!(
+        inlined(cast(&u128_ty, var())),
+        cast(&u128_ty, value.clone())
+    );
+}
+
+/// `uVar0: uint = (int)(char)b` (`movsbl`) zero-extends into 64 bits
+/// (`(ulong)uVar0`): inlined, the 32 bits are `uint`, or C extends by the
+/// sign of the `char` again.
+#[test]
+fn inlining_a_sign_extension_into_an_unsigned_binding_keeps_its_width() {
+    let sized = |bits, signed| NirType::Int { bits, signed };
+    let (u32_ty, u64_ty) = (sized(32, false), sized(64, false));
+    let cast = |ty: &NirType, expr: PreHirExpr| PreHirExpr::Cast {
+        ty: ty.clone(),
+        expr: Box::new(expr),
+    };
+    let value = cast(
+        &sized(32, true),
+        cast(&sized(8, true), PreHirExpr::Var("b".to_string())),
+    );
+    let mut stmts = vec![
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("uVar0".to_string()),
+            rhs: value.clone(),
+        },
+        PreHirStmt::Return(
+            Some(cast(&u64_ty, PreHirExpr::Var("uVar0".to_string()))),
+            Default::default(),
+        ),
+    ];
+    let bindings: crate::HashMap<String, NirType> = [("uVar0".to_string(), u32_ty.clone())]
+        .into_iter()
+        .collect();
+    assert!(inline_single_use_temps_with_bindings(
+        &mut stmts,
+        &HashSet::default(),
+        Some(&bindings)
+    ));
+    let [PreHirStmt::Return(Some(read), _)] = stmts.as_slice() else {
+        panic!("expected one return, got {stmts:?}");
+    };
+    assert_eq!(*read, cast(&u64_ty, cast(&u32_ty, value)));
+}
+
 /// A list of 32 statements or more has its sequential use counts read from a
 /// mention index. It must inline exactly what the same statements inline in
 /// lists short enough to be walked.

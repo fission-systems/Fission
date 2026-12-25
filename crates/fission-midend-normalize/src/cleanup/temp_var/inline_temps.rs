@@ -1,3 +1,4 @@
+use super::super::c_reading::reads_other_signedness;
 use super::super::casts::{for_each_child_expr_mut, rewrite_exprs_in_stmt};
 use super::super::utils::{
     count_var_uses_in_stmt, is_trivial_temp_name, replace_var_in_stmt, retain_unmarked_stmts,
@@ -47,15 +48,22 @@ pub fn inline_single_use_temps_with_bindings(
 /// `(int)(ushort)x`, a sign extension (#1985). Give such a use the extension
 /// the binding held, `(int)(uint)(ushort)x`. Every other use reads the same
 /// value either way and is left alone.
+///
+/// A computed value of the binding's width is read in its own signedness once
+/// it replaces the variable, which [`wrap_var_read_otherwise`] restates.
 fn keep_binding_extension_under_casts(
     stmt: &mut PreHirStmt,
     name: &str,
     rhs: &PreHirExpr,
     binding_types: Option<&HashMap<String, NirType>>,
 ) {
-    let Some(NirType::Int {
-        bits: binding_bits, ..
-    }) = binding_types.and_then(|types| types.get(name))
+    let Some(types) = binding_types else {
+        return;
+    };
+    let Some(&NirType::Int {
+        bits: binding_bits,
+        signed: binding_signed,
+    }) = types.get(name)
     else {
         return;
     };
@@ -66,11 +74,22 @@ fn keep_binding_extension_under_casts(
     else {
         return;
     };
-    if rhs_bits >= *binding_bits {
+    if rhs_bits == binding_bits {
+        // A variable is the canonicalizer's to view and a constant the
+        // printer's to spell; a computed value is neither's.
+        if binding_bits >= 32 && !matches!(rhs, PreHirExpr::Var(_) | PreHirExpr::Const(..)) {
+            let binding = (binding_bits, binding_signed);
+            rewrite_exprs_in_stmt(stmt, &mut |expr| {
+                wrap_var_read_otherwise(expr, name, rhs, binding, types)
+            });
+        }
+        return;
+    }
+    if rhs_bits > binding_bits {
         return;
     }
     let held = NirType::Int {
-        bits: *binding_bits,
+        bits: binding_bits,
         signed: rhs_signed,
     };
     rewrite_exprs_in_stmt(stmt, &mut |expr| {
@@ -103,6 +122,55 @@ fn wrap_var_under_extending_casts(
     let mut changed = false;
     for_each_child_expr_mut(expr, &mut |child| {
         changed |= wrap_var_under_extending_casts(child, name, rhs_bits, rhs_signed, held);
+    });
+    changed
+}
+
+/// `name` as `(T)name` under a widening cast and under `/` or `%`, where C
+/// would read the computed `rhs` of the same width in the other signedness:
+/// the cast's under a widening cast, the variable's under a division.
+fn wrap_var_read_otherwise(
+    expr: &mut PreHirExpr,
+    name: &str,
+    rhs: &PreHirExpr,
+    binding: (u32, bool),
+    types: &HashMap<String, NirType>,
+) -> bool {
+    let (bits, binding_signed) = binding;
+    let view = |operand: &mut PreHirExpr, signed: bool| {
+        if !matches!(operand, PreHirExpr::Var(var) if var == name)
+            || !reads_other_signedness(rhs, types, bits, signed)
+        {
+            return false;
+        }
+        let var = std::mem::replace(operand, PreHirExpr::Const(0, NirType::Unknown));
+        *operand = PreHirExpr::Cast {
+            ty: NirType::Int { bits, signed },
+            expr: Box::new(var),
+        };
+        true
+    };
+    let mut changed = false;
+    match expr {
+        PreHirExpr::Cast {
+            ty: NirType::Int { bits: to, signed },
+            expr: inner,
+        } if *to > bits => {
+            changed |= view(inner, *signed);
+        }
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Div | PreHirBinaryOp::Mod,
+            lhs,
+            rhs: divisor,
+            ..
+        } => {
+            changed |= view(lhs, binding_signed);
+            changed |= view(divisor, binding_signed);
+        }
+        _ => {}
+    }
+    for_each_child_expr_mut(expr, &mut |child| {
+        changed |= wrap_var_read_otherwise(child, name, rhs, binding, types);
     });
     changed
 }
