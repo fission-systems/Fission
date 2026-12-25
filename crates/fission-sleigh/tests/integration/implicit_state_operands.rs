@@ -174,7 +174,7 @@ fn sparc_vis_edge_instructions_set_the_condition_codes() {
 
 /// `%g0` reads as zero and discards what is written to it.
 #[test]
-fn sparc_vis_alignment_and_edge_writes_to_g0_are_discarded() {
+fn sparc_vis_writes_of_an_integer_register_to_g0_are_discarded() {
     let lifter = Lifter::new("sparc:BE:64:default");
     // The instruction with %g0 as its destination, and the same one with %o2.
     for (to_g0, to_o2, asm) in [
@@ -186,6 +186,17 @@ fn sparc_vis_alignment_and_edge_writes_to_g0_are_discarded() {
         (0x81b2_00c9, 0x95b2_00c9, "edge16l %o0,%o1"),
         (0x81b2_0109, 0x95b2_0109, "edge32 %o0,%o1"),
         (0x81b2_0149, 0x95b2_0149, "edge32l %o0,%o1"),
+        (0x81b2_0209, 0x95b2_0209, "array8 %o0,%o1"),
+        (0x81b2_0249, 0x95b2_0249, "array16 %o0,%o1"),
+        (0x81b2_0289, 0x95b2_0289, "array32 %o0,%o1"),
+        (0x81b0_0402, 0x95b0_0402, "fcmple16 %f0,%f2"),
+        (0x81b0_0442, 0x95b0_0442, "fcmpne16 %f0,%f2"),
+        (0x81b0_0482, 0x95b0_0482, "fcmple32 %f0,%f2"),
+        (0x81b0_04c2, 0x95b0_04c2, "fcmpne32 %f0,%f2"),
+        (0x81b0_0502, 0x95b0_0502, "fcmpgt16 %f0,%f2"),
+        (0x81b0_0542, 0x95b0_0542, "fcmpeq16 %f0,%f2"),
+        (0x81b0_0582, 0x95b0_0582, "fcmpgt32 %f0,%f2"),
+        (0x81b0_05c2, 0x95b0_05c2, "fcmpeq32 %f0,%f2"),
     ] {
         let ops = lifter.lift(&to_g0.to_be_bytes(), false);
         assert!(!lifter.writes(&ops, "g0"), "{asm},%g0 writes %g0: {ops:?}");

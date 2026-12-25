@@ -6,14 +6,16 @@ FALIGNDATA, FPACK, PDIST, EDGE): these instructions use state that was not in th
 
 - ALIGNADDRESS[_LITTLE] writes GSR.align (bits 2:0), from the sum or its negation; only the
   general register was written. Both are now p-code.
-- FALIGNDATA reads GSR.align. It is now the p-code of the byte extraction it performs.
+- FALIGNDATA reads GSR.align: GSR is now an operand of its user op. Its p-code would be a
+  logical shift right of a doubleword, which the decompiler prints as `>>` on a signed value;
+  it stays a user op until the printed shift is logical.
 - FPACK16, FPACK32 and FPACKFIX read GSR.scale: GSR is now an operand of their user ops.
 - PDIST adds to rd: rd is now an operand of its user op.
 - EDGE8/16/32[L] set icc and xcc as SUBcc rs1, rs2 does. The flags are now written; the edge
   mask stays a user op.
-- ALIGNADDRESS[_LITTLE] and EDGE* wrote the raw `rd` field, so a destination of %g0 was stored
-  into it (`alignaddr %o1,%g0,%g0` sets GSR.align alone and left the sum in %g0). They write
-  through the RD subtable, which discards a write to %g0.
+- ALIGNADDRESS[_LITTLE], ARRAY*, EDGE* and FPCMP* wrote the raw `rd` field, so a destination
+  of %g0 was stored into it (`alignaddr %o1,%g0,%g0` sets GSR.align alone and left the sum in
+  %g0). They write through the RD subtable, which discards a write to %g0.
 
 Usage: apply_sparc_vis_state.py SparcVIS.sinc   (edited in place; idempotent)
 After it, recompile the SPARC V9 slaspecs and refresh compiled.sha256 and
@@ -24,6 +26,8 @@ import sys
 MARKER = "# Fission: VIS implicit state (apply_sparc_vis_state.py)\n"
 
 EDGES = ("edge8cc", "edge8lcc", "edge16cc", "edge16lcc", "edge32cc", "edge32lcc")
+ARRAYS = ("array8", "array16", "array32")
+COMPARES = tuple("fpcmp%s%d" % (op, size) for op in ("eq", "gt", "le", "ne") for size in (16, 32))
 
 
 def replace(text, old, new):
@@ -32,14 +36,14 @@ def replace(text, old, new):
     return text.replace(old, new)
 
 
-def through_rd(text, mnemonic):
+def through_rd(text, mnemonic, sources):
     """The destination of `mnemonic` becomes the RD subtable, which discards a write to %g0."""
-    head = ":%s RS1,RS2,rd is " % mnemonic
+    head = ":%s %s,rd is " % (mnemonic, sources)
     start = text.index(head)
     end = text.index("\n", start)
     line = text[start:end]
     assert line.endswith(" & rd"), line
-    new = line.replace("RS1,RS2,rd is ", "RS1,RS2,RD is ")[: -len("rd")] + "RD"
+    new = line.replace(",rd is ", ",RD is ")[: -len("rd")] + "RD"
     return replace(text, line + "\n", new + "\n")
 
 
@@ -78,9 +82,7 @@ def rewrite(text):
             "fdrd = faligndata(fdrs1,fdrs2);",
             [
                 "# Fission: the eight bytes of rs1:rs2 from byte GSR.align on (VIS, FALIGNDATA).",
-                "# A p-code shift by 64 is zero, so offset zero is rs1.",
-                "local shift:$(SIZE) = (GSR & 7) * 8;",
-                "fdrd = (fdrs1 << shift) | (fdrs2 >> (64 - shift));",
+                "fdrd = faligndata(fdrs1, fdrs2, GSR);",
             ],
         ),
         ("fsrd = fpack16(fdrs2);", "fsrd = fpack16(fdrs2, GSR);"),
@@ -102,12 +104,26 @@ def rewrite(text):
                 ],
             )
         )
+    for mnemonic in ARRAYS:
+        bodies.append(
+            body(mnemonic, "rd = %s(RS1,RS2);" % mnemonic, ["RD = %s(RS1,RS2);" % mnemonic])
+        )
+    for mnemonic in COMPARES:
+        bodies.append(
+            body(
+                mnemonic,
+                "rd = %s(fdrs1,fdrs2);" % mnemonic,
+                ["RD = %s(fdrs1,fdrs2);" % mnemonic],
+            )
+        )
     for old, new in bodies:
         text = replace(text, old, new)
-    for mnemonic in ("alignaddr", "alignaddrl") + EDGES:
-        text = through_rd(text, mnemonic)
+    for mnemonic in ("alignaddr", "alignaddrl") + ARRAYS + EDGES:
+        text = through_rd(text, mnemonic, "RS1,RS2")
+    for mnemonic in COMPARES:
+        text = through_rd(text, mnemonic, "fdrs1,fdrs2")
     # p-code now; the declarations stay so the other user ops keep their numbers.
-    for name in ("alignaddr", "alignaddrl", "faligndata"):
+    for name in ("alignaddr", "alignaddrl"):
         line = "define pcodeop %s;\n" % name
         text = replace(text, line, "# Fission: unused, kept for user op numbering\n" + line)
     first = "define pcodeop array16;\n"

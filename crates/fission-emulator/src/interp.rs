@@ -765,6 +765,15 @@ fn hexagon_circular_add(pointer: u32, increment: i32, modifier: u32, start: u32)
     }
 }
 
+/// SPARC VIS `faligndata`: the eight bytes of `first:second` from byte GSR.align (bits 2:0)
+/// on (UltraSPARC Architecture, FALIGNDATA).
+fn sparc_align_data(first: u64, second: u64, gsr: u64) -> u64 {
+    match (gsr & 7) * 8 {
+        0 => first,
+        shift => first << shift | second >> (64 - shift),
+    }
+}
+
 impl Emulator {
     fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
         let Some(out) = &op.output else {
@@ -1663,6 +1672,14 @@ impl Emulator {
                 modifier as u32,
                 start as u32,
             ));
+            return Ok(());
+        }
+        // SPARC VIS `faligndata(rs1, rs2, GSR)`.
+        if userop_name == "faligndata" {
+            let &[first, second, gsr] = input_vals else {
+                bail!("faligndata takes two doublewords and GSR");
+            };
+            self.callother_result = sparc_align_data(first, second, gsr);
             return Ok(());
         }
         // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
