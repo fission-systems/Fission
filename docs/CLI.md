@@ -302,7 +302,8 @@ and you pass one with `--addr`. Stripped binaries have no names to select by;
 use `list` and `--addr`.
 
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
-With `--json`, `function.size_bytes` is the recorded extent as an integer, or
+With `--json`, `function.size_bytes` is the recorded extent as an integer (stated
+by the file, or computed from control flow where every path is explained), or
 `null` with `function.size_unknown_reason: "not_recorded"` when no extent was
 recorded and the listing runs to the first return; `function.size` is the older
 string form of the same value. An address no discovered function covers fails

@@ -1,7 +1,5 @@
 # Function ends from control flow: implementation plan (step 1 of 4)
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Give already-discovered functions an end computed from control flow, and publish it only when every path is explained. No start changes.
 
 **Architecture:** A new `extent` module in function discovery walks each start over the existing decode cache, lifting p-code only for functions with indirect jumps. Every current start is a wall. A closed walk sets `FunctionInfo.size`; anything unexplained leaves it 0, which is today's behaviour.
@@ -87,7 +85,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 |---|---|
 | no decode, rejected mnemonic, outside executable ranges | `DecodeFailure` |
 | trap (`ud0`, `ud1`, `ud2`, `udf`) | path ends, not a return. The trap flag wins over the decoded flow kind (SLEIGH spells `hlt` as a jump and `int3` as a return) |
-| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when what lies past the whole padding run (`nop`, `int3`) is a firm start, code another path reads, a literal (ISAs with literal pools), zero fill or no instruction, or, on x86 only, when a non-empty run ends on a function alignment boundary (on AArch64 and ARM every instruction is on one); else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`, `int3; nop; ret`, `brk; nop; ret`). A scan-inferred start explains nothing: it may be where the trap resumes |
+| trap that can resume (`int3`, `hlt`, `brk`) | path ends, not a return, when what lies past the whole padding run (`nop`, `int3`) is a firm start, code another path reads, a literal (ISAs with literal pools), zero fill or no instruction, or, on x86 only, when a non-empty run ends on a function alignment boundary (4 bytes elsewhere, which every AArch64 and ARM-state instruction and every other Thumb one is on, so it says nothing there); else `TrapMayResume` (`__debugbreak`, `sti; hlt; ret`, `int3; nop; ret`, `brk; nop; ret`). A scan-inferred start explains nothing: it may be where the trap resumes |
 | return | path ends; `may_return` |
 | call to the next instruction | plain fall-through, not recorded |
 | call to `t` | record `t`; path ends if `t` is in `no_return` and the call cannot be skipped, else falls through |
@@ -99,6 +97,7 @@ Task 3 adds a fourth parameter for resolved dispatches.
 | fall-through from a call, past padding and zero bytes, onto a literal slot (ISAs with literal pools) | `FallsIntoLiteralPool` |
 | predicated return, jump or non-returning call | the path also continues at the next instruction |
 | more than 16384 instructions | `InstructionLimit` |
+| more than 4096 steps over padding past calls, traps and indirect tail calls, in one walk | the scan that runs out explains nothing: the extent is open |
 
 `may_return` is also true for any `Open` extent.
 
@@ -223,7 +222,7 @@ On ARM, a start is walked only when a fact says which mode it runs in: a marked 
 
 **Files:** none in the repository; scripts stay in the scratchpad.
 
-Inputs: the two samples of the analysis report (`~/.claude/projects/-Users-sjkim1127-orca-Fission/reports/2026-12-24-function-boundaries/`, `scripts/` select and fetch them), as built and without unwind tables. Build base and head with `cargo xtask remote --os macos --artifact target/quick-release/fission_cli -- build --profile quick-release -p fission-cli`. Run `list --json` with `FISSION_BENCHMARK_NO_CACHE=1` and `--resource-root /Users/sjkim1127/orca/fission-data`.
+Inputs: the two samples of the analysis report (2026-12-24, kept outside the repository with the scripts that select and fetch them), as built and without unwind tables. Build base and head with `cargo xtask remote --os macos --artifact target/quick-release/fission_cli -- build --profile quick-release -p fission-cli`. Run `list --json` with `FISSION_BENCHMARK_NO_CACHE=1` and `--resource-root` set to a checkout of `fission-data`.
 
 - [ ] **Step 1: Starts.** The set of addresses is identical, base and head, on every binary. Any difference fails.
 - [ ] **Step 2: Sizes.** For rows that gain a size, compare with the symbol size of the unstripped binary (as `ends.py` reads it). Gate, per architecture: at least 95% exact, under 0.5% shorter than the symbol. Also report the share of starts that have a size.

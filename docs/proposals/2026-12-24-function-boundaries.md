@@ -97,6 +97,8 @@ Jumps:
 - A jump to an existing start is a tail call.
 - An unconditional jump over a start is a tail call, and its target becomes Called,
   unless the code at the target flows back into the middle of the jumping function.
+- A jump to a Guessed start, or over one that comes before any other start, leaves the
+  extent open: that start may be wrong, so it neither ends nor shortens a function.
 - A conditional jump never creates a start.
 - Code reached by a jump that is not a tail call is a **fragment** of the jumping
   function (a gcc `.cold` part, for example): part of its body, not of its extent. A
