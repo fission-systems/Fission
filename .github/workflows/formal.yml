@@ -49,6 +49,7 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -66,7 +67,10 @@ jobs:
           printf '%s\n' "$SHA" "$SUITE" "$BASE" >> "$GITHUB_STEP_SUMMARY"
 
       # Only the compressed toolchain is cached. Recheck its digest on every hit.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # PR/merge-queue runs restore only; saving from every PR wrote four
+      # identical 579 MiB copies (2.32 GiB) against the 10 GB repo cache cap.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: lean_cache
         if: env.SUITE != 'release'
         with:
           path: ${{ runner.temp }}/lean.tar.zst
@@ -85,6 +89,11 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
           echo "FISSION_LAKE=$bin/lake" >> "$GITHUB_ENV"
           "$bin/lean" --version >> target/formal-ci/tools.txt
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.SUITE != 'release' && steps.lean_cache.outputs.cache-hit != 'true' && (github.event_name == 'schedule' || github.ref == 'refs/heads/main')
+        with:
+          path: ${{ runner.temp }}/lean.tar.zst
+          key: formal-strict-${{ runner.os }}-${{ runner.arch }}-${{ env.LEAN_ARCHIVE_SHA }}
 
       - name: Test workflow failure controls
         run: python3 -m unittest discover -s scripts/ci -p test_formal_ci.py
