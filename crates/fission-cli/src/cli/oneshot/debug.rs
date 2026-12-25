@@ -369,13 +369,7 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         .as_deref()
         .map(fission_dynamic::debug::GdbRemoteTarget::parse_url)
         .transpose()?;
-    let build_session = || {
-        let mut builder = fission_dynamic::debug::DebugSession::new();
-        if emulator {
-            builder = builder.with_emulator();
-        }
-        builder.build()
-    };
+    let build_session = || super::debug_session::session_builder(emulator).build();
 
     // The active session's state and a backend attached to its process.
     //
@@ -669,12 +663,9 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
             let guest_stdin =
                 super::debug_session::read_guest_stdin(args.stdin.as_deref(), emulator)?;
             let mut session = {
-                let mut builder = fission_dynamic::debug::DebugSession::new();
-                if emulator {
-                    builder = builder.with_emulator();
-                    if let Some(bytes) = guest_stdin {
-                        builder = builder.with_emulator_stdin(bytes);
-                    }
+                let mut builder = super::debug_session::session_builder(emulator);
+                if let Some(bytes) = guest_stdin {
+                    builder = builder.with_emulator_stdin(bytes);
                 }
                 builder.build()
             };

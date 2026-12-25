@@ -3,7 +3,7 @@ use crate::midend::ir::{MlilPreviewOptions, NirType, StructuringEngineKind};
 use crate::midend::orchestrate::builder_names::render_mlil_preview;
 use crate::midend::support::{CallingConvention, RUST_SLEIGH_REGISTER_SPACE_ID};
 use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
-use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt};
 use fission_pcode_ir::space::UNIQUE_SPACE_ID;
 
 use super::{
@@ -3323,6 +3323,197 @@ fn compare_operand_overwritten_before_the_branch_is_read_from_the_flags() {
         ),
         "the branch names `rcx` after `mov rcx, rsi`"
     );
+}
+
+/// `test ecx, ecx; mov ecx, edx; jz`: rebuilt from the tested value, the
+/// branch would name `ecx` after `edx` replaced it.
+#[test]
+fn a_tested_register_rewritten_before_the_branch_is_read_before_the_write() {
+    for branch_first in [false, true] {
+        let (stmts, cond) = test_then_overwrite(branch_first);
+        let assigned = |matches: &dyn Fn(&PreHirLValue, &PreHirExpr) -> bool| {
+            stmts.iter().position(
+                |stmt| matches!(stmt, PreHirStmt::Assign { lhs, rhs, .. } if matches(lhs, rhs)),
+            )
+        };
+        let overwrite = assigned(&|_, rhs| format!("{rhs:?}").contains("\"edx\""))
+            .unwrap_or_else(|| panic!("`mov ecx, edx` keeps a statement: {stmts:?}"));
+        let printed = format!("{cond:?}");
+        let read = stmts[..overwrite].iter().any(|stmt| {
+            matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. }
+                if printed.contains(&format!("\"{name}\"")))
+        });
+        assert!(
+            read && !printed.contains("\"ecx\""),
+            "branch_first={branch_first}: the branch reads what `test` read: \
+             {cond:?} after {stmts:?}"
+        );
+    }
+}
+
+/// A loop whose header tests `ecx` and then gives it its next value before the
+/// jump: `test ecx, ecx; mov ecx, edx; jz`. The header's statements and branch
+/// condition, lowered in the given order.
+fn test_then_overwrite(branch_first: bool) -> (Vec<PreHirStmt>, PreHirExpr) {
+    let (ecx, edx, zf) = (reg(0x4, 4), reg(0x8, 4), reg(0x206, 1));
+    // The lifter's own temporary space, as the registers are its own too.
+    let tested = Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        ..uniq(0x100, 4)
+    };
+    let address = Varnode::constant(0x3000, 4);
+    let space = Varnode::constant(3, 4);
+    let entry = vec![pop(
+        0,
+        0x1000,
+        PcodeOpcode::Load,
+        Some(ecx.clone()),
+        vec![space.clone(), address.clone()],
+    )];
+    let header = vec![
+        pop(
+            1,
+            0x1010,
+            PcodeOpcode::IntAnd,
+            Some(tested.clone()),
+            vec![ecx.clone(), ecx.clone()],
+        ),
+        pop(
+            2,
+            0x1010,
+            PcodeOpcode::IntEqual,
+            Some(zf.clone()),
+            vec![tested, Varnode::constant(0, 4)],
+        ),
+        pop(3, 0x1012, PcodeOpcode::Copy, Some(ecx.clone()), vec![edx]),
+        pop(
+            4,
+            0x1014,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x1030, 8), zf],
+        ),
+    ];
+    let latch = vec![pop(
+        5,
+        0x1020,
+        PcodeOpcode::Branch,
+        None,
+        vec![Varnode::constant(0x1010, 8)],
+    )];
+    let exit = vec![pop(
+        6,
+        0x1030,
+        PcodeOpcode::Store,
+        None,
+        vec![space, address, ecx],
+    )];
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            block(0, 0x1000, vec![1], entry),
+            block(1, 0x1010, vec![3, 2], header),
+            block(2, 0x1020, vec![1], latch),
+            block(3, 0x1030, Vec::new(), exit),
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: false,
+        pointer_size: 4,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
+        calling_convention: CallingConvention::X86_32,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let early = branch_first.then(|| builder.lower_cbranch_condition_for_block(1));
+    builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower the entry");
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("lower the header");
+    let cond = early
+        .unwrap_or_else(|| builder.lower_cbranch_condition_for_block(1))
+        .expect("lower branch condition")
+        .1;
+    (stmts, cond)
+}
+
+/// A call gives the registers it clobbers their values, so what was done to
+/// them before it is no part of the condition. A preserved register's is.
+#[test]
+fn the_values_a_branch_tests_are_not_traced_past_a_call_that_replaces_them() {
+    let (eax, ebx, ecx, edx) = (reg(0x0, 4), reg(0xc, 4), reg(0x4, 4), reg(0x8, 4));
+    for (tested, traced) in [(eax, false), (ebx, true)] {
+        let call = |seq, address| {
+            pop(
+                seq,
+                address,
+                PcodeOpcode::Call,
+                None,
+                vec![Varnode::constant(0x2000, 4)],
+            )
+        };
+        let zf = reg(0x206, 1);
+        let ops = vec![
+            // Makes `tested` out of `ecx`, then rewrites `ecx`.
+            pop(
+                0,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(tested.clone()),
+                vec![ecx.clone()],
+            ),
+            pop(
+                1,
+                0x1002,
+                PcodeOpcode::Copy,
+                Some(ecx.clone()),
+                vec![edx.clone()],
+            ),
+            call(2, 0x1004),
+            pop(
+                3,
+                0x1009,
+                PcodeOpcode::IntEqual,
+                Some(zf.clone()),
+                vec![tested, Varnode::constant(0, 4)],
+            ),
+            pop(
+                4,
+                0x100b,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x2000, 8), zf],
+            ),
+        ];
+        let block = PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![block],
+        };
+        let options = preview_options_with_cspec(MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            image_base: 0x1000,
+            sections: vec![(0x1000, 0x3000)],
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        });
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let operations = builder.branch_condition_operations(&pcode.blocks[0], 4);
+        assert_eq!(operations.contains(&0), traced, "{operations:?}");
+    }
 }
 
 /// The x86-32 shape of the same loop (#1976): the copy of the load is the

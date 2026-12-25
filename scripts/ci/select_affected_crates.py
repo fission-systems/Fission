@@ -8,8 +8,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-from change_plan import PREMERGE, TEST_LANE, is_test_source, is_xtask_input
-from gate_registry import package_flags
+from change_plan import (
+    COMPILED_IN,
+    NOT_BUILD,
+    PREMERGE,
+    TEST_INPUTS,
+    TEST_LANE,
+    is_test_source,
+    is_xtask_input,
+    listed,
+)
+from gate_registry import package_flags, skipped_flags
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +98,18 @@ def affected_packages(
             owners.update(
                 name for name in ("fission-sleigh-specs", "fission-slacomp") if name in packages
             )
+            continue
+
+        compiled, read = listed(path, COMPILED_IN), listed(path, TEST_INPUTS)
+        if compiled or read:
+            reader = COMPILED_IN[compiled] if compiled else TEST_INPUTS[read]
+            if reader in packages:
+                (owners if compiled else tested).add(reader)
+            else:
+                # A renamed reader must not leave its file untested.
+                full_workspace = True
+            continue
+        if listed(path, NOT_BUILD):
             continue
 
         matching_dirs = [
@@ -173,6 +194,8 @@ def main() -> int:
     print(f"test_partitions={test_partitions(selected)}")
     for flag, enabled in package_flags(selected).items():
         print(f"{flag}={str(enabled).lower()}")
+    for flag, skipped in skipped_flags(selected).items():
+        print(f"{flag}_skipped={str(skipped).lower()}")
     print(f"Selected affected packages: {', '.join(ordered)}", file=sys.stderr)
     return 0
 

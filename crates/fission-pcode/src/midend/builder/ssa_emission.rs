@@ -168,6 +168,38 @@ pub(super) struct SsaEmissionPlan {
     /// Values every definition of which is zero: the bytes a zero-extension
     /// adds above its input, and the phis that merge only such values.
     zero_values: BTreeSet<SsaValueId>,
+    /// The variable each definition's emitted statement assigns. A read
+    /// lowered first can claim a name for a definition (`materialized_vns`)
+    /// that no statement ever assigns.
+    pub(super) assigned_names: rustc_hash::FxHashMap<MaterializedVarnodeKey, String>,
+    /// The name a branch lowered ahead of its block reads, by the definition
+    /// whose statement must assign it (`name_rewritten_condition_inputs`).
+    pub(super) branch_copies: rustc_hash::FxHashMap<MaterializedVarnodeKey, String>,
+    /// Whether the write at a (block, operation) takes its register's loop
+    /// variable, asked once so that a branch and its block agree.
+    pub(super) loop_variable_writes: rustc_hash::FxHashMap<(usize, usize), bool>,
+    /// The flow of values through phis, built at its first use.
+    pub(super) phi_flow: std::rc::Rc<std::cell::OnceCell<super::materialize::PhiFlow>>,
+}
+
+impl PreviewBuilder<'_> {
+    /// Keeps the names an accepted structuring fork's statements assign, so a
+    /// later read can rely on the variable holding the value, and those its
+    /// conditions read, so a later statement assigns them.
+    pub(in crate::midend) fn absorb_assigned_names(&mut self, fork: &PreviewBuilder<'_>) {
+        for (definition, name) in &fork.ssa_emission.assigned_names {
+            self.ssa_emission
+                .assigned_names
+                .entry(definition.clone())
+                .or_insert_with(|| name.clone());
+        }
+        for (definition, name) in &fork.ssa_emission.branch_copies {
+            self.ssa_emission
+                .branch_copies
+                .entry(definition.clone())
+                .or_insert_with(|| name.clone());
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

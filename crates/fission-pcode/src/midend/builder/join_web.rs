@@ -322,7 +322,7 @@ impl<'a> PreviewBuilder<'a> {
     /// closed only upward would let a leaf shared with a phi outside the class
     /// (a loop head, a later join) be renamed while that phi keeps its old
     /// name, so every guard runs on the union.
-    fn join_web_class(
+    pub(in crate::midend::builder) fn join_web_class(
         &self,
         root: SsaValueId,
         graph: &JoinWebGraph<'_>,
@@ -392,7 +392,10 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The name `value`'s defining write was materialized under, from either
     /// table the lowering names definitions in.
-    fn join_web_value_emitted_name(&self, value: SsaValueId) -> Option<&String> {
+    pub(in crate::midend::builder) fn join_web_value_emitted_name(
+        &self,
+        value: SsaValueId,
+    ) -> Option<&String> {
         let site = self.join_web_leaf_site(value)?;
         let op = self
             .pcode
@@ -1085,6 +1088,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.terminator_cache.clear();
         self.lowered_block_stmts_cache.clear();
+        self.ssa_emission.loop_variable_writes.clear();
         self.invalidate_materialization_dependent_caches();
         // Remembered dispatch tables were lowered by the first pass, before
         // any web was named. Only a rebuild clears them (other callers of the

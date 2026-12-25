@@ -187,7 +187,7 @@ pub fn fission_cache_dir() -> Option<PathBuf> {
 ///    that turns out incomplete is reported, not silently replaced.
 /// 2. A bundle root the operator named (`--resource-root`,
 ///    `FISSION_RESOURCE_ROOT`: `explicit_bundle_roots()`), checking for
-///    `ghidra-data/`, `utils/ghidra-data/`, or a direct `Ghidra/` tree, as
+///    `ghidra-data/` or a direct `Ghidra/` tree, as
 ///    [`find_sleigh_specs_root`] checks for `sleigh-specs/`. A named root
 ///    that has the directory supplies it even when it is incomplete, and the
 ///    digest check then reports it missing: an operator who named a bundle
@@ -206,13 +206,9 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
     explicit_bundle_roots().into_iter().find_map(|root| {
-        [
-            root.join("ghidra-data"),
-            root.join("utils").join("ghidra-data"),
-        ]
-        .into_iter()
-        .find(|candidate| candidate.is_dir())
-        .or_else(|| root.join("Ghidra").is_dir().then_some(root))
+        Some(root.join("ghidra-data"))
+            .filter(|candidate| candidate.is_dir())
+            .or_else(|| root.join("Ghidra").is_dir().then_some(root))
     })
 }
 
@@ -221,8 +217,8 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
 /// Order of evaluation:
 /// 1. `FISSION_SLEIGH_SPEC_DIR` environment variable (normalizing any trailing `languages/`).
 /// 2. Explicit bundle roots only (`--resource-root`, `FISSION_RESOURCE_ROOT`;
-///    [`explicit_bundle_roots`]), checking for `sleigh-specs/`,
-///    `utils/sleigh-specs/`, or direct `languages/`. A bundle found next to
+///    [`explicit_bundle_roots`]), checking for `sleigh-specs/`
+///    or direct `languages/`. A bundle found next to
 ///    the binary or in the user data directory is not used: an install from
 ///    before ADR 0022 left one there, and after an upgrade it would silently
 ///    replace the specs this binary was built with.
@@ -248,10 +244,6 @@ pub fn find_sleigh_specs_root() -> PathBuf {
         let candidate = root.join("sleigh-specs");
         if candidate.is_dir() {
             return candidate;
-        }
-        let candidate_utils = root.join("utils").join("sleigh-specs");
-        if candidate_utils.is_dir() {
-            return candidate_utils;
         }
         if root.join("languages").is_dir() {
             return root;
@@ -835,7 +827,7 @@ pub(crate) fn scratch_sleigh_cache() -> PathBuf {
 #[cfg(test)]
 mod resource_bundle_tests {
     use super::*;
-    use crate::core::path_config::{PathConfig, legacy_workspace_signatures_dir};
+    use crate::core::path_config::PathConfig;
     use std::fs;
 
     fn touch(dir: &Path, names: &[&str]) {
@@ -928,22 +920,19 @@ mod resource_bundle_tests {
     fn a_kind_the_bundle_lacks_does_not_come_from_the_working_directory() {
         let _guard = resource_env_lock();
         // Select a bundle with only typeinfo and plant resources in both
-        // legacy checkout layouts in the working directory beside a sample.
+        // checkout layouts in the working directory beside a sample.
         let bundle = fission_util::tempdir::tempdir().unwrap();
         fs::create_dir_all(bundle.path().join("signatures/typeinfo/win32")).unwrap();
         let cwd = fission_util::tempdir::tempdir().unwrap();
-        let legacy = legacy_workspace_signatures_dir(cwd.path());
         let direct = cwd.path().join("signatures");
         for kind in ["patterns", "typeinfo/win32"] {
-            fs::create_dir_all(legacy.join(kind)).unwrap();
+            fs::create_dir_all(direct.join(kind)).unwrap();
         }
         // Pattern files planted where the old search lists looked.
-        for root in [&legacy, &direct] {
-            let dir = root.join("patterns").join("ghidra");
-            fs::create_dir_all(&dir).unwrap();
-            touch(&dir, &["ARM_LE_patterns.xml"]);
-        }
-        touch(&legacy.join("typeinfo/win32"), &["windows_vs12_64.gdt"]);
+        let dir = direct.join("patterns").join("ghidra");
+        fs::create_dir_all(&dir).unwrap();
+        touch(&dir, &["ARM_LE_patterns.xml"]);
+        touch(&direct.join("typeinfo/win32"), &["windows_vs12_64.gdt"]);
 
         let previous = std::env::current_dir().unwrap();
         set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
