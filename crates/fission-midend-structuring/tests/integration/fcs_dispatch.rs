@@ -1181,3 +1181,160 @@ fn a_table_out_of_order_is_rejected() {
         assert_eq!(e.clause, Clause::Case, "{e:?}");
     }
 }
+
+/// Tests of `x` in a row: the last block is the `default`, and the ones before
+/// it are where each test goes when it holds.
+fn row_of(tests: Vec<PreHirExpr>) -> Fixture {
+    let count = tests.len();
+    let next = |b: usize| if b + 1 < count { b + 1 } else { 2 * count };
+    let mut ways: Vec<Term> = (0..count).map(|b| Term::Cond(count + b, next(b))).collect();
+    ways.resize(2 * count + 1, Term::Ret);
+    let mut fixture = numbered(ways);
+    for (b, test) in tests.into_iter().enumerate() {
+        fixture.tables.terms[b] = Some(HostTerm::Cond(test, StmtOrigin::NONE));
+        fixture.tables.bodies[b].clear();
+        fixture.tables.empty[b] = true;
+    }
+    fixture
+}
+
+/// What the check says of `switch (selector)` in place of the whole row, with
+/// these values for each test.
+fn checked_row(fixture: &Fixture, selector: PreHirExpr, values: &[&[i64]]) -> Result<(), Clause> {
+    let count = values.len();
+    let blocks: Vec<usize> = [0].into_iter().chain(count..=2 * count).collect();
+    let mut terms = vec![Term::switch(1..=count + 1)];
+    terms.resize(count + 2, Term::Ret);
+    let mut view = view_of(fixture, &blocks, terms);
+    let listed = values.iter().enumerate();
+    let mut listed: Vec<(i64, usize)> = listed
+        .flat_map(|(nth, values)| values.iter().map(move |&v| (v, nth + 1)))
+        .collect();
+    listed.sort_unstable();
+    view.tables.terms[0] = Some(HostTerm::Switch(selector, StmtOrigin::NONE));
+    view.tables.cases[0] = Some(CaseTable::new(listed, Some(count + 1)));
+    check_view(fixture.original(), &view).map_err(|e| e.clause)
+}
+
+fn either(a: PreHirExpr, b: PreHirExpr) -> PreHirExpr {
+    PreHirExpr::Binary {
+        op: Op::LogicalOr,
+        lhs: Box::new(a),
+        rhs: Box::new(b),
+        ty: NirType::Bool,
+    }
+}
+
+/// 261 ends in the byte 5, and so do too many others to list or to try.
+#[test]
+fn a_test_of_a_part_of_the_selector_is_not_folded() {
+    let equal = |k| test(Op::Eq, 0, k);
+    let mut byte = binary(Op::Eq, cast(8, var("x")), 5, NirType::Bool);
+    if let PreHirExpr::Binary { rhs, .. } = &mut byte {
+        let ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        **rhs = PreHirExpr::Const(5, ty);
+    }
+    let masked = binary(Op::And, var("x"), 0xff, U32);
+    let masked = binary(Op::Eq, masked, 5, NirType::Bool);
+    for part in [byte, masked] {
+        let fixture = row_of(vec![equal(7), equal(0x100), part]);
+        for selector in [var("x"), cast(32, var("x"))] {
+            let checked = checked_row(&fixture, selector, &[&[7], &[256], &[5]]);
+            assert_eq!(checked, Err(Clause::Case));
+        }
+        let view = rewrite(fixture.original()).unwrap();
+        assert_eq!(check_view(fixture.original(), &view), Ok(()));
+        assert!(view.blocks.contains(&2), "it stays a comparison");
+    }
+}
+
+/// `((x - 100) - 20) - 30 == 0` is `x == 150`, which no two of its constants say.
+#[test]
+fn a_value_that_three_constants_make_is_tried() {
+    let equal = |k| test(Op::Eq, 0, k);
+    let less = |value, k| binary(Op::Sub, value, k, U32);
+    let moved = less(less(less(var("x"), 100), 20), 30);
+    let moved = either(equal(5), binary(Op::Eq, moved, 0, NirType::Bool));
+    let fixture = row_of(vec![equal(7), equal(130), moved]);
+    let checked = |last: &[i64]| checked_row(&fixture, var("x"), &[&[7], &[130], last]);
+    assert_eq!(checked(&[5, 150]), Ok(()));
+    assert_eq!(checked(&[5]), Err(Clause::Case));
+    let view = rewrite(fixture.original()).unwrap();
+    assert_eq!(view.blocks, [0, 3, 4, 5, 6]);
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
+}
+
+/// Shapes whose turns are not known are refused, right or wrong.
+#[test]
+fn a_test_the_check_has_no_turns_for_is_refused() {
+    let from = |k: i64, value| PreHirExpr::Binary {
+        op: Op::Sub,
+        lhs: Box::new(PreHirExpr::Const(k, U32)),
+        rhs: Box::new(value),
+        ty: U32,
+    };
+    let twice = PreHirExpr::Binary {
+        op: Op::Add,
+        lhs: Box::new(var("x")),
+        rhs: Box::new(var("x")),
+        ty: U32,
+    };
+    for (value, k, is) in [(from(9, var("x")), 4, 5), (twice, 10, 5)] {
+        let equal = |k| test(Op::Eq, 0, k);
+        let asked = binary(Op::Eq, value, k, NirType::Bool);
+        let fixture = row_of(vec![equal(7), equal(8), asked]);
+        let checked = checked_row(&fixture, var("x"), &[&[7], &[8], &[is]]);
+        assert_eq!(checked, Err(Clause::Case));
+    }
+}
+
+/// A table asked for `(u64)x + 3` lists 2. Whether that is `x == -1` depends on
+/// how `x` is made wider, which only its type says.
+#[test]
+fn a_selector_made_wider_has_to_say_how() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let int = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let signed = PreHirExpr::Cast {
+        ty: int,
+        expr: Box::new(var("x")),
+    };
+    let cases = [
+        (var("x"), -1, Err(Clause::Case)),
+        (cast(32, var("x")), -1, Err(Clause::Case)),
+        (signed, -1, Ok(())),
+        (var("x"), 6, Ok(())),
+    ];
+    for (selector, is, expected) in cases {
+        let mut fixture = numbered(vec![
+            Term::Cond(2, 1),
+            Term::switch([3, 4]),
+            Term::Ret,
+            Term::Ret,
+            Term::Ret,
+        ]);
+        let first = binary(Op::Eq, selector.clone(), 7, NirType::Bool);
+        fixture.tables.terms[0] = Some(HostTerm::Cond(first, StmtOrigin::NONE));
+        let index = binary(Op::Add, cast(64, selector.clone()), 3, u64_ty.clone());
+        fixture.tables.terms[1] = Some(HostTerm::Switch(index, StmtOrigin::NONE));
+        fixture.tables.cases[1] = Some(CaseTable::new(vec![(is + 3, 3)], Some(4)));
+        fixture.tables.bodies[1].clear();
+        fixture.tables.empty[1] = true;
+        let terms = vec![Term::switch([1, 2, 3]), Term::Ret, Term::Ret, Term::Ret];
+        let mut view = view_of(&fixture, &[0, 2, 3, 4], terms);
+        let mut listed = vec![(7, 1), (is, 2)];
+        listed.sort_unstable();
+        view.tables.terms[0] = Some(HostTerm::Switch(selector.clone(), StmtOrigin::NONE));
+        view.tables.cases[0] = Some(CaseTable::new(listed, Some(3)));
+        let checked = check_view(fixture.original(), &view).map_err(|e| e.clause);
+        assert_eq!(checked, expected, "{selector:?} is {is}");
+    }
+}
