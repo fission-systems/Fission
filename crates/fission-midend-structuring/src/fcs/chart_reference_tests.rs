@@ -130,7 +130,7 @@ fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
             match rng.below(10) {
                 0 => Term::Ret,
                 1..=3 => Term::Br(x),
-                4 => Term::Switch(1 << x | 1 << y | 1 << z),
+                4 => Term::switch([x, y, z]),
                 _ => Term::Cond(x, y),
             }
         };
@@ -143,8 +143,9 @@ fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
 /// Fill both charts and compare every owned set; whether the budget ran out,
 /// and how many sets kept more than one candidate.
 fn compare(cfg: &Cfg, s3: bool, budget: Option<u64>, family: &Family) -> (bool, usize) {
+    let sets = BitCfg::new(cfg).expect("a small graph");
     let ctx = Ctx {
-        cfg,
+        cfg: &sets,
         h_max: cfg.n() as u32,
         scope: Scope::E,
     };
@@ -194,7 +195,7 @@ fn the_chart_keeps_what_the_plain_chart_keeps_in_its_order() {
 }
 
 /// The chart of `cfg` with nothing cut short.
-fn filled(cfg: &Cfg, s3: bool) -> Chart<'_> {
+fn filled<'a>(cfg: &'a BitCfg<'a>, s3: bool) -> Chart<'a> {
     let ctx = Ctx {
         cfg,
         h_max: cfg.n() as u32,
@@ -227,9 +228,10 @@ fn a_plan_is_given_up_exactly_when_the_full_chart_exceeds_the_budget() {
             let cfg = random_cfg(&mut rng, n);
             // Without S3 the chart is too slow past 6 blocks.
             let s3 = n > 6 || i % 2 == 0;
-            let chart = filled(&cfg, s3);
-            for r in 1..=cfg.all() {
-                let (kept, fewest) = (chart.sizes[r as usize], bound::fewest_candidates(&cfg, r));
+            let sets = BitCfg::new(&cfg).expect("a small graph");
+            let chart = filled(&sets, s3);
+            for r in 1..=sets.all() {
+                let (kept, fewest) = (chart.sizes[r as usize], bound::fewest_candidates(&sets, r));
                 assert!(u64::from(kept) >= fewest, "{r:#b} of {cfg:?}: {kept}");
                 assert!(r.count_ones() > 1 || u64::from(kept) == fewest, "{cfg:?}");
             }
@@ -248,7 +250,7 @@ fn a_plan_is_given_up_exactly_when_the_full_chart_exceeds_the_budget() {
                 };
                 assert_eq!(work, spent.min(budget + 1), "budget {budget}, {cfg:?}");
                 if budget < spent {
-                    match bound::exceeds(&cfg, budget) {
+                    match bound::exceeds(&sets, budget) {
                         true => early += 1,
                         false => late += 1,
                     }
@@ -328,8 +330,9 @@ fn random_region(rng: &mut Rng, depth: usize) -> Region {
             after: random_after(rng),
         },
         _ => Region::Sequence(
-            Rc::new(random_region(rng, depth - 1)),
-            Rc::new(random_region(rng, depth - 1)),
+            (0..2 + rng.below(3))
+                .map(|_| Rc::new(random_region(rng, depth - 1)))
+                .collect(),
         ),
     }
 }
@@ -364,10 +367,16 @@ fn vary(rng: &mut Rng, region: &Region) -> Region {
         },
     };
     match region {
-        Region::Sequence(x, y) if rng.below(2) == 0 => {
-            Region::Sequence(Rc::new(vary(rng, x)), Rc::clone(y))
+        Region::Sequence(items) => {
+            let mut items = items.clone();
+            if items.len() > 2 && rng.below(3) == 0 {
+                items.pop();
+            } else {
+                let at = rng.below(items.len());
+                items[at] = Rc::new(vary(rng, &items[at]));
+            }
+            Region::Sequence(items)
         }
-        Region::Sequence(x, y) => Region::Sequence(Rc::clone(x), Rc::new(vary(rng, y))),
         Region::Conditional { block, t, f } => Region::Conditional {
             block: *block,
             t: t.clone(),

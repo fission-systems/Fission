@@ -35,14 +35,17 @@ fn alone(cfg: &Cfg, b: usize) -> Rc<Region> {
 
 /// Every block once and every edge a `goto`, one region per entry of `cfg`. A
 /// later entry's region is that block alone; the first region holds all other
-/// blocks in index order.
+/// blocks in index order, in one flat list.
 pub fn all_gotos(cfg: &Cfg) -> Vec<Rc<Region>> {
     let later = &cfg.entries()[1..];
-    let first = (1..cfg.n())
-        .filter(|b| !later.contains(b))
-        .fold(alone(cfg, 0), |before, b| {
-            Rc::new(Region::Sequence(before, alone(cfg, b)))
-        });
+    let mut is_later = vec![false; cfg.n()];
+    later.iter().for_each(|&b| is_later[b] = true);
+    let others = (0..cfg.n()).filter(|&b| !is_later[b]);
+    let mut items: Vec<Rc<Region>> = others.map(|b| alone(cfg, b)).collect();
+    let first = match items.len() {
+        1 => items.remove(0),
+        _ => Rc::new(Region::Sequence(items)),
+    };
     let rest = later.iter().map(|&b| alone(cfg, b));
     std::iter::once(first).chain(rest).collect()
 }

@@ -866,7 +866,7 @@ fn collect_slot_restores(
 }
 
 /// Count how many times `var` appears as the `Var` LHS of an assignment.
-fn count_var_definitions(stmts: &[PreHirStmt], var: &str) -> usize {
+pub(crate) fn count_var_definitions(stmts: &[PreHirStmt], var: &str) -> usize {
     stmts.iter().map(|s| count_var_defs_in_stmt(s, var)).sum()
 }
 

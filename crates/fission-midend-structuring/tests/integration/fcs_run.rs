@@ -12,7 +12,7 @@
 use std::rc::Rc;
 
 use fission_midend_structuring::fcs::cert::{After, Arm, Edge, Exit, LoopForm, Region};
-use fission_midend_structuring::fcs::cfg::{Cfg, Term, bits};
+use fission_midend_structuring::fcs::cfg::{Cfg, Term};
 use fission_midend_structuring::fcs::emit::{CaseTable, LoopTest, Stmt, Tables};
 
 use crate::fcs::Rng;
@@ -31,8 +31,8 @@ pub fn tables(cfg: &Cfg) -> Tables<usize, usize> {
 /// block.
 pub fn tables_with_empty(cfg: &Cfg, empty: &[usize]) -> Tables<usize, usize> {
     let cases = |b| match cfg.term(b) {
-        Term::Switch(set) => {
-            let values: Vec<(i64, usize)> = (0..).zip(bits(set)).collect();
+        Term::Switch(targets) => {
+            let values: Vec<(i64, usize)> = (0..).zip(targets.iter().copied()).collect();
             let default = values.last().map(|&(_, to)| to);
             Some(CaseTable::new(values, default))
         }
@@ -304,7 +304,7 @@ fn rewritten(
             block: *block,
             arms: arms.iter().map(arm).collect(),
         },
-        Region::Sequence(a, b) => Region::Sequence(nested(a), nested(b)),
+        Region::Sequence(items) => Region::Sequence(items.iter().map(nested).collect()),
         Region::Loop { form, body, after } => loops(*form, &nested(body), *after),
     }
 }
@@ -321,6 +321,14 @@ pub fn with_exits(r: &Region, edit: &dyn Fn(Exit) -> Exit) -> Region {
 /// Every loop rewritten by `edit`, inner loops first.
 pub fn with_loops(r: &Region, edit: &dyn Fn(LoopForm, &Rc<Region>, After) -> Region) -> Region {
     rewritten(r, &|exit| exit, edit)
+}
+
+/// The regions of `items` in a row; one alone is itself.
+pub fn in_a_row(mut items: Vec<Rc<Region>>) -> Rc<Region> {
+    match items.len() {
+        1 => items.remove(0),
+        _ => Rc::new(Region::Sequence(items)),
+    }
 }
 
 // ---- random programs -------------------------------------------------------
@@ -561,17 +569,13 @@ impl Reader<'_> {
     fn list(&mut self, list: &[Piece], place: Place) -> Option<Rc<Region>> {
         let around = self.visible.len();
         self.visible.extend(list.iter().map(head));
-        let mut whole: Option<Rc<Region>> = None;
+        let mut items = Vec::with_capacity(list.len());
         for (i, piece) in list.iter().enumerate() {
             let end = list.get(i + 1).map(head).or(place.end);
-            let one = Rc::new(self.piece(piece, Place { end, ..place })?);
-            whole = Some(match whole {
-                None => one,
-                Some(before) => Rc::new(Region::Sequence(before, one)),
-            });
+            items.push(Rc::new(self.piece(piece, Place { end, ..place })?));
         }
         self.visible.truncate(around);
-        whole
+        Some(in_a_row(items))
     }
 
     fn piece(&mut self, piece: &Piece, place: Place) -> Option<Region> {
@@ -659,17 +663,15 @@ impl Reader<'_> {
             slots.push((self.starts(branch, place)?, branch));
         }
         slots.sort_by_key(|&(target, _)| target);
-        let targets = slots
-            .iter()
-            .fold(0u64, |set, &(target, _)| set | 1 << target);
-        if targets.count_ones() as usize != slots.len() {
+        let term = Term::switch(slots.iter().map(|&(target, _)| target));
+        if term.targets().len() != slots.len() {
             return None;
         }
         let mut arms = Vec::new();
-        for (slot, (_, branch)) in (0u8..).zip(slots) {
+        for (slot, (_, branch)) in (0u32..).zip(slots) {
             arms.push(self.arm(branch, Edge { src: b, slot }, place)?);
         }
-        Some((Term::Switch(targets), Region::Switch { block: b, arms }))
+        Some((term, Region::Switch { block: b, arms }))
     }
 
     /// The block an arm starts at.
