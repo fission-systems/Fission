@@ -56,6 +56,197 @@ fn packed_fp_result_type(language: Option<&str>, name: &str, op: &PcodeOp) -> Op
     Some(NirType::Vector(VectorType::new(lane, lanes)?))
 }
 
+/// Return the exact `(format_arg_index, is_scanf)` for standard C printf/scanf
+/// family calls so a literal format string can bound variadic argument count.
+fn format_call_spec(target: &str) -> Option<(usize, bool)> {
+    match target {
+        "printf" => Some((0, false)),
+        "fprintf" | "sprintf" | "dprintf" => Some((1, false)),
+        "snprintf" => Some((2, false)),
+        "scanf" | "__isoc99_scanf" | "__isoc23_scanf" => Some((0, true)),
+        "fscanf" | "sscanf" | "__isoc99_fscanf" | "__isoc99_sscanf" | "__isoc23_fscanf"
+        | "__isoc23_sscanf" => Some((1, true)),
+        "__printf_chk" => Some((1, false)),
+        "__fprintf_chk" => Some((2, false)),
+        "__sprintf_chk" => Some((3, false)),
+        "__snprintf_chk" => Some((4, false)),
+        _ => None,
+    }
+}
+
+fn peel_casts_to_literal<'a>(mut expr: &'a PreHirExpr) -> Option<&'a str> {
+    while let PreHirExpr::Cast { expr: inner, .. } = expr {
+        expr = inner;
+    }
+    match expr {
+        PreHirExpr::AddressOfGlobal(name) => name.strip_prefix('"')?.strip_suffix('"'),
+        _ => None,
+    }
+}
+
+/// Count variadic arguments consumed by a C printf/scanf format string literal.
+/// Returns `None` on positional (`$`) specifiers, unknown conversions, or
+/// malformed syntax so callers leave argument lists untouched when uncertain.
+fn count_format_variadic_args(fmt: &str, is_scanf: bool) -> Option<usize> {
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    let mut count = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = i.saturating_add(2);
+            continue;
+        }
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            return None;
+        }
+        if bytes[i] == b'%' {
+            i += 1;
+            continue;
+        }
+
+        if is_scanf {
+            let suppressed = if bytes[i] == b'*' {
+                i += 1;
+                true
+            } else {
+                false
+            };
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'$' {
+                return None;
+            }
+            i = skip_format_length_modifier(bytes, i);
+            let conv = *bytes.get(i)?;
+            i += 1;
+            if conv == b'[' {
+                if bytes.get(i) == Some(&b'^') {
+                    i += 1;
+                }
+                if bytes.get(i) == Some(&b']') {
+                    i += 1;
+                }
+                let close = bytes[i..].iter().position(|&b| b == b']')?;
+                i += close + 1;
+            } else if !matches!(
+                conv,
+                b'd' | b'i'
+                    | b'o'
+                    | b'u'
+                    | b'x'
+                    | b'X'
+                    | b'a'
+                    | b'A'
+                    | b'e'
+                    | b'E'
+                    | b'f'
+                    | b'F'
+                    | b'g'
+                    | b'G'
+                    | b'c'
+                    | b's'
+                    | b'p'
+                    | b'n'
+            ) {
+                return None;
+            }
+            if !suppressed {
+                count += 1;
+            }
+        } else {
+            while i < bytes.len() && matches!(bytes[i], b'-' | b'+' | b' ' | b'#' | b'0' | b'\'') {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'*' {
+                i += 1;
+                if bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                    return None;
+                }
+                count += 1;
+            } else {
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b'$' {
+                    return None;
+                }
+            }
+            if i < bytes.len() && bytes[i] == b'.' {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'*' {
+                    i += 1;
+                    if bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                        return None;
+                    }
+                    count += 1;
+                } else {
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b'$' {
+                        return None;
+                    }
+                }
+            }
+            i = skip_format_length_modifier(bytes, i);
+            let conv = *bytes.get(i)?;
+            i += 1;
+            if !matches!(
+                conv,
+                b'd' | b'i'
+                    | b'o'
+                    | b'u'
+                    | b'x'
+                    | b'X'
+                    | b'a'
+                    | b'A'
+                    | b'e'
+                    | b'E'
+                    | b'f'
+                    | b'F'
+                    | b'g'
+                    | b'G'
+                    | b'c'
+                    | b's'
+                    | b'p'
+                    | b'n'
+            ) {
+                return None;
+            }
+            count += 1;
+        }
+    }
+
+    Some(count)
+}
+
+fn skip_format_length_modifier(bytes: &[u8], i: usize) -> usize {
+    if bytes[i..].starts_with(b"hh") || bytes[i..].starts_with(b"ll") {
+        i + 2
+    } else if bytes
+        .get(i)
+        .is_some_and(|b| matches!(*b, b'h' | b'l' | b'j' | b'z' | b't' | b'L'))
+    {
+        i + 1
+    } else {
+        i
+    }
+}
+
+fn format_call_expected_arity(target: &str, args: &[PreHirExpr]) -> Option<usize> {
+    let (fmt_index, is_scanf) = format_call_spec(target)?;
+    let fmt = peel_casts_to_literal(args.get(fmt_index)?)?;
+    let variadic = count_format_variadic_args(fmt, is_scanf)?;
+    Some(fmt_index + 1 + variadic)
+}
+
 impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn packed_callother_result_type(
         &self,
@@ -280,6 +471,11 @@ impl<'a> PreviewBuilder<'a> {
                     args.insert(0, target_expr);
                 }
             }
+        }
+        if let Some(exact_arity) = format_call_expected_arity(&target, &args)
+            && args.len() > exact_arity
+        {
+            args.truncate(exact_arity);
         }
         let ty = self
             .current_lowering_site
@@ -601,5 +797,70 @@ mod packed_fp_tests {
         let binding =
             builder.ensure_temp_binding_for_output(&op, op.output.as_ref().unwrap(), false);
         assert_eq!(binding.ty, expected);
+    }
+
+    #[test]
+    fn scanf_and_printf_drop_extra_staging_register_arguments() {
+        let call_op = PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::Call,
+            address: 0x1010,
+            output: None,
+            inputs: vec![Varnode {
+                space_id: 3,
+                offset: 0x2000,
+                size: 8,
+                is_constant: false,
+                constant_val: 0,
+            }],
+            asm_mnemonic: None,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![fission_pcode_ir::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1010,
+                successors: vec![],
+                ops: vec![call_op.clone()],
+            }],
+        };
+        let mut options = MlilPreviewOptions {
+            language_id: Some("x86:LE:64:default".into()),
+            ..Default::default()
+        };
+        options.global_names.insert(0x2000, "scanf".into());
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let expr = builder
+            .lower_call(
+                &call_op,
+                Some(vec![
+                    PreHirExpr::AddressOfGlobal("\"%d\"".into()),
+                    PreHirExpr::AddressOfLocal("v1".into()),
+                    PreHirExpr::AddressOfGlobal("\"%d\"".into()),
+                ]),
+                &mut HashSet::default(),
+            )
+            .unwrap();
+        match expr {
+            PreHirExpr::Call { args, .. } => {
+                assert_eq!(args.len(), 2, "expected scanf(\"%d\", &v1), got {args:?}");
+            }
+            other => panic!("expected Call, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn format_specifier_counting_covers_printf_and_scanf_rules() {
+        assert_eq!(count_format_variadic_args("%d %s %%", false), Some(2));
+        assert_eq!(count_format_variadic_args("%*.*f", false), Some(3));
+        assert_eq!(count_format_variadic_args("%08llx", false), Some(1));
+        assert_eq!(count_format_variadic_args("%*d %d %[^]]", true), Some(2));
+        assert_eq!(count_format_variadic_args("%1$d", false), None);
+        assert_eq!(count_format_variadic_args("%1$d", true), None);
+        assert_eq!(count_format_variadic_args("bad%", false), None);
+        assert_eq!(count_format_variadic_args("%q", false), None);
+        assert_eq!(format_call_spec("snprintf"), Some((2, false)));
+        assert_eq!(format_call_spec("__isoc99_scanf"), Some((0, true)));
+        assert_eq!(format_call_spec("__snprintf_chk"), Some((4, false)));
+        assert_eq!(format_call_spec("unrelated"), None);
     }
 }
