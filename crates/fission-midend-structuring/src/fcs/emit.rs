@@ -7,6 +7,7 @@
 //! them and never re-lowers either.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use super::cert::{Arm, Edge, Exit, Region};
 use super::cfg::{Cfg, Term};
@@ -123,23 +124,31 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
     }
 }
 
-/// Turn a certificate into statements. Polarity is derived: a
-/// `Transfer(Fallthrough)` arm is the omitted one (the test is negated when
-/// the omitted arm is the true arm); otherwise the original order is kept.
+/// Turn a certificate, one region per entry of `cfg`, into one statement list:
+/// the regions stand one after another. An entry after the first has a label
+/// even if no `goto` targets it, since the function is entered there.
+///
+/// Polarity is derived: a `Transfer(Fallthrough)` arm is the omitted one (the
+/// test is negated when the omitted arm is the true arm); otherwise the original
+/// order is kept.
 pub fn materialize<B: Clone, T: Clone>(
     cfg: &Cfg,
-    cert: &Region,
+    cert: &[Rc<Region>],
     tables: &Tables<B, T>,
 ) -> Result<Vec<Stmt<B, T>>, EmitError> {
-    let mut labels = BTreeSet::new();
-    goto_targets(cfg, cert, &mut labels)?;
+    let mut labels: BTreeSet<usize> = cfg.entries().iter().skip(1).copied().collect();
+    for region in cert {
+        goto_targets(cfg, region, &mut labels)?;
+    }
     let mut out = Vec::new();
     let emitter = Emitter {
         cfg,
         labels: &labels,
         tables,
     };
-    emitter.region(cert, &mut out)?;
+    for region in cert {
+        emitter.region(region, &mut out)?;
+    }
     Ok(out)
 }
 

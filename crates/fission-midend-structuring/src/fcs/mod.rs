@@ -7,11 +7,12 @@
 //! `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`; section numbers in the
 //! module docs refer to it. No quality, speed or novelty claim is made.
 //!
-//! - [`cfg`]: admission over an abstract acyclic CFG (§2);
+//! - [`cfg`]: the abstract CFG and its admission (§2);
 //! - [`cert`]: the grammar as a certificate, and the cost vector (§3, §6);
 //! - [`rules`]: interface algebra and inference rules (§4);
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
+//! - [`seed`]: the certificate with every edge a `goto`, for any graph;
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
 //! - [`census`]: every decline reason of a function (diagnostics only);
@@ -31,8 +32,11 @@ pub mod emit;
 pub mod host;
 pub mod oracle;
 pub mod rules;
+pub mod seed;
 mod survivors;
 pub mod view;
+
+use std::slice::from_ref;
 
 pub use cert::{Arm, Cost, Edge, Exit, Region};
 pub use cfg::{Cfg, Decline, Term};
@@ -72,7 +76,7 @@ pub fn run<B: Clone + PartialEq, T: Clone + PartialEq>(
         Outcome::Inconclusive { work } => return Run::Inconclusive { work },
         Outcome::Closed(p) => p,
     };
-    let stmts = match materialize(cfg, &plan.cert, tables) {
+    let stmts = match materialize(cfg, from_ref(&plan.cert), tables) {
         Ok(s) => s,
         Err(e) => {
             return Run::Rejected {
@@ -84,7 +88,7 @@ pub fn run<B: Clone + PartialEq, T: Clone + PartialEq>(
             };
         }
     };
-    match check(cfg, tables, &plan.cert, &stmts) {
+    match check(cfg, tables, from_ref(&plan.cert), &stmts) {
         Ok(()) => Run::Emitted { plan, stmts },
         Err(error) => Run::Rejected { plan, error },
     }

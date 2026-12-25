@@ -397,6 +397,9 @@ impl Chart<'_> {
 
 /// A7 and A8: the height cap to use, or why the function is declined.
 fn admit(cfg: &Cfg, config: &Config) -> Result<u32, Decline> {
+    if !cfg.is_loop_free() {
+        return Err(Decline::Cyclic);
+    }
     let n = cfg.n();
     let max = config.max_n.min(MAX_CHART_N);
     if n > max {

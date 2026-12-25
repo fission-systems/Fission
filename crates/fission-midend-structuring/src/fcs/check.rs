@@ -9,6 +9,13 @@
 //!
 //! It proves that the output realizes exactly the CFG's edges over unchanged
 //! bodies. It does not prove that lowering was right (that is `verify`'s job).
+//!
+//! A certificate has one region per entry of the CFG. Their statements stand in
+//! one list, so a label at the top level of one is visible from all, but each
+//! region's flow is followed by itself: control never runs from the end of one
+//! into the next.
+
+use std::rc::Rc;
 
 use super::cert::{Arm, Edge, Exit, Region};
 use super::cfg::{Cfg, Term};
@@ -611,30 +618,30 @@ fn check_each_block_once(cfg: &Cfg, items: &[Item]) -> Result<(), CheckError> {
     Ok(())
 }
 
-/// The function is entered at its first statement; that must be block 0
-/// (CLOSE: entry(H) = v0). Found by the mutation campaign: without this the
+/// Each region is entered at its first statement; that must be the entry it is
+/// for (CLOSE: entry(H) = v0). Found by the mutation campaign: without this the
 /// edge check alone accepts a program that starts in the wrong block.
-fn check_entry_block(items: &[Item]) -> Result<(), CheckError> {
-    match first(items, None) {
-        Some(0) => Ok(()),
-        other => err(
-            Clause::Edge,
-            format!("the program starts at block {other:?}, not the entry block 0"),
-        ),
+fn check_entry_block(cfg: &Cfg, starts: &[Option<usize>]) -> Result<(), CheckError> {
+    for (start, entry) in starts.iter().zip(cfg.entries()) {
+        if *start != Some(*entry) {
+            return err(
+                Clause::Edge,
+                format!("a region starts at block {start:?}, not the entry block {entry}"),
+            );
+        }
     }
+    Ok(())
 }
 
 /// C-edge / C-cont: the realized edges are the CFG's edges.
-fn check_realized_edges(cfg: &Cfg, items: &[Item]) -> Result<(), CheckError> {
-    let mut realized = Vec::new();
-    flow(items, None, &mut realized);
+fn check_realized_edges(cfg: &Cfg, realized: &[Realized]) -> Result<(), CheckError> {
     if realized.len() != cfg.all_edges().len() {
         return err(
             Clause::Edge,
             "the number of realized edges differs from the CFG",
         );
     }
-    for r in &realized {
+    for r in realized {
         let want = cfg.edge_target(r.edge);
         if want.is_none() || r.to != want {
             return Err(explain_mismatch(cfg, r, want));
@@ -644,25 +651,44 @@ fn check_realized_edges(cfg: &Cfg, items: &[Item]) -> Result<(), CheckError> {
 }
 
 /// Accept iff the emitted statements are exactly the certificate's program
-/// over the table's bodies, and that program realizes exactly the CFG.
+/// over the table's bodies, and that program realizes exactly the CFG. Region
+/// `i` of `cert` is the one entered at `cfg.entries()[i]`.
 pub fn check<B: PartialEq, T: PartialEq>(
     cfg: &Cfg,
     tables: &Tables<B, T>,
-    cert: &Region,
+    cert: &[Rc<Region>],
     emitted: &[Stmt<B, T>],
 ) -> Result<(), CheckError> {
     let sizes = [tables.bodies.len(), tables.terms.len(), tables.cases.len()];
     if sizes != [cfg.n(); 3] {
         return err(Clause::Prov, "the body table does not cover every block");
     }
-    let mut targeted = 0u64;
-    scan_targets(cfg, cert, &mut targeted)?;
-    let items = expand(cfg, cert, targeted)?;
+    if cert.len() != cfg.entries().len() {
+        return err(
+            Clause::Malformed,
+            "the certificate does not have one region per entry",
+        );
+    }
+    // Entries after the first have a label, whether or not a `goto` needs it.
+    let later_entries = cfg.entries().iter().skip(1);
+    let mut targeted = later_entries.fold(0u64, |set, b| set | 1 << b);
+    for region in cert {
+        scan_targets(cfg, region, &mut targeted)?;
+    }
+    let mut starts = Vec::with_capacity(cert.len());
+    let mut realized = Vec::new();
+    let mut items = Vec::new();
+    for region in cert {
+        let list = expand(cfg, region, targeted)?;
+        starts.push(first(&list, None));
+        flow(&list, None, &mut realized);
+        items.extend(list);
+    }
     // C-own / C-prov / C-pol / C-eval: the text is the expansion.
     compare(&items, tables, emitted)?;
     check_each_block_once(cfg, &items)?;
-    check_entry_block(&items)?;
-    check_realized_edges(cfg, &items)?;
+    check_entry_block(cfg, &starts)?;
+    check_realized_edges(cfg, &realized)?;
     // C-scope.
     scope(&items, &mut Vec::new())
 }

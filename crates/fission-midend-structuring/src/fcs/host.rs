@@ -15,6 +15,7 @@
 //!   returns `Some` only after the independent checker accepted the output.
 
 use std::rc::Rc;
+use std::slice::from_ref;
 
 use fission_midend_core::ir::MlilPreviewError;
 use fission_midend_prehir::{PreHirStmt, PreHirSwitchCase, negate_expr};
@@ -362,10 +363,10 @@ fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, config: &HostConfig) -> 
         Outcome::Inconclusive { work } => return HostOutcome::Inconclusive { work },
         Outcome::Closed(p) => p,
     };
-    let Ok(stmts) = materialize(&view.cfg, &plan.cert, &view.tables) else {
+    let Ok(stmts) = materialize(&view.cfg, from_ref(&plan.cert), &view.tables) else {
         return HostOutcome::Declined(HostDecline::TableDrift);
     };
-    if let Err(error) = check(&view.cfg, &view.tables, &plan.cert, &stmts) {
+    if let Err(error) = check(&view.cfg, &view.tables, from_ref(&plan.cert), &stmts) {
         return HostOutcome::Rejected { plan, error };
     }
     match to_pre_hir(host, &view.blocks, &stmts) {

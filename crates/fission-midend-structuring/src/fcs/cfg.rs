@@ -57,20 +57,24 @@ pub enum Decline {
     DegenerateCond,
     /// A cycle, including a self edge (A1).
     Cyclic,
-    /// A block not reachable from block 0 (A3).
+    /// A block that no entry reaches (A3).
     Unreachable,
     /// Block 0 has a predecessor (A3).
     EntryHasPredecessor,
+    /// The entries are not distinct blocks of the graph with block 0 first.
+    BadEntry,
     /// `h_max = 0` with a `Cond` or `Switch` block (A8).
     HeightCapZero,
     /// More blocks than the mode's limit (A7).
     TooLargeForMode { n: usize, max: usize },
 }
 
-/// An admitted acyclic CFG with entry block 0.
+/// An admitted CFG: every block is reachable from an entry, block 0 first.
+/// [`Cfg::new`] admits only what [`Cfg::is_loop_free`] says.
 #[derive(Clone, Debug)]
 pub struct Cfg {
     terms: Vec<Term>,
+    entries: Vec<usize>,
     succ: Vec<u64>,
     pred: Vec<u64>,
     /// Every edge, by source then slot; an edge set is a set of positions here.
@@ -79,8 +83,15 @@ pub struct Cfg {
     into: Vec<u128>,
 }
 
+/// Whether a block may lead to itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelfEdges {
+    Allowed,
+    Refused,
+}
+
 /// Why block `b`'s terminator (one of `n` blocks) is not admissible.
-fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
+fn terminator_defect(n: usize, b: usize, t: &Term, self_edges: SelfEdges) -> Option<Decline> {
     let one_way = match *t {
         Term::Cond(x, y) => x == y,
         Term::Switch(targets) => targets.count_ones() < 2,
@@ -92,7 +103,7 @@ fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
     t.targets().into_iter().find_map(|x| {
         if x >= n {
             Some(Decline::BadTarget)
-        } else if x == b {
+        } else if x == b && self_edges == SelfEdges::Refused {
             Some(Decline::Cyclic)
         } else {
             None
@@ -100,11 +111,18 @@ fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
     })
 }
 
-/// Successor and predecessor sets of `terms`, or why the targets are bad.
-fn adjacency(terms: &[Term]) -> Result<(Vec<u64>, Vec<u64>), Decline> {
+/// Successor and predecessor sets of `terms`, or why the size or a terminator
+/// is bad.
+fn adjacency(terms: &[Term], self_edges: SelfEdges) -> Result<(Vec<u64>, Vec<u64>), Decline> {
     let n = terms.len();
+    if n == 0 {
+        return Err(Decline::Empty);
+    }
+    if n > MAX_BLOCKS {
+        return Err(Decline::TooManyBlocks);
+    }
     for (b, t) in terms.iter().enumerate() {
-        if let Some(d) = terminator_defect(n, b, t) {
+        if let Some(d) = terminator_defect(n, b, t, self_edges) {
             return Err(d);
         }
     }
@@ -138,10 +156,16 @@ fn is_acyclic(succ: &[u64], pred: &[u64]) -> bool {
     removed == succ.len()
 }
 
-/// Blocks reachable from block 0.
-fn reachable_from_entry(succ: &[u64]) -> u64 {
-    let mut seen = 1u64;
-    let mut work = vec![0usize];
+/// Whether `entries` are distinct blocks among `n`, block 0 first.
+fn are_entries(entries: &[usize], n: usize) -> bool {
+    let distinct = |(i, b): (usize, &usize)| *b < n && !entries[..i].contains(b);
+    entries.first() == Some(&0) && entries.iter().enumerate().all(distinct)
+}
+
+/// Blocks reachable from one of `entries`.
+fn reachable_from(entries: &[usize], succ: &[u64]) -> u64 {
+    let mut seen = entries.iter().fold(0u64, |set, b| set | 1 << b);
+    let mut work = entries.to_vec();
     while let Some(b) = work.pop() {
         let fresh = succ[b] & !seen;
         seen |= fresh;
@@ -151,23 +175,38 @@ fn reachable_from_entry(succ: &[u64]) -> u64 {
 }
 
 impl Cfg {
-    /// Admit `terms` (block 0 is the entry) or say why not.
+    /// Admit `terms` as a graph without cycles whose one entry is block 0, or
+    /// say why not.
     pub fn new(terms: Vec<Term>) -> Result<Cfg, Decline> {
-        let n = terms.len();
-        if n == 0 {
-            return Err(Decline::Empty);
-        }
-        if n > MAX_BLOCKS {
-            return Err(Decline::TooManyBlocks);
-        }
-        let (succ, pred) = adjacency(&terms)?;
+        let (succ, pred) = adjacency(&terms, SelfEdges::Refused)?;
         if !is_acyclic(&succ, &pred) {
             return Err(Decline::Cyclic);
         }
         if pred[0] != 0 {
             return Err(Decline::EntryHasPredecessor);
         }
-        if reachable_from_entry(&succ) != Self::mask_of(n) {
+        Self::with_adjacency(terms, vec![0], (succ, pred))
+    }
+
+    /// Admit any graph, cycles and self edges included, or say why not.
+    /// `entries[0]` is block 0, which may have predecessors; the entries are
+    /// distinct, and every block is reachable from one of them.
+    pub fn whole(terms: Vec<Term>, entries: Vec<usize>) -> Result<Cfg, Decline> {
+        let adjacency = adjacency(&terms, SelfEdges::Allowed)?;
+        if !are_entries(&entries, terms.len()) {
+            return Err(Decline::BadEntry);
+        }
+        Self::with_adjacency(terms, entries, adjacency)
+    }
+
+    /// The graph of `terms`, whose successor and predecessor sets are given.
+    fn with_adjacency(
+        terms: Vec<Term>,
+        entries: Vec<usize>,
+        (succ, pred): (Vec<u64>, Vec<u64>),
+    ) -> Result<Cfg, Decline> {
+        let n = terms.len();
+        if reachable_from(&entries, &succ) != Self::mask_of(n) {
             return Err(Decline::Unreachable);
         }
         let edges: Vec<Edge> = (0..n).flat_map(|b| edges_leaving(&terms, b)).collect();
@@ -181,6 +220,7 @@ impl Cfg {
         }
         Ok(Cfg {
             terms,
+            entries,
             succ,
             pred,
             edges,
@@ -194,6 +234,16 @@ impl Cfg {
 
     pub fn n(&self) -> usize {
         self.terms.len()
+    }
+
+    /// The blocks where control comes in from outside, block 0 first.
+    pub fn entries(&self) -> &[usize] {
+        &self.entries
+    }
+
+    /// One entry, no predecessor of it, and no cycle: what [`Cfg::new`] admits.
+    pub fn is_loop_free(&self) -> bool {
+        self.entries.len() == 1 && self.pred[0] == 0 && is_acyclic(&self.succ, &self.pred)
     }
 
     /// Every block.
@@ -258,8 +308,9 @@ impl Cfg {
         bits(set).fold(0, |acc, b| acc | self.succ[b])
     }
 
-    /// Reverse postorder, visiting a block's successors true-edge first.
-    /// Deterministic; one valid topological order.
+    /// Reverse postorder from block 0, visiting a block's successors true-edge
+    /// first. Deterministic; one valid topological order of a loop-free graph.
+    /// Blocks that only a later entry reaches are not in it.
     pub fn rpo(&self) -> Vec<usize> {
         fn dfs(cfg: &Cfg, b: usize, seen: &mut u64, post: &mut Vec<usize>) {
             *seen |= 1 << b;
