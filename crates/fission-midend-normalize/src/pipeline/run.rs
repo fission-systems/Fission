@@ -2976,6 +2976,24 @@ fn collapse_redundant_conditional_returns_recursive(stmts: &mut Vec<PreHirStmt>)
     changed
 }
 
+/// The source of `expr` when it is the unsigned view of a computed value
+/// that already has that type.
+///
+/// Under `/` and `%` such a cast is not an identity to drop: the domain of a
+/// division lives only in its operand views, and C types a computed operand
+/// by its own operands, not by its node (`a | b` of two `long long` is one).
+fn unsigned_operand_view(expr: &mut PreHirExpr) -> Option<&mut PreHirExpr> {
+    let PreHirExpr::Cast {
+        ty: ty @ NirType::Int { signed: false, .. },
+        expr: source,
+    } = expr
+    else {
+        return None;
+    };
+    let computed = !matches!(**source, PreHirExpr::Const(..) | PreHirExpr::Cast { .. });
+    (computed && expr_type(source) == *ty).then_some(&mut **source)
+}
+
 pub fn normalize_expr(expr: &mut PreHirExpr) {
     #[cfg(test)]
     NORMALIZE_EXPR_CALL_COUNT.with(|count| count.set(count.get() + 1));
@@ -2998,9 +3016,14 @@ pub fn normalize_expr(expr: &mut PreHirExpr) {
     match expr {
         PreHirExpr::Cast { expr: inner, .. } => normalize_expr(inner),
         PreHirExpr::Unary { expr: inner, .. } => normalize_expr(inner),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            normalize_expr(lhs);
-            normalize_expr(rhs);
+        PreHirExpr::Binary { op, lhs, rhs, .. } => {
+            let divides = matches!(op, PreHirBinaryOp::Div | PreHirBinaryOp::Mod);
+            for operand in [lhs, rhs] {
+                match unsigned_operand_view(operand) {
+                    Some(source) if divides => normalize_expr(source),
+                    _ => normalize_expr(operand),
+                }
+            }
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
