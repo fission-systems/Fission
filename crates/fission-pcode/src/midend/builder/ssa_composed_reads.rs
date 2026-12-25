@@ -113,6 +113,8 @@ fn unsigned(bits: u32) -> NirType {
 fn composed_type(size: u32) -> NirType {
     match size {
         3 | 5 | 6 | 7 => unsigned(64),
+        // Such as the ten bytes of an x87 register.
+        9..=15 => unsigned(128),
         _ => type_from_size(size, false),
     }
 }

@@ -359,3 +359,19 @@ fn lanes_read_after_a_user_operation_are_still_observed() {
         .unwrap_or_else(|| panic!("no store:\n{code}"));
     assert!(whole_store.contains("UNRECOVERED_VALUE"), "{code}");
 }
+
+/// `mov rax, 0xc000000000000000; movq mm0, rax; fstp tbyte [rdi]`. An MMX
+/// write sets the sign and exponent word above it to all ones, so the ten
+/// bytes read back are two constants. Their type is wider than a register: with
+/// no type of their own they printed as `.. | 65535 << 64`, a shift past the
+/// width of `int`.
+#[test]
+fn ten_bytes_of_two_constants_are_composed_in_a_wide_type() {
+    let code = render_x86_64(&[
+        0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, // mov rax, imm64
+        0x48, 0x0f, 0x6e, 0xc0, // movq mm0, rax
+        0xdb, 0x3f, // fstp tbyte ptr [rdi]
+        0xc3,
+    ]);
+    assert!(code.contains("(unsigned __int128)65535 << 64"), "{code}");
+}
