@@ -1,13 +1,14 @@
 use crate::rust_sleigh::bounds::{clamp_to_available_execution, next_function_distance};
 use crate::rust_sleigh::decode::{
-    decode_rust_sleigh_pcode, decode_rust_sleigh_pcode_without_userops, pcode_op_count,
+    DecodeDiag, decode_rust_sleigh_pcode, decode_rust_sleigh_pcode_without_userops, pcode_op_count,
+    window_cuts_instruction,
 };
 use crate::rust_sleigh::probe::probe_wrapper_contraction;
 use crate::rust_sleigh::render_finish::{
     finish_rust_sleigh_render, should_retry_with_strict_indirect_stop,
 };
 use crate::rust_sleigh::{
-    IncompleteLift, RustSleighDecompileConfig, RustSleighDecompileResult,
+    IncompleteLift, IncompleteLiftCause, RustSleighDecompileConfig, RustSleighDecompileResult,
     RustSleighPipelineEvidence,
 };
 use fission_core::cancellation::{
@@ -80,6 +81,55 @@ fn drops_instructions(first: &crate::PcodeFunction, second: &crate::PcodeFunctio
     !addresses(first).is_subset(&addresses(second))
 }
 
+/// How much of the function to decode, and what that window is.
+struct DecodeBounds {
+    max_bytes: usize,
+    instruction_limit: usize,
+    /// What the byte limit leaves out of a function of known size.
+    cut: Option<IncompleteLift>,
+    /// The window ends where a limit put it, not where the function or the
+    /// next one does.
+    limited: bool,
+}
+
+/// What the decode of `bounds` at `entry_address` leaves out, given `diag`.
+fn window_record(
+    binary: &LoadedBinary,
+    entry_address: u64,
+    bounds: &DecodeBounds,
+    diag: &DecodeDiag,
+) -> Option<IncompleteLift> {
+    let recorded = diag.incomplete.clone();
+    if !bounds.limited {
+        return recorded.or_else(|| bounds.cut.clone());
+    }
+    let limit = || {
+        bounds
+            .cut
+            .clone()
+            .unwrap_or_else(|| IncompleteLift::window_limit(bounds.max_bytes))
+    };
+    let start = crate::rust_sleigh::bounds::execution_extent_start(binary, entry_address);
+    let end = start.saturating_add(bounds.max_bytes as u64);
+    match recorded {
+        // A decode error at an instruction the window cut in two is the
+        // window's doing.
+        Some(record)
+            if record.cause == IncompleteLiftCause::DecodeError
+                && record.address.is_some_and(|address| {
+                    window_cuts_instruction(binary, entry_address, address, end)
+                }) =>
+        {
+            Some(limit())
+        }
+        Some(record) => Some(record),
+        None => bounds
+            .cut
+            .clone()
+            .or_else(|| diag.runs_past_window.then(limit)),
+    }
+}
+
 /// How many bytes and instructions to decode for the function at
 /// `entry_address`, and what a byte limit leaves out of it.
 fn decode_bounds(
@@ -89,7 +139,7 @@ fn decode_bounds(
     config: &RustSleighDecompileConfig,
     max_function_size: Option<u32>,
     max_instructions: Option<u32>,
-) -> (usize, usize, Option<IncompleteLift>) {
+) -> DecodeBounds {
     // Absent a caller-supplied limit the limit is the *cap*, not the default
     // size. `default_decode_bytes` answers "how much to read when the
     // function's size is unknown" (that is `fallback_default_bytes`, below);
@@ -106,17 +156,25 @@ fn decode_bounds(
         .min(config.decode_max_bytes_cap.max(1));
     let fallback_default_bytes = config.default_decode_bytes.max(1).min(max_bytes_limit);
 
-    let max_bytes = if function_size > 0 {
-        function_size.min(max_bytes_limit)
-    } else if config.use_next_function_distance_if_unknown {
-        next_function_distance(binary, entry_address)
-            .map(|dist| dist.min(max_bytes_limit))
-            .unwrap_or(fallback_default_bytes)
+    let (window, limited) = if function_size > 0 {
+        (
+            function_size.min(max_bytes_limit),
+            function_size > max_bytes_limit,
+        )
     } else {
-        fallback_default_bytes
-    }
-    .max(1);
-    let max_bytes = clamp_to_available_execution(binary, entry_address, max_bytes);
+        let next = config
+            .use_next_function_distance_if_unknown
+            .then(|| next_function_distance(binary, entry_address))
+            .flatten();
+        match next {
+            Some(dist) => (dist.min(max_bytes_limit), dist > max_bytes_limit),
+            None => (fallback_default_bytes, true),
+        }
+    };
+    let window = window.max(1);
+    let max_bytes = clamp_to_available_execution(binary, entry_address, window);
+    // Where the image ends, no limit does.
+    let limited = limited && max_bytes == window;
     let cut = (function_size > max_bytes_limit)
         .then(|| IncompleteLift::byte_limit(function_size, max_bytes_limit));
 
@@ -133,7 +191,12 @@ fn decode_bounds(
         .max(1)
         .min(config.instruction_budget_cap.max(1));
 
-    (max_bytes, instruction_limit, cut)
+    DecodeBounds {
+        max_bytes,
+        instruction_limit,
+        cut,
+        limited,
+    }
 }
 
 /// A function as the decompiler lifts it, before any normalization.
@@ -158,8 +221,12 @@ pub fn lift_function_pcode(binary: &LoadedBinary, address: u64) -> Result<Lifted
         .function_at(entry_address)
         .map(|f| usize::try_from(f.size).unwrap_or(0))
         .unwrap_or(0);
-    let (max_bytes, instruction_limit, cut) =
-        decode_bounds(binary, entry_address, function_size, &config, None, None);
+    let bounds = decode_bounds(binary, entry_address, function_size, &config, None, None);
+    let DecodeBounds {
+        max_bytes,
+        instruction_limit,
+        ..
+    } = bounds;
     let (pcode, diag) = decode_rust_sleigh_pcode_without_userops(
         binary,
         "lifted_function",
@@ -171,11 +238,12 @@ pub fn lift_function_pcode(binary: &LoadedBinary, address: u64) -> Result<Lifted
         None,
     )
     .map_err(|failure| failure.message)?;
+    let incomplete = window_record(binary, entry_address, &bounds, &diag);
     Ok(LiftedFunction {
         entry_address,
         pcode,
         context_override: crate::rust_sleigh::decode::entry_context_override(binary, entry_address),
-        incomplete: diag.incomplete.or(cut),
+        incomplete,
     })
 }
 
@@ -239,7 +307,7 @@ pub fn decompile_with_rust_sleigh_with_facts(
         .map(|f| usize::try_from(f.size).unwrap_or(0))
         .unwrap_or(0);
 
-    let (max_bytes, instruction_limit, cut) = decode_bounds(
+    let bounds = decode_bounds(
         binary,
         entry_address,
         function_size,
@@ -247,6 +315,11 @@ pub fn decompile_with_rust_sleigh_with_facts(
         max_function_size,
         max_instructions,
     );
+    let DecodeBounds {
+        max_bytes,
+        instruction_limit,
+        ..
+    } = bounds;
 
     let mut evidence = RustSleighPipelineEvidence::new(entry_address, max_bytes, instruction_limit);
     evidence.wrapper_probe_attempted = config.enable_wrapper_contraction_probe;
@@ -305,7 +378,7 @@ pub fn decompile_with_rust_sleigh_with_facts(
         .pipeline_stage_status
         .insert("decode".into(), "ok".into());
 
-    let incomplete = diag.incomplete.clone().or_else(|| cut.clone());
+    let incomplete = window_record(binary, entry_address, &bounds, &diag);
 
     match finish_rust_sleigh_render(
         binary,
@@ -373,10 +446,12 @@ pub fn decompile_with_rust_sleigh_with_facts(
                 .pipeline_stage_status
                 .insert("decode_strict_retry".into(), "ok".into());
 
-            let incomplete = diag2.incomplete.clone().or(incomplete).or_else(|| {
-                drops_instructions(&pcode, &strict_pcode)
-                    .then(IncompleteLift::indirect_branches_not_followed)
-            });
+            let incomplete = window_record(binary, entry_address, &bounds, &diag2)
+                .or(incomplete)
+                .or_else(|| {
+                    drops_instructions(&pcode, &strict_pcode)
+                        .then(IncompleteLift::indirect_branches_not_followed)
+                });
             let mut retried = finish_rust_sleigh_render(
                 binary,
                 facts,

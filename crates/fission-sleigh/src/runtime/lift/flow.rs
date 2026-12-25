@@ -91,3 +91,39 @@ pub(super) fn fixed_address_reads(ops: &[PcodeOp]) -> Vec<(u64, u64)> {
     }
     reads
 }
+
+impl DecodedPcodeFunction {
+    /// The addresses at or past `end` that the lifted flow goes to and that
+    /// were not lifted: a fall-through or a direct branch leaving a window
+    /// that ends at `end`.
+    pub fn flow_past(&self, end: u64, memory_context: &DecodeMemoryContext) -> Vec<u64> {
+        let mut by_instruction = BTreeMap::<u64, Vec<PcodeOp>>::new();
+        for op in self.function.blocks.iter().flat_map(|block| &block.ops) {
+            by_instruction
+                .entry(op.address)
+                .or_default()
+                .push(op.clone());
+        }
+        let lifted = &self.reachable_instruction_addresses;
+        let mut past = BTreeSet::new();
+        for &address in lifted {
+            let Some(&length) = self.instruction_lengths.get(&address) else {
+                continue;
+            };
+            let Some(fallthrough) = address.checked_add(length) else {
+                continue;
+            };
+            let ops = by_instruction.entry(address).or_default();
+            ops.sort_by_key(|op| op.seq_num);
+            let (falls, branches) = instruction_successors(ops, fallthrough);
+            let falls = falls.filter(|_| !call_never_returns(address, ops, memory_context));
+            past.extend(
+                [falls, branches]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&to| to >= end && lifted.binary_search(&to).is_err()),
+            );
+        }
+        past.into_iter().collect()
+    }
+}

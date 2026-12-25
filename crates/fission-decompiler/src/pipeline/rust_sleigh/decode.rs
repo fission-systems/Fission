@@ -24,6 +24,9 @@ pub(crate) struct DecodeDiag {
     pub lift_stop: Option<fission_sleigh::runtime::DecodeStopReason>,
     /// What the returned p-code leaves out of the function, when anything.
     pub incomplete: Option<IncompleteLift>,
+    /// Whether the lifted flow goes on past the end of the window, somewhere
+    /// no function is known to start.
+    pub runs_past_window: bool,
 }
 
 #[derive(Debug)]
@@ -44,6 +47,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 single_pass_instructions: None,
                 lift_stop: None,
                 incomplete: None,
+                runs_past_window: false,
             },
         }),
         Err(fission_core::cancellation::CancellationReason::Cancelled) => Err(DecodeFailure {
@@ -55,6 +59,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 single_pass_instructions: None,
                 lift_stop: None,
                 incomplete: None,
+                runs_past_window: false,
             },
         }),
     }
@@ -80,6 +85,57 @@ fn try_record_direct_call_targets(
 fn prefix_before_failure(failure: &LiftFailure, entry_address: u64, len: usize) -> Option<usize> {
     let prefix = usize::try_from(failure.address?.checked_sub(entry_address)?).ok()?;
     (prefix > 0 && prefix < len).then_some(prefix)
+}
+
+/// Whether `lifted` flows past the `len` bytes decoded from `entry_address`.
+/// A branch or fall-through into a known function is a tail call.
+fn runs_past_window(
+    binary: &LoadedBinary,
+    lifted: &DecodedPcodeFunction,
+    entry_address: u64,
+    len: usize,
+    memory_context: &DecodeMemoryContext,
+) -> bool {
+    lifted
+        .flow_past(entry_address.saturating_add(len as u64), memory_context)
+        .into_iter()
+        .any(|to| binary.function_at_exact(to).is_none())
+}
+
+/// Whether the instruction at `address` decodes, but is longer than what is
+/// left of the window ending at `window_end`: the window cut it, so nothing is
+/// wrong with it.
+pub(crate) fn window_cuts_instruction(
+    binary: &LoadedBinary,
+    entry_address: u64,
+    address: u64,
+    window_end: u64,
+) -> bool {
+    // Longer than any instruction of the languages Fission lifts.
+    const LOOKAHEAD: usize = 32;
+    let Some(available) = binary.available_execution_bytes(address) else {
+        return false;
+    };
+    let Some(bytes) = binary.view_bytes(address, available.min(LOOKAHEAD)) else {
+        return false;
+    };
+    let Some(lifter) = binary
+        .load_spec()
+        .and_then(|spec| RuntimeSleighFrontend::new_for_load_spec(spec).ok())
+    else {
+        return false;
+    };
+    lifter
+        .decode_instruction_and_lift_with_context_override(
+            bytes,
+            address,
+            entry_context_override(binary, entry_address),
+        )
+        .is_ok_and(|(instruction, ..)| {
+            address
+                .checked_add(instruction.length as u64)
+                .is_some_and(|end| end > window_end)
+        })
 }
 
 /// A lift that stopped at its instruction limit left the rest of the function
@@ -248,6 +304,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
             single_pass_instructions: None,
             lift_stop: None,
             incomplete: None,
+            runs_past_window: false,
         },
     })?;
 
@@ -263,6 +320,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 single_pass_instructions: None,
                 lift_stop: None,
                 incomplete: None,
+                runs_past_window: false,
             },
         })?;
     let lifter = &primary_lifter;
@@ -323,6 +381,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 single_pass_instructions: None,
                 lift_stop: None,
                 incomplete: None,
+                runs_past_window: false,
             },
         })?;
 
@@ -371,6 +430,13 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 single_pass_instructions: None,
                 lift_stop: Some(cached.stop_reason),
                 incomplete: limit_record(&cached),
+                runs_past_window: runs_past_window(
+                    binary,
+                    &cached,
+                    decode_entry_address,
+                    bytes.len(),
+                    &memory_context,
+                ),
             },
             build_userops(),
         ));
@@ -451,6 +517,13 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 &lifted.instructions,
                 1,
             )?;
+            let runs_past_window = runs_past_window(
+                binary,
+                &lifted,
+                decode_entry_address,
+                bytes.len(),
+                &memory_context,
+            );
             Ok((
                 lifted.function,
                 DecodeDiag {
@@ -460,6 +533,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     single_pass_instructions,
                     lift_stop: Some(lifted.stop_reason),
                     incomplete,
+                    runs_past_window,
                 },
                 build_userops(),
             ))
@@ -506,6 +580,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                         single_pass_instructions: None,
                         lift_stop: None,
                         incomplete: Some(IncompleteLift::recovered(failure, &missing)),
+                        runs_past_window: false,
                     },
                     build_userops(),
                 ))
@@ -558,6 +633,13 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                 );
                             }
                             let incomplete = limit_record(&retry);
+                            let runs_past_window = runs_past_window(
+                                binary,
+                                &retry,
+                                variant_decode_entry_address,
+                                variant_bytes.len(),
+                                &variant_memory_context,
+                            );
                             let template_source_counts = retry.template_source_counts.clone();
                             return Ok((
                                 retry.function,
@@ -571,6 +653,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                     single_pass_instructions: None,
                                     lift_stop: None,
                                     incomplete,
+                                    runs_past_window,
                                 },
                                 build_userops(),
                             ));
@@ -607,6 +690,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                         "the code reached only through indirect branches is not \
                                          lifted",
                                     )),
+                                    runs_past_window: false,
                                 },
                                 build_userops(),
                             ));
@@ -657,6 +741,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                 "some code reached only through indirect branches is not \
                                  lifted",
                             )),
+                            runs_past_window: false,
                         },
                         build_userops(),
                     ));
@@ -706,6 +791,13 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     };
                     if let Some((retry, incomplete)) = forced {
                         try_record_direct_call_targets(&binary.hash, true, &retry.instructions, 2)?;
+                        let runs_past_window = runs_past_window(
+                            binary,
+                            &retry,
+                            decode_entry_address,
+                            bytes.len(),
+                            &forced_memory_context,
+                        );
                         let template_source_counts = retry.template_source_counts.clone();
                         return Ok((
                             retry.function,
@@ -716,6 +808,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                 single_pass_instructions: None,
                                 lift_stop: None,
                                 incomplete,
+                                runs_past_window,
                             },
                             build_userops(),
                         ));
@@ -748,6 +841,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             "some code reached only through indirect branches is not \
                                  lifted",
                         )),
+                        runs_past_window: false,
                     },
                     build_userops(),
                 ));
@@ -777,6 +871,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             &first_err,
                             "the result is an earlier, partial lift",
                         )),
+                        runs_past_window: false,
                     },
                     build_userops(),
                 ));
@@ -812,6 +907,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                     single_pass_instructions: None,
                     lift_stop: None,
                     incomplete: None,
+                    runs_past_window: false,
                 },
             })
         }

@@ -321,3 +321,54 @@ fn an_undecodable_word_after_a_call_that_returns_is_reported() {
     let incomplete = result.incomplete_lift.expect("incomplete");
     assert_eq!(incomplete.address, Some(0x102c), "{incomplete:?}");
 }
+
+/// `mov rax,rdi; nop * 5; add qword ptr [rsi+0x11223344],0x55 (x3);
+/// mov [rsi],rax; ret`, in a stripped image: no symbol gives the size.
+fn stripped_long_function() -> LoadedBinary {
+    let mut code = vec![0x48, 0x89, 0xf8, 0x90, 0x90, 0x90, 0x90, 0x90];
+    for _ in 0..3 {
+        code.extend_from_slice(&[0x48, 0x83, 0x86, 0x44, 0x33, 0x22, 0x11, 0x55]);
+    }
+    code.extend_from_slice(&[0x48, 0x89, 0x06, 0xc3]);
+    x86(&code)
+}
+
+fn decompile_with_window(bytes: usize) -> fission_decompiler::RustSleighDecompileResult {
+    let mut config = RustSleighDecompileConfig::cli_defaults();
+    config.default_decode_bytes = bytes;
+    decompile_with_rust_sleigh(&stripped_long_function(), BASE, "f", &config, None, None)
+        .expect("decompile")
+}
+
+/// A window that ends between two instructions of a function of unknown size
+/// cuts it short without any decode error.
+#[test]
+fn a_decode_window_the_function_runs_past_is_reported() {
+    let result = decompile_with_window(16);
+    let incomplete = result
+        .incomplete_lift
+        .unwrap_or_else(|| panic!("incomplete:\n{}", result.code));
+    assert_eq!(incomplete.cause, IncompleteLiftCause::DecodeLimit);
+    assert!(result.code.starts_with(WARNING), "{}", result.code);
+}
+
+/// A window that ends inside an instruction reports the window, not the
+/// instruction it cut.
+#[test]
+fn an_instruction_cut_by_the_decode_window_is_a_limit_not_a_decode_error() {
+    let result = decompile_with_window(20);
+    let incomplete = result
+        .incomplete_lift
+        .unwrap_or_else(|| panic!("incomplete:\n{}", result.code));
+    assert_eq!(
+        incomplete.cause,
+        IncompleteLiftCause::DecodeLimit,
+        "{incomplete:?}"
+    );
+}
+
+#[test]
+fn a_function_that_ends_inside_the_window_has_no_warning() {
+    let result = decompile_with_window(36);
+    assert_eq!(result.incomplete_lift, None, "{}", result.code);
+}

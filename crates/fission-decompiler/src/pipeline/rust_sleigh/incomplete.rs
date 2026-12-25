@@ -111,6 +111,19 @@ impl IncompleteLift {
         }
     }
 
+    /// A function of unknown size was still running where the decode window
+    /// ends.
+    pub(crate) fn window_limit(window: usize) -> Self {
+        Self {
+            cause: IncompleteLiftCause::DecodeLimit,
+            address: None,
+            message: format!(
+                "the function's size is unknown and it runs past the {window}-byte decode \
+                 window; the rest is not lifted"
+            ),
+        }
+    }
+
     pub(crate) fn indirect_branches_not_followed() -> Self {
         Self {
             cause: IncompleteLiftCause::IndirectBranchesNotFollowed,
