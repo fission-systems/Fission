@@ -1716,6 +1716,7 @@ fn test_load_sidecar_user_renames() {
         symbol_version_names: HashMap::new(),
         cfg_label_leaders: Vec::new(),
         low_bit_mode_starts: Vec::new(),
+        mapped_data_ranges: Vec::new(),
         loader_symbols: Vec::new(),
         user_signatures: Default::default(),
         user_comments: Default::default(),
