@@ -82,6 +82,10 @@ impl ProviderChannel for Recorded {
         result
     }
 
+    fn queued_notification(&mut self) -> Option<Notification> {
+        self.session.queued_notification()
+    }
+
     fn next_notification(
         &mut self,
         timeout: Duration,

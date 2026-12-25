@@ -43,6 +43,8 @@ pub trait ProviderChannel: Send {
     /// The `debug/1` namespace as `hello` described it.
     fn namespace(&self) -> Option<&NamespaceInfo>;
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError>;
+    /// A notification read before the last response, without reading more.
+    fn queued_notification(&mut self) -> Option<Notification>;
     fn next_notification(
         &mut self,
         timeout: Duration,
@@ -61,6 +63,10 @@ impl ProviderChannel for Session {
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
         Session::call(self, method, params)
+    }
+
+    fn queued_notification(&mut self) -> Option<Notification> {
+        Session::queued_notification(self)
     }
 
     fn next_notification(
@@ -422,6 +428,30 @@ impl ProviderExecutionBackend {
         self.stop_reason = None;
     }
 
+    /// Apply a `debug.stopped`; other notifications say nothing about the
+    /// target.
+    fn apply_notification(&mut self, notification: Notification) -> FissionResult<bool> {
+        if notification.method != contract::STOPPED {
+            return Ok(false);
+        }
+        let stop: Stop = serde_json::from_value(notification.params)
+            .map_err(|error| self.violation(format!("invalid `debug.stopped`: {error}")))?;
+        self.apply_stop(stop)?;
+        Ok(true)
+    }
+
+    /// A stop read ahead of the answer that resumed the target belongs to the
+    /// run before: report it before this run changes the state.
+    fn report_unread_stops(&mut self) -> FissionResult<()> {
+        loop {
+            let queued = self.channel().queued_notification();
+            let Some(notification) = queued else {
+                return Ok(());
+            };
+            self.apply_notification(notification)?;
+        }
+    }
+
     fn resumed(&mut self) {
         self.registers.clear();
         self.state.status = DebugStatus::Running;
@@ -525,7 +555,16 @@ impl ProviderExecutionBackend {
             over: over.then_some(true),
             out: out.then_some(true),
         };
-        match self.send("debug.step", &params) {
+        let answer = self.send("debug.step", &params);
+        let ran = match &answer {
+            Ok(_) => true,
+            Err(CallError::Remote(error)) => error.code == codes::TIMEOUT,
+            Err(CallError::Broken(_)) => false,
+        };
+        if ran {
+            self.report_unread_stops()?;
+        }
+        match answer {
             Ok(value) => match serde_json::from_value(value) {
                 Ok(StepResult::Stopped(stop)) => {
                     self.apply_stop(stop)?;
@@ -688,6 +727,7 @@ impl ExecutionBackend for ProviderExecutionBackend {
 
     fn continue_execution(&mut self) -> FissionResult<()> {
         let NoResult {} = self.request("debug.continue", &ContinueParams { context: None })?;
+        self.report_unread_stops()?;
         self.resumed();
         Ok(())
     }
@@ -715,12 +755,9 @@ impl ExecutionBackend for ProviderExecutionBackend {
             let Some(notification) = notification else {
                 return Ok(None);
             };
-            if notification.method != contract::STOPPED {
+            if !self.apply_notification(notification)? {
                 continue;
             }
-            let stop: Stop = serde_json::from_value(notification.params)
-                .map_err(|error| self.violation(format!("invalid `debug.stopped`: {error}")))?;
-            self.apply_stop(stop)?;
             self.refresh_contexts();
             return Ok(self.events.pop_front());
         }

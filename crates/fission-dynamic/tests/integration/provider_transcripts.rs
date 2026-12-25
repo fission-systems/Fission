@@ -32,6 +32,8 @@ struct Replay {
     namespace: NamespaceInfo,
     turns: Vec<Turn>,
     pending: VecDeque<Notification>,
+    /// Notifications read ahead of the last response.
+    queued: VecDeque<Notification>,
     /// A method that finds the provider dead.
     broken: Option<&'static str>,
 }
@@ -78,6 +80,7 @@ impl Replay {
             namespace: namespace.expect("hello"),
             turns,
             pending: VecDeque::new(),
+            queued: VecDeque::new(),
             broken: None,
         }
     }
@@ -94,6 +97,17 @@ impl Replay {
                 used: false,
             },
         );
+        self
+    }
+
+    /// The first `debug.continue` brings this stop instead of its own.
+    fn stops_with(mut self, params: Value) -> Self {
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|turn| turn.method == "debug.continue")
+            .expect("a continue");
+        turn.notes = vec![stopped(params)];
         self
     }
 
@@ -130,6 +144,7 @@ impl ProviderChannel for Replay {
                 stderr_tail: String::new(),
             }));
         }
+        self.queued.append(&mut self.pending);
         let matches = |turn: &Turn| turn.method == method && covered(&params, &turn.params);
         let found = self
             .turns
@@ -159,7 +174,11 @@ impl ProviderChannel for Replay {
         &mut self,
         _timeout: Duration,
     ) -> Result<Option<Notification>, ProviderError> {
-        Ok(self.pending.pop_front())
+        Ok(self.queued.pop_front().or_else(|| self.pending.pop_front()))
+    }
+
+    fn queued_notification(&mut self) -> Option<Notification> {
+        self.queued.pop_front()
     }
 
     fn shutdown(&mut self) -> Result<(), CallError> {
@@ -232,6 +251,37 @@ fn the_third_party_session_transcript_replays() {
     ));
     backend.detach().expect("detach");
     assert!(!backend.is_attached());
+}
+
+/// A stop the client never read belongs to the run before the next command:
+/// it is reported, and does not end the run that came after it.
+#[test]
+fn a_stop_left_unread_does_not_stop_the_next_run() {
+    let mut backend = attached(Replay::load(SESSION));
+    backend.continue_execution().expect("continue");
+    backend.continue_execution().expect("continue again");
+    assert!(matches!(
+        backend.poll_event(0).expect("poll"),
+        Some(DebugEvent::BreakpointHit { address, .. }) if address == BASE + 0x1010
+    ));
+    assert!(backend.poll_event(0).expect("poll").is_none());
+    assert_eq!(backend.get_state().status, DebugStatus::Running);
+}
+
+#[test]
+fn a_stop_left_unread_is_reported_before_a_later_steps_own() {
+    let mut backend = attached(Replay::load(SESSION));
+    backend.continue_execution().expect("continue");
+    backend.step_over().expect("step over");
+    assert!(matches!(
+        backend.poll_event(0).expect("poll"),
+        Some(DebugEvent::BreakpointHit { .. })
+    ));
+    assert!(matches!(
+        backend.poll_event(0).expect("poll"),
+        Some(DebugEvent::SingleStep { .. })
+    ));
+    assert_eq!(backend.stop_reason().as_deref(), Some("stepped"));
 }
 
 #[test]
@@ -327,10 +377,9 @@ fn a_pulling_or_async_stepping_provider_is_refused() {
 
 #[test]
 fn stops_without_a_process_exit_code_invent_none() {
-    let mut replay = Replay::load(SESSION);
-    replay.pending.push_back(stopped(json!({
+    let replay = Replay::load(SESSION).stops_with(json!({
         "reason": "exception", "context": 4250, "pc": "0x10", "exception": 3221225477u32,
-    })));
+    }));
     let mut backend = attached(replay);
     backend.continue_execution().expect("continue");
     assert!(matches!(
@@ -349,9 +398,7 @@ fn an_exit_is_reported_with_the_code_the_provider_gave() {
         (json!({"reason": "exited", "exit_code": 3}), Some(3)),
         (json!({"reason": "exited"}), None),
     ] {
-        let mut replay = Replay::load(SESSION);
-        replay.pending.push_back(stopped(params));
-        let mut backend = attached(replay);
+        let mut backend = attached(Replay::load(SESSION).stops_with(params));
         backend.continue_execution().expect("continue");
         let event = backend.poll_event(0).expect("poll");
         match expected {
@@ -367,16 +414,16 @@ fn an_exit_is_reported_with_the_code_the_provider_gave() {
 
 #[test]
 fn a_watchpoint_stop_names_the_watched_range() {
-    let mut replay = Replay::load(SESSION)
+    let replay = Replay::load(SESSION)
         .feature("breakpoint_kinds", json!(["software", "watch"]))
         .first(
             "debug.breakpoint.set",
             json!({"address": "0x2000", "kind": "watch", "access": "w", "size": 4}),
             json!({"id": 7}),
         );
-    replay.pending.push_back(stopped(json!({
+    let replay = replay.stops_with(json!({
         "reason": "watchpoint", "context": 4250, "pc": "0x1000", "breakpoint": 7,
-    })));
+    }));
     let mut backend = attached(replay);
     backend
         .set_memory_breakpoint(0x2000, 4, MemoryBpKind::Write)
