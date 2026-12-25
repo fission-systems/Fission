@@ -1,5 +1,6 @@
 //! Certificates (derivation trees) and costs (RFC §3, §6).
 
+use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -19,6 +20,46 @@ impl Edge {
             slot => write!(s, ">{}.{slot}", self.src),
         };
     }
+
+    /// The order of what [`Edge::write_canon`] writes, each followed by `next`.
+    fn cmp_canon(self, other: Edge, next: u8) -> Ordering {
+        let number = |e: Edge| match e.slot {
+            0 | 1 => (e.src * 2 + e.slot as usize, next),
+            _ => (e.src, b'.'),
+        };
+        let slots = || match (self.slot, other.slot) {
+            (2.., 2..) => cmp_numbers((self.slot.into(), next), (other.slot.into(), next)),
+            _ => Ordering::Equal,
+        };
+        cmp_numbers(number(self), number(other)).then_with(slots)
+    }
+}
+
+/// The byte after a certificate that nothing follows: less than any other, as
+/// a string is less than a longer one it begins.
+const END: u8 = 0;
+
+/// The order of two decimal numbers as text, each with the byte after it.
+fn cmp_numbers((x, after_x): (usize, u8), (y, after_y): (usize, u8)) -> Ordering {
+    if x == y {
+        return after_x.cmp(&after_y);
+    }
+    let digits = |mut n: usize, after: u8| {
+        // `usize::MAX` has 20 digits.
+        let mut text = [0u8; 21];
+        let mut at = text.len() - 1;
+        text[at] = after;
+        loop {
+            at -= 1;
+            text[at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                return (text, at);
+            }
+        }
+    };
+    let ((x, from_x), (y, from_y)) = (digits(x, after_x), digits(y, after_y));
+    x[from_x..].cmp(&y[from_y..])
 }
 
 /// How an edge leaves a region (RFC §3).
@@ -49,6 +90,23 @@ impl Arm {
         match self {
             Arm::Transfer(Exit::Goto(e)) => Some(*e),
             _ => None,
+        }
+    }
+
+    /// The first byte of the arm in a canonical string.
+    fn canon_tag(&self) -> u8 {
+        match self {
+            Arm::Nested(_) => b'{',
+            Arm::Transfer(Exit::Fallthrough(_)) => b'~',
+            Arm::Transfer(Exit::Goto(_)) => b'>',
+        }
+    }
+
+    fn cmp_canon(&self, other: &Arm, next: u8) -> Ordering {
+        match (self, other) {
+            (Arm::Nested(x), Arm::Nested(y)) => x.cmp_canon_before(y, b'}'),
+            (Arm::Transfer(Exit::Goto(x)), Arm::Transfer(Exit::Goto(y))) => x.cmp_canon(*y, next),
+            _ => self.canon_tag().cmp(&other.canon_tag()),
         }
     }
 
@@ -97,6 +155,86 @@ impl Region {
         let mut s = String::new();
         self.write_canon(&mut s);
         s
+    }
+
+    /// The order of the two canonical strings, without writing them.
+    pub fn cmp_canon(&self, other: &Region) -> Ordering {
+        self.cmp_canon_before(other, END)
+    }
+
+    /// The first byte of the canonical string.
+    fn canon_tag(&self) -> u8 {
+        match self {
+            Region::Basic { exit, .. } => match exit {
+                Exit::Fallthrough(_) => b'B',
+                Exit::Goto(_) => b'G',
+            },
+            Region::Return(_) => b'R',
+            Region::Conditional { .. } => b'C',
+            Region::Switch { .. } => b'W',
+            Region::Sequence(..) => b'S',
+        }
+    }
+
+    /// [`Region::cmp_canon`] where `next` is the byte after both strings.
+    ///
+    /// Both are read from one place on, so as long as nothing differed the same
+    /// bytes were read and the same byte comes next. It decides when the
+    /// block number of one begins the other's (`1` and `12`).
+    fn cmp_canon_before(&self, other: &Region, next: u8) -> Ordering {
+        if std::ptr::eq(self, other) {
+            return Ordering::Equal;
+        }
+        let blocks = |x: &usize, y: &usize, next| cmp_numbers((*x, next), (*y, next));
+        match (self, other) {
+            (
+                Region::Basic {
+                    block: x,
+                    exit: Exit::Fallthrough(_),
+                },
+                Region::Basic {
+                    block: y,
+                    exit: Exit::Fallthrough(_),
+                },
+            )
+            | (Region::Return(x), Region::Return(y)) => blocks(x, y, next),
+            (
+                Region::Basic {
+                    block: x,
+                    exit: Exit::Goto(to_x),
+                },
+                Region::Basic {
+                    block: y,
+                    exit: Exit::Goto(to_y),
+                },
+            ) => blocks(x, y, b'>').then_with(|| to_x.cmp_canon(*to_y, next)),
+            (
+                Region::Conditional {
+                    block: x,
+                    t: tx,
+                    f: fx,
+                },
+                Region::Conditional {
+                    block: y,
+                    t: ty,
+                    f: fy,
+                },
+            ) => blocks(x, y, b'(')
+                .then_with(|| tx.cmp_canon(ty, b','))
+                .then_with(|| fx.cmp_canon(fy, b')')),
+            (Region::Switch { block: x, arms: ax }, Region::Switch { block: y, arms: ay }) => {
+                let arms = || {
+                    let mut each = ax.iter().zip(ay).map(|(p, q)| p.cmp_canon(q, b','));
+                    each.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+                };
+                // `)` is less than the first byte of any arm.
+                (blocks(x, y, b'(').then_with(arms)).then_with(|| ax.len().cmp(&ay.len()))
+            }
+            (Region::Sequence(x1, x2), Region::Sequence(y1, y2)) => x1
+                .cmp_canon_before(y1, b',')
+                .then_with(|| x2.cmp_canon_before(y2, b')')),
+            _ => self.canon_tag().cmp(&other.canon_tag()),
+        }
     }
 
     fn write_canon(&self, s: &mut String) {
