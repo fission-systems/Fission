@@ -60,11 +60,15 @@ fn render_fib_iter(code: &[u8]) -> String {
 /// decremented and tested but never assigned (`iVar6--`) is a read of a
 /// variable nothing defines.
 pub(super) fn locals_never_assigned(code: &str) -> Vec<String> {
-    let (_, body) = code.split_once("{\n").expect("function body");
+    // The function's brace is alone on its line; a recovered struct printed
+    // above it opens on the line that names it.
+    let (_, body) = code.split_once("\n{\n").expect("function body");
     let (declarations, statements) = body.split_once("\n\n").expect("declarations, statements");
     declarations
         .lines()
         .filter_map(|line| line.trim().strip_suffix(';'))
+        // A declaration with an initializer assigns its local.
+        .filter(|declaration| !declaration.contains(" = "))
         .filter_map(|declaration| declaration.rsplit([' ', '*']).next())
         .filter(|name| {
             let mentioned = statements
