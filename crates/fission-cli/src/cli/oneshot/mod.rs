@@ -1792,6 +1792,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // run; the machine at the sought step is `ttd_state`.
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
+    let run_exit_signal = emu.exit_signal;
     let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
 
     let mut ttd_state = None;
@@ -1881,8 +1882,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     if let Some(code) = run_exit_code {
         tracing::info!("Guest exited with code {code}");
     }
+    if let Some(sig) = run_exit_signal {
+        tracing::info!("Guest terminated by signal {sig}");
+    }
     let report = report
         .with_exit_code(run_exit_code)
+        .with_exit_signal(run_exit_signal)
         .with_guest_output(run_guest_vfs.as_ref().unwrap_or(&emu.vfs));
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
@@ -1918,6 +1923,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 .to_json_pretty()
                 .context("serialize sandbox metrics report")?
         );
+    } else if let Some(summary) = format_guest_termination(run_exit_code, run_exit_signal) {
+        eprintln!("{summary}");
     }
     if args.fail_on_budget && !report.budget_ok() {
         let err = report
@@ -2953,5 +2960,26 @@ mod disasm_discovery_tests {
             before, after,
             "discovery must change the decode context here"
         );
+    }
+
+    #[test]
+    fn format_guest_termination_reports_signal_and_exit_status() {
+        assert_eq!(
+            super::format_guest_termination(None, Some(6)).as_deref(),
+            Some("guest terminated by signal 6")
+        );
+        assert_eq!(
+            super::format_guest_termination(Some(3), None).as_deref(),
+            Some("guest exited with status 3")
+        );
+        assert_eq!(super::format_guest_termination(None, None), None);
+    }
+}
+
+fn format_guest_termination(exit_code: Option<u32>, exit_signal: Option<i32>) -> Option<String> {
+    if let Some(sig) = exit_signal {
+        Some(format!("guest terminated by signal {sig}"))
+    } else {
+        exit_code.map(|code| format!("guest exited with status {code}"))
     }
 }

@@ -462,6 +462,9 @@ pub struct SandboxMetricsReport {
     /// it regardless of `halt_requested` being `true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u32>,
+    /// The signal that terminated the guest, when the run ended by signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_signal: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_output: Option<GuestOutputReport>,
     /// What a symbolic exploration (`--sym-explore`) found, when one ran.
@@ -657,6 +660,7 @@ impl SandboxMetricsReport {
             budget,
             behavior: None,
             exit_code: None,
+            exit_signal: None,
             guest_output: None,
             symbolic: None,
             ttd_state: None,
@@ -679,6 +683,12 @@ impl SandboxMetricsReport {
     /// knows it, but nothing was asking.
     pub fn with_exit_code(mut self, exit_code: Option<u32>) -> Self {
         self.exit_code = exit_code;
+        self
+    }
+
+    /// Records the signal that terminated the guest, when it ended by signal.
+    pub fn with_exit_signal(mut self, exit_signal: Option<i32>) -> Self {
+        self.exit_signal = exit_signal;
         self
     }
 
