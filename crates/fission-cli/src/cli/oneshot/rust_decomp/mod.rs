@@ -80,6 +80,7 @@ struct RustSleighRender {
     globals: Vec<record::DecompiledGlobal>,
     frame: Vec<record::FrameSlot>,
     declared_callees: Vec<String>,
+    incomplete_lift: Option<fission_decompiler::IncompleteLift>,
 }
 
 fn render_with_rust_sleigh(
@@ -159,6 +160,7 @@ fn render_with_rust_sleigh(
         variables,
         return_type,
         line_mappings,
+        incomplete_lift: result.incomplete_lift,
     })
 }
 
@@ -594,6 +596,7 @@ pub(crate) fn render_one_function_inner(
                     frame: rendered.frame,
                     declared_callees: rendered.declared_callees,
                     code_language: config.output_language,
+                    incomplete_lift: rendered.incomplete_lift,
                 },
             };
 
@@ -774,6 +777,23 @@ fn report_non_executable_addresses(non_executable: &[NonExecutableAddress]) {
         let message = entry.message();
         eprintln!("warning: {message}");
         crate::cli::contract::emit_child_warning(NonExecutableAddress::CODE, &message);
+    }
+}
+
+/// Say on stderr that a row's code leaves part of the function out. The row
+/// itself carries `incomplete_lift`, from which `--contract v1` derives the
+/// envelope's warning; `--no-warnings` only strips the comment in the code.
+fn report_incomplete_lift(record: &CliRustDecompileRecord) {
+    if let CliRustOutcome::Success {
+        incomplete_lift: Some(incomplete),
+        ..
+    } = &record.outcome
+    {
+        eprintln!(
+            "warning: 0x{:x}: incomplete function: {}",
+            record.response_address(),
+            incomplete.message
+        );
     }
 }
 
@@ -1089,6 +1109,11 @@ fn run_with_functions(
             Row::Stored(_) => None,
         })
     };
+
+    // A partial function is never cached, so every one is a fresh row.
+    for entry in rendered_rows() {
+        report_incomplete_lift(&entry.record);
+    }
 
     // Match the contract's row-error policy, but let the supervisor consume
     // its own child's complete JSON and classify all_items_failed itself.

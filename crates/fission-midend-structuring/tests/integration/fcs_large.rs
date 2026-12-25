@@ -20,7 +20,7 @@ use crate::fcs_run::{follows, tables};
 use crate::virtual_goto_soundness::assign_const;
 
 /// Run `f` where a recursion per block would not fit.
-fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
+pub fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
     let thread = std::thread::Builder::new().stack_size(2 << 20).spawn(f);
     thread.expect("a thread").join().expect("no panic");
 }

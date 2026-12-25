@@ -20,6 +20,7 @@ pub use fx_state::LegacyFpState;
 pub mod interp;
 pub mod launch;
 pub mod loader;
+mod masked_store;
 pub mod metrics;
 pub mod observe;
 pub mod os;

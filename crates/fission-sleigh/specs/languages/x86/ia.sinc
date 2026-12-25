@@ -11362,6 +11362,18 @@ define pcodeop aesdec;
 	YmmReg1 = zext(XmmReg1);
 }
 
+# VEX.256 form: one round per 128-bit lane (apply_x86_vex_wide_crypto_ifma.py).
+:VAESDEC YmmReg1, vexVVVV_YmmReg, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0xde; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256 {
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local low:16 = aesdec(src1[0,128], src2[0,128]);
+	local high:16 = aesdec(src1[128,128], src2[128,128]);
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
+	ZmmReg1 = zext(result);
+}
+
 define pcodeop aesdeclast;
 :AESDECLAST  XmmReg1, XmmReg2_m128 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x38; byte=0xdf; XmmReg1 ... & XmmReg2_m128 {
 	XmmReg1 = aesdeclast(XmmReg1, XmmReg2_m128);
@@ -11369,6 +11381,18 @@ define pcodeop aesdeclast;
 :VAESDECLAST XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0xdf; (XmmReg1 & YmmReg1) ... & XmmReg2_m128 {
 	XmmReg1 = aesdeclast(vexVVVV_XmmReg, XmmReg2_m128);
 	YmmReg1 = zext(XmmReg1);
+}
+
+# VEX.256 form: one round per 128-bit lane (apply_x86_vex_wide_crypto_ifma.py).
+:VAESDECLAST YmmReg1, vexVVVV_YmmReg, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0xdf; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256 {
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local low:16 = aesdeclast(src1[0,128], src2[0,128]);
+	local high:16 = aesdeclast(src1[128,128], src2[128,128]);
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
+	ZmmReg1 = zext(result);
 }
 
 define pcodeop aesenc;
@@ -11380,6 +11404,18 @@ define pcodeop aesenc;
 	YmmReg1 = zext(XmmReg1);
 }
 
+# VEX.256 form: one round per 128-bit lane (apply_x86_vex_wide_crypto_ifma.py).
+:VAESENC YmmReg1, vexVVVV_YmmReg, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0xdc; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256 {
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local low:16 = aesenc(src1[0,128], src2[0,128]);
+	local high:16 = aesenc(src1[128,128], src2[128,128]);
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
+	ZmmReg1 = zext(result);
+}
+
 define pcodeop aesenclast;
 :AESENCLAST  XmmReg1, XmmReg2_m128 is vexMode=0 & $(PRE_66) & byte=0x0F; byte=0x38; byte=0xdd; XmmReg1 ... & XmmReg2_m128 {
 	XmmReg1 = aesenclast(XmmReg1, XmmReg2_m128);
@@ -11387,6 +11423,18 @@ define pcodeop aesenclast;
 :VAESENCLAST XmmReg1, vexVVVV_XmmReg, XmmReg2_m128 is $(VEX_NDS) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_XmmReg; byte=0xdd; (XmmReg1 & YmmReg1) ... & XmmReg2_m128 {
 	XmmReg1 = aesenclast(vexVVVV_XmmReg, XmmReg2_m128);
 	YmmReg1 = zext(XmmReg1);
+}
+
+# VEX.256 form: one round per 128-bit lane (apply_x86_vex_wide_crypto_ifma.py).
+:VAESENCLAST YmmReg1, vexVVVV_YmmReg, YmmReg2_m256 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0xdd; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256 {
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local low:16 = aesenclast(src1[0,128], src2[0,128]);
+	local high:16 = aesenclast(src1[128,128], src2[128,128]);
+	local upper:32 = zext(high);
+	upper = upper << 128;
+	local result:32 = zext(low) | upper;
+	ZmmReg1 = zext(result);
 }
 
 define pcodeop aesimc;

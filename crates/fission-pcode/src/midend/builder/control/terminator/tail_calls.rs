@@ -64,11 +64,7 @@ impl<'a> PreviewBuilder<'a> {
         end: usize,
     ) -> Option<bool> {
         for (op_idx, op) in block.ops.iter().enumerate().take(end).rev() {
-            if matches!(
-                op.opcode,
-                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-            ) && !self.call_is_return_target_artifact(block, op_idx)
-            {
+            if self.is_register_barrier(block, op_idx, op) {
                 let Some(block_idx) = self.block_position(block) else {
                     return Some(false);
                 };
@@ -144,6 +140,40 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         saw_non_source_call
+    }
+
+    /// Whether the function leaves through a jump to the callee `call`
+    /// calls. It then hands that callee's result to its own caller, so what an
+    /// ordinary call to it leaves in the return register can be this
+    /// function's value too, though no instruction here writes the register.
+    pub(in crate::midend::builder) fn function_tail_calls_callee_of(&self, call: &PcodeOp) -> bool {
+        if call.opcode != PcodeOpcode::Call {
+            return false;
+        }
+        let Some(target) = call.inputs.first().map(|input| input.offset) else {
+            return false;
+        };
+        // In a relocatable object the relocation names the callee and the
+        // encoded target does not.
+        let relocated = self.options.relocation_names.get(&call.address);
+        self.pcode.blocks.iter().any(|block| {
+            self.block_terminator_index(block)
+                .and_then(|term_idx| block.ops.get(term_idx))
+                .is_some_and(|jump| {
+                    jump.opcode == PcodeOpcode::Branch
+                        && match (relocated, self.options.relocation_names.get(&jump.address)) {
+                            (Some(callee), Some(jumped)) => callee == jumped,
+                            (None, None) => {
+                                !self.address_to_index.contains_key(&target)
+                                    && jump
+                                        .inputs
+                                        .first()
+                                        .is_some_and(|input| input.offset == target)
+                            }
+                            _ => false,
+                        }
+                })
+        })
     }
 
     /// A tail call's machine instruction is the jump that leaves the
@@ -488,12 +518,46 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .enumerate()
             .take(term_idx)
-            .rposition(|(idx, op)| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                ) && !self.call_is_return_target_artifact(block, idx)
-            })
+            .rposition(|(idx, op)| self.is_real_call(block, idx, op))
+    }
+
+    fn is_real_call(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+    ) -> bool {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        ) && !self.call_is_return_target_artifact(block, op_idx)
+    }
+
+    /// A real call that also takes the registers' values away. A user operation
+    /// that only writes memory (a masked store) is a barrier to effects, not to
+    /// registers.
+    fn is_register_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+    ) -> bool {
+        self.is_real_call(block, op_idx, op)
+            && !crate::midend::builder::init::op_is_memory_only_userop(self.options, op)
+    }
+
+    /// The last [`Self::is_register_barrier`] before `term_idx`.
+    pub(super) fn last_register_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Option<usize> {
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .rposition(|(idx, op)| self.is_register_barrier(block, idx, op))
     }
 
     pub(super) fn last_primary_return_def_after_barrier(
@@ -502,7 +566,7 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
     ) -> Option<(usize, Varnode)> {
         let start = self
-            .last_call_barrier(block, term_idx)
+            .last_register_barrier(block, term_idx)
             .map_or(0, |idx| idx + 1);
         block
             .ops

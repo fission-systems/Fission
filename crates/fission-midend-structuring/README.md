@@ -32,7 +32,13 @@ judged by `fission_cli verify`, not by goto count.
   - `sailr_driver`: SAILR structuring, Phoenix schemas with compiler-aware
     concessions (opt-in, `FISSION_SAILR=1`);
   - `sese_discovery`, `sese_driver`: SESE region discovery and the
-    multiblock driver.
+    multiblock driver;
+  - `fcs`: Frontier-Constrained Structuring, an experiment (opt-in,
+    `FISSION_FCS=1`): a planner writes a certificate, `emit` turns it into
+    statements, and an independent checker compares both with the graph. The
+    exhaustive `chart` plans small loop-free functions; the one-pass `planner`
+    takes any graph with one entry, loops included, and is called by tests and
+    benches only.
 - **Lowering** of each construct as free functions: `conditionals`
   (`if`, short-circuit), `loops` (`while`, `for`, `do-while`, infinite
   loops), `switch` (including compare-chain parsing), `guarded_tail`,
@@ -79,9 +85,27 @@ final memory and call order. `tests/integration/` is one test binary
   replayed minimized cases, and faulty test-local implementations the
   harness must catch (`FISSION_PROP_SEED`, `FISSION_PROP_CASES` override
   the seed and case count);
+- `fcs`, `fcs_dispatch`, `fcs_host`, `fcs_large`, `fcs_loops`: the FCS chart,
+  exhaustive Oracle and checker, `switch`es, the host adapter, graphs of any
+  size, and loops; `fcs_run` is their shared interpreter;
+- `fcs_planner`: the one-pass FCS planner: shapes, random graphs with and
+  without cycles, its `goto` count against the exhaustive search on every
+  loop-free graph of up to five blocks, on random ones, and on
+  `fixtures/fcs_real_graphs.txt`, and against PR #2842's on the cyclic graphs
+  of `fixtures/fcs_loop_graphs.txt`;
 - `virtual_goto_soundness`: regression tests for virtualized `Cond` and
   `Fallthrough` edges across `collapse_driver` and `reaching_driver`, on a
   mock host.
+
+`fixtures/fcs_real_graphs.txt` holds 473 distinct loop-free graphs of at most
+seven blocks from real functions, one per line, terminators only: `S1,2,3` is a
+`switch`, `C1,2` a test (true target first), `B2` a branch, `R` a `return`.
+
+`fixtures/fcs_loop_graphs.txt` holds cyclic graphs, 1,347 random ones
+(`# random`) and 336 distinct ones of 2 to 16 blocks from real functions
+(`# real`). Each line is the number of `goto`s that the structuring of PR #2842
+wrote for a graph, then its terminators as above. In each part the planner may
+write at most 5% more `goto`s in total.
 
 ## Verification obligations
 
@@ -89,6 +113,6 @@ final memory and call order. `tests/integration/` is one test binary
 |---|---|
 | L0 | `cargo fmt --check`, `cargo clippy -p fission-midend-structuring`, `cargo check`; `scripts/check/owner_boundaries.sh`, `scripts/check/pass_gate_patterns.sh` |
 | L1 | unit and differential tests in `src/`; `tests/integration/` (property, regression); `fission-pcode`'s structuring tests |
-| L2 | `benches/` (dominance, post-dominance, SCC, follow blocks, boolean and BDD queries on synthetic graphs and formulas; counting allocator) |
+| L2 | `benches/` (dominance, post-dominance, SCC, follow blocks, boolean and BDD queries, FCS planning on synthetic graphs and formulas; counting allocator) |
 | L3 | `#![forbid(unsafe_code)]`; no fuzz target (input is the builder's CFG, not untrusted bytes) |
 | L4 | `fission_cli verify` (the verify gate) and FreshBench through `fission_cli decomp` |

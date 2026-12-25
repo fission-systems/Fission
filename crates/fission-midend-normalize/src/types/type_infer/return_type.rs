@@ -41,39 +41,39 @@ pub(super) fn rederive_return_type(
     }
 
     // Consensus: if all agree, use that type.
-    if candidates.iter().all(|t| t == &candidates[0]) {
-        *return_type =
-            widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
-        return;
-    }
-
-    // If there are pointer candidates, prefer Ptr over Int/Bool for disagreement
-    // resolution (e.g. pointer return vs NULL/0 return).
-    let ptr_candidates: Vec<_> = candidates
-        .iter()
-        .filter(|t| matches!(t, NirType::Ptr(_)))
-        .collect();
-    if !ptr_candidates.is_empty() {
-        let best_ptr = ptr_candidates
+    let chosen = if candidates.iter().all(|t| t == &candidates[0]) {
+        &candidates[0]
+    } else {
+        // If there are pointer candidates, prefer Ptr over Int/Bool for
+        // disagreement resolution (e.g. pointer return vs NULL/0 return).
+        let ptr_candidates: Vec<_> = candidates
             .iter()
-            .find(|t| !matches!(t, NirType::Ptr(inner) if **inner == NirType::Unknown))
-            .unwrap_or(&ptr_candidates[0]);
-        *return_type = (*best_ptr).clone();
-        return;
-    }
+            .filter(|t| matches!(t, NirType::Ptr(_)))
+            .collect();
+        if !ptr_candidates.is_empty() {
+            let best_ptr = ptr_candidates
+                .iter()
+                .find(|t| !matches!(t, NirType::Ptr(inner) if **inner == NirType::Unknown))
+                .unwrap_or(&ptr_candidates[0]);
+            *return_type = (*best_ptr).clone();
+            return;
+        }
 
-    // Prefer integer types over Bool for disagreement resolution.
-    let int_candidates: Vec<_> = candidates
-        .iter()
-        .filter(|t| matches!(t, NirType::Int { .. }))
-        .collect();
-    if !int_candidates.is_empty() && int_candidates.iter().all(|t| *t == int_candidates[0]) {
-        *return_type = int_candidates[0].clone();
-        return;
-    }
-
-    // Fall back: use the first non-Unknown candidate.
-    *return_type = candidates[0].clone();
+        // Prefer integer types over Bool for disagreement resolution, else
+        // fall back to the first non-Unknown candidate.
+        let int_candidates: Vec<_> = candidates
+            .iter()
+            .filter(|t| matches!(t, NirType::Int { .. }))
+            .collect();
+        if !int_candidates.is_empty() && int_candidates.iter().all(|t| *t == int_candidates[0]) {
+            int_candidates[0]
+        } else {
+            &candidates[0]
+        }
+    };
+    // Disagreeing candidates say nothing against the wider writes that reach a
+    // returned variable, so every integer choice is raised to them.
+    *return_type = widen_to_reaching_assignments(chosen, body, defs, known_binding_types);
 }
 
 /// A returned variable's type comes from its first definition (`defs` keeps one
