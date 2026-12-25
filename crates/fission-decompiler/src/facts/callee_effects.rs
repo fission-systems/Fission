@@ -8,7 +8,7 @@ use crate::{
 use fission_loader::loader::LoadedBinary;
 use fission_midend_normalize::prelude::pre_hir_function_expr_nodes_fit_budget;
 use fission_pcode::UseropClass;
-use fission_pcode::ir::{clobbers_call_registers, userop_class};
+use fission_pcode::ir::userop_class;
 use fission_signatures::pointer_surface_type_name_is_specific;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -191,12 +191,8 @@ fn build_preview_callee_summaries_uncached(
     let userops = crate::pipeline::rust_sleigh::language_userops(binary);
     let classes = &options.userop_classes;
     let (mut summary, detail) = summarize_preview_callee_effects(pcode, classes);
-    summary.modified_argument_register_slots = summarize_modified_argument_register_slots(
-        pcode,
-        &register_namer,
-        classes,
-        complete_decode,
-    );
+    summary.modified_argument_register_slots =
+        summarize_modified_argument_register_slots(pcode, &register_namer, complete_decode);
     trace_preview_callee_effect_detail(
         target_name,
         target_addr,
@@ -628,7 +624,6 @@ pub(super) fn summarize_preview_callee_effects(
 pub(super) fn summarize_modified_argument_register_slots(
     pcode: &PcodeFunction,
     register_namer: &RegisterNamer,
-    userop_classes: &std::collections::HashMap<u32, UseropClass>,
     complete_decode: bool,
 ) -> Option<Vec<usize>> {
     if !complete_decode || pcode.blocks.is_empty() {
@@ -688,7 +683,7 @@ pub(super) fn summarize_modified_argument_register_slots(
         }
 
         for (op_index, op) in block.ops.iter().enumerate() {
-            if clobbers_call_registers(op, userop_classes)
+            if op.opcode.is_call()
                 || op.opcode == PcodeOpcode::BranchInd
                 || (op.opcode == PcodeOpcode::Return && op_index != last_op_index)
             {

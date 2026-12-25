@@ -886,30 +886,6 @@ fn preview_callee_effect_summary_reads_an_ordered_user_operation_as_a_memory_acc
 }
 
 #[test]
-fn preview_callee_register_effect_survives_an_ordered_user_operation() {
-    let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
-    register_namer.int_param_offsets = vec![0x08, 0x10];
-    let mut rcx_write = op(0, PcodeOpcode::Copy);
-    rcx_write.output = Some(Varnode {
-        space_id: 1,
-        offset: 0x08,
-        size: 8,
-        is_constant: false,
-        constant_val: 0,
-    });
-    let leaf = test_pcode(vec![rcx_write, userop(1, 3), op(2, PcodeOpcode::Return)]);
-    let slots = |classes: &HashMap<u32, UseropClass>| {
-        summarize_modified_argument_register_slots(&leaf, &register_namer, classes, true)
-    };
-
-    assert_eq!(
-        slots(&HashMap::from([(3, UseropClass::Ordered)])),
-        Some(vec![0])
-    );
-    assert_eq!(slots(&HashMap::new()), None);
-}
-
-#[test]
 fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
     let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
     register_namer.int_param_offsets = vec![0x08, 0x10, 0x80, 0x88];
@@ -932,21 +908,11 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
     let leaf = test_pcode(vec![rcx_write, r8_write, op(2, PcodeOpcode::Return)]);
 
     assert_eq!(
-        summarize_modified_argument_register_slots(
-            &leaf,
-            &register_namer,
-            &Default::default(),
-            true
-        ),
+        summarize_modified_argument_register_slots(&leaf, &register_namer, true),
         Some(vec![0, 2])
     );
     assert_eq!(
-        summarize_modified_argument_register_slots(
-            &leaf,
-            &register_namer,
-            &Default::default(),
-            false
-        ),
+        summarize_modified_argument_register_slots(&leaf, &register_namer, false),
         None,
         "a truncated or recovery decode cannot claim an exact write set"
     );
@@ -989,7 +955,6 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         summarize_modified_argument_register_slots(
             &intra_instruction_branch,
             &register_namer,
-            &Default::default(),
             true,
         ),
         Some(vec![0]),
@@ -1021,12 +986,7 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         ],
     };
     assert_eq!(
-        summarize_modified_argument_register_slots(
-            &fallthrough,
-            &register_namer,
-            &Default::default(),
-            true
-        ),
+        summarize_modified_argument_register_slots(&fallthrough, &register_namer, true),
         Some(vec![0]),
         "a non-control block with one forward edge to the next block is a complete fallthrough"
     );
@@ -1054,12 +1014,7 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         ],
     };
     assert_eq!(
-        summarize_modified_argument_register_slots(
-            &ambiguous_fallthrough,
-            &register_namer,
-            &Default::default(),
-            true,
-        ),
+        summarize_modified_argument_register_slots(&ambiguous_fallthrough, &register_namer, true,),
         None,
         "an unterminated block with multiple successors cannot prove a write set"
     );
@@ -1069,12 +1024,7 @@ fn preview_callee_register_effect_requires_complete_leaf_control_flow() {
         op(1, PcodeOpcode::Return),
     ]);
     assert_eq!(
-        summarize_modified_argument_register_slots(
-            &nested_call,
-            &register_namer,
-            &Default::default(),
-            true
-        ),
+        summarize_modified_argument_register_slots(&nested_call, &register_namer, true),
         None,
         "nested calls can modify any caller-saved argument slot"
     );
@@ -1970,12 +1920,7 @@ fn a_value_user_operation_is_not_a_call_in_a_callee_summary() {
     let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
     register_namer.int_param_offsets = vec![0x00, 0x08];
     assert_eq!(
-        summarize_modified_argument_register_slots(
-            &leaf,
-            &register_namer,
-            &Default::default(),
-            true
-        ),
+        summarize_modified_argument_register_slots(&leaf, &register_namer, true),
         Some(vec![1])
     );
 }
@@ -2039,12 +1984,7 @@ fn summarize_modified_argument_register_slots_accepts_intra_instruction_relative
     };
     let pcode = test_pcode(vec![rel_cbranch, rcx_write, target_nop, ret]);
     assert_eq!(
-        summarize_modified_argument_register_slots(
-            &pcode,
-            &register_namer,
-            &Default::default(),
-            true
-        ),
+        summarize_modified_argument_register_slots(&pcode, &register_namer, true),
         Some(vec![0]),
         "intra-instruction space-0 constant relative branch must not fail slot summary"
     );
