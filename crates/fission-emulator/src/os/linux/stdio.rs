@@ -44,6 +44,43 @@ const BLOCK_SIZE: u64 = FILES_OFFSET + 3 * FILE_STRIDE;
 const STREAM_VARIABLES: [&str; 3] = ["stdin", "stdout", "stderr"];
 const STREAM_OBJECTS: [&str; 3] = ["_IO_2_1_stdin_", "_IO_2_1_stdout_", "_IO_2_1_stderr_"];
 
+#[derive(Clone, Copy)]
+enum DataImportKind {
+    Pointer,
+    Int(i32),
+    EmptyPtrArray,
+}
+
+/// Well-known POSIX/glibc imported data variables whose initial values are
+/// specified by the runtime ABI. Unknown data imports remain unbound so
+/// accesses to unmodeled objects still fault.
+const KNOWN_DATA_IMPORTS: &[(&str, DataImportKind)] = &[
+    ("program_invocation_name", DataImportKind::Pointer),
+    ("program_invocation_short_name", DataImportKind::Pointer),
+    ("__progname", DataImportKind::Pointer),
+    ("__progname_full", DataImportKind::Pointer),
+    ("optarg", DataImportKind::Pointer),
+    ("optind", DataImportKind::Int(1)),
+    ("opterr", DataImportKind::Int(1)),
+    ("optopt", DataImportKind::Int(0)),
+    ("environ", DataImportKind::EmptyPtrArray),
+];
+
+fn bare_import_name(name: &str) -> &str {
+    name.split('@')
+        .next()
+        .unwrap_or(name)
+        .split('!')
+        .next_back()
+        .unwrap_or(name)
+}
+
+fn known_data_import(bare: &str) -> Option<DataImportKind> {
+    KNOWN_DATA_IMPORTS
+        .iter()
+        .find_map(|(name, kind)| (*name == bare).then_some(*kind))
+}
+
 pub struct LinuxStdio;
 
 impl LinuxStdio {
@@ -100,15 +137,18 @@ impl LinuxStdio {
         }
         let ptr = usize::from(emu.arch.pointer_size);
         let ram = emu.state.ram_space();
-        for (&slot, name) in &binary.inner().iat_symbols {
-            let bare = name
-                .split('@')
-                .next()
-                .unwrap_or(name)
-                .split('!')
-                .next_back()
-                .unwrap_or(name);
-            let found = (0..3).find_map(|fd| {
+        let mut entries: Vec<(u64, String)> = binary
+            .inner()
+            .iat_symbols
+            .iter()
+            .map(|(&slot, name)| (slot, name.clone()))
+            .collect();
+        entries.sort_unstable_by_key(|(slot, _)| *slot);
+        let mut bound_data: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        for (slot, name) in entries {
+            let bare = bare_import_name(&name);
+            let stream = (0..3).find_map(|fd| {
                 if STREAM_VARIABLES[fd] == bare {
                     Some((fd, false))
                 } else if STREAM_OBJECTS[fd] == bare {
@@ -117,19 +157,53 @@ impl LinuxStdio {
                     None
                 }
             });
-            let Some((fd, is_object)) = found else {
-                continue;
+            let data_kind = if stream.is_none() {
+                known_data_import(bare)
+            } else {
+                None
             };
+            if stream.is_none() && data_kind.is_none() {
+                continue;
+            }
             let current = emu.state.read_space(ram, slot, ptr)?;
             let current = guest_load(emu, &current);
             if crate::os::linux::dynlink::is_bound_got_slot(&emu.state, &binary, current) {
                 continue;
             }
-            let block = Self::block(emu)?;
-            let address = if is_object {
-                block + FILES_OFFSET + fd as u64 * FILE_STRIDE
+            let address = if let Some((fd, is_object)) = stream {
+                let block = Self::block(emu)?;
+                if is_object {
+                    block + FILES_OFFSET + fd as u64 * FILE_STRIDE
+                } else {
+                    block + fd as u64 * 8
+                }
+            } else if let Some(&existing) = bound_data.get(bare) {
+                existing
             } else {
-                block + fd as u64 * 8
+                let kind = data_kind.expect("checked above");
+                let addr = match kind {
+                    DataImportKind::Pointer => {
+                        let addr = emu.heap_alloc(8)?;
+                        emu.state.write_ram_unwatched(addr, &[0u8; 8])?;
+                        addr
+                    }
+                    DataImportKind::Int(initial) => {
+                        let addr = emu.heap_alloc(8)?;
+                        let bytes = guest_bytes(emu, i64::from(initial) as u64, 4);
+                        emu.state.write_ram_unwatched(addr, &bytes)?;
+                        addr
+                    }
+                    DataImportKind::EmptyPtrArray => {
+                        let addr = emu.heap_alloc(16)?;
+                        let array_addr = addr + 8;
+                        let cell = guest_word(emu, array_addr);
+                        emu.state.write_ram_unwatched(addr, &cell[..ptr])?;
+                        emu.state.write_ram_unwatched(array_addr, &[0u8; 8])?;
+                        addr
+                    }
+                };
+                bound_data.insert(bare.to_string(), addr);
+                addr
             };
             let bytes = guest_word(emu, address);
             emu.state.write_ram_unwatched(slot, &bytes[..ptr])?;
@@ -489,5 +563,86 @@ mod tests {
         assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
         let past_end = stream(&mut emu, 2) + FILE_STRIDE;
         assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
+    }
+
+    #[test]
+    fn known_data_imports_bind_to_writable_cells_and_unknown_stay_unbound() {
+        let mut emu = tiny_emu();
+        let ram = emu.state.ram_space();
+        let got_base = emu.heap_alloc(0x40).unwrap();
+        let prog_slot = got_base;
+        let prog_dup_slot = got_base + 8;
+        let optind_slot = got_base + 16;
+        let environ_slot = got_base + 24;
+        let unknown_slot = got_base + 32;
+        let stub = 0xFFFF_FFF1_0000_0020u64;
+        for slot in [
+            prog_slot,
+            prog_dup_slot,
+            optind_slot,
+            environ_slot,
+            unknown_slot,
+        ] {
+            emu.state
+                .write_ram_unwatched(slot, &stub.to_le_bytes())
+                .unwrap();
+        }
+        let mut iats = std::collections::HashMap::new();
+        iats.insert(prog_slot, "program_invocation_name".to_string());
+        iats.insert(
+            prog_dup_slot,
+            "program_invocation_name@GLIBC_2.2.5".to_string(),
+        );
+        iats.insert(optind_slot, "optind".to_string());
+        iats.insert(environ_slot, "environ".to_string());
+        iats.insert(unknown_slot, "custom_unknown_data".to_string());
+        emu.binary = fission_loader::loader::LoadedBinaryBuilder::new(
+            "data_imports.elf".to_string(),
+            fission_loader::loader::DataBuffer::Heap(Vec::new()),
+        )
+        .format("ELF64")
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .add_iat_symbols(iats)
+        .build()
+        .unwrap();
+
+        LinuxStdio::bind_data_imports(&mut emu).unwrap();
+
+        let read_u64 = |emu: &mut Emulator, addr: u64| {
+            u64::from_le_bytes(
+                emu.state
+                    .read_space(ram, addr, 8)
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        let prog_cell = read_u64(&mut emu, prog_slot);
+        let prog_dup_cell = read_u64(&mut emu, prog_dup_slot);
+        assert!(prog_cell < 0xFFFF_FFF0_0000_0000, "still an HLE stub");
+        assert_eq!(prog_cell, prog_dup_cell, "aliases share one cell");
+        emu.state
+            .write_ram_unwatched(prog_cell, &0x1234u64.to_le_bytes())
+            .unwrap();
+        assert_eq!(read_u64(&mut emu, prog_cell), 0x1234);
+
+        let optind_cell = read_u64(&mut emu, optind_slot);
+        assert!(optind_cell < 0xFFFF_FFF0_0000_0000);
+        let optind_val = u32::from_le_bytes(
+            emu.state
+                .read_space(ram, optind_cell, 4)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(optind_val, 1);
+
+        let environ_cell = read_u64(&mut emu, environ_slot);
+        let envp = read_u64(&mut emu, environ_cell);
+        assert!(envp < 0xFFFF_FFF0_0000_0000);
+        assert_eq!(read_u64(&mut emu, envp), 0);
+
+        assert_eq!(read_u64(&mut emu, unknown_slot), stub);
     }
 }
