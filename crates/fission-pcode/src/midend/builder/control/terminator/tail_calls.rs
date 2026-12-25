@@ -64,11 +64,7 @@ impl<'a> PreviewBuilder<'a> {
         end: usize,
     ) -> Option<bool> {
         for (op_idx, op) in block.ops.iter().enumerate().take(end).rev() {
-            if matches!(
-                op.opcode,
-                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-            ) && !self.call_is_return_target_artifact(block, op_idx)
-            {
+            if self.is_register_barrier(block, op_idx, op) {
                 let Some(block_idx) = self.block_position(block) else {
                     return Some(false);
                 };
@@ -503,21 +499,40 @@ impl<'a> PreviewBuilder<'a> {
         ) && !self.call_is_return_target_artifact(block, op_idx)
     }
 
+    /// A real call that also takes the registers' values away. A user operation
+    /// that only writes memory (a masked store) is a barrier to effects, not to
+    /// registers.
+    fn is_register_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+    ) -> bool {
+        self.is_real_call(block, op_idx, op)
+            && !crate::midend::builder::init::op_is_memory_only_userop(self.options, op)
+    }
+
+    /// The last [`Self::is_register_barrier`] before `term_idx`.
+    pub(super) fn last_register_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Option<usize> {
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .rposition(|(idx, op)| self.is_register_barrier(block, idx, op))
+    }
+
     pub(super) fn last_primary_return_def_after_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Option<(usize, Varnode)> {
-        // A masked store is a call barrier to effects, not to register values.
-        let start = block
-            .ops
-            .iter()
-            .enumerate()
-            .take(term_idx)
-            .rposition(|(idx, op)| {
-                self.is_real_call(block, idx, op)
-                    && !crate::midend::builder::init::op_is_memory_only_userop(self.options, op)
-            })
+        let start = self
+            .last_register_barrier(block, term_idx)
             .map_or(0, |idx| idx + 1);
         block
             .ops
