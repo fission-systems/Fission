@@ -101,6 +101,7 @@ pub(super) fn build_nir_call_prototype_summaries(
         summaries.insert(
             sanitized_name,
             NirCallPrototypeSummary {
+                param_register_offsets: Vec::new(),
                 min_arity: arity,
                 max_arity: arity,
                 // Exact, because a person wrote it down. Inference locks an
@@ -161,6 +162,7 @@ pub(super) fn build_nir_call_prototype_summaries(
         let summary = summaries
             .entry(sanitized_name)
             .or_insert_with(|| NirCallPrototypeSummary {
+                param_register_offsets: Vec::new(),
                 min_arity: arity,
                 max_arity: arity,
                 locked_exact_arity: variadic_fixed_arity.is_none().then_some(arity),
@@ -315,6 +317,7 @@ pub(super) fn build_nir_import_call_prototype_summaries(
         summaries.insert(
             target_ref.symbol.clone(),
             NirCallPrototypeSummary {
+                param_register_offsets: Vec::new(),
                 min_arity: arity,
                 max_arity: arity,
                 locked_exact_arity: (!is_variadic).then_some(arity),

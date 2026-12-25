@@ -367,10 +367,41 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         }
 
-        let abi = self.abi_state();
+        let callee_reg_offsets: Option<Vec<u64>> = self
+            .exact_call_prototype_summary_at(block, call_idx)
+            .filter(|summary| !summary.param_register_offsets.is_empty())
+            .map(|summary| summary.param_register_offsets.clone());
+        let abi = match callee_reg_offsets.as_deref() {
+            Some(offsets) => AbiState::new_with_cspec(
+                self.options.calling_convention,
+                self.options.is_64bit,
+                self.options.pointer_size,
+                self.stack_frame_size,
+                Some(offsets.to_vec()),
+                self.options.cspec_stack_arg_base,
+                self.options.cspec_extrapop,
+            )
+            .with_frame_pointer_established(self.entry_frame_pointer_established)
+            .with_big_endian(self.options.is_big_endian)
+            .with_register_model(self.register_namer().model.clone()),
+            None => self.abi_state(),
+        };
         let param_slots = abi.effective_param_reg_slots();
         let param_count = param_slots.len();
         let mut recovered: Vec<Option<PreHirExpr>> = vec![None; param_count];
+        let param_index_for = |builder: &Self, vn: &Varnode| -> Option<usize> {
+            if callee_reg_offsets.is_some() {
+                is_register_varnode(vn)
+                    .then(|| {
+                        param_slots
+                            .iter()
+                            .position(|&(off, sz)| vn.offset == off && vn.size <= sz)
+                    })
+                    .flatten()
+            } else {
+                builder.param_index_for_varnode(vn, true)
+            }
+        };
         let skip_param = self.callind_target_param_slot_index(block, call_idx);
         // Also skip BranchInd target register if it aliases a param slot (rare).
         let skip_param = skip_param.or_else(|| {
@@ -379,7 +410,7 @@ impl<'a> PreviewBuilder<'a> {
                 return None;
             }
             let target = op.inputs.first()?;
-            self.param_index_for_varnode(target, true)
+            param_index_for(self, target)
         });
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
@@ -449,7 +480,7 @@ impl<'a> PreviewBuilder<'a> {
                 {
                     continue;
                 }
-                let Some(param_index) = self.param_index_for_varnode(output, true) else {
+                let Some(param_index) = param_index_for(self, output) else {
                     continue;
                 };
                 if skip_param == Some(param_index) {

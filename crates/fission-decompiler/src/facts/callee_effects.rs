@@ -183,7 +183,20 @@ fn build_preview_callee_summaries_uncached(
     complete_decode: bool,
     single_pass_instructions: Option<usize>,
 ) -> Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)> {
-    let (options, register_namer) = cached_preview_render_options_and_namer(binary);
+    let (mut options, mut register_namer) = cached_preview_render_options_and_namer(binary);
+    let mut param_register_offsets = Vec::new();
+    if options.calling_convention == fission_pcode::CallingConvention::X86_32
+        && register_namer.int_param_offsets.is_empty()
+    {
+        let inferred = fission_pcode::infer_x86_32_register_param_offsets(pcode, &register_namer);
+        if !inferred.is_empty() {
+            let mut owned = (*options).clone();
+            owned.cspec_param_offsets = Some(inferred.clone());
+            register_namer = std::sync::Arc::new(RegisterNamer::from_options(&owned));
+            options = std::sync::Arc::new(owned);
+            param_register_offsets = inferred;
+        }
+    }
     // Callee decodes leave the language's userop names out; the supervisor
     // calls among them are looked up once per binary.
     let userops = crate::pipeline::rust_sleigh::language_userops(binary);
@@ -333,6 +346,7 @@ fn build_preview_callee_summaries_uncached(
 
             NirCallPrototypeSummary {
                 param_exceeds_stack_slot: Vec::new(),
+                param_register_offsets: param_register_offsets.clone(),
                 min_arity: variadic_fixed_arity.unwrap_or(arity),
                 max_arity: arity.max(variadic_fixed_arity.unwrap_or(0)),
                 // A lower bound is not locked: the lock deletes a call's
@@ -468,6 +482,10 @@ pub(super) fn merge_preview_pointer_evidence(
     complete: &mut NirCallPrototypeSummary,
     supplemental: NirCallPrototypeSummary,
 ) {
+    if complete.param_register_offsets.is_empty() && !supplemental.param_register_offsets.is_empty()
+    {
+        complete.param_register_offsets = supplemental.param_register_offsets;
+    }
     for (index, pointee) in supplemental.param_pointer_pointees.into_iter().enumerate() {
         if pointee.is_none()
             || complete
