@@ -23,7 +23,8 @@ use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_exp
 use super::cert::LoopForm;
 use super::cfg::{Cfg, Decline, Term};
 use super::chart::{Config, LastPlan, Outcome, Plan};
-use super::check::{CheckError, check, check_view};
+use super::check::{CheckError, check};
+use super::check_view::check_view;
 use super::dispatch::Original;
 use super::emit::{Case, LoopTest, Stmt, materialize};
 pub use super::view::{CaptureOrder, HostBody, HostTerm};

@@ -17,6 +17,8 @@ default = []
 # feature was on, which -- now that the CLI's `debugger` is a default -- is
 # every build: 300 dependencies became 283 by deleting four lines.
 interactive_runtime = ["dep:tracing"]
+# The `debug/1` client: a third-party debugger in another process (ADR 0041).
+provider = ["dep:fission-provider", "dep:fission-plugin-protocol"]
 
 [dependencies]
 fission-emulator = { path = "../fission-emulator" }
@@ -25,6 +27,8 @@ fission-core = { path = "../fission-core" }
 fission-ttd = { path = "../fission-ttd" }
 fission-sleigh = { path = "../fission-sleigh" }
 fission-loader = { path = "../fission-loader" }
+fission-provider = { path = "../fission-provider", optional = true }
+fission-plugin-protocol = { workspace = true, optional = true }
 anyhow = "1.0"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }

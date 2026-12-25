@@ -5,6 +5,7 @@
 //! - Breakpoint, register and memory contracts
 //! - Execution timeline (`timeline` → `fission-ttd`, or a replayer)
 //! - The emulator and GDB remote backends
+//! - The `debug/1` provider adapter (`provider`, feature `provider`)
 //!
 //! Debuggers of a live process on this host, and rr, are in
 //! `fission-debug-native` (ADR 0041). A caller passes one to
@@ -16,6 +17,7 @@
 //! debug/
 //! ├── mod.rs       # Re-exports and `DebugSession`
 //! ├── platform/    # `PlatformMemory` and OS-independent layouts
+//! ├── provider.rs  # A `debug/1` provider as an `ExecutionBackend`
 //! ├── traits.rs    # Debugger + TimeTravelDebugger traits
 //! ├── types.rs     # Shared types (DebugEvent, RegisterState, etc.)
 //! ├── memory.rs    # Memory helpers over PlatformMemory
@@ -29,6 +31,8 @@ pub mod gdb_remote;
 pub mod isa;
 pub mod memory;
 pub mod platform;
+#[cfg(feature = "provider")]
+pub mod provider;
 pub mod session_json;
 pub mod timeline;
 pub mod traits;

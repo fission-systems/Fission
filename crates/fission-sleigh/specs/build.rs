@@ -127,8 +127,22 @@ fn main() {
     }
     let id = fission_util::blake3::hash(&packed).to_hex();
 
-    // Level 19: the archive is ~17 MB of text and compresses to ~1.2 MB.
-    let compressed = zstd::bulk::compress(&packed, 19).expect("zstd compress the spec archive");
+    // The archive is ~64 MiB of text (~3.2 MiB at level 19, ~3.7 MiB at 12,
+    // ~5.0 MiB at 3). Level 19 took 6.4 s single-threaded locally vs 0.25 s
+    // at 12 and 0.03 s at 3, so reserve 19 for optimized wasm builds where
+    // transfer size dominates, use 12 for optimized native builds, and 3 for
+    // dev/test builds. `ID` hashes the uncompressed archive, so the level
+    // never changes the archive identity or extracted bytes.
+    let level = if std::env::var("PROFILE").as_deref() == Ok("release") {
+        if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm") {
+            19
+        } else {
+            12
+        }
+    } else {
+        3
+    };
+    let compressed = zstd::bulk::compress(&packed, level).expect("zstd compress the spec archive");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets it")).join("specs.zst");
     std::fs::write(&out, compressed).expect("write the spec archive");
     let read = |name: &str| {

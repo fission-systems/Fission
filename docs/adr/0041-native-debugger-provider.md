@@ -240,6 +240,12 @@ Each phase is several small pull requests and leaves `main` releasable.
 - Checks: transcript replay and RFC 0001 section 10's negative controls; on
   Windows CI, attach, step, continue and detach through the WinDbg provider as
   a real third-party provider.
+- State (2026-12-25): the methods are in fission-plugin-api, and Fission has
+  `fission-provider`, the adapter and `--provider`. The Windows check runs in
+  the `native-debugger` job against the provider built at the pinned protocol
+  revision. The adapter refuses a provider that advertises `pull_events` or
+  `async_step`, so those two wait for Phase 3, which needs them for the
+  built-in provider.
 
 **Phase 3: the built-in provider.**
 

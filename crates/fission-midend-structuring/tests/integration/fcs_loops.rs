@@ -516,6 +516,25 @@ fn a_form_without_its_test_is_refused() {
     }
 }
 
+/// Also where it is the start of a loop, whose first block is asked for.
+#[test]
+fn a_sequence_of_nothing_is_refused() {
+    let (cfg, _) = endless(After::Flow);
+    let nothing = || Rc::new(Region::Sequence(vec![]));
+    let around = Rc::new(Region::Sequence(vec![nothing(), falls(1)]));
+    for body in [nothing(), around] {
+        let cert = [Rc::new(Region::Loop {
+            form: LoopForm::Forever,
+            body,
+            after: After::Flow,
+        })];
+        let refused = materialize(&cfg, &cert, &tables(&cfg));
+        assert_eq!(refused, Err(EmitError::EmptySequence));
+        let error = check(&cfg, &tables(&cfg), &cert, &[]).expect_err("nothing");
+        assert_eq!(error.clause, Clause::Malformed, "{error:?}");
+    }
+}
+
 /// A certificate without a test, and a loop that asks one.
 #[test]
 fn a_test_the_certificate_does_not_have_is_rejected() {
