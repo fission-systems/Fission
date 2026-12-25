@@ -1,5 +1,5 @@
 use super::merge_eligibility::{is_eligible_for_speculative_merge_by_name, name_priority};
-use super::merge_types::{declared_widths, same_width};
+use super::merge_types::{Width, declared_widths, same_width};
 use super::variable_reads::collect_vars_in_expr;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
@@ -78,7 +78,7 @@ pub(super) fn sorted_var_pair(a: &str, b: &str) -> (String, String) {
 struct Declarations<'a> {
     /// Each name declared with a value, with the names that value reads.
     initialized: HashMap<&'a str, HashSet<String>>,
-    widths: HashMap<&'a str, u32>,
+    widths: HashMap<&'a str, Width>,
 }
 
 impl<'a> Declarations<'a> {

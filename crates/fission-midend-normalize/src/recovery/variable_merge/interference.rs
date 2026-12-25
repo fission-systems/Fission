@@ -29,7 +29,7 @@
 
 use super::copy_aliases::sorted_var_pair;
 use super::merge_eligibility::is_numbered_temporary_name;
-use super::merge_types::{declared_widths, same_width};
+use super::merge_types::{Width, declared_widths, same_width};
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
@@ -186,7 +186,7 @@ struct Interference<'a> {
     /// Group and position within it, by name.
     place: HashMap<&'a str, (usize, usize)>,
     groups: Vec<Vec<&'a str>>,
-    widths: HashMap<&'a str, u32>,
+    widths: HashMap<&'a str, Width>,
     labels: HashMap<&'a str, State>,
     exits: Vec<Exits>,
     /// Per loop statement, the state it was last entered with and the head
@@ -443,7 +443,7 @@ fn empty_at_entry(locals: &[PreHirBinding]) -> HashSet<&str> {
 }
 
 impl<'a> Interference<'a> {
-    fn over(groups: Vec<Vec<&'a str>>, widths: HashMap<&'a str, u32>) -> Self {
+    fn over(groups: Vec<Vec<&'a str>>, widths: HashMap<&'a str, Width>) -> Self {
         let mut place = HashMap::default();
         for (g, group) in groups.iter().enumerate() {
             place.extend(group.iter().enumerate().map(|(i, &name)| (name, (g, i))));

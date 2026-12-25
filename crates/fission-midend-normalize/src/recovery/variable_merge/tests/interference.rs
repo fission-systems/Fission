@@ -241,8 +241,10 @@ fn layout(body: &[PreHirStmt]) -> Vec<Step<'_>> {
 
 /// `value` as a variable of type `ty` holds it.
 fn held_in(ty: &NirType, value: i64) -> i64 {
-    let NirType::Int { bits, signed } = *ty else {
-        return value;
+    let (bits, signed) = match *ty {
+        NirType::Int { bits, signed } => (bits, signed),
+        NirType::Bool => (1, false),
+        _ => return value,
     };
     let unused = 64 - bits;
     if signed {
@@ -659,9 +661,10 @@ fn merging_never_changes_what_a_random_body_does() {
     assert!(merged >= 300, "only {merged} bodies had names merged");
 }
 
-/// The same with each name 32 or 64 bits wide, and start values that do not fit
-/// in 32. The wide names are pointers: a range merge widens no integer into one,
-/// so what is left to tell the widths apart is the rules for copies.
+/// The same with each name a `bool`, a byte or 64 bits wide, and start values
+/// that only a 64-bit name holds. The wide names are pointers and there is one
+/// integer width: a range merge widens no integer into a pointer, so what is
+/// left to tell the widths apart is the rules for copies.
 #[test]
 fn merging_never_changes_what_a_random_body_of_two_widths_does() {
     let mut rng = 0x9e37_79b9_7f4a_7c15u64;
@@ -670,11 +673,9 @@ fn merging_never_changes_what_a_random_body_of_two_widths_does() {
         let mut func = random_function(&mut rng, |value| value << 32 | value);
         func.is_64bit = true;
         for local in &mut func.locals {
-            local.ty = match next(&mut rng) % 2 {
-                0 => NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
+            local.ty = match next(&mut rng) % 3 {
+                0 => BYTE,
+                1 => NirType::Bool,
                 _ => NirType::Ptr(Box::new(NirType::Unknown)),
             };
         }
@@ -775,6 +776,32 @@ fn a_value_back_from_a_narrow_name_is_not_the_original() {
     func.locals[0].ty = WIDE;
     func.locals[2].ty = WIDE;
     assert_eq!(assert_same_effects(func), 3);
+}
+
+const BYTE: NirType = NirType::Int {
+    bits: 8,
+    signed: false,
+};
+
+/// A `bool` holds 0 or 1, so a byte that takes one in cannot share its
+/// variable: the byte may be given more later.
+#[test]
+fn a_byte_copied_from_a_bool_keeps_its_own_variable() {
+    let body = vec![
+        set("bVar0", constant(1)),
+        set("xVar1", var("bVar0")),
+        when(vec![set("xVar1", var("xVar5"))], vec![]),
+        give("xVar1"),
+    ];
+    let mut func = function(&["bVar0", "xVar1", "xVar5"], body);
+    func.locals[0].ty = NirType::Bool;
+    func.locals[1].ty = BYTE;
+    func.locals[2].ty = BYTE;
+    func.locals[2].initializer = Some(constant(7));
+    let mut merged = func.clone();
+    apply_variable_merge_pass(&mut merged);
+    assert_eq!(effects(&merged, 1), [7], "{:#?}", merged.body);
+    assert_same_effects(func);
 }
 
 /// A pointer is as wide as the target's addresses: a 32-bit name can take one
