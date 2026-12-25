@@ -1382,6 +1382,167 @@ impl SimProcedure for ErrnoLocation {
 /// plus a single `l` length modifier (`%ld`, `%lu`, `%lx`).
 ///
 /// `first_arg` is the argument index of the first conversion value (1 for
+struct PrintfSpec {
+    left: bool,
+    plus: bool,
+    space: bool,
+    alt: bool,
+    zero: bool,
+    width: usize,
+    precision: Option<usize>,
+    wide: bool,
+    signed_mod: SignedMod,
+}
+
+#[derive(Clone, Copy)]
+enum SignedMod {
+    Default,
+    Char,
+    Short,
+    Wide,
+}
+
+fn parse_printf_spec(
+    emu: &mut Emulator,
+    bytes: &[u8],
+    start: usize,
+    arg_i: &mut usize,
+) -> Option<(PrintfSpec, u8, usize)> {
+    let mut i = start;
+    let mut spec = PrintfSpec {
+        left: false,
+        plus: false,
+        space: false,
+        alt: false,
+        zero: false,
+        width: 0,
+        precision: None,
+        wide: false,
+        signed_mod: SignedMod::Default,
+    };
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' => spec.left = true,
+            b'+' => spec.plus = true,
+            b' ' => spec.space = true,
+            b'#' => spec.alt = true,
+            b'0' => spec.zero = true,
+            _ => break,
+        }
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'*' {
+        let w = emu.read_arg(*arg_i).unwrap_or(0) as i32;
+        *arg_i += 1;
+        if w < 0 {
+            spec.left = true;
+            spec.width = w.unsigned_abs() as usize;
+        } else {
+            spec.width = w as usize;
+        }
+        i += 1;
+    } else {
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            spec.width = spec
+                .width
+                .saturating_mul(10)
+                .saturating_add((bytes[i] - b'0') as usize);
+            i += 1;
+        }
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        if i < bytes.len() && bytes[i] == b'*' {
+            let p = emu.read_arg(*arg_i).unwrap_or(0) as i32;
+            *arg_i += 1;
+            if p >= 0 {
+                spec.precision = Some(p as usize);
+            }
+            i += 1;
+        } else {
+            let mut p = 0usize;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                p = p
+                    .saturating_mul(10)
+                    .saturating_add((bytes[i] - b'0') as usize);
+                i += 1;
+            }
+            spec.precision = Some(p);
+        }
+    }
+    if i < bytes.len() {
+        match bytes[i] {
+            b'l' => {
+                spec.wide = true;
+                spec.signed_mod = SignedMod::Wide;
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'l' {
+                    i += 1;
+                }
+            }
+            b'h' => {
+                spec.signed_mod = SignedMod::Short;
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'h' {
+                    spec.signed_mod = SignedMod::Char;
+                    i += 1;
+                }
+            }
+            b'z' | b't' | b'j' => {
+                spec.wide = emu.arch.pointer_size == 8 || bytes[i] == b'j';
+                spec.signed_mod = if spec.wide {
+                    SignedMod::Wide
+                } else {
+                    SignedMod::Default
+                };
+                i += 1;
+            }
+            _ => {}
+        }
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    Some((spec, bytes[i], i))
+}
+
+fn push_padded(out: &mut String, prefix: &str, body: &str, spec: &PrintfSpec, allow_zero: bool) {
+    let total = prefix.len() + body.len();
+    let pad = spec.width.saturating_sub(total).min(4096);
+    if spec.left {
+        out.push_str(prefix);
+        out.push_str(body);
+        for _ in 0..pad {
+            out.push(' ');
+        }
+    } else if allow_zero && spec.zero {
+        out.push_str(prefix);
+        for _ in 0..pad {
+            out.push('0');
+        }
+        out.push_str(body);
+    } else {
+        for _ in 0..pad {
+            out.push(' ');
+        }
+        out.push_str(prefix);
+        out.push_str(body);
+    }
+}
+
+fn format_int_field(out: &mut String, prefix: &str, mut digits: String, spec: &PrintfSpec) {
+    if let Some(prec) = spec.precision {
+        if prec == 0 && digits == "0" {
+            digits.clear();
+        } else if digits.len() < prec {
+            let need = (prec - digits.len()).min(4096);
+            digits = format!("{}{digits}", "0".repeat(need));
+        }
+    }
+    let allow_zero = spec.precision.is_none();
+    push_padded(out, prefix, &digits, spec, allow_zero);
+}
+
 /// `printf(fmt, ...)` where arg0 is the format string).
 pub fn format_printf(emu: &mut Emulator, fmt: &str, first_arg: usize) -> Result<String> {
     let mut out = String::new();
@@ -1394,81 +1555,96 @@ pub fn format_printf(emu: &mut Emulator, fmt: &str, first_arg: usize) -> Result<
             i += 1;
             continue;
         }
+        let spec_start = i;
         i += 1;
         if i >= bytes.len() {
             out.push('%');
             break;
         }
-        // Optional single 'l' length modifier (treated as 64-bit where relevant).
-        let mut long = false;
-        if bytes[i] == b'l' {
-            long = true;
-            i += 1;
-            if i >= bytes.len() {
-                out.push_str("%l");
-                break;
-            }
-        }
-        match bytes[i] {
+        let Some((spec, conv, end)) = parse_printf_spec(emu, bytes, i, &mut arg_i) else {
+            out.push_str(&String::from_utf8_lossy(&bytes[spec_start..]));
+            break;
+        };
+        i = end;
+        match conv {
             b'%' => out.push('%'),
             b's' => {
                 let p = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                out.push_str(&read_string(emu, p)?);
+                let raw = read_string(emu, p)?;
+                let text = match spec.precision {
+                    Some(prec) if prec < raw.len() => {
+                        String::from_utf8_lossy(&raw.as_bytes()[..prec]).into_owned()
+                    }
+                    _ => raw,
+                };
+                push_padded(&mut out, "", &text, &spec, false);
             }
             b'c' => {
                 let v = emu.read_arg(arg_i).unwrap_or(0) as u8;
                 arg_i += 1;
-                out.push(v as char);
+                let ch = [v];
+                let s = std::str::from_utf8(&ch).unwrap_or("?");
+                push_padded(&mut out, "", s, &spec, false);
             }
             b'd' | b'i' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
+                let raw = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                if long {
-                    out.push_str(&format!("{}", v as i64));
+                let signed = match spec.signed_mod {
+                    SignedMod::Char => (raw as i8) as i64,
+                    SignedMod::Short => (raw as i16) as i64,
+                    SignedMod::Wide => raw as i64,
+                    SignedMod::Default => (raw as i32) as i64,
+                };
+                let prefix = if signed < 0 {
+                    "-"
+                } else if spec.plus {
+                    "+"
+                } else if spec.space {
+                    " "
                 } else {
-                    out.push_str(&format!("{}", v as i32));
-                }
+                    ""
+                };
+                format_int_field(&mut out, prefix, signed.unsigned_abs().to_string(), &spec);
             }
-            b'u' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
+            b'u' | b'x' | b'X' | b'o' => {
+                let raw = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                if long {
-                    out.push_str(&format!("{}", v));
-                } else {
-                    out.push_str(&format!("{}", v as u32));
-                }
-            }
-            b'x' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
-                arg_i += 1;
-                if long {
-                    out.push_str(&format!("{:x}", v));
-                } else {
-                    out.push_str(&format!("{:x}", v as u32));
-                }
-            }
-            b'X' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
-                arg_i += 1;
-                if long {
-                    out.push_str(&format!("{:X}", v));
-                } else {
-                    out.push_str(&format!("{:X}", v as u32));
-                }
+                let val = match spec.signed_mod {
+                    SignedMod::Char => u64::from(raw as u8),
+                    SignedMod::Short => u64::from(raw as u16),
+                    SignedMod::Wide => raw,
+                    SignedMod::Default => u64::from(raw as u32),
+                };
+                let (prefix, digits) = match conv {
+                    b'u' => ("", format!("{val}")),
+                    b'x' => (
+                        if spec.alt && val != 0 { "0x" } else { "" },
+                        format!("{val:x}"),
+                    ),
+                    b'X' => (
+                        if spec.alt && val != 0 { "0X" } else { "" },
+                        format!("{val:X}"),
+                    ),
+                    _ => (
+                        if spec.alt && val != 0 { "0" } else { "" },
+                        format!("{val:o}"),
+                    ),
+                };
+                format_int_field(&mut out, prefix, digits, &spec);
             }
             b'p' => {
                 let v = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                out.push_str(&format!("0x{:x}", v));
+                let text = if v == 0 {
+                    "(nil)".to_string()
+                } else {
+                    format!("0x{v:x}")
+                };
+                push_padded(&mut out, "", &text, &spec, false);
             }
-            other => {
-                // Unknown conversion: emit literally and do not consume an arg.
-                out.push('%');
-                if long {
-                    out.push('l');
-                }
-                out.push(other as char);
+            _ => {
+                out.push_str(&String::from_utf8_lossy(&bytes[spec_start..=end]));
             }
         }
         i += 1;
@@ -2550,6 +2726,40 @@ mod tests {
         let got = read_string(&mut emu, buf).unwrap();
         assert_eq!(got, "n=7");
         assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+    }
+
+    #[test]
+    fn format_printf_honors_flags_width_precision_and_length() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        emu.state
+            .write_ram_unwatched(base, b"ab\0abcdef\0")
+            .unwrap();
+        emu.write_register_u64("RDI", 0x5).unwrap();
+        emu.write_register_u64("RSI", 42).unwrap();
+        emu.write_register_u64("RDX", base).unwrap();
+        emu.write_register_u64("RCX", base + 3).unwrap();
+        emu.write_register_u64("R8", 7).unwrap();
+        let out = format_printf(&mut emu, "[%02x] [%5d] [%-4s] [%.3s] %d", 0).unwrap();
+        assert_eq!(out, "[05] [   42] [ab  ] [abc] 7");
+
+        emu.write_register_u64("RDI", 0x1f).unwrap();
+        emu.write_register_u64("RSI", 5).unwrap();
+        emu.write_register_u64("RDX", 6).unwrap();
+        emu.write_register_u64("RCX", 255).unwrap();
+        emu.write_register_u64("R8", 0).unwrap();
+        let out2 = format_printf(&mut emu, "[%08lx] %llu %zu %X %p-ok", 0).unwrap();
+        assert_eq!(out2, "[0000001f] 5 6 FF (nil)-ok");
+
+        // Negative signed integer with zero-pad and width, plus `+` and `#x`.
+        emu.write_register_u64("RDI", (-7i32) as u64).unwrap();
+        emu.write_register_u64("RSI", 9).unwrap();
+        emu.write_register_u64("RDX", 0x2a).unwrap();
+        let out3 = format_printf(&mut emu, "%05d %+d %#x", 0).unwrap();
+        assert_eq!(out3, "-0007 +9 0x2a");
     }
 
     #[test]
