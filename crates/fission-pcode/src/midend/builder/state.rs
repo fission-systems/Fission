@@ -232,8 +232,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Steps left for width-evidence walks, shared by every read of the
     /// function.
     pub(crate) register_param_walk_budget: std::cell::Cell<usize>,
-    /// Memo of `ssa_returned_bit`.
-    pub(crate) register_returned_bit_cache: std::cell::RefCell<HashMap<SsaValueId, Option<u32>>>,
     /// Memo of `register_read_upper_half_is_consumed`, keyed by the reading
     /// site and the register varnode.
     pub(crate) register_param_consumed_cache:

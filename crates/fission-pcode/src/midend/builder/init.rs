@@ -52,18 +52,25 @@ impl PreviewBuilder<'_> {
         fission_pcode_ir::clobbers_call_registers(op, &self.options.userop_classes)
     }
 
-    /// Whether `op` is a user operation that keeps every register but its
-    /// output. It is still a `CALLOTHER`: it may touch memory or order
+    /// Whether `op` is a classed user operation of either class: it keeps
+    /// every register but its output and control always continues. It stays a
+    /// `CALLOTHER`, so every analysis that does not ask for this still takes
+    /// it for a call.
+    pub(in crate::midend) fn is_classed_userop(&self, op: &PcodeOp) -> bool {
+        fission_pcode_ir::userop_class(op, &self.options.userop_classes).is_some()
+    }
+
+    /// Whether `op` is a user operation that may touch memory or order
     /// accesses, so a memory barrier is one for it.
     pub(in crate::midend) fn is_ordered_userop(&self, op: &PcodeOp) -> bool {
         fission_pcode_ir::is_ordered_userop(op, &self.options.userop_classes)
     }
 
     /// Whether `op` hands control elsewhere or may, so a scan along the
-    /// straight line before a use stops at it. An ordered user operation
+    /// straight line before a use stops at it. A classed user operation
     /// always continues.
     pub(in crate::midend) fn leaves_straight_line(&self, op: &PcodeOp) -> bool {
-        op.opcode.is_control_flow() && !self.is_ordered_userop(op)
+        op.opcode.is_control_flow() && !self.is_classed_userop(op)
     }
 }
 
@@ -535,7 +542,6 @@ impl<'a> PreviewBuilder<'a> {
             register_param_walk_budget: std::cell::Cell::new(
                 memory::param_width_evidence::FUNCTION_VISIT_BUDGET,
             ),
-            register_returned_bit_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_use_index: Default::default(),
             sole_input_pieces: Default::default(),

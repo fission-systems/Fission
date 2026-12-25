@@ -144,12 +144,6 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         value: SsaValueId,
     ) -> bool {
-        let upper_half_only = self
-            .scalar_ssa
-            .value(value)
-            .is_some_and(|lane| self.ssa_input_lane_is_in_upper_half(lane.storage));
-        let returned = |value| self.ssa_returned_bit(value);
-        let returned: &param_width_evidence::ReturnedBit<'_> = &returned;
         let index = self.ssa_use_index();
         param_width_evidence::upper_lane_value_is_consumed(
             self.pcode,
@@ -157,7 +151,6 @@ impl<'a> PreviewBuilder<'a> {
             index,
             &self.register_param_walk_budget,
             value,
-            upper_half_only.then_some(returned),
         )
     }
 
@@ -183,7 +176,6 @@ impl<'a> PreviewBuilder<'a> {
             &self.register_param_walk_budget,
             site,
             vn,
-            &|value| self.ssa_returned_bit(value),
         );
         self.register_param_consumed_cache
             .borrow_mut()

@@ -20,7 +20,7 @@ pub enum UseropClass {
     /// Its p-code inputs do not always determine the value. The AArch64 SVE
     /// operations take neither the element size nor `/z` against `/m`
     /// predication as an input, so two instructions with the same name and
-    /// inputs may compute different values. A `ValueUserOp` must never be
+    /// inputs may compute different values, and no such operation may be
     /// value-numbered, shared or merged by its name and inputs.
     Value,
     /// Writes only its declared output and reads only its inputs: no other

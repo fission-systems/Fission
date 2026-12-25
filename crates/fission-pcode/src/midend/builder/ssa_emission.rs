@@ -714,13 +714,7 @@ impl<'a> PreviewBuilder<'a> {
                     // register's first read is never invented as a formal.
                     let name = match self.register_param(&ssa_varnode(storage)) {
                         Some(name) => Some(name),
-                        None => {
-                            // Admission asked nothing about a lane above the
-                            // low 32 bits that it did not find consumed.
-                            let consumed = !self.ssa_input_lane_is_in_low_word(storage)
-                                || self.register_upper_lane_is_consumed(value.id);
-                            self.ssa_input_lane_binding(storage, consumed)
-                        }
+                        None => self.ssa_input_lane_binding(storage),
                     };
                     // The plan is prepared on a trial builder, so refusing it
                     // here discards every binding made so far.
@@ -1262,94 +1256,14 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    /// Whether the lane `storage` of a parameter register ends within the
-    /// register's low 32 bits. A function that keeps a 32-bit value in the
-    /// register carries such a lane with the value, even where only the low
-    /// part is ever used, so the plan needs its entry value whether or not
-    /// `register_upper_lane_is_consumed` finds a use of it.
-    fn ssa_input_lane_is_in_low_word(&self, storage: SsaStorageKey) -> bool {
-        self.ssa_input_lane_bit(storage)
-            .is_some_and(|shift| shift + storage.size * 8 <= 32)
-    }
-
-    /// Whether the lane `storage` of a parameter register holds bits of the
-    /// register's upper half only.
-    pub(super) fn ssa_input_lane_is_in_upper_half(&self, storage: SsaStorageKey) -> bool {
-        self.ssa_input_lane_bit(storage)
-            .is_some_and(|shift| shift >= 32)
-    }
-
-    /// The bit of its parameter register at which the lane `storage` starts.
-    fn ssa_input_lane_bit(&self, storage: SsaStorageKey) -> Option<u32> {
-        let (register, _) = self.ssa_input_lane_param(storage)?;
-        input_lane_shift(
-            register.offset,
-            register.size,
-            storage,
-            self.options.is_big_endian,
-        )
-    }
-
-    /// The bit of the return register at which `value` starts, when a
-    /// `Return` can see it there.
-    pub(super) fn ssa_returned_bit(&self, value: SsaValueId) -> Option<u32> {
-        if let Some(&known) = self.register_returned_bit_cache.borrow().get(&value) {
-            return known;
-        }
-        let bit = self.ssa_returned_bit_by_walk(value);
-        self.register_returned_bit_cache
-            .borrow_mut()
-            .insert(value, bit);
-        bit
-    }
-
-    fn ssa_returned_bit_by_walk(&self, value: SsaValueId) -> Option<u32> {
-        let value = self.scalar_ssa.value(value)?;
-        let storage = value.storage;
-        if !self.ssa_storage_is_return_piece(storage) {
-            return None;
-        }
-        let start = match value.definition {
-            SsaValueDefinition::Operation(site) => (site.block as usize, site.op as usize + 1),
-            SsaValueDefinition::Phi { block } => (block as usize, 0),
-            SsaValueDefinition::Input => return None,
-        };
-        let registers = self.register_namer().primary_return_registers();
-        let register = registers.iter().find(|register| {
-            register.offset <= storage.offset
-                && storage.offset + u64::from(storage.size)
-                    <= register.offset + u64::from(register.size)
-        })?;
-        // The return register's own narrow view has no lane shift: it starts
-        // at bit 0.
-        let bit = input_lane_shift(
-            register.offset,
-            register.size,
-            storage,
-            self.options.is_big_endian,
-        )
-        .unwrap_or(0);
-        self.ssa_storage_reaches_return(vec![start], storage)
-            .then_some(bit)
-    }
-
     /// A binding for the entry value of an upper lane of a parameter
     /// register, initialized from the parameter: `uint hi = (uint)(param_1 >> 32)`.
-    /// `consumed` is `register_upper_lane_is_consumed` for that value.
-    fn ssa_input_lane_binding(&mut self, storage: SsaStorageKey, consumed: bool) -> Option<String> {
+    fn ssa_input_lane_binding(&mut self, storage: SsaStorageKey) -> Option<String> {
         let (register, slot) = self.ssa_input_lane_param(storage)?;
         let param = self.register_param(&register)?;
-        // A lane whose bits something computes with is a value of the
-        // register's upper bits, so the parameter is as wide as the register.
-        // Any other low-word lane is still carried, stored or returned with
-        // the value, so the parameter holds at least that word.
-        let register_bits = register.size.saturating_mul(8);
-        let bits = if consumed {
-            register_bits
-        } else {
-            register_bits.min(32)
-        };
-        self.record_register_param_width_evidence(slot, bits);
+        // The lane is an observed value of the register's upper bits, so the
+        // parameter is as wide as the register.
+        self.record_register_param_width_evidence(slot, register.size.saturating_mul(8));
         let wide = type_from_size(register.size, false);
         let shift = input_lane_shift(
             register.offset,
@@ -1486,8 +1400,7 @@ impl<'a> PreviewBuilder<'a> {
                             .is_some_and(|slot| slot < self.named_entry_param_arity())
                             || (self.ssa_input_lane_param(storage).is_some()
                                 && self.ssa_value_is_phi_operand(value.id)
-                                && (self.ssa_input_lane_is_in_low_word(storage)
-                                    || self.register_upper_lane_is_consumed(value.id))))
+                                && self.register_upper_lane_is_consumed(value.id)))
                     {
                         reject!();
                     }

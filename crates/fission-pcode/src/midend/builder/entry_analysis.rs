@@ -16,8 +16,9 @@ pub(super) fn collect_entry_register_param_aliases(
     };
 
     for op in &entry.ops {
-        // It keeps every register, so the copies after it still hold.
-        if fission_pcode_ir::is_ordered_userop(op, userop_classes) {
+        // A classed user operation keeps every register but its output, so the
+        // copies after it still hold.
+        if fission_pcode_ir::userop_class(op, userop_classes).is_some() {
             continue;
         }
         match op.opcode {
@@ -1999,13 +2000,13 @@ pub(super) fn stack_pointer_constant_adjustment(
 /// pointer, but it restores a register as often as it discards an argument,
 /// so it is not counted; a push or `sub esp` is no release. A user-defined
 /// op (`CallOther`) ends the scan, since what it does to the stack is not
-/// known, unless it is an ordered one (`is_ordered`), which writes no
+/// known, unless it is a classed one (`is_classed`), which writes no
 /// register it does not declare.
 pub(super) fn x86_caller_cleanup_after(
     block: &crate::pcode::PcodeBasicBlock,
     call_idx: usize,
     is_stack_pointer: impl Fn(&Varnode) -> bool,
-    is_ordered: impl Fn(&PcodeOp) -> bool,
+    is_classed: impl Fn(&PcodeOp) -> bool,
 ) -> Option<(i64, usize)> {
     let call = block.ops.get(call_idx)?;
     let mut first = call_idx + 1;
@@ -2027,7 +2028,7 @@ pub(super) fn x86_caller_cleanup_after(
         first = end;
         if instruction
             .iter()
-            .any(|op| op.opcode.is_control_flow() && !is_ordered(op))
+            .any(|op| op.opcode.is_control_flow() && !is_classed(op))
         {
             return None;
         }

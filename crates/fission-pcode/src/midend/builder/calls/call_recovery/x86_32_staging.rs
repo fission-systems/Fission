@@ -163,7 +163,7 @@ impl<'a> PreviewBuilder<'a> {
             block,
             call_idx,
             |vn| self.is_x86_32_esp(vn),
-            |op| self.is_ordered_userop(op),
+            |op| self.is_classed_userop(op),
         )
         .map(|(released, _)| released)
     }
