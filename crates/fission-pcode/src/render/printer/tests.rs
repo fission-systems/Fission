@@ -1797,3 +1797,114 @@ fn a_shifted_wide_constant_keeps_its_width() {
     };
     assert_eq!(print_expr(&shift), "(unsigned __int128)4294967295 << 64");
 }
+
+/// A load, a store and a return move bits. Where the pointee and the object
+/// are of different scalar classes, C would convert, so the access names a
+/// pointer type that matches the value.
+#[test]
+fn memory_accesses_across_integer_and_float_copy_bits() {
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let f32_ty = NirType::Float { bits: 32 };
+    let pointer = |name: &str, pointee: &NirType| NirBinding {
+        name: name.to_string(),
+        ty: NirType::Ptr(Box::new(pointee.clone())),
+        surface_type_name: None,
+        origin: None,
+        initializer: None,
+    };
+    let value = |name: &str, ty: &NirType| NirBinding {
+        name: name.to_string(),
+        ty: ty.clone(),
+        surface_type_name: None,
+        origin: None,
+        initializer: None,
+    };
+    let var = |name: &str| Box::new(HirExpr::Var(name.to_string()));
+    let load = |name: &str, ty: &NirType| HirExpr::Load {
+        ptr: var(name),
+        ty: ty.clone(),
+    };
+    let assign = |lhs: HirLValue, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs,
+        rhs,
+    };
+    let store = |name: &str, ty: &NirType, rhs: HirExpr| {
+        assign(
+            HirLValue::Deref {
+                ptr: var(name),
+                ty: ty.clone(),
+            },
+            rhs,
+        )
+    };
+    let function = HirFunction {
+        name: "bits".to_string(),
+        params: vec![
+            pointer("ip", &u32_ty),
+            pointer("fp", &f32_ty),
+            value("x", &f32_ty),
+            value("i", &u32_ty),
+        ],
+        locals: vec![value("a", &u32_ty), value("b", &f32_ty)],
+        return_type: u32_ty.clone(),
+        body: vec![
+            // Stores: a float into integer memory, an integer into float
+            // memory, a float constant and a copy between the two.
+            store("ip", &u32_ty, HirExpr::Var("x".to_string())),
+            store("fp", &f32_ty, HirExpr::Var("i".to_string())),
+            store("ip", &u32_ty, HirExpr::Const(0x3f80_0000, f32_ty.clone())),
+            store("ip", &u32_ty, load("fp", &u32_ty)),
+            assign(
+                HirLValue::Index {
+                    base: var("ip"),
+                    index: Box::new(HirExpr::Const(1, u32_ty.clone())),
+                    elem_ty: u32_ty.clone(),
+                },
+                HirExpr::Var("x".to_string()),
+            ),
+            // Loads: float memory into an integer, integer memory into a
+            // float, and a float read of integer memory.
+            assign(HirLValue::Var("a".to_string()), load("fp", &u32_ty)),
+            assign(HirLValue::Var("b".to_string()), load("ip", &u32_ty)),
+            assign(HirLValue::Var("b".to_string()), load("ip", &f32_ty)),
+            // Same class on both sides keeps the plain spelling, and zero is
+            // the same bits in both.
+            store("fp", &f32_ty, HirExpr::Var("x".to_string())),
+            store("ip", &u32_ty, HirExpr::Var("i".to_string())),
+            store("fp", &f32_ty, HirExpr::Const(0, u32_ty.clone())),
+            assign(HirLValue::Var("a".to_string()), load("ip", &u32_ty)),
+            HirStmt::Return(Some(load("fp", &u32_ty)), Default::default()),
+        ],
+        ..HirFunction::default()
+    };
+
+    let rendered = print_hir_function(&function);
+    for expected in [
+        "*(float *)(ip) = x;",
+        "*(uint *)(fp) = i;",
+        "*(float *)(ip) = 1.0f;",
+        "*(float *)(ip) = *fp;",
+        "((float *)(ip))[1] = x;",
+        "a = *(uint *)(fp);",
+        "b = *(float *)(ip);",
+        "*fp = x;",
+        "*ip = i;",
+        "*fp = 0;",
+        "a = *ip;",
+        "return *(uint *)(fp);",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "no `{expected}` in\n{rendered}"
+        );
+    }
+    assert_eq!(
+        rendered.matches("b = *(float *)(ip);").count(),
+        2,
+        "{rendered}"
+    );
+}
