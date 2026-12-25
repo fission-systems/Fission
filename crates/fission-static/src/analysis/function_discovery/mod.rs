@@ -8,6 +8,7 @@ mod candidate_validation;
 mod control_flow_scan;
 mod coverage_decode;
 mod data_references;
+mod extent;
 mod ghidra_patterns;
 mod instruction_boundaries;
 mod load_config;
@@ -24,6 +25,10 @@ pub use pipeline::discover_functions_with_runtime;
 pub use thumb::{decided_low_bit_mode, decode_context_for_address};
 pub use types::FunctionDiscoveryReport;
 
+#[cfg(test)]
+mod extent_shortcut_tests;
+#[cfg(test)]
+mod extent_tests;
 #[cfg(test)]
 mod tests;
 

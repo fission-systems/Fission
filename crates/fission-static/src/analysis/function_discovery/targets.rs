@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 
 use crate::analysis::value_set::{AbstractValue, ValueSetAnalyzer, ValueState, VarnodeKey};
 
-use super::coverage_decode::DecodeCache;
+use super::coverage_decode::{COVERAGE_WINDOW_BYTES, DecodeCache};
 use super::thumb::decode_context_for_address;
 
 pub(crate) fn normalize_target(binary: &LoadedBinary, target: u64) -> u64 {
@@ -287,16 +287,38 @@ impl ThunkAbi {
 /// image that is Thumb throughout says nothing about its ARM-mode PLT. The
 /// shape above is what decides: bytes decoded in the wrong mode do not load
 /// an import slot and jump through it.
+///
+/// Discovery asks about the same address at several stages: `decodes` keeps
+/// each answer.
 pub(super) fn import_thunk_slot(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     abi: &ThunkAbi,
     address: u64,
     decodes: &DecodeCache,
-) -> Option<(u64, Option<PackedContextOverride>)> {
+) -> Option<ThunkSlot> {
     if binary.iat_symbols.is_empty() {
         return None;
     }
+    let lift = || lift_import_thunk_slot(binary, frontend, abi, address, decodes);
+    // Where code runs in two modes, a start found meanwhile may settle in which
+    // an address is read first.
+    if frontend.low_bit_code_mode_override().is_some() {
+        return lift();
+    }
+    decodes.thunk_slot(address, lift)
+}
+
+/// An import slot and the context the thunk to it is decoded in.
+pub(super) type ThunkSlot = (u64, Option<PackedContextOverride>);
+
+fn lift_import_thunk_slot(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    abi: &ThunkAbi,
+    address: u64,
+    decodes: &DecodeCache,
+) -> Option<ThunkSlot> {
     let ram = RamSpace::of(frontend)?;
     let contexts = |at: u64| {
         let mut contexts = vec![decode_context_for_address(binary, frontend, at, None)];
@@ -358,6 +380,9 @@ fn import_thunk_slot_in(
     budget: usize,
     decodes: &DecodeCache,
 ) -> Option<ThunkRun> {
+    if !may_jump_within(binary, address, context, budget, decodes) {
+        return None;
+    }
     let mut values = ValueState::default();
     let mut vsa = ValueSetAnalyzer::new();
     // Varnodes holding (a constant-masked copy of) an import slot's contents.
@@ -451,6 +476,35 @@ fn import_thunk_slot_in(
     None
 }
 
+/// Whether the straight run of `budget` instructions at `address` may hold a
+/// jump. Without one it is no thunk. What the sweep decoded says so without a
+/// lift; an instruction it did not decode in `context` may be anything.
+fn may_jump_within(
+    binary: &LoadedBinary,
+    address: u64,
+    context: Option<PackedContextOverride>,
+    budget: usize,
+    decodes: &DecodeCache,
+) -> bool {
+    let mut at = address;
+    for _ in 0..budget {
+        let Some(instruction) = binary
+            .view_bytes(at, COVERAGE_WINDOW_BYTES)
+            .and_then(|window| decodes.get(at, window, context))
+        else {
+            return true;
+        };
+        match instruction.flow_kind {
+            _ if instruction.mnemonic_rejected => return true,
+            DecodedFlowKind::Jump | DecodedFlowKind::ConditionalJump => return true,
+            DecodedFlowKind::Call | DecodedFlowKind::Return => return false,
+            DecodedFlowKind::None | DecodedFlowKind::Interrupt | DecodedFlowKind::Syscall => {}
+        }
+        at = at.saturating_add(u64::from(instruction.length));
+    }
+    false
+}
+
 /// The import slot whose contents `op`'s output holds: a load from a
 /// constant address, or a copy, extension, truncation or constant mask of a
 /// value that already holds one (ARM clears the Thumb bit of the loaded
@@ -525,8 +579,9 @@ impl RamSpace {
 }
 
 /// A varnode naming a location in memory rather than a register, a
-/// temporary or a constant: a write to one is an effect a thunk cannot have.
-fn is_memory_varnode(varnode: &Varnode) -> bool {
+/// temporary or a constant: a write to one is an effect a thunk cannot have,
+/// and a branch to one names its destination.
+pub(super) fn is_memory_varnode(varnode: &Varnode) -> bool {
     !varnode.is_constant
         && varnode.space_id != 0
         && varnode.space_id != RUST_SLEIGH_UNIQUE_SPACE_ID
