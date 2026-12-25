@@ -164,9 +164,10 @@ moves.
   1752 after (879 functions, none has more), AArch64 unchanged (2 of 831
   differ), MIPS64 1582 before and 1531 after (554 functions; 38 have more,
   mostly where a value conversion of a bit pattern or a mis-numbered register
-  had hidden an unknown). No function lost a parameter. On MIPS64 14 functions
-  of several blocks print an integer return type where they printed `double`;
-  the bodies there shift and mask a `double` before and did not compile.
+  had hidden an unknown; only a sample was read). No function lost a parameter.
+  On MIPS64 13 functions of several blocks print an integer return type where
+  they printed `double`; the one inspected shifted and masked a `double` before
+  and did not compile.
 - Each new test failed without the code it covers, except the negative controls
   `a_shared_slot_register_name_alone_is_not_a_formal`,
   `a_read_of_r8_does_not_put_a_float_argument_in_an_integer_formal` and
