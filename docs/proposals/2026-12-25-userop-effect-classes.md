@@ -172,18 +172,18 @@ Improving those loops is a change to emission, not to the classes.
 ### Execution differential
 
 Each function is built by gcc and clang for x86-64 and AArch64, decompiled by
-`main` at fb810d3e3 and by this change merged with it, and the printed C is
+`main` at b52eb30a0 and by this change merged with it, and the printed C is
 compiled with stubs and run against the original object code on 600 random
 inputs. -O1, -O2 and -Os (plus -O3 for the last two rows).
 
 | Set | Instances | `main` right | This change right | Right on `main`, not here |
 |---|---|---|---|---|
-| 64-bit parameter, upper half read, `crc32` and plain, loop and straight line | 864 | 436 | 436 | 0 |
-| Fence, prefetch, flush, pause and locked update around values and calls | 660 | 172 | 219 | 0 |
-| 70 `crc32` loop shapes | 840 | 564 | 567 | 0 |
+| 64-bit parameter, upper half read, `crc32` and plain, loop and straight line | 864 | 437 | 437 | 0 |
+| Fence, prefetch, flush, pause and locked update around values and calls | 660 | 213 | 283 | 0 |
+| 70 `crc32` loop shapes | 840 | 567 | 570 | 0 |
 | The same with plain arithmetic | 840 | 618 | 622 | 0 |
 | 12 `clflush`/barrier accumulators | 192 | 93 | 130 | 0 |
-| The same without the operation | 192 | 143 | 143 | 0 |
+| The same without the operation | 192 | 145 | 145 | 0 |
 
 The output of the first set and of the last is the same text on both.
 
@@ -191,6 +191,9 @@ Still wrong, by design or outside this change:
 
 - Loops around a classed operation go to the legacy path as on `main`, with its
   defects (a lane read from an unassigned local among them).
+- Three AArch64 gcc `clflush` walks that were already wrong no longer compile:
+  a register local is printed under a parameter's name, which `main` does to
+  other functions too.
 - A pointer walk whose end pointer prints as `int *` subtracts a byte count
   from it (`v3 -= v2`). `main` prints this for the walk without any user
   operation; a `clflush` accumulator now reaches it because its sum is no
