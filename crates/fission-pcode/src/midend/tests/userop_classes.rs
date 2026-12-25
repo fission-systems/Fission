@@ -580,12 +580,14 @@ fn block_at(index: u32) -> u64 {
 }
 
 /// `blocks` of successors and ops, one instruction per op, rendered with the
-/// userop table `userops` classed as the decompiler classes it.
+/// userop table `userops` of `language`, classed when `classify` as the
+/// decompiler classes it.
 fn render_blocks(
     abi: CallingConvention,
     language: &str,
     userops: &[(u32, &str)],
     blocks: Vec<(Vec<u32>, Vec<Op>)>,
+    classify: bool,
 ) -> String {
     let mut seq = 0;
     let blocks = blocks
@@ -617,8 +619,10 @@ fn render_blocks(
     for &(index, name) in userops {
         options.userops.insert(index, name.to_string());
     }
-    options.userop_classes =
-        fission_sleigh::runtime::userop_classes(language, &options.userops).into();
+    if classify {
+        options.userop_classes =
+            fission_sleigh::runtime::userop_classes(language, &options.userops).into();
+    }
     crate::midend::render_mechanical_preview(&func, "f", BASE, &options).expect("preview render")
 }
 
@@ -697,10 +701,78 @@ fn a_locked_compare_exchange_is_unlocked_on_every_path() {
                 (vec![3], same),
                 (vec![], exit),
             ],
+            true,
         );
         assert_before_every_return(&code, "LOCK();");
         assert_before_every_return(&code, "UNLOCK();");
     }
+}
+
+/// `for (; a != end && *a; a++) clflush(a); return a;` as gcc -O1 lifts it
+/// (flags nothing reads left out). Every returned value is copied after the
+/// loop, so call and return recovery have nothing to recover across the
+/// operation and classing it changes nothing. Scalar SSA emission in
+/// particular still takes it for a barrier: admitting the registers live
+/// across it gives the walked pointer a variable of the plan's own.
+#[test]
+fn an_ordered_user_operation_in_a_loop_does_not_change_how_the_loop_reads() {
+    let (rdi, rsi, rsp) = (|| reg(RDI, 8), || reg(RSI, 8), || reg(0x20, 8));
+    let zf = || reg(0x206, 1);
+    let op = |opcode, output: Varnode, inputs: Vec<Varnode>| (opcode, Some(output), inputs);
+    let branch =
+        |to: u32, when: Varnode| (PcodeOpcode::CBranch, None, vec![ram(block_at(to)), when]);
+    // `cmp a, b`: what is left in ZF.
+    let compare = |a: Varnode, b: Varnode, size: u32, at: u64| {
+        let (left, difference) = (uniq(at, size), uniq(at + 0x10, size));
+        vec![
+            op(PcodeOpcode::Copy, left.clone(), vec![a]),
+            op(PcodeOpcode::IntSub, difference.clone(), vec![left, b]),
+            op(PcodeOpcode::IntEqual, zf(), vec![difference, cst(0, size)]),
+        ]
+    };
+    let ret = |value: Varnode| {
+        vec![
+            op(PcodeOpcode::Copy, reg(RAX, 8), vec![value]),
+            load(uniq(0x100, 8), rsp()),
+            add(rsp(), rsp(), cst(8, 8)),
+            (PcodeOpcode::Return, None, vec![uniq(0x100, 8)]),
+        ]
+    };
+
+    let mut entry = compare(rdi(), rsi(), 8, 0x200);
+    entry.push(branch(4, zf()));
+    let mut test_element = vec![load(uniq(0x300, 4), rdi())];
+    test_element.extend(compare(uniq(0x300, 4), cst(0, 4), 4, 0x400));
+    test_element.push(branch(5, zf()));
+    let mut body = vec![
+        load(uniq(0x500, 1), rdi()),
+        userop(1, None, vec![uniq(0x500, 1)]),
+        add(rdi(), rdi(), cst(4, 8)),
+    ];
+    body.extend(compare(rsi(), rdi(), 8, 0x600));
+    body.push(op(PcodeOpcode::BoolNegate, uniq(0x700, 1), vec![zf()]));
+    body.push(branch(1, uniq(0x700, 1)));
+    let blocks = vec![
+        (vec![4, 1], entry),
+        (vec![5, 2], test_element),
+        (vec![1, 3], body),
+        (vec![], ret(rdi())),
+        (vec![], ret(rsi())),
+        (vec![], ret(rdi())),
+    ];
+
+    let render = |classify| {
+        render_blocks(
+            CallingConvention::SystemVAmd64,
+            X86_64,
+            &[(1, "clflush")],
+            blocks.clone(),
+            classify,
+        )
+    };
+    let code = render(true);
+    assert!(code.contains("clflush("), "{code}");
+    assert_eq!(code, render(false));
 }
 
 /// Two value operations with the same name and inputs may compute different

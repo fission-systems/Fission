@@ -178,15 +178,7 @@ fn no_value_crosses_a_barrier_in_a_function_without_calls() {
     );
     let all: BTreeSet<SsaValueId> = ssa.values.iter().map(|v| v.id).collect();
     assert!(!all.is_empty());
-    let crossing = values_crossing_barriers(
-        &f,
-        &ssa,
-        &successors,
-        &predecessors,
-        &all,
-        &|_| true,
-        &Default::default(),
-    );
+    let crossing = values_crossing_barriers(&f, &ssa, &successors, &predecessors, &all, &|_| true);
     assert!(crossing.is_empty(), "{crossing:?}");
 }
 

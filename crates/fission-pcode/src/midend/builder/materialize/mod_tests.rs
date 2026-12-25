@@ -7930,10 +7930,11 @@ fn ssa_admission_rejects_return_register_across_a_callother_in_an_arm() {
     );
 }
 
-/// An ordered user operation keeps every register, so the scalar SSA is exact
-/// across it: the return register stays in the plan.
+/// An ordered user operation keeps every register, but emission admission
+/// takes it for a barrier as it does any `CALLOTHER`, so that the loops around
+/// one keep the form they had. Here the return register is refused.
 #[test]
-fn ssa_admits_return_register_across_an_ordered_userop_in_an_arm() {
+fn ssa_admission_takes_an_ordered_userop_in_an_arm_for_a_barrier() {
     let mut pcode = implicit_return_diamond(Vec::new());
     pcode.blocks[1]
         .ops
@@ -7944,7 +7945,7 @@ fn ssa_admits_return_register_across_an_ordered_userop_in_an_arm() {
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
     assert!(
-        builder
+        !builder
             .ssa_emission
             .storages
             .contains(&return_register_storage()),
@@ -7953,10 +7954,11 @@ fn ssa_admits_return_register_across_an_ordered_userop_in_an_arm() {
     );
 }
 
-/// In a function that also makes a call, a clobbered register live across an
-/// ordered user operation, and across no call, stays in the plan.
+/// The same for a value live across one: in a function that also makes a
+/// call, a register live across an ordered user operation, and across no
+/// call, is refused.
 #[test]
-fn ssa_admits_a_register_live_across_an_ordered_userop_and_no_call() {
+fn ssa_admission_refuses_a_register_live_across_an_ordered_userop() {
     let rcx = register(REGISTER_SPACE_ID, 8, 8);
     let mut pcode = implicit_return_diamond_at(
         8,
@@ -7986,7 +7988,7 @@ fn ssa_admits_a_register_live_across_an_ordered_userop_and_no_call() {
         size: 8,
     };
     assert!(
-        builder.ssa_emission.storages.contains(&storage),
+        !builder.ssa_emission.storages.contains(&storage),
         "{:?}",
         builder.ssa_emission.storages
     );

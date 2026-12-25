@@ -128,14 +128,6 @@ fn main() {
     }
 
     let all: BTreeSet<SsaValueId> = ssa.values.iter().map(|v| v.id).collect();
-    let crossing = values_crossing_barriers(
-        &f,
-        &ssa,
-        &successors,
-        &predecessors,
-        &all,
-        &|_| true,
-        &Default::default(),
-    );
+    let crossing = values_crossing_barriers(&f, &ssa, &successors, &predecessors, &all, &|_| true);
     println!("values live across the call: {crossing:?}");
 }
