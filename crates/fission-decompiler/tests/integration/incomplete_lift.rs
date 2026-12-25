@@ -448,6 +448,58 @@ fn code_after_a_call_named_like_a_noreturn_one_is_kept() {
     );
 }
 
+/// `ldr r1,[pc,#20]; cmp r0,#0; bne 1f; mov r0,r1; bx lr; 1: bl abort; nop;
+/// .word 0xffffffff; abort: b .` -- a compiler may align the pool behind the
+/// call with a `nop`. Without the `ldr` nothing says the word is data, and it
+/// still cannot run: only padding lies between it and the call.
+#[test]
+fn padding_between_a_noreturn_call_and_its_pool_is_not_a_failure() {
+    for first in [0xe59f_1014_u32, 0xe3a0_1000] {
+        let image = arm_image(
+            &[
+                first,
+                0xe350_0000,
+                0x1a00_0001,
+                0xe1a0_0001,
+                ARM_RETURNS,
+                0xeb00_0001,
+                0xe320_f000,
+                0xffff_ffff,
+                ARM_SPINS,
+            ],
+            &[("f", 0x1000, 0x20), ("abort", 0x1020, 4)],
+            &[],
+        );
+        let result = decompile_at(&image, 0x1000);
+        assert_eq!(result.incomplete_lift, None, "{first:x}: {}", result.code);
+    }
+}
+
+/// `ldr r1,[pc,#20]; cmp r0,#0; bne 1f; mov r0,r1; bx lr; 1: bl abort;
+/// .word 0xe1a00001; .word 0xffffffff; abort: b .` -- the first pool word is
+/// read by no instruction here and decodes as `mov r0,r1`. It runs straight
+/// into the word the `ldr` reads, so it is no code either.
+#[test]
+fn a_pool_word_that_decodes_behind_a_noreturn_call_is_not_lifted_code() {
+    let image = arm_image(
+        &[
+            0xe59f_1014,
+            0xe350_0000,
+            0x1a00_0001,
+            0xe1a0_0001,
+            ARM_RETURNS,
+            0xeb00_0001,
+            0xe1a0_0001,
+            0xffff_ffff,
+            ARM_SPINS,
+        ],
+        &[("f", 0x1000, 0x20), ("abort", 0x1020, 4)],
+        &[],
+    );
+    let result = decompile_at(&image, 0x1000);
+    assert_eq!(result.incomplete_lift, None, "{}", result.code);
+}
+
 /// `mov r3,#123; .word 0xffffffff; str r3,[r1]; bx lr`, with the word marked
 /// `$d` as an instruction written with `.word` is. Straight-line code runs
 /// into it, so it is an instruction, and it did not lift.

@@ -99,6 +99,45 @@ impl FlowGraph<'_> {
         internal_byte_offset(self.entry_address, self.window_len, address).is_some()
     }
 
+    /// Whether what a call would return to, at `at`, is no code: running
+    /// straight on from there, with no branch, call or return, reaches data,
+    /// or only padding lies before a word that does not decode. Code never
+    /// runs into its own data, so such a stretch is the pool behind a call
+    /// that never returns, however its words decode.
+    fn no_code_follows(
+        &self,
+        mut at: u64,
+        is_data: impl Fn(u64) -> bool,
+        failed: impl Fn(u64, bool) -> bool,
+    ) -> Result<bool> {
+        let mut only_padding = true;
+        loop {
+            if failed(at, true) {
+                return Ok(false);
+            }
+            if is_data(at) {
+                return Ok(true);
+            }
+            if failed(at, false) {
+                return Ok(only_padding);
+            }
+            let Some(ops) = self.decoded.get(&at) else {
+                return Ok(false);
+            };
+            let next = self.fallthrough(at)?;
+            let (falls, branch) = instruction_successors(ops, next);
+            let calls = ops
+                .iter()
+                .any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd));
+            if falls.is_none() || branch.is_some() || calls {
+                return Ok(false);
+            }
+            // Padding is an instruction that does nothing, such as `nop`.
+            only_padding &= ops.is_empty();
+            at = next;
+        }
+    }
+
     /// Follow the flow, falling through none of the calls in `cut`.
     pub(super) fn reach(&self, cut: &BTreeSet<u64>) -> Result<Reach> {
         let mut reach = Reach::default();
@@ -172,18 +211,16 @@ impl FlowGraph<'_> {
 
         // Nothing follows a call that never returns. That fact can be wrong --
         // a function merely named `panic` -- so the flow is cut only where
-        // what follows is no code: a word that does not decode, or data. An
-        // `unimpl` instruction did decode.
+        // what follows shows itself to be no code. An `unimpl` instruction did
+        // decode.
         let mut cut = BTreeSet::new();
         for &address in &everything.reachable {
             let Some(ops) = self.decoded.get(&address) else {
                 continue;
             };
-            if !call_never_returns(address, ops, memory_context) {
-                continue;
-            }
-            let next = self.fallthrough(address)?;
-            if !failed(next, true) && (failed(next, false) || is_data(next)) {
+            if call_never_returns(address, ops, memory_context)
+                && self.no_code_follows(self.fallthrough(address)?, is_data, failed)?
+            {
                 cut.insert(address);
             }
         }
