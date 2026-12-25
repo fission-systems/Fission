@@ -1,5 +1,6 @@
 mod dispatch_match;
 mod dispatch_resolve;
+mod flow;
 mod jump_table;
 
 use super::*;
@@ -20,8 +21,43 @@ use std::collections::{BTreeMap, VecDeque};
 fn template_source_evidence_key(source: crate::compiler::CompiledTemplateSource) -> &'static str {
     match source {
         crate::compiler::CompiledTemplateSource::SpecDerived => "sla_construct_tpl",
+        crate::compiler::CompiledTemplateSource::Unimplemented => "sla_unimpl",
     }
 }
+
+/// Why a function lift stopped: the instruction at `address` could not be
+/// decoded, or has no p-code semantics. `cause` keeps the typed
+/// [`RuntimeSleighError`] for callers that treat the reasons differently.
+#[derive(Debug)]
+pub struct FunctionLiftError {
+    pub address: u64,
+    pub cause: anyhow::Error,
+}
+
+impl FunctionLiftError {
+    /// The function lift error behind `error`, when a lift stopped at an
+    /// instruction.
+    pub fn of(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref()
+    }
+
+    /// The mnemonic, when the instruction decodes but its constructor is
+    /// `unimpl`.
+    pub fn unimplemented_mnemonic(&self) -> Option<&str> {
+        match self.cause.downcast_ref::<RuntimeSleighError>() {
+            Some(RuntimeSleighError::UnimplementedPcode { mnemonic, .. }) => Some(mnemonic),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for FunctionLiftError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "decode failed at 0x{:x}: {:#}", self.address, self.cause)
+    }
+}
+
+impl std::error::Error for FunctionLiftError {}
 
 fn internal_byte_offset(entry_address: u64, bytes_len: usize, address: u64) -> Option<usize> {
     let rel = address.checked_sub(entry_address)?;
@@ -267,6 +303,8 @@ impl RuntimeSleighFrontend {
         let mut queue = VecDeque::from([entry_address]);
         queue.extend(memory_context.additional_decode_entries.iter().copied());
         let mut stop_reason = DecodeStopReason::InputExhausted;
+        // Judged once the flow is known: see `flow`.
+        let mut failures = Vec::<FunctionLiftError>::new();
 
         while let Some(current) = queue.pop_front() {
             let pending_at_current = context_overrides.get(&current).copied();
@@ -304,7 +342,7 @@ impl RuntimeSleighFrontend {
 
             decoded_contexts.insert(current, current_override_val);
             let reads = spine::compiled_table::LiftReads::default();
-            let raw = self
+            let raw = match self
                 .decode_instruction_and_lift_reading_in_window(
                     remaining,
                     current,
@@ -314,7 +352,22 @@ impl RuntimeSleighFrontend {
                     records.is_some().then_some(&reads),
                     Some(&decoded_contexts),
                 )
-                .map_err(|err| anyhow!("decode failed at 0x{:x}: {:#}", current, err))?;
+                .and_then(|raw| {
+                    self.require_semantics(current, &raw.3)?;
+                    Ok(raw)
+                }) {
+                Ok(raw) => raw,
+                Err(cause) => {
+                    if !decoded.contains_key(&current) {
+                        decoded_contexts.remove(&current);
+                    }
+                    failures.push(FunctionLiftError {
+                        address: current,
+                        cause,
+                    });
+                    continue;
+                }
+            };
             if let Some(records) = records.as_deref_mut() {
                 if let Some(prefix) = reads.reproducible_prefix(raw.0.length, remaining.len()) {
                     records.push(
@@ -489,88 +542,28 @@ impl RuntimeSleighFrontend {
             decoded.insert(current, ins_ops);
         }
 
-        let mut reachable = BTreeSet::new();
-        let mut reach_queue = VecDeque::from([entry_address]);
-        reach_queue.extend(memory_context.additional_decode_entries.iter().copied());
-        while let Some(addr) = reach_queue.pop_front() {
-            if reachable.contains(&addr) {
-                continue;
+        let graph = flow::FlowGraph {
+            decoded: &decoded,
+            instruction_lengths: &instruction_lengths,
+            indirect_edges: (!contract.stop_at_indirect_branch).then_some(&inferred_indirect_edges),
+            entry_address,
+            window_len: bytes.len(),
+            seeds: std::iter::once(entry_address)
+                .chain(memory_context.additional_decode_entries.iter().copied())
+                .collect(),
+        };
+        // A lift that met no failure keeps every fall-through.
+        let mut noreturn_sites = BTreeSet::new();
+        let reachable = if failures.is_empty() {
+            graph.reach(&noreturn_sites)?.reachable
+        } else {
+            let (cut, reach, lost) = graph.judge(&failures, memory_context)?;
+            if let Some(index) = lost {
+                return Err(failures.swap_remove(index).into());
             }
-            if let Some(ins_ops) = decoded.get(&addr) {
-                reachable.insert(addr);
-                let terminal = ins_ops
-                    .last()
-                    .is_some_and(|op| contract.is_terminal_control_flow(op.opcode));
-                let last_opcode = ins_ops.last().map(|op| op.opcode);
-                let direct_target = ins_ops.last().and_then(direct_pcode_branch_target);
-                let flow_len = *instruction_lengths
-                    .get(&addr)
-                    .ok_or_else(|| anyhow!("missing instruction length for 0x{:x}", addr))?;
-                let fallthrough = checked_instruction_fallthrough(addr, flow_len)?;
-                let cbranch_exits_to_fallthrough =
-                    instruction_cbranch_exits_to_fallthrough(ins_ops, fallthrough);
-
-                match last_opcode {
-                    Some(PcodeOpcode::Branch) => {
-                        if let Some(target) = direct_target {
-                            if internal_byte_offset(entry_address, bytes.len(), target).is_some() {
-                                reach_queue.push_back(target);
-                            }
-                        }
-                        if cbranch_exits_to_fallthrough
-                            && internal_byte_offset(entry_address, bytes.len(), fallthrough)
-                                .is_some()
-                        {
-                            reach_queue.push_back(fallthrough);
-                        }
-                    }
-                    Some(PcodeOpcode::CBranch) => {
-                        if let Some(target) = direct_target {
-                            if internal_byte_offset(entry_address, bytes.len(), target).is_some() {
-                                reach_queue.push_back(target);
-                            }
-                        }
-                        if internal_byte_offset(entry_address, bytes.len(), fallthrough).is_some() {
-                            reach_queue.push_back(fallthrough);
-                        }
-                    }
-                    Some(PcodeOpcode::Return) => {
-                        if cbranch_exits_to_fallthrough {
-                            if internal_byte_offset(entry_address, bytes.len(), fallthrough)
-                                .is_some()
-                            {
-                                reach_queue.push_back(fallthrough);
-                            }
-                        }
-                    }
-                    Some(PcodeOpcode::BranchInd) => {
-                        if cbranch_exits_to_fallthrough
-                            && internal_byte_offset(entry_address, bytes.len(), fallthrough)
-                                .is_some()
-                        {
-                            reach_queue.push_back(fallthrough);
-                        }
-                        if !contract.stop_at_indirect_branch {
-                            if let Some(targets) = inferred_indirect_edges.get(&addr) {
-                                for &target in targets {
-                                    if internal_byte_offset(entry_address, bytes.len(), target)
-                                        .is_some()
-                                    {
-                                        reach_queue.push_back(target);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ if !terminal => {
-                        if internal_byte_offset(entry_address, bytes.len(), fallthrough).is_some() {
-                            reach_queue.push_back(fallthrough);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+            noreturn_sites = cut;
+            reach.reachable
+        };
 
         decoded.retain(|addr, _| reachable.contains(addr));
         decoded_instruction_records.retain(|addr, _| reachable.contains(addr));
@@ -632,7 +625,8 @@ impl RuntimeSleighFrontend {
         indirect_targets.extend(memory_context.additional_decode_entries.iter().copied());
         let indirect_targets_for_snapshot = indirect_targets.clone();
 
-        let cfg_hints = InstructionCfgHints::from_memory_context(memory_context);
+        let mut cfg_hints = InstructionCfgHints::from_memory_context(memory_context);
+        cfg_hints.noreturn_callsites.extend(noreturn_sites);
 
         let mut function = PcodeFunction {
             blocks: build_cfg_blocks_with_hosts(

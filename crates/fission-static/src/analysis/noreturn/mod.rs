@@ -155,7 +155,7 @@ pub(crate) fn no_return_functions_reusing(
 }
 
 /// Namespace and payload layout of the set kept between processes.
-const PERSISTED: (&str, u32) = ("no-return-functions", 1);
+const PERSISTED: (&str, u32) = ("no-return-functions", 2);
 
 /// [`no_return_functions_reusing`] against a given persistent store.
 ///
@@ -316,7 +316,7 @@ fn compute_no_return_functions(
         row_targets.clear();
         for block in &flow.blocks {
             for event in &block.events {
-                if let NoReturnEvent::Target(target) = *event {
+                if let NoReturnEvent::Target(target) | NoReturnEvent::MayLeave(target) = *event {
                     row_targets.push(target);
                 }
             }
@@ -470,10 +470,56 @@ struct NoReturnBlock {
 #[derive(Debug)]
 enum NoReturnEvent {
     Return,
+    /// An unconditional call or branch: the path ends here when the target
+    /// never returns.
     Target(u64),
+    /// A branch out of the function taken only sometimes: a way back unless
+    /// the target never returns.
+    MayLeave(u64),
+    /// A conditional indirect branch: nothing says where it goes.
+    MayLeaveUnknown,
 }
+
+/// The address `vn` names as a branch target; `None` for a target inside the
+/// instruction's own p-code.
+fn branch_address(vn: &Varnode) -> Option<u64> {
+    (!vn.is_constant && vn.space_id != 0).then_some(vn.offset)
+}
+
+/// Whether the op at `index` runs only sometimes: an earlier conditional
+/// branch of the same instruction skips past it, as a predicated call's does.
+fn is_guarded(ops: &[PcodeOp], index: usize) -> bool {
+    let address = ops[index].address;
+    ops[..index]
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, op)| op.address == address)
+        .any(|(from, op)| {
+            op.opcode == PcodeOpcode::CBranch
+                && op.inputs.first().is_some_and(|target| {
+                    // A relative target counts ops; an address leaves the
+                    // instruction altogether.
+                    branch_address(target).is_some()
+                        || (target.offset as i64) > (index - from) as i64
+                })
+        })
+}
+
 impl NoReturnFlow {
     fn from_function(function: &PcodeFunction) -> Self {
+        let inside: BTreeSet<u64> = function
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+            })
+            .collect();
+        let may_leave = |target: Option<u64>| {
+            target
+                .filter(|to| !inside.contains(to))
+                .map(NoReturnEvent::MayLeave)
+        };
         Self {
             blocks: function
                 .blocks
@@ -483,17 +529,32 @@ impl NoReturnFlow {
                         .ops
                         .iter()
                         .enumerate()
-                        .filter_map(|(index, op)| match op.opcode {
-                            PcodeOpcode::Return => Some(NoReturnEvent::Return),
-                            PcodeOpcode::Call | PcodeOpcode::Branch => {
-                                op.inputs.first().map(|v| NoReturnEvent::Target(v.offset))
+                        .filter_map(|(index, op)| {
+                            let guarded = is_guarded(&block.ops, index);
+                            match op.opcode {
+                                PcodeOpcode::Return => Some(NoReturnEvent::Return),
+                                PcodeOpcode::CBranch => {
+                                    may_leave(op.inputs.first().and_then(branch_address))
+                                }
+                                PcodeOpcode::Branch if guarded => {
+                                    may_leave(op.inputs.first().and_then(branch_address))
+                                }
+                                PcodeOpcode::BranchInd if guarded => {
+                                    Some(NoReturnEvent::MayLeaveUnknown)
+                                }
+                                PcodeOpcode::Call | PcodeOpcode::CallInd if guarded => None,
+                                PcodeOpcode::Call | PcodeOpcode::Branch => {
+                                    op.inputs.first().map(|v| NoReturnEvent::Target(v.offset))
+                                }
+                                PcodeOpcode::CallInd | PcodeOpcode::BranchInd => op
+                                    .inputs
+                                    .first()
+                                    .and_then(|target| {
+                                        memory_slot_before(&block.ops, index, target, 4)
+                                    })
+                                    .map(NoReturnEvent::Target),
+                                _ => None,
                             }
-                            PcodeOpcode::CallInd | PcodeOpcode::BranchInd => op
-                                .inputs
-                                .first()
-                                .and_then(|target| memory_slot_before(&block.ops, index, target, 4))
-                                .map(NoReturnEvent::Target),
-                            _ => None,
                         })
                         .collect(),
                     successors: block.successors.clone(),
@@ -527,7 +588,8 @@ impl NoReturnFlow {
             let mut terminated = false;
             for event in &block.events {
                 match event {
-                    NoReturnEvent::Return => return false,
+                    NoReturnEvent::Return | NoReturnEvent::MayLeaveUnknown => return false,
+                    NoReturnEvent::MayLeave(target) if !no_return.contains(target) => return false,
                     NoReturnEvent::Target(target) if no_return.contains(target) => {
                         terminated = true;
                         break;
@@ -1052,6 +1114,99 @@ mod tests {
         let bin_patched = make_binary(&[0xeb, 0xfe], post_discovery_funcs);
         let detected_patched = no_return_functions_for(&bin_patched);
         assert!(detected_patched.contains(&0x1000));
+    }
+
+    /// `cmp r0,#0; blne abort; bx lr; abort: b .`: the call runs only when
+    /// `r0` is not zero, so the function returns and its callers go on.
+    #[test]
+    fn a_conditional_call_does_not_end_the_function() {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+        let words: [u32; 4] = [0xe350_0000, 0x1b00_0000, 0xe12f_ff1e, 0xeaff_fffe];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0x1000,
+            "ARM:LE:32:v8",
+            "default",
+            "test",
+        );
+        let function = |name: &str, address: u64, size: u64| FunctionInfo {
+            name: name.to_string(),
+            address,
+            size,
+            ..Default::default()
+        };
+        let binary = LoadedBinaryBuilder::new("blne.elf".into(), DataBuffer::Heap(code.clone()))
+            .format("ELF")
+            .load_spec(load_spec)
+            .add_function(function("check", 0x1000, 0xc))
+            .add_function(function("abort", 0x100c, 4))
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x1000,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("fixture");
+
+        let no_return = compute_no_return_functions(&binary, None);
+        assert!(no_return.contains(&0x100c), "{no_return:x?}");
+        assert!(!no_return.contains(&0x1000), "{no_return:x?}");
+    }
+
+    /// `cmp r0,#0; bne other; bl abort; other: bx lr; abort: b .`: one path
+    /// leaves for a function that returns.
+    #[test]
+    fn a_conditional_branch_to_a_function_that_returns_is_a_way_back() {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+        let words: [u32; 5] = [
+            0xe350_0000,
+            0x1a00_0000,
+            0xeb00_0000,
+            0xe12f_ff1e,
+            0xeaff_fffe,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0x1000,
+            "ARM:LE:32:v8",
+            "default",
+            "test",
+        );
+        let function = |name: &str, address: u64, size: u64| FunctionInfo {
+            name: name.to_string(),
+            address,
+            size,
+            ..Default::default()
+        };
+        let binary = LoadedBinaryBuilder::new("bne.elf".into(), DataBuffer::Heap(code.clone()))
+            .format("ELF")
+            .load_spec(load_spec)
+            .add_function(function("check", 0x1000, 0xc))
+            .add_function(function("other", 0x100c, 4))
+            .add_function(function("abort", 0x1010, 4))
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x1000,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("fixture");
+
+        let no_return = compute_no_return_functions(&binary, None);
+        assert!(no_return.contains(&0x1010), "{no_return:x?}");
+        assert!(!no_return.contains(&0x1000), "{no_return:x?}");
     }
 
     #[test]
