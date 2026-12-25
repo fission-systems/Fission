@@ -358,18 +358,20 @@ impl<'a> PreviewBuilder<'a> {
         base: StackBase,
         offset: i64,
     ) -> Option<i64> {
-        if self.rsp_frame_coordinate_table.is_none() || self.stack_frame_size <= 0 {
+        let (base_offset, size) = if let Some(frame) = &self.stack_frame_backing {
+            (frame.base_offset, i64::from(frame.size))
+        } else if self.rsp_frame_coordinate_table.is_some() && self.stack_frame_size > 0 {
+            (0, self.stack_frame_size)
+        } else {
             return None;
-        }
+        };
         let coordinate = match base {
-            StackBase::Rsp => offset,
+            StackBase::Rsp => offset.checked_sub(base_offset)?,
             StackBase::Rbp => offset
-                .checked_add(self.stack_frame_size)?
+                .checked_add(size)?
                 .checked_sub(i64::from(self.options.pointer_size))?,
         };
-        (0..=self.stack_frame_size)
-            .contains(&coordinate)
-            .then_some(coordinate)
+        (0..=size).contains(&coordinate).then_some(coordinate)
     }
 
     pub(in crate::midend::builder) fn fixed_frame_access_offset(
@@ -378,9 +380,14 @@ impl<'a> PreviewBuilder<'a> {
         offset: i64,
         width: u32,
     ) -> Option<i64> {
+        let size = self
+            .stack_frame_backing
+            .as_ref()
+            .map(|frame| i64::from(frame.size))
+            .unwrap_or(self.stack_frame_size);
         let coordinate = self.fixed_frame_byte_offset(base, offset)?;
         let end = coordinate.checked_add(i64::from(width))?;
-        (width > 0 && end <= self.stack_frame_size).then_some(coordinate)
+        (width > 0 && end <= size).then_some(coordinate)
     }
 
     pub(in crate::midend::builder) fn fixed_frame_memory_access_range(
