@@ -62,9 +62,7 @@ impl<'a> PreviewBuilder<'a> {
         end: usize,
     ) -> Option<bool> {
         for (op_idx, op) in block.ops.iter().enumerate().take(end).rev() {
-            if self.clobbers_call_registers(op)
-                && !self.call_is_return_target_artifact(block, op_idx)
-            {
+            if self.is_register_barrier(block, op_idx, op) {
                 let Some(block_idx) = self.block_position(block) else {
                     return Some(false);
                 };
@@ -484,9 +482,43 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .enumerate()
             .take(term_idx)
-            .rposition(|(idx, op)| {
-                self.clobbers_call_registers(op) && !self.call_is_return_target_artifact(block, idx)
-            })
+            .rposition(|(idx, op)| self.is_real_call(block, idx, op))
+    }
+
+    fn is_real_call(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+    ) -> bool {
+        self.clobbers_call_registers(op) && !self.call_is_return_target_artifact(block, op_idx)
+    }
+
+    /// A real call that also takes the registers' values away. A user operation
+    /// that only writes memory (a masked store) is a barrier to effects, not to
+    /// registers.
+    fn is_register_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+    ) -> bool {
+        self.is_real_call(block, op_idx, op)
+            && !crate::midend::builder::init::op_is_memory_only_userop(self.options, op)
+    }
+
+    /// The last [`Self::is_register_barrier`] before `term_idx`.
+    pub(super) fn last_register_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Option<usize> {
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .rposition(|(idx, op)| self.is_register_barrier(block, idx, op))
     }
 
     pub(super) fn last_primary_return_def_after_barrier(
@@ -495,7 +527,7 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
     ) -> Option<(usize, Varnode)> {
         let start = self
-            .last_call_barrier(block, term_idx)
+            .last_register_barrier(block, term_idx)
             .map_or(0, |idx| idx + 1);
         block
             .ops

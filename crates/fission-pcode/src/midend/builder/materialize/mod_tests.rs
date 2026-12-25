@@ -10648,6 +10648,236 @@ fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
     );
 }
 
+/// `masked_store` writes memory and leaves every register alone, so a value set
+/// before it is still the function's result and still readable after it.
+#[test]
+fn a_memory_writing_userop_keeps_register_values() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(eax), vec![constant(7)]),
+        op(1, PcodeOpcode::Copy, Some(ecx.clone()), vec![constant(5)]),
+        op(
+            2,
+            PcodeOpcode::CallOther,
+            None,
+            vec![
+                Varnode::constant(5, 4),
+                rdi,
+                xmm0,
+                rsi.clone(),
+                Varnode::constant(4, 1),
+            ],
+        ),
+        op(
+            3,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rsi, ecx],
+        ),
+        op(4, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "masked_store".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "masked_store_result", 0x1000, &options)
+        .expect("render masked store");
+
+    assert!(rendered.contains("masked_store("), "{rendered}");
+    assert!(
+        rendered.contains("return 7;"),
+        "the value set before the store is returned:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("= 5;"),
+        "a register set before the store keeps its value after it:\n{rendered}"
+    );
+}
+
+/// x86-64 `int r = p[0]; _mm_mask_store_ss((float *)p, k, v); return r;`:
+/// the load into `eax` and the guarded `vmovss` store move bits. C converts
+/// between a float and an integer object, so neither side may.
+/// A masked store in the shared return block writes memory only: the value each
+/// predecessor left in `rax` is still what the function returns.
+#[test]
+fn a_memory_writing_userop_in_a_return_join_keeps_the_arms_values() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let zero = register(UNIQUE_SPACE_ID, 0x100, 1);
+    let return_address = register(UNIQUE_SPACE_ID, 0x200, 8);
+    let arm = |index, start_address, seq, value, ops_target: u64| PcodeBasicBlock {
+        index,
+        start_address,
+        successors: vec![3],
+        ops: vec![
+            op(
+                seq,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![constant(value)],
+            ),
+            op(
+                seq + 1,
+                PcodeOpcode::Branch,
+                None,
+                vec![constant(ops_target as i64)],
+            ),
+        ],
+    };
+    let pcode = pcode_function(vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![2, 1],
+            ops: vec![
+                op(
+                    0,
+                    PcodeOpcode::IntEqual,
+                    Some(zero.clone()),
+                    vec![rdx, Varnode::constant(0, 8)],
+                ),
+                op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), zero]),
+            ],
+        },
+        arm(1, 0x1010, 2, 7, 0x1030),
+        arm(2, 0x1020, 4, 9, 0x1030),
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x1030,
+            successors: Vec::new(),
+            ops: vec![
+                op(
+                    6,
+                    PcodeOpcode::CallOther,
+                    None,
+                    vec![
+                        Varnode::constant(5, 4),
+                        rdi,
+                        xmm0,
+                        rsi,
+                        Varnode::constant(4, 1),
+                    ],
+                ),
+                // `ret`: pop the return address off the stack and jump to it.
+                op(
+                    7,
+                    PcodeOpcode::Load,
+                    Some(return_address.clone()),
+                    vec![Varnode::constant(3, 4), rsp.clone()],
+                ),
+                op(
+                    8,
+                    PcodeOpcode::IntAdd,
+                    Some(rsp.clone()),
+                    vec![rsp, Varnode::constant(8, 8)],
+                ),
+                op(9, PcodeOpcode::Return, None, vec![return_address]),
+            ],
+        },
+    ]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "masked_store".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "masked_store_join", 0x1000, &options)
+        .expect("render masked store in a return join");
+
+    assert!(rendered.contains("masked_store("), "{rendered}");
+    assert!(
+        !rendered.contains("void masked_store_join") && !rendered.contains("return;"),
+        "the function returns the value the arms set:\n{rendered}"
+    );
+    for value in ["7", "9"] {
+        assert!(rendered.contains(value), "no {value} in\n{rendered}");
+    }
+}
+
+#[test]
+fn a_float_stored_over_memory_reloaded_as_an_integer_copies_bits() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let sil = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 1);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 4);
+    let loaded = register(UNIQUE_SPACE_ID, 0x100, 4);
+    let low_mask_bit = register(UNIQUE_SPACE_ID, 0x200, 1);
+    let skip = register(UNIQUE_SPACE_ID, 0x300, 1);
+    let pcode = pcode_function(vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![2, 1],
+            ops: vec![
+                op(
+                    0,
+                    PcodeOpcode::Load,
+                    Some(loaded.clone()),
+                    vec![Varnode::constant(3, 4), rdi.clone()],
+                ),
+                op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![loaded]),
+                op(2, PcodeOpcode::IntZExt, Some(rax.clone()), vec![eax]),
+                op(
+                    3,
+                    PcodeOpcode::IntAnd,
+                    Some(low_mask_bit.clone()),
+                    vec![sil, Varnode::constant(1, 1)],
+                ),
+                op(
+                    4,
+                    PcodeOpcode::BoolNegate,
+                    Some(skip.clone()),
+                    vec![low_mask_bit],
+                ),
+                op(5, PcodeOpcode::CBranch, None, vec![constant(0x1007), skip]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x1006,
+            successors: vec![2],
+            ops: vec![op(
+                6,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 4), rdi, xmm0],
+            )],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x1007,
+            successors: Vec::new(),
+            ops: vec![op(7, PcodeOpcode::Return, None, vec![constant(0), rax])],
+        },
+    ]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let rendered = render_mlil_preview(&pcode, "masked_store_reload", 0x1000, &options)
+        .expect("render guarded float store");
+
+    for expected in [
+        "(uint * ptr, uchar param_2, float param_3)",
+        "uVar0 = *ptr;",
+        "*(float *)(ptr) = param_3;",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "no `{expected}` in\n{rendered}"
+        );
+    }
+}
+
 #[test]
 fn a_temporary_over_a_register_written_between_its_two_readers_keeps_the_old_value() {
     use crate::midend::orchestrate::builder_names::render_mlil_preview;

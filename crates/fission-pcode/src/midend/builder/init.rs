@@ -74,6 +74,22 @@ impl PreviewBuilder<'_> {
     }
 }
 
+/// Whether `op` is a `CALLOTHER` of a user operation that only writes memory
+/// (a masked vector store).
+pub(super) fn op_is_memory_only_userop(
+    options: &crate::midend::MlilPreviewOptions,
+    op: &PcodeOp,
+) -> bool {
+    op.opcode == PcodeOpcode::CallOther
+        && op
+            .inputs
+            .first()
+            .and_then(super::expr::callother_index)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| options.userops.get(&index))
+            .is_some_and(|name| crate::midend::pure_userops::writes_only_memory(name))
+}
+
 /// The registers a call's result is defined in: the primary integer return
 /// register (one spelling), and separately every seen width of the
 /// floating-point return register. Floating-point views are a call's result
@@ -493,6 +509,7 @@ impl<'a> PreviewBuilder<'a> {
             heritage_idom,
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
+            composed_reads: super::ssa_composed_reads::ComposedReads::default(),
             join_web: super::join_web::JoinWebState::default(),
             successors,
             predecessors,

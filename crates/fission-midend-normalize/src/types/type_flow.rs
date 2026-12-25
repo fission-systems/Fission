@@ -114,6 +114,8 @@ pub(super) struct TypeFlowGraph {
     address_taken: HashSet<String>,
     stable_locals: HashSet<String>,
     has_copy_value: bool,
+    /// Bindings that must not turn into a float (`integer_viewed_memory`).
+    integer_viewed: super::integer_viewed_memory::IntegerViewed,
 }
 
 /// The names a `+` or `-` anywhere in `stmts` takes directly as an operand. On
@@ -430,6 +432,11 @@ fn collect_graph_facts(
 }
 
 impl TypeFlowGraph {
+    /// The bindings whose type must not turn into a float.
+    pub(super) fn integer_viewed(&self) -> &super::integer_viewed_memory::IntegerViewed {
+        &self.integer_viewed
+    }
+
     pub(super) fn build(func: &PreHirFunction) -> Self {
         let mut edges = Vec::new();
         let mut definition_counts = HashMap::default();
@@ -494,6 +501,7 @@ impl TypeFlowGraph {
             address_taken,
             stable_locals,
             has_copy_value,
+            integer_viewed: super::integer_viewed_memory::integer_viewed_memory(func),
         }
     }
 }
@@ -584,7 +592,8 @@ impl TypeFlowState {
         self.facts.get(name).unwrap_or(&UNKNOWN_TYPE_FACT)
     }
 
-    fn refine(&mut self, graph: &TypeFlowGraph, name: &str, candidate: TypeFact) -> bool {
+    fn refine(&mut self, graph: &TypeFlowGraph, name: &str, mut candidate: TypeFact) -> bool {
+        candidate.ty = graph.integer_viewed.restrict(name, candidate.ty);
         let current = self.fact(name);
         if graph.address_nodes.contains(name)
             && matches!(current.ty, NirType::Ptr(_))

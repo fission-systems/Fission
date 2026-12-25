@@ -623,7 +623,7 @@ impl<'a> PreviewBuilder<'a> {
         // The predecessors' value of the return register reaches the `ret`
         // only if nothing in this block replaces it; a call does.
         if self.uses_primary_return_registers()
-            && self.last_call_barrier(block, term_idx).is_none()
+            && self.last_register_barrier(block, term_idx).is_none()
             && (!self.side_effect_consumes_primary_return_register_before(block, term_idx)
                 || self.side_effect_consumes_exact_primary_return_register_before(block, term_idx))
             && let Some(expr) = self.predecessor_primary_return_expr(idx)?
