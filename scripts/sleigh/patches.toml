@@ -311,3 +311,33 @@ args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64instructions.sinc"]
 id = "aarch64_userop_dest_zero_extend"
 form = "in-place"
 args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64sve.sinc", "AARCH64/AARCH64base.sinc"]
+
+[[patch]]
+id = "arm_neon_shift_vcvt"
+form = "in-place"
+args = ["ARM/ARMneon.sinc", "ARM/ARMv8.sinc"]
+
+[[patch]]
+id = "hexagon_circular_and_decbin"
+form = "in-place"
+args = ["Hexagon/hexagon.sinc", "Hexagon/hexagon.slaspec"]
+
+[[patch]]
+id = "sparc_vis_state"
+form = "in-place"
+args = ["Sparc/SparcVIS.sinc"]
+
+[[patch]]
+id = "mips_micro_exception_return"
+form = "in-place"
+args = ["MIPS/mipsmicro.sinc"]
+
+[[patch]]
+id = "x86_evex_masked_stores"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_vex_wide_crypto_ifma"
+form = "in-place"
+args = ["x86"]

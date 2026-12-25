@@ -20,6 +20,7 @@ impl ElfLoader {
         out_aliases: &mut Vec<LoaderSymbolInfo>,
         function_descriptors: &HashMap<u64, u64>,
         external_slots: &ExternalSlots,
+        out_mapping_marks: &mut Vec<MappingMark>,
         endian: Endian,
         machine: u16,
     ) {
@@ -71,6 +72,20 @@ impl ElfLoader {
                 continue;
             }
             if is_elf_mapping_symbol(&name) {
+                if let Some(shdr) = shdrs.get(sym.st_shndx as usize) {
+                    let (base, value) = if is_relocatable {
+                        let base = section_addresses.get(sym.st_shndx as usize).copied();
+                        let base = base.unwrap_or(0);
+                        (base, base.saturating_add(sym.st_value))
+                    } else {
+                        (shdr.sh_addr, sym.st_value)
+                    };
+                    out_mapping_marks.push(MappingMark {
+                        section_end: base.saturating_add(shdr.sh_size),
+                        address: value,
+                        is_data: name.starts_with("$d"),
+                    });
+                }
                 continue;
             }
             let binding = sym.st_info >> 4;
@@ -234,6 +249,7 @@ impl ElfLoader {
         out_global_sizes: &mut HashMap<u64, u64>,
         out_aliases: &mut Vec<LoaderSymbolInfo>,
         out_low_bit_mode_starts: &mut Vec<u64>,
+        out_mapping_marks: &mut Vec<MappingMark>,
         endian: Endian,
         is_arm: bool,
     ) {
@@ -287,6 +303,20 @@ impl ElfLoader {
                 continue;
             }
             if is_elf_mapping_symbol(&name) {
+                if let Some(shdr) = shdrs.get(sym.st_shndx as usize) {
+                    let (base, value) = if is_relocatable {
+                        let base = section_addresses.get(sym.st_shndx as usize).copied();
+                        let base = base.unwrap_or(0);
+                        (base, base.saturating_add(u64::from(sym.st_value)))
+                    } else {
+                        (u64::from(shdr.sh_addr), u64::from(sym.st_value))
+                    };
+                    out_mapping_marks.push(MappingMark {
+                        section_end: base.saturating_add(u64::from(shdr.sh_size)),
+                        address: value,
+                        is_data: name.starts_with("$d"),
+                    });
+                }
                 if is_arm && sym.st_shndx != SHN_UNDEF && sym.st_shndx != SHN_ABS {
                     let address = if is_relocatable {
                         section_addresses
@@ -431,6 +461,34 @@ impl ElfLoader {
             }
         }
     }
+}
+
+/// One `$a`/`$t`/`$x`/`$d` mapping symbol: what starts at `address`.
+pub(super) struct MappingMark {
+    section_end: u64,
+    address: u64,
+    is_data: bool,
+}
+
+/// The stretches `$d` mapping symbols mark as data, each running to the next
+/// mapping symbol of its section or to the section's end.
+pub(super) fn mapped_data_ranges(mut marks: Vec<MappingMark>) -> Vec<(u64, u64)> {
+    marks.sort_unstable_by_key(|mark| (mark.section_end, mark.address, mark.is_data));
+    let mut ranges = Vec::new();
+    for (index, mark) in marks.iter().enumerate() {
+        if !mark.is_data {
+            continue;
+        }
+        let end = marks[index + 1..]
+            .iter()
+            .find(|next| next.section_end != mark.section_end || next.address > mark.address)
+            .filter(|next| next.section_end == mark.section_end)
+            .map_or(mark.section_end, |next| next.address);
+        if end > mark.address {
+            ranges.push((mark.address, end));
+        }
+    }
+    ranges
 }
 
 /// Where a symbol's code or data actually begins.
@@ -643,4 +701,28 @@ fn is_elf_mapping_symbol(name: &str) -> bool {
             .or_else(|| name.strip_prefix("$t."))
             .or_else(|| name.strip_prefix("$x."))
             .is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MappingMark, mapped_data_ranges};
+
+    #[test]
+    fn data_runs_to_the_next_mapping_symbol_of_its_section() {
+        let mark = |section_end, address, is_data| MappingMark {
+            section_end,
+            address,
+            is_data,
+        };
+        // Two sections, symbols out of order, data closing both of them.
+        let ranges = mapped_data_ranges(vec![
+            mark(0x300, 0x2f8, true),
+            mark(0x200, 0x140, true),
+            mark(0x200, 0x100, false),
+            mark(0x200, 0x1f0, true),
+            mark(0x200, 0x150, false),
+            mark(0x300, 0x200, false),
+        ]);
+        assert_eq!(ranges, [(0x140, 0x150), (0x1f0, 0x200), (0x2f8, 0x300)]);
+    }
 }

@@ -478,7 +478,8 @@ pub(super) fn print_expr_prec_ctx(
                 match base.as_ref() {
                     HirExpr::Var(name)
                         if !ctx.direct_var_has_aggregate_access_mismatch(name, elem_ty)
-                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty) =>
+                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty)
+                            && !ctx.float_access_through_integer_pointee(name, elem_ty) =>
                     {
                         format!("{}[{index}]", print_literal_name(name))
                     }
@@ -661,7 +662,8 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
                 match base.as_ref() {
                     HirExpr::Var(name)
                         if !ctx.direct_var_has_aggregate_access_mismatch(name, elem_ty)
-                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty) =>
+                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty)
+                            && !ctx.float_access_through_integer_pointee(name, elem_ty) =>
                     {
                         format!("{}[{index}]", print_literal_name(name))
                     }
@@ -848,13 +850,15 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
         HirLValue::Index { elem_ty, .. } => Some(elem_ty),
         HirLValue::FieldAccess { .. } => None,
     };
-    let rhs_str = print_converted_value(rhs, stored_ty, ctx);
     let HirLValue::Var(var_name) = lhs else {
-        return rhs_str;
+        return print_converted_value(rhs, stored_ty, ctx);
     };
-    let Some(lhs_ty) = ctx.var_types.get(var_name.as_str()) else {
-        return rhs_str;
+    let Some(lhs_ty) = stored_ty else {
+        return print_converted_value(rhs, stored_ty, ctx);
     };
+    let rhs_str = ctx
+        .bit_preserving_read(rhs, lhs_ty)
+        .unwrap_or_else(|| print_converted_value(rhs, stored_ty, ctx));
     match lhs_ty {
         NirType::Ptr(_) => {
             if !ctx.expr_has_pointer_like_result(rhs) {
@@ -877,7 +881,9 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
 }
 
 pub(super) fn print_return_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
-    let expr_str = print_converted_value(expr, Some(ctx.return_type), ctx);
+    let expr_str = ctx
+        .bit_preserving_read(expr, ctx.return_type)
+        .unwrap_or_else(|| print_converted_value(expr, Some(ctx.return_type), ctx));
     match ctx.return_type {
         NirType::Ptr(_) if !ctx.expr_has_pointer_like_result(expr) => {
             format!("({})({expr_str})", print_type(ctx.return_type))

@@ -16,6 +16,7 @@ use fission_midend_prehir::{
 };
 
 use super::cfg::Term;
+use super::check_view::Places;
 use super::dispatch::{Original, Widths};
 use super::emit::CaseTable;
 use super::view::{HostTerm, View};
@@ -234,13 +235,14 @@ enum Exit {
 pub(super) struct DispatchCheck<'a> {
     pub from: Original<'a>,
     pub view: &'a View,
+    pub places: &'a Places,
     pub root: usize,
     pub at: usize,
 }
 
 impl<'a> DispatchCheck<'a> {
     fn is_folded(&self, (from, to): (usize, usize)) -> bool {
-        !self.from.own.contains_key(&(from, to)) && !self.view.blocks.contains(&to)
+        !self.from.own.contains_key(&(from, to)) && self.places.is_absent(to)
     }
 
     /// The folded blocks, each entered from one block of the dispatch only.
@@ -254,7 +256,7 @@ impl<'a> DispatchCheck<'a> {
                 if !self.is_folded((b, to)) {
                     continue;
                 }
-                if cfg.pred(to) != 1 << b {
+                if *cfg.pred(to) != [b] {
                     return Err(format!("folded block {to} has another way in"));
                 }
                 region.push(to);
@@ -394,7 +396,7 @@ impl<'a> DispatchCheck<'a> {
         else {
             return Err("a switch without a selector or a table".into());
         };
-        if view.cfg.term(at) != Term::Switch(table.targets()) {
+        if view.cfg.term(at) != Term::switch(table.targets()) {
             return Err("the table and the graph name different blocks".into());
         }
         let folded = self.folded()?;

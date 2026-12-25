@@ -6,7 +6,7 @@
 //! a `Ret`). FCS adds only labels, jumps, `If`, `Switch`, `Loop` and `Return`
 //! around them and never re-lowers either.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
@@ -29,10 +29,13 @@ impl CaseTable {
         CaseTable { values, default }
     }
 
-    /// The distinct blocks it leads to.
-    pub fn targets(&self) -> u64 {
+    /// The distinct blocks it leads to, ascending.
+    pub fn targets(&self) -> Vec<usize> {
         let listed = self.values.iter().map(|&(_, block)| block);
-        listed.chain(self.default).fold(0, |set, b| set | 1 << b)
+        let mut targets: Vec<usize> = listed.chain(self.default).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
     }
 }
 
@@ -108,6 +111,8 @@ pub enum EmitError {
     MissingTerm(usize),
     /// A loop has a form its body does not fit. Carries the loop's first block.
     BadForm(usize),
+    /// A sequence of no regions, which starts at no block.
+    EmptySequence,
 }
 
 fn note_target(cfg: &Cfg, e: Edge, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
@@ -141,9 +146,11 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
         Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => arm_targets(cfg, [t, f], out),
         Region::Switch { arms, .. } => arm_targets(cfg, arms, out),
-        Region::Sequence(a, b) => {
-            goto_targets(cfg, a, out)?;
-            goto_targets(cfg, b, out)
+        // Materialization relies on this: it asks a loop for its first block.
+        Region::Sequence(items) if items.is_empty() => Err(EmitError::EmptySequence),
+        Region::Sequence(items) => {
+            let mut items = items.iter();
+            items.try_for_each(|item| goto_targets(cfg, item, out))
         }
         Region::Loop { body, after, .. } => {
             if let After::Goto(to) = after {
@@ -352,20 +359,22 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
         arms: &[Arm],
         out: &mut Vec<Stmt<B, T>>,
     ) -> Result<(), EmitError> {
-        let targets = self.cfg.term(block).targets();
-        let table = match (self.cfg.term(block), &self.tables.cases[block]) {
-            (Term::Switch(set), Some(table)) if set == table.targets() => table,
+        let (targets, table) = match (self.cfg.term(block), &self.tables.cases[block]) {
+            (Term::Switch(to), Some(table)) if *to == *table.targets() => (to, table),
             _ => return Err(EmitError::BadBlock(block)),
         };
         if targets.len() != arms.len() {
             return Err(EmitError::BadBlock(block));
         }
         self.head(block, out);
+        let mut listed: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
+        for &(value, to) in &table.values {
+            listed.entry(to).or_default().push(value);
+        }
         let mut cases = Vec::with_capacity(arms.len());
-        for (arm, target) in arms.iter().zip(targets) {
-            let listed = table.values.iter().filter(|(_, to)| *to == target);
+        for (arm, &target) in arms.iter().zip(targets.iter()) {
             cases.push(Case {
-                values: listed.map(|&(value, _)| value).collect(),
+                values: listed.remove(&target).unwrap_or_default(),
                 is_default: table.default == Some(target),
                 body: self.arm(arm)?,
             });
@@ -384,9 +393,9 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             Region::Return(b) => self.ret(*b, out),
             Region::Conditional { block, t, f } => self.conditional(*block, (t, f), out),
             Region::Switch { block, arms } => self.switch(*block, arms, out),
-            Region::Sequence(a, b) => {
-                self.region(a, out)?;
-                self.region(b, out)
+            Region::Sequence(items) => {
+                let mut items = items.iter();
+                items.try_for_each(|item| self.region(item, out))
             }
             Region::Loop { form, body, after } => self.repeated(*form, (body, *after), out),
         }

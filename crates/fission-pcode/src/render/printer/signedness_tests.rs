@@ -462,3 +462,27 @@ fn a_constant_widened_into_a_signed_type_keeps_its_sign() {
     );
     assert_eq!(print(&high), "(__int128)-1 >> 64");
 }
+
+/// A `float` read through an `int *` names a `float *`, so what the view sees
+/// is a `float`: the signed cast is a conversion of its own and stays.
+/// `(uint)((float *)(x))[0]` of a negative element is not the converted bits.
+#[test]
+fn a_signed_cast_of_a_float_read_through_an_integer_pointer_stays_under_an_unsigned_view() {
+    let mut function = function();
+    function
+        .params
+        .iter_mut()
+        .find(|binding| binding.name == "x")
+        .expect("a parameter of the test function")
+        .ty = NirType::Ptr(Box::new(int(32, true)));
+    let ctx = PrintCtx::build_with_profile(&function, PrintProfile::Hir);
+    let element = HirExpr::Index {
+        base: Box::new(var("x")),
+        index: Box::new(num(1)),
+        elem_ty: NirType::Float { bits: 32 },
+    };
+    assert_eq!(
+        print_expr_with_ctx(&shr(cast(int(32, true), element), num(4)), &ctx),
+        "(uint)(int)((float *)(x))[1] >> 4"
+    );
+}

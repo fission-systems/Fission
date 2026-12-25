@@ -21,11 +21,14 @@ mod init;
 mod join_web;
 mod materialize;
 mod memory;
+mod split_joins;
 mod ssa_checked;
+mod ssa_composed_reads;
 mod ssa_dead_pieces;
 mod ssa_emission;
 mod ssa_input_pieces;
 mod ssa_lane_webs;
+mod ssa_observed_bytes;
 #[cfg(test)]
 mod ssa_test_support;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
@@ -960,6 +963,7 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_checked_ssa_emission(scalar_ssa_checked);
+        self.plan_composed_reads(scalar_ssa_checked);
         if self.join_web.seed.is_none()
             && !self.join_web.repair_disabled
             && self.join_web_may_apply()
@@ -1000,6 +1004,7 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
+        self.finish_composed_reads(&mut body);
         if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);
         }

@@ -1203,16 +1203,16 @@ LdMemAIS4C9h: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 1; ] { export *[ram]:2 LdAd
 LdMemAIS4C9b0: LdAddrAIS4C9	is LdAddrAIS4C9 [ shift = 0; ] { export *[ram]:1 LdAddrAIS4C9; }
 
 # Class-9 Load Memory: Rx++#s4:circ(Mu) -- 'cond=1' context must be set by conditional instructions!
-LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"		is cond=0 & rx5 & rx5_ & mu & s0508 
+LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"		is cond=0 & rx5 & rx5_ & mu & csmu & s0508 
 		[ inc = s0508 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:1, mu, csmu);
 	export rx5; 
  <<COMMIT>>
   	rx5 = tmp;
 }
-LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"		is cond=1 & rx5 & rx5_ & mu & s0508 
+LdAddrAIS4CircMuC9: "("^rx5^"++#"^inc^":circ("^mu^"))"		is cond=1 & rx5 & rx5_ & mu & csmu & s0508 
 		[ inc = s0508 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:1, mu, csmu);
 	export rx5; 
  <<COMMIT_COND>>
 	if (ConditionReg == 0) goto <nocommit>;
@@ -1224,27 +1224,39 @@ LdMemAIS4CircMuC9w: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 2; ] { ex
 LdMemAIS4CircMuC9h: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 1; ] { export *[ram]:2 LdAddrAIS4CircMuC9; }
 LdMemAIS4CircMuC9b0: LdAddrAIS4CircMuC9	is LdAddrAIS4CircMuC9 [ shift = 0; ] { export *[ram]:1 LdAddrAIS4CircMuC9; }
 
+# Fission: log2 of the access size, which scales the I of `++I:circ(Mu)`.
+CircIScale: is shift=0 { export 0:4; }
+CircIScale: is shift=1 { export 1:4; }
+CircIScale: is shift=2 { export 2:4; }
+CircIScale: is shift=3 { export 3:4; }
+
 # Class-9 Load Memory: Rx++I:circ(Mu) -- 'cond=1' context must be set by conditional instructions! 
-LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"		is cond=0 & rx5 & rx5_ & mu {
-	local i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"		is cond=0 & rx5 & rx5_ & mu & csmu & CircIScale {
+	# Fission: I is Mu[31:28]:Mu[23:17], signed, scaled by the access size (V68 PRM,
+	# circular addressing with an I register)
+	local i:4 = (mu s>> 21) & 0xffffff80;
+	i = (i | zext(mu[17,7])) << CircIScale;
+	tmp:4 = circularAdd(rx5, i, mu, csmu);
 	export rx5; 
  <<COMMIT>>
   	rx5 = tmp;
 }
-LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"		is cond=1 & rx5 & rx5_ & mu {
-	local i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+LdAddrAIICircMuC9: "("^rx5^"++I:circ("^mu^"))"		is cond=1 & rx5 & rx5_ & mu & csmu & CircIScale {
+	# Fission: I is Mu[31:28]:Mu[23:17], signed, scaled by the access size (V68 PRM,
+	# circular addressing with an I register)
+	local i:4 = (mu s>> 21) & 0xffffff80;
+	i = (i | zext(mu[17,7])) << CircIScale;
+	tmp:4 = circularAdd(rx5, i, mu, csmu);
 	export rx5;
  <<COMMIT_COND>>
 	if (ConditionReg == 0) goto <nocommit>;
 	rx5 = tmp;
   <nocommit>
 }
-LdMemAIICircMuC9d: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:8 LdAddrAIICircMuC9; }
-LdMemAIICircMuC9w: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:4 LdAddrAIICircMuC9; }
-LdMemAIICircMuC9h: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:2 LdAddrAIICircMuC9; }
-LdMemAIICircMuC9b: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 { export *[ram]:1 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9d: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 3; ] { export *[ram]:8 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9w: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 2; ] { export *[ram]:4 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9h: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 1; ] { export *[ram]:2 LdAddrAIICircMuC9; }
+LdMemAIICircMuC9b: LdAddrAIICircMuC9	is LdAddrAIICircMuC9 [ shift = 0; ] { export *[ram]:1 LdAddrAIICircMuC9; }
  
 # Class-9 Load Memory: Rx++Mu and Rx++Mu:brev - op25 selects mode -- 'cond=1' context must be set by conditional instructions!
 LdAddrAIMuC9: "("^rx5^"++"^mu^")"		is cond=0 & op25=0 & rx5 & rx5_ & mu {
@@ -1397,17 +1409,17 @@ StMemAIS4C10h: StAddrAIS4C10	is StAddrAIS4C10 [ shift = 1; ] { export *[ram]:2 S
 StMemAIS4C10b: StAddrAIS4C10	is StAddrAIS4C10 [ shift = 0; ] { export *[ram]:1 StAddrAIS4C10; }
 
 # Class-10 Store Memory: Rx++#s4:circ(Mu) -- 'cond=1' context must be set by conditional instructions!
-StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & i1=0 & s0306 
+StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & csmu & i1=0 & s0306 
 		[ inc = s0306 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:1, mu, csmu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT>>
   	rx5 = tmp; 
 }
-StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & i1=0 & s0306 
+StAddrAIS4CircMuC10: "("^rx5^"++#"^inc^":circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & csmu & i1=0 & s0306 
 		[ inc = s0306 << shift; ] {
-	tmp:4 = circularAdd(rx5, inc:1, mu);
+	tmp:4 = circularAdd(rx5, inc:1, mu, csmu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT_COND>>
@@ -1421,17 +1433,23 @@ StMemAIS4CircMuC10h: StAddrAIS4CircMuC10	is StAddrAIS4CircMuC10 [ shift = 1; ] {
 StMemAIS4CircMuC10b: StAddrAIS4CircMuC10	is StAddrAIS4CircMuC10 [ shift = 0; ] { export *[ram]:1 StAddrAIS4CircMuC10; }
 
 # Class-10 Store Memory: Rx++I:circ(Mu) -- 'cond=1' context must be set by conditional instructions!
-StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & i1=1 {
-	local i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=0 & op2527=4 & rx5 & rx5_ & mu & csmu & i1=1 & CircIScale {
+	# Fission: I is Mu[31:28]:Mu[23:17], signed, scaled by the access size (V68 PRM,
+	# circular addressing with an I register)
+	local i:4 = (mu s>> 21) & 0xffffff80;
+	i = (i | zext(mu[17,7])) << CircIScale;
+	tmp:4 = circularAdd(rx5, i, mu, csmu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT>>
   	rx5 = tmp; 
 }
-StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & i1=1 {
-	local i = (mu[28,4] << 7) | mu[17,7]; # Isolate I value from specified M0/M1 reg
-	tmp:4 = circularAdd(rx5, i, mu);
+StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5_ & mu & csmu & i1=1 & CircIScale {
+	# Fission: I is Mu[31:28]:Mu[23:17], signed, scaled by the access size (V68 PRM,
+	# circular addressing with an I register)
+	local i:4 = (mu s>> 21) & 0xffffff80;
+	i = (i | zext(mu[17,7])) << CircIScale;
+	tmp:4 = circularAdd(rx5, i, mu, csmu);
 	ptr:4 = rx5;
 	export ptr;
  <<COMMIT_COND>>
@@ -1439,10 +1457,10 @@ StAddrAIICircMuC10: "("^rx5^"++I:circ("^mu^"))"	is cond=1 & op2527=4 & rx5 & rx5
 	rx5 = tmp;
   <nocommit>
 }
-StMemAIICircMuC10d: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:8 StAddrAIICircMuC10; }
-StMemAIICircMuC10w: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:4 StAddrAIICircMuC10; }
-StMemAIICircMuC10h: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:2 StAddrAIICircMuC10; }
-StMemAIICircMuC10b: StAddrAIICircMuC10	is StAddrAIICircMuC10 { export *[ram]:1 StAddrAIICircMuC10; }
+StMemAIICircMuC10d: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 3; ] { export *[ram]:8 StAddrAIICircMuC10; }
+StMemAIICircMuC10w: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 2; ] { export *[ram]:4 StAddrAIICircMuC10; }
+StMemAIICircMuC10h: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 1; ] { export *[ram]:2 StAddrAIICircMuC10; }
+StMemAIICircMuC10b: StAddrAIICircMuC10	is StAddrAIICircMuC10 [ shift = 0; ] { export *[ram]:1 StAddrAIICircMuC10; }
 
 # Class-10 Store Memory: Rx++Mu and Rx++Mu:brev - op25 selects mode -- 'cond=1' context must be set by conditional instructions!
 StAddrAIMuC10: "("^rx5^"++"^mu^")"	is cond=0 & op2527=6 & rx5 & rx5_ & mu {
@@ -5575,8 +5593,12 @@ DRTaken12: ":nt"	is op11=1 & op12=0 { }
 #    1  1  0  0  0  0  0  1  1  1  -  s  s  s  s  s  P  P  -  t  t  t  t  t  1  1  -  d  d  d  d  d  
 
 define pcodeop decbin;
-:decbin Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2227=0x7 & op0607=3 & Rdd5 & rss5 & rtt5 & $(END_PACKET) {
+define pcodeop decbinPredicate;
+:decbin Rdd5,rss5,rtt5 EndPacket	is iclass=12 & op2227=0x7 & op0607=3 & Rdd5 & rss5 & rtt5 & P0dest & $(END_PACKET) {
 	Rdd5 = decbin(rss5, rtt5);
+	# Fission: P0 is the decoded bit (V68 PRM, decbin); predicate writes are ANDed
+	local bit:1 = decbinPredicate(rss5, rtt5);
+	P0dest = P0dest & bit;
 	build EndPacket;
 }
 
