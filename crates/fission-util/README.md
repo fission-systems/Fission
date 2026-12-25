@@ -16,6 +16,7 @@ what each module replaces and why.
 | `dirs` | `dirs` | `home_dir`, `cache_dir`, `config_dir`, `data_dir` (XDG on Unix, `~/Library` on macOS, known folders on Windows) |
 | `tempdir` | `tempfile` | `tempdir()`, `tempdir_in()`, a `TempDir` removed on drop, `private_temp_dir(name)`, `sweep_stale` |
 | `hex` | (none) | `to_hex(bytes)` (lowercase) |
+| `process_tree` | (none) | `ProcessTree::spawn`, `kill` (the child and everything it started) |
 | `job` | (none, Windows only) | `Job::contain(&Child)`, `Job::terminate()` (kill-on-close Job Object for process trees) |
 
 ## Who uses it

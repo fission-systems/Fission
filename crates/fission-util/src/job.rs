@@ -10,26 +10,43 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject,
 };
 
-/// Anonymous Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Anonymous Windows Job Object.
 ///
 /// Every process the assigned child creates joins the job (no breakaway is
-/// granted), so [`Job::terminate`] — or closing the last handle on drop — ends
-/// the whole tree.
+/// granted), so [`Job::terminate`] ends the whole tree. For a job from
+/// [`Job::contain`], closing the last handle on drop does too.
 ///
 /// Assignment happens after `spawn`, because `std::process::Command` cannot
 /// assign a child at creation time. A grandchild started before
 /// `AssignProcessToJobObject` can therefore escape the job.
 pub struct Job(HANDLE);
 
+// SAFETY: a job handle belongs to the process, not to a thread, and `Job` is
+// its only owner.
+unsafe impl Send for Job {}
+
 impl Job {
-    /// Create an anonymous kill-on-close job and assign `child` to it.
-    pub fn contain(child: &Child) -> io::Result<Self> {
+    fn new() -> io::Result<Self> {
         // SAFETY: null attributes/name create an anonymous job.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let job = Self(handle);
+        Ok(Self(handle))
+    }
+
+    /// Create an anonymous job and assign `child` to it. Only
+    /// [`Job::terminate`] ends it: when this process goes away, the child
+    /// lives on.
+    pub fn track(child: &Child) -> io::Result<Self> {
+        let job = Self::new()?;
+        job.assign(child)?;
+        Ok(job)
+    }
+
+    /// Create an anonymous kill-on-close job and assign `child` to it.
+    pub fn contain(child: &Child) -> io::Result<Self> {
+        let job = Self::new()?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: `info` is a valid JOBOBJECT_EXTENDED_LIMIT_INFORMATION
@@ -45,12 +62,17 @@ impl Job {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
+        job.assign(child)?;
+        Ok(job)
+    }
+
+    fn assign(&self, child: &Child) -> io::Result<()> {
         // SAFETY: both handles are valid and owned for this call.
-        let ok = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
+        let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(job)
+        Ok(())
     }
 
     /// Terminate every process currently in the job with exit code `1`.
@@ -64,7 +86,7 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // SAFETY: closing the handle we created; KILL_ON_JOB_CLOSE
+        // SAFETY: closing the handle we created; with KILL_ON_JOB_CLOSE this
         // ends any process still in the job.
         unsafe {
             CloseHandle(self.0);

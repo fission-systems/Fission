@@ -211,7 +211,7 @@ impl LinuxDebugger {
         Ok(DebugEvent::Exception {
             code: signal as u32,
             address: registers.pc,
-            first_chance: true,
+            first_chance: Some(true),
         })
     }
 
