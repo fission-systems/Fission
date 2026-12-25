@@ -10,7 +10,7 @@ use super::ranges::is_in_executable_ranges;
 use super::targets::{normalize_target, same_section};
 use super::thumb::{decode_context_for_address, image_decode_context};
 
-fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+pub(super) fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     if intervals.is_empty() {
         return intervals;
     }

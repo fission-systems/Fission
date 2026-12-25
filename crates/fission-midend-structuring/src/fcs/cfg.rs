@@ -68,7 +68,7 @@ pub enum Decline {
 }
 
 /// An admitted acyclic CFG with entry block 0.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cfg {
     terms: Vec<Term>,
     succ: Vec<u64>,

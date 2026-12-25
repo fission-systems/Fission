@@ -341,6 +341,10 @@ pub fn apply_type_inference_pass(func: &mut PreHirFunction) -> bool {
 mod tests {
     use crate::prelude::*;
 
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
     fn make_assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
             origin: Default::default(),
@@ -1001,6 +1005,116 @@ mod tests {
 
         assert!(super::apply_type_inference_pass(&mut func));
         assert_eq!(func.params[0].ty, ptr_ty);
+    }
+
+    #[test]
+    fn sign_extended_int_parameter_index_stays_an_integer() {
+        // byte = *(base + (long)param_1), base an integer-typed local and
+        // param_1 an `int`: the index of `movsxd`. It is what an
+        // `*(base + (long)(int)param_1)` becomes once the `(int)` is dropped as
+        // redundant, and it must type param_1 the same way: an `int`. Turning it
+        // into a 64-bit pointer would make every existing use read the whole
+        // register instead of the 32-bit argument.
+        let i32_ty = int_ty(32, true);
+        let i64_ty = int_ty(64, true);
+        let body = vec![make_assign(
+            "byte",
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("base".into())),
+                    rhs: Box::new(PreHirExpr::Cast {
+                        ty: i64_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var("param_1".into())),
+                    }),
+                    ty: i64_ty.clone(),
+                }),
+                ty: int_ty(8, false),
+            },
+        )];
+        let mut func = make_func(
+            vec![
+                make_typed_binding("base", i64_ty, NirBindingOrigin::Temp),
+                make_binding("byte"),
+            ],
+            body,
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+        func.params = vec![make_param("param_1", i32_ty.clone())];
+
+        super::apply_type_inference_pass(&mut func);
+
+        assert_eq!(func.params[0].ty, i32_ty);
+    }
+
+    /// The type `param_1`, declared `param_ty`, has after type inference over
+    /// `byte = *(base + (cast_ty)param_1)` with `base` a word-sized integer.
+    fn param_type_after_casted_load(
+        is_64bit: bool,
+        param_ty: NirType,
+        cast_ty: NirType,
+    ) -> NirType {
+        let word_ty = int_ty(if is_64bit { 64 } else { 32 }, false);
+        let body = vec![make_assign(
+            "byte",
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("base".into())),
+                    rhs: Box::new(PreHirExpr::Cast {
+                        ty: cast_ty,
+                        expr: Box::new(PreHirExpr::Var("param_1".into())),
+                    }),
+                    ty: word_ty.clone(),
+                }),
+                ty: int_ty(8, false),
+            },
+        )];
+        let mut func = make_func(
+            vec![
+                make_typed_binding("base", word_ty, NirBindingOrigin::Temp),
+                make_binding("byte"),
+            ],
+            body,
+            NirType::Unknown,
+        );
+        func.is_64bit = is_64bit;
+        func.params = vec![make_param("param_1", param_ty)];
+        super::apply_type_inference_pass(&mut func);
+        func.params.remove(0).ty
+    }
+
+    #[test]
+    fn extended_index_is_judged_by_the_pointer_width_of_the_target() {
+        let ptr_ty = NirType::Ptr(Box::new(int_ty(8, false)));
+        // Narrower than a pointer: every widening cast yields an index.
+        for (is_64bit, param_bits, word_bits) in [(true, 32, 64), (true, 16, 64), (false, 16, 32)] {
+            for signed in [true, false] {
+                let param_ty = int_ty(param_bits, signed);
+                assert_eq!(
+                    param_type_after_casted_load(
+                        is_64bit,
+                        param_ty.clone(),
+                        int_ty(word_bits, signed)
+                    ),
+                    param_ty,
+                    "64-bit target: {is_64bit}"
+                );
+            }
+        }
+        // As wide as a pointer: a change of sign hides no address.
+        for (is_64bit, word_bits) in [(true, 64), (false, 32)] {
+            assert_eq!(
+                param_type_after_casted_load(
+                    is_64bit,
+                    int_ty(word_bits, false),
+                    int_ty(word_bits, true)
+                ),
+                ptr_ty,
+                "64-bit target: {is_64bit}"
+            );
+        }
     }
 
     #[test]

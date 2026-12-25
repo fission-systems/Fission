@@ -659,6 +659,8 @@ mod tests {
             "function_ambiguous",
             "address_unmapped",
             "quality_budget_exceeded",
+            "provider_unavailable",
+            "provider_failed",
             "unclassified",
         ];
         for code in named {

@@ -21,6 +21,8 @@ test = false
 doc = false
 
 [dependencies]
+# Feature unification only (ADR 0042).
+fission-workspace-hack = { path = "../fission-workspace-hack" }
 fission-plugin-protocol.workspace = true
 fission-util = { path = "../fission-util" }
 serde = { version = "1.0", features = ["derive"] }

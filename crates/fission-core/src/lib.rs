@@ -7,6 +7,9 @@
 #![allow(clippy::manual_pattern_char_comparison)]
 #![allow(clippy::ptr_arg)]
 
+// Feature unification only (ADR 0042).
+use fission_workspace_hack as _;
+
 pub mod architecture;
 pub mod cancellation;
 pub mod common;
