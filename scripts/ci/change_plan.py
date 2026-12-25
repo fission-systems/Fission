@@ -165,6 +165,8 @@ SENTRY = tuple(sorted(SHARED)) + (
 )
 
 
+# Checks only the lint job runs, outside the paths that select it.
+LINT_CHECKS = ("scripts/check/feature_unification.py",)
 DOC_CHECKS = (
     "docs/", "scripts/ci/check_docs.py", "scripts/ci/check_contract_schemas.py",
     "scripts/ci/doc-check-requirements.txt", "crates/fission-cli/", ".github/workflows/ci.yml",
@@ -315,6 +317,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "docs_match": any(path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths),
         "replay_match": any(path.startswith(REPLAY_CHECKS) for path in built),
         "sleigh_series_match": any(path.startswith(SLEIGH_SERIES) for path in paths),
+        "lint_match": any(path in LINT_CHECKS for path in paths),
         "rust": rust,
         "built_rust": built_rust,
         "test_lane_match": any(path.startswith(TEST_LANE) or is_xtask_input(path) for path in paths),

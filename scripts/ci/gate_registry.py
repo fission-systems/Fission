@@ -33,7 +33,7 @@ GATES = (
     Gate("run_replay_checks", (("dispatch",), ("replay_match",)), ("replay-checks",)),
     Gate("run_sleigh_series", (("dispatch",), ("sleigh_series_match",)), ("sleigh-series",)),
     Gate("run_security", (("rust",), ("security",), ("dependency_change",), ("dispatch",)), ("security-check",)),
-    Gate("run_lint", (("rust",), ("push",)), ("lint-format", "lint-windows")),
+    Gate("run_lint", (("rust",), ("push",), ("lint_match",)), ("lint-format", "lint-windows")),
     Gate("run_advisories", (("dispatch",), ("dependency_change",)), parent="run_security"),
     Gate("run_pass_gate", (("non_docs",),), ("pass-gate-lint",)),
     Gate("run_script_checks", (("workflows",), ("scripts",), ("security",), ("dispatch",)), ("script-checks",)),
