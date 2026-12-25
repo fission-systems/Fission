@@ -2098,13 +2098,13 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
 </tr>
 <tr>
 <td><code>Timeline</code>, <code>rr::RRDebugger</code>, <code>enumerate_processes</code></td>
-<td><code>fission-dynamic</code></td>
+<td><code>fission-dynamic</code>, <code>fission-debug-native</code></td>
 <td>dead from the CLI</td>
 <td>keep: rr is untested against a real <code>rr</code>; revisit with a test, not delete, because they are platform backends</td>
 </tr>
 <tr>
 <td>Windows forensics, process dump, anti-debug</td>
-<td><code>fission-dynamic</code></td>
+<td><code>fission-debug-native</code></td>
 <td>internal (<code>windows_native_debugger</code>, tests)</td>
 <td>keep internal: the live debugger ships, these helpers are not wired to a command</td>
 </tr>
@@ -2431,7 +2431,7 @@ READMEs, <code>docs/CLI.md</code>, <code>docs/EVALUATION.md</code>, <code>docs/C
 parses against the real command tree, flags included).</p>
 <p>Still open: <code>docs/roadmap/1.0-criteria.md</code> describes <code>script</code> as
 "read-only", and the <code>debug</code> help says macOS native process control is not
-implemented while <code>fission-dynamic/src/debug/platform/macos</code> exists. Both
+implemented while <code>fission-debug-native/src/macos</code> exists. Both
 need a decision on what is promised, not a wording fix.</p>
 
 

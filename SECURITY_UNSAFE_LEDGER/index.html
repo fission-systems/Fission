@@ -1927,7 +1927,7 @@ tier table and gap count were re-measured on 2026-12-15 with the compiler
 </tr>
 <tr>
 <td><strong>Tier 2 (Live Process)</strong></td>
-<td><code>crates/fission-dynamic/src/debug/platform/{macos/mach.rs, windows/**, linux/debugger.rs}</code></td>
+<td><code>crates/fission-debug-native/src/{macos/mach.rs, windows/**, linux/debugger.rs}</code></td>
 <td>Active debugging sessions</td>
 <td>Native OS debugging APIs (<code>mach</code>, Win32 debug/memory APIs, <code>ptrace</code>). 104 sites counted: 100 under <code>windows/</code>, 4 in <code>linux/debugger.rs</code>; <code>macos/mach.rs</code> is not counted (section 1.1)</td>
 </tr>
@@ -1939,7 +1939,7 @@ tier table and gap count were re-measured on 2026-12-15 with the compiler
 </tr>
 <tr>
 <td><strong>Compiler-forbidden</strong></td>
-<td>29 crates (counted 2026-12-21 over <code>crates/*/src/{lib,main}.rs</code>), including <code>fission-pcode</code>, <code>fission-midend-{core,prehir,normalize,structuring,ssa}</code>, <code>fission-loader</code>, <code>fission-sleigh</code>, <code>fission-solver</code>, <code>fission-dir</code>, <code>fission-analysis-db</code></td>
+<td>29 crates (counted 2026-12-21 over <code>crates/*/src/{lib,main}.rs</code>), including <code>fission-pcode</code>, <code>fission-midend-{core,prehir,normalize,structuring,ssa}</code>, <code>fission-loader</code>, <code>fission-sleigh</code>, <code>fission-solver</code>, <code>fission-dir</code>, <code>fission-analysis-db</code>; <code>fission-dynamic</code> since ADR 0041</td>
 <td>The decompiler, lifter, verifier and loader paths</td>
 <td><code>#![forbid(unsafe_code)]</code> (<code>cfg_attr(not(test), ...)</code> in <code>fission-emulator</code>, <code>fission-sleigh</code>, <code>fission-core</code>, <code>fission-midend-normalize</code>), so a new <code>unsafe</code> there fails to compile. <code>fission-pcode</code> and <code>fission-midend-*</code> appeared in this table's Tier 3 until 2026-12-15; they hold no <code>unsafe</code>.</td>
 </tr>
@@ -1960,13 +1960,16 @@ external worker; 59 <code>unsafe</code> lines in <code>src/</code>) was removed 
 which talks to Fission only through the CLI JSON contract, so Fission holds no
 plugin FFI. The 237 baseline above predates both removals.</p>
 <h3 id="11-how-the-161-were-counted-2026-12-15">1.1 How the 161 were counted (2026-12-15)<a class="headerlink" href="#11-how-the-161-were-counted-2026-12-15" title="Permanent link">&para;</a></h3>
+<p>The Tier 2 sites moved from <code>fission-dynamic</code> to <code>fission-debug-native</code> on
+2026-12-25 (ADR 0041). The figures are the 2026-12-15 ones under the new crate
+name; they were not measured again.</p>
 <p>Counts are compiler diagnostics, not text matches: a text search finds <code>unsafe</code>
 inside string literals (<code>fission-pcode</code>'s Rust renderer emits <code>unsafe extern</code>
 text) and in comments, and over-counts. Production code only (<code>--lib --bins</code>, so
 <code>tests/</code>, <code>#[cfg(test)]</code> and examples are out), one site per source location,
 union of two targets:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>cargo<span class="w"> </span>clippy<span class="w"> </span>--workspace<span class="w"> </span>--lib<span class="w"> </span>--bins<span class="w"> </span>--keep-going<span class="w"> </span>--message-format<span class="o">=</span>json<span class="w"> </span>--<span class="w"> </span>-W<span class="w"> </span>unsafe_code
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>cargo<span class="w"> </span>clippy<span class="w"> </span>--workspace<span class="w"> </span>--lib<span class="w"> </span>--bins<span class="w"> </span>--features<span class="w"> </span>fission-dynamic/windows_native_debugger<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>cargo<span class="w"> </span>clippy<span class="w"> </span>--workspace<span class="w"> </span>--lib<span class="w"> </span>--bins<span class="w"> </span>--features<span class="w"> </span>fission-debug-native/windows_native_debugger<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--target<span class="w"> </span>x86_64-pc-windows-gnu<span class="w"> </span>--keep-going<span class="w"> </span>--message-format<span class="o">=</span>json<span class="w"> </span>--<span class="w"> </span>-W<span class="w"> </span>unsafe_code
 </span></code></pre></div>
 <table>
@@ -1979,7 +1982,7 @@ union of two targets:</p>
 </thead>
 <tbody>
 <tr>
-<td><code>fission-dynamic</code></td>
+<td><code>fission-debug-native</code></td>
 <td>104</td>
 <td>100</td>
 </tr>
@@ -2018,7 +2021,7 @@ union of two targets:</p>
 <p>What this does not measure:</p>
 <ul>
 <li><strong>macOS.</strong> Code under <code>cfg(target_os = "macos")</code> is not compiled by either
-  target, so <code>fission-dynamic/src/debug/platform/macos/mach.rs</code> and the
+  target, so <code>fission-debug-native/src/macos/mach.rs</code> and the
   <code>proc_pidinfo</code> call in <code>process_identity.rs</code> are in no figure. The real total
   is higher by an unmeasured amount.</li>
 <li><code>unsafe_code</code> may not count a bare <code>unsafe extern "C" { ... }</code> block (an
@@ -2035,7 +2038,7 @@ without an adjacent <code>// SAFETY:</code> comment. As of 2026-12-15 it reports
 <code>x86_64-pc-windows-gnu</code>. Before the comments were written the count was 103 in
 production code (<code>fission-util</code>, <code>fission-cli</code>, <code>fission-wasm</code>: 8; the
 Windows debugger, memory, PE, module, PEB/TEB, anti-debug, SEH, import and
-memory-map code and the Linux ptrace code in <code>fission-dynamic</code>: 95) and 52 more
+memory-map code and the Linux ptrace code, then in <code>fission-dynamic</code>: 95) and 52 more
 in tests, examples and <code>cfg(test)</code> modules (<code>GlobalAlloc</code> counters, env-var and
 file-descriptor tests, signal tests).</p>
 <p>Limits: the lint does not cover <code>unsafe fn</code> (for example <code>fission-wasm</code>'s
@@ -2045,7 +2048,7 @@ Windows-target command by hand. macOS-only code is not measured.</p>
 <h2 id="2-verification-tooling-scope">2. Verification Tooling Scope<a class="headerlink" href="#2-verification-tooling-scope" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Miri</strong>: can run the emulator's pure-Rust paths; the remaining unsafe
-  surface is the dynamic crate's OS FFI, which Miri cannot run.</li>
+  surface is <code>fission-debug-native</code>'s OS FFI, which Miri cannot run.</li>
 </ul>
 <h2 id="3-mandatory-safety-review-checklist-for-new-unsafe-code">3. Mandatory Safety-Review Checklist for New <code>unsafe</code> Code<a class="headerlink" href="#3-mandatory-safety-review-checklist-for-new-unsafe-code" title="Permanent link">&para;</a></h2>
 <ol>

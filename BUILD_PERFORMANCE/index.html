@@ -2058,8 +2058,9 @@ links. That is the part this change shrinks.</p>
 <li>run by name in CI or docs (<code>--test</code>): <code>native_differential</code>,
   fission-cli's <code>compatibility</code> (formerly <code>debug_session_cli</code>), <code>differential</code>
   (fission-solver, formerly <code>differential_z3</code>), <code>corpus_dev_sweep</code>, and
-  fission-dynamic's <code>compatibility</code> (formerly <code>linux_debug_launch</code>,
-  <code>macos_live</code> and <code>windows_live</code>, one module per host);</li>
+  fission-debug-native's <code>compatibility</code> (in fission-dynamic until ADR 0041;
+  formerly <code>linux_debug_launch</code>, <code>macos_live</code> and <code>windows_live</code>, one module
+  per host);</li>
 <li>installs a global allocator or a panic hook, which would apply to every
   test in the binary: fission-dynamic's <code>invariants</code> (formerly
   <code>forensic_provenance_memory</code>), the loader's three

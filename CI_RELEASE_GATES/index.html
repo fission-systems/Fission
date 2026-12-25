@@ -2590,8 +2590,9 @@ dispatches and nightly Heavy also check advisories. The security lane checks
 bans, licenses and sources on Rust or security metadata changes. Every push to
 main runs workspace fmt and clippy.</p>
 <p><code>Lint (Windows)</code> runs the same clippy line on <code>windows-latest</code> for the packages
-with <code>#[cfg(windows)]</code> sources (<code>fission-dynamic</code>, <code>fission-cli</code>, <code>fission-util</code>,
-<code>fission-core</code>, <code>fission-decompiler</code>) whenever the lint lane runs: the Linux job
+with <code>#[cfg(windows)]</code> sources (<code>fission-debug-native</code>, <code>fission-cli</code>,
+<code>fission-util</code>, <code>fission-core</code>, <code>fission-decompiler</code>; also <code>fission-dynamic</code>,
+whose non-Unix branches only a Windows build compiles) whenever the lint lane runs: the Linux job
 does not compile that code, so a missing <code>// SAFETY:</code> comment or a warning in the
 Win32 debugger was invisible to it. Add a package here when it gains a
 <code>cfg(windows)</code> source file.</p>
