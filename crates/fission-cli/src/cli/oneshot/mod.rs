@@ -1758,7 +1758,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting Emulator Execution Loop at PC=0x{:X}", emu.pc);
 
     let mut symbolic_report = None;
-    if args.sym_explore {
+    let run_outcome = if args.sym_explore {
         let mut sym_runner =
             fission_sym::SymbolicExecutor::new(emu).with_max_steps(args.sym_max_steps);
         if let Some(target) = args.find {
@@ -1767,9 +1767,10 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 args.avoid.clone(),
             )));
         }
-        sym_runner.explore()?;
+        let outcome = sym_runner.explore().map(|_| ());
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
+        outcome
     } else {
         let outcome = emu.run().map(|_| ());
         // A run that failed still observed something; the trace says it is
@@ -1783,8 +1784,22 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
             let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
             evidence::write_indirect_trace(&emu, path, inputs, error.as_deref())?;
         }
-        outcome?;
+        outcome
+    };
+
+    // Always write `--dump-trace`, even when execution faulted (#2954): a
+    // trace up to the fault is what the flag is asked for.
+    if let Some(trace_path) = &args.dump_trace {
+        evidence::write_execution_trace(trace_path, &emu.trace.entries)?;
+        if run_outcome.is_err() {
+            eprintln!(
+                "wrote partial execution trace ({} entries) to {}",
+                emu.trace.entries.len(),
+                trace_path.display()
+            );
+        }
     }
+    run_outcome?;
 
     // How the run ended. A seek restores the machine to an earlier step,
     // exit and halt state and the guest's output included, but the report's
@@ -1813,20 +1828,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
             .save_to_disk(path)
             .with_context(|| format!("write snapshot to {}", path.display()))?;
         tracing::info!("Wrote snapshot to {}", path.display());
-    }
-
-    if let Some(trace_path) = args.dump_trace {
-        tracing::info!("Dumping execution trace to {}", trace_path.display());
-        let f = std::fs::File::create(&trace_path)
-            .with_context(|| format!("Failed to create trace file {}", trace_path.display()))?;
-        let mut writer = std::io::BufWriter::new(f);
-        // Writing each entry as a separate JSON object per line (JSONL) is better for large traces,
-        // but for simplicity, we serialize the array if it's small enough, or serialize entry by entry.
-        for entry in &emu.trace.entries {
-            serde_json::to_writer(&mut writer, entry)?;
-            use std::io::Write;
-            writer.write_all(b"\n")?;
-        }
     }
 
     // Metrics JSON + optional quality budget (opcodes + HLE misses + unknown syscalls).
