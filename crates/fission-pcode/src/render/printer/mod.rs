@@ -9,6 +9,9 @@ mod ctx_expr;
 mod ctx_stmt;
 mod ops;
 mod plain;
+mod signedness;
+#[cfg(test)]
+mod signedness_tests;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -25,6 +28,7 @@ use fission_midend_core::ir::sanitize_c_identifier;
 use fission_signatures::is_known_variadic_runtime_symbol;
 use ops::*;
 use plain::*;
+use signedness::*;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use types::*;
@@ -43,6 +47,72 @@ pub use types::{
     OUTPUT_TYPE_DECLARATIONS, OutputTypeDeclaration, aggregate_type_name, is_aggregate_type_name,
     output_type_declaration_line,
 };
+
+impl PrintedTypes for PrintCtx<'_> {
+    fn var(&self, name: &str) -> CType {
+        let Some(ty) = self.var_types.get(name).copied() else {
+            return CType::Unknown;
+        };
+        if self.pointer_decl_names.contains(name) {
+            return CType::Other;
+        }
+        // A surface type can spell the other signedness than the recovered
+        // one, and C reads the spelling.
+        let NirType::Int { bits, signed } = ty else {
+            return type_of(ty);
+        };
+        let signed = match self.decl_type_text.get(name).map(String::as_str) {
+            Some("char" | "signed char" | "short" | "int" | "long" | "long long" | "ssize_t") => {
+                true
+            }
+            Some(
+                "size_t" | "uint8_t" | "uint16_t" | "uint32_t" | "uint64_t" | "uintptr_t" | "uchar"
+                | "ushort" | "uint",
+            ) => false,
+            Some(text) if text.starts_with("unsigned ") => false,
+            _ => *signed,
+        };
+        type_of(&NirType::Int {
+            bits: *bits,
+            signed,
+        })
+    }
+
+    fn load(&self, ptr: &HirExpr, ty: &NirType) -> CType {
+        if self.address_access_name(ptr, ty).is_some() {
+            return CType::Unknown;
+        }
+        // `*p` reads at the type `p` is declared to point to.
+        if self.simple_deref_target_matches_access(ptr, ty)
+            && let Some(target) = peel_simple_deref_target(ptr)
+        {
+            return match self.var_types.get(target) {
+                Some(NirType::Ptr(pointee)) => type_of(pointee),
+                _ => CType::Unknown,
+            };
+        }
+        type_of(ty)
+    }
+
+    fn index(&self, base: &HirExpr, elem_ty: &NirType) -> CType {
+        if matches!(elem_ty, NirType::Aggregate { .. }) {
+            return CType::Other;
+        }
+        match base {
+            HirExpr::Var(name)
+                if !self.direct_var_has_aggregate_access_mismatch(name, elem_ty)
+                    && !self.direct_var_has_scalar_access_width_mismatch(name, elem_ty) =>
+            {
+                match self.var_types.get(name.as_str()) {
+                    Some(NirType::Ptr(pointee)) => type_of(pointee),
+                    _ => CType::Unknown,
+                }
+            }
+            HirExpr::AddressOfGlobal(_) => CType::Unknown,
+            _ => type_of(elem_ty),
+        }
+    }
+}
 
 struct LineTrace<'a> {
     definitions: &'a HashMap<String, u64>,

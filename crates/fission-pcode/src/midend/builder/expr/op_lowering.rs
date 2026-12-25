@@ -1035,8 +1035,8 @@ impl<'a> PreviewBuilder<'a> {
             )
         } else if matches!(op.opcode, PcodeOpcode::IntDiv | PcodeOpcode::IntRem) {
             (
-                self.coerce_signedness_sensitive_operand(lhs, &op.inputs[0], false),
-                self.coerce_signedness_sensitive_operand(rhs, &op.inputs[1], false),
+                self.unsigned_division_operand(lhs, &op.inputs[0]),
+                self.unsigned_division_operand(rhs, &op.inputs[1]),
             )
         } else if matches!(op.opcode, PcodeOpcode::IntSDiv | PcodeOpcode::IntSRem) {
             (
@@ -1194,6 +1194,38 @@ impl<'a> PreviewBuilder<'a> {
             };
         }
         expr
+    }
+
+    /// An operand of `INT_DIV` / `INT_REM`. `Div` and `Mod` do not say which
+    /// division they are, so the unsigned view is stated even when the operand
+    /// reads unsigned now: type recovery can still retype the binding behind it
+    /// as signed. The printer drops a cast to the type the binding ends up
+    /// declared with.
+    pub(in crate::midend) fn unsigned_division_operand(
+        &self,
+        expr: PreHirExpr,
+        vn: &Varnode,
+    ) -> PreHirExpr {
+        let expr = self.coerce_signedness_sensitive_operand(expr, vn, false);
+        let bits = vn.size.saturating_mul(8);
+        let stated = matches!(
+            &expr,
+            PreHirExpr::Const(..)
+                | PreHirExpr::Cast {
+                    ty: NirType::Int { signed: false, .. },
+                    ..
+                }
+        );
+        if stated || !matches!(bits, 8 | 16 | 32 | 64 | 128) {
+            return expr;
+        }
+        PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits,
+                signed: false,
+            },
+            expr: Box::new(expr),
+        }
     }
 
     /// A comparison reads a storage view, not the whole carrier binding.

@@ -463,9 +463,11 @@ fn flag_recovery_jb_cf_becomes_ult() {
     func.params = vec![u32_binding("a"), u32_binding("b")];
     normalize_hir_function(&mut func);
     let code = print_prehir_function(&func);
+    // Normalize types both parameters `int` here, so C needs the unsigned view
+    // spelled out for the comparison to be unsigned.
     assert!(
-        code.contains("a < b"),
-        "expected 'a < b' (unsigned) after flag recovery, got:\n{code}"
+        code.contains("(uint)a < (uint)b"),
+        "expected an unsigned 'a < b' after flag recovery, got:\n{code}"
     );
     assert!(
         !code.contains("cf"),

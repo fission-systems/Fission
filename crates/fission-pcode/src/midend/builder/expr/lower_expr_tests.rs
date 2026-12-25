@@ -7721,6 +7721,22 @@ fn int_div_and_rem_read_unsigned_lanes_of_a_signed_carrier() {
 }
 
 #[test]
+fn int_div_and_rem_state_the_unsigned_view_of_an_unsigned_carrier() {
+    // `Div` / `Mod` do not say which division they are, and type recovery can
+    // retype the carrier as signed after lowering.
+    for opcode in [PcodeOpcode::IntDiv, PcodeOpcode::IntRem] {
+        let (_, lhs, rhs) = operands(lower_signedness_sensitive_op(
+            opcode,
+            register(0x08, 8),
+            register(0x10, 8),
+            false,
+        ));
+        assert_eq!(lhs, viewed("rcx", 64, false), "{opcode:?} lhs");
+        assert_eq!(rhs, viewed("rdx", 64, false), "{opcode:?} rhs");
+    }
+}
+
+#[test]
 fn int_sdiv_and_srem_read_signed_lanes_of_an_unsigned_carrier() {
     for (opcode, expected) in [
         (PcodeOpcode::IntSDiv, PreHirBinaryOp::Div),

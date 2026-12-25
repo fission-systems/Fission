@@ -425,12 +425,17 @@ fn const_value(expr: &PreHirExpr) -> Option<i128> {
     }
 }
 
-/// `x` as a value of the integer type `signed`/`bits`, without a cast when it
-/// already has that type.
+/// `x` as a value of the integer type `signed`/`bits`.
+///
+/// An unsigned view is always stated. `Div` does not say which division it is,
+/// so the view is what carries that, and type recovery can still retype a
+/// binding that has the type now as signed; the printer drops a cast to the
+/// type the binding ends up declared with. A signed view is omitted when the
+/// binding already has the type.
 fn as_int(expr: &PreHirExpr, bits: u32, signed: bool, ctx: &Ctx) -> PreHirExpr {
     let ty = NirType::Int { bits, signed };
     if let PreHirExpr::Var(name) = expr {
-        if ctx.tys.get(name) == Some(&ty) {
+        if signed && ctx.tys.get(name) == Some(&ty) {
             return expr.clone();
         }
     }
@@ -1235,6 +1240,41 @@ mod tests {
         );
         assert!(recognize_magic_division_in_function(&mut func));
         assert_is_div(&last_assign_rhs(&func, "t"), 100, false);
+    }
+
+    #[test]
+    fn a_recovered_unsigned_division_states_the_view_of_an_unsigned_dividend() {
+        // `x` reads unsigned here, but type recovery can retype it as signed
+        // afterwards, and `Div` itself does not say which division it is.
+        let w32 = i(32, false);
+        let w64 = i(64, false);
+        let mut func = function(
+            vec![("x", w32.clone()), ("t", w64.clone())],
+            vec![
+                assign("t", cast(w64.clone(), var("x"))),
+                assign(
+                    "t",
+                    bin(
+                        PreHirBinaryOp::Mul,
+                        var("t"),
+                        konst(1374389535, w64.clone()),
+                        w64.clone(),
+                    ),
+                ),
+                assign(
+                    "t",
+                    bin(PreHirBinaryOp::Shr, var("t"), konst(37, w32.clone()), w64),
+                ),
+                PreHirStmt::Return(Some(var("t")), Default::default()),
+            ],
+        );
+        assert!(recognize_magic_division_in_function(&mut func));
+        let quotient = last_assign_rhs(&func, "t");
+        let PreHirExpr::Binary { op, lhs, .. } = strip_casts(&quotient) else {
+            panic!("expected a division, got {quotient:?}");
+        };
+        assert_eq!(*op, PreHirBinaryOp::Div);
+        assert_eq!(**lhs, cast(w32, var("x")));
     }
 
     /// `t = (u128)x * M; t = t >> 64; t = (u64)t >> k` for a 64-bit dividend.
