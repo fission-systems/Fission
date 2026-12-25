@@ -39,7 +39,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: native-debugger-${{ runner.os }}
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # ci-heavy.yml seeds this key on main; PRs restore it only.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -107,6 +108,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: solver-${{ runner.os }}
           save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
@@ -141,10 +143,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: native-diff-${{ matrix.os }}
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # native-differential.yml seeds this key on main; PRs restore it only.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -188,10 +194,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: decode-diff
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # decode-differential.yml seeds this key on main; PRs restore it only.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -236,6 +246,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: qemu-diff
@@ -305,6 +318,10 @@ jobs:
         if: env.SHARED_CLI != 'true'
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        if: env.SHARED_CLI != 'true'
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.SHARED_CLI != 'true'
         with:

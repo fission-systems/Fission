@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::super::cert::{Arm, Edge, Exit, Region};
+use super::super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use super::super::rules::{cond, seq, switch};
 use super::*;
 
@@ -130,7 +130,7 @@ fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
             match rng.below(10) {
                 0 => Term::Ret,
                 1..=3 => Term::Br(x),
-                4 => Term::Switch(1 << x | 1 << y | 1 << z),
+                4 => Term::switch([x, y, z]),
                 _ => Term::Cond(x, y),
             }
         };
@@ -143,8 +143,9 @@ fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
 /// Fill both charts and compare every owned set; whether the budget ran out,
 /// and how many sets kept more than one candidate.
 fn compare(cfg: &Cfg, s3: bool, budget: Option<u64>, family: &Family) -> (bool, usize) {
+    let sets = BitCfg::new(cfg).expect("a small graph");
     let ctx = Ctx {
-        cfg,
+        cfg: &sets,
         h_max: cfg.n() as u32,
         scope: Scope::E,
     };
@@ -194,7 +195,7 @@ fn the_chart_keeps_what_the_plain_chart_keeps_in_its_order() {
 }
 
 /// The chart of `cfg` with nothing cut short.
-fn filled(cfg: &Cfg, s3: bool) -> Chart<'_> {
+fn filled<'a>(cfg: &'a BitCfg<'a>, s3: bool) -> Chart<'a> {
     let ctx = Ctx {
         cfg,
         h_max: cfg.n() as u32,
@@ -227,9 +228,10 @@ fn a_plan_is_given_up_exactly_when_the_full_chart_exceeds_the_budget() {
             let cfg = random_cfg(&mut rng, n);
             // Without S3 the chart is too slow past 6 blocks.
             let s3 = n > 6 || i % 2 == 0;
-            let chart = filled(&cfg, s3);
-            for r in 1..=cfg.all() {
-                let (kept, fewest) = (chart.sizes[r as usize], bound::fewest_candidates(&cfg, r));
+            let sets = BitCfg::new(&cfg).expect("a small graph");
+            let chart = filled(&sets, s3);
+            for r in 1..=sets.all() {
+                let (kept, fewest) = (chart.sizes[r as usize], bound::fewest_candidates(&sets, r));
                 assert!(u64::from(kept) >= fewest, "{r:#b} of {cfg:?}: {kept}");
                 assert!(r.count_ones() > 1 || u64::from(kept) == fewest, "{cfg:?}");
             }
@@ -248,7 +250,7 @@ fn a_plan_is_given_up_exactly_when_the_full_chart_exceeds_the_budget() {
                 };
                 assert_eq!(work, spent.min(budget + 1), "budget {budget}, {cfg:?}");
                 if budget < spent {
-                    match bound::exceeds(&cfg, budget) {
+                    match bound::exceeds(&sets, budget) {
                         true => early += 1,
                         false => late += 1,
                     }
@@ -293,16 +295,21 @@ fn random_region(rng: &mut Rng, depth: usize) -> Region {
         src: [block, 1, 12][rng.below(3)],
         slot: [0, 1, 2, 3, 12, 23][rng.below(6)],
     };
+    let jump = |rng: &mut Rng| match rng.below(4) {
+        0 => Exit::Break(edge(rng)),
+        1 => Exit::Continue(edge(rng)),
+        _ => Exit::Goto(edge(rng)),
+    };
     let arm = |rng: &mut Rng| match rng.below(4) {
         0 => Arm::Transfer(Exit::Fallthrough(edge(rng))),
-        1 => Arm::Transfer(Exit::Goto(edge(rng))),
+        1 => Arm::Transfer(jump(rng)),
         _ => Arm::Nested(Rc::new(random_region(rng, depth.saturating_sub(1)))),
     };
-    match rng.below(if depth == 0 { 3 } else { 7 }) {
+    match rng.below(if depth == 0 { 3 } else { 8 }) {
         0 => Region::Return(block),
         1 => Region::Basic {
             block,
-            exit: Exit::Goto(edge(rng)),
+            exit: jump(rng),
         },
         2 => Region::Basic {
             block,
@@ -317,24 +324,59 @@ fn random_region(rng: &mut Rng, depth: usize) -> Region {
             block,
             arms: (0..2 + rng.below(2)).map(|_| arm(rng)).collect(),
         },
+        5 => Region::Loop {
+            form: random_form(rng),
+            body: Rc::new(random_region(rng, depth - 1)),
+            after: random_after(rng),
+        },
         _ => Region::Sequence(
-            Rc::new(random_region(rng, depth - 1)),
-            Rc::new(random_region(rng, depth - 1)),
+            (0..2 + rng.below(3))
+                .map(|_| Rc::new(random_region(rng, depth - 1)))
+                .collect(),
         ),
     }
 }
 
-/// `region` with one leaf or arm replaced, so that a long prefix is shared.
+fn random_form(rng: &mut Rng) -> LoopForm {
+    [LoopForm::Forever, LoopForm::While, LoopForm::DoWhile][rng.below(3)]
+}
+
+fn random_after(rng: &mut Rng) -> After {
+    match rng.below(6) {
+        0 => After::Flow,
+        1 => After::Break,
+        2 => After::Continue,
+        // Some of these numbers begin others.
+        _ => After::Goto([1, 12, 2][rng.below(3)]),
+    }
+}
+
+/// `region` with one leaf, arm or loop changed, so that a long prefix is shared.
 fn vary(rng: &mut Rng, region: &Region) -> Region {
     let nested = |rng: &mut Rng, arm: &Arm| match arm {
         Arm::Nested(r) => Arm::Nested(Rc::new(vary(rng, r))),
-        Arm::Transfer(_) => Arm::Nested(Rc::new(random_region(rng, 0))),
+        // The same edge, taken in another way.
+        Arm::Transfer(
+            Exit::Fallthrough(e) | Exit::Goto(e) | Exit::Break(e) | Exit::Continue(e),
+        ) => match rng.below(5) {
+            0 => Arm::Transfer(Exit::Fallthrough(*e)),
+            1 => Arm::Transfer(Exit::Goto(*e)),
+            2 => Arm::Transfer(Exit::Break(*e)),
+            3 => Arm::Transfer(Exit::Continue(*e)),
+            _ => Arm::Nested(Rc::new(random_region(rng, 0))),
+        },
     };
     match region {
-        Region::Sequence(x, y) if rng.below(2) == 0 => {
-            Region::Sequence(Rc::new(vary(rng, x)), Rc::clone(y))
+        Region::Sequence(items) => {
+            let mut items = items.clone();
+            if items.len() > 2 && rng.below(3) == 0 {
+                items.pop();
+            } else {
+                let at = rng.below(items.len());
+                items[at] = Rc::new(vary(rng, &items[at]));
+            }
+            Region::Sequence(items)
         }
-        Region::Sequence(x, y) => Region::Sequence(Rc::clone(x), Rc::new(vary(rng, y))),
         Region::Conditional { block, t, f } => Region::Conditional {
             block: *block,
             t: t.clone(),
@@ -350,6 +392,15 @@ fn vary(rng: &mut Rng, region: &Region) -> Region {
                 block: *block,
                 arms,
             }
+        }
+        Region::Loop { form, body, after } => {
+            let (mut form, mut body, mut after) = (*form, Rc::clone(body), *after);
+            match rng.below(4) {
+                0 => form = random_form(rng),
+                1 => body = Rc::new(vary(rng, &body)),
+                _ => after = random_after(rng),
+            }
+            Region::Loop { form, body, after }
         }
         _ => random_region(rng, 0),
     }
