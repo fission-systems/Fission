@@ -103,7 +103,68 @@ pub fn stdio_common_vsscanf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<
     let text = read_c_string(emu, input, 4096);
     let fmt = read_c_string(emu, format, 4096);
     let is_64bit = emu.arch.pointer_size == 8;
-    let assigned = scan(emu, &text, &fmt, arglist, is_64bit)?;
+    let (assigned, _) = scan(emu, &text, &fmt, arglist, is_64bit)?;
+    emu.write_return_val(assigned)
+}
+
+/// `__stdio_common_vfscanf(options, stream, format, locale, arglist)`.
+///
+/// Consumes from `stream` (stdin line-by-line or a VFS file) and puts any
+/// unconsumed tail back so the next read sees it. Returns the number of
+/// assigned fields, or `EOF` (`u64::MAX`) when the stream is already empty.
+pub fn stdio_common_vfscanf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
+    let stream = emu.read_arg(1).unwrap_or(0);
+    let format = emu.read_arg(2).unwrap_or(0);
+    let arglist = emu.read_arg(4).unwrap_or(0);
+
+    let Some(fd) = globals.stream_index(stream) else {
+        set_errno(emu, globals, 9)?; // EBADF
+        return emu.write_return_val(u64::MAX);
+    };
+
+    let (bytes, start_cursor) = if fd == 0 {
+        let mut line = Vec::new();
+        while line.len() < 4096 {
+            let chunk = emu.guest_stdin(1);
+            let Some(&byte) = chunk.first() else {
+                if let Some(file) = emu.vfs.files.get_mut(&0) {
+                    file.eof = true;
+                }
+                break;
+            };
+            line.push(byte);
+            if byte == b'\n' {
+                break;
+            }
+        }
+        (line, None)
+    } else {
+        let start = emu.vfs.files.get(&fd).map(|file| file.cursor).unwrap_or(0);
+        let data = emu.vfs.read(fd, 4096).unwrap_or_default();
+        (data, Some(start))
+    };
+
+    if bytes.is_empty() {
+        return emu.write_return_val(u64::MAX); // EOF
+    }
+
+    let text = String::from_utf8_lossy(&bytes);
+    let fmt = read_c_string(emu, format, 4096);
+    let is_64bit = emu.arch.pointer_size == 8;
+    let (assigned, consumed) = scan(emu, &text, &fmt, arglist, is_64bit)?;
+    let consumed = consumed.min(bytes.len());
+
+    if consumed < bytes.len() {
+        match start_cursor {
+            None => emu.unread_guest_stdin(&bytes[consumed..]),
+            Some(start) => {
+                if let Some(file) = emu.vfs.files.get_mut(&fd) {
+                    file.cursor = start + consumed;
+                    file.eof = false;
+                }
+            }
+        }
+    }
     emu.write_return_val(assigned)
 }
 
@@ -111,7 +172,14 @@ pub fn stdio_common_vsscanf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<
 /// just built themselves: whitespace, literals, `%d`, `%u`, `%x`, `%s`,
 /// `%c`, `%f`. Anything else stops the scan, which is what C does too -- a
 /// conversion that fails ends the call and the count says how far it got.
-fn scan(emu: &mut Emulator, text: &str, fmt: &str, arglist: u64, is_64bit: bool) -> Result<u64> {
+/// Returns `(assigned_fields, bytes_consumed)`.
+fn scan(
+    emu: &mut Emulator,
+    text: &str,
+    fmt: &str,
+    arglist: u64,
+    is_64bit: bool,
+) -> Result<(u64, usize)> {
     let input = text.as_bytes();
     let spec = fmt.as_bytes();
     let step = if is_64bit { 8 } else { 4 };
@@ -289,7 +357,7 @@ fn scan(emu: &mut Emulator, text: &str, fmt: &str, arglist: u64, is_64bit: bool)
         }
         assigned += 1;
     }
-    Ok(assigned)
+    Ok((assigned, at))
 }
 
 /// Bytes this scan accepted as numeric, which are ASCII by construction.
@@ -530,7 +598,8 @@ pub fn dispatch(emu: &mut Emulator, globals: &CrtGlobals, name: &str) -> Result<
         | "__stdio_common_vsprintf_s"
         | "__stdio_common_vsnprintf_s"
         | "__stdio_common_vswprintf" => stdio_common_vsprintf(emu, globals)?,
-        "__stdio_common_vsscanf" | "__stdio_common_vfscanf" => stdio_common_vsscanf(emu, globals)?,
+        "__stdio_common_vsscanf" => stdio_common_vsscanf(emu, globals)?,
+        "__stdio_common_vfscanf" => stdio_common_vfscanf(emu, globals)?,
         "_fileno" | "fileno" => fileno(emu, globals)?,
         "_isatty" | "isatty" => isatty(emu, globals)?,
         "_setmode" | "setmode" => setmode(emu)?,

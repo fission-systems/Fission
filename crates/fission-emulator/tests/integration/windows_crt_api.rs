@@ -284,6 +284,47 @@ fn sscanf_assigns_the_fields_it_converted() {
     assert_eq!(&read_back(&mut emu, out_text, 6), b"hello\0");
 }
 
+#[test]
+fn vfscanf_reads_from_stdin_and_leaves_unread_bytes_for_next_call() {
+    let mut emu = windows_emulator();
+    emu.seed_stdin(b"8569 42\n");
+    let stdin = call(&mut emu, "__acrt_iob_func", &[0]);
+    let format = plant(&mut emu, SCRATCH, "%d");
+    let arglist1 = SCRATCH + 0x200;
+    let arglist2 = SCRATCH + 0x220;
+    let out1 = SCRATCH + 0x300;
+    let out2 = SCRATCH + 0x310;
+    let space = emu.state.ram_space();
+    emu.state
+        .write_space(space, arglist1, &out1.to_le_bytes())
+        .expect("va_list 1");
+    emu.state
+        .write_space(space, arglist2, &out2.to_le_bytes())
+        .expect("va_list 2");
+
+    let n1 = call(
+        &mut emu,
+        "__stdio_common_vfscanf",
+        &[0, stdin, format, 0, arglist1],
+    );
+    assert_eq!(n1, 1, "first vfscanf should assign one integer");
+    assert_eq!(
+        u32::from_le_bytes(read_back(&mut emu, out1, 4).try_into().unwrap()),
+        8569
+    );
+
+    let n2 = call(
+        &mut emu,
+        "__stdio_common_vfscanf",
+        &[0, stdin, format, 0, arglist2],
+    );
+    assert_eq!(n2, 1, "second vfscanf should read the remaining integer");
+    assert_eq!(
+        u32::from_le_bytes(read_back(&mut emu, out2, 4).try_into().unwrap()),
+        42
+    );
+}
+
 // ── Files ───────────────────────────────────────────────────────────────────
 
 /// A file that is not there must not open. A stream for a missing file reads
