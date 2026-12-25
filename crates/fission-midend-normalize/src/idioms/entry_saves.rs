@@ -22,6 +22,12 @@
 //!    earlier. The walk goes through the statements in their order and ends
 //!    at the first loop or label, so every statement that can run before a
 //!    save has been seen by then.
+//!
+//! "Nothing reads the slot" is judged by the variable's name, not by its
+//! bytes. Hand-written code that reads part of a saved slot, or reads it
+//! through a computed address, can still lose the save: such a read does not
+//! name the slot's variable. Those reads were not linked to the save before
+//! this pass either.
 
 use super::prologue::{looks_like_stack_slot_name, var_name_through_cast};
 use crate::HashSet;
