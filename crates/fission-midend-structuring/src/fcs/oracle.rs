@@ -167,7 +167,11 @@ fn beats_best(c: &Cand, best: &Option<(Cost, String)>) -> bool {
 }
 
 /// Enumerate every closed derivation of `cfg` with height at most `h_max`.
+/// `Err(Decline::Cyclic)` unless `cfg.is_loop_free()`: the rules have no loop.
 pub fn oracle(cfg: &Cfg, h_max: u32, scope: Scope) -> Result<OracleResult, Decline> {
+    if !cfg.is_loop_free() {
+        return Err(Decline::Cyclic);
+    }
     if h_max == 0 && (0..cfg.n()).any(|b| cfg.term(b).is_decision()) {
         return Err(Decline::HeightCapZero);
     }

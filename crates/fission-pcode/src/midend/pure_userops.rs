@@ -28,6 +28,13 @@ fn computes_only_a_value(name: &str) -> bool {
         || ExtendedOp::from_name(name).is_some()
 }
 
+/// Whether the user operation `name` only writes memory through its operands:
+/// it changes no register or status and transfers no control, so no register
+/// value is lost across it. It is still a memory effect.
+pub(super) fn writes_only_memory(name: &str) -> bool {
+    matches!(name, "masked_store" | "compress_store")
+}
+
 #[derive(Clone, Copy)]
 enum Rewrite {
     /// `a * b` combined with `c` by this opcode, then converted if `narrows`.

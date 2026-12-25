@@ -14,7 +14,7 @@ use crate::fcs::Rng;
 use crate::fcs_run::{follows, tables};
 
 /// Run `f` where a recursion per block would not fit.
-fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
+pub fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
     let thread = std::thread::Builder::new().stack_size(2 << 20).spawn(f);
     thread.expect("a thread").join().expect("no panic");
 }

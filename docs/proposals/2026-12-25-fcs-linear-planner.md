@@ -70,7 +70,7 @@ Step 1 is close to #2842's `Partitioner::extent` but not the same. That one asks
 | Choice | Rule | Why |
 |---|---|---|
 | Order of several joins | respect forward edges; then the join most preceding edges fall into; then one that ends the function; then reverse postorder | fewer jumps |
-| Guard or `else` | an arm *reaches the code after the `if`* when an edge leaves its dominator subtree to a join of `D` or to `next`; **backward edges do not count (design call)**, so an arm ending in `continue` does not. If one arm does not reach it, the other is not nested; if neither does, the larger one is not nested | `if (bad) return;` instead of nesting the rest |
+| Guard or `else` | let *first* be the first join of `D` in the text, or `next` if `D` has none. An arm *reaches the code after the `if`* when an edge at the very end of its text leads to *first*, or when it is a bare edge to *first*. An edge from the middle of the arm, or to a later join, is a `goto` either way and does not count; **nor do backward edges (design call)**, so an arm ending in `continue` does not reach it. If one arm does not reach it, the other is not nested; if neither does, the larger one is not nested | `if (bad) return;` instead of nesting the rest |
 | Loop follow block | 2.3, step 1 | keeps the rest of the function out of the loop |
 | Shared `return v;` with an empty body and no call in `v` | printed at each edge that would be a `goto` | shorter than the jump; no work is repeated |
 | Copying any other shared tail | **rejected** | `tail_dup` saved 3 gotos and printed 26 more calls on 495 functions [measured, ADR 0038] |

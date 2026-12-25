@@ -333,6 +333,16 @@ form = "in-place"
 args = ["MIPS/mipsmicro.sinc"]
 
 [[patch]]
+id = "x86_evex_masked_stores"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_vex_wide_crypto_ifma"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
 id = "riscv_fclass_and_vector_config"
 form = "in-place"
 args = ["RISCV"]

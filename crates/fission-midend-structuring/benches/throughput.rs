@@ -18,7 +18,7 @@ use fission_midend_structuring::fcs::host::HostConfig;
 use fission_midend_structuring::fcs::seed::all_gotos;
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
 use fission_midend_structuring::fcs::{
-    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan,
+    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan, planner,
 };
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -351,9 +351,53 @@ fn fcs_checking() {
     }
 }
 
+/// A row of tests, each of which may leave for a block of its own, and one last
+/// `switch` that leads to all of those: each has a shallow and a deep way in.
+fn shallow_and_deep(n: usize) -> Vec<Term> {
+    let tests = (n - 1) / 2;
+    let leave = |b: usize| tests + 1 + b;
+    (0..2 * tests + 1)
+        .map(|b| match b {
+            _ if b < tests => Term::Cond(b + 1, leave(b)),
+            _ if b == tests => Term::switch((0..tests).map(leave)),
+            _ => Term::Ret,
+        })
+        .collect()
+}
+
+/// The one-pass planner: on the diamonds of [`fcs_planning`], and how it grows
+/// with the function. In a `ladder` all tests share one exit.
+fn fcs_linear_planning() {
+    type Shape = (&'static str, fn(usize) -> Vec<Term>);
+    let shapes: [Shape; 5] = [
+        ("diamonds", diamonds),
+        ("crossing", crossing),
+        ("dispatch", dispatch),
+        ("ladder", ladder),
+        ("shallow_and_deep", shallow_and_deep),
+    ];
+    let bench = |shape: &str, terms: fn(usize) -> Vec<Term>, n: usize, iters: usize| {
+        let cfg = Cfg::new(terms(n)).expect("the shape is admitted");
+        let plan_once = || {
+            black_box(planner::plan(black_box(&cfg), cfg.n())).expect("planned");
+        };
+        measure(&format!("fcs_linear_plan_{shape}_n{n}"), iters, plan_once);
+        measure_alloc(&format!("alloc_fcs_linear_plan_{shape}_n{n}"), 1, plan_once);
+    };
+    for n in [4, 6] {
+        bench("diamonds", diamonds, n, 2_000);
+    }
+    for (shape, terms) in shapes {
+        for n in [512, 1_024, 2_048, 4_096] {
+            bench(shape, terms, n, 40);
+        }
+    }
+}
+
 fn main() {
     fcs_planning();
     fcs_checking();
+    fcs_linear_planning();
 
     let (successors, predecessors) = synthetic_cfg(96);
     let node_count = successors.len();
