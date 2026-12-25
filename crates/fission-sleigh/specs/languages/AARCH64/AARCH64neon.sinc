@@ -22493,11 +22493,9 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.16
 # AUNIT --inst x5f40e400/mask=xffc0fc00 --status nopcodeop --comment "nofpround"
 
 :scvtf Rd_FPR64, Rn_FPR64, Imm_shr_imm64
-is b_3031=1 & u=0 & b_2428=0x1f & b_2223=0b01 & Imm_shr_imm64 & SimdFixedScale64 & b_1115=0x1c & b_1010=1 & Rn_FPR64 & Rd_FPR64 & Zd
+is b_3031=1 & u=0 & b_2428=0x1f & b_2223=0b01 & Imm_shr_imm64 & b_1115=0x1c & b_1010=1 & Rn_FPR64 & Rd_FPR64 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:8 = int2float(Rn_FPR64);
-	Rd_FPR64 = cf0 f/ SimdFixedScale64;
+	Rd_FPR64 = NEON_scvtf(Rn_FPR64, Imm_shr_imm64:4);
 	zext_zd(Zd);
 }
 
@@ -22507,11 +22505,9 @@ is b_3031=1 & u=0 & b_2428=0x1f & b_2223=0b01 & Imm_shr_imm64 & SimdFixedScale64
 # AUNIT --inst x5f20e400/mask=xffe0fc00 --status nopcodeop --comment "nofpround"
 
 :scvtf Rd_FPR32, Rn_FPR32, Imm_shr_imm32
-is b_3031=1 & u=0 & b_2428=0x1f & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & b_1115=0x1c & b_1010=1 & Rn_FPR32 & Rd_FPR32 & Zd
+is b_3031=1 & u=0 & b_2428=0x1f & b_2123=1 & Imm_shr_imm32 & b_1115=0x1c & b_1010=1 & Rn_FPR32 & Rd_FPR32 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:4 = int2float(Rn_FPR32);
-	Rd_FPR32 = cf0 f/ SimdFixedScale32;
+	Rd_FPR32 = NEON_scvtf(Rn_FPR32, Imm_shr_imm32:4);
 	zext_zs(Zd);
 }
 
@@ -22521,11 +22517,9 @@ is b_3031=1 & u=0 & b_2428=0x1f & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & 
 # AUNIT --inst x5f10e400/mask=xfff0fc00 --status noqemu --comment "nofpround"
 
 :scvtf Rd_FPR16, Rn_FPR16, Imm_shr_imm16
-is b_3031=1 & u=0 & b_2428=0x1f & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & b_1115=0x1c & b_1010=1 & Rn_FPR16 & Rd_FPR16 & Zd
+is b_3031=1 & u=0 & b_2428=0x1f & b_2023=1 & Imm_shr_imm16 & b_1115=0x1c & b_1010=1 & Rn_FPR16 & Rd_FPR16 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:4 = int2float(Rn_FPR16);
-	Rd_FPR16 = float2float(cf0 f/ SimdFixedScale16);
+	Rd_FPR16 = NEON_scvtf(Rn_FPR16, Imm_shr_imm16:4);
 	zext_zh(Zd);
 }
 
@@ -22535,14 +22529,9 @@ is b_3031=1 & u=0 & b_2428=0x1f & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & 
 # AUNIT --inst x4f40e400/mask=xffc0fc00 --status nopcodeop --comment "nofpround"
 
 :scvtf Rd_VPR128.2D, Rn_VPR128.2D, Imm_shr_imm64
-is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2223=0b01 & Imm_shr_imm64 & SimdFixedScale64 & b_1115=0x1c & b_1010=1 & Rn_VPR128.2D & Rd_VPR128.2D & Zd
+is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2223=0b01 & Imm_shr_imm64 & b_1115=0x1c & b_1010=1 & Rn_VPR128.2D & Rd_VPR128.2D & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:8 = int2float(Rn_VPR128.2D[0,64]);
-	Rd_VPR128.2D[0,64] = cf0 f/ SimdFixedScale64;
-	local cf1:8 = int2float(Rn_VPR128.2D[64,64]);
-	Rd_VPR128.2D[64,64] = cf1 f/ SimdFixedScale64;
-	zext_zq(Zd);
+	Rd_VPR128.2D = NEON_scvtf(Rn_VPR128.2D, Imm_shr_imm64:4, 8:1);
 }
 
 # C7.2.233 SCVTF (vector, fixed-point) page C7-2548 line 149051 MATCH x0f00e400/mask=xbf80fc00
@@ -22551,13 +22540,9 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2223=0b01 & Imm_shr_imm64 & SimdFixedSc
 # AUNIT --inst x0f20e400/mask=xffe0fc00 --status nopcodeop --comment "nofpround"
 
 :scvtf Rd_VPR64.2S, Rn_VPR64.2S, Imm_shr_imm32
-is b_3131=0 & q=0 & u=0 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & b_1115=0x1c & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
+is b_3131=0 & q=0 & u=0 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & b_1115=0x1c & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:4 = int2float(Rn_VPR64.2S[0,32]);
-	Rd_VPR64.2S[0,32] = cf0 f/ SimdFixedScale32;
-	local cf1:4 = int2float(Rn_VPR64.2S[32,32]);
-	Rd_VPR64.2S[32,32] = cf1 f/ SimdFixedScale32;
+	Rd_VPR64.2S = NEON_scvtf(Rn_VPR64.2S, Imm_shr_imm32:4, 4:1);
 	zext_zd(Zd);
 }
 
@@ -22567,18 +22552,9 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale
 # AUNIT --inst x4f20e400/mask=xffe0fc00 --status nopcodeop --comment "nofpround"
 
 :scvtf Rd_VPR128.4S, Rn_VPR128.4S, Imm_shr_imm32
-is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & b_1115=0x1c & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
+is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & b_1115=0x1c & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:4 = int2float(Rn_VPR128.4S[0,32]);
-	Rd_VPR128.4S[0,32] = cf0 f/ SimdFixedScale32;
-	local cf1:4 = int2float(Rn_VPR128.4S[32,32]);
-	Rd_VPR128.4S[32,32] = cf1 f/ SimdFixedScale32;
-	local cf2:4 = int2float(Rn_VPR128.4S[64,32]);
-	Rd_VPR128.4S[64,32] = cf2 f/ SimdFixedScale32;
-	local cf3:4 = int2float(Rn_VPR128.4S[96,32]);
-	Rd_VPR128.4S[96,32] = cf3 f/ SimdFixedScale32;
-	zext_zq(Zd);
+	Rd_VPR128.4S = NEON_scvtf(Rn_VPR128.4S, Imm_shr_imm32:4, 4:1);
 }
 
 # C7.2.233 SCVTF (vector, fixed-point) page C7-2548 line 149051 MATCH x0f00e400/mask=xbf80fc00
@@ -22587,17 +22563,9 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale
 # AUNIT --inst x0f10e400/mask=xfff0fc00 --status noqemu --comment "nofpround"
 
 :scvtf Rd_VPR64.4H, Rn_VPR64.4H, Imm_shr_imm16
-is b_3131=0 & q=0 & u=0 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & b_1115=0x1c & b_1010=1 & Rn_VPR64.4H & Rd_VPR64.4H & Zd
+is b_3131=0 & q=0 & u=0 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & b_1115=0x1c & b_1010=1 & Rn_VPR64.4H & Rd_VPR64.4H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:4 = int2float(Rn_VPR64.4H[0,16]);
-	Rd_VPR64.4H[0,16] = float2float(cf0 f/ SimdFixedScale16);
-	local cf1:4 = int2float(Rn_VPR64.4H[16,16]);
-	Rd_VPR64.4H[16,16] = float2float(cf1 f/ SimdFixedScale16);
-	local cf2:4 = int2float(Rn_VPR64.4H[32,16]);
-	Rd_VPR64.4H[32,16] = float2float(cf2 f/ SimdFixedScale16);
-	local cf3:4 = int2float(Rn_VPR64.4H[48,16]);
-	Rd_VPR64.4H[48,16] = float2float(cf3 f/ SimdFixedScale16);
+	Rd_VPR64.4H = NEON_scvtf(Rn_VPR64.4H, Imm_shr_imm16:4, 2:1);
 	zext_zd(Zd);
 }
 
@@ -22607,26 +22575,9 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & SimdFixedScale
 # AUNIT --inst x4f10e400/mask=xfff0fc00 --status noqemu --comment "nofpround"
 
 :scvtf Rd_VPR128.8H, Rn_VPR128.8H, Imm_shr_imm16
-is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & b_1115=0x1c & b_1010=1 & Rn_VPR128.8H & Rd_VPR128.8H & Zd
+is b_3131=0 & q=1 & u=0 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & b_1115=0x1c & b_1010=1 & Rn_VPR128.8H & Rd_VPR128.8H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cf0:4 = int2float(Rn_VPR128.8H[0,16]);
-	Rd_VPR128.8H[0,16] = float2float(cf0 f/ SimdFixedScale16);
-	local cf1:4 = int2float(Rn_VPR128.8H[16,16]);
-	Rd_VPR128.8H[16,16] = float2float(cf1 f/ SimdFixedScale16);
-	local cf2:4 = int2float(Rn_VPR128.8H[32,16]);
-	Rd_VPR128.8H[32,16] = float2float(cf2 f/ SimdFixedScale16);
-	local cf3:4 = int2float(Rn_VPR128.8H[48,16]);
-	Rd_VPR128.8H[48,16] = float2float(cf3 f/ SimdFixedScale16);
-	local cf4:4 = int2float(Rn_VPR128.8H[64,16]);
-	Rd_VPR128.8H[64,16] = float2float(cf4 f/ SimdFixedScale16);
-	local cf5:4 = int2float(Rn_VPR128.8H[80,16]);
-	Rd_VPR128.8H[80,16] = float2float(cf5 f/ SimdFixedScale16);
-	local cf6:4 = int2float(Rn_VPR128.8H[96,16]);
-	Rd_VPR128.8H[96,16] = float2float(cf6 f/ SimdFixedScale16);
-	local cf7:4 = int2float(Rn_VPR128.8H[112,16]);
-	Rd_VPR128.8H[112,16] = float2float(cf7 f/ SimdFixedScale16);
-	zext_zq(Zd);
+	Rd_VPR128.8H = NEON_scvtf(Rn_VPR128.8H, Imm_shr_imm16:4, 2:1);
 }
 
 # C7.2.234 SCVTF (vector, integer) page C7-2551 line 149206 MATCH x5e21d800/mask=xffbffc00
@@ -22663,10 +22614,7 @@ is b_3031=1 & u=0 & b_2428=0x1e & size_high=0 & b_1722=0x30 & b_1216=0x1d & b_10
 :scvtf Rd_VPR128.2D, Rn_VPR128.2D
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & size_high=0 & b_1722=0x30 & b_1216=0x1d & b_1011=2 & Rn_VPR128.2D & Rd_VPR128.2D & Zd
 {
-	# Fission: SatQ / FixedToFP
-	Rd_VPR128.2D[0,64] = int2float(Rn_VPR128.2D[0,64]);
-	Rd_VPR128.2D[64,64] = int2float(Rn_VPR128.2D[64,64]);
-	zext_zq(Zd);
+	Rd_VPR128.2D = NEON_scvtf(Rn_VPR128.2D, 8:1);
 }
 
 # C7.2.234 SCVTF (vector, integer) page C7-2551 line 149206 MATCH x0e21d800/mask=xbfbffc00
@@ -22677,9 +22625,7 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & size_high=0 & b_1722=0x30 & b_1216=0x1d &
 :scvtf Rd_VPR64.2S, Rn_VPR64.2S
 is b_3131=0 & q=0 & u=0 & b_2428=0xe & size_high=0 & b_1722=0x10 & b_1216=0x1d & b_1011=2 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	Rd_VPR64.2S[0,32] = int2float(Rn_VPR64.2S[0,32]);
-	Rd_VPR64.2S[32,32] = int2float(Rn_VPR64.2S[32,32]);
+	Rd_VPR64.2S = NEON_scvtf(Rn_VPR64.2S, 4:1);
 	zext_zd(Zd);
 }
 
@@ -22691,12 +22637,7 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xe & size_high=0 & b_1722=0x10 & b_1216=0x1d &
 :scvtf Rd_VPR128.4S, Rn_VPR128.4S
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & size_high=0 & b_1722=0x10 & b_1216=0x1d & b_1011=2 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	Rd_VPR128.4S[0,32] = int2float(Rn_VPR128.4S[0,32]);
-	Rd_VPR128.4S[32,32] = int2float(Rn_VPR128.4S[32,32]);
-	Rd_VPR128.4S[64,32] = int2float(Rn_VPR128.4S[64,32]);
-	Rd_VPR128.4S[96,32] = int2float(Rn_VPR128.4S[96,32]);
-	zext_zq(Zd);
+	Rd_VPR128.4S = NEON_scvtf(Rn_VPR128.4S, 4:1);
 }
 
 # C7.2.234 SCVTF (vector, integer) page C7-2551 line 149206 MATCH x5e79d800/mask=xfffffc00
@@ -22722,11 +22663,7 @@ is b_1031=0b0101111001111001110110 & Rd_FPR16 & Rn_FPR16 & Zd
 :scvtf Rd_VPR64.4H, Rn_VPR64.4H
 is b_31=0 & b_30=0 & b_1029=0b00111001111001110110 & Rd_VPR64.4H & Rn_VPR64.4H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	Rd_VPR64.4H[0,16] = int2float(Rn_VPR64.4H[0,16]);
-	Rd_VPR64.4H[16,16] = int2float(Rn_VPR64.4H[16,16]);
-	Rd_VPR64.4H[32,16] = int2float(Rn_VPR64.4H[32,16]);
-	Rd_VPR64.4H[48,16] = int2float(Rn_VPR64.4H[48,16]);
+	Rd_VPR64.4H = NEON_scvtf(Rn_VPR64.4H, 2:1);
 	zext_zd(Zd);
 }
 
@@ -22739,16 +22676,7 @@ is b_31=0 & b_30=0 & b_1029=0b00111001111001110110 & Rd_VPR64.4H & Rn_VPR64.4H &
 :scvtf Rd_VPR128.8H, Rn_VPR128.8H
 is b_31=0 & b_30=1 & b_1029=0b00111001111001110110 & Rd_VPR128.8H & Rn_VPR128.8H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	Rd_VPR128.8H[0,16] = int2float(Rn_VPR128.8H[0,16]);
-	Rd_VPR128.8H[16,16] = int2float(Rn_VPR128.8H[16,16]);
-	Rd_VPR128.8H[32,16] = int2float(Rn_VPR128.8H[32,16]);
-	Rd_VPR128.8H[48,16] = int2float(Rn_VPR128.8H[48,16]);
-	Rd_VPR128.8H[64,16] = int2float(Rn_VPR128.8H[64,16]);
-	Rd_VPR128.8H[80,16] = int2float(Rn_VPR128.8H[80,16]);
-	Rd_VPR128.8H[96,16] = int2float(Rn_VPR128.8H[96,16]);
-	Rd_VPR128.8H[112,16] = int2float(Rn_VPR128.8H[112,16]);
-	zext_zq(Zd);
+	Rd_VPR128.8H = NEON_scvtf(Rn_VPR128.8H, 2:1);
 }
 
 # C7.2.235 SCVTF (scalar, fixed-point) page C7-2554 line 149390 MATCH x1e020000/mask=x7f3f0000
@@ -25314,12 +25242,12 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.16
 :sqabs Rd_FPR8, Rn_FPR8
 is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b00 & b_1021=0b100000011110 & Rd_FPR8 & Rn_FPR8 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:1 = Rn_FPR8;
-	local as0:1 = ax0 s>> 7;
-	local am0:1 = (ax0 ^ as0) - as0;
-	Rd_FPR8 = am0 + (am0 s>> 7);
-	zext_zb(Zd);
+	# Fission: SatQ
+	local ax:1 = Rn_FPR8;
+	local as:1 = ax s>> 7;
+	local am:1 = (ax ^ as) - as;
+	Rd_FPR8 = am + (am s>> 7);
+	zext_zb(Zd); # zero upper 31 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x5e207800/mask=xff3ffc00
@@ -25332,12 +25260,12 @@ is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b00 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_FPR16, Rn_FPR16
 is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b01 & b_1021=0b100000011110 & Rd_FPR16 & Rn_FPR16 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:2 = Rn_FPR16;
-	local as0:2 = ax0 s>> 15;
-	local am0:2 = (ax0 ^ as0) - as0;
-	Rd_FPR16 = am0 + (am0 s>> 15);
-	zext_zh(Zd);
+	# Fission: SatQ
+	local ax:2 = Rn_FPR16;
+	local as:2 = ax s>> 15;
+	local am:2 = (ax ^ as) - as;
+	Rd_FPR16 = am + (am s>> 15);
+	zext_zh(Zd); # zero upper 30 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x5e207800/mask=xff3ffc00
@@ -25350,12 +25278,12 @@ is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b01 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_FPR32, Rn_FPR32
 is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b10 & b_1021=0b100000011110 & Rd_FPR32 & Rn_FPR32 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:4 = Rn_FPR32;
-	local as0:4 = ax0 s>> 31;
-	local am0:4 = (ax0 ^ as0) - as0;
-	Rd_FPR32 = am0 + (am0 s>> 31);
-	zext_zs(Zd);
+	# Fission: SatQ
+	local ax:4 = Rn_FPR32;
+	local as:4 = ax s>> 31;
+	local am:4 = (ax ^ as) - as;
+	Rd_FPR32 = am + (am s>> 31);
+	zext_zs(Zd); # zero upper 28 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x5e207800/mask=xff3ffc00
@@ -25368,12 +25296,12 @@ is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b10 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_FPR64, Rn_FPR64
 is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b11 & b_1021=0b100000011110 & Rd_FPR64 & Rn_FPR64 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:8 = Rn_FPR64;
-	local as0:8 = ax0 s>> 63;
-	local am0:8 = (ax0 ^ as0) - as0;
-	Rd_FPR64 = am0 + (am0 s>> 63);
-	zext_zd(Zd);
+	# Fission: SatQ
+	local ax:8 = Rn_FPR64;
+	local as:8 = ax s>> 63;
+	local am:8 = (ax ^ as) - as;
+	Rd_FPR64 = am + (am s>> 63);
+	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x0e207800/mask=xbf3ffc00
@@ -25386,40 +25314,9 @@ is b_31=0 & b_30=1 & b_2429=0b011110 & b_2223=0b11 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_VPR64.8B, Rn_VPR64.8B
 is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b00 & b_1021=0b100000011110 & Rd_VPR64.8B & Rn_VPR64.8B & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:1 = Rn_VPR64.8B[0,8];
-	local as0:1 = ax0 s>> 7;
-	local am0:1 = (ax0 ^ as0) - as0;
-	Rd_VPR64.8B[0,8] = am0 + (am0 s>> 7);
-	local ax1:1 = Rn_VPR64.8B[8,8];
-	local as1:1 = ax1 s>> 7;
-	local am1:1 = (ax1 ^ as1) - as1;
-	Rd_VPR64.8B[8,8] = am1 + (am1 s>> 7);
-	local ax2:1 = Rn_VPR64.8B[16,8];
-	local as2:1 = ax2 s>> 7;
-	local am2:1 = (ax2 ^ as2) - as2;
-	Rd_VPR64.8B[16,8] = am2 + (am2 s>> 7);
-	local ax3:1 = Rn_VPR64.8B[24,8];
-	local as3:1 = ax3 s>> 7;
-	local am3:1 = (ax3 ^ as3) - as3;
-	Rd_VPR64.8B[24,8] = am3 + (am3 s>> 7);
-	local ax4:1 = Rn_VPR64.8B[32,8];
-	local as4:1 = ax4 s>> 7;
-	local am4:1 = (ax4 ^ as4) - as4;
-	Rd_VPR64.8B[32,8] = am4 + (am4 s>> 7);
-	local ax5:1 = Rn_VPR64.8B[40,8];
-	local as5:1 = ax5 s>> 7;
-	local am5:1 = (ax5 ^ as5) - as5;
-	Rd_VPR64.8B[40,8] = am5 + (am5 s>> 7);
-	local ax6:1 = Rn_VPR64.8B[48,8];
-	local as6:1 = ax6 s>> 7;
-	local am6:1 = (ax6 ^ as6) - as6;
-	Rd_VPR64.8B[48,8] = am6 + (am6 s>> 7);
-	local ax7:1 = Rn_VPR64.8B[56,8];
-	local as7:1 = ax7 s>> 7;
-	local am7:1 = (ax7 ^ as7) - as7;
-	Rd_VPR64.8B[56,8] = am7 + (am7 s>> 7);
-	zext_zd(Zd);
+	# Fission: SatQ
+	Rd_VPR64.8B = NEON_sqabs(Rn_VPR64.8B, 1:1);
+	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x0e207800/mask=xbf3ffc00
@@ -25432,72 +25329,9 @@ is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b00 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_VPR128.16B, Rn_VPR128.16B
 is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b00 & b_1021=0b100000011110 & Rd_VPR128.16B & Rn_VPR128.16B & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:1 = Rn_VPR128.16B[0,8];
-	local as0:1 = ax0 s>> 7;
-	local am0:1 = (ax0 ^ as0) - as0;
-	Rd_VPR128.16B[0,8] = am0 + (am0 s>> 7);
-	local ax1:1 = Rn_VPR128.16B[8,8];
-	local as1:1 = ax1 s>> 7;
-	local am1:1 = (ax1 ^ as1) - as1;
-	Rd_VPR128.16B[8,8] = am1 + (am1 s>> 7);
-	local ax2:1 = Rn_VPR128.16B[16,8];
-	local as2:1 = ax2 s>> 7;
-	local am2:1 = (ax2 ^ as2) - as2;
-	Rd_VPR128.16B[16,8] = am2 + (am2 s>> 7);
-	local ax3:1 = Rn_VPR128.16B[24,8];
-	local as3:1 = ax3 s>> 7;
-	local am3:1 = (ax3 ^ as3) - as3;
-	Rd_VPR128.16B[24,8] = am3 + (am3 s>> 7);
-	local ax4:1 = Rn_VPR128.16B[32,8];
-	local as4:1 = ax4 s>> 7;
-	local am4:1 = (ax4 ^ as4) - as4;
-	Rd_VPR128.16B[32,8] = am4 + (am4 s>> 7);
-	local ax5:1 = Rn_VPR128.16B[40,8];
-	local as5:1 = ax5 s>> 7;
-	local am5:1 = (ax5 ^ as5) - as5;
-	Rd_VPR128.16B[40,8] = am5 + (am5 s>> 7);
-	local ax6:1 = Rn_VPR128.16B[48,8];
-	local as6:1 = ax6 s>> 7;
-	local am6:1 = (ax6 ^ as6) - as6;
-	Rd_VPR128.16B[48,8] = am6 + (am6 s>> 7);
-	local ax7:1 = Rn_VPR128.16B[56,8];
-	local as7:1 = ax7 s>> 7;
-	local am7:1 = (ax7 ^ as7) - as7;
-	Rd_VPR128.16B[56,8] = am7 + (am7 s>> 7);
-	local ax8:1 = Rn_VPR128.16B[64,8];
-	local as8:1 = ax8 s>> 7;
-	local am8:1 = (ax8 ^ as8) - as8;
-	Rd_VPR128.16B[64,8] = am8 + (am8 s>> 7);
-	local ax9:1 = Rn_VPR128.16B[72,8];
-	local as9:1 = ax9 s>> 7;
-	local am9:1 = (ax9 ^ as9) - as9;
-	Rd_VPR128.16B[72,8] = am9 + (am9 s>> 7);
-	local ax10:1 = Rn_VPR128.16B[80,8];
-	local as10:1 = ax10 s>> 7;
-	local am10:1 = (ax10 ^ as10) - as10;
-	Rd_VPR128.16B[80,8] = am10 + (am10 s>> 7);
-	local ax11:1 = Rn_VPR128.16B[88,8];
-	local as11:1 = ax11 s>> 7;
-	local am11:1 = (ax11 ^ as11) - as11;
-	Rd_VPR128.16B[88,8] = am11 + (am11 s>> 7);
-	local ax12:1 = Rn_VPR128.16B[96,8];
-	local as12:1 = ax12 s>> 7;
-	local am12:1 = (ax12 ^ as12) - as12;
-	Rd_VPR128.16B[96,8] = am12 + (am12 s>> 7);
-	local ax13:1 = Rn_VPR128.16B[104,8];
-	local as13:1 = ax13 s>> 7;
-	local am13:1 = (ax13 ^ as13) - as13;
-	Rd_VPR128.16B[104,8] = am13 + (am13 s>> 7);
-	local ax14:1 = Rn_VPR128.16B[112,8];
-	local as14:1 = ax14 s>> 7;
-	local am14:1 = (ax14 ^ as14) - as14;
-	Rd_VPR128.16B[112,8] = am14 + (am14 s>> 7);
-	local ax15:1 = Rn_VPR128.16B[120,8];
-	local as15:1 = ax15 s>> 7;
-	local am15:1 = (ax15 ^ as15) - as15;
-	Rd_VPR128.16B[120,8] = am15 + (am15 s>> 7);
-	zext_zq(Zd);
+	# Fission: SatQ
+	Rd_VPR128.16B = NEON_sqabs(Rn_VPR128.16B, 1:1);
+	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x0e207800/mask=xbf3ffc00
@@ -25510,24 +25344,9 @@ is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b00 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_VPR64.4H, Rn_VPR64.4H
 is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b01 & b_1021=0b100000011110 & Rd_VPR64.4H & Rn_VPR64.4H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:2 = Rn_VPR64.4H[0,16];
-	local as0:2 = ax0 s>> 15;
-	local am0:2 = (ax0 ^ as0) - as0;
-	Rd_VPR64.4H[0,16] = am0 + (am0 s>> 15);
-	local ax1:2 = Rn_VPR64.4H[16,16];
-	local as1:2 = ax1 s>> 15;
-	local am1:2 = (ax1 ^ as1) - as1;
-	Rd_VPR64.4H[16,16] = am1 + (am1 s>> 15);
-	local ax2:2 = Rn_VPR64.4H[32,16];
-	local as2:2 = ax2 s>> 15;
-	local am2:2 = (ax2 ^ as2) - as2;
-	Rd_VPR64.4H[32,16] = am2 + (am2 s>> 15);
-	local ax3:2 = Rn_VPR64.4H[48,16];
-	local as3:2 = ax3 s>> 15;
-	local am3:2 = (ax3 ^ as3) - as3;
-	Rd_VPR64.4H[48,16] = am3 + (am3 s>> 15);
-	zext_zd(Zd);
+	# Fission: SatQ
+	Rd_VPR64.4H = NEON_sqabs(Rn_VPR64.4H, 2:1);
+	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x0e207800/mask=xbf3ffc00
@@ -25540,40 +25359,9 @@ is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b01 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_VPR128.8H, Rn_VPR128.8H
 is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b01 & b_1021=0b100000011110 & Rd_VPR128.8H & Rn_VPR128.8H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:2 = Rn_VPR128.8H[0,16];
-	local as0:2 = ax0 s>> 15;
-	local am0:2 = (ax0 ^ as0) - as0;
-	Rd_VPR128.8H[0,16] = am0 + (am0 s>> 15);
-	local ax1:2 = Rn_VPR128.8H[16,16];
-	local as1:2 = ax1 s>> 15;
-	local am1:2 = (ax1 ^ as1) - as1;
-	Rd_VPR128.8H[16,16] = am1 + (am1 s>> 15);
-	local ax2:2 = Rn_VPR128.8H[32,16];
-	local as2:2 = ax2 s>> 15;
-	local am2:2 = (ax2 ^ as2) - as2;
-	Rd_VPR128.8H[32,16] = am2 + (am2 s>> 15);
-	local ax3:2 = Rn_VPR128.8H[48,16];
-	local as3:2 = ax3 s>> 15;
-	local am3:2 = (ax3 ^ as3) - as3;
-	Rd_VPR128.8H[48,16] = am3 + (am3 s>> 15);
-	local ax4:2 = Rn_VPR128.8H[64,16];
-	local as4:2 = ax4 s>> 15;
-	local am4:2 = (ax4 ^ as4) - as4;
-	Rd_VPR128.8H[64,16] = am4 + (am4 s>> 15);
-	local ax5:2 = Rn_VPR128.8H[80,16];
-	local as5:2 = ax5 s>> 15;
-	local am5:2 = (ax5 ^ as5) - as5;
-	Rd_VPR128.8H[80,16] = am5 + (am5 s>> 15);
-	local ax6:2 = Rn_VPR128.8H[96,16];
-	local as6:2 = ax6 s>> 15;
-	local am6:2 = (ax6 ^ as6) - as6;
-	Rd_VPR128.8H[96,16] = am6 + (am6 s>> 15);
-	local ax7:2 = Rn_VPR128.8H[112,16];
-	local as7:2 = ax7 s>> 15;
-	local am7:2 = (ax7 ^ as7) - as7;
-	Rd_VPR128.8H[112,16] = am7 + (am7 s>> 15);
-	zext_zq(Zd);
+	# Fission: SatQ
+	Rd_VPR128.8H = NEON_sqabs(Rn_VPR128.8H, 2:1);
+	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x0e207800/mask=xbf3ffc00
@@ -25586,16 +25374,9 @@ is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b01 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_VPR64.2S, Rn_VPR64.2S
 is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b10 & b_1021=0b100000011110 & Rd_VPR64.2S & Rn_VPR64.2S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:4 = Rn_VPR64.2S[0,32];
-	local as0:4 = ax0 s>> 31;
-	local am0:4 = (ax0 ^ as0) - as0;
-	Rd_VPR64.2S[0,32] = am0 + (am0 s>> 31);
-	local ax1:4 = Rn_VPR64.2S[32,32];
-	local as1:4 = ax1 s>> 31;
-	local am1:4 = (ax1 ^ as1) - as1;
-	Rd_VPR64.2S[32,32] = am1 + (am1 s>> 31);
-	zext_zd(Zd);
+	# Fission: SatQ
+	Rd_VPR64.2S = NEON_sqabs(Rn_VPR64.2S, 4:1);
+	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x0e207800/mask=xbf3ffc00
@@ -25608,24 +25389,9 @@ is b_31=0 & b_30=0 & b_2429=0b001110 & b_2223=0b10 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_VPR128.4S, Rn_VPR128.4S
 is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b10 & b_1021=0b100000011110 & Rd_VPR128.4S & Rn_VPR128.4S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:4 = Rn_VPR128.4S[0,32];
-	local as0:4 = ax0 s>> 31;
-	local am0:4 = (ax0 ^ as0) - as0;
-	Rd_VPR128.4S[0,32] = am0 + (am0 s>> 31);
-	local ax1:4 = Rn_VPR128.4S[32,32];
-	local as1:4 = ax1 s>> 31;
-	local am1:4 = (ax1 ^ as1) - as1;
-	Rd_VPR128.4S[32,32] = am1 + (am1 s>> 31);
-	local ax2:4 = Rn_VPR128.4S[64,32];
-	local as2:4 = ax2 s>> 31;
-	local am2:4 = (ax2 ^ as2) - as2;
-	Rd_VPR128.4S[64,32] = am2 + (am2 s>> 31);
-	local ax3:4 = Rn_VPR128.4S[96,32];
-	local as3:4 = ax3 s>> 31;
-	local am3:4 = (ax3 ^ as3) - as3;
-	Rd_VPR128.4S[96,32] = am3 + (am3 s>> 31);
-	zext_zq(Zd);
+	# Fission: SatQ
+	Rd_VPR128.4S = NEON_sqabs(Rn_VPR128.4S, 4:1);
+	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
 # C7.2.282 SQABS page C7-2642 line 154155 MATCH x0e207800/mask=xbf3ffc00
@@ -25638,16 +25404,9 @@ is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b10 & b_1021=0b100000011110 & Rd_
 :sqabs Rd_VPR128.2D, Rn_VPR128.2D
 is b_31=0 & b_30=1 & b_2429=0b001110 & b_2223=0b11 & b_1021=0b100000011110 & Rd_VPR128.2D & Rn_VPR128.2D & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local ax0:8 = Rn_VPR128.2D[0,64];
-	local as0:8 = ax0 s>> 63;
-	local am0:8 = (ax0 ^ as0) - as0;
-	Rd_VPR128.2D[0,64] = am0 + (am0 s>> 63);
-	local ax1:8 = Rn_VPR128.2D[64,64];
-	local as1:8 = ax1 s>> 63;
-	local am1:8 = (ax1 ^ as1) - as1;
-	Rd_VPR128.2D[64,64] = am1 + (am1 s>> 63);
-	zext_zq(Zd);
+	# Fission: SatQ
+	Rd_VPR128.2D = NEON_sqabs(Rn_VPR128.2D, 8:1);
+	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
 # C7.2.283 SQADD page C7-2644 line 154278 MATCH x5e200c00/mask=xff20fc00
@@ -33503,12 +33262,9 @@ is b_3131=0 & q=0 & u=1 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR64.8B 
 # AUNIT --inst x7f40e400/mask=xffc0fc00 --status nopcodeop --comment "nofpround"
 
 :ucvtf Rd_FPR64, Rn_FPR64, Imm_shr_imm64
-is b_3031=1 & u=1 & b_2428=0x1f & b_2223=0b01 & Imm_shr_imm64 & SimdFixedScale64 & b_1115=0x1c & b_1010=1 & Rn_FPR64 & Rd_FPR64 & Zd
+is b_3031=1 & u=1 & b_2428=0x1f & b_2223=0b01 & Imm_shr_imm64 & b_1115=0x1c & b_1010=1 & Rn_FPR64 & Rd_FPR64 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:9 = zext(Rn_FPR64);
-	local cf0:8 = int2float(cz0);
-	Rd_FPR64 = cf0 f/ SimdFixedScale64;
+	Rd_FPR64 = NEON_ucvtf(Rn_FPR64, Imm_shr_imm64:4);
 	zext_zd(Zd);
 }
 
@@ -33518,12 +33274,9 @@ is b_3031=1 & u=1 & b_2428=0x1f & b_2223=0b01 & Imm_shr_imm64 & SimdFixedScale64
 # AUNIT --inst x7f20e400/mask=xffe0fc00 --status nopcodeop --comment "nofpround"
 
 :ucvtf Rd_FPR32, Rn_FPR32, Imm_shr_imm32
-is b_3031=1 & u=1 & b_2428=0x1f & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & b_1115=0x1c & b_1010=1 & Rn_FPR32 & Rd_FPR32 & Zd
+is b_3031=1 & u=1 & b_2428=0x1f & b_2123=1 & Imm_shr_imm32 & b_1115=0x1c & b_1010=1 & Rn_FPR32 & Rd_FPR32 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:8 = zext(Rn_FPR32);
-	local cf0:4 = int2float(cz0);
-	Rd_FPR32 = cf0 f/ SimdFixedScale32;
+	Rd_FPR32 = NEON_ucvtf(Rn_FPR32, Imm_shr_imm32:4);
 	zext_zs(Zd);
 }
 
@@ -33533,12 +33286,9 @@ is b_3031=1 & u=1 & b_2428=0x1f & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & 
 # AUNIT --inst x7f10e400/mask=xfff0fc00 --status noqemu --comment "nofpround"
 
 :ucvtf Rd_FPR16, Rn_FPR16, Imm_shr_imm16
-is b_3031=1 & u=1 & b_2428=0x1f & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & b_1115=0x1c & b_1010=1 & Rn_FPR16 & Rd_FPR16 & Zd
+is b_3031=1 & u=1 & b_2428=0x1f & b_2023=1 & Imm_shr_imm16 & b_1115=0x1c & b_1010=1 & Rn_FPR16 & Rd_FPR16 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:4 = zext(Rn_FPR16);
-	local cf0:4 = int2float(cz0);
-	Rd_FPR16 = float2float(cf0 f/ SimdFixedScale16);
+	Rd_FPR16 = NEON_ucvtf(Rn_FPR16, Imm_shr_imm16:4);
 	zext_zh(Zd);
 }
 
@@ -33548,16 +33298,9 @@ is b_3031=1 & u=1 & b_2428=0x1f & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & 
 # AUNIT --inst x6f40e400/mask=xffc0fc00 --status nopcodeop --comment "nofpround"
 
 :ucvtf Rd_VPR128.2D, Rn_VPR128.2D, Imm_shr_imm64
-is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2223=0b01 & Imm_shr_imm64 & SimdFixedScale64 & b_1115=0x1c & b_1010=1 & Rn_VPR128.2D & Rd_VPR128.2D & Zd
+is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2223=0b01 & Imm_shr_imm64 & b_1115=0x1c & b_1010=1 & Rn_VPR128.2D & Rd_VPR128.2D & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:9 = zext(Rn_VPR128.2D[0,64]);
-	local cf0:8 = int2float(cz0);
-	Rd_VPR128.2D[0,64] = cf0 f/ SimdFixedScale64;
-	local cz1:9 = zext(Rn_VPR128.2D[64,64]);
-	local cf1:8 = int2float(cz1);
-	Rd_VPR128.2D[64,64] = cf1 f/ SimdFixedScale64;
-	zext_zq(Zd);
+	Rd_VPR128.2D = NEON_ucvtf(Rn_VPR128.2D, Imm_shr_imm64:4, 8:1);
 }
 
 # C7.2.352 UCVTF (vector, fixed-point) page C7-2827 line 165158 MATCH x2f00e400/mask=xbf80fc00
@@ -33566,15 +33309,9 @@ is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2223=0b01 & Imm_shr_imm64 & SimdFixedSc
 # AUNIT --inst x2f20e400/mask=xffe0fc00 --status nopcodeop --comment "nofpround"
 
 :ucvtf Rd_VPR64.2S, Rn_VPR64.2S, Imm_shr_imm32
-is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & b_1115=0x1c & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
+is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & b_1115=0x1c & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:8 = zext(Rn_VPR64.2S[0,32]);
-	local cf0:4 = int2float(cz0);
-	Rd_VPR64.2S[0,32] = cf0 f/ SimdFixedScale32;
-	local cz1:8 = zext(Rn_VPR64.2S[32,32]);
-	local cf1:4 = int2float(cz1);
-	Rd_VPR64.2S[32,32] = cf1 f/ SimdFixedScale32;
+	Rd_VPR64.2S = NEON_ucvtf(Rn_VPR64.2S, Imm_shr_imm32:4, 4:1);
 	zext_zd(Zd);
 }
 
@@ -33584,22 +33321,9 @@ is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale
 # AUNIT --inst x6f20e400/mask=xffe0fc00 --status nopcodeop --comment "nofpround"
 
 :ucvtf Rd_VPR128.4S, Rn_VPR128.4S, Imm_shr_imm32
-is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale32 & b_1115=0x1c & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
+is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & b_1115=0x1c & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:8 = zext(Rn_VPR128.4S[0,32]);
-	local cf0:4 = int2float(cz0);
-	Rd_VPR128.4S[0,32] = cf0 f/ SimdFixedScale32;
-	local cz1:8 = zext(Rn_VPR128.4S[32,32]);
-	local cf1:4 = int2float(cz1);
-	Rd_VPR128.4S[32,32] = cf1 f/ SimdFixedScale32;
-	local cz2:8 = zext(Rn_VPR128.4S[64,32]);
-	local cf2:4 = int2float(cz2);
-	Rd_VPR128.4S[64,32] = cf2 f/ SimdFixedScale32;
-	local cz3:8 = zext(Rn_VPR128.4S[96,32]);
-	local cf3:4 = int2float(cz3);
-	Rd_VPR128.4S[96,32] = cf3 f/ SimdFixedScale32;
-	zext_zq(Zd);
+	Rd_VPR128.4S = NEON_ucvtf(Rn_VPR128.4S, Imm_shr_imm32:4, 4:1);
 }
 
 # C7.2.352 UCVTF (vector, fixed-point) page C7-2827 line 165158 MATCH x2f00e400/mask=xbf80fc00
@@ -33608,21 +33332,9 @@ is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2123=1 & Imm_shr_imm32 & SimdFixedScale
 # AUNIT --inst x2f10e400/mask=xfff0fc00 --status noqemu --comment "nofpround"
 
 :ucvtf Rd_VPR64.4H, Rn_VPR64.4H, Imm_shr_imm16
-is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & b_1115=0x1c & b_1010=1 & Rn_VPR64.4H & Rd_VPR64.4H & Zd
+is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & b_1115=0x1c & b_1010=1 & Rn_VPR64.4H & Rd_VPR64.4H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:4 = zext(Rn_VPR64.4H[0,16]);
-	local cf0:4 = int2float(cz0);
-	Rd_VPR64.4H[0,16] = float2float(cf0 f/ SimdFixedScale16);
-	local cz1:4 = zext(Rn_VPR64.4H[16,16]);
-	local cf1:4 = int2float(cz1);
-	Rd_VPR64.4H[16,16] = float2float(cf1 f/ SimdFixedScale16);
-	local cz2:4 = zext(Rn_VPR64.4H[32,16]);
-	local cf2:4 = int2float(cz2);
-	Rd_VPR64.4H[32,16] = float2float(cf2 f/ SimdFixedScale16);
-	local cz3:4 = zext(Rn_VPR64.4H[48,16]);
-	local cf3:4 = int2float(cz3);
-	Rd_VPR64.4H[48,16] = float2float(cf3 f/ SimdFixedScale16);
+	Rd_VPR64.4H = NEON_ucvtf(Rn_VPR64.4H, Imm_shr_imm16:4, 2:1);
 	zext_zd(Zd);
 }
 
@@ -33632,34 +33344,9 @@ is b_3131=0 & q=0 & u=1 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & SimdFixedScale
 # AUNIT --inst x6f10e400/mask=xfff0fc00 --status noqemu --comment "nofpround"
 
 :ucvtf Rd_VPR128.8H, Rn_VPR128.8H, Imm_shr_imm16
-is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & SimdFixedScale16 & b_1115=0x1c & b_1010=1 & Rn_VPR128.8H & Rd_VPR128.8H & Zd
+is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & b_1115=0x1c & b_1010=1 & Rn_VPR128.8H & Rd_VPR128.8H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:4 = zext(Rn_VPR128.8H[0,16]);
-	local cf0:4 = int2float(cz0);
-	Rd_VPR128.8H[0,16] = float2float(cf0 f/ SimdFixedScale16);
-	local cz1:4 = zext(Rn_VPR128.8H[16,16]);
-	local cf1:4 = int2float(cz1);
-	Rd_VPR128.8H[16,16] = float2float(cf1 f/ SimdFixedScale16);
-	local cz2:4 = zext(Rn_VPR128.8H[32,16]);
-	local cf2:4 = int2float(cz2);
-	Rd_VPR128.8H[32,16] = float2float(cf2 f/ SimdFixedScale16);
-	local cz3:4 = zext(Rn_VPR128.8H[48,16]);
-	local cf3:4 = int2float(cz3);
-	Rd_VPR128.8H[48,16] = float2float(cf3 f/ SimdFixedScale16);
-	local cz4:4 = zext(Rn_VPR128.8H[64,16]);
-	local cf4:4 = int2float(cz4);
-	Rd_VPR128.8H[64,16] = float2float(cf4 f/ SimdFixedScale16);
-	local cz5:4 = zext(Rn_VPR128.8H[80,16]);
-	local cf5:4 = int2float(cz5);
-	Rd_VPR128.8H[80,16] = float2float(cf5 f/ SimdFixedScale16);
-	local cz6:4 = zext(Rn_VPR128.8H[96,16]);
-	local cf6:4 = int2float(cz6);
-	Rd_VPR128.8H[96,16] = float2float(cf6 f/ SimdFixedScale16);
-	local cz7:4 = zext(Rn_VPR128.8H[112,16]);
-	local cf7:4 = int2float(cz7);
-	Rd_VPR128.8H[112,16] = float2float(cf7 f/ SimdFixedScale16);
-	zext_zq(Zd);
+	Rd_VPR128.8H = NEON_ucvtf(Rn_VPR128.8H, Imm_shr_imm16:4, 2:1);
 }
 
 # C7.2.353 UCVTF (vector, integer) page C7-2830 line 165313 MATCH x7e21d800/mask=xffbffc00
@@ -33670,9 +33357,7 @@ is b_3131=0 & q=1 & u=1 & b_2428=0xf & b_2023=1 & Imm_shr_imm16 & SimdFixedScale
 :ucvtf Rd_FPR32, Rn_FPR32
 is b_3031=1 & u=1 & b_2428=0x1e & size_high=0 & b_1722=0x10 & b_1216=0x1d & b_1011=2 & Rn_FPR32 & Rd_FPR32 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:8 = zext(Rn_FPR32);
-	Rd_FPR32 = int2float(cz0);
+	Rd_FPR32 = NEON_ucvtf(Rn_FPR32);
 	zext_zs(Zd);
 }
 
@@ -33684,9 +33369,7 @@ is b_3031=1 & u=1 & b_2428=0x1e & size_high=0 & b_1722=0x10 & b_1216=0x1d & b_10
 :ucvtf Rd_FPR64, Rn_FPR64
 is b_3031=1 & u=1 & b_2428=0x1e & size_high=0 & b_1722=0x30 & b_1216=0x1d & b_1011=2 & Rn_FPR64 & Rd_FPR64 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:9 = zext(Rn_FPR64);
-	Rd_FPR64 = int2float(cz0);
+	Rd_FPR64 = NEON_ucvtf(Rn_FPR64);
 	zext_zd(Zd);
 }
 
@@ -33698,11 +33381,7 @@ is b_3031=1 & u=1 & b_2428=0x1e & size_high=0 & b_1722=0x30 & b_1216=0x1d & b_10
 :ucvtf Rd_VPR64.2S, Rn_VPR64.2S
 is sf=0 & q=0 & b_2929=1 & b_2428=0x0e & advSIMD3.size=0 & b_1721=0x10 & b_1216=0x1d & b_1011=2 & Rd_VPR64.2S & Rn_VPR64.2S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:8 = zext(Rn_VPR64.2S[0,32]);
-	Rd_VPR64.2S[0,32] = int2float(cz0);
-	local cz1:8 = zext(Rn_VPR64.2S[32,32]);
-	Rd_VPR64.2S[32,32] = int2float(cz1);
+	Rd_VPR64.2S = NEON_ucvtf(Rn_VPR64.2S, 4:1);
 	zext_zd(Zd);
 }
 
@@ -33714,16 +33393,7 @@ is sf=0 & q=0 & b_2929=1 & b_2428=0x0e & advSIMD3.size=0 & b_1721=0x10 & b_1216=
 :ucvtf Rd_VPR128.4S, Rn_VPR128.4S
 is sf=0 & q=1 & b_2929=1 & b_2428=0x0e & advSIMD3.size=0 & b_1721=0x10 & b_1216=0x1d & b_1011=2 & Rd_VPR128.4S & Rn_VPR128.4S & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:8 = zext(Rn_VPR128.4S[0,32]);
-	Rd_VPR128.4S[0,32] = int2float(cz0);
-	local cz1:8 = zext(Rn_VPR128.4S[32,32]);
-	Rd_VPR128.4S[32,32] = int2float(cz1);
-	local cz2:8 = zext(Rn_VPR128.4S[64,32]);
-	Rd_VPR128.4S[64,32] = int2float(cz2);
-	local cz3:8 = zext(Rn_VPR128.4S[96,32]);
-	Rd_VPR128.4S[96,32] = int2float(cz3);
-	zext_zq(Zd);
+	Rd_VPR128.4S = NEON_ucvtf(Rn_VPR128.4S, 4:1);
 }
 
 # C7.2.353 UCVTF (vector, integer) page C7-2830 line 165313 MATCH x2e21d800/mask=xbfbffc00
@@ -33734,12 +33404,7 @@ is sf=0 & q=1 & b_2929=1 & b_2428=0x0e & advSIMD3.size=0 & b_1721=0x10 & b_1216=
 :ucvtf Rd_VPR128.2D, Rn_VPR128.2D
 is sf=0 & q=1 & b_2929=1 & b_2428=0x0e & advSIMD3.size=1 & b_1721=0x10 & b_1216=0x1d & b_1011=2 & Rd_VPR128.2D & Rn_VPR128.2D & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:9 = zext(Rn_VPR128.2D[0,64]);
-	Rd_VPR128.2D[0,64] = int2float(cz0);
-	local cz1:9 = zext(Rn_VPR128.2D[64,64]);
-	Rd_VPR128.2D[64,64] = int2float(cz1);
-	zext_zq(Zd);
+	Rd_VPR128.2D = NEON_ucvtf(Rn_VPR128.2D, 8:1);
 }
 
 # C7.2.353 UCVTF (vector, integer) page C7-2830 line 165313 MATCH x7e79d800/mask=xfffffc00
@@ -33751,9 +33416,7 @@ is sf=0 & q=1 & b_2929=1 & b_2428=0x0e & advSIMD3.size=1 & b_1721=0x10 & b_1216=
 :ucvtf Rd_FPR16, Rn_FPR16
 is b_1031=0b0111111001111001110110 & Rd_FPR16 & Rn_FPR16 & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:4 = zext(Rn_FPR16);
-	Rd_FPR16 = int2float(cz0);
+	Rd_FPR16 = NEON_ucvtf(Rn_FPR16);
 	zext_zh(Zd);
 }
 
@@ -33766,15 +33429,7 @@ is b_1031=0b0111111001111001110110 & Rd_FPR16 & Rn_FPR16 & Zd
 :ucvtf Rd_VPR64.4H, Rn_VPR64.4H
 is b_31=0 & b_30=0 & b_1029=0b10111001111001110110 & Rd_VPR64.4H & Rn_VPR64.4H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:4 = zext(Rn_VPR64.4H[0,16]);
-	Rd_VPR64.4H[0,16] = int2float(cz0);
-	local cz1:4 = zext(Rn_VPR64.4H[16,16]);
-	Rd_VPR64.4H[16,16] = int2float(cz1);
-	local cz2:4 = zext(Rn_VPR64.4H[32,16]);
-	Rd_VPR64.4H[32,16] = int2float(cz2);
-	local cz3:4 = zext(Rn_VPR64.4H[48,16]);
-	Rd_VPR64.4H[48,16] = int2float(cz3);
+	Rd_VPR64.4H = NEON_ucvtf(Rn_VPR64.4H, 2:1);
 	zext_zd(Zd);
 }
 
@@ -33787,24 +33442,7 @@ is b_31=0 & b_30=0 & b_1029=0b10111001111001110110 & Rd_VPR64.4H & Rn_VPR64.4H &
 :ucvtf Rd_VPR128.8H, Rn_VPR128.8H
 is b_31=0 & b_30=1 & b_1029=0b10111001111001110110 & Rd_VPR128.8H & Rn_VPR128.8H & Zd
 {
-	# Fission: SatQ / FixedToFP
-	local cz0:4 = zext(Rn_VPR128.8H[0,16]);
-	Rd_VPR128.8H[0,16] = int2float(cz0);
-	local cz1:4 = zext(Rn_VPR128.8H[16,16]);
-	Rd_VPR128.8H[16,16] = int2float(cz1);
-	local cz2:4 = zext(Rn_VPR128.8H[32,16]);
-	Rd_VPR128.8H[32,16] = int2float(cz2);
-	local cz3:4 = zext(Rn_VPR128.8H[48,16]);
-	Rd_VPR128.8H[48,16] = int2float(cz3);
-	local cz4:4 = zext(Rn_VPR128.8H[64,16]);
-	Rd_VPR128.8H[64,16] = int2float(cz4);
-	local cz5:4 = zext(Rn_VPR128.8H[80,16]);
-	Rd_VPR128.8H[80,16] = int2float(cz5);
-	local cz6:4 = zext(Rn_VPR128.8H[96,16]);
-	Rd_VPR128.8H[96,16] = int2float(cz6);
-	local cz7:4 = zext(Rn_VPR128.8H[112,16]);
-	Rd_VPR128.8H[112,16] = int2float(cz7);
-	zext_zq(Zd);
+	Rd_VPR128.8H = NEON_ucvtf(Rn_VPR128.8H, 2:1);
 }
 
 # C7.2.354 UCVTF (scalar, fixed-point) page C7-2833 line 165497 MATCH x1e030000/mask=x7f3f0000

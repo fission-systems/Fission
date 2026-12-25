@@ -460,6 +460,27 @@ fn saturating_abs_int_to_float_and_narrow_writes_match_the_architecture() {
             wide,
             "000000000000e0bf0000000000000000",
         ),
+        // A scalar fixed-point form passes (Dn, fbits), the shape of a vector
+        // form's (Vn, lane size), and these shifts are also valid lane sizes:
+        // they must not be taken for one.
+        (
+            0x7f7e_e420,
+            "ucvtf d0, d1, #2",
+            wide,
+            "000000000000d0430000000000000000",
+        ),
+        (
+            0x7f7c_e420,
+            "ucvtf d0, d1, #4",
+            wide,
+            "000000000000b0430000000000000000",
+        ),
+        (
+            0x5f7e_e420,
+            "scvtf d0, d1, #2",
+            wide,
+            "000000000000d0bf0000000000000000",
+        ),
         (
             0x2e79_d820,
             "ucvtf v0.4h, v1.4h",

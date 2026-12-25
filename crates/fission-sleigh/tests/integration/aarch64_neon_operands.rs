@@ -321,53 +321,174 @@ fn pairwise_halving_and_reciprocal_step_forms_call_their_own_operation() {
     ]);
 }
 
-/// `UCVTF`/`SCVTF` from a SIMD&FP source and `SQABS` have p-code
-/// equivalents, so they must not lift to a userop: the general-register
-/// forms of the conversions already are `INT2FLOAT` (Arm ARM C7.2 UCVTF,
-/// SCVTF, SQABS).
+/// A scalar `SQABS` is p-code; a vector one is one operation on the whole
+/// arrangement, because the decompiler does not put lane writes back together
+/// (Arm ARM C7.2 SQABS).
 #[test]
-fn conversions_and_saturating_abs_are_plain_pcode() {
+fn saturating_abs_is_pcode_for_a_scalar_and_one_operation_for_a_vector() {
     check(&[
         (0x5e20_7820, "sqabs b0, b1", &[]),
         (0x5e60_7820, "sqabs h0, h1", &[]),
         (0x5ea0_7820, "sqabs s0, s1", &[]),
         (0x5ee0_7820, "sqabs d0, d1", &[]),
-        (0x0e20_7820, "sqabs v0.8b, v1.8b", &[]),
-        (0x4e20_7820, "sqabs v0.16b, v1.16b", &[]),
-        (0x0e60_7820, "sqabs v0.4h, v1.4h", &[]),
-        (0x4e60_7820, "sqabs v0.8h, v1.8h", &[]),
-        (0x0ea0_7820, "sqabs v0.2s, v1.2s", &[]),
-        (0x4ea0_7820, "sqabs v0.4s, v1.4s", &[]),
-        (0x4ee0_7820, "sqabs v0.2d, v1.2d", &[]),
-        (0x7e21_d820, "ucvtf s0, s1", &[]),
+        (
+            0x0e20_7820,
+            "sqabs v0.8b, v1.8b",
+            &["d0 = NEON_sqabs(d1, 1)"],
+        ),
+        (
+            0x4e20_7820,
+            "sqabs v0.16b, v1.16b",
+            &["q0 = NEON_sqabs(q1, 1)"],
+        ),
+        (
+            0x0e60_7820,
+            "sqabs v0.4h, v1.4h",
+            &["d0 = NEON_sqabs(d1, 2)"],
+        ),
+        (
+            0x4e60_7820,
+            "sqabs v0.8h, v1.8h",
+            &["q0 = NEON_sqabs(q1, 2)"],
+        ),
+        (
+            0x0ea0_7820,
+            "sqabs v0.2s, v1.2s",
+            &["d0 = NEON_sqabs(d1, 4)"],
+        ),
+        (
+            0x4ea0_7820,
+            "sqabs v0.4s, v1.4s",
+            &["q0 = NEON_sqabs(q1, 4)"],
+        ),
+        (
+            0x4ee0_7820,
+            "sqabs v0.2d, v1.2d",
+            &["q0 = NEON_sqabs(q1, 8)"],
+        ),
+    ]);
+}
+
+/// The operands of `SCVTF`/`UCVTF` from a SIMD&FP source: the source, the
+/// `fbits` of a fixed-point form (`.4H` and `.8H` included) and the lane size
+/// of a vector form. The signed scalar integer forms are `INT2FLOAT`, like
+/// the general-register ones (Arm ARM C7.2 SCVTF, UCVTF).
+#[test]
+fn conversions_from_a_vector_register_pass_their_shift_and_lane_size() {
+    check(&[
         (0x5e21_d820, "scvtf s0, s1", &[]),
-        (0x7e61_d820, "ucvtf d0, d1", &[]),
         (0x5e61_d820, "scvtf d0, d1", &[]),
-        (0x7e79_d820, "ucvtf h0, h1", &[]),
         (0x5e79_d820, "scvtf h0, h1", &[]),
-        (0x2e21_d820, "ucvtf v0.2s, v1.2s", &[]),
-        (0x0e21_d820, "scvtf v0.2s, v1.2s", &[]),
-        (0x6e21_d820, "ucvtf v0.4s, v1.4s", &[]),
-        (0x4e21_d820, "scvtf v0.4s, v1.4s", &[]),
-        (0x7f3d_e420, "ucvtf s0, s1, #3", &[]),
-        (0x5f20_e420, "scvtf s0, s1, #32", &[]),
-        (0x2f3d_e420, "ucvtf v0.2s, v1.2s, #3", &[]),
-        (0x4f3d_e420, "scvtf v0.4s, v1.4s, #3", &[]),
-        (0x6e61_d820, "ucvtf v0.2d, v1.2d", &[]),
-        (0x4e61_d820, "scvtf v0.2d, v1.2d", &[]),
-        (0x6f7d_e420, "ucvtf v0.2d, v1.2d, #3", &[]),
-        (0x4f40_e420, "scvtf v0.2d, v1.2d, #64", &[]),
-        (0x7f40_e420, "ucvtf d0, d1, #64", &[]),
-        (0x5f7f_e420, "scvtf d0, d1, #1", &[]),
-        (0x2e79_d820, "ucvtf v0.4h, v1.4h", &[]),
-        (0x0e79_d820, "scvtf v0.4h, v1.4h", &[]),
-        (0x6e79_d820, "ucvtf v0.8h, v1.8h", &[]),
-        (0x4e79_d820, "scvtf v0.8h, v1.8h", &[]),
-        (0x7f10_e420, "ucvtf h0, h1, #16", &[]),
-        (0x5f1d_e420, "scvtf h0, h1, #3", &[]),
-        (0x2f1d_e420, "ucvtf v0.4h, v1.4h, #3", &[]),
-        (0x0f1d_e420, "scvtf v0.4h, v1.4h, #3", &[]),
-        (0x6f10_e420, "ucvtf v0.8h, v1.8h, #16", &[]),
-        (0x4f1f_e420, "scvtf v0.8h, v1.8h, #1", &[]),
+        (0x7e21_d820, "ucvtf s0, s1", &["s0 = NEON_ucvtf(s1)"]),
+        (0x7e61_d820, "ucvtf d0, d1", &["d0 = NEON_ucvtf(d1)"]),
+        (0x7e79_d820, "ucvtf h0, h1", &["h0 = NEON_ucvtf(h1)"]),
+        (
+            0x0e21_d820,
+            "scvtf v0.2s, v1.2s",
+            &["d0 = NEON_scvtf(d1, 4)"],
+        ),
+        (
+            0x4e21_d820,
+            "scvtf v0.4s, v1.4s",
+            &["q0 = NEON_scvtf(q1, 4)"],
+        ),
+        (
+            0x4e61_d820,
+            "scvtf v0.2d, v1.2d",
+            &["q0 = NEON_scvtf(q1, 8)"],
+        ),
+        (
+            0x0e79_d820,
+            "scvtf v0.4h, v1.4h",
+            &["d0 = NEON_scvtf(d1, 2)"],
+        ),
+        (
+            0x4e79_d820,
+            "scvtf v0.8h, v1.8h",
+            &["q0 = NEON_scvtf(q1, 2)"],
+        ),
+        (
+            0x2e21_d820,
+            "ucvtf v0.2s, v1.2s",
+            &["d0 = NEON_ucvtf(d1, 4)"],
+        ),
+        (
+            0x6e21_d820,
+            "ucvtf v0.4s, v1.4s",
+            &["q0 = NEON_ucvtf(q1, 4)"],
+        ),
+        (
+            0x6e61_d820,
+            "ucvtf v0.2d, v1.2d",
+            &["q0 = NEON_ucvtf(q1, 8)"],
+        ),
+        (
+            0x2e79_d820,
+            "ucvtf v0.4h, v1.4h",
+            &["d0 = NEON_ucvtf(d1, 2)"],
+        ),
+        (
+            0x6e79_d820,
+            "ucvtf v0.8h, v1.8h",
+            &["q0 = NEON_ucvtf(q1, 2)"],
+        ),
+        (
+            0x5f20_e420,
+            "scvtf s0, s1, #32",
+            &["s0 = NEON_scvtf(s1, 32)"],
+        ),
+        (0x5f7f_e420, "scvtf d0, d1, #1", &["d0 = NEON_scvtf(d1, 1)"]),
+        (0x5f1d_e420, "scvtf h0, h1, #3", &["h0 = NEON_scvtf(h1, 3)"]),
+        (0x7f3d_e420, "ucvtf s0, s1, #3", &["s0 = NEON_ucvtf(s1, 3)"]),
+        (
+            0x7f40_e420,
+            "ucvtf d0, d1, #64",
+            &["d0 = NEON_ucvtf(d1, 64)"],
+        ),
+        (
+            0x7f10_e420,
+            "ucvtf h0, h1, #16",
+            &["h0 = NEON_ucvtf(h1, 16)"],
+        ),
+        (
+            0x4f3d_e420,
+            "scvtf v0.4s, v1.4s, #3",
+            &["q0 = NEON_scvtf(q1, 3, 4)"],
+        ),
+        (
+            0x4f40_e420,
+            "scvtf v0.2d, v1.2d, #64",
+            &["q0 = NEON_scvtf(q1, 64, 8)"],
+        ),
+        (
+            0x0f1d_e420,
+            "scvtf v0.4h, v1.4h, #3",
+            &["d0 = NEON_scvtf(d1, 3, 2)"],
+        ),
+        (
+            0x4f1f_e420,
+            "scvtf v0.8h, v1.8h, #1",
+            &["q0 = NEON_scvtf(q1, 1, 2)"],
+        ),
+        (
+            0x2f3d_e420,
+            "ucvtf v0.2s, v1.2s, #3",
+            &["d0 = NEON_ucvtf(d1, 3, 4)"],
+        ),
+        (
+            0x6f7d_e420,
+            "ucvtf v0.2d, v1.2d, #3",
+            &["q0 = NEON_ucvtf(q1, 3, 8)"],
+        ),
+        (
+            0x2f1d_e420,
+            "ucvtf v0.4h, v1.4h, #3",
+            &["d0 = NEON_ucvtf(d1, 3, 2)"],
+        ),
+        (
+            0x6f10_e420,
+            "ucvtf v0.8h, v1.8h, #16",
+            &["q0 = NEON_ucvtf(q1, 16, 2)"],
+        ),
     ]);
 }

@@ -21,6 +21,9 @@ pub(super) fn is_known(name: &str) -> bool {
             | "NEON_fmaxnm"
             | "NEON_fpmuladd"
             | "NEON_fpmulsub"
+            | "NEON_scvtf"
+            | "NEON_ucvtf"
+            | "NEON_sqabs"
             | "NEON_sqadd"
             | "NEON_uqadd"
             | "NEON_sqsub"
@@ -121,6 +124,16 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 _ => return false,
             };
             neon_fp_muladd(&acc, &op1, &op2, esize, negate_op1)
+                .filter(|r| r.len() == out.size as usize)
+                .is_some_and(|r| write_neon_result(emu, out, &r))
+        }
+        "NEON_scvtf" => answer_cvtf(emu, op, out, true),
+        "NEON_ucvtf" => answer_cvtf(emu, op, out, false),
+        "NEON_sqabs" => {
+            let (Ok(rn), Some(esize)) = (read_bytes(emu, op, 1), read_const_u64(op, 2)) else {
+                return false;
+            };
+            neon_sqabs(&rn, esize as usize)
                 .filter(|r| r.len() == out.size as usize)
                 .is_some_and(|r| write_neon_result(emu, out, &r))
         }
@@ -806,6 +819,84 @@ fn answer_fjcvtzs(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
     write_neon_result(emu, out, &pair)
 }
 
+/// `SCVTF`/`UCVTF` from a SIMD&FP source. The operand lists are `(Vn)` for a
+/// scalar UCVTF, `(Vn, lane size)` for a vector form, `(Vn, fbits)` for a
+/// scalar fixed-point form and `(Vn, fbits, lane size)` for a vector one.
+/// A lane size is one byte wide and `fbits` four, which tells the two-operand
+/// lists apart.
+fn answer_cvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, signed: bool) -> bool {
+    let Ok(rn) = read_bytes(emu, op, 1) else {
+        return false;
+    };
+    let (fbits, esize) = match op.inputs.len().saturating_sub(1) {
+        1 => (0, u64::from(out.size)),
+        2 => {
+            let (Some(operand), Some(value)) = (op.inputs.get(2), read_const_u64(op, 2)) else {
+                return false;
+            };
+            if operand.size == 1 {
+                (0, value)
+            } else {
+                (value, u64::from(out.size))
+            }
+        }
+        3 => {
+            let (Some(fbits), Some(esize)) = (read_const_u64(op, 2), read_const_u64(op, 3)) else {
+                return false;
+            };
+            (fbits, esize)
+        }
+        _ => return false,
+    };
+    neon_cvtf(&rn, esize as usize, fbits as u32, signed)
+        .filter(|r| r.len() == out.size as usize)
+        .is_some_and(|r| write_neon_result(emu, out, &r))
+}
+
+/// Each integer lane of `rn`, scaled by `2^-fbits` and rounded once to the
+/// floating-point format of the lane's width (to nearest; FPCR is not
+/// modelled).
+fn neon_cvtf(rn: &[u8], esize: usize, fbits: u32, signed: bool) -> Option<Vec<u8>> {
+    if rn.is_empty() || rn.len() % esize != 0 || !matches!(esize, 2 | 4 | 8) {
+        return None;
+    }
+    // Exact: fbits is at most the lane width.
+    let scale = 2.0f64.powi(-(fbits as i32));
+    let mut out = vec![0u8; rn.len()];
+    for i in 0..rn.len() / esize {
+        let raw = read_elem_u64(rn, i, esize);
+        // A lane narrower than 8 bytes is exact in f64 and rounds once below;
+        // an 8-byte one rounds once here, to the format it keeps.
+        let value = if signed {
+            sign_extend_esize(raw, esize) as f64
+        } else {
+            raw as f64
+        } * scale;
+        let encoded = match esize {
+            2 => u64::from(f64_to_f16(value)),
+            4 => u64::from((value as f32).to_bits()),
+            _ => value.to_bits(),
+        };
+        write_elem_u64(&mut out, i, esize, encoded);
+    }
+    Some(out)
+}
+
+/// `SQABS`: the absolute value of each signed lane, saturated, so the minimum
+/// gives the maximum (FPSR.QC is not modelled).
+fn neon_sqabs(rn: &[u8], esize: usize) -> Option<Vec<u8>> {
+    if rn.is_empty() || rn.len() % esize != 0 || !matches!(esize, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    let max = u64::MAX >> (65 - 8 * esize);
+    let mut out = vec![0u8; rn.len()];
+    for i in 0..rn.len() / esize {
+        let value = sign_extend_esize(read_elem_u64(rn, i, esize), esize);
+        write_elem_u64(&mut out, i, esize, value.unsigned_abs().min(max));
+    }
+    Some(out)
+}
+
 fn neon_sat_add_sub(
     a: &[u8],
     b: &[u8],
@@ -1352,7 +1443,7 @@ mod tests {
             0x7ff8_0000_0000_0000
         );
 
-        // FP16 carry into next binade (f64_to_f16 q == 0x0800): 32767 -> 32768 (0x7800),
+        // FP16 carry into next binade (f64_to_f16 q == 0x0800): scvtf/ucvtf 32767 -> 32768 (0x7800),
         // and fmls -0.125 - (2^-24) * (-small) rounding up into -0.125 (0xb000).
         assert_eq!(f64_to_f16(32767.0), 0x7800);
         let fmls_binade = neon_fp_muladd(

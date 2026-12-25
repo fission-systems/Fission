@@ -2092,12 +2092,6 @@ Imm_shr_imm16: "#"^val is b_1922 & b_1618 [ val = (16*2) - (b_1922 << 3 | b_1618
 Imm_shr_imm32: "#"^val is b_1922 & b_1618 [ val = (32*2) - (b_1922 << 3 | b_1618); ] { export *[const]:4 val; }
 Imm_shr_imm64: "#"^val is b_1922 & b_1618 [ val = (64*2) - (b_1922 << 3 | b_1618); ] { export *[const]:4 val; }
 
-# Fission: 2^fbits of the Advanced SIMD fixed-point conversions, as a float
-# of the width the lift divides in. fbits = 2*esize - immh:immb.
-SimdFixedScale16: bits is b_1922 & b_1618 [ bits = (127 + (32 - (b_1922 << 3 | b_1618))) << 23; ] { export *[const]:4 bits; }
-SimdFixedScale32: bits is b_1922 & b_1618 [ bits = (127 + (64 - (b_1922 << 3 | b_1618))) << 23; ] { export *[const]:4 bits; }
-SimdFixedScale64: bits is b_1922 & b_1618 [ bits = (1023 + (128 - (b_1922 << 3 | b_1618))) << 52; ] { export *[const]:8 bits; }
-
 NZCVImm_uimm4: "#"^b_0003 is b_0003 { export *[const]:1 b_0003; }
 UImm5: "#"^b_1620 is b_1620 { export *[const]:4 b_1620; }
 UImm6: "#"^b_1520 is b_1520 { export *[const]:4 b_1520; }
@@ -3376,6 +3370,7 @@ define pcodeop NEON_smin;
 define pcodeop NEON_sminp;
 define pcodeop NEON_sminv;
 define pcodeop NEON_smmla;
+define pcodeop NEON_sqabs;
 define pcodeop NEON_sqadd;
 define pcodeop NEON_sqdmulh;
 define pcodeop NEON_sqdmull;

@@ -379,7 +379,7 @@ fn aarch64_neon_userops_match_hardware_and_zero_upper_q_lanes() {
     // Every instruction below is hardware-checked against Apple Silicon above:
     //   0: fminnm s0, s1, s2        (scalar narrow: writes s0, MUST zero upper 12B of q0)
     //   1: urshr  d3, d4, #5        (scalar narrow: zeroes upper 8B of q3)
-    //   2: scvtf  v5.4h, v6.4h, #4  (vector 64b fixed 4H, plain p-code: zeroes upper 8B of q5)
+    //   2: scvtf  v5.4h, v6.4h, #4  (vector 64b fixed 4H: zeroes upper 8B of q5)
     //   3: rshrn  v7.4h, v8.4s, #4  (narrowing *1: zeroes upper 8B of q7)
     //   4: sqrdmulh v9.4s, v10.4s, v11.4s
     //   5: uaddlv h12, v13.16b      (scalar output h12: zeroes upper 14B of q12)
