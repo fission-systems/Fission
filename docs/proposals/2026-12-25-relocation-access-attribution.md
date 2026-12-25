@@ -117,20 +117,14 @@ Comparable coverage:
   targets named by relocation, literal-pool and GOT-slot loads, segment-relative
   per-CPU accesses.
 - Names that become visible pointer arithmetic instead (not corruption):
-  accesses through a register-based link-time base (i386 GOT in `ebx`, MIPS and
-  RISC-V `gp`, PowerPC `r2`/`r13`), which need a relocation kind from the
-  loader.
+  accesses through a register-based link-time base that section 8 does not
+  describe (MIPS and RISC-V `gp`, PowerPC `r2`/`r13`).
 - Not covered: the order of a global read and a later `Store` to it.
   Materialization does not count a `Store` as a write to a global, so
   `old = x; x = v; return old;` can print `x = v; return x;`. A linked AArch64
   image without relocations already prints this; a relocated RISC-V load now
   reaches the same path.
-- Not covered: undefined symbols sit 8 bytes apart in a loaded relocatable
-  object, so an indexed access to `symbol + 8` that no longer takes the
-  relocation's name can print the next symbol's name.
-- Not covered: TLS variables print as thread-pointer offsets. Naming them needs
-  the loader to carry `STT_TLS` symbols as storage, and in a relocatable object
-  the unapplied TPOFF field leaves the offset at 0.
+- Remaining gaps after the relocation kinds are listed in section 8.
 
 ## 5. Validation Matrix
 
@@ -153,6 +147,21 @@ Comparable coverage:
   - Command: `scripts/ci/verify_gate.py run` and `check` against the base.
   - Result: no per-function change across 912 tier results.
 
+- [x] Relocation kinds (section 8), per target:
+  - Command: two synthetic C sources (globals, arrays, structs, external
+    symbols at offsets, thread-local variables, a call followed by an access),
+    compiled by clang and gcc into 82 relocatable objects and linked images,
+    decompiled with `decomp --all` by the base and by this change.
+  - x86-64 and i386 ELF: the shapes in section 8 name the symbol the
+    relocation names, at its offset.
+  - RISC-V 32: table and external bases are kept.
+  - RISC-V 64, AArch64, LoongArch, MIPS, PowerPC, ARM32: no operand kind beyond
+    thread-local accesses; differences come from the attribution rule.
+  - COFF x86/x86-64: no output difference. Mach-O: only the return-address
+    push of an unapplied call and the attribution rule differ.
+  - OMF: one of two loader fixtures differs; a call's return-address push
+    printed as a write to the callee's name now prints as a store.
+
 ## 6. AI Review / Prompt Firewall
 
 - Was an AI model asked for implementation advice?
@@ -164,3 +173,41 @@ Comparable coverage:
 - [x] No hardcoded binary/function/address/corpus guards.
 - [x] No semantic claim from dashboard or benchmark-only edits.
 - [x] No new metric or pass that duplicates an existing owner.
+
+## 8. Relocation Kinds
+
+The attribution rule alone refuses names that the printed number cannot
+replace: an i386 object's fields were never applied, an undefined symbol plus
+an offset lands in the next symbol's slot, and a thread- or GOT-relative field
+is added to a base that exists only at run time. The loader therefore records
+what each relocated instruction field refers to
+(`fission_loader::loader::types::RelocationOperand`: kind, addend, field
+value), and the builder names the access from the relocation's own symbol
+(`builder/memory/stack_slots/relocated_operand.rs`):
+
+| Kind | Relocations | The builder |
+|---|---|---|
+| `Absolute` | x86-64 `64`/`32`/`32S`, i386 `32` | names the constant equal to the field |
+| `PcRelative` | x86-64 `PC32` | names the direct memory operand the field forms |
+| `GotRelative`, `GotBase` | i386 `GOTOFF`, `GOTPC` | drops the GOT base from the address sum |
+| `GotSlot` | x86-64 `GOTPCREL*`, i386 `GOT32*`, `TLS_GOTIE` | names a load through a register |
+| `ThreadOffset` | x86-64 `TPOFF*`, i386 `TLS_LE` | drops the thread base from the address sum |
+| `ThreadAccess` | RISC-V `TPREL_LO12`, PowerPC `TPREL16_LO` | names the access |
+| `UnappliedLow` | RISC-V 32 `LO12` | adds the symbol to what the instruction computes |
+
+The loader also applies `R_386_32`, `PC32`, `PLT32` and `GOTOFF` to i386
+objects, gives their undefined symbols 32-bit addresses, and recovers the
+`TLS_LE` addends of a linked i386 image from the symbol table.
+
+Not covered:
+
+- Thread-local variables of another module reached through their GOT slot
+  (initial-exec) and ARM literal-pool TLS offsets are not named.
+- x86-64 GOT slots read by a RIP-relative load are not named; they print as
+  reads of an unassigned temporary, as before.
+- Outside x86 and x86-64 ELF, an access to an undefined symbol at an offset can
+  still print the symbol 8 bytes further on.
+- RISC-V PC-relative (`auipc`) globals are not resolved.
+- Mach-O, COFF and OMF record no operand kinds.
+- i386 position-independent code keeps the `get_pc_thunk` result in the
+  address of a file-static variable.
