@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::slice::from_ref;
 
-use fission_midend_structuring::fcs::cert::{Arm, Edge, Region};
+use fission_midend_structuring::fcs::cert::{Arm, Edge, Exit, Region};
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::check::{Clause, check};
 use fission_midend_structuring::fcs::emit::{Stmt, materialize};
@@ -73,6 +73,57 @@ fn four_thousand_blocks_are_checked_as_jumps() {
         let e = check(&cfg, &tables, &cert, &unlabeled).expect_err("no label");
         assert_eq!(e.clause, Clause::Scope, "{e:?}");
     });
+}
+
+/// `count` blocks in a row, each running into the next, and a `return`.
+fn straight(count: usize) -> (Cfg, Rc<Region>) {
+    let next = (1..=count).map(Term::Br);
+    let cfg = Cfg::new(next.chain([Term::Ret]).collect()).expect("admitted");
+    let falls = |block| {
+        let exit = Exit::Fallthrough(Edge {
+            src: block,
+            slot: 0,
+        });
+        Rc::new(Region::Basic { block, exit })
+    };
+    let items = (0..count).map(falls);
+    let items = items.chain([Rc::new(Region::Return(count))]).collect();
+    (cfg, Rc::new(Region::Sequence(items)))
+}
+
+/// `if (..) { if (..) { .. } }`, `depth` of them, and a `return`.
+fn nested_ifs(depth: usize) -> (Cfg, Rc<Region>) {
+    let last = depth + 1;
+    let tests = (1..=depth).map(|inner| Term::Cond(inner, last));
+    let terms = tests.chain([Term::Br(last), Term::Ret]);
+    let cfg = Cfg::new(terms.collect()).expect("admitted");
+    let falls = |src, slot| Exit::Fallthrough(Edge { src, slot });
+    let innermost = Region::Basic {
+        block: depth,
+        exit: falls(depth, 0),
+    };
+    let around = |inner, block| Region::Conditional {
+        block,
+        t: Arm::Nested(Rc::new(inner)),
+        f: Arm::Transfer(falls(block, 1)),
+    };
+    let ifs = (0..depth).rev().fold(innermost, around);
+    let items = vec![Rc::new(ifs), Rc::new(Region::Return(last))];
+    (cfg, Rc::new(Region::Sequence(items)))
+}
+
+#[test]
+fn a_deep_or_long_program_does_not_exhaust_the_stack() {
+    for program in [|| straight(100_000), || nested_ifs(64)] {
+        on_a_small_stack(move || {
+            let (cfg, cert) = program();
+            let tables = tables(&cfg);
+            let stmts = materialize(&cfg, from_ref(&cert), &tables).expect("materialized");
+            assert_eq!(check(&cfg, &tables, from_ref(&cert), &stmts), Ok(()));
+            drop(stmts);
+            drop(cert);
+        });
+    }
 }
 
 /// The order a recursive walk gives, true edge first.

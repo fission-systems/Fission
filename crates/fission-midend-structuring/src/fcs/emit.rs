@@ -6,7 +6,7 @@
 //! a `Ret`). FCS adds only labels, jumps, `If`, `Switch`, `Loop` and `Return`
 //! around them and never re-lowers either.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::cert::{After, Arm, Edge, Exit, LoopForm, Region};
@@ -111,6 +111,8 @@ pub enum EmitError {
     MissingTerm(usize),
     /// A loop has a form its body does not fit. Carries the loop's first block.
     BadForm(usize),
+    /// A sequence of no regions, which starts at no block.
+    EmptySequence,
 }
 
 fn note_target(cfg: &Cfg, e: Edge, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
@@ -144,6 +146,8 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
         Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => arm_targets(cfg, [t, f], out),
         Region::Switch { arms, .. } => arm_targets(cfg, arms, out),
+        // Materialization relies on this: it asks a loop for its first block.
+        Region::Sequence(items) if items.is_empty() => Err(EmitError::EmptySequence),
         Region::Sequence(items) => {
             let mut items = items.iter();
             items.try_for_each(|item| goto_targets(cfg, item, out))
@@ -363,11 +367,14 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             return Err(EmitError::BadBlock(block));
         }
         self.head(block, out);
+        let mut listed: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
+        for &(value, to) in &table.values {
+            listed.entry(to).or_default().push(value);
+        }
         let mut cases = Vec::with_capacity(arms.len());
         for (arm, &target) in arms.iter().zip(targets.iter()) {
-            let listed = table.values.iter().filter(|(_, to)| *to == target);
             cases.push(Case {
-                values: listed.map(|&(value, _)| value).collect(),
+                values: listed.remove(&target).unwrap_or_default(),
                 is_default: table.default == Some(target),
                 body: self.arm(arm)?,
             });

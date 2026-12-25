@@ -488,7 +488,25 @@ pub struct LintRun {
     /// Encodings the search decoded but that do not lift: each is also a
     /// `lift` violation, since no rule can check them.
     pub lift_failures: usize,
+    /// Mnemonics of the constructors the spec declares `unimpl`: they have no
+    /// p-code to check, and the lift refuses them.
+    pub declared_unimpl: BTreeSet<String>,
 }
+
+/// The `unimpl` constructors each spec is known to have. A new one, or one
+/// that gains semantics, fails the lint run.
+const DECLARED_UNIMPL: &[(&str, &[&str])] = &[
+    ("x86_64", &[]),
+    (
+        "aarch64",
+        &[
+            "NOTYETIMPLEMENTED_UNK1",
+            "NOTYETIMPLEMENTED_UNK2",
+            "NOTYETIMPLEMENTED_UNK3",
+            "SETFFR",
+        ],
+    ),
+];
 
 /// Every lint over every directed encoding of `target`, plus the x86 flag
 /// writers outside the flag table.
@@ -501,6 +519,7 @@ pub fn run(target: &Target, machine: &FissionMachine) -> LintRun {
         unclassified: BTreeSet::new(),
         checked: 0,
         lift_failures: 0,
+        declared_unimpl: BTreeSet::new(),
     };
     let mut seen = BTreeSet::new();
     let tracer = ConstructorTracer::new(&machine.emu.sleigh).expect("tracer");
@@ -539,7 +558,9 @@ pub fn run(target: &Target, machine: &FissionMachine) -> LintRun {
                     .map(|c| c.mnemonic.trim().to_ascii_uppercase())
                     .filter(|m| !m.is_empty())
                     .unwrap_or_else(|| "?".into());
-                if !is_invalid_encoding(&mn) {
+                if why.starts_with("UnimplementedPcode: ") {
+                    result.declared_unimpl.insert(mn);
+                } else if !is_invalid_encoding(&mn) {
                     result.lift_failures += 1;
                     result.violations.push(Violation {
                         lint: "lift",
@@ -793,6 +814,16 @@ fn template_lints() {
             d.decodes
         );
         failures.extend(gate(isa, &r.violations, &allow, &mut used, true));
+        let declared = DECLARED_UNIMPL
+            .iter()
+            .find(|(name, _)| *name == isa)
+            .map_or(&[][..], |(_, mnemonics)| *mnemonics);
+        if !r.declared_unimpl.iter().eq(declared.iter()) {
+            failures.push(format!(
+                "{isa}: constructors declared unimpl are {:?}, expected {declared:?}",
+                r.declared_unimpl
+            ));
+        }
         if !r.unclassified.is_empty() {
             println!(
                 "   x86 flag writers outside the flag table (not checked): {:?}",

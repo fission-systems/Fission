@@ -24,7 +24,14 @@ pub fn expr_type(expr: &PreHirExpr) -> NirType {
 }
 
 pub fn is_pure_intrinsic_call(target: &str) -> bool {
-    matches!(target, "__carry" | "__scarry" | "__sborrow" | "__popcount")
+    matches!(
+        target,
+        "__carry"
+            | "__scarry"
+            | "__sborrow"
+            | "__popcount"
+            | fission_midend_core::labels::CONCATENATION
+    )
 }
 
 pub fn expr_has_side_effecting_call(expr: &PreHirExpr) -> bool {

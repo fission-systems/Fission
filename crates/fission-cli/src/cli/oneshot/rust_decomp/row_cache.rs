@@ -272,6 +272,16 @@ fn is_an_answer(result: &FunctionRenderResult) -> bool {
     if result.debug_bundle.is_some() {
         return false;
     }
+    // A partial function is rendered again each time, so each run reports it.
+    if matches!(
+        &result.record.outcome,
+        CliRustOutcome::Success {
+            incomplete_lift: Some(_),
+            ..
+        }
+    ) {
+        return false;
+    }
     match result.outcome_kind {
         RenderOutcomeKind::Analysis => true,
         // A work budget stops the same input at the same place on any
@@ -494,6 +504,7 @@ mod tests {
             frame: Vec::new(),
             declared_callees: vec!["callee".to_string()],
             code_language: OutputLanguage::C,
+            incomplete_lift: None,
         }
     }
 

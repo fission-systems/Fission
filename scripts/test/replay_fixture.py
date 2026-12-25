@@ -383,18 +383,15 @@ def witness_recorded_verdict(witness: object) -> dict | None:
     return {"status": verdict["status"], "classification": verdict["classification"]}
 
 
-def observe(case: dict, runner: Path, fixture: Path, native: list[str], ported) -> dict:
-    function, value, initial = case_input(case)
+def _attach_native_and_python(
+    result: dict,
+    function: str,
+    value: int,
+    initial: list[int],
+    native: list[str],
+    ported,
+) -> dict:
     args = [function, str(value), *(str(b) for b in initial)]
-    try:
-        result = json.loads(run(runner, "observe", fixture, *args))
-    except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
-        return {
-            "emulator": {"error": f"runner failure: {exc}"},
-            "hir": {"error": f"runner failure: {exc}"},
-            "native": {"error": "not evaluated due to runner failure"},
-        }
-
     try:
         native_return, native_buffer = json.loads(run(*native, *args))
         result["native"] = {
@@ -412,6 +409,52 @@ def observe(case: dict, runner: Path, fixture: Path, native: list[str], ported) 
             "outside_writes": [],
         }
     return result
+
+
+def observe(case: dict, runner: Path, fixture: Path, native: list[str], ported) -> dict:
+    function, value, initial = case_input(case)
+    args = [function, str(value), *(str(b) for b in initial)]
+    try:
+        result = json.loads(run(runner, "observe", fixture, *args))
+    except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        return {
+            "emulator": {"error": f"runner failure: {exc}"},
+            "hir": {"error": f"runner failure: {exc}"},
+            "native": {"error": "not evaluated due to runner failure"},
+        }
+    return _attach_native_and_python(result, function, value, initial, native, ported)
+
+
+def observe_batch(
+    cases: list[dict], runner: Path, fixture: Path, native: list[str], ported
+) -> list[dict]:
+    """Run multiple cases in one runner invocation to reuse binary/SLEIGH/decompile state."""
+    validated = [case_input(case) for case in cases]
+    stdin_payload = "".join(
+        f"{function} {value} {' '.join(str(b) for b in initial)}\n"
+        for function, value, initial in validated
+    )
+    try:
+        out = subprocess.run(
+            [runner, "observe-batch", fixture],
+            cwd=REPO,
+            input=stdin_payload,
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            timeout=180,
+        ).stdout
+        lines = [line for line in out.splitlines() if line.strip()]
+        if len(lines) != len(validated):
+            raise ValueError(f"expected {len(validated)} batch lines, got {len(lines)}")
+        parsed = [json.loads(line) for line in lines]
+    except (subprocess.SubprocessError, json.JSONDecodeError, ValueError):
+        # Fall back to per-case invocations so a single bad case is attributed accurately.
+        return [observe(case, runner, fixture, native, ported) for case in cases]
+    return [
+        _attach_native_and_python(result, function, value, initial, native, ported)
+        for result, (function, value, initial) in zip(parsed, validated)
+    ]
 
 
 def agrees(result: dict) -> bool:
@@ -822,8 +865,12 @@ def main() -> int:
                 for value in INPUTS
             ]
         )
-        for current in cases:
-            result = observe(current, args.runner.resolve(), fixture, native, ported)
+        results = (
+            [observe(cases[0], args.runner.resolve(), fixture, native, ported)]
+            if len(cases) == 1
+            else observe_batch(cases, args.runner.resolve(), fixture, native, ported)
+        )
+        for current, result in zip(cases, results):
             verdict = classify_observation(result, require_python=(current["function"] == "mix_word"))
             if verdict["status"] != "agreed":
                 if case is None:

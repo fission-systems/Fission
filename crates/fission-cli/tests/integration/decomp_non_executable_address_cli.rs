@@ -179,13 +179,19 @@ fn an_addresses_file_warns_once_per_non_executable_address() {
 #[test]
 fn contract_mode_shows_people_the_warning_and_not_the_record_line() {
     let (envelope, stderr) = contract_decomp("0x200190");
+    // The bytes are strings, not code: they decode only so far, and the row
+    // says that too.
     assert_eq!(
         warning_codes(&envelope),
-        vec![CODE.to_string()],
+        vec![CODE.to_string(), "lift_incomplete".to_string()],
         "{envelope}"
     );
     assert!(
         stderr.contains("warning: 0x200190 is in .rodata"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("warning: 0x200190: incomplete function: decode failed at 0x"),
         "stderr: {stderr}"
     );
     // The child's machine-readable line is the supervisor's, not the user's.

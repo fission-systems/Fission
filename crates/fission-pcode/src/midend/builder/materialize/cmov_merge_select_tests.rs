@@ -262,3 +262,207 @@ fn a_return_after_a_cmov_reads_the_guarded_variable() {
         "the return does not read the guarded variable: {value}"
     );
 }
+
+/// `if (rdi >= 2) { eax = 300; cmovz eax, ecx (200) } else { eax = 100 }`,
+/// then one store of `eax` after the join, in the p-code shape SLEIGH gives
+/// x86-64: the cmov holds its source in a temporary and skips the 32-bit write
+/// with a branch to the next instruction.
+fn cmov_as_the_last_write_of_one_side() -> PcodeFunction {
+    let (rax, eax, rcx, ecx) = (reg(0, 8), reg(0, 4), reg(8, 8), reg(8, 4));
+    let (rdi, rsi, rdx) = (reg(0x38, 8), reg(0x30, 8), reg(0x10, 8));
+    let (less, zero, held, skip) = (uniq(0x10, 1), reg(0x206, 1), uniq(0x30, 4), uniq(0x40, 1));
+    let write = |seq, address, out: &Varnode, value| {
+        mk(
+            seq,
+            address,
+            PcodeOpcode::Copy,
+            Some(out.clone()),
+            vec![Varnode::constant(value, 8)],
+        )
+    };
+    let b0 = vec![
+        mk(
+            0,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(less.clone()),
+            vec![rdi, Varnode::constant(2, 8)],
+        ),
+        // `jl` to the arm that only writes 100.
+        cbranch(1, 0x1004, 0x1040, less),
+    ];
+    let b1 = vec![
+        mk(
+            2,
+            0x1010,
+            PcodeOpcode::IntEqual,
+            Some(zero.clone()),
+            vec![rsi, Varnode::constant(0, 8)],
+        ),
+        write(3, 0x1014, &rcx, 200),
+        write(4, 0x1018, &rax, 300),
+        mk(5, 0x101c, PcodeOpcode::Copy, Some(held.clone()), vec![ecx]),
+        mk(
+            6,
+            0x101c,
+            PcodeOpcode::IntZExt,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ),
+        mk(
+            7,
+            0x101c,
+            PcodeOpcode::BoolNegate,
+            Some(skip.clone()),
+            vec![zero],
+        ),
+        cbranch(8, 0x101c, 0x1020, skip),
+        mk(9, 0x101c, PcodeOpcode::Copy, Some(eax.clone()), vec![held]),
+        mk(
+            10,
+            0x1020,
+            PcodeOpcode::Branch,
+            None,
+            vec![Varnode::constant(0x1050, 8)],
+        ),
+    ];
+    let b2 = vec![write(11, 0x1040, &rax, 100)];
+    let b3 = vec![
+        mk(
+            12,
+            0x1050,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(0, 8), rdx, eax],
+        ),
+        mk(
+            13,
+            0x1054,
+            PcodeOpcode::Return,
+            None,
+            vec![Varnode::constant(0, 8)],
+        ),
+    ];
+    let blk = |index, start, successors, ops| PcodeBasicBlock {
+        index,
+        start_address: start,
+        successors,
+        ops,
+    };
+    PcodeFunction {
+        blocks: vec![
+            blk(0, 0x1000, vec![2, 1], b0),
+            blk(1, 0x1010, vec![3], b1),
+            blk(2, 0x1040, vec![3], b2),
+            blk(3, 0x1050, Vec::new(), b3),
+        ],
+    }
+}
+
+fn render_x64(pcode: &PcodeFunction) -> Result<String, MlilPreviewError> {
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
+
+    let mut options = test_options();
+    options.calling_convention = crate::midend::CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    render_mlil_preview(pcode, "cmov_last_write", 0x1000, &options)
+}
+
+#[test]
+fn a_cmov_is_not_the_unconditional_value_its_block_passes_to_the_join() {
+    let code = render_x64(&cmov_as_the_last_write_of_one_side()).expect("render");
+
+    // 300 is what the block leaves when the cmov does not move.
+    assert!(
+        code.contains("xVar1 = 300;")
+            && code.contains("xVar0 = param_2 != 0;")
+            && code.contains("xVar0 ? (uint)xVar1 : 200;"),
+        "the value the cmov keeps was folded away or the arms are swapped:\n{code}"
+    );
+}
+
+/// `if (rdi >= 2) { <moves> } else { r8 = 100 }`, then one store of `r8` (the
+/// fifth argument) after the join. Each move is a predicated `r8 = value` that
+/// its own condition skips, given as the condition's p-code and the value, and
+/// nothing else in the block writes `r8`.
+fn predicated_moves_on_one_side(moves: Vec<(PcodeOpcode, Vec<Varnode>, i64)>) -> PcodeFunction {
+    let mut pcode = cmov_as_the_last_write_of_one_side();
+    let (r8, r8d) = (reg(0x80, 8), reg(0x80, 4));
+    let mut ops = vec![pcode.blocks[1].ops[0].clone()];
+    // The last move ends where the block's closing branch is, at 0x1020.
+    let start = 0x1020 - 4 * moves.len() as u64;
+    for (index, (opcode, inputs, value)) in (0u32..).zip(moves) {
+        let (seq, address) = (20 + index * 3, start + u64::from(index) * 4);
+        let skip = uniq(0x40, 1);
+        ops.push(mk(seq, address, opcode, Some(skip.clone()), inputs));
+        ops.push(cbranch(seq + 1, address, address + 4, skip));
+        ops.push(mk(
+            seq + 2,
+            address,
+            PcodeOpcode::Copy,
+            Some(r8.clone()),
+            vec![Varnode::constant(value, 8)],
+        ));
+    }
+    ops.extend(pcode.blocks[1].ops.pop());
+    pcode.blocks[1].ops = ops;
+    pcode.blocks[2].ops[0].output = Some(r8);
+    pcode.blocks[3].ops[0].inputs[2] = r8d;
+    pcode
+}
+
+#[test]
+fn a_cmov_with_no_earlier_write_in_its_block_keeps_the_value_that_reached_it() {
+    let zero = reg(0x206, 1);
+    let code = render_x64(&predicated_moves_on_one_side(vec![(
+        PcodeOpcode::BoolNegate,
+        vec![zero],
+        200,
+    )]))
+    .expect("render");
+    assert!(
+        code.contains("= param_2 != 0;") && code.contains("? param_5 : 200;"),
+        "the skipped move does not leave the argument in place:\n{code}"
+    );
+}
+
+#[test]
+fn opposite_predicated_moves_leave_no_earlier_value() {
+    let zero = reg(0x206, 1);
+    let code = render_x64(&predicated_moves_on_one_side(vec![
+        (PcodeOpcode::BoolNegate, vec![zero.clone()], 200),
+        (
+            PcodeOpcode::IntNotEqual,
+            vec![zero, Varnode::constant(0, 1)],
+            300,
+        ),
+    ]))
+    .expect("render");
+    // One of the two always moves, so the argument is never what is stored.
+    assert!(
+        code.contains("= param_2 == 0;")
+            && code.contains("? 200 : 300;")
+            && !code.contains("param_5"),
+        "a value neither move leaves is read:\n{code}"
+    );
+}
+
+#[test]
+fn independent_predicated_moves_can_both_be_skipped() {
+    let (zero, rdi) = (reg(0x206, 1), reg(0x38, 8));
+    let code = render_x64(&predicated_moves_on_one_side(vec![
+        (PcodeOpcode::BoolNegate, vec![zero], 200),
+        (
+            PcodeOpcode::IntNotEqual,
+            vec![rdi, Varnode::constant(7, 8)],
+            300,
+        ),
+    ]))
+    .expect("render");
+    assert!(
+        code.contains("? param_5 : 200 : 300;"),
+        "a path that skips both moves is lost:\n{code}"
+    );
+}

@@ -16,6 +16,7 @@ use fission_midend_prehir::{
 };
 
 use super::cfg::Term;
+use super::check_view::Places;
 use super::dispatch::{Original, Widths};
 use super::emit::CaseTable;
 use super::view::{HostTerm, View};
@@ -234,13 +235,14 @@ enum Exit {
 pub(super) struct DispatchCheck<'a> {
     pub from: Original<'a>,
     pub view: &'a View,
+    pub places: &'a Places,
     pub root: usize,
     pub at: usize,
 }
 
 impl<'a> DispatchCheck<'a> {
     fn is_folded(&self, (from, to): (usize, usize)) -> bool {
-        !self.from.own.contains_key(&(from, to)) && !self.view.blocks.contains(&to)
+        !self.from.own.contains_key(&(from, to)) && self.places.is_absent(to)
     }
 
     /// The folded blocks, each entered from one block of the dispatch only.

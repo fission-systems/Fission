@@ -777,7 +777,11 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
     mic_ft_5 = zext(fd_tmp); # In 64-bit FPUs, fd might be 64-bits, so need to set top half to something
 }
 
-:deret 										is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_code=0 ; micb_poolax=0b111100 & micb_axf=0b1110001101 {}
+:deret 										is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_code=0 ; micb_poolax=0b111100 & micb_axf=0b1110001101 {
+	# Fission: an exception return (MIPS32 Vol. II, DERET)
+	JXWritePC(DEPC);
+	return[DEPC];
+}
 
 :di DIDISP 									is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_rt32_5=0 & DIDISP ; micb_poolax=0b111100 & micb_axf=0b0100011101 {
 	disableInterrupts(DIDISP);
@@ -802,9 +806,17 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 	enableInterrupts(DIDISP);
 }
 
-:eret 										is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_code=0 ; micb_poolax=0b111100 & micb_axf=0b1111001101 {}
+:eret 										is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_code=0 ; micb_poolax=0b111100 & micb_axf=0b1111001101 {
+	# Fission: an exception return (MIPS32 Vol. II, ERET)
+	JXWritePC(EPC);
+	return[EPC];
+}
 
-:eretnc 									is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_code=1 ; micb_poolax=0b111100 & micb_axf=0b1111001101 {}
+:eretnc 									is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_code=1 ; micb_poolax=0b111100 & micb_axf=0b1111001101 {
+	# Fission: an exception return (MIPS32 Vol. II, ERETNC)
+	JXWritePC(EPC);
+	return[EPC];
+}
 
 :ext mic_rt32_5, RS0L, micb_pos, SIZEP		is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & mic_rt32_5 & RS0L ; micb_poolax=0b101100 & micb_pos & SIZEP {
 	tmpa:4 = 0xFFFFFFFF;

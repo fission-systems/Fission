@@ -12,6 +12,8 @@ mod debug;
 mod debug_bundle_extra;
 mod debug_decomp;
 #[cfg(feature = "debugger")]
+mod debug_provider;
+#[cfg(feature = "debugger")]
 mod debug_session;
 mod disasm;
 pub mod embed;
@@ -549,6 +551,8 @@ pub(super) fn verify_function_value(
     }
     let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
     let mut surface_names = std::collections::BTreeMap::new();
+    // Why no tier may call this function equivalent, whatever its runs found.
+    let mut vacuous = None;
     let named_func = rust_decomp::with_render_name(func);
     match fission_dir::decompile_one(binary, facts, &named_func) {
         Err(err) => {
@@ -568,6 +572,13 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             // The report names variables as the printed code does.
             surface_names = pair.surface_names.clone();
+            vacuous = pair.agreement_is_vacuous();
+            if let Some(incomplete) = &pair.incomplete_lift {
+                if !batch && !args.json {
+                    println!("incomplete_lift: {}", incomplete.message);
+                }
+                out.insert("incomplete_lift".into(), serde_json::json!(incomplete));
+            }
             let reads = printed_undefined_reads(&pair);
             totals.undefined_reads.add(reads.as_deref());
             if !batch && !args.json {
@@ -727,6 +738,9 @@ pub(super) fn verify_function_value(
         }
         out.insert("oracle_cross".into(), fields);
     }
+    if let Some(why) = &vacuous {
+        withhold_agreement(&mut tiers, why);
+    }
     let mut structured = serde_json::Map::new();
     for (tier, category, desc, reason, mut fields) in tiers {
         let desc = spell_quoted_names(&desc, &surface_names);
@@ -766,6 +780,35 @@ pub(super) fn verify_function_value(
         out.insert("seed".into(), args.seed.into());
     }
     Ok(out)
+}
+
+/// Turn every `equivalent` and `inconclusive` verdict into `inconclusive` for
+/// `why`, for a pair whose agreement says nothing about the function: both
+/// trees come from one lift, so instructions it left out are missing from
+/// both. `inconclusive` is among them because a partial sampled agreement is
+/// reported that way. A difference between the trees is still a difference,
+/// and a tier that refused claims nothing.
+fn withhold_agreement(tiers: &mut [(&str, String, String, String, serde_json::Value)], why: &str) {
+    for (_, category, desc, reason, fields) in tiers {
+        if !matches!(category.as_str(), "equivalent" | "inconclusive") {
+            continue;
+        }
+        *category = "inconclusive".to_string();
+        *desc = format!("Inconclusive({why})");
+        *reason = why.to_string();
+        // What samples did agree, they agreed on less than the function.
+        if let Some(status) = fields.get_mut("sample_status")
+            && matches!(
+                status.as_str(),
+                Some("complete_sampled_agreement" | "partial_sampled_agreement")
+            )
+        {
+            *status = "incomplete_lift".into();
+        }
+        if let Some(proved) = fields.get_mut("proved") {
+            *proved = false.into();
+        }
+    }
 }
 
 /// `fission_dir::undefined_reads` of `pair`, naming variables as the printed
@@ -2482,6 +2525,82 @@ mod verify_fields_tests {
         assert_eq!(empty_fields["proved"], false);
         assert_eq!(empty_fields["sample_status"], "no_comparable_evidence");
         assert_eq!(empty_fields["samples"]["requested"], 0);
+    }
+
+    #[test]
+    fn a_partial_lift_is_never_reported_equivalent() {
+        let tier = |name, category: &str, fields| {
+            (
+                name,
+                category.to_string(),
+                category.to_string(),
+                String::new(),
+                fields,
+            )
+        };
+        let mut tiers = vec![
+            tier(
+                "concrete",
+                "equivalent",
+                serde_json::json!({ "checked": 7, "sample_status": "complete_sampled_agreement" }),
+            ),
+            tier(
+                "symbolic",
+                "equivalent",
+                serde_json::json!({ "proved": true }),
+            ),
+            tier("ground_truth", "diverged", serde_json::json!({})),
+        ];
+        super::withhold_agreement(&mut tiers, "incomplete lift: stopped at 0x10");
+        for (name, category, desc, reason, fields) in &tiers[..2] {
+            assert_eq!(category, "inconclusive", "{name}");
+            assert_eq!(desc, "Inconclusive(incomplete lift: stopped at 0x10)");
+            assert_eq!(reason, "incomplete lift: stopped at 0x10");
+            assert_ne!(fields["proved"], serde_json::json!(true));
+        }
+        assert_eq!(tiers[0].4["sample_status"], "incomplete_lift");
+        assert_eq!(tiers[2].1, "diverged");
+    }
+
+    /// Some samples agreeing is agreement too: on a partial lift it says as
+    /// little as all of them agreeing.
+    #[test]
+    fn a_partial_lift_reports_no_sampled_agreement() {
+        let why = "incomplete lift: stopped at 0x10";
+        let partial = "partial sampled agreement: 3 of 5 samples agreed";
+        let mut tiers = vec![
+            (
+                "concrete",
+                "inconclusive".to_string(),
+                format!("Inconclusive({partial})"),
+                partial.to_string(),
+                serde_json::json!({ "checked": 3, "sample_status": "partial_sampled_agreement" }),
+            ),
+            (
+                "ground_truth",
+                "inconclusive".to_string(),
+                format!("Inconclusive({partial})"),
+                partial.to_string(),
+                serde_json::json!({ "checked": 3 }),
+            ),
+            (
+                "symbolic",
+                "unsupported".to_string(),
+                "Unsupported(loops)".to_string(),
+                "loops".to_string(),
+                serde_json::json!({}),
+            ),
+        ];
+        super::withhold_agreement(&mut tiers, why);
+        for (name, category, desc, reason, _) in &tiers[..2] {
+            assert_eq!(category, "inconclusive", "{name}");
+            assert_eq!(desc, &format!("Inconclusive({why})"), "{name}");
+            assert_eq!(reason, why, "{name}");
+        }
+        assert_eq!(tiers[0].4["sample_status"], "incomplete_lift");
+        // A refusal claims nothing and keeps its own reason.
+        assert_eq!(tiers[2].1, "unsupported");
+        assert_eq!(tiers[2].3, "loops");
     }
 
     #[test]

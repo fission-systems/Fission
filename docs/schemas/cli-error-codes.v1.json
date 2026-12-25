@@ -55,7 +55,7 @@
       "exit_code": 4,
       "kind": "partial",
       "retryable": false,
-      "summary": "Some batch items failed and --fail-on-partial was given (or skill installation failed in part); data has all."
+      "summary": "Some batch items failed, or a function was only partly lifted, and --fail-on-partial was given (or skill installation failed in part); data has all."
     },
     {
       "code": "output_not_json",
@@ -98,6 +98,20 @@
       "kind": "failed",
       "retryable": false,
       "summary": "A sandbox run exceeded a quality budget (unmodelled libc or syscalls); the report was still printed."
+    },
+    {
+      "code": "provider_unavailable",
+      "exit_code": 6,
+      "kind": "environment",
+      "retryable": false,
+      "summary": "A debug provider could not be used: its manifest, digest or handshake."
+    },
+    {
+      "code": "provider_failed",
+      "exit_code": 1,
+      "kind": "failed",
+      "retryable": true,
+      "summary": "A debug provider crashed, timed out or broke the protocol."
     },
     {
       "code": "unclassified",
