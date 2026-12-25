@@ -13,7 +13,7 @@ use fission_midend_structuring::cfg_analysis::util::{
     compute_rpo, cooper_intersect, reachable_from, reverse_reachable_from,
 };
 use fission_midend_structuring::fcs::host::HostConfig;
-use fission_midend_structuring::fcs::{Cfg, Outcome, Term, plan};
+use fission_midend_structuring::fcs::{Cfg, Outcome, Term, plan, planner};
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -255,8 +255,38 @@ fn fcs_planning() {
     }
 }
 
+/// A row of tests, each of which may leave for a block of its own, and one last
+/// `switch` that leads to all of those: each has a shallow and a deep way in.
+fn shallow_and_deep(n: usize) -> Vec<Term> {
+    let tests = (n - 1) / 2;
+    let leave = |b: usize| tests + 1 + b;
+    (0..2 * tests + 1)
+        .map(|b| match b {
+            _ if b < tests => Term::Cond(b + 1, leave(b)),
+            _ if b == tests => Term::switch((0..tests).map(leave)),
+            _ => Term::Ret,
+        })
+        .collect()
+}
+
+/// How the one-pass planner grows with the function. In a `ladder` all tests
+/// share one exit.
+fn fcs_linear_planning() {
+    type Shape = (&'static str, fn(usize) -> Vec<Term>);
+    let shapes: [Shape; 2] = [("ladder", ladder), ("shallow_and_deep", shallow_and_deep)];
+    for (shape, terms) in shapes {
+        for n in [512, 1_024, 2_048, 4_096] {
+            let cfg = Cfg::new(terms(n)).expect("the shape is admitted");
+            measure(&format!("fcs_linear_plan_{shape}_n{n}"), 40, || {
+                black_box(planner::plan(black_box(&cfg), cfg.n())).expect("planned");
+            });
+        }
+    }
+}
+
 fn main() {
     fcs_planning();
+    fcs_linear_planning();
 
     let (successors, predecessors) = synthetic_cfg(96);
     let node_count = successors.len();

@@ -1,5 +1,7 @@
 //! Dominator trees and dominance frontiers.
 
+use std::cmp::Reverse;
+
 use super::util::{
     compute_dominator_sets, compute_rpo, cooper_intersect, dfs_postorder, nearest_common_from_sets,
     reachable_from,
@@ -92,7 +94,16 @@ impl ImmDomTree {
         for (pos, &n) in rpo_order.iter().enumerate() {
             rpo_number[n] = pos;
         }
-        let idom = immediate_dominators(entry, &rpo_order, &rpo_number, predecessors);
+        // From the last in reverse postorder to the first: along a row of tests
+        // that is from the deepest up, and each climb goes on where the one
+        // before it ended. The other way round, a block that the whole row
+        // leaves for costs the way up to the first test once per test. The tree
+        // is the same in any order.
+        let mut last_first = predecessors.to_vec();
+        for preds in &mut last_first {
+            preds.sort_unstable_by_key(|&p| Reverse(rpo_number[p]));
+        }
+        let idom = immediate_dominators(entry, &rpo_order, &rpo_number, &last_first);
         Self { idom }
     }
 
