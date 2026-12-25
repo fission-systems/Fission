@@ -390,6 +390,7 @@ fn comparisons(n: usize, op: PreHirBinaryOp, step: usize) -> (Cfg, HostTables) {
 
 /// The view with its check, and without.
 fn fcs_views(sizes: &[usize]) {
+    use PreHirBinaryOp::{Eq, Lt};
     let (own, widths) = (EdgeReturns::new(), Widths::new());
     let joined = |n| {
         let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
@@ -397,7 +398,6 @@ fn fcs_views(sizes: &[usize]) {
         (cfg, tables)
     };
     type Shape<'a> = (&'a str, &'a dyn Fn(usize) -> (Cfg, HostTables));
-    use PreHirBinaryOp::{Eq, Lt};
     // One `switch`, of values next to each other and far apart; and tests of
     // ranges, which are no `switch`: too long to list, and only just too long.
     let shapes: [Shape; 5] = [
@@ -408,7 +408,11 @@ fn fcs_views(sizes: &[usize]) {
         ("short_ranges", &|n| comparisons(n, Lt, 5)),
     ];
     for (shape, function) in shapes {
+        let is_switch = ["comparisons", "sparse"].contains(&shape);
         for &n in sizes {
+            // The check takes each value down the chain, and a chain of short
+            // ranges is tried from each of its blocks: seconds when it is long.
+            let is_short = n <= 1_024;
             let (cfg, tables) = function(n);
             let from = Original {
                 cfg: &cfg,
@@ -417,21 +421,24 @@ fn fcs_views(sizes: &[usize]) {
                 computes_only: &vec![true; n],
                 widths: &widths,
             };
-            let view = rewrite(from).expect("a view");
-            assert_eq!(check_view(from, &view), Ok(()));
-            let is_switch = view.tables.cases[0].is_some();
-            assert_eq!(is_switch, ["comparisons", "sparse"].contains(&shape));
-            let start = Instant::now();
-            let _ = black_box(rewrite(from).map(|view| check_view(from, &view)));
-            let once = start.elapsed().as_nanos().max(1);
-            let iters = (50_000_000 / once).clamp(3, 1_000) as usize;
-            measure(&format!("fcs_view_{shape}_n{n}"), iters, || {
-                let view = rewrite(black_box(from)).expect("a view");
-                let _ = black_box(check_view(from, &view));
-            });
-            measure(&format!("fcs_view_rewrite_{shape}_n{n}"), iters, || {
-                let _ = black_box(rewrite(black_box(from)));
-            });
+            if is_short || shape != "short_ranges" {
+                let view = rewrite(from).expect("a view");
+                assert_eq!(view.tables.cases[0].is_some(), is_switch);
+                measure_for_a_while(&format!("fcs_view_rewrite_{shape}_n{n}"), || {
+                    let _ = black_box(rewrite(black_box(from)));
+                });
+            }
+            if is_short || !(is_switch || shape == "short_ranges") {
+                let checked = || {
+                    let view = rewrite(black_box(from)).expect("a view");
+                    assert_eq!(check_view(from, &view), Ok(()));
+                };
+                let start = Instant::now();
+                checked();
+                let once = start.elapsed().as_nanos().max(1);
+                let iters = (50_000_000 / once).clamp(3, 1_000) as usize;
+                measure(&format!("fcs_view_{shape}_n{n}"), iters, checked);
+            }
         }
     }
 }
