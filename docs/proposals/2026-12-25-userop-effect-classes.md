@@ -228,6 +228,35 @@ row):
 
 No instance that behaves like its source on `fcd4666c1` stops doing so.
 
+### Upper-half bits moved into a returned or stored value
+
+A later review found a 64-bit parameter carried through a `crc32` loop declared
+32 bits wide while its upper half was still read (`a >> 32` of a `uint`). The
+parameter's width evidence did not count a shift that moves upper-half bits
+into the return register or a stored value; the call that `crc32` used to be
+taken for had hidden this. Call-free arithmetic had the same defect on `main`.
+Such a bit found below bit 32 of a stored value, or of the return register
+where a `Return` sees it, is now a use. Only queries whose bits all start in
+the upper half use the rule.
+
+17 shapes of `uint64_t f(uint64_t a, uint8_t *b, uint32_t n)`, built by gcc and
+clang for x86-64 and AArch64 at -O1, -O2 and -Os (204 instances), run on 600
+inputs each against `main` at c3eb81a1d:
+
+| Loop body | `main` right | Before the fix | With the fix |
+|---|---|---|---|
+| `crc32` | 100 | 107 | 151 |
+| Plain arithmetic | 68 | 74 | 133 |
+
+Before the fix five instances right on `main` were wrong. Two still are
+(x86-64 gcc): a `crc32` loop followed by a select of the low byte (-O2) prints
+`(int)(char)v` for a zero-extended byte, as `main` does for the same function
+with plain arithmetic; and at -Os a zero-extended 32-bit result is now returned
+as `int`, so a caller that reads all 64 bits sign-extends it.
+
+Upper-half bits moved into a call's argument register are still not evidence, on
+`main` and here (`g(a >> 32)` prints with a 32-bit `a`).
+
 Still wrong, by design or outside this change:
 
 - A pointer walk whose end pointer prints as `int *` subtracts a byte count
