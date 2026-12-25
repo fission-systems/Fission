@@ -1993,7 +1993,7 @@
 </tr>
 <tr>
 <td><a href="0038-one-structurer-architecture/">0038</a></td>
-<td>One structurer: FCS as View, Partition, Plan, Emit, Check; every block placed once and every CFG edge realized once; regions instead of one flat plan; several search strategies over one certificate grammar and checker; no decline; roadmap P0-P7 and the conditions for removing the existing drivers (Accepted 2026-12-22; the structurer is behind <code>FISSION_FCS</code>)</td>
+<td>One structurer: FCS as View, Plan, Emit, Check; every block placed once (a return-only block may be replaced by its copies) and every CFG edge realized once; regions instead of one flat plan; one one-pass planner (amended 2026-12-25); the planner never declines, and a function the View refuses gets the linear output with a counted reason; roadmap P0-P7 and the conditions for removing the existing drivers (Accepted 2026-12-22; the structurer is behind <code>FISSION_FCS</code>)</td>
 </tr>
 <tr>
 <td><a href="0039-persistent-analysis-cache/">0039</a></td>

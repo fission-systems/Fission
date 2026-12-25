@@ -1,0 +1,2841 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-25-fcs-linear-planner-plan-1/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>FCS One-Pass Planner, Plan 1: Certificate, Limits, Loop-Free Planner - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#fcs-one-pass-planner-plan-1-certificate-limits-loop-free-planner" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              FCS One-Pass Planner, Plan 1: Certificate, Limits, Loop-Free Planner
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Global Constraints">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#commands-used-by-every-task" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands used by every task
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#byte-identity-check-bytes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Byte-identity check (BYTES)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#where-this-plan-must-be-rebuilt-on-perffcs-attempts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where this plan must be rebuilt on perf/fcs-attempts
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        File Structure
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PRs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PRs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-adr-0038-amendment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: ADR 0038 amendment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-graphs-with-cycles-and-several-entries-a-certificate-is-a-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: Graphs with cycles and several entries; a certificate is a list
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-loops-in-the-certificate-emitter-and-checker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: Loops in the certificate, emitter and checker
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-while-and-do-as-checked-loop-forms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: while and do as checked loop forms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-a-sequence-is-a-list-an-edge-slot-is-not-a-byte" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: A sequence is a list; an edge slot is not a byte
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-6-graphs-without-a-size-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 6: Graphs without a size limit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-7-checkers-that-cost-what-the-graph-costs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 7: Checkers that cost what the graph costs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-8-the-loop-free-one-pass-planner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 8: The loop-free one-pass planner
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-9-the-planner-against-the-exhaustive-search-in-rust" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 9: The planner against the exhaustive search, in Rust
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coverage-and-what-is-left" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coverage and what is left
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="fcs-one-pass-planner-plan-1-certificate-limits-loop-free-planner">FCS One-Pass Planner, Plan 1: Certificate, Limits, Loop-Free Planner<a class="headerlink" href="#fcs-one-pass-planner-plan-1-certificate-limits-loop-free-planner" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> Give FCS a certificate, emitter and checker that can state loops and functions of any size, and a loop-free one-pass planner that is proven against today's exhaustive search in tests, without changing any output.</p>
+<p><strong>Architecture:</strong> The certificate grammar, <code>emit.rs</code> and <code>check.rs</code> grow first (loops, loop forms, several entries), then lose their fixed-size bit sets. The exhaustive chart keeps its bit sets behind a small adapter and stays the only planner production uses. The new planner is a separate module that only tests and benches call.</p>
+<p><strong>Tech Stack:</strong> Rust 2024, crate <code>fission-midend-structuring</code>; no new dependency.</p>
+<p><strong>Spec:</strong> <a href="../2026-12-25-fcs-linear-planner/"><code>2026-12-25-fcs-linear-planner.md</code></a> (approved, <code>40af15265</code>). This plan covers its delivery rows 2, 3 and 4 and the ADR part of row 1.</p>
+<p>Code was read at <code>origin/main</code> <code>c3eb81a1d</code> and PR #2842 at <code>fdda35d75</code>. Short paths: <code>S/</code> is <code>crates/fission-midend-structuring/src/</code>, <code>T/</code> is <code>crates/fission-midend-structuring/tests/integration/</code>.</p>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Default output and forced-FCS output stay <strong>byte-identical</strong> through every PR of this plan (check below).</li>
+<li>FCS still declines loops, landing pads and functions over 64 blocks in production. Loops go live in design step 6, not here.</li>
+<li>The checker shares no code with a planner or with <code>emit.rs</code>: it must not import <code>rules</code>, <code>chart</code>, <code>planner</code>, <code>seed</code> or <code>cfg_analysis</code>.</li>
+<li>Nothing is copied from <code>vendor/</code>. No function-name, address or binary-path branches. English only.</li>
+<li>Zero new dependencies (no <code>proptest</code>, no <code>criterion</code>). Tests use the in-house xorshift <code>Rng</code> already in <code>T/fcs.rs</code>.</li>
+<li>Every new test is seen to fail with its fix broken before it is committed; the PR says how it was broken.</li>
+<li>A PR touching <code>S/</code> must add a test (<code>scripts/ci/targeted_test_gate.sh</code>).</li>
+<li><strong>Heavy cargo work never runs on this Mac.</strong> Tests, clippy, benches and builds go through <code>cargo xtask remote</code>; only <code>cargo fmt --all</code> runs locally. The remote run publishes a snapshot of the working tree to the public repository, so keep private files out of it.</li>
+<li>Update a branch by merging <code>origin/main</code>; never rebase or force-push.</li>
+<li>Commit messages end with <code>Co-Authored-By: Claude Sonnet 5.6 &lt;noreply@anthropic.com&gt;</code>; PR bodies end with <code>🤖 Generated with [Claude Code](https://claude.com/claude-code)</code>.</li>
+<li>FreshBench: the PR text says "not measured, no M2 corpus frozen yet". No quality or speed claim beyond the numbers a task produces.</li>
+</ul>
+<h3 id="commands-used-by-every-task">Commands used by every task<a class="headerlink" href="#commands-used-by-every-task" title="Permanent link">&para;</a></h3>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># TEST &lt;filter&gt;: one crate, filtered</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>remote<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-midend-structuring<span class="w"> </span>&lt;filter&gt;
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="c1"># FULL: before each PR</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>remote<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-midend-structuring
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>remote<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-pcode<span class="w"> </span>fcs_
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>remote<span class="w"> </span>clippy<span class="w"> </span>-p<span class="w"> </span>fission-midend-structuring<span class="w"> </span>--locked<span class="w"> </span>--<span class="w"> </span>-D<span class="w"> </span>warnings<span class="w"> </span>-A<span class="w"> </span>clippy::style<span class="w"> </span>-A<span class="w"> </span>clippy::complexity
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>cargo<span class="w"> </span>fmt<span class="w"> </span>--all<span class="w"> </span>--check
+</span></code></pre></div>
+<h3 id="byte-identity-check-bytes">Byte-identity check (BYTES)<a class="headerlink" href="#byte-identity-check-bytes" title="Permanent link">&para;</a></h3>
+<p>Run once before a PR of Tasks 2 to 7 opens, not per task. Build both binaries remotely, <em>before</em> from a worktree at the PR's merge base and <em>after</em> from the branch:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>remote<span class="w"> </span>--os<span class="w"> </span>macos<span class="w"> </span>--artifact<span class="w"> </span>target/quick-release/fission_cli<span class="w"> </span>build<span class="w"> </span>--profile<span class="w"> </span>quick-release<span class="w"> </span>-p<span class="w"> </span>fission-cli
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="c1"># the file lands in target/remote/&lt;run&gt;/files/target/quick-release/fission_cli; chmod +x it</span>
+</span></code></pre></div>
+<p><code>CORPUS</code> is the local directory of stripped x86-64 sample binaries and <code>FISSION_DATA</code> a fission-data checkout. For each binary under <code>$CORPUS</code>: <code>gcc-Os/HANCORE-linux__OmaQ/tests__omaq_test</code>, <code>gcc-O3/bstansell__conserver/conserver__conserver</code>, <code>gcc-O2-noinline/lcgamboa__picsim/src__libpicsim.so.8.1</code>, <code>clang-O3/libretro__libretro-fceumm/fceumm_libretro.so</code>, <code>gcc-O1/libretro__libretro-fceumm/fceumm_libretro.so</code>, <code>clang-O0/buserror__simavr/simavr__obj-x86_64-unknown-linux-gnu__libsimavr.so.1</code>, <code>gcc-O0/buserror__simavr/simavr__obj-x86_64-linux-gnu__libsimavr.so.1</code>, <code>clang-O2-noinline/aliyun__iotkit-embedded/.O__usr__bin__linkkit-example-solo</code>, <code>clang-O1/i-rinat__apulse/_fbbuild__libpulse.so.0</code>, <code>clang-O2/kakahuote1__TinyPKI/_fbbuild__sm2_bench_capability_suite</code>, <code>clang-Os/mbuesch__razer/_fbbuild__librazer__librazer.so.1</code>, <code>gcc-O2/mbuesch__razer/_fbbuild__librazer__librazer.so.1</code></p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nv">FISSION_BENCHMARK_NO_CACHE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>nice<span class="w"> </span>-n<span class="w"> </span><span class="m">10</span><span class="w"> </span><span class="s2">"</span><span class="nv">$CLI</span><span class="s2">"</span><span class="w"> </span>--resource-root<span class="w"> </span><span class="s2">"</span><span class="nv">$FISSION_DATA</span><span class="s2">"</span><span class="w"> </span>decomp<span class="w"> </span><span class="s2">"</span><span class="nv">$BIN</span><span class="s2">"</span><span class="w"> </span>--all<span class="w"> </span>--no-db<span class="w"> </span>--json<span class="w"> </span>--no-stats<span class="w"> </span>--jobs<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>shasum<span class="w"> </span>-a<span class="w"> </span><span class="m">256</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="c1"># forced: the same with FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS</span>
+</span></code></pre></div>
+<p>Passes when all 24 hashes (12 binaries, default and forced) are equal before and after. This is static analysis; no analyzed binary runs. Read the <code>shared-machine</code> skill first. If load stays above about 30, run the whole check on an off-machine Linux host, with both binaries built for Linux.</p>
+<h3 id="where-this-plan-must-be-rebuilt-on-perffcs-attempts">Where this plan must be rebuilt on <code>perf/fcs-attempts</code><a class="headerlink" href="#where-this-plan-must-be-rebuilt-on-perffcs-attempts" title="Permanent link">&para;</a></h3>
+<p>That branch (<code>d00b2fed9</code>, not merged when this was written) adds <code>S/fcs/bound.rs</code> and <code>chart::LastPlan</code>, changes <code>attempt</code> in <code>S/fcs/host.rs</code> to plan through <code>LastPlan</code>, and derives <code>PartialEq, Eq</code> on <code>Cfg</code>, <code>Config</code>, <code>Mode</code>, <code>Family</code>. <strong>Before Tasks 2, 5 and 6, and before each PR opens</strong>, run <code>git fetch origin main</code> and merge <code>origin/main</code> if it has moved. When that branch has landed:</p>
+<ul>
+<li>Task 2: <code>attempt</code> still holds a <code>Plan</code>; only the calls to <code>materialize</code> and <code>check</code> change.</li>
+<li>Task 5: its new chart tests build no <code>Sequence</code>, so only mechanical fixes are needed.</li>
+<li>Task 6: <code>bound::{fewest_candidates, exceeds}</code> take <code>&amp;BitCfg</code> instead of <code>&amp;Cfg</code>, and <code>Cfg</code> and <code>Term</code> must keep <code>PartialEq, Eq</code>, because <code>LastPlan</code> compares graphs.</li>
+<li>BYTES compares against a <em>before</em> binary built after that merge.</li>
+</ul>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>A function with thousands of blocks in a row:</strong> planner, emitter, checker and dropping the certificate must not overflow a 2 MB thread stack. Tests in Tasks 7 and 8.</li>
+<li><strong>A <code>switch</code> with more than 256 distinct targets:</strong> no slot may be cut to 8 bits and land on another arm. Test in Task 6.</li>
+<li><strong>A <code>goto</code> or <code>continue</code> to the top from the middle of a <code>do</code> loop:</strong> <code>continue</code> there reaches the test, not the top, so the checker must refuse it. Test in Task 4.</li>
+<li><strong>A <code>while</code> whose test block has statements:</strong> printing it as <code>while (c)</code> would lose them; the checker must refuse. Test in Task 4.</li>
+<li><strong>A function of 65 or more blocks in a forced run:</strong> it must still get the established output, not a surprise FCS body. Test in Task 6.</li>
+</ol>
+<h2 id="file-structure">File Structure<a class="headerlink" href="#file-structure" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Responsibility after this plan</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>S/fcs/cert.rs</code></td>
+<td>the grammar: <code>Region</code>, <code>Exit</code>, <code>Arm</code>, <code>After</code>, <code>LoopForm</code>; canonical order; <code>Cost</code></td>
+</tr>
+<tr>
+<td><code>S/fcs/cfg.rs</code></td>
+<td><code>Term</code>, <code>Cfg</code> (any size, cycles, entries), <code>Decline</code></td>
+</tr>
+<tr>
+<td><code>S/fcs/bitset.rs</code> (new)</td>
+<td><code>BitCfg</code>: a small acyclic <code>Cfg</code> with <code>u64</code>/<code>u128</code> sets, for <code>chart</code>, <code>rules</code>, <code>oracle</code>, <code>bound</code> only; <code>bits</code>, <code>submasks</code>, <code>proper_submasks</code></td>
+</tr>
+<tr>
+<td><code>S/fcs/seed.rs</code> (new)</td>
+<td><code>all_gotos</code>: the certificate with every edge a jump; the control of design section 8</td>
+</tr>
+<tr>
+<td><code>S/fcs/emit.rs</code></td>
+<td>certificate to abstract statements</td>
+</tr>
+<tr>
+<td><code>S/fcs/check.rs</code></td>
+<td>certificate and statements against the graph</td>
+</tr>
+<tr>
+<td><code>S/fcs/check_view.rs</code> (new)</td>
+<td><code>check_view</code> and <code>Comparison</code>, moved out of <code>check.rs</code> unchanged in Task 7, then made linear</td>
+</tr>
+<tr>
+<td><code>S/fcs/planner.rs</code> (new)</td>
+<td>the one-pass planner; not called from production</td>
+</tr>
+<tr>
+<td><code>T/fcs_run.rs</code> (new)</td>
+<td>test support: interpreter, walker, shape printer, random programs</td>
+</tr>
+<tr>
+<td><code>T/fcs_loops.rs</code>, <code>T/fcs_large.rs</code>, <code>T/fcs_planner.rs</code> (new)</td>
+<td>loops and forms; size; planner</td>
+</tr>
+<tr>
+<td><code>crates/fission-midend-structuring/fixtures/fcs_real_graphs.txt</code> (new)</td>
+<td>473 distinct loop-free graphs of at most 7 blocks, terminators only</td>
+</tr>
+</tbody>
+</table>
+<h2 id="prs">PRs<a class="headerlink" href="#prs" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>PR</th>
+<th>Branch</th>
+<th>Tasks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td><code>docs/fcs-linear-planner</code> (existing)</td>
+<td>1</td>
+</tr>
+<tr>
+<td>B</td>
+<td><code>feat/fcs-loop-certificate</code></td>
+<td>2, 3, 4</td>
+</tr>
+<tr>
+<td>C</td>
+<td><code>perf/fcs-no-size-limit</code></td>
+<td>5, 6, 7</td>
+</tr>
+<tr>
+<td>D</td>
+<td><code>feat/fcs-one-pass-planner</code></td>
+<td>8, 9</td>
+</tr>
+</tbody>
+</table>
+<p>B, C and D are stacked in that order; each merges before the next one opens. The builder and normalize repairs of design row 1 are a separate track and block none of this.</p>
+<hr />
+<h3 id="task-1-adr-0038-amendment">Task 1: ADR 0038 amendment<a class="headerlink" href="#task-1-adr-0038-amendment" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>docs/adr/0038-one-structurer-architecture.md</code>, <code>docs/adr/README.md</code> (row 0038)</p>
+<p><strong>Interfaces:</strong> none.</p>
+<ul>
+<li>[ ] <strong>Step 1: Amend the ADR.</strong> Status line gains "; decisions 2 and 3, steps P3 to P5 and the removal conditions amended 2026-12-25". Leave the original text in place, put "<strong>Amended 2026-12-25</strong>, see below." at the head of each amended section, and append <code>## Amendment (2026-12-25): one planner instead of several searches</code>, linking the design. It states exactly:</li>
+<li>Decision 2: there is no Partition stage. The stages are View, Plan, Emit, Check.</li>
+<li>Decision 3: one planner plans every region in one pass over the dominator tree. The exhaustive search leaves production at every size and stays as a test reference for up to 7 blocks (owner, 2026-12-25). Evidence: 135 against 136 gotos on 473 real graphs [model].</li>
+<li>Decision 4: an irreducible edge is a <code>goto</code> chosen by the planner; the all-goto certificate is a test control, not a fallback. The linear lowering stays for a body the checker refuses.</li>
+<li>Roadmap: P3 is design steps 2 to 7, P4 (hierarchical search, sparse chart) is dropped, P5 is steps 8 to 10. <code>while</code> and <code>do</code> are chosen by FCS and checked; <code>for</code> stays in normalize.</li>
+<li>Removal conditions: the M1 rows are replaced by <code>verify</code> with checked runs and the counts of design section 9. "Structuring time" means less CPU in total and on each of the 27 binaries. A quality claim or a release still waits for a frozen M2 corpus.</li>
+<li>Copies: only a <code>return</code> with an empty body and no call.</li>
+<li>PRs #2689 and #2842 are taken apart and closed.</li>
+<li>[ ] <strong>Step 2: Update the index row</strong> for 0038 in <code>docs/adr/README.md</code>: replace "several search strategies over one certificate grammar and checker" with "one one-pass planner (amended 2026-12-25)", and "Partition, " is removed from the stage list.</li>
+<li>[ ] <strong>Step 3: Check.</strong> Run: <code>python3 scripts/check/doc_drift.py &amp;&amp; python3 scripts/check/phase_spec_anchors.py</code>. Expected: both exit 0.</li>
+<li>[ ] <strong>Step 4: Commit.</strong> <code>git commit -m "docs(adr): amend 0038 to a one-pass FCS planner"</code></li>
+</ul>
+<hr />
+<h3 id="task-2-graphs-with-cycles-and-several-entries-a-certificate-is-a-list">Task 2: Graphs with cycles and several entries; a certificate is a list<a class="headerlink" href="#task-2-graphs-with-cycles-and-several-entries-a-certificate-is-a-list" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>S/fcs/cfg.rs</code>, <code>S/fcs/emit.rs</code>, <code>S/fcs/check.rs</code>, <code>S/fcs/chart.rs</code> (<code>admit</code>), <code>S/fcs/host.rs</code> (<code>attempt</code>), <code>S/fcs/mod.rs</code> (<code>run</code>)
+- Create: <code>S/fcs/seed.rs</code>, <code>T/fcs_run.rs</code>, <code>T/fcs_loops.rs</code>
+- Modify: <code>T/main.rs</code> (two modules and their doc lines), <code>T/fcs.rs</code> (call sites)</p>
+<p><strong>Interfaces:</strong>
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1">// cfg.rs</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="k">impl</span><span class="w"> </span><span class="n">Cfg</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="sd">/// Unchanged: one entry (block 0) without predecessors, no cycle, all reachable.</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">new</span><span class="p">(</span><span class="n">terms</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Term</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">Decline</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">    </span><span class="sd">/// Any graph: cycles, self edges, an entry with predecessors.</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">    </span><span class="sd">/// `entries[0]` is 0, entries are distinct, and every block is reachable from one.</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">whole</span><span class="p">(</span><span class="n">terms</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Term</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">entries</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">Decline</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">entries</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="kt">usize</span><span class="p">];</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">    </span><span class="sd">/// One entry, no predecessor of it, and no cycle: what `new` admits.</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">is_loop_free</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">bool</span><span class="p">;</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="p">}</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Decline</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* existing */</span><span class="w"> </span><span class="n">BadEntry</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="c1">// emit.rs, check.rs: region i starts at cfg.entries()[i]</span>
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">materialize</span><span class="o">&lt;</span><span class="n">B</span><span class="p">:</span><span class="w"> </span><span class="nb">Clone</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="p">:</span><span class="w"> </span><span class="nb">Clone</span><span class="o">&gt;</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">cert</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;</span><span class="p">],</span><span class="w"> </span><span class="n">tables</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Tables</span><span class="o">&lt;</span><span class="n">B</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Stmt</span><span class="o">&lt;</span><span class="n">B</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">EmitError</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">check</span><span class="o">&lt;</span><span class="n">B</span><span class="p">:</span><span class="w"> </span><span class="nb">PartialEq</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="p">:</span><span class="w"> </span><span class="nb">PartialEq</span><span class="o">&gt;</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">tables</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Tables</span><span class="o">&lt;</span><span class="n">B</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">cert</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;</span><span class="p">],</span><span class="w"> </span><span class="n">emitted</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Stmt</span><span class="o">&lt;</span><span class="n">B</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span><span class="p">])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span><span class="w"> </span><span class="n">CheckError</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a><span class="c1">// seed.rs: every block once, in index order, every edge a `goto`; one region per entry</span>
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">all_gotos</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;&gt;</span><span class="p">;</span>
+</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>
+</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="c1">// T/fcs_run.rs</span>
+</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="k">pub</span><span class="w"> </span><span class="k">type</span><span class="w"> </span><span class="nc">St</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Stmt</span><span class="o">&lt;</span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">tables</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Tables</span><span class="o">&lt;</span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">;</span><span class="w">           </span><span class="c1">// body b, terminator b</span>
+</span><span id="__span-3-24"><a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">walked</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">entry</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">choices</span><span class="p">:</span><span class="w"> </span><span class="nc">Choices</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-25"><a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">ran</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">stmts</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">St</span><span class="p">],</span><span class="w"> </span><span class="n">entry</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">choices</span><span class="p">:</span><span class="w"> </span><span class="nc">Choices</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-26"><a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">follows</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">stmts</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">St</span><span class="p">],</span><span class="w"> </span><span class="n">runs</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">bool</span><span class="p">;</span><span class="w"> </span><span class="c1">// from every entry</span>
+</span><span id="__span-3-27"><a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">shape</span><span class="p">(</span><span class="n">stmts</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">St</span><span class="p">])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">String</span><span class="p">;</span>
+</span></code></pre></div>
+<ul>
+<li><code>Plan.cert</code> stays <code>Rc&lt;Region&gt;</code>; one-entry callers pass <code>std::slice::from_ref(&amp;plan.cert)</code>.</li>
+<li>Meaning of several entries: the regions' statements stand one after another in <strong>one</strong> list, so a label at the top level of any region is visible from all. Entries after the first always have a label. Control reaching the end of a region goes nowhere: it is <code>Clause::Cont</code>, never a fall into the next region.</li>
+<li>
+<p>For <code>all_gotos</code> with several entries: region 0 holds every block that is not a later entry; each later entry's region is that block alone.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 1: Port the interpreter</strong> from <code>fdda35d75:crates/fission-midend-structuring/tests/integration/fcs_loops.rs</code> (<code>Choices</code>, <code>STEPS</code>, <code>walked</code>, <code>Left</code>, <code>Machine</code>, <code>ran</code>, <code>follows</code>, <code>shape</code>, <code>tables</code>) into <code>T/fcs_run.rs</code>, without its <code>Loop</code>, <code>Break</code> and <code>Continue</code> arms. A run from entry <code>i &gt; 0</code> starts at <code>Label(entries[i])</code>. It must not import <code>check</code>.</p>
+</li>
+<li>[ ] <strong>Step 2: Write the failing tests</strong> in <code>T/fcs_loops.rs</code>:</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">any_graph_run_as_jumps_is_the_graph</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="c1">// 1,500 graphs of 2 to 9 blocks from `random_graph` (port it from the same file; it calls Cfg::whole(terms, vec![0]))</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="c1">// for each: cert = all_gotos(&amp;cfg); stmts = materialize(..).unwrap();</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">    </span><span class="c1">// assert_eq!(check(&amp;cfg, &amp;tables, &amp;cert, &amp;stmts), Ok(())); assert!(follows(&amp;cfg, &amp;stmts, 24));</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">    </span><span class="c1">// at the end: assert!(cyclic &gt; 600);</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="p">}</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="cp">#[test]</span>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="k">fn</span><span class="w"> </span><span class="nf">two_entries_may_share_a_block</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="w">    </span><span class="c1">// entries [0, 1]: 0 -&gt; 2, 1 -&gt; 2, 2 returns</span>
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Cfg</span><span class="p">::</span><span class="n">whole</span><span class="p">(</span><span class="fm">vec!</span><span class="p">[</span><span class="n">Term</span><span class="p">::</span><span class="n">Br</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span><span class="w"> </span><span class="n">Term</span><span class="p">::</span><span class="n">Br</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span><span class="w"> </span><span class="n">Term</span><span class="p">::</span><span class="n">Ret</span><span class="p">],</span><span class="w"> </span><span class="fm">vec!</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">]).</span><span class="n">unwrap</span><span class="p">();</span>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">    </span><span class="c1">// region 0 = Sequence(0 falls into 2, return 2); region 1 = block 1 with goto 2</span>
+</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">shape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">),</span><span class="w"> </span><span class="s">"0 L2: 2 return L1: 1 goto 2"</span><span class="p">);</span>
+</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">check</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">tables</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">),</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cert</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">),</span><span class="w"> </span><span class="nb">Ok</span><span class="p">(()));</span>
+</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">follows</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">));</span>
+</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a><span class="p">}</span>
+</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a>
+</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a><span class="cp">#[test]</span>
+</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a><span class="k">fn</span><span class="w"> </span><span class="nf">a_region_may_not_run_into_the_next_entry</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-21"><a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a><span class="w">    </span><span class="c1">// entries [0, 1]: 0 -&gt; 1, 1 returns. Region 0 lets block 0 fall through.</span>
+</span><span id="__span-4-22"><a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">rejected</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cert</span><span class="p">),</span><span class="w"> </span><span class="n">Clause</span><span class="p">::</span><span class="n">Cont</span><span class="p">);</span>
+</span><span id="__span-4-23"><a id="__codelineno-4-23" name="__codelineno-4-23" href="#__codelineno-4-23"></a><span class="p">}</span>
+</span><span id="__span-4-24"><a id="__codelineno-4-24" name="__codelineno-4-24" href="#__codelineno-4-24"></a>
+</span><span id="__span-4-25"><a id="__codelineno-4-25" name="__codelineno-4-25" href="#__codelineno-4-25"></a><span class="cp">#[test]</span>
+</span><span id="__span-4-26"><a id="__codelineno-4-26" name="__codelineno-4-26" href="#__codelineno-4-26"></a><span class="k">fn</span><span class="w"> </span><span class="nf">entries_are_admitted_or_named</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-27"><a id="__codelineno-4-27" name="__codelineno-4-27" href="#__codelineno-4-27"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">ret</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="fm">vec!</span><span class="p">[</span><span class="n">Term</span><span class="p">::</span><span class="n">Ret</span><span class="p">,</span><span class="w"> </span><span class="n">Term</span><span class="p">::</span><span class="n">Ret</span><span class="p">];</span>
+</span><span id="__span-4-28"><a id="__codelineno-4-28" name="__codelineno-4-28" href="#__codelineno-4-28"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">Cfg</span><span class="p">::</span><span class="n">whole</span><span class="p">(</span><span class="n">ret</span><span class="p">(),</span><span class="w"> </span><span class="fm">vec!</span><span class="p">[</span><span class="mi">0</span><span class="p">]).</span><span class="n">unwrap_err</span><span class="p">(),</span><span class="w"> </span><span class="n">Decline</span><span class="p">::</span><span class="n">Unreachable</span><span class="p">);</span>
+</span><span id="__span-4-29"><a id="__codelineno-4-29" name="__codelineno-4-29" href="#__codelineno-4-29"></a><span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="n">bad</span><span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="p">[</span><span class="fm">vec!</span><span class="p">[],</span><span class="w"> </span><span class="fm">vec!</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="fm">vec!</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="fm">vec!</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">]]</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-30"><a id="__codelineno-4-30" name="__codelineno-4-30" href="#__codelineno-4-30"></a><span class="w">        </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">Cfg</span><span class="p">::</span><span class="n">whole</span><span class="p">(</span><span class="n">ret</span><span class="p">(),</span><span class="w"> </span><span class="n">bad</span><span class="p">).</span><span class="n">unwrap_err</span><span class="p">(),</span><span class="w"> </span><span class="n">Decline</span><span class="p">::</span><span class="n">BadEntry</span><span class="p">);</span>
+</span><span id="__span-4-31"><a id="__codelineno-4-31" name="__codelineno-4-31" href="#__codelineno-4-31"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-4-32"><a id="__codelineno-4-32" name="__codelineno-4-32" href="#__codelineno-4-32"></a><span class="p">}</span>
+</span><span id="__span-4-33"><a id="__codelineno-4-33" name="__codelineno-4-33" href="#__codelineno-4-33"></a>
+</span><span id="__span-4-34"><a id="__codelineno-4-34" name="__codelineno-4-34" href="#__codelineno-4-34"></a><span class="cp">#[test]</span>
+</span><span id="__span-4-35"><a id="__codelineno-4-35" name="__codelineno-4-35" href="#__codelineno-4-35"></a><span class="k">fn</span><span class="w"> </span><span class="nf">the_chart_declines_what_only_whole_admits</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-36"><a id="__codelineno-4-36" name="__codelineno-4-36" href="#__codelineno-4-36"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">looped</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Cfg</span><span class="p">::</span><span class="n">whole</span><span class="p">(</span><span class="fm">vec!</span><span class="p">[</span><span class="n">Term</span><span class="p">::</span><span class="n">Br</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span><span class="w"> </span><span class="n">Term</span><span class="p">::</span><span class="n">Cond</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">),</span><span class="w"> </span><span class="n">Term</span><span class="p">::</span><span class="n">Ret</span><span class="p">],</span><span class="w"> </span><span class="fm">vec!</span><span class="p">[</span><span class="mi">0</span><span class="p">]).</span><span class="n">unwrap</span><span class="p">();</span>
+</span><span id="__span-4-37"><a id="__codelineno-4-37" name="__codelineno-4-37" href="#__codelineno-4-37"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="fm">matches!</span><span class="p">(</span><span class="n">plan</span><span class="p">(</span><span class="o">&amp;</span><span class="n">looped</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">Config</span><span class="p">::</span><span class="n">default</span><span class="p">()),</span><span class="w"> </span><span class="n">Outcome</span><span class="p">::</span><span class="n">Declined</span><span class="p">(</span><span class="n">Decline</span><span class="p">::</span><span class="n">Cyclic</span><span class="p">)));</span>
+</span><span id="__span-4-38"><a id="__codelineno-4-38" name="__codelineno-4-38" href="#__codelineno-4-38"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 3: Run them.</strong> <code>TEST fcs_loops</code>. Expected: does not compile (<code>Cfg::whole</code> missing).</li>
+<li>[ ] <strong>Step 4: Implement</strong> the interfaces above. <code>chart::admit</code> returns <code>Decline::Cyclic</code> unless <code>cfg.is_loop_free()</code>. In <code>check.rs</code>, expand each region separately, run <code>flow</code> on each list with nothing after it, and run <code>compare</code>, <code>count</code> and <code>scope</code> on the concatenation; <code>check_entry_block</code> compares each region's first block with <code>cfg.entries()</code>, and a wrong number of regions is <code>Clause::Malformed</code>. <code>explain_mismatch</code> on a fall off the end already gives <code>Clause::Cont</code>.</li>
+<li>[ ] <strong>Step 5: Run <code>TEST fcs</code>.</strong> Expected: all pass, including the untouched campaigns of <code>T/fcs.rs</code>.</li>
+<li>[ ] <strong>Step 6: Commit.</strong> <code>git commit -m "feat(fcs): admit graphs with cycles and several entries"</code></li>
+</ul>
+<hr />
+<h3 id="task-3-loops-in-the-certificate-emitter-and-checker">Task 3: Loops in the certificate, emitter and checker<a class="headerlink" href="#task-3-loops-in-the-certificate-emitter-and-checker" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>S/fcs/cert.rs</code>, <code>S/fcs/emit.rs</code>, <code>S/fcs/check.rs</code>, <code>S/fcs/host.rs</code> (<code>to_pre_hir</code>), <code>S/fcs/chart_reference_tests.rs</code>, <code>T/fcs_run.rs</code>, <code>T/fcs_loops.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: Task 2.
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1">// cert.rs</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Exit</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Fallthrough</span><span class="p">(</span><span class="n">Edge</span><span class="p">),</span><span class="w"> </span><span class="n">Goto</span><span class="p">(</span><span class="n">Edge</span><span class="p">),</span><span class="w"> </span><span class="n">Break</span><span class="p">(</span><span class="n">Edge</span><span class="p">),</span><span class="w"> </span><span class="n">Continue</span><span class="p">(</span><span class="n">Edge</span><span class="p">)</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="sd">/// Where control goes when a loop is left by `break`.</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">After</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Flow</span><span class="p">,</span><span class="w"> </span><span class="n">Goto</span><span class="p">(</span><span class="kt">usize</span><span class="p">),</span><span class="w"> </span><span class="n">Break</span><span class="p">,</span><span class="w"> </span><span class="n">Continue</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">LoopForm</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Forever</span><span class="p">,</span><span class="w"> </span><span class="n">While</span><span class="p">,</span><span class="w"> </span><span class="n">DoWhile</span><span class="w"> </span><span class="p">}</span><span class="w">              </span><span class="c1">// Copy, PartialEq, Eq, Debug</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Region</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* existing */</span><span class="w"> </span><span class="n">Loop</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="nc">LoopForm</span><span class="p">,</span><span class="w"> </span><span class="n">body</span><span class="p">:</span><span class="w"> </span><span class="nc">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">after</span><span class="p">:</span><span class="w"> </span><span class="nc">After</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="c1">// emit.rs</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">LoopTest</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Forever</span><span class="p">,</span><span class="w"> </span><span class="n">While</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">cond</span><span class="p">:</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span><span class="w"> </span><span class="n">negated</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="n">DoWhile</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">cond</span><span class="p">:</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span><span class="w"> </span><span class="n">negated</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Stmt</span><span class="o">&lt;</span><span class="n">B</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* existing */</span><span class="w"> </span><span class="n">Loop</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">test</span><span class="p">:</span><span class="w"> </span><span class="nc">LoopTest</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">body</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Stmt</span><span class="o">&lt;</span><span class="n">B</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="n">Break</span><span class="p">,</span><span class="w"> </span><span class="n">Continue</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">EmitError</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* existing */</span><span class="w"> </span><span class="n">BadForm</span><span class="p">(</span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">}</span><span class="w">       </span><span class="c1">// the loop's first block</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>
+</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="c1">// T/fcs_run.rs</span>
+</span><span id="__span-5-14"><a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="sd">/// A random structured program and the graph it is a program of.</span>
+</span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">random_program</span><span class="p">(</span><span class="n">rng</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="n">Rng</span><span class="p">,</span><span class="w"> </span><span class="n">blocks</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="p">(</span><span class="n">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;</span><span class="p">);</span>
+</span><span id="__span-5-16"><a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a><span class="sd">/// Every jump, and every loop, rewritten.</span>
+</span><span id="__span-5-17"><a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">with_exits</span><span class="p">(</span><span class="n">r</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Region</span><span class="p">,</span><span class="w"> </span><span class="n">edit</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">dyn</span><span class="w"> </span><span class="nb">Fn</span><span class="p">(</span><span class="n">Exit</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Exit</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Region</span><span class="p">;</span>
+</span><span id="__span-5-18"><a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">with_loops</span><span class="p">(</span><span class="n">r</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Region</span><span class="p">,</span><span class="w"> </span><span class="n">edit</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">dyn</span><span class="w"> </span><span class="nb">Fn</span><span class="p">(</span><span class="n">LoopForm</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">After</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Region</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Region</span><span class="p">;</span>
+</span></code></pre></div>
+<ul>
+<li>In this task <code>materialize</code> and <code>check</code> accept <code>Forever</code> only; the other two forms are <code>EmitError::BadForm</code> and <code>Clause::Malformed</code>.</li>
+<li>Source: the <code>check.rs</code> and <code>emit.rs</code> changes between <code>ac2f0b750</code> and <code>fdda35d75</code> (<code>Around</code>, <code>first</code>, <code>flow</code>, <code>repeated</code>, <code>check_loop_heads</code>, <code>take_label</code>, <code>expect_jump</code>). Port them without <code>Term::Loop</code>, <code>Sink</code> and <code>Way</code>, which belong to #2842's partition and are not used. The label of a loop stands in front of the loop and is its first block's.</li>
+<li>
+<p>Canonical strings: <code>Break</code>/<code>Continue</code> arms and <code>Basic</code> exits write <code>b</code>/<code>c</code> before the edge. A loop writes <code>L</code>, then <code>f</code>, <code>w</code> or <code>d</code> for the form, then <code>(</code>, the body, <code>,</code>, then <code>~</code>, <code>&gt;n</code>, <code>b</code> or <code>c</code> for <code>After</code>, then <code>)</code>. <code>cmp_canon</code> must order exactly as these strings do. No string the chart can produce today changes.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 1: Write the failing tests.</strong></p>
+</li>
+<li>In <code>S/fcs/chart_reference_tests.rs</code>, <code>random_region</code> and <code>vary</code> also produce loops (all forms and <code>After</code>s), <code>Break</code> and <code>Continue</code>; <code>certificates_compare_as_their_strings_do</code> keeps its assertions.</li>
+<li>In <code>T/fcs_loops.rs</code>, hand-written certificates, each asserting the shape, <code>check == Ok(())</code> and <code>follows(.., 64)</code>:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Terms</th>
+<th>Shape</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a_loop_tested_at_the_top</code></td>
+<td><code>Br(1), Cond(2,3), Br(1), Ret</code></td>
+<td><code>0 loop(1 if!(break) 2) 3 return</code></td>
+</tr>
+<tr>
+<td><code>a_loop_tested_at_the_bottom</code></td>
+<td><code>Br(1), Br(2), Cond(1,3), Ret</code></td>
+<td><code>0 loop(1 2 if!(break)) 3 return</code></td>
+</tr>
+<tr>
+<td><code>a_block_that_repeats_itself</code></td>
+<td><code>Cond(0,1), Ret</code></td>
+<td><code>loop(0 if!(break)) 1 return</code></td>
+</tr>
+<tr>
+<td><code>a_loop_without_a_way_out</code></td>
+<td><code>Br(1), Br(2), Br(1)</code></td>
+<td><code>0 loop(1 2)</code></td>
+</tr>
+<tr>
+<td><code>a_loop_left_from_two_places</code></td>
+<td><code>Br(1), Cond(2,4), Cond(4,3), Br(1), Ret</code></td>
+<td><code>0 loop(1 if!(break) 2 if(break) 3) 4 return</code></td>
+</tr>
+<tr>
+<td><code>a_loop_in_a_loop</code></td>
+<td><code>Br(1), Cond(2,5), Cond(3,4), Br(2), Br(1), Ret</code></td>
+<td><code>0 loop(1 if!(break) loop(2 if!(break) 3) 4) 5 return</code></td>
+</tr>
+<tr>
+<td><code>a_loop_left_from_inside_a_switch</code></td>
+<td><code>Br(1), Switch{2,3,4}, Br(1), Br(5), Br(1), Ret</code></td>
+<td><code>0 loop(1 switch(2 \| goto 3 \| 4)) L3: 3 5 return</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Rejections on <code>a_loop_in_a_loop</code>, as in #2842: <code>a_loop_that_is_not_repeated_is_rejected</code> (<code>assert_ne!(clause, Clause::Own)</code>), <code>a_break_for_a_continue_is_rejected</code> (<code>Clause::Edge</code>), <code>a_wrong_way_on_behind_a_loop_is_rejected</code> (every <code>after</code> becomes <code>After::Goto(5)</code>; <code>Clause::Edge</code> or <code>Clause::Pol</code>), <code>an_emitter_that_drops_a_statement_is_rejected</code> (<code>Clause::Own</code> for a lost block), and on the switch graph <code>a_break_inside_a_switch_is_rejected</code> (<code>Clause::Edge</code>).</li>
+<li>The campaign, which replaces #2842's tests that need its planner:</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">every_random_program_is_accepted_and_runs_like_its_graph</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="c1">// 2,000 programs of 3 to 14 blocks</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="c1">// check == Ok(()), follows(.., 24); at the end:</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">with_loop</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">800</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">with_break_and_continue</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">200</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">nested_loops</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">100</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">with_switch_in_loop</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">100</span><span class="p">);</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="p">}</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="cp">#[test]</span>
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="k">fn</span><span class="w"> </span><span class="nf">what_the_checker_accepts_runs_like_the_graph</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">    </span><span class="c1">// 4,000 programs, one exit (or one loop's `after`) changed at random; skip unchanged ones</span>
+</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">    </span><span class="c1">// Ok(()) =&gt; assert!(follows(&amp;cfg, &amp;stmts, 32)), Err(_) =&gt; refused += 1</span>
+</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">accepted</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">50</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">refused</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">1_000</span><span class="p">,</span><span class="w"> </span><span class="s">"{accepted} / {refused}"</span><span class="p">);</span>
+</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 2: Implement <code>random_program</code>.</strong> Number blocks in text order while drawing a random region tree (depth at most 4) with a random exit per edge: fall through, <code>break</code> or <code>continue</code> where one is legal, or a <code>goto</code> to a block in the same or an enclosing list. Then compute each edge's target from the text with a function <strong>written here, not taken from <code>check.rs</code></strong>, and build the terms. Sort a <code>switch</code>'s arms by target, because slots are in ascending target order. Draw again when <code>Cfg::whole(terms, vec![0])</code> refuses it or text falls off the end. If a counter in the campaign misses its bound, change the drawing weights, not the bound.</li>
+<li>[ ] <strong>Step 3: Run <code>TEST fcs</code>.</strong> Expected: does not compile (<code>Region::Loop</code> missing).</li>
+<li>[ ] <strong>Step 4: Implement</strong> the grammar, emitter and checker. <code>to_pre_hir</code> maps <code>Break</code> and <code>Continue</code> to <code>PreHirStmt::{Break, Continue}</code> and a loop through this function, which Task 4 completes:</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="sd">/// host.rs. `test` is the condition to go on and whether it is negated.</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">loop_stmt</span><span class="p">(</span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="nc">LoopForm</span><span class="p">,</span><span class="w"> </span><span class="n">test</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="p">(</span><span class="o">&amp;</span><span class="n">HostTerm</span><span class="p">,</span><span class="w"> </span><span class="kt">bool</span><span class="p">)</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">body</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">PreHirStmt</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">PreHirStmt</span><span class="p">;</span>
+</span></code></pre></div>
+<p><code>Forever</code> is <code>PreHirStmt::While</code> with <code>PreHirExpr::Const(1, NirType::Bool)</code> and <code>StmtOrigin::NONE</code>.
+- [ ] <strong>Step 5: Run <code>TEST fcs</code>.</strong> Expected: pass. Then break <code>flow</code> once (<code>next_round: rest</code>), see both campaigns fail, and restore.
+- [ ] <strong>Step 6: Commit.</strong> <code>git commit -m "feat(fcs): loops in the certificate, emitter and checker"</code></p>
+<hr />
+<h3 id="task-4-while-and-do-as-checked-loop-forms">Task 4: <code>while</code> and <code>do</code> as checked loop forms<a class="headerlink" href="#task-4-while-and-do-as-checked-loop-forms" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>S/fcs/emit.rs</code>, <code>S/fcs/check.rs</code>, <code>S/fcs/view.rs</code> (two <code>Tables</code> constructors), <code>S/fcs/host.rs</code> (<code>loop_stmt</code>), <code>T/fcs.rs</code>, <code>T/fcs_dispatch.rs</code>, <code>T/fcs_host.rs</code> (<code>Tables</code> constructors), <code>T/fcs_run.rs</code>, <code>T/fcs_loops.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: Task 3.
+- Produces: <code>Tables&lt;B, T&gt;</code> gains <code>pub empty: Vec&lt;bool&gt;</code>, "whether the body of each node prints nothing". <code>materialize</code> and <code>check</code> are generic over <code>B</code> and cannot ask the body itself. <code>check</code> requires <code>empty.len() == n</code>; <code>check_view</code> requires <code>empty[node] == bodies[node].is_empty()</code> for every node (<code>Clause::Prov</code>).</p>
+<p>Rules, the same in <code>emit.rs</code> and <code>check.rs</code> but written separately:</p>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>The body must</th>
+<th>Printed</th>
+<th>Control flow</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>While</code></td>
+<td>start with a <code>Conditional</code> that has one arm <code>Break</code> and the other <code>Fallthrough</code>, on a block with <code>empty</code> true</td>
+<td><code>while (go on) { rest }</code>; the test and the empty body are not printed again</td>
+<td>as <code>Forever</code></td>
+</tr>
+<tr>
+<td><code>DoWhile</code></td>
+<td>end, in its own list, with such a <code>Conditional</code>; its body stays in the loop</td>
+<td><code>do { rest } while (go on);</code></td>
+<td>as <code>Forever</code>, but <code>continue</code> leads nowhere</td>
+</tr>
+</tbody>
+</table>
+<p>"Go on" is the block's condition, <code>negated</code> exactly when <code>Break</code> is the true arm. In the checker, <code>DoWhile</code> sets <code>next_round: None</code>, so a <code>continue</code> of that loop is a wrong edge (<code>Clause::Edge</code>). A form that does not fit is <code>EmitError::BadForm(head)</code>, and <code>Clause::Malformed</code> in the checker, except a <code>While</code> over a non-empty body, which is <code>Clause::Own</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>T/fcs_loops.rs</code>. <code>shape</code> prints <code>while b(..)</code>, <code>while !b(..)</code>, <code>do(..) while b</code>, with <code>b</code> the test's block. <code>T/fcs_run.rs</code> gets <code>tables_with_empty(cfg, &amp;[usize])</code>; an empty block's <code>Stmt::Body</code> is still traced where it is printed, and the interpreter records block <code>b</code> when it asks a <code>while</code> test, so both sides visit the same blocks.</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1">// the graph of a_loop_tested_at_the_top, block 1 empty</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">shape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">),</span><span class="w"> </span><span class="s">"0 while 1(2) 3 return"</span><span class="p">);</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="c1">// the same with the arms of block 1 swapped: Cond(3, 2)</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">shape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">),</span><span class="w"> </span><span class="s">"0 while !1(2) 3 return"</span><span class="p">);</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="c1">// the graph of a_loop_tested_at_the_bottom</span>
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">shape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">),</span><span class="w"> </span><span class="s">"0 do(1 2) while 2 3 return"</span><span class="p">);</span>
+</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="c1">// a_block_that_repeats_itself, block 0 empty, form While</span>
+</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">shape</span><span class="p">(</span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">),</span><span class="w"> </span><span class="s">"while 0() 1 return"</span><span class="p">);</span>
+</span></code></pre></div>
+<p>Rejections: <code>a_while_over_a_block_with_statements_is_rejected</code> (block 1 not empty: <code>check</code> on hand-written statements gives <code>Clause::Own</code>); <code>a_continue_in_a_do_loop_is_rejected</code> (<code>Br(1), Cond(1,2), Cond(1,3), Ret</code>: block 1's true edge as <code>Continue</code>, form <code>DoWhile</code>: <code>Clause::Edge</code>; with <code>Goto</code> instead it is accepted, prints <code>0 L1: do(1 if(goto 1) 2) while 2 3 return</code> and follows the graph); <code>a_test_with_the_wrong_polarity_is_rejected</code> (flip <code>negated</code> in the statements: <code>Clause::Pol</code>); <code>a_form_without_its_test_is_refused</code> (<code>BadForm(1)</code> for <code>While</code> and <code>DoWhile</code> on <code>a_loop_without_a_way_out</code>).
+- [ ] <strong>Step 2: Extend both campaigns:</strong> <code>random_program</code> marks a third of the blocks empty and picks <code>While</code> or <code>DoWhile</code> where the rules allow it, half of the time; the mutation test may also change a form. Add <code>assert!(whiles &gt; 100 &amp;&amp; do_whiles &gt; 100)</code>.
+- [ ] <strong>Step 3: Write the failing unit tests</strong> beside <code>loop_stmt</code> in <code>S/fcs/host.rs</code>: <code>a_first_test_is_a_while</code> and <code>a_last_test_is_a_do_while</code> (condition, <code>negate_expr</code> when negated, the test's own <code>StmtOrigin</code>), <code>an_untested_loop_repeats_forever</code>. #2842's two <code>loop_form</code> tests that expect a <code>return</code> to move behind the loop are <strong>not</strong> ported: the design forbids that move.
+- [ ] <strong>Step 4: Run <code>TEST fcs</code>.</strong> Expected: the new tests fail with <code>BadForm</code>.
+- [ ] <strong>Step 5: Implement</strong>, then <code>TEST fcs</code>. Expected: pass. Break the <code>next_round: None</code> rule once, see <code>a_continue_in_a_do_loop_is_rejected</code> fail, restore.
+- [ ] <strong>Step 6: Commit</strong>, then run FULL and BYTES and open PR B. <code>git commit -m "feat(fcs): while and do are loop forms the checker verifies"</code></p>
+<hr />
+<h3 id="task-5-a-sequence-is-a-list-an-edge-slot-is-not-a-byte">Task 5: A sequence is a list; an edge slot is not a byte<a class="headerlink" href="#task-5-a-sequence-is-a-list-an-edge-slot-is-not-a-byte" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>S/fcs/cert.rs</code>, <code>S/fcs/emit.rs</code>, <code>S/fcs/check.rs</code>, <code>S/fcs/rules.rs</code> (<code>seq_region</code>), <code>S/fcs/seed.rs</code>, <code>S/fcs/chart_reference_tests.rs</code>, <code>T/fcs.rs</code>, <code>T/fcs_run.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>Region::Sequence(Vec&lt;Rc&lt;Region&gt;&gt;)</code>, at least two items; <code>Edge { pub src: usize, pub slot: u32 }</code>.
+- The chart keeps building sequences of exactly two items, never flattened, because its tie-break is the canonical string. <code>S(a,b)</code> stays the string for two items; for more it is <code>S(a,b,c)</code>. In <code>cmp_canon</code>, the byte after an item is <code>,</code>, and after the last one <code>)</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong> In <code>chart_reference_tests.rs</code>, <code>random_region</code> and <code>vary</code> draw sequences of 2 to 4 items, and <code>vary</code> also drops the last item of a longer one; the order test keeps its assertions. In <code>S/fcs/cert.rs</code>:</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">a_pair_is_written_as_before_and_a_list_flat</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">r</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">|</span><span class="n">b</span><span class="o">|</span><span class="w"> </span><span class="n">Rc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">Region</span><span class="p">::</span><span class="n">Return</span><span class="p">(</span><span class="n">b</span><span class="p">));</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">Region</span><span class="p">::</span><span class="n">Sequence</span><span class="p">(</span><span class="fm">vec!</span><span class="p">[</span><span class="n">r</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span><span class="w"> </span><span class="n">r</span><span class="p">(</span><span class="mi">12</span><span class="p">)]).</span><span class="n">canon</span><span class="p">(),</span><span class="w"> </span><span class="s">"S(R1,R12)"</span><span class="p">);</span>
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">Region</span><span class="p">::</span><span class="n">Sequence</span><span class="p">(</span><span class="fm">vec!</span><span class="p">[</span><span class="n">r</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span><span class="w"> </span><span class="n">r</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span><span class="w"> </span><span class="n">r</span><span class="p">(</span><span class="mi">3</span><span class="p">)]).</span><span class="n">canon</span><span class="p">(),</span><span class="w"> </span><span class="s">"S(R1,R2,R3)"</span><span class="p">);</span>
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 2: Run <code>TEST fcs</code>.</strong> Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement.</strong> Emitter and checker walk a list in a loop, not by recursion. <code>all_gotos</code> returns one flat list per region.</li>
+<li>[ ] <strong>Step 4: Run <code>TEST fcs</code>.</strong> Expected: pass, with <code>the_chart_keeps_what_the_plain_chart_keeps_in_its_order</code> unchanged.</li>
+<li>[ ] <strong>Step 5: Commit.</strong> <code>git commit -m "refactor(fcs): a sequence is a list and an edge slot is 32 bits"</code></li>
+</ul>
+<hr />
+<h3 id="task-6-graphs-without-a-size-limit">Task 6: Graphs without a size limit<a class="headerlink" href="#task-6-graphs-without-a-size-limit" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>S/fcs/bitset.rs</code>, <code>T/fcs_large.rs</code>
+- Modify: <code>S/fcs/cfg.rs</code>, <code>S/fcs/cert.rs</code> (remove <code>own</code>), <code>S/fcs/emit.rs</code>, <code>S/fcs/check.rs</code>, <code>S/fcs/view.rs</code>, <code>S/fcs/dispatch.rs</code>, <code>S/fcs/check_dispatch.rs</code>, <code>S/fcs/census.rs</code>, <code>S/fcs/host.rs</code>, <code>S/fcs/chart.rs</code>, <code>S/fcs/rules.rs</code>, <code>S/fcs/oracle.rs</code>, <code>S/fcs/bound.rs</code> if it has landed, <code>S/fcs/mod.rs</code>, <code>T/main.rs</code>, <code>T/fcs.rs</code>, <code>T/fcs_host.rs</code>, <code>T/fcs_run.rs</code>, <code>crates/fission-midend-structuring/benches/throughput.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1">// cfg.rs</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Term</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Br</span><span class="p">(</span><span class="kt">usize</span><span class="p">),</span><span class="w"> </span><span class="n">Cond</span><span class="p">(</span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="kt">usize</span><span class="p">),</span><span class="w"> </span><span class="n">Switch</span><span class="p">(</span><span class="n">Rc</span><span class="o">&lt;</span><span class="p">[</span><span class="kt">usize</span><span class="p">]</span><span class="o">&gt;</span><span class="p">),</span><span class="w"> </span><span class="n">Ret</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="c1">// Clone, no longer Copy</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="k">impl</span><span class="w"> </span><span class="n">Term</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">    </span><span class="sd">/// Distinct targets, ascending.</span>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">switch</span><span class="p">(</span><span class="n">targets</span><span class="p">:</span><span class="w"> </span><span class="nc">impl</span><span class="w"> </span><span class="nb">IntoIterator</span><span class="o">&lt;</span><span class="n">Item</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Term</span><span class="p">;</span>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="p">}</span>
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="k">impl</span><span class="w"> </span><span class="n">Cfg</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">term</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">b</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Term</span><span class="p">;</span><span class="w">             </span><span class="c1">// a clone; shares the target list</span>
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">succ</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">b</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="kt">usize</span><span class="p">];</span><span class="w">         </span><span class="c1">// distinct, ascending</span>
+</span><span id="__span-10-10"><a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">pred</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">b</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="kt">usize</span><span class="p">];</span><span class="w">         </span><span class="c1">// distinct, ascending</span>
+</span><span id="__span-10-11"><a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">edge_target</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">e</span><span class="p">:</span><span class="w"> </span><span class="nc">Edge</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="c1">// constant time</span>
+</span><span id="__span-10-12"><a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">rpo</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">;</span><span class="w">                  </span><span class="c1">// same order as today, no recursion</span>
+</span><span id="__span-10-13"><a id="__codelineno-10-13" name="__codelineno-10-13" href="#__codelineno-10-13"></a><span class="p">}</span>
+</span><span id="__span-10-14"><a id="__codelineno-10-14" name="__codelineno-10-14" href="#__codelineno-10-14"></a><span class="c1">// emit.rs</span>
+</span><span id="__span-10-15"><a id="__codelineno-10-15" name="__codelineno-10-15" href="#__codelineno-10-15"></a><span class="k">impl</span><span class="w"> </span><span class="n">CaseTable</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">targets</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="c1">// distinct, ascending</span>
+</span><span id="__span-10-16"><a id="__codelineno-10-16" name="__codelineno-10-16" href="#__codelineno-10-16"></a><span class="c1">// bitset.rs: Deref&lt;Target = Cfg&gt;</span>
+</span><span id="__span-10-17"><a id="__codelineno-10-17" name="__codelineno-10-17" href="#__codelineno-10-17"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">BitCfg</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* .. */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-10-18"><a id="__codelineno-10-18" name="__codelineno-10-18" href="#__codelineno-10-18"></a><span class="k">impl</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="w"> </span><span class="n">BitCfg</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-10-19"><a id="__codelineno-10-19" name="__codelineno-10-19" href="#__codelineno-10-19"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">new</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="nc">Cfg</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">BitCfg</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">Decline</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="c1">// TooManyBlocks over 64 blocks or 128 edges</span>
+</span><span id="__span-10-20"><a id="__codelineno-10-20" name="__codelineno-10-20" href="#__codelineno-10-20"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">all</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u64</span><span class="p">;</span><span class="w">  </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">succ</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">b</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u64</span><span class="p">;</span><span class="w">  </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">pred</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">b</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u64</span><span class="p">;</span>
+</span><span id="__span-10-21"><a id="__codelineno-10-21" name="__codelineno-10-21" href="#__codelineno-10-21"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">succ_of</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">set</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u64</span><span class="p">;</span><span class="w">  </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">edges_into</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">set</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u128</span><span class="p">;</span>
+</span><span id="__span-10-22"><a id="__codelineno-10-22" name="__codelineno-10-22" href="#__codelineno-10-22"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">edge_bit</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">e</span><span class="p">:</span><span class="w"> </span><span class="nc">Edge</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u128</span><span class="p">;</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">edges_in</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">set</span><span class="p">:</span><span class="w"> </span><span class="kt">u128</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">impl</span><span class="w"> </span><span class="nb">Iterator</span><span class="o">&lt;</span><span class="n">Item</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Edge</span><span class="o">&gt;</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="o">'</span><span class="nb">_</span><span class="p">;</span>
+</span><span id="__span-10-23"><a id="__codelineno-10-23" name="__codelineno-10-23" href="#__codelineno-10-23"></a><span class="p">}</span>
+</span><span id="__span-10-24"><a id="__codelineno-10-24" name="__codelineno-10-24" href="#__codelineno-10-24"></a><span class="c1">// rules.rs</span>
+</span><span id="__span-10-25"><a id="__codelineno-10-25" name="__codelineno-10-25" href="#__codelineno-10-25"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Ctx</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="nc">BitCfg</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="cm">/* unchanged */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-10-26"><a id="__codelineno-10-26" name="__codelineno-10-26" href="#__codelineno-10-26"></a><span class="c1">// host.rs: what production still accepts, until design step 6</span>
+</span><span id="__span-10-27"><a id="__codelineno-10-27" name="__codelineno-10-27" href="#__codelineno-10-27"></a><span class="k">pub</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">HOST_MAX_BLOCKS</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">64</span><span class="p">;</span>
+</span><span id="__span-10-28"><a id="__codelineno-10-28" name="__codelineno-10-28" href="#__codelineno-10-28"></a><span class="k">pub</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">HOST_MAX_EDGES</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">128</span><span class="p">;</span>
+</span></code></pre></div>
+<ul>
+<li><code>chart::plan</code> and <code>oracle::oracle</code> keep taking <code>&amp;Cfg</code> and build the <code>BitCfg</code> themselves. <code>MAX_BLOCKS</code> and <code>MAX_EDGES</code> leave <code>cfg.rs</code>. <code>Region::own</code> moves to <code>T/fcs.rs</code> as a test function, its only user.</li>
+<li><strong>Order matters for byte identity.</strong> <code>succ</code> and <code>pred</code> are walked in ascending order wherever <code>bits(..)</code> was, above all in <code>view::capture</code>, where it is the order in which the host lowers values.</li>
+<li>
+<p><strong>The host keeps the old limits.</strong> Without them, functions of 65 or more blocks whose View folds to 12 nodes or fewer would start to get FCS bodies. <code>static_admission</code> and <code>census</code> use <code>HOST_MAX_BLOCKS</code>; <code>read_cfg</code> declines with <code>TooManyBlocks</code> over <code>HOST_MAX_EDGES</code>. The node limit in <code>Rewrite::dispatching</code> goes; the chart declines such a view by size anyway.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 1: Write the failing tests</strong> in <code>T/fcs_large.rs</code>:</p>
+</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">a_switch_may_have_more_than_256_arms</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">    </span><span class="c1">// block 0: Term::switch(1..=300); blocks 1..=300 return. Every arm nested, in slot order.</span>
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">check</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">tables</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cert</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">),</span><span class="w"> </span><span class="nb">Ok</span><span class="p">(()));</span>
+</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">cfg</span><span class="p">.</span><span class="n">edge_target</span><span class="p">(</span><span class="n">Edge</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">src</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="n">slot</span><span class="p">:</span><span class="w"> </span><span class="mi">299</span><span class="w"> </span><span class="p">}),</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="mi">300</span><span class="p">));</span>
+</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="w">    </span><span class="c1">// arms 5 and 261 exchanged in the statements (equal modulo 256)</span>
+</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">check</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">tables</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cert</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">swapped</span><span class="p">).</span><span class="n">is_err</span><span class="p">());</span>
+</span><span id="__span-11-8"><a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a><span class="p">}</span>
+</span><span id="__span-11-9"><a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a>
+</span><span id="__span-11-10"><a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a><span class="cp">#[test]</span>
+</span><span id="__span-11-11"><a id="__codelineno-11-11" name="__codelineno-11-11" href="#__codelineno-11-11"></a><span class="k">fn</span><span class="w"> </span><span class="nf">four_thousand_blocks_are_checked_as_jumps</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-12"><a id="__codelineno-11-12" name="__codelineno-11-12" href="#__codelineno-11-12"></a><span class="w">    </span><span class="c1">// 1,365 diamonds in a row and a return (4,096 blocks), all_gotos, inside std::thread with a 2 MB stack</span>
+</span><span id="__span-11-13"><a id="__codelineno-11-13" name="__codelineno-11-13" href="#__codelineno-11-13"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">check</span><span class="p">(</span><span class="o">..</span><span class="p">),</span><span class="w"> </span><span class="nb">Ok</span><span class="p">(()));</span><span class="w"> </span><span class="fm">assert!</span><span class="p">(</span><span class="n">follows</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">stmts</span><span class="p">,</span><span class="w"> </span><span class="mi">4</span><span class="p">));</span>
+</span><span id="__span-11-14"><a id="__codelineno-11-14" name="__codelineno-11-14" href="#__codelineno-11-14"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>In <code>T/fcs_host.rs</code>: <code>a_function_over_the_host_limit_is_still_declined</code>: 65 blocks where block 0 to 63 jump on to the next and 64 returns; the outcome is <code>Declined(HostDecline::Admission(Decline::TooManyBlocks))</code>.
+  In <code>S/fcs/bitset.rs</code>: <code>bit_sets_say_what_the_lists_say</code>: on 500 random graphs, <code>succ</code>, <code>pred</code>, <code>edges_into</code> equal the lists of <code>Cfg</code>; 65 blocks give <code>TooManyBlocks</code>.
+- [ ] <strong>Step 2: Run <code>TEST fcs</code>.</strong> Expected: does not compile.
+- [ ] <strong>Step 3: Implement.</strong> In <code>check.rs</code>, the set of targeted blocks and each list's visible labels become <code>Vec&lt;bool&gt;</code> indexed by block: mark a list's labels on entry, unmark them on leaving, so <code>scope</code> is linear.
+- [ ] <strong>Step 4: Run <code>TEST fcs</code> and <code>cargo xtask remote nextest run -p fission-pcode fcs_</code>.</strong> Expected: pass; no chart test changes its expected values.
+- [ ] <strong>Step 5: Compare the chart's cost.</strong> <code>cargo xtask remote bench --profile quick-release -p fission-midend-structuring --bench throughput</code> on the merge base and on the branch. Every <code>fcs_plan_*</code> line keeps its outcome, cost and work. Report p50 and allocations side by side; a case over 1.25 times slower is explained in the PR (runners are noisy, so repeat it once first).
+- [ ] <strong>Step 6: Commit.</strong> <code>git commit -m "refactor(fcs): graphs, tables and checker without a size limit"</code></p>
+<hr />
+<h3 id="task-7-checkers-that-cost-what-the-graph-costs">Task 7: Checkers that cost what the graph costs<a class="headerlink" href="#task-7-checkers-that-cost-what-the-graph-costs" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>S/fcs/check_view.rs</code>
+- Modify: <code>S/fcs/check.rs</code>, <code>S/fcs/check_dispatch.rs</code>, <code>S/fcs/mod.rs</code>, <code>T/fcs_large.rs</code>, <code>T/fcs_dispatch.rs</code> and <code>T/fcs_host.rs</code> (import path), <code>crates/fission-midend-structuring/benches/throughput.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>fcs::check_view::check_view(from: Original, view: &amp;View) -&gt; Result&lt;(), CheckError&gt;</code>, moved from <code>fcs::check</code>. Every verdict and clause stays as it is.</p>
+<p>What is quadratic today, and what replaces it:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Now</th>
+<th>After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>check_place</code>, <code>dispatches</code></td>
+<td>scan all view nodes per block</td>
+<td>one table <code>block -&gt; node</code>, built once; a block at two nodes is still <code>Clause::Own</code></td>
+</tr>
+<tr>
+<td><code>DispatchCheck::is_folded</code></td>
+<td><code>view.blocks.contains</code></td>
+<td>the same table, passed in</td>
+</tr>
+<tr>
+<td><code>dispatches</code></td>
+<td>recursion over predecessors</td>
+<td>worklist with a visited set, so it also ends on a cycle</td>
+</tr>
+<tr>
+<td><code>compare_switch</code>, <code>case_target</code>, <code>same_labels</code></td>
+<td>scan all cases per arm, all values per label</td>
+<td><code>BTreeMap</code> value -&gt; target and target -&gt; case, built once per <code>switch</code>; two cases for one target are still <code>Clause::Case</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>[ ] <strong>Step 1: Move <code>check_view</code> and <code>Comparison</code></strong> to <code>check_view.rs</code> with no other change. Run <code>TEST fcs</code>. Expected: pass. Commit: <code>git commit -m "refactor(fcs): the view checker is its own module"</code>.</li>
+<li>[ ] <strong>Step 2: Write the tests.</strong> <code>T/fcs_large.rs</code>: <code>a_deep_or_long_program_does_not_exhaust_the_stack</code>: in a 2 MB thread, build, emit, check and drop (a) a flat list of 100,000 <code>Br</code> blocks falling through, (b) 64 nested <code>if</code>s; both <code>Ok(())</code>. <code>T/fcs_dispatch.rs</code>: <code>a_block_at_two_nodes_is_rejected</code> (<code>Clause::Own</code>).</li>
+<li>[ ] <strong>Step 3: Implement the table</strong>, then <code>TEST fcs</code>. Expected: pass; every existing rejection test keeps its clause.</li>
+<li>[ ] <strong>Step 4: Add benches</strong> to <code>throughput.rs</code>: <code>fcs_check_jumps_n{512,1024,2048,4096}</code> (diamonds in a row, <code>all_gotos</code>), <code>fcs_check_switch_n{512,1024,2048,4096}</code> (one <code>switch</code> with that many arms). Run them with the bench command of Task 6. Expected: from each size to the next, p50 grows at most 2.3 times. A larger factor means a quadratic step is left; find it before going on.</li>
+<li>[ ] <strong>Step 5: Commit</strong>, then run FULL and BYTES and open PR C. <code>git commit -m "perf(fcs): check views and switches in linear time"</code></li>
+</ul>
+<hr />
+<h3 id="task-8-the-loop-free-one-pass-planner">Task 8: The loop-free one-pass planner<a class="headerlink" href="#task-8-the-loop-free-one-pass-planner" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>S/fcs/planner.rs</code>, <code>T/fcs_planner.rs</code>
+- Modify: <code>S/fcs/mod.rs</code>, <code>S/cfg_analysis/dom.rs</code>, <code>T/main.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: Tasks 5 and 6; <code>cfg_analysis::util::compute_rpo</code> (already iterative) and <code>cooper_intersect</code>.
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1">// dom.rs: the same algorithm from one given entry; `compute` is unchanged</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="k">impl</span><span class="w"> </span><span class="n">ImmDomTree</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">from_entry</span><span class="p">(</span><span class="n">entry</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">successors</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">],</span><span class="w"> </span><span class="n">predecessors</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">usize</span><span class="o">&gt;</span><span class="p">])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Self</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="c1">// planner.rs</span>
+</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="sd">/// Lists nested deeper than this are not made for a block that can have a label.</span>
+</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="k">pub</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">MAX_DEPTH</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">64</span><span class="p">;</span>
+</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="sd">/// Nodes `0..named` are host blocks and can have a label (`View::blocks.len()`).</span>
+</span><span id="__span-12-7"><a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="sd">/// `Err(Decline::Cyclic)` unless `cfg.is_loop_free()`.</span>
+</span><span id="__span-12-8"><a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">plan</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">named</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">Decline</span><span class="o">&gt;</span><span class="p">;</span>
+</span></code></pre></div>
+<p><strong>The rules.</strong> <code>rank</code> is the position in <code>cfg.rpo()</code>. Working bottom-up (descending <code>rank</code>), for each block <code>D</code>:</p>
+<ul>
+<li><em>children</em>: blocks whose immediate dominator is <code>D</code>. An <strong>arm</strong> is a child with one way in; every other child is a <strong>join</strong>. <code>size(D)</code> counts <code>D</code>'s dominator subtree.</li>
+<li><em>order of joins</em>: <code>j</code> waits for join <code>k</code> while some edge into <code>j</code> comes from <code>k</code>'s subtree. Repeatedly take, among the joins that wait for none left: the one that most edges in <code>falling</code> lead to, if any do; else one whose <code>tail</code> is empty; else the smallest <code>rank</code>. Ties go to an empty <code>tail</code>, then the smallest <code>rank</code>. <code>falling</code> starts as the edges from <code>D</code> straight to a join plus the <code>tail</code>s of <code>D</code>'s arms, and becomes <code>tail(j)</code> after <code>j</code> is taken.</li>
+<li><em><code>tail(D)</code></em>, a count per target of the edges that leave <code>D</code>'s text at its end: <code>tail(last join)</code> if there are joins; else, over <code>D</code>'s edges, <code>tail(arm)</code> for an arm and the edge itself otherwise.</li>
+</ul>
+<p>Each <code>tail</code> is consumed once, by its parent, so move it and merge the smaller map into the larger. Look for the most-fallen-into join only among the entries of <code>falling</code>, and keep two ordered sets of ready joins (empty tail or not), so that a block with many joins is not quadratic.</p>
+<p>Then place, top-down. <code>place(D, next, depth)</code> yields a list of regions:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>first  = joins[0], else next
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>falls(s) = s is an arm ? tail(s) contains first : s == first
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>lifted = Cond only: an arm s whose sibling does not fall; both possible -&gt; larger size, then the true arm
+</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>kept arm = Arm::Nested(list at depth + 1), unless depth == MAX_DEPTH and the arm is &lt; named: then it is demoted
+</span><span id="__span-13-5"><a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a>items  = [lifted?] ++ demoted arms ++ joins, or the one arm of a Br
+</span><span id="__span-13-6"><a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a>list   = [D's own region] ++ place(items[k], entry of items[k+1] or next, depth) for each k
+</span><span id="__span-13-7"><a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a>edge D -&gt; t that is not nested: Fallthrough if t is the entry of what comes next in the text, else Goto
+</span><span id="__span-13-8"><a id="__codelineno-13-8" name="__codelineno-13-8" href="#__codelineno-13-8"></a>arms of D have next = items[0], else next
+</span></code></pre></div>
+<p>Only true nesting may recurse (at most <code>MAX_DEPTH + 1</code> lists); a list is filled from an explicit stack. One region is returned as itself, more as one flat <code>Sequence</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>T/fcs_planner.rs</code>. Shapes, each also checked and followed:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Terms</th>
+<th>Shape</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>two_joins_need_one_jump</code> (design example 1)</td>
+<td><code>Cond(1,2), Cond(3,4), Br(4), Br(5), Br(5), Ret</code></td>
+<td><code>0 if(1 if(3 goto 5) \| 2) 4 L5: 5 return</code></td>
+</tr>
+<tr>
+<td><code>an_early_return_is_a_guard</code></td>
+<td><code>Cond(1,2), Ret, Br(3), Ret</code></td>
+<td><code>0 if(1 return) 2 3 return</code></td>
+</tr>
+<tr>
+<td><code>the_larger_of_two_ends_is_not_nested</code></td>
+<td><code>Cond(1,3), Br(2), Ret, Ret</code></td>
+<td><code>0 if!(3 return) 1 2 return</code></td>
+</tr>
+<tr>
+<td><code>the_join_fallen_into_comes_first</code></td>
+<td><code>Cond(1,2), Cond(4,3), Br(3), Ret, Ret</code></td>
+<td>asserted by goto count: 0</td>
+</tr>
+<tr>
+<td><code>arms_of_a_switch_that_meet</code></td>
+<td><code>Switch{1,2,3}, Br(4), Br(4), Ret, Ret</code></td>
+<td><code>0 switch(1 \| 2 \| 3 return) 4 return</code></td>
+</tr>
+</tbody>
+</table>
+<p>Properties:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">every_random_plan_is_accepted_and_runs_like_the_graph</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">    </span><span class="c1">// 2,000 loop-free graphs, 2 to 200 blocks, one in three decisions a switch: check == Ok(()), follows(.., 16)</span>
+</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="p">}</span>
+</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="cp">#[test]</span>
+</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a><span class="k">fn</span><span class="w"> </span><span class="nf">deep_nesting_stops_at_the_limit</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="w">    </span><span class="c1">// 100 diamonds inside each other: level i is Cond(level i+1, x_i), both leading to j_i</span>
+</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">deepest_list</span><span class="p">(</span><span class="o">&amp;</span><span class="n">region</span><span class="p">),</span><span class="w"> </span><span class="n">MAX_DEPTH</span><span class="p">);</span><span class="w"> </span><span class="c1">// accepted by the checker, and has gotos</span>
+</span><span id="__span-14-9"><a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a><span class="p">}</span>
+</span><span id="__span-14-10"><a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a><span class="cp">#[test]</span>
+</span><span id="__span-14-11"><a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a><span class="k">fn</span><span class="w"> </span><span class="nf">a_node_without_a_label_is_never_jumped_to</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-14-12"><a id="__codelineno-14-12" name="__codelineno-14-12" href="#__codelineno-14-12"></a><span class="w">    </span><span class="c1">// the same with a switch at every level whose last arm is a return numbered &gt;= named</span>
+</span><span id="__span-14-13"><a id="__codelineno-14-13" name="__codelineno-14-13" href="#__codelineno-14-13"></a><span class="w">    </span><span class="c1">// no Goto names an edge to a node &gt;= named; deepest_list &lt;= MAX_DEPTH + 1</span>
+</span><span id="__span-14-14"><a id="__codelineno-14-14" name="__codelineno-14-14" href="#__codelineno-14-14"></a><span class="p">}</span>
+</span><span id="__span-14-15"><a id="__codelineno-14-15" name="__codelineno-14-15" href="#__codelineno-14-15"></a><span class="cp">#[test]</span>
+</span><span id="__span-14-16"><a id="__codelineno-14-16" name="__codelineno-14-16" href="#__codelineno-14-16"></a><span class="k">fn</span><span class="w"> </span><span class="nf">a_long_function_does_not_exhaust_the_stack</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-14-17"><a id="__codelineno-14-17" name="__codelineno-14-17" href="#__codelineno-14-17"></a><span class="w">    </span><span class="c1">// 2 MB thread; 30,000 blocks of `if (bad) return;` in a row, and 30,000 blocks in one Br chain</span>
+</span><span id="__span-14-18"><a id="__codelineno-14-18" name="__codelineno-14-18" href="#__codelineno-14-18"></a><span class="p">}</span>
+</span><span id="__span-14-19"><a id="__codelineno-14-19" name="__codelineno-14-19" href="#__codelineno-14-19"></a><span class="cp">#[test]</span>
+</span><span id="__span-14-20"><a id="__codelineno-14-20" name="__codelineno-14-20" href="#__codelineno-14-20"></a><span class="k">fn</span><span class="w"> </span><span class="nf">a_loop_is_declined</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* Err(Decline::Cyclic) for a self edge, and for an entry with a predecessor */</span><span class="w"> </span><span class="p">}</span>
+</span></code></pre></div>
+<p>In <code>S/cfg_analysis/tests.rs</code>: <code>from_entry_ignores_other_roots</code>: <code>from_entry(0, ..)</code> on <code>0 -&gt; 1 -&gt; 0</code> with an unreachable <code>2 -&gt; 1</code> gives <code>idom(1) == Some(0)</code>, where <code>compute</code> does not.
+- [ ] <strong>Step 2: Run <code>TEST fcs_planner</code>.</strong> Expected: does not compile.
+- [ ] <strong>Step 3: Implement <code>from_entry</code> and <code>planner.rs</code>.</strong> <code>from_entry</code> ignores predecessors that the entry does not reach.
+- [ ] <strong>Step 4: Run <code>TEST fcs_planner</code>.</strong> Expected: pass. If a shape differs, compare the goto counts and the rules above before touching the expected text.
+- [ ] <strong>Step 5: Commit.</strong> <code>git commit -m "feat(fcs): a one-pass planner for loop-free graphs, in tests only"</code></p>
+<hr />
+<h3 id="task-9-the-planner-against-the-exhaustive-search-in-rust">Task 9: The planner against the exhaustive search, in Rust<a class="headerlink" href="#task-9-the-planner-against-the-exhaustive-search-in-rust" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-midend-structuring/fixtures/fcs_real_graphs.txt</code>
+- Modify: <code>T/fcs_planner.rs</code>, <code>crates/fission-midend-structuring/benches/throughput.rs</code>, <code>crates/fission-midend-structuring/README.md</code> (test modules, fixture, <code>fcs</code>)</p>
+<p><strong>Interfaces:</strong> Consumes <code>planner::plan</code>, <code>chart::plan</code> with <code>Config { exact_budget: None, ..Config::default() }</code>.</p>
+<p>The expected numbers come from a throwaway Python model of exactly the rules in Task 8. They are predictions, not Rust results. On 800 random dense graphs of 6 and 7 blocks from another generator, the model gave 2,603 gotos against 2,551 (2.0% more), hence the 5% bound; the PR reports the two totals. <strong>If Rust disagrees, find out why before changing a number</strong>; a real difference goes to the owner, because decision 1 of the design rests on it.</p>
+<ul>
+<li>[ ] <strong>Step 1: Make the fixture.</strong> Source: the replay file of the #2945 measurements, kept outside the repository (8,491 lines like <code>[Switch(14), Br(2), Ret, Br(2)]</code>, a <code>Switch</code> as a bit mask). Take the distinct graphs of at most 7 blocks, write one per line as <code>S1,2,3 B2 R B2</code> (<code>C1,2</code> for a <code>Cond</code>), sorted by block count, then text. Expected: 473 lines, 72 with an <code>S</code>. The first line is a <code>#</code> comment: "Loop-free control-flow graphs of real functions, terminators only; no names, addresses or bytes." If the source is gone, print <code>view.cfg</code> in <code>attempt</code> (<code>S/fcs/host.rs</code>) in a throwaway tree, run the forced half of BYTES, and convert that.</li>
+<li>[ ] <strong>Step 2: Write the tests</strong> in <code>T/fcs_planner.rs</code>:</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">no_goto_is_lost_on_any_graph_of_up_to_five_blocks</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">    </span><span class="c1">// every graph whose edges go to higher blocks, all reachable: Ret, Br, Cond in both orders, every switch set</span>
+</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="w">    </span><span class="c1">// for each: planned == exact, accepted by the checker</span>
+</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">graphs_by_size</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span><span class="w"> </span><span class="mi">73</span><span class="p">,</span><span class="w"> </span><span class="mi">1543</span><span class="p">]);</span>
+</span><span id="__span-15-6"><a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">gotos_by_size</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">22</span><span class="p">,</span><span class="w"> </span><span class="mi">1804</span><span class="p">]);</span>
+</span><span id="__span-15-7"><a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="p">}</span>
+</span><span id="__span-15-8"><a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a>
+</span><span id="__span-15-9"><a id="__codelineno-15-9" name="__codelineno-15-9" href="#__codelineno-15-9"></a><span class="cp">#[test]</span>
+</span><span id="__span-15-10"><a id="__codelineno-15-10" name="__codelineno-15-10" href="#__codelineno-15-10"></a><span class="k">fn</span><span class="w"> </span><span class="nf">random_graphs_of_six_and_seven_blocks_stay_close</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-15-11"><a id="__codelineno-15-11" name="__codelineno-15-11" href="#__codelineno-15-11"></a><span class="w">    </span><span class="c1">// 800 graphs from random_cfg_with (T/fcs.rs)</span>
+</span><span id="__span-15-12"><a id="__codelineno-15-12" name="__codelineno-15-12" href="#__codelineno-15-12"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">cost</span><span class="p">.</span><span class="n">g</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="n">planned</span><span class="p">);</span><span class="w"> </span><span class="c1">// for each: the search is exhaustive</span>
+</span><span id="__span-15-13"><a id="__codelineno-15-13" name="__codelineno-15-13" href="#__codelineno-15-13"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">planned_total</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">100</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="n">exact_total</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">105</span><span class="p">,</span><span class="w"> </span><span class="s">"{planned_total} / {exact_total}"</span><span class="p">);</span>
+</span><span id="__span-15-14"><a id="__codelineno-15-14" name="__codelineno-15-14" href="#__codelineno-15-14"></a><span class="p">}</span>
+</span><span id="__span-15-15"><a id="__codelineno-15-15" name="__codelineno-15-15" href="#__codelineno-15-15"></a>
+</span><span id="__span-15-16"><a id="__codelineno-15-16" name="__codelineno-15-16" href="#__codelineno-15-16"></a><span class="cp">#[test]</span>
+</span><span id="__span-15-17"><a id="__codelineno-15-17" name="__codelineno-15-17" href="#__codelineno-15-17"></a><span class="k">fn</span><span class="w"> </span><span class="nf">real_graphs_of_up_to_seven_blocks_need_one_goto_more</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-15-18"><a id="__codelineno-15-18" name="__codelineno-15-18" href="#__codelineno-15-18"></a><span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">graphs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="fm">include_str!</span><span class="p">(</span><span class="s">"../../fixtures/fcs_real_graphs.txt"</span><span class="p">);</span>
+</span><span id="__span-15-19"><a id="__codelineno-15-19" name="__codelineno-15-19" href="#__codelineno-15-19"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">((</span><span class="n">count</span><span class="p">,</span><span class="w"> </span><span class="n">exact_total</span><span class="p">,</span><span class="w"> </span><span class="n">planned_total</span><span class="p">),</span><span class="w"> </span><span class="p">(</span><span class="mi">473</span><span class="p">,</span><span class="w"> </span><span class="mi">135</span><span class="p">,</span><span class="w"> </span><span class="mi">136</span><span class="p">));</span>
+</span><span id="__span-15-20"><a id="__codelineno-15-20" name="__codelineno-15-20" href="#__codelineno-15-20"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 3: Run <code>TEST fcs_planner</code>.</strong> Expected: pass. Then drop the join order (plain reverse postorder), see at least one of the three fail, and restore.</li>
+<li>[ ] <strong>Step 4: Add benches</strong> <code>fcs_linear_plan_n{4,6}</code> on <code>diamonds</code> (next to <code>fcs_plan_diamonds_n{4,6}</code>) and <code>fcs_linear_plan_{diamonds,crossing,dispatch}_n{512,1024,2048,4096}</code>, planning alone, plus allocations. Run them. Expected: p50 grows at most 2.3 times per doubling. Report the 4 and 6 diamond numbers beside the chart's from the same run.</li>
+<li>[ ] <strong>Step 5: Show that production is untouched.</strong> Run: <code>git diff origin/main --stat -- crates/fission-midend-structuring/src/fcs/host.rs crates/fission-midend-structuring/src/fcs/view.rs crates/fission-pcode</code> and <code>git grep -n "planner::" -- 'crates/*/src'</code>. Expected: no output from either, so BYTES is not needed for PR D.</li>
+<li>[ ] <strong>Step 6: Commit</strong>, run FULL, open PR D. The PR body lists the three totals and the bench table. <code>git commit -m "test(fcs): compare the one-pass planner with the exhaustive search"</code></li>
+</ul>
+<hr />
+<h2 id="coverage-and-what-is-left">Coverage and what is left<a class="headerlink" href="#coverage-and-what-is-left" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Design</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Row 1, ADR</td>
+<td>Task 1. Row 1's repairs and the ADR 0006 change proposal belong to the builder track; the proposal is due before design step 6 changes any FCS body</td>
+</tr>
+<tr>
+<td>Row 2</td>
+<td>Tasks 2 to 4</td>
+</tr>
+<tr>
+<td>Row 3</td>
+<td>Tasks 5 to 7</td>
+</tr>
+<tr>
+<td>Row 4</td>
+<td>Tasks 8 and 9</td>
+</tr>
+<tr>
+<td>2.1, 2.2, 2.5 (order, guard, depth), 2.6</td>
+<td>Task 8</td>
+</tr>
+<tr>
+<td>2.7: a list of entries, nodes without a host block</td>
+<td>Tasks 2 and 8</td>
+</tr>
+<tr>
+<td>2.3, 2.4, <code>Leave</code>, the short-circuit fold, the rest of 2.7, own <code>return</code>s as leaves, #2842's capture order for cyclic graphs</td>
+<td>later plans (design steps 5 to 10)</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
