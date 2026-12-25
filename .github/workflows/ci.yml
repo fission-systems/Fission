@@ -319,7 +319,7 @@ jobs:
           set -euo pipefail
           cargo clippy --locked --all-targets \
             -p fission-debug-native -p fission-dynamic -p fission-cli -p fission-util -p fission-core \
-            -p fission-decompiler \
+            -p fission-decompiler -p fission-provider \
             -p fission-mcp \
             -- -D warnings -A clippy::style -A clippy::complexity
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
