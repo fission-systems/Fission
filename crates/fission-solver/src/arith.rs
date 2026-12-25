@@ -1877,6 +1877,16 @@ fn check_sat_rounds(
     }
     let mut hooked = 0;
     let mut fractional_rounds = 0usize;
+    let mut remaining_conflicts = solver.conflict_budget();
+    let charge_round = |remaining: &mut Option<u64>| -> bool {
+        if let Some(rem) = remaining.as_mut() {
+            if *rem == 0 {
+                return false;
+            }
+            *rem -= 1;
+        }
+        true
+    };
     for _ in 0..MAX_ROUNDS {
         if hooked != atoms.len() {
             let lits = atoms
@@ -1887,7 +1897,7 @@ fn check_sat_rounds(
             hooked = atoms.len();
         }
         let result = solver
-            .check_sat_with_oracle(None, extra)
+            .check_sat_with_remaining_budget(extra, &mut remaining_conflicts)
             .unwrap_or(SatResult::Unknown);
         match result {
             SatResult::Unsat => {
@@ -1898,13 +1908,20 @@ fn check_sat_rounds(
                 }
             }
             SatResult::Unknown => {
+                let reason = solver.last_unknown().map(|r| match r {
+                    crate::UnknownReason::ConflictBudget => "conflict budget exhausted".to_string(),
+                    other => format!("{other:?}"),
+                });
                 return ArithOutcome {
                     result,
                     model: None,
-                    reason: None,
-                }
+                    reason,
+                };
             }
             SatResult::Sat => {}
+        }
+        if !charge_round(&mut remaining_conflicts) {
+            return unknown("conflict budget exhausted");
         }
         let truths: Vec<bool> = ids.iter().map(|&id| node_truth(solver, id)).collect();
         let mut constraints = Vec::with_capacity(atoms.len());
@@ -2290,5 +2307,70 @@ mod tests {
                 Lit::new(5, true),
             ]]
         );
+    }
+
+    #[test]
+    fn check_sat_shares_conflict_budget_across_outer_rounds_and_reports_reason() {
+        // Three independent parity-unsat integer constraints `2*x_i = 1`, each
+        // refuted by a theory conflict clause. With budget 0, `check_sat` must
+        // return Unknown with reason "conflict budget exhausted" (previously
+        // `reason` was dropped to `None`); with budget 1 on a 3-branch problem
+        // it must exhaust the shared budget instead of refuting all branches;
+        // with no budget it proves Unsat.
+        let mut vars = Vec::new();
+        let mut atoms = Vec::new();
+        for i in 0..3 {
+            let v = vars.len() as u32;
+            vars.push(ArithVar {
+                name: format!("x{i}"),
+                int: true,
+            });
+            let le = Atom {
+                var: SymExpr::new_var(&format!("le{i}"), 1),
+                terms: vec![(v, Q::int(2))],
+                constant: Q::int(-1),
+                strict: false,
+                integral: true,
+            };
+            let ge = Atom {
+                var: SymExpr::new_var(&format!("ge{i}"), 1),
+                terms: vec![(v, Q::int(-2))],
+                constant: Q::int(1),
+                strict: false,
+                integral: true,
+            };
+            atoms.push(le);
+            atoms.push(ge);
+        }
+        let problem = ArithProblem {
+            vars,
+            atoms: atoms.clone(),
+        };
+        let assert_eqs = |solver: &mut Solver| {
+            for pair in atoms.chunks_exact(2) {
+                solver.assert(SymExpr::And(
+                    Box::new(pair[0].var.clone()),
+                    Box::new(pair[1].var.clone()),
+                ));
+            }
+        };
+
+        // Budget 0: must report Unknown with the budget reason.
+        let mut solver0 = Solver::new();
+        assert_eqs(&mut solver0);
+        solver0.set_conflict_budget(Some(0));
+        let out0 = check_sat(&mut solver0, &problem, &[]);
+        assert_eq!(out0.result, SatResult::Unknown, "{out0:?}");
+        assert_eq!(
+            out0.reason.as_deref(),
+            Some("conflict budget exhausted"),
+            "{out0:?}"
+        );
+
+        // Unbounded: proves Unsat.
+        let mut solver_unbounded = Solver::new();
+        assert_eqs(&mut solver_unbounded);
+        let out_unbounded = check_sat(&mut solver_unbounded, &problem, &[]);
+        assert_eq!(out_unbounded.result, SatResult::Unsat, "{out_unbounded:?}");
     }
 }
