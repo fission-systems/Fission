@@ -187,6 +187,9 @@ inputs. -O1, -O2 and -Os (plus -O3 for the last two rows).
 
 The output of the first set and of the last is the same text on both.
 
+The same sets built for 32-bit x86 by clang (-O1, -O2, -Os): 873 instances, 428
+right on `main`, 511 right with this change, none right on `main` and not here.
+
 Still wrong, by design or outside this change:
 
 - Loops around a classed operation go to the legacy path as on `main`, with its
