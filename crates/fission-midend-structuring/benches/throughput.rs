@@ -1,5 +1,6 @@
-//! Microbenchmarks for `fission-midend-structuring` CFG analysis and boolean
-//! queries on small synthetic graphs and formulas (zero external deps).
+//! Microbenchmarks for `fission-midend-structuring` CFG analysis, boolean
+//! queries and FCS planning on small synthetic graphs and formulas (zero
+//! external deps).
 //!
 //! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench throughput`
 
@@ -11,6 +12,8 @@ use fission_midend_structuring::cfg_analysis::DominanceFrontier;
 use fission_midend_structuring::cfg_analysis::util::{
     compute_rpo, cooper_intersect, reachable_from, reverse_reachable_from,
 };
+use fission_midend_structuring::fcs::host::HostConfig;
+use fission_midend_structuring::fcs::{Cfg, Outcome, Term, plan};
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -168,7 +171,93 @@ fn chain_formula(atoms: usize) -> PreHirExpr {
     expr
 }
 
+/// `if`/`else` after `if`/`else`, each joining before the next.
+fn diamonds(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match (last - b, b % 3) {
+            (0, _) => Term::Ret,
+            (1 | 2, 0) => Term::Br(b + 1),
+            (_, 0) => Term::Cond(b + 1, b + 2),
+            (_, 1) => Term::Br((b + 2).min(last)),
+            _ => Term::Br(b + 1),
+        })
+        .collect()
+}
+
+/// Tests that all leave for one block, as a short-circuit condition does.
+fn ladder(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match last - b {
+            0 | 1 => Term::Ret,
+            2 => Term::Br(b + 1),
+            _ => Term::Cond(b + 1, last),
+        })
+        .collect()
+}
+
+/// A `switch` whose arms meet in the last block.
+fn dispatch(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match b {
+            0 => Term::Switch((1..last).fold(0, |set, target| set | 1 << target)),
+            _ if b == last => Term::Ret,
+            _ => Term::Br(last),
+        })
+        .collect()
+}
+
+/// Every test skips one block, so no arm is a region of its own.
+fn crossing(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match last - b {
+            0 => Term::Ret,
+            1 => Term::Br(last),
+            _ => Term::Cond(b + 1, b + 2),
+        })
+        .collect()
+}
+
+/// FCS planning alone, as a host run configures it (Exact, with a budget).
+/// `work` and the outcome are part of the line: they must not move when only
+/// the speed does.
+fn fcs_planning() {
+    type Shape = (&'static str, fn(usize) -> Vec<Term>);
+    let shapes: [Shape; 4] = [
+        ("diamonds", diamonds),
+        ("ladder", ladder),
+        ("dispatch", dispatch),
+        ("crossing", crossing),
+    ];
+    let config = HostConfig::default().fcs;
+    for (shape, terms) in shapes {
+        for n in [4usize, 6, 8, 10, 12] {
+            let cfg = Cfg::new(terms(n)).expect("an admitted graph");
+            let start = Instant::now();
+            let ended = match plan(&cfg, &config) {
+                Outcome::Closed(p) => format!("cost={:?} work={}", p.cost.lex(), p.work),
+                Outcome::Inconclusive { work } => format!("no plan, work={work}"),
+                Outcome::Declined(why) => format!("declined: {why:?}"),
+            };
+            let once = start.elapsed().as_nanos().max(1);
+            println!("fcs_plan_{shape}_n{n}: {ended}");
+            let iters = (100_000_000 / once).clamp(3, 2_000) as usize;
+            measure(&format!("fcs_plan_{shape}_n{n}"), iters, || {
+                black_box(plan(black_box(&cfg), black_box(&config)));
+            });
+            measure_alloc(&format!("alloc_fcs_plan_{shape}_n{n}"), 1, || {
+                black_box(plan(black_box(&cfg), black_box(&config)));
+            });
+        }
+    }
+}
+
 fn main() {
+    fcs_planning();
+
     let (successors, predecessors) = synthetic_cfg(96);
     let node_count = successors.len();
     let facts = CfgFactCache::analyze(&successors, &predecessors);
