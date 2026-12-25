@@ -1,6 +1,7 @@
 //! Statement and function-level cleanup passes (labels, temps, casts).
 
 mod byte_sum_index;
+mod c_reading;
 mod casts;
 mod condexe;
 mod control_flow;
