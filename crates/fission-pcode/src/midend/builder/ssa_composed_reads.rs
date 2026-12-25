@@ -22,9 +22,16 @@
 //! single-definition rules get right, or be composed too. A read that needs
 //! one that is neither is left to those rules.
 //!
+//! No expression here takes the bytes of a floating-point number: the casts
+//! and divisions that slice an integer convert it. A part that is one cannot
+//! be spelled, and a read made from what a float register held on entry, or
+//! from what a call left in one, is left to the single-definition rules, which
+//! are what name those values and the parameters they are.
+//!
 //! The plan is made once from scalar SSA, before any block is lowered, so that
 //! every definition knows whether a later read needs its value.
 
+use super::entry_float_reads::is_float_operation;
 use super::ssa_checked::ScalarSsaChecked;
 use super::ssa_observed_bytes::whole_read_mask;
 use super::*;
@@ -48,6 +55,20 @@ pub(super) struct ComposedReads {
     entry_copies: Vec<(String, Segment)>,
     /// Every variable the plan assigns.
     variables: BTreeSet<String>,
+    /// The register ranges floating-point operations compute with, and whether
+    /// the function has any float register at all.
+    float_operands: BTreeSet<(u64, u64)>,
+    has_float_registers: bool,
+}
+
+/// What a value is made from, as far as taking its bytes is concerned.
+#[derive(Debug, Clone, Copy, Default)]
+struct FloatOrigin {
+    /// Part of it is what a float register held on entry, or what a call left
+    /// in one.
+    carried: bool,
+    /// Its bytes are those of a floating-point number.
+    number: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -313,6 +334,7 @@ impl<'a> PreviewBuilder<'a> {
                 .then(|| (site, vn.clone(), pieces))
             })
             .collect();
+        self.note_float_registers();
         for (site, root, pieces) in sites {
             if self.composed_reads.uses.contains_key(&site) {
                 continue;
@@ -369,12 +391,196 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .filter(|piece| !zeroed.contains(&piece.value))
             .filter_map(|&piece| {
+                if self.float_origin(piece.value, consumer).number {
+                    return Some((piece, Refused::Unexpressible));
+                }
                 let mut seen = BTreeSet::new();
                 self.check_composed_value(root, piece.value, consumer, &mut seen)
                     .err()
                     .map(|reason| (piece, reason))
             })
             .collect()
+    }
+
+    /// The pieces of a read that are spelled as zero whatever else is done:
+    /// the bytes above a narrow write, and what the caller left in bytes
+    /// nothing uses, which would otherwise be read from a parameter the
+    /// function does not take.
+    fn zeroed_pieces(
+        &mut self,
+        site: SsaUseSite,
+        root: &Varnode,
+        pieces: &[SsaAccessPiece],
+        consumer: (u32, u32),
+    ) -> BTreeSet<SsaValueId> {
+        let mut zeroed = self.zeroed_above_a_narrow_write(root, pieces, consumer);
+        let callers: Vec<SsaAccessPiece> = pieces
+            .iter()
+            .copied()
+            .filter(|piece| {
+                !zeroed.contains(&piece.value)
+                    && self
+                        .scalar_ssa
+                        .value(piece.value)
+                        .is_some_and(|value| value.definition == SsaValueDefinition::Input)
+            })
+            .collect();
+        if !callers.is_empty() {
+            let used = self.observed_read_bytes_before_return(site, root);
+            zeroed.extend(
+                callers
+                    .iter()
+                    .filter(|piece| self.piece_mask(piece) & used == 0)
+                    .map(|piece| piece.value),
+            );
+        }
+        zeroed
+    }
+
+    /// Record which registers hold floating-point numbers in this function.
+    fn note_float_registers(&mut self) {
+        let pcode = self.pcode;
+        let ops = || pcode.blocks.iter().flat_map(|block| &block.ops);
+        let register = |vn: &Varnode| !vn.is_constant && is_register_space_id(vn.space_id);
+        let mut operands = BTreeSet::new();
+        for op in ops() {
+            let computes_float = op.output.as_ref().is_some_and(|output| {
+                matches!(
+                    pcode_output_type_from_size(op.opcode, output.size),
+                    NirType::Float { .. }
+                )
+            });
+            let written = op.output.as_ref().filter(|_| computes_float);
+            let read = is_float_operation(op.opcode).then_some(&op.inputs);
+            operands.extend(
+                written
+                    .into_iter()
+                    .chain(read.into_iter().flatten())
+                    .filter(|vn| register(vn))
+                    .map(|vn| (vn.offset, vn.offset + u64::from(vn.size))),
+            );
+        }
+        let abi = self.float_bank_abi();
+        self.composed_reads.has_float_registers = !operands.is_empty()
+            || ops()
+                .flat_map(|op| op.output.iter().chain(&op.inputs))
+                .filter(|vn| register(vn))
+                .any(|vn| {
+                    self.sla_hw_name(vn.offset, vn.size)
+                        .is_some_and(|name| abi.is_float_register(&name))
+                });
+        self.composed_reads.float_operands = operands;
+    }
+
+    /// Whether `storage` is a register, or part of one, that holds
+    /// floating-point numbers.
+    fn is_float_storage(&self, storage: &SsaStorageKey) -> bool {
+        if !is_register_space_id(storage.space_id) {
+            return false;
+        }
+        let end = storage.offset + u64::from(storage.size);
+        self.composed_reads
+            .float_operands
+            .iter()
+            .any(|&(start, stop)| storage.offset < stop && start < end)
+            || self
+                .sla_hw_name(storage.offset, storage.size)
+                .is_some_and(|name| self.float_bank_abi().is_float_register(&name))
+    }
+
+    /// What `value`, read at `consumer`, is made from, through every operation
+    /// that computes it. A load and a user operation end the walk: the bytes
+    /// they return are not taken from their operands.
+    fn float_origin(&self, value: SsaValueId, consumer: (u32, u32)) -> FloatOrigin {
+        let mut origin = FloatOrigin::default();
+        if !self.composed_reads.has_float_registers {
+            return origin;
+        }
+        // The last field says whether a float below was turned into something
+        // else, by a comparison or a conversion to an integer.
+        let mut work = vec![(value, consumer, false)];
+        let mut seen = BTreeSet::new();
+        while let Some((id, consumer, converted)) = work.pop() {
+            if !seen.insert((id, converted)) {
+                continue;
+            }
+            let Some(value) = self.scalar_ssa.value(id) else {
+                continue;
+            };
+            let storage = value.storage;
+            if self.is_float_storage(&storage) {
+                let defined_at = match value.definition {
+                    SsaValueDefinition::Input => None,
+                    SsaValueDefinition::Operation(at) => Some((at.block, at.op + 1)),
+                    SsaValueDefinition::Phi { block } => Some((block, 0)),
+                };
+                if defined_at.is_none_or(|at| self.call_intervenes(at, consumer, &storage)) {
+                    origin.carried = true;
+                    origin.number |= !converted;
+                    continue;
+                }
+            }
+            match value.definition {
+                SsaValueDefinition::Input => {}
+                SsaValueDefinition::Operation(at) => {
+                    let Some(op) = self.operation_at(at) else {
+                        continue;
+                    };
+                    if matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::CallOther)
+                        || self.constant_piece(at, &storage).is_some()
+                    {
+                        continue;
+                    }
+                    let float_result = matches!(
+                        pcode_output_type_from_size(op.opcode, storage.size),
+                        NirType::Float { .. }
+                    );
+                    origin.number |= float_result && !converted;
+                    let converted = converted || (is_float_operation(op.opcode) && !float_result);
+                    for input in 0..op.inputs.len() {
+                        let Some(pieces) = self.scalar_ssa.operation_inputs.get(&SsaUseSite {
+                            block: at.block,
+                            op: at.op,
+                            input: input as u32,
+                        }) else {
+                            continue;
+                        };
+                        work.extend(
+                            self.through_identity_copies(pieces)
+                                .iter()
+                                .map(|piece| (piece.value, (at.block, at.op), converted)),
+                        );
+                    }
+                }
+                SsaValueDefinition::Phi { block } => {
+                    let Some(phi) = self
+                        .scalar_ssa
+                        .phis
+                        .get(&block)
+                        .and_then(|phis| phis.iter().find(|phi| phi.output == id))
+                    else {
+                        continue;
+                    };
+                    for operand in &phi.operands {
+                        let predecessor = operand.predecessor;
+                        if predecessor == SSA_ENTRY_PREDECESSOR {
+                            if self.is_float_storage(&storage) {
+                                origin.carried = true;
+                                origin.number |= !converted;
+                            }
+                            continue;
+                        }
+                        let end = self
+                            .pcode
+                            .blocks
+                            .get(predecessor as usize)
+                            .map_or(0, |block| block.ops.len() as u32);
+                        work.push((operand.value, (predecessor, end), converted));
+                    }
+                }
+            }
+        }
+        origin
     }
 
     /// The bytes of the read a piece holds, as a mask.
@@ -398,7 +604,16 @@ impl<'a> PreviewBuilder<'a> {
         observed: u64,
     ) -> Option<ReadPlan> {
         let consumer = (site.block, site.op);
-        let mut zeroed = self.zeroed_above_a_narrow_write(root, pieces, consumer);
+        let mut zeroed = self.zeroed_pieces(site, root, pieces, consumer);
+        // Rebuilding would take the bytes of a float register's value, and
+        // giving the read up would lose it and the parameter it is.
+        if pieces.iter().any(|piece| {
+            !zeroed.contains(&piece.value)
+                && self.piece_mask(piece) & observed != 0
+                && self.float_origin(piece.value, consumer).carried
+        }) {
+            return None;
+        }
         let unreadable = self.unreadable_pieces(root, pieces, &zeroed, consumer);
         if unreadable.is_empty() {
             return Some(ReadPlan::Compose(zeroed));
@@ -530,7 +745,7 @@ impl<'a> PreviewBuilder<'a> {
                     observed => observed,
                 };
                 let consumer = (at.block, at.op);
-                let mut zeroed = self.zeroed_above_a_narrow_write(vn, &pieces, consumer);
+                let mut zeroed = self.zeroed_pieces(site, vn, &pieces, consumer);
                 for (piece, _) in self.unreadable_pieces(vn, &pieces, &zeroed, consumer) {
                     if self.piece_mask(&piece) & observed != 0 {
                         return None;

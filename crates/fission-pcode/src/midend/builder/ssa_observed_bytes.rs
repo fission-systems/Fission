@@ -46,6 +46,26 @@ impl<'a> PreviewBuilder<'a> {
     /// The bytes of the read by the op at `site` that are observed, as a mask
     /// with bit `k` for byte `k` of the varnode `read`.
     pub(super) fn observed_read_bytes(&mut self, site: SsaUseSite, read: &Varnode) -> u64 {
+        self.bytes_observed(site, read, true)
+    }
+
+    /// The same, but not counting what is still in an argument register at a
+    /// return: no caller reads it, so the bytes this function was passed there
+    /// are not used by leaving them.
+    pub(super) fn observed_read_bytes_before_return(
+        &mut self,
+        site: SsaUseSite,
+        read: &Varnode,
+    ) -> u64 {
+        self.bytes_observed(site, read, false)
+    }
+
+    fn bytes_observed(
+        &mut self,
+        site: SsaUseSite,
+        read: &Varnode,
+        arguments_at_return: bool,
+    ) -> u64 {
         let whole = whole_read_mask(read.size);
         if read.size > 64 {
             return whole;
@@ -73,7 +93,14 @@ impl<'a> PreviewBuilder<'a> {
             );
         }
         let mut observed = 0;
-        self.carry_through(&abi, op, &mut carriers, true, &mut observed);
+        self.carry_through(
+            &abi,
+            op,
+            &mut carriers,
+            true,
+            &mut observed,
+            arguments_at_return,
+        );
         match op.output.as_ref() {
             Some(output) if is_storage(output) => carriers.retain(|&(space_id, offset), _| {
                 space_id == output.space_id
@@ -92,11 +119,26 @@ impl<'a> PreviewBuilder<'a> {
             if carriers.is_empty() {
                 continue;
             }
-            self.carry_through_block(&abi, block, start, &mut carriers, &mut observed);
+            self.carry_through_block(
+                &abi,
+                block,
+                start,
+                &mut carriers,
+                &mut observed,
+                arguments_at_return,
+            );
             let successors = self.heritage_successors.get(block).cloned();
             let successors = successors.unwrap_or_default();
             if successors.is_empty() {
-                observed |= self.read_by_the_abi(&abi, &carriers);
+                // A block that leaves without returning may be a tail call,
+                // whose callee reads the argument registers.
+                let returns = pcode.blocks.get(block).is_some_and(|block| {
+                    block
+                        .ops
+                        .last()
+                        .is_some_and(|op| op.opcode == PcodeOpcode::Return)
+                });
+                observed |= self.read_by_the_abi(&abi, &carriers, !returns || arguments_at_return);
             }
             for successor in successors {
                 let at_entry = entered.entry(successor).or_default();
@@ -123,6 +165,7 @@ impl<'a> PreviewBuilder<'a> {
         start: usize,
         carriers: &mut Carriers,
         observed: &mut u64,
+        arguments_at_return: bool,
     ) {
         let pcode = self.pcode;
         let Some(block) = pcode.blocks.get(block_idx) else {
@@ -142,19 +185,34 @@ impl<'a> PreviewBuilder<'a> {
             kills.push(!in_loop && !guarded);
         }
         for index in start..block.ops.len() {
-            self.carry_through(abi, &block.ops[index], carriers, kills[index], observed);
+            let op = &block.ops[index];
+            self.carry_through(
+                abi,
+                op,
+                carriers,
+                kills[index],
+                observed,
+                arguments_at_return,
+            );
         }
         // A loop inside one instruction reads what it wrote further down.
         if looping {
             for (index, op) in block.ops.iter().enumerate() {
-                self.carry_through(abi, op, carriers, kills[index], observed);
+                self.carry_through(
+                    abi,
+                    op,
+                    carriers,
+                    kills[index],
+                    observed,
+                    arguments_at_return,
+                );
             }
         }
     }
 
     /// The bytes in registers that a callee or the caller reads without any
     /// p-code operand saying so.
-    fn read_by_the_abi(&self, abi: &AbiState, carriers: &Carriers) -> u64 {
+    fn read_by_the_abi(&self, abi: &AbiState, carriers: &Carriers, arguments: bool) -> u64 {
         carriers
             .iter()
             .filter(|&(&(space_id, _), carried)| {
@@ -167,7 +225,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 is_register_space_id(space_id)
                     && (self.register_namer().is_primary_return_register(&register)
-                        || abi.param_slot_for_varnode(&register).is_some())
+                        || (arguments && abi.param_slot_for_varnode(&register).is_some()))
             })
             .fold(0, |mask, (_, carried)| mask | carried.from)
     }
@@ -179,6 +237,7 @@ impl<'a> PreviewBuilder<'a> {
         carriers: &mut Carriers,
         kills: bool,
         observed: &mut u64,
+        arguments_at_return: bool,
     ) {
         // Most ops touch none of the carried bytes.
         let touches = |vn: &Varnode| {
@@ -234,7 +293,8 @@ impl<'a> PreviewBuilder<'a> {
             || op.opcode == PcodeOpcode::Return
             || (op.opcode == PcodeOpcode::CallOther && op.output.is_none())
         {
-            *observed |= self.read_by_the_abi(abi, carriers);
+            let arguments = op.opcode != PcodeOpcode::Return || arguments_at_return;
+            *observed |= self.read_by_the_abi(abi, carriers, arguments);
         }
         // Only a callee drops what it was not asked to keep. Bytes dropped here
         // are taken for dead, so a user operation drops none.

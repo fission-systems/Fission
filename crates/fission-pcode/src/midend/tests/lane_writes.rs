@@ -375,3 +375,110 @@ fn ten_bytes_of_two_constants_are_composed_in_a_wide_type() {
     ]);
     assert!(code.contains("(unsigned __int128)65535 << 64"), "{code}");
 }
+
+/// The signature line of the printed function.
+fn signature(code: &str) -> &str {
+    code.lines()
+        .find(|line| line.contains("lanes(") && !line.ends_with(';'))
+        .unwrap_or_else(|| panic!("no signature:\n{code}"))
+}
+
+/// `movq rax, xmm0; movdqa xmm1, xmm0; shufps xmm1, xmm1, 0x55; mov [rdi], eax;
+/// movd [rdi+4], xmm1` stores the two lanes of a float argument. No expression
+/// here takes the bytes of what a float register held on entry, so the reads
+/// stay with the single-definition rules and the argument stays in the
+/// signature.
+#[test]
+fn lanes_of_an_entry_float_register_keep_the_parameter() {
+    let code = render_x86_64(&[
+        0x66, 0x48, 0x0f, 0x7e, 0xc0, // movq rax, xmm0
+        0x66, 0x0f, 0x6f, 0xc8, // movdqa xmm1, xmm0
+        0x0f, 0xc6, 0xc9, 0x55, // shufps xmm1, xmm1, 0x55
+        0x89, 0x07, // mov dword ptr [rdi], eax
+        0x66, 0x0f, 0x7e, 0x4f, 0x04, // movd dword ptr [rdi + 4], xmm1
+        0xc3,
+    ]);
+    let signature = signature(&code);
+    assert!(
+        signature.contains("float ") || signature.contains("double "),
+        "the float argument is gone:\n{code}"
+    );
+}
+
+/// `mulsd xmm0, xmm0; mulsd xmm1, xmm1; unpcklpd xmm0, xmm1; movups [rdi],
+/// xmm0` stores two squares of the float arguments. Rebuilding the store would
+/// need their bytes; giving it up instead would drop both arguments and all
+/// the arithmetic.
+#[test]
+fn arithmetic_on_entry_float_registers_is_not_given_up() {
+    let code = render_x86_64(&[
+        0xf2, 0x0f, 0x59, 0xc0, // mulsd xmm0, xmm0
+        0xf2, 0x0f, 0x59, 0xc9, // mulsd xmm1, xmm1
+        0x66, 0x0f, 0x14, 0xc1, // unpcklpd xmm0, xmm1
+        0x0f, 0x11, 0x07, // movups xmmword ptr [rdi], xmm0
+        0xc3,
+    ]);
+    assert!(!code.contains("UNRECOVERED"), "{code}");
+    assert!(signature(&code).contains("double "), "{code}");
+    assert!(store_line(&code).contains(" * "), "{code}");
+}
+
+/// `movq xmm0, rdx; call; movdqa xmm1, xmm0; shufps xmm1, xmm1, 0x55; movd
+/// [rbx+4], xmm1`. The call leaves its result in XMM0, which scalar SSA does
+/// not model, so the value moved in before it must not be rebuilt and cut into
+/// lanes: the reads stay with the single-definition rules.
+#[test]
+fn lanes_read_after_a_call_are_not_rebuilt_from_before_it() {
+    let function = [
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x66, 0x48, 0x0f, 0x6e, 0xc2, // movq xmm0, rdx
+        0xe8, 0x00, 0x01, 0x00, 0x00, // call +0x100
+        0x66, 0x0f, 0x6f, 0xc8, // movdqa xmm1, xmm0
+        0x0f, 0xc6, 0xc9, 0x55, // shufps xmm1, xmm1, 0x55
+        0x66, 0x0f, 0x7e, 0x4b, 0x04, // movd dword ptr [rbx + 4], xmm1
+        0x5b, // pop rbx
+        0xc3,
+    ];
+    assert_eq!(planned_x86_64(&function), (0, 0));
+    let code = render_x86_64(&function);
+    assert!(!code.contains("/ 4294967296"), "{code}");
+}
+
+/// `movups xmm0, [rsi]; movups xmm1, [rdx]; addps xmm0, xmm1; shufps xmm0,
+/// xmm0, 0x1b; movups [rdi], xmm0`. The shuffle is written with integer
+/// operations, but the lanes it moves are float sums: taking their bytes with
+/// integer casts converts the numbers.
+#[test]
+fn shuffled_float_lanes_are_not_converted_to_integers() {
+    let code = render_x86_64(&[
+        0x0f, 0x10, 0x06, // movups xmm0, xmmword ptr [rsi]
+        0x0f, 0x10, 0x0a, // movups xmm1, xmmword ptr [rdx]
+        0x0f, 0x58, 0xc1, // addps xmm0, xmm1
+        0x0f, 0xc6, 0xc0, 0x1b, // shufps xmm0, xmm0, 0x1b
+        0x0f, 0x11, 0x07, // movups xmmword ptr [rdi], xmm0
+        0xc3,
+    ]);
+    assert!(store_line(&code).contains("UNRECOVERED_VALUE"), "{code}");
+}
+
+/// `test rdi, rdi; je; mov ecx, 1; test esi, esi; sete dl; cmovne edx, ecx;
+/// test dl, 1; je; mov byte ptr [rdi], 1`. Only the low byte of EDX is used.
+/// The caller's upper bytes stay in RDX at the return, where no caller reads
+/// them: they are not an argument.
+#[test]
+fn caller_bytes_left_in_a_register_add_no_parameter() {
+    let code = render_x86_64(&[
+        0x48, 0x85, 0xff, // test rdi, rdi
+        0x74, 0x14, // je done
+        0xb9, 0x01, 0x00, 0x00, 0x00, // mov ecx, 1
+        0x85, 0xf6, // test esi, esi
+        0x0f, 0x94, 0xc2, // sete dl
+        0x0f, 0x45, 0xd1, // cmovne edx, ecx
+        0xf6, 0xc2, 0x01, // test dl, 1
+        0x74, 0x03, // je done
+        0xc6, 0x07, 0x01, // mov byte ptr [rdi], 1
+        0xc3,
+    ]);
+    assert!(!signature(&code).contains("param_3"), "{code}");
+}

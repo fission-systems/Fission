@@ -73,6 +73,18 @@ several writes make up the read but at most one of them put a non-zero value
 there, or a call result or guarded write no wider than a register word is named
 by its own owner.
 
+No expression takes the bytes of a floating-point number: the casts and
+divisions that slice an integer convert it. A range whose value is one (the
+result of a float operation, or anything computed or copied from it) cannot be
+spelled. A read with an observed range made from what a float register held on
+entry, or from what a call left in one, is left to the previous rules instead:
+those rules name such a value and the parameter it is, so giving the read up
+would drop both, and scalar SSA does not model the call's write.
+
+A range the caller left that nothing uses is zero. What stays in an argument
+register at a return is not a use: reading it would give the function a
+parameter it does not take.
+
 A user operation replaces only its output, so it does not stand between a
 write and a read, and its own result is copied from the variable it binds,
 since lowering it again would run it twice. A lane copied from a temporary that
@@ -181,6 +193,9 @@ Comparable coverage:
   elsewhere and can still drop a partial write.
 - A range written by a floating-point operation prints as unrecovered: PreHIR
   has no bit reinterpretation to take a lane of a float-typed value.
+- A read made from a float register's entry value or from a float call result
+  keeps the previous rules. They can print one write of several, and after a
+  call they can take a lane from the value moved in before it.
 - A vector value printed as a 128-bit integer cannot be checked by
   `fission_cli verify`, whose interpreter holds 64-bit values.
 - A register holding one float value and zeros, stored whole, still prints a
