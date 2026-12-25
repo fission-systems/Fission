@@ -1,11 +1,40 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::ops::Deref;
 
 use anyhow::{anyhow, bail, Context, Result};
 
 pub struct PackedElement {
     pub id: u32,
-    pub attrs: BTreeMap<u32, PackedAttrValue>,
+    pub attrs: PackedAttrs,
     pub children: Vec<PackedElement>,
+}
+
+/// An element's attributes, in document order.
+///
+/// An element carries a handful, and a `.sla` has hundreds of thousands of
+/// elements: a map per element was a third of the time it took to load one.
+#[derive(Debug, Default)]
+pub struct PackedAttrs(Vec<(u32, PackedAttrValue)>);
+
+impl PackedAttrs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set `id`; a later value for the same id replaces the earlier one.
+    pub fn insert(&mut self, id: u32, value: PackedAttrValue) {
+        match self.0.iter_mut().find(|(have, _)| *have == id) {
+            Some((_, slot)) => *slot = value,
+            None => self.0.push((id, value)),
+        }
+    }
+
+    pub fn get(&self, id: &u32) -> Option<&PackedAttrValue> {
+        self.0
+            .iter()
+            .find(|(have, _)| have == id)
+            .map(|(_, value)| value)
+    }
 }
 
 impl PackedElement {
@@ -78,6 +107,43 @@ fn unsigned_attr_value_as_i64(value: u64) -> Option<i64> {
     }
 }
 
+/// A parsed tree with every element indexed by id.
+///
+/// The decoders ask for "every descendant with this id" about twenty times a
+/// file; one walk answers all of them. Dereferences to the root element.
+pub struct PackedTree<'a> {
+    root: &'a PackedElement,
+    by_id: HashMap<u32, Vec<&'a PackedElement>>,
+}
+
+impl<'a> PackedTree<'a> {
+    pub fn new(root: &'a PackedElement) -> Self {
+        fn walk<'a>(element: &'a PackedElement, out: &mut HashMap<u32, Vec<&'a PackedElement>>) {
+            for child in &element.children {
+                out.entry(child.id).or_default().push(child);
+                walk(child, out);
+            }
+        }
+        let mut by_id = HashMap::new();
+        walk(root, &mut by_id);
+        Self { root, by_id }
+    }
+
+    /// The same elements, in the same (pre-order) order, as
+    /// [`PackedElement::descendants_with_id`] on the root.
+    pub fn descendants_with_id(&self, id: u32) -> Vec<&'a PackedElement> {
+        self.by_id.get(&id).cloned().unwrap_or_default()
+    }
+}
+
+impl Deref for PackedTree<'_> {
+    type Target = PackedElement;
+
+    fn deref(&self) -> &PackedElement {
+        self.root
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackedAttrValue {
     Bool(bool),
@@ -110,7 +176,7 @@ impl<'a> PackedParser<'a> {
                 self.offset - 1
             );
         }
-        let mut attrs = BTreeMap::new();
+        let mut attrs = PackedAttrs::new();
         loop {
             let Some(kind) = self.peek_header_kind() else {
                 bail!("unterminated element {id}");

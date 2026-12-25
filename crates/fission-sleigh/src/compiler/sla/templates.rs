@@ -59,7 +59,7 @@ fn required_signed_i32(element: &PackedElement, attr: u32, label: &str) -> Resul
     signed_to_i32(value, label)
 }
 
-fn decode_symbol_names(root: &PackedElement) -> Result<BTreeMap<u32, String>> {
+fn decode_symbol_names(root: &PackedTree<'_>) -> Result<BTreeMap<u32, String>> {
     let mut symbol_names = BTreeMap::new();
     if let Some(sym_tab) = root
         .descendants_with_id(sla_format::ELEM_SYMBOL_TABLE)
@@ -81,7 +81,7 @@ fn decode_symbol_names(root: &PackedElement) -> Result<BTreeMap<u32, String>> {
 /// (0,1,2… in definition order). ATTR_ID on the packed symbol is the global
 /// symbol-table id (often large), not the CallOther index. Prefer ATTR_INDEX
 /// when present; otherwise assign indices in document order.
-fn decode_userops(root: &PackedElement) -> BTreeMap<u32, String> {
+fn decode_userops(root: &PackedTree<'_>) -> BTreeMap<u32, String> {
     let mut userops = BTreeMap::new();
     let heads = root.descendants_with_id(sla_format::ELEM_USEROP_HEAD);
     let mut sequential = 0u32;
@@ -126,6 +126,7 @@ pub(super) fn decode_runtime_maps(
             root.id
         );
     }
+    let root = PackedTree::new(&root);
     let space_result = decode_spaces(&root)?;
     let symbol_names = decode_symbol_names(&root)?;
     let register_map = decode_register_map(&root, &space_result.spaces, &symbol_names);
@@ -154,6 +155,7 @@ pub(super) fn decode_construct_templates(
             root.id
         );
     }
+    let root = PackedTree::new(&root);
 
     let source_files = decode_source_files(&root)?;
     let space_result = decode_spaces(&root)?;
@@ -654,7 +656,7 @@ pub(super) fn decode_construct_templates(
 /// the head list is what lets the runtime stop compiling `.slaspec` just to
 /// learn what a context field is called.
 fn decode_context_field_names(
-    root: &PackedElement,
+    root: &PackedTree<'_>,
 ) -> Result<Vec<crate::compiler::sla::SlaContextField>> {
     // Bit ranges live on `ELEM_CONTEXTFIELD` under the symbol *body*, keyed by
     // the same id as the header entry that carries the name. Index the bodies
