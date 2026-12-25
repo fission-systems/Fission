@@ -68,6 +68,7 @@ mod typed_output;
 mod unique_x86_regs;
 mod unrolled_remainder_loop;
 mod userop_classes;
+mod value_userop_loop;
 mod work_budget;
 
 fn reg(offset: u64, size: u32) -> Varnode {
