@@ -1,7 +1,12 @@
 # ADR 0004: Detect It Easy as versioned detector corpus
 
-**Status:** Accepted  
-**Last verified:** 2026-05-02
+**Status:** Superseded (Detect It Easy removed)  
+**Last verified:** 2026-12-24
+
+Fission no longer ships or runs Detect It Easy. Fission builds its own databases
+([`fission-data`](https://github.com/fission-systems/fission-data)); `detector` keeps its own
+section, import, string, entry-point and symbol checks, and `loader::packers` reads
+a packer's own structures. The text below is the decision as it was taken.
 
 ## Context
 
@@ -9,7 +14,7 @@ Packers and toolchain fingerprints evolve continuously; bespoke string matching 
 
 ## Decision
 
-Treat bundled Detect It Easy assets under [`utils/signatures/die/detect-it-easy/`](https://github.com/fission-systems/Fission/tree/main/utils/signatures/die/detect-it-easy) as **versioned corpus data** synchronized from upstream ([`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md)).
+Treat bundled Detect It Easy assets under [`utils/signatures/die/detect-it-easy/`](https://github.com/horsicq/Detect-It-Easy) as **versioned corpus data** synchronized from upstream ([`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md)).
 
 Rust integrations **consume** outputs/rules rather than forking unrelated logic inline.
 

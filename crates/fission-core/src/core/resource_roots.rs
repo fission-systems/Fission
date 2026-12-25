@@ -134,10 +134,7 @@ pub fn signatures_base_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
         return Some(nested);
     }
     // Tolerate layouts where the bundle root already points at the signatures tree.
-    if bundle_root.join("fid").is_dir()
-        || bundle_root.join("typeinfo").is_dir()
-        || bundle_root.join("die").is_dir()
-    {
+    if bundle_root.join("typeinfo").is_dir() {
         return Some(bundle_root.to_path_buf());
     }
     None
@@ -146,10 +143,10 @@ pub fn signatures_base_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
 /// Whether `root` is a release resource bundle, the kind a manifest
 /// describes: it has the manifest, or the SLEIGH specs or Ghidra data a
 /// bundle shipped (every release bundle before [ADR 0022] carried both). A
-/// root that holds only a signatures tree is not one: that is where
-/// `install-resources.sh` puts the FID packs, which `resources.lock` pins
-/// and which never came with a manifest. Comparing it would report the
-/// normal single-binary install with FID as a bundle missing its manifest.
+/// root that holds only a signatures tree is not one: a per-user data
+/// directory can hold one that never came with a manifest (earlier releases
+/// installed optional databases there). Comparing it would report a normal
+/// single-binary install as a bundle missing its manifest.
 ///
 /// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 fn is_release_bundle_root(root: &Path) -> bool {
@@ -190,7 +187,7 @@ pub fn fission_cache_dir() -> Option<PathBuf> {
 ///    that turns out incomplete is reported, not silently replaced.
 /// 2. A bundle root the operator named (`--resource-root`,
 ///    `FISSION_RESOURCE_ROOT`: `explicit_bundle_roots()`), checking for
-///    `ghidra-data/`, `utils/ghidra-data/`, or a direct `Ghidra/` tree, as
+///    `ghidra-data/` or a direct `Ghidra/` tree, as
 ///    [`find_sleigh_specs_root`] checks for `sleigh-specs/`. A named root
 ///    that has the directory supplies it even when it is incomplete, and the
 ///    digest check then reports it missing: an operator who named a bundle
@@ -209,13 +206,9 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
     explicit_bundle_roots().into_iter().find_map(|root| {
-        [
-            root.join("ghidra-data"),
-            root.join("utils").join("ghidra-data"),
-        ]
-        .into_iter()
-        .find(|candidate| candidate.is_dir())
-        .or_else(|| root.join("Ghidra").is_dir().then_some(root))
+        Some(root.join("ghidra-data"))
+            .filter(|candidate| candidate.is_dir())
+            .or_else(|| root.join("Ghidra").is_dir().then_some(root))
     })
 }
 
@@ -224,8 +217,8 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
 /// Order of evaluation:
 /// 1. `FISSION_SLEIGH_SPEC_DIR` environment variable (normalizing any trailing `languages/`).
 /// 2. Explicit bundle roots only (`--resource-root`, `FISSION_RESOURCE_ROOT`;
-///    [`explicit_bundle_roots`]), checking for `sleigh-specs/`,
-///    `utils/sleigh-specs/`, or direct `languages/`. A bundle found next to
+///    [`explicit_bundle_roots`]), checking for `sleigh-specs/`
+///    or direct `languages/`. A bundle found next to
 ///    the binary or in the user data directory is not used: an install from
 ///    before ADR 0022 left one there, and after an upgrade it would silently
 ///    replace the specs this binary was built with.
@@ -251,10 +244,6 @@ pub fn find_sleigh_specs_root() -> PathBuf {
         let candidate = root.join("sleigh-specs");
         if candidate.is_dir() {
             return candidate;
-        }
-        let candidate_utils = root.join("utils").join("sleigh-specs");
-        if candidate_utils.is_dir() {
-            return candidate_utils;
         }
         if root.join("languages").is_dir() {
             return root;
@@ -533,20 +522,12 @@ pub struct ResourceAvailability {
     #[serde(rename = "win32_typeinfo")]
     pub win32_typeinfo_dir: Option<String>,
     pub win32_typeinfo_present: bool,
-    pub fid_dir: Option<String>,
-    pub fid_present: bool,
     pub functions_dir: Option<String>,
     pub functions_present: bool,
     pub types_dir: Option<String>,
     pub types_present: bool,
-    pub fidb_java_dir: Option<String>,
-    pub fidb_java_present: bool,
-    pub die_dir: Option<String>,
-    pub die_corpus_present: bool,
     pub patterns_dir: Option<String>,
     pub patterns_present: bool,
-    pub die_pe_signatures_json: Option<String>,
-    pub die_pe_json_present: bool,
     pub win_api_pipe_text: Option<String>,
     pub win_api_pipe_text_present: bool,
     pub generic_clib_pipe_text: Option<String>,
@@ -581,8 +562,6 @@ pub struct ResourceStatusSnapshot {
 pub struct SignaturePathStatus {
     pub path: String,
     pub exists: bool,
-    /// FID databases the loaders would open from it.
-    pub fid_databases: usize,
     /// IDA FLIRT `.sig` files in it. Counted by extension; whether each one
     /// parses and applies to a program is decided when a program is analysed.
     pub flirt_signatures: usize,
@@ -634,12 +613,6 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
             .map(|p| path_display(&p))
             .or_else(|| provider.signature_file(rel).map(|f| f.describe()))
     };
-    let die_pe = either(cfg.get_die_signatures_path(), "die/pe_signatures.json");
-    let die_corpus_present = cfg.die_dir.as_ref().is_some_and(|p| p.exists())
-        || die_pe.is_some()
-        || provider
-            .signature_file("die/detect-it-easy/die_signatures.fpk")
-            .is_some();
     let win_api = either(
         cfg.get_win_api_signatures_path(),
         "typeinfo/win32/win_api_signatures.fpk",
@@ -668,20 +641,12 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         win32_typeinfo_present: cfg.gdt_dir.as_ref().is_some_and(|p| p.exists())
             || win32_typeinfo_dir.is_some(),
         win32_typeinfo_dir,
-        fid_dir: cfg.fid_dir.as_ref().map(path_display),
-        fid_present: cfg.fid_dir.as_ref().is_some_and(|p| p.exists()),
         functions_dir: cfg.functions_dir.as_ref().map(path_display),
         functions_present: cfg.functions_dir.as_ref().is_some_and(|p| p.exists()),
         types_dir: cfg.types_dir.as_ref().map(path_display),
         types_present: cfg.types_dir.as_ref().is_some_and(|p| p.exists()),
-        fidb_java_dir: cfg.fidb_java_dir.as_ref().map(path_display),
-        fidb_java_present: cfg.fidb_java_dir.as_ref().is_some_and(|p| p.exists()),
-        die_dir: cfg.die_dir.as_ref().map(path_display),
-        die_corpus_present,
         patterns_present: patterns_dir.is_some(),
         patterns_dir,
-        die_pe_json_present: die_pe.is_some(),
-        die_pe_signatures_json: die_pe,
         win_api_pipe_text_present: win_api.is_some(),
         win_api_pipe_text: win_api,
         generic_clib_pipe_text_present: clib.is_some(),
@@ -696,7 +661,6 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         .map(|dir| SignaturePathStatus {
             path: path_display(&dir),
             exists: dir.is_dir(),
-            fid_databases: PathConfig::fid_databases_in_dir(&dir).len(),
             flirt_signatures: PathConfig::flirt_signatures_in_dir(&dir).len(),
         })
         .collect();
@@ -863,7 +827,7 @@ pub(crate) fn scratch_sleigh_cache() -> PathBuf {
 #[cfg(test)]
 mod resource_bundle_tests {
     use super::*;
-    use crate::core::path_config::{PathConfig, legacy_workspace_signatures_dir};
+    use crate::core::path_config::PathConfig;
     use std::fs;
 
     fn touch(dir: &Path, names: &[&str]) {
@@ -877,7 +841,7 @@ mod resource_bundle_tests {
         let dir = fission_util::tempdir::tempdir().unwrap();
         touch(
             dir.path(),
-            &["z.sig", "a.sig", "M.SIG", "notes.sig.txt", "sig", "b.fidbf"],
+            &["z.sig", "a.sig", "M.SIG", "notes.sig.txt", "sig", "b.pat"],
         );
         fs::create_dir(dir.path().join("dir.sig")).unwrap();
         let names: Vec<String> = PathConfig::flirt_signatures_in_dir(dir.path())
@@ -889,38 +853,20 @@ mod resource_bundle_tests {
     }
 
     #[test]
-    fn a_directory_lists_packed_and_bare_fid_databases_in_order() {
-        let dir = fission_util::tempdir::tempdir().unwrap();
-        touch(
-            dir.path(),
-            &["d.fn.fpk", "d.lib.fpk", "a.fn.fpk", "b.fidbf", "notes.txt"],
-        );
-        let names: Vec<String> = PathConfig::fid_databases_in_dir(dir.path())
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        // `<stem>.fn.fpk` is named by its `.fidbf`; the sibling tables and other
-        // files are not databases of their own.
-        assert_eq!(names, ["a.fidbf", "b.fidbf", "d.fidbf"]);
-    }
-
-    #[test]
-    fn user_signature_directories_follow_the_bundle_and_are_listed_once() {
+    fn user_signature_directories_are_listed_once() {
         let _guard = resource_env_lock();
         let dir = fission_util::tempdir::tempdir().unwrap();
-        touch(dir.path(), &["mine.fn.fpk"]);
+        touch(dir.path(), &["mine.sig"]);
         set_cli_signature_paths(vec![dir.path().to_path_buf(), dir.path().to_path_buf()]);
 
-        let paths = PathConfig::detect().all_fid_database_paths();
-        let mine = dir.path().join("mine.fidbf");
+        let paths = PathConfig::detect().all_flirt_signature_paths();
+        let mine = dir.path().join("mine.sig");
         assert_eq!(paths.iter().filter(|p| **p == mine).count(), 1, "{paths:?}");
-        // After everything the bundle names: the user's databases never reorder it.
-        assert_eq!(paths.last(), Some(&mine), "{paths:?}");
 
         set_cli_signature_paths(Vec::new());
         assert!(
             !PathConfig::detect()
-                .all_fid_database_paths()
+                .all_flirt_signature_paths()
                 .contains(&mine),
             "clearing the paths removes them"
         );
@@ -950,7 +896,7 @@ mod resource_bundle_tests {
     fn bundle_root_nested_signatures_resolves() {
         let dir = fission_util::tempdir::tempdir().unwrap();
         let sig = dir.path().join("signatures");
-        fs::create_dir_all(sig.join("fid")).unwrap();
+        fs::create_dir_all(sig.join("typeinfo")).unwrap();
         let got = signatures_base_from_bundle_root(dir.path()).expect("signatures base");
         assert_eq!(got, sig);
     }
@@ -974,32 +920,19 @@ mod resource_bundle_tests {
     fn a_kind_the_bundle_lacks_does_not_come_from_the_working_directory() {
         let _guard = resource_env_lock();
         // Select a bundle with only typeinfo and plant resources in both
-        // legacy checkout layouts in the working directory beside a sample.
+        // checkout layouts in the working directory beside a sample.
         let bundle = fission_util::tempdir::tempdir().unwrap();
         fs::create_dir_all(bundle.path().join("signatures/typeinfo/win32")).unwrap();
         let cwd = fission_util::tempdir::tempdir().unwrap();
-        let legacy = legacy_workspace_signatures_dir(cwd.path());
         let direct = cwd.path().join("signatures");
-        for kind in ["fid", "die", "patterns", "typeinfo/win32"] {
-            fs::create_dir_all(legacy.join(kind)).unwrap();
+        for kind in ["patterns", "typeinfo/win32"] {
+            fs::create_dir_all(direct.join(kind)).unwrap();
         }
-        fs::create_dir_all(direct.join("fid")).unwrap();
         // Pattern files planted where the old search lists looked.
-        for root in [&legacy, &direct] {
-            let dir = root.join("patterns").join("ghidra");
-            fs::create_dir_all(&dir).unwrap();
-            touch(&dir, &["ARM_LE_patterns.xml"]);
-        }
-        touch(
-            &legacy.join("fid"),
-            &[
-                "planted.fn.fpk",
-                "fid_vs2019_x64.fidbf",
-                "fid_vs2019_x86.fidbf",
-            ],
-        );
-        touch(&legacy.join("die"), &["pe_signatures.json"]);
-        touch(&legacy.join("typeinfo/win32"), &["windows_vs12_64.gdt"]);
+        let dir = direct.join("patterns").join("ghidra");
+        fs::create_dir_all(&dir).unwrap();
+        touch(&dir, &["ARM_LE_patterns.xml"]);
+        touch(&direct.join("typeinfo/win32"), &["windows_vs12_64.gdt"]);
 
         let previous = std::env::current_dir().unwrap();
         set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
@@ -1023,29 +956,7 @@ mod resource_bundle_tests {
             ),
             "a bundle without patterns falls back to the binary, not the cwd: {pattern:?}"
         );
-        // FID may legitimately come from an installed per-user bundle on the
-        // machine running this test (scripts/install-resources.sh); what must
-        // never happen is a path taken from the working directory.
-        let from_cwd = |p: &Path| !p.is_absolute() || p.starts_with(cwd.path());
-        assert!(
-            !cfg.fid_dir.as_deref().is_some_and(from_cwd),
-            "{:?}",
-            cfg.fid_dir
-        );
-        assert_eq!(cfg.die_dir, None);
         assert_eq!(cfg.patterns_dir, None);
-        assert!(
-            !cfg.get_fid_path(true, Some("windows"))
-                .as_deref()
-                .is_some_and(from_cwd)
-        );
-        assert_eq!(cfg.find_fid_file("fid_vs2019_x64.fidbf"), None);
-        assert_eq!(cfg.get_die_signatures_path(), None);
-        assert!(
-            !cfg.all_fid_database_paths().iter().any(|p| from_cwd(p)),
-            "{:?}",
-            cfg.all_fid_database_paths()
-        );
     }
 
     #[test]
@@ -1059,11 +970,11 @@ mod resource_bundle_tests {
             set_cli_resource_bundle_root(None);
             resolved.as_deref() == Some(bundle.path())
         };
-        // Where install-resources.sh puts the FID packs: signatures only, no
-        // manifest. It is not a release bundle, so `resources status` has no
-        // manifest to compare and reports `embedded`, not `missing`.
+        // A signatures tree only, no manifest. It is not a release bundle, so
+        // `resources status` has no manifest to compare and reports
+        // `embedded`, not `missing`.
         assert!(!resolved_with(&|root: &Path| {
-            fs::create_dir_all(root.join("signatures").join("fid")).unwrap();
+            fs::create_dir_all(root.join("signatures").join("typeinfo")).unwrap();
         }));
         // The ADR 0022 archive layout before step 3: no signatures/, found
         // by its manifest.
@@ -1079,7 +990,7 @@ mod resource_bundle_tests {
         for tree in ["sleigh-specs", "ghidra-data"] {
             assert!(
                 resolved_with(&|root: &Path| {
-                    fs::create_dir_all(root.join("signatures").join("fid")).unwrap();
+                    fs::create_dir_all(root.join("signatures").join("typeinfo")).unwrap();
                     fs::create_dir_all(root.join(tree)).unwrap();
                 }),
                 "{tree}"

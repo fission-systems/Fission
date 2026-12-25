@@ -49,7 +49,5 @@
 
  [paths]
  workspace_root = ""
- fid_dir = ""
  gdt_dir = ""
- die_dir = ""
  patterns_dir = ""

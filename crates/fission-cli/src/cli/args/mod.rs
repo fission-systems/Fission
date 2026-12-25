@@ -109,8 +109,6 @@ pub enum ParsedInvocation {
     Api(ApiArgs),
     /// Import runtime traces and explain what they say about a function
     Evidence(EvidenceArgs),
-    /// Build FID databases from the user's own libraries
-    Fid(FidArgs),
     /// Coverage-guided fuzzing in the emulator
     Fuzz(FuzzArgs),
 }
@@ -263,46 +261,6 @@ pub enum EvidenceCommand {
         /// Evidence file to read
         #[arg(long, value_name = "FILE")]
         store: PathBuf,
-    },
-}
-
-/// `fission_cli fid`: FID (Function ID) databases of the user's own.
-#[derive(Args, Debug, Clone, PartialEq, Eq)]
-pub struct FidArgs {
-    #[command(subcommand)]
-    pub command: FidCommand,
-
-    /// Output in JSON format
-    #[arg(short, long, global = true)]
-    pub json: bool,
-}
-
-#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum FidCommand {
-    /// Build a FID database from static libraries, objects or unstripped binaries
-    #[command(
-        long_about = "Build a FID database from static libraries, relocatable objects or unstripped executables and shared objects.\n\nEvery function a symbol table names is hashed the way `identify` hashes a function, and written as `<stem>.fn.fpk`, `.lib.fpk`, `.rel.fpk` and `.dom.fpk` in the output directory. `--signature-path <DIR>` then makes `identify` and `decomp` use it. An `ar` archive (`.a`, `.lib`) contributes each object member. A call between two recorded functions becomes a relation, resolved by symbol name across all inputs as a linker would.\n\nFID matches the code a binary contains, so it names functions of a library that was statically linked into it; a dynamically linked program calls its libraries instead and holds nothing of theirs to match. Build from the same library build the program was linked with: a different compiler, version or optimisation level changes the hashes. Nothing is executed.",
-        after_help = "Examples:\n  fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41\n  fission_cli --signature-path sigs identify ./static_app --json"
-    )]
-    Build {
-        /// Static libraries (`.a`), objects (`.o`) or unstripped binaries
-        #[arg(required = true)]
-        inputs: Vec<PathBuf>,
-        /// Directory to write the database into (created if missing)
-        #[arg(short = 'o', long = "output", value_name = "DIR")]
-        output: PathBuf,
-        /// File stem of the database files; defaults to the first input's
-        #[arg(long, value_name = "STEM")]
-        name: Option<String>,
-        /// Library name a match reports (`library_family`); defaults to the stem
-        #[arg(long, value_name = "NAME")]
-        library: Option<String>,
-        /// Library version recorded in the database
-        #[arg(long, value_name = "VERSION", default_value = "")]
-        version: String,
-        /// Replace database files that already exist under this stem
-        #[arg(long)]
-        force: bool,
     },
 }
 
@@ -493,8 +451,7 @@ struct CliArgs {
     #[arg(long = "resource-root", global = true, value_name = "DIR")]
     resource_root: Option<PathBuf>,
 
-    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`)
-    /// and IDA FLIRT signature files (`*.sig`), searched after the bundled ones.
+    /// Add a directory of IDA FLIRT signature files (`*.sig`).
     /// Repeatable. Also read from
     /// FISSION_SIGNATURE_PATH (a platform path list). A directory that does not
     /// exist is an error, not a silent no-op.
@@ -630,7 +587,7 @@ enum CliCommand {
     Callgraph(CallgraphArgs),
     /// Source-to-sink call leads with per-call-site argument provenance
     Leads(LeadsArgs),
-    /// Identify functions against bundled Ghidra FID (Function ID) signature databases
+    /// Identify library functions from FunctionDB and IDA FLIRT signatures
     Identify(IdentifyArgs),
     /// List the types (classes, structs, enums) the loader recovered from metadata
     Types(TypesArgs),
@@ -686,8 +643,6 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Call(CallArgs),
     /// Import runtime traces and explain indirect targets with their provenance
     Evidence(EvidenceArgs),
-    /// Build FID (Function ID) databases from your own libraries
-    Fid(FidArgs),
     /// Fuzz a function or program in the emulator, guided by edge coverage
     Fuzz(FuzzArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary, or install it for coding agents
@@ -704,7 +659,7 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Runtime(RuntimeArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
-        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). `--tools static` offers only the 22 tools that inspect and decompile: verify, call, sandbox, fuzz and patch are left out, so no tool runs guest code, not even in the emulator, and none writes a file. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). `--tools static` offers only the 22 tools that inspect and decompile: verify, call, sandbox, fuzz and patch are left out, so no tool runs guest code, not even in the emulator, and none writes a file. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, schema, skill and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
         after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  claude mcp add fission-static -- fission_cli mcp --tools static\n  fission_cli --resource-root /opt/fission/share/fission mcp"
     )]
     Mcp(McpArgs),
@@ -1227,7 +1182,7 @@ struct InfoArgs {
     /// Path to the binary file to analyze
     binary: PathBuf,
 
-    /// Run integrated detection (section/import/string rules plus Detect It Easy signatures)
+    /// Run integrated detection (section/import/string/entry-point/symbol rules and packing analysis)
     #[arg(long)]
     detections: bool,
 
@@ -1657,7 +1612,7 @@ struct LeadsArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. The legacy packs are an optional install (scripts/install-resources.sh fid; release archives ship bin/fission-install-resources), or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.\n\nIDA FLIRT `.sig` files found in a `--signature-path` directory are read as well and reported in a separate `flirt` block (JSON) or `flirt:` lines (text): the name a `.sig` gives a function nothing else has named. The FID counts are unchanged; without a `.sig` there is no `flirt` output.",
+    long_about = "Identify library functions in a binary from what Fission can match them against.\n\nEach function's bytes are compared with the FunctionDB tables of the resource bundle (`databases/functions/**/*.fpk`), as raw and as relocation-normalized SHA-256. IDA FLIRT `.sig` files found in a `--signature-path` directory are read as well and reported in a separate `flirt` block (JSON) or `flirt:` lines (text): the name a `.sig` gives a function nothing else has named. Without a `.sig` there is no `flirt` output, and zero matches also means there may have been no table to search (`functiondb_databases`).",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
 struct IdentifyArgs {
@@ -1931,7 +1886,6 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "languages",
     "call",
     "evidence",
-    "fid",
     "fuzz",
     "types",
     "whatis",
@@ -2098,7 +2052,6 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
-        ParsedInvocation::Fid(_) => ("fid", "fid build"),
         ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
@@ -2492,7 +2445,6 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 }
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
-                CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
                 CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
@@ -2557,7 +2509,6 @@ mod tests {
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
         }
     }

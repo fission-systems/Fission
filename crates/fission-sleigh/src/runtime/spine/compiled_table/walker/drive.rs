@@ -232,10 +232,9 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     // `decode_subtable` potentially replaces it entirely -- e.g. an x86
                     // legacy prefix byte's constructor matches only that byte, then
                     // (replace_current) hands off completely to the constructor for the
-                    // rest of the instruction. Ghidra's own InstructionPrototype still
-                    // folds the wrapper's pattern into the final instruction mask (see
-                    // `instruction_pattern_mask`'s doc comment), so it can't just be
-                    // dropped here even though the wrapper's identity otherwise is.
+                    // rest of the instruction. `constructor_trace` still has to name
+                    // the wrapper, so its pattern can't just be dropped here even
+                    // though the wrapper's identity otherwise is.
                     let wrapper_absolute_offset = self.ctx.cursor;
                     let wrapper_pattern = (self.bind_mode == BindMode::Full && *replace_current)
                         .then(|| self.selection.matched_leaf_pattern.cloned())

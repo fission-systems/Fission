@@ -281,7 +281,7 @@ pub(super) fn print_binary_info(
                 stdout,
                 "\x1b[1;36m──────────────────────────────────────────────────────────\x1b[0m"
             )?;
-            writeln!(stdout, "\x1b[1;35mDetections\x1b[0m (rules + DiE)")?;
+            writeln!(stdout, "\x1b[1;35mDetections\x1b[0m (rules)")?;
             if dr.detections.is_empty() {
                 writeln!(stdout, "  (none)")?;
             } else {
@@ -323,18 +323,9 @@ pub(super) fn print_binary_info(
                 if let Some(ref r) = rep.resources {
                     writeln!(
                         stdout,
-                        "  identity.resources: die_pe_json={} patterns={} win_api_txt={} fid_bf_count={:?}",
-                        r.die_pe_json_present,
+                        "  identity.resources: patterns={} win_api_txt={}",
                         r.pattern_json_count.unwrap_or(0),
-                        r.win_typeinfo_present,
-                        r.fid_bf_count
-                    )?;
-                }
-                if let Some(ref dc) = rep.die_compat {
-                    writeln!(
-                        stdout,
-                        "  identity.die_compat: rules {}/{} supported, sigs matched {}",
-                        dc.rules_supported, dc.rules_seen, dc.signatures_matched
+                        r.win_typeinfo_present
                     )?;
                 }
                 if let Some(ref wc) = rep.winapi_catalog {

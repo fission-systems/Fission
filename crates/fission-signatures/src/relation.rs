@@ -1,7 +1,6 @@
 //! Call Graph Relation Validator
 //!
-//! Validates FID matches by checking call graph relationships,
-//! similar to Ghidra's FidProgramSeeker relation matching.
+//! Validates signature matches by checking call graph relationships.
 
 use crate::signature::FunctionSignature;
 
@@ -35,7 +34,7 @@ pub trait CallGraphView {
 
 /// Validate a signature match against the call graph
 ///
-/// This implements Ghidra FID-style relation matching:
+/// Relation matching:
 /// 1. If signature has expected_callees, check if function calls any of them
 /// 2. If signature has expected_callers, check if any expected caller calls this function
 /// 3. If force_relation is set and no callees found, reject the match

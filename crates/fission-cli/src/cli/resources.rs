@@ -42,8 +42,8 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         for p in &snap.signature_paths {
             let state = if p.exists { "exists" } else { "MISSING" };
             println!(
-                "  {} ({}, {} FID databases, {} FLIRT signature files)",
-                p.path, state, p.fid_databases, p.flirt_signatures
+                "  {} ({}, {} FLIRT signature files)",
+                p.path, state, p.flirt_signatures
             );
         }
     }
@@ -66,7 +66,6 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         "  win32_typeinfo: {:?} (present={})",
         res.win32_typeinfo_dir, res.win32_typeinfo_present
     );
-    println!("  fid_dir: {:?} (present={})", res.fid_dir, res.fid_present);
     println!(
         "  functions_dir: {:?} (present={})",
         res.functions_dir, res.functions_present
@@ -76,20 +75,8 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         res.types_dir, res.types_present
     );
     println!(
-        "  fidb_java_dir: {:?} (present={})",
-        res.fidb_java_dir, res.fidb_java_present
-    );
-    println!(
-        "  die_dir: {:?} (die_corpus_present={})",
-        res.die_dir, res.die_corpus_present
-    );
-    println!(
         "  patterns_dir: {:?} (present={})",
         res.patterns_dir, res.patterns_present
-    );
-    println!(
-        "  die_pe_signatures_json: {:?} (present={})",
-        res.die_pe_signatures_json, res.die_pe_json_present
     );
     println!(
         "  win_api_pipe_text: {:?} (present={})",
@@ -211,7 +198,6 @@ mod tests {
                 "embedded:licenses/phnt/LICENSE",
                 "embedded:licenses/retdec/LICENSE",
                 "embedded:licenses/win32metadata/LICENSE",
-                "embedded:signatures/die/detect-it-easy/LICENSE",
             ]
         );
         // Every text is the checked-in file, byte for byte.

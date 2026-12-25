@@ -7,9 +7,11 @@
   ],
   "shape": {
     "object": {
-      "functions_considered": "number",
-      "functions_matched": "number",
-      "matches": {
+      "functiondb_considered": "number",
+      "functiondb_databases": "number",
+      "functiondb_functions": "number",
+      "functiondb_matched": "number",
+      "functiondb_matches": {
         "array": "empty"
       }
     }

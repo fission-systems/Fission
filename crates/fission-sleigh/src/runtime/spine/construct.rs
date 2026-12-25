@@ -181,9 +181,8 @@ pub struct RuntimeConstructState {
     /// `(absolute_offset, pattern)`: the wrapper's own `ctx.cursor` at match
     /// time, paired with its `match_trace.matched_leaf_pattern`. Populated
     /// only by the "replaces current" path -- everything else's pattern
-    /// info lives in `match_trace` directly. Consumed by
-    /// `instruction_pattern_mask` (FID hashing) to recover pattern bits that
-    /// would otherwise be silently lost when a wrapper is replaced.
+    /// info lives in `match_trace` directly. Consumed by `constructor_trace`,
+    /// which would otherwise not name a wrapper that was replaced.
     pub replaced_wrapper_patterns: Vec<(usize, std::sync::Arc<CompiledDisjointPattern>)>,
 }
 

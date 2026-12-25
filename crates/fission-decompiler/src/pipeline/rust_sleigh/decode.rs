@@ -320,9 +320,9 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
     // call entirely; everything downstream reads the same `DecodedPcodeFunction`
     // shape either way.
     // A cached decode is reused only when there is nothing left to resolve in
-    // it. The cache is filled by the FID sweep, which decodes under the same
-    // contract and therefore stops at the same computed jumps -- so taking it
-    // unconditionally handed the decompiler a function that had already given
+    // it. The fact store fills the cache under the same contract, so its
+    // decodes stop at the same computed jumps -- taking one unconditionally
+    // handed the decompiler a function that had already given
     // up on every `switch`, and the fixed point below never got to run.
     // Kept even when the bypass below rejects it: bypassing means "there is
     // something left to resolve here", not "this decode is unusable". If the
@@ -347,7 +347,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
             cached.function.clone(),
             DecodeDiag {
                 attempts: 0,
-                stop_reason: "success_cached_fid_decode".into(),
+                stop_reason: "success_cached_decode".into(),
                 template_source_counts,
                 single_pass_instructions: None,
                 lift_stop: Some(cached.stop_reason),
@@ -931,7 +931,7 @@ mod tests {
     /// language's real table, not an empty one.
     #[test]
     fn language_userops_name_the_supervisor_call_and_the_lock_prefix() {
-        let binary = arm_switch_fixture("fid_program_stripped.elf");
+        let binary = arm_switch_fixture("static_program_stripped.elf");
         let userops = language_userops(&binary);
         let names: std::collections::BTreeSet<&str> =
             userops.values().map(String::as_str).collect();

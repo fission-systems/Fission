@@ -45,12 +45,12 @@ jobs:
           tool: nextest
       - name: Linux live debugger
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked --no-tests=fail -p fission-dynamic --features interactive_runtime --test compatibility
+        run: cargo nextest run --locked --no-tests=fail -p fission-debug-native --test compatibility
       - name: Windows live debugger
         if: runner.os == 'Windows'
         # Not the default PowerShell: it goes on past a failing native
         # command, and the step took the last command's status, so a failing
-        # fission-dynamic run was hidden by a passing CLI run after it.
+        # fission-debug-native run was hidden by a passing CLI run after it.
         #
         # `compatibility::windows_live` builds its targets for x86-64 and for
         # x86 (run under WOW64): the 1.0 promise covers both, and a missing
@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
-          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(compatibility)'
+          cargo nextest run --locked --no-tests=fail -p fission-debug-native --features windows_native_debugger -E 'test(windows_native_backend_) | binary(compatibility)'
           cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'
@@ -284,7 +284,7 @@ jobs:
       - uses: ./.github/actions/setup-utils
       - name: Download the CLI this run built
         if: env.SHARED_CLI == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.cli_artifact }}
           path: ${{ runner.temp }}/cli
@@ -348,7 +348,7 @@ jobs:
           echo "::error::the verify suite needs cli_artifact (ci.yml release-cli)"
           exit 1
       - name: Download the CLI this run built
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.cli_artifact }}
           path: ${{ runner.temp }}/cli

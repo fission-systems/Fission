@@ -4,14 +4,11 @@
 #   package.sh binary <target> <path/to/fission_cli[.exe]> <out_dir>
 #
 # fission_cli carries every resource its default pipeline reads (SLEIGH spec
-# source, Ghidra data, patterns, typeinfo, ordinals, DIE; ADR 0022), so the
+# source, Ghidra data, patterns, typeinfo, ordinals; ADR 0022), so the
 # archive is the binary and its paperwork:
 #
 #   fission-<target>/
 #     bin/fission_cli[.exe]
-#     bin/fission-install-resources[.ps1]   installs the resources resources.lock pins
-#                                            (optional ones, such as fid, only when named)
-#     resources.lock                         pins the archives the installer fetches
 #     LICENSE NOTICE README.md THIRD_PARTY.md
 #
 # `fission_cli resources notices` prints the licences and notices of the
@@ -51,7 +48,7 @@ write_checksum() {
 package_binary() {
   local target=$1 binary=$2 out=$3
   [ -f "$binary" ] || die "binary not found: $binary"
-  [ -f resources.lock ] || die "run from the repository root (no resources.lock here)"
+  [ -f THIRD_PARTY.md ] || die "run from the repository root (no THIRD_PARTY.md here)"
   mkdir -p "$out"
   out=$(cd "$out" && pwd)
 
@@ -63,14 +60,6 @@ package_binary() {
   cp "$binary" "$root/bin/"
   chmod +x "$root/bin/$(basename "$binary")"
   cp LICENSE NOTICE README.md THIRD_PARTY.md "$root/"
-  # FID is not compiled in (ADR 0022): the optional installer fetches the
-  # archive resources.lock pins. It finds the lock at ../resources.lock.
-  cp resources.lock "$root/resources.lock"
-  case "$target" in
-    *windows*) cp scripts/install-resources.ps1 "$root/bin/fission-install-resources.ps1" ;;
-    *) cp scripts/install-resources.sh "$root/bin/fission-install-resources"
-       chmod +x "$root/bin/fission-install-resources" ;;
-  esac
 
   local archive
   case "$target" in

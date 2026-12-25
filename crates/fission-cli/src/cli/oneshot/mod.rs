@@ -16,7 +16,6 @@ mod debug_session;
 mod disasm;
 pub mod embed;
 mod evidence;
-mod fid;
 mod function_select;
 mod functions;
 mod fuzz;
@@ -80,10 +79,9 @@ use script::execute_script;
 use std::fs;
 use std::io;
 
-/// Print a one-time stderr warning when the DIE detection engine
-/// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
-/// `fission-resources`) finds a Packer/Protector/SFX on this binary at Medium+
-/// confidence.
+/// Print a one-time stderr warning when the detectors (`fission_loader::detect`,
+/// which includes the loader's packing analysis) find a Packer/Protector/SFX on
+/// this binary at Medium+ confidence.
 ///
 /// This data was already being computed for every binary load (`fission_cli
 /// info --detections` has always been able to show it), but nothing
@@ -282,7 +280,6 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
-        ParsedInvocation::Fid(args) => fid::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),

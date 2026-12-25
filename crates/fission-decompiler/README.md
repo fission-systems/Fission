@@ -22,7 +22,6 @@ import IR types through `fission_decompiler::`. Its own modules:
 | `facts` | type-context assembly from `fission-static` facts, the `SingleFlightCache` that shares callee summaries between threads, name-keyed call parameter rules |
 | `rendering` | NIR pseudocode generation and structuring recovery |
 | `context` | `DecompContext`: one function's context over an immutable program snapshot |
-| `fid` | Function ID: `FidIdentifier` matches decoded function bytes against FID databases; `fid::build::FidDatabaseBuilder` writes a database from object files and archives |
 | `similarity` | fuzzy function similarity: feature extraction, `SimilarityCorpus`, `SimilarityIndex` |
 | `disasm` | whole-function raw disassembly (`disassemble_function`) |
 | `vm` | experimental VM handler semantic extraction and CFG-bytecode devirtualization slice (no CLI surface yet) |
@@ -38,9 +37,10 @@ Used by `fission-cli`, `fission-dir` and `fission-analysis-kernel`.
 `fixtures/` holds the crate's own inputs, each with the source and the script
 that rebuilds it:
 
-- `fid_library.a` and `fid_program_stripped.elf` (from `fid_library.c` and
-  `fid_program.c`, `build_fid_fixtures.sh`): the FID build tests in
-  `src/fid/build.rs`.
+- `static_program_stripped.elf` (from `static_program.c` and
+  `static_program_lib.c`, `build_static_program_fixture.sh`): a static x86-64
+  program with no symbols, used by the userop test in
+  `src/pipeline/rust_sleigh/decode.rs` and by `fission-cli` tests.
 - `hoisted_switch_{x86_64,aarch64}.elf` and `refuted_switch_x86_64.elf`
   (from `hoisted_switch.c` and `refuted_switch.s`,
   `build_hoisted_switch_fixtures.sh`), and the big-endian ARM objects
@@ -50,9 +50,9 @@ that rebuilds it:
   `src/disasm.rs`.
 
 Other readers: `fission-cli`'s `contract_data_schemas_cli`,
-`signature_path_cli` and `verify_assurance_cli` tests,
-`scripts/ci/check_contract_schemas.py` (the FID pair), and
-`scripts/quality/c_type_quality.py` (`hoisted_switch_x86_64.elf`). Some unit
+`identify_flirt_cli`, `signature_path_cli` and `verify_assurance_cli` tests
+(`static_program_stripped.elf`) and `scripts/quality/c_type_quality.py`
+(`hoisted_switch_x86_64.elf`). Some unit
 tests here read fixtures that `fission-loader`, `fission-emulator` and
 `fission-static` own.
 
@@ -71,9 +71,6 @@ cargo bench --profile quick-release -p fission-decompiler --bench decompiler_ben
 - `benches/decompiler_bench.rs` measures similarity features and search, the
   failure taxonomy and routing helpers, prebuilt p-code selection and the
   single-flight cache on synthetic inputs, with a counting allocator.
-- `examples/fid_funnel.rs` and `examples/fid_precision.rs` measure FID on a
-  binary given on the command line; `examples/fid_static_fixture/` builds a
-  static test program for them.
 - `fuzz/` is a cargo-fuzz workspace (`fuzz_decompile_raw`), run on a schedule
   by `.github/workflows/fuzz.yml`.
 

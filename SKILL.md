@@ -13,7 +13,7 @@ Use this skill when improving Fission's Rust-native decompiler pipeline. The goa
 2. Fix type/data abstraction: pointers, arrays, structs, fields, calling convention, parameters, locals.
 3. Improve hard control-flow recovery: if/else, switch, loops, break/continue, irreducible cases.
 4. Preserve SLEIGH/p-code lift correctness; do not add manual SLEIGH mappings or legacy fallback debt.
-5. Improve name/FID recovery only after the semantic owner is clear.
+5. Improve name recovery only after the semantic owner is clear.
 6. Expand architecture/file-format breadth after x86/x86-64 quality is stable.
 
 ## Architecture Contract

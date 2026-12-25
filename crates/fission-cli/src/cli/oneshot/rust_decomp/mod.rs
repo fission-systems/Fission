@@ -941,7 +941,7 @@ fn run_with_functions(
         }
     } else {
         // Built once per binary and shared across every function: FactStore
-        // construction runs FID signature matching against every function in
+        // construction runs signature matching against every function in
         // the binary, so rebuilding it per function (as `decompile_with_rust_
         // sleigh`'s convenience wrapper does) turned a `--all` batch of N
         // functions into N redundant whole-binary analyses.

@@ -57,10 +57,7 @@ pub mod pointer_sweep;
 #[cfg(test)]
 pub(in crate::analysis) mod shared_sweep_tests;
 
-pub(super) use code::{
-    IndexedCodeScan, visit_code_flow_xrefs, visit_code_flow_xrefs_indexing,
-    visit_code_flow_xrefs_reusing,
-};
+pub(super) use code::{visit_code_flow_xrefs, visit_code_flow_xrefs_reusing};
 
 use code::{CodeScanCoverage, IndexScope, scan_executable_code_reusing};
 
@@ -105,35 +102,6 @@ impl XrefDatabase {
     /// Build xref database from disassembled executable sections (same criterion as loader).
     pub fn build_from_binary(binary: &fission_loader::loader::LoadedBinary) -> Self {
         Self::build_from_binary_with_coverage(binary).0
-    }
-
-    /// [`Self::build_from_binary`], taking the executable-section sweep from
-    /// `scan` when it was made over `binary` as it is now. The index is the
-    /// same; without such a scan the sections are swept here.
-    pub(in crate::analysis) fn build_from_binary_or_scan(
-        binary: &fission_loader::loader::LoadedBinary,
-        scan: Option<IndexedCodeScan>,
-    ) -> Self {
-        match scan.filter(|scan| scan.is_of(binary)) {
-            Some(scan) => {
-                Self::from_indexed_scan(binary, scan, Self::disassembly_coverage(binary)).0
-            }
-            None => Self::build_from_binary(binary),
-        }
-    }
-
-    /// The index of a sweep already made: its xrefs, added in sweep order as
-    /// the sweeping build adds them, then the pointer slots.
-    fn from_indexed_scan(
-        binary: &fission_loader::loader::LoadedBinary,
-        scan: IndexedCodeScan,
-        coverage: XrefLayerCoverage,
-    ) -> (Self, XrefLayerCoverage) {
-        let mut db = Self::new();
-        for xref in scan.xrefs {
-            db.add_xref(xref);
-        }
-        db.finish_disassembly_layer(binary, scan.coverage, coverage)
     }
 
     /// The coverage record of a disassembly-layer build over `binary`, before
@@ -210,8 +178,7 @@ impl XrefDatabase {
         db.finish_disassembly_layer(binary, scanned, coverage)
     }
 
-    /// What follows the executable-section sweep, however its xrefs got here:
-    /// its coverage is recorded and the pointer slots of the data sections are
+    /// What follows the executable-section sweep: its coverage is recorded and the pointer slots of the data sections are
     /// added.
     fn finish_disassembly_layer(
         mut self,

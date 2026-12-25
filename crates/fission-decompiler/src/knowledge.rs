@@ -176,7 +176,6 @@ fn append_prototype_records(
     if !matches!(
         name_fact.provenance,
         FactProvenance::StrongFunctionDb
-            | FactProvenance::StrongFid
             | FactProvenance::BinarySymbol
             | FactProvenance::ImportExport
             | FactProvenance::PdbMetadata

@@ -7,7 +7,7 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0001](0001-cli-first-external-surface.md) | CLI-first external surface |
 | [0002](0002-fission-pcode-canonical-semantics.md) | `fission-pcode` owns canonical semantics |
 | [0003](0003-fail-closed-loader-policy.md) | Fail-closed loader policy |
-| [0004](0004-die-as-detector-resource.md) | DIE as detector resource, not semantic oracle |
+| [0004](0004-die-as-detector-resource.md) | DIE as detector resource, not semantic oracle (superseded: DIE removed) |
 | [0005](0005-ghidra-reference-boundary.md) | Ghidra reference boundary / shipped semantics |
 | [0006](0006-decompiler-quality-change-gate.md) | Decompiler quality change gate |
 | [0007](0007-ai-overfit-and-validation-firewall.md) | AI overfit and validation firewall |
@@ -43,5 +43,7 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0037](0037-experimental-llvm-ir-output.md) | Experimental textual LLVM IR output target: syntax-only view of the final HIR tree, no libLLVM link, `llvm-as`/`opt -passes=verify` only as external oracles (Accepted 2026-12-21; experimental) |
 | [0038](0038-one-structurer-architecture.md) | One structurer: FCS as View, Partition, Plan, Emit, Check; every block placed once and every CFG edge realized once; regions instead of one flat plan; several search strategies over one certificate grammar and checker; no decline; roadmap P0-P7 and the conditions for removing the existing drivers (Accepted 2026-12-22; the structurer is behind `FISSION_FCS`) |
 | [0039](0039-persistent-analysis-cache.md) | Derived analysis results (discovery, no-return set, control-flow facts, `decomp` rows, `xrefs`/`callgraph` output) are kept between runs under a key covering the tool, its environment, the whole loaded program and the question; what a key cannot see turns the cache off, a measurement never reads it, the CLI host enables it, failure is a miss (Proposed 2026-12-21; default-on and a `--no-cache` flag are open for the owner) |
+| [0040](0040-remove-function-id.md) | Function ID (Ghidra-style FID) is removed: the knowledge base identifies by bytes with trust and ambiguity handling, and FID's higher rank let it override a correct name; `identify` and `resources status` output changes, and without an FKB image no library identification is bundled (Accepted 2026-12-24) |
+| [0041](0041-native-debugger-provider.md) | The Linux, macOS and Windows live debuggers and rr leave `fission-dynamic` for `fission-debug-native` and run as a `debug/1` provider, started from the same `fission_cli` executable; the `debug` contract is unchanged; supersedes ADR 0025 section 5 for those backends (Accepted, 2026-12-25) |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.

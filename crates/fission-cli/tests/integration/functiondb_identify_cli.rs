@@ -32,10 +32,10 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// `ground_truth_fixture.elf` has `sum_bytes` at 0x201470 (size 34), with
-/// `.text` mapped at 0x201470 from file offset 0x470.
-#[test]
-fn identify_consumes_a_functiondb_fpk_from_the_resource_root() {
+/// A resource root whose one FunctionDB table names `sum_bytes` of
+/// `ground_truth_fixture.elf`: at 0x201470 (size 34), with `.text` mapped at
+/// 0x201470 from file offset 0x470.
+pub(crate) fn resource_root_with_sum_bytes() -> fission_util::tempdir::TempDir {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-dir/fixtures/ground_truth_fixture.elf");
     let image = std::fs::read(&fixture).expect("read fixture");
@@ -82,6 +82,14 @@ fn identify_consumes_a_functiondb_fpk_from_the_resource_root() {
         .join("databases/functions/test/1/linux-x86_64-gcc-13.3.0/O2");
     std::fs::create_dir_all(&dir).expect("create FunctionDB dir");
     std::fs::write(dir.join("functions.fpk"), pack).expect("write FunctionDB FPK");
+    root
+}
+
+#[test]
+fn identify_consumes_a_functiondb_fpk_from_the_resource_root() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf");
+    let root = resource_root_with_sum_bytes();
     let root_arg = root.path().to_string_lossy().into_owned();
     let fixture_arg = fixture.to_string_lossy().into_owned();
 

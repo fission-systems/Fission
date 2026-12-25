@@ -156,18 +156,10 @@
           "description": "Resolved resource locations; `embedded:<path>` names data compiled into the binary, and null means not resolved.",
           "type": "object",
           "required": [
-            "die_corpus_present",
-            "die_dir",
-            "die_pe_json_present",
-            "die_pe_signatures_json",
-            "fid_dir",
-            "fid_present",
             "functions_dir",
             "functions_present",
             "types_dir",
             "types_present",
-            "fidb_java_dir",
-            "fidb_java_present",
             "generic_clib_64_pipe_text",
             "generic_clib_64_pipe_text_present",
             "generic_clib_pipe_text",
@@ -184,33 +176,6 @@
             "workspace_root"
           ],
           "properties": {
-            "die_corpus_present": {
-              "type": "boolean"
-            },
-            "die_dir": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "die_pe_json_present": {
-              "type": "boolean"
-            },
-            "die_pe_signatures_json": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "fid_dir": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "fid_present": {
-              "type": "boolean"
-            },
             "functions_dir": {
               "type": [
                 "string",
@@ -227,15 +192,6 @@
               ]
             },
             "types_present": {
-              "type": "boolean"
-            },
-            "fidb_java_dir": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "fidb_java_present": {
               "type": "boolean"
             },
             "generic_clib_64_pipe_text": {
@@ -313,16 +269,12 @@
             "type": "object",
             "required": [
               "exists",
-              "fid_databases",
               "flirt_signatures",
               "path"
             ],
             "properties": {
               "exists": {
                 "type": "boolean"
-              },
-              "fid_databases": {
-                "type": "integer"
               },
               "flirt_signatures": {
                 "type": "integer",

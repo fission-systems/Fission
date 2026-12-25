@@ -201,58 +201,11 @@ impl RuntimeSleighFrontend {
             memory_context,
             initial_context_override,
             None,
-            false,
-            None,
-        )
-    }
-
-    pub fn lift_raw_pcode_function_capturing_seed(
-        &self,
-        bytes: &[u8],
-        entry_address: u64,
-        contract: DecodeContract,
-        memory_context: &DecodeMemoryContext,
-        initial_context_override: Option<PackedContextOverride>,
-    ) -> Result<(DecodedPcodeFunction, RawDecodeSeed)> {
-        let mut seed = RawDecodeSeed::new(self, bytes, entry_address);
-        let decoded = self.lift_raw_pcode_function_impl(
-            bytes,
-            entry_address,
-            contract,
-            memory_context,
-            initial_context_override,
-            Some(&mut seed),
-            true,
-            None,
-        )?;
-        Ok((decoded, seed))
-    }
-
-    pub fn lift_raw_pcode_function_with_seed(
-        &self,
-        bytes: &[u8],
-        entry_address: u64,
-        contract: DecodeContract,
-        memory_context: &DecodeMemoryContext,
-        initial_context_override: Option<PackedContextOverride>,
-        seed: Option<RawDecodeSeed>,
-    ) -> Result<DecodedPcodeFunction> {
-        let mut seed = seed.filter(|seed| seed.matches(self, bytes, entry_address));
-        self.lift_raw_pcode_function_impl(
-            bytes,
-            entry_address,
-            contract,
-            memory_context,
-            initial_context_override,
-            seed.as_mut(),
-            false,
-            None,
         )
     }
 
     /// Lift as [`Self::lift_raw_pcode_function_with_context_and_memory_context`]
-    /// (capturing a [`RawDecodeSeed`] when `capture_seed`), and also return
-    /// the instructions this lift decoded itself, with the bytes each read,
+    /// and also return the instructions this lift decoded itself, with the bytes each read,
     /// for an [`InstructionReuse`].
     pub fn lift_raw_pcode_function_recording(
         &self,
@@ -261,13 +214,7 @@ impl RuntimeSleighFrontend {
         contract: DecodeContract,
         memory_context: &DecodeMemoryContext,
         initial_context_override: Option<PackedContextOverride>,
-        capture_seed: bool,
-    ) -> Result<(
-        DecodedPcodeFunction,
-        Option<RawDecodeSeed>,
-        InstructionRecords,
-    )> {
-        let mut seed = capture_seed.then(|| RawDecodeSeed::new(self, bytes, entry_address));
+    ) -> Result<(DecodedPcodeFunction, InstructionRecords)> {
         let mut records = InstructionRecords::default();
         let decoded = self.lift_raw_pcode_function_impl(
             bytes,
@@ -275,11 +222,9 @@ impl RuntimeSleighFrontend {
             contract,
             memory_context,
             initial_context_override,
-            seed.as_mut(),
-            capture_seed,
             Some(&mut records),
         )?;
-        Ok((decoded, seed, records))
+        Ok((decoded, records))
     }
 
     fn lift_raw_pcode_function_impl(
@@ -289,8 +234,6 @@ impl RuntimeSleighFrontend {
         contract: DecodeContract,
         memory_context: &DecodeMemoryContext,
         initial_context_override: Option<PackedContextOverride>,
-        mut seed: Option<&mut RawDecodeSeed>,
-        capture: bool,
         mut records: Option<&mut InstructionRecords>,
     ) -> Result<DecodedPcodeFunction> {
         if bytes.is_empty() {
@@ -360,45 +303,26 @@ impl RuntimeSleighFrontend {
             let remaining = &bytes[offset..];
 
             decoded_contexts.insert(current, current_override_val);
-            let reused = if capture {
-                None
-            } else {
-                seed.as_mut()
-                    .and_then(|s| s.take(current, context_override))
-            };
-            let raw = match reused {
-                Some(raw) => raw,
-                None => {
-                    let reads = spine::compiled_table::LiftReads::default();
-                    let raw = self
-                        .decode_instruction_and_lift_reading_in_window(
-                            remaining,
-                            current,
-                            bytes,
-                            entry_address,
-                            context_override,
-                            records.is_some().then_some(&reads),
-                            Some(&decoded_contexts),
-                        )
-                        .map_err(|err| anyhow!("decode failed at 0x{:x}: {:#}", current, err))?;
-                    if let Some(records) = records.as_deref_mut() {
-                        if let Some(prefix) =
-                            reads.reproducible_prefix(raw.0.length, remaining.len())
-                        {
-                            records.push(
-                                current,
-                                context_override,
-                                &remaining[..prefix],
-                                raw.0.clone(),
-                            );
-                        }
-                    }
-                    raw
-                }
-            };
-            if capture {
-                if let Some(seed) = seed.as_mut() {
-                    seed.record(current, context_override, &raw);
+            let reads = spine::compiled_table::LiftReads::default();
+            let raw = self
+                .decode_instruction_and_lift_reading_in_window(
+                    remaining,
+                    current,
+                    bytes,
+                    entry_address,
+                    context_override,
+                    records.is_some().then_some(&reads),
+                    Some(&decoded_contexts),
+                )
+                .map_err(|err| anyhow!("decode failed at 0x{:x}: {:#}", current, err))?;
+            if let Some(records) = records.as_deref_mut() {
+                if let Some(prefix) = reads.reproducible_prefix(raw.0.length, remaining.len()) {
+                    records.push(
+                        current,
+                        context_override,
+                        &remaining[..prefix],
+                        raw.0.clone(),
+                    );
                 }
             }
             let (instruction, mut ins_ops, decoded_len, details) = raw;
@@ -758,4 +682,4 @@ mod dispatch_cfg_tests;
 mod dispatch_tests;
 
 #[cfg(test)]
-mod raw_seed_lift_tests;
+mod label_branch_tests;

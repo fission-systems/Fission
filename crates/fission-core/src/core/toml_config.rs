@@ -152,9 +152,7 @@ impl Default for TomlUiConfig {
 #[serde(default)]
 pub struct TomlPathsConfig {
     pub workspace_root: String,
-    pub fid_dir: String,
     pub gdt_dir: String,
-    pub die_dir: String,
     pub patterns_dir: String,
 }
 
@@ -285,9 +283,7 @@ impl From<TomlConfig> for Config {
             },
             paths: PathsConfig {
                 workspace_root: toml.paths.workspace_root,
-                fid_dir: toml.paths.fid_dir,
                 gdt_dir: toml.paths.gdt_dir,
-                die_dir: toml.paths.die_dir,
                 patterns_dir: toml.paths.patterns_dir,
             },
         }
@@ -334,9 +330,7 @@ num_workers = 0
 
 [paths]
 workspace_root = "/tmp/ws"
-fid_dir = "/tmp/fid"
 gdt_dir = "/tmp/gdt"
-die_dir = "/tmp/die"
 patterns_dir = "/tmp/patterns"
 "#;
         let toml_cfg: TomlConfig = crate::core::toml_lite::from_str(toml_str).expect("parse toml");
@@ -349,9 +343,7 @@ patterns_dir = "/tmp/patterns"
             cfg.paths,
             PathsConfig {
                 workspace_root: "/tmp/ws".to_string(),
-                fid_dir: "/tmp/fid".to_string(),
                 gdt_dir: "/tmp/gdt".to_string(),
-                die_dir: "/tmp/die".to_string(),
                 patterns_dir: "/tmp/patterns".to_string(),
             }
         );

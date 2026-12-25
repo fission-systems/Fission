@@ -170,14 +170,15 @@ jobs:
           shared-key: fission-bisect
       - name: Build the measured commit
         run: cargo build --locked --release -p fission-cli --manifest-path measured/Cargo.toml
-      # Since 45d8e543e the FID packs are not in utils/ but installed from
-      # fission-data as resources.lock pins them (ADR 0022). Without this a
-      # commit after it ran with no FID at all while an older good commit ran
-      # with its in-tree packs, so a speed probe across that commit compared
-      # FID against no FID (#1780). The packs go to the per-user bundle, which
-      # the CLI falls back to when its --resource-root has no fid/ (added with
-      # the installer in 79c9470f9, before the move); a good commit from before
-      # the move still uses its own in-tree packs.
+      # Commits from before ADR 0040 use FID. Since 45d8e543e their packs are
+      # not in utils/ but installed from fission-data as their resources.lock
+      # pins them (ADR 0022). Without this such a commit ran with no FID at all
+      # while an older good commit ran with its in-tree packs, so a speed probe
+      # across that commit compared FID against no FID (#1780). The packs go to
+      # the per-user bundle, which the CLI falls back to when its
+      # --resource-root has no fid/ (added with the installer in 79c9470f9,
+      # before the move); a commit from before the move still uses its own
+      # in-tree packs. Commits after ADR 0040 have no installer and no FID.
       - name: Install the measured commit's FID databases
         run: |
           set -euo pipefail
@@ -186,14 +187,14 @@ jobs:
             # accept a name too.
             sh measured/scripts/install-resources.sh fid
           else
-            echo "measured commit predates resources.lock: FID comes from its utils/"
+            echo "measured commit has no installer: it either uses its own utils/ or has no FID"
           fi
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.probe == 'output'
         with:
           name: bisect-scorer
           path: scorer
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.probe == 'speed'
         with:
           name: bisect-good-cli
@@ -245,7 +246,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bisect-probe-*
           path: probes

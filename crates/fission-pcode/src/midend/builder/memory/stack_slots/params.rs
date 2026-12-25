@@ -128,8 +128,8 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Reverse def-use over `scalar_ssa`, built on first use. The scalar SSA
-    /// is fixed for the builder's lifetime, so a fork made after that reads
-    /// the same index.
+    /// is fixed for the builder's lifetime, so the builder and its forks share
+    /// one index, whichever of them asks first.
     pub(in crate::midend::builder) fn ssa_use_index(
         &self,
     ) -> &std::rc::Rc<param_width_evidence::SsaUseIndex> {

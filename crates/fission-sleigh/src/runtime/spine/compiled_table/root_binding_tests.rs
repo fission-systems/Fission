@@ -532,3 +532,54 @@ fn what_runs_unobserved_is_no_part_of_the_capture_around_it() {
         (false, 5)
     );
 }
+
+#[test]
+fn a_binding_too_large_to_keep_has_no_retained_payload() {
+    let compiled = frontend();
+    let base = super::super::decode_instruction_raw_state(&compiled, &[0x57], 0x1000).unwrap();
+    assert!(retained_payload(&base).is_some());
+
+    let mut huge = base.clone();
+    huge.construct_nodes.reserve(ENTRY_LIMIT);
+    assert!(retained_payload(&huge).is_none());
+
+    let mut huge = base.clone();
+    let handle = huge.handles.first_mut().unwrap();
+    handle.debug_value = Some(BoundOperand::NamedVarnode {
+        name: "x".repeat(ENTRY_LIMIT + 1).into(),
+        display_index: None,
+        size: 0,
+    });
+    assert!(retained_payload(&huge).is_none());
+
+    // A space name is the frontend's own, shared by every handle in that
+    // space, so however long it is, a kept binding does not own it.
+    let mut shared = base;
+    let handle = shared.handles.first_mut().unwrap();
+    handle.fixed.space.as_mut().unwrap().name = "x".repeat(ENTRY_LIMIT + 1).into();
+    assert!(retained_payload(&shared).is_some());
+}
+
+#[test]
+fn a_witness_merges_discarded_nested_paths_and_unwinds() {
+    let (_, witness) = binding_address_use::capture(|| {
+        binding_address_use::checked_offset(7);
+        let _ = binding_address_use::capture(|| {
+            binding_address_use::read_pc();
+            binding_address_use::checked_offset(19);
+            Err::<(), _>("discarded")
+        });
+        let _ = std::panic::catch_unwind(|| {
+            let _ = binding_address_use::capture(|| {
+                binding_address_use::checked_offset(23);
+                panic!("discarded branch")
+            });
+        });
+        Ok::<_, ()>(())
+    });
+    assert!(witness.pc_value_read);
+    assert_eq!(witness.max_checked_offset, 23);
+    let (_, empty) = binding_address_use::capture(|| ());
+    assert!(!empty.pc_value_read);
+    assert_eq!(empty.max_checked_offset, 0);
+}

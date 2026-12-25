@@ -160,8 +160,9 @@ bans, licenses and sources on Rust or security metadata changes. Every push to
 main runs workspace fmt and clippy.
 
 `Lint (Windows)` runs the same clippy line on `windows-latest` for the packages
-with `#[cfg(windows)]` sources (`fission-dynamic`, `fission-cli`, `fission-util`,
-`fission-core`, `fission-decompiler`) whenever the lint lane runs: the Linux job
+with `#[cfg(windows)]` sources (`fission-debug-native`, `fission-cli`,
+`fission-util`, `fission-core`, `fission-decompiler`; also `fission-dynamic`,
+whose non-Unix branches only a Windows build compiles) whenever the lint lane runs: the Linux job
 does not compile that code, so a missing `// SAFETY:` comment or a warning in the
 Win32 debugger was invisible to it. Add a package here when it gains a
 `cfg(windows)` source file.
@@ -739,22 +740,15 @@ repository settings.
 ## Resource bundle (`utils/`) assets
 
 Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. `utils/` is not tracked (ADR 0032): a checkout's copy holds only the gitignored packer inputs (`utils/source/`), and the manifest is [`RESOURCES.md`](RESOURCES.md).
-It **is** checked into git as of 2026-08-19. Only `utils/source/` (the inputs the
-packed artifacts are built from) stays ignored. Packing the databases into `.fpk`
-brought the tree down to a size git can carry, which removed the `assets-v*` bundle
-and the class of failure it caused: `assets-v3` shipped 1,048 of 3,468 files while
-its inventory claimed all 3,468, and CI ran against that truncated tree for four days
-without anyone being able to see it.
 
 | Asset | How it is published | Who uses it |
 |-------|---------------------|-------------|
-| **Compiled into `fission_cli`** | `crates/fission-resources/data/` (Ghidra data, patterns, typeinfo, ordinals, DIE) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022) | Every channel; no `share/fission`, no separate resource bundle |
-| **The `utils/` tree itself** | Committed; changed like any other source | CI — [`.github/actions/setup-utils`](https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils) verifies the checkout rather than downloading anything |
+| **Compiled into `fission_cli`** | `crates/fission-resources/data/` (Ghidra data, patterns, typeinfo, ordinals) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022) | Every channel; no `share/fission`, no separate resource bundle |
 
 Rules:
 
 1. Every candidate archive must run alone: `cd.yml` copies its binary into an empty directory with a fresh HOME and requires the same `decomp` output as a run from the checkout, and that a copy with one embedded file removed is refused ([`smoke_single_binary.sh`](https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_single_binary.sh); `ci.yml` runs it on resource changes). The SLEIGH spec source is compiled into the binary from `crates/fission-sleigh/specs` (ADR 0022), whose build fails with fewer than 100 `.slaspec`.
-2. `utils/` reaches consumers only through the clone; what a release needs is compiled in from the same tagged checkout.
+2. What a release needs is compiled in from the same tagged checkout.
 3. Regenerate packed artifacts (`.fpk`) with the scripts in [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) and commit them; there is no separate publish step for CI to pick them up.
 4. A release binary embeds its tag and commit, and with no bundle resolved reports the resource manifest state `embedded`. The package smokes and the publish job refuse a release whose tag and binary identity (`resources status --json`) disagree or that resolves a bundle, and the tag must equal the CLI's Cargo version before anything builds ([`check_identity.py`](https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py)).
 5. Every archive is smoke-tested the way a user runs it -- unpacked outside the checkout and invoked from an unrelated directory -- by [`scripts/release/smoke_package.sh`](https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_package.sh). The v0.2.x archives put `utils/` beside the binary, a place the binary never looks, and only worked from inside a source tree; v0.3 to v0.7 shipped `share/fission/` beside it, which a copied binary lost.

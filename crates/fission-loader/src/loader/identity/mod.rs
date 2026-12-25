@@ -2,7 +2,6 @@
 //!
 //! Phase 1 attaches a structured [`BinaryIdentityReport`] to [`LoadedBinary`] without changing parse results.
 
-mod die_compat;
 pub(crate) mod entropy;
 mod evidence;
 mod model;
@@ -15,13 +14,13 @@ mod scoring;
 mod signatures_bridge;
 
 pub use model::{
-    BinaryIdentityReport, BinaryIdentitySummary, CodeViewSummary, DieCompatSummary, DieRawMatch,
-    EntropyCoverageStatus, EntropyScanCoverage, EvidenceLocation, IDENTITY_SCHEMA_VERSION,
-    IdentityDetection, IdentityEvidence, IdentityKind, IdentityResourceSummary, IdentityScanLimits,
-    IdentitySource, NegativeIdentityEvidence, OverlayInfo, PackedScoreBreakdown,
-    PackedScoreComponent, PeIdentitySummary, PeRichHeaderSummary, PresentationTruncation,
-    RichRecordSummary, SectionEntropy, SectionScanCompleteness, SectionSkipReason,
-    SuppressedDetection, SuppressedScoreDeduction, WinApiCatalogSummary,
+    BinaryIdentityReport, BinaryIdentitySummary, CodeViewSummary, EntropyCoverageStatus,
+    EntropyScanCoverage, EvidenceLocation, IDENTITY_SCHEMA_VERSION, IdentityDetection,
+    IdentityEvidence, IdentityKind, IdentityResourceSummary, IdentityScanLimits, IdentitySource,
+    NegativeIdentityEvidence, OverlayInfo, PackedScoreBreakdown, PackedScoreComponent,
+    PeIdentitySummary, PeRichHeaderSummary, PresentationTruncation, RichRecordSummary,
+    SectionEntropy, SectionScanCompleteness, SectionSkipReason, SuppressedScoreDeduction,
+    WinApiCatalogSummary,
 };
 
 use fission_core::evidence_policy::EvidencePolicy;
@@ -54,10 +53,6 @@ pub fn analyze(binary: &LoadedBinary, limits: IdentityScanLimits) -> Report {
         binary,
         &mut evidence_collector,
     ));
-
-    let snapshot_before_die = detections.clone();
-
-    let (die_compat, die_raw_matches) = die_compat::die_compat_identity(binary, &limits);
 
     if let Some(ref pdb) = binary.pdb_debug_info {
         let mut ev = Vec::new();
@@ -168,10 +163,6 @@ pub fn analyze(binary: &LoadedBinary, limits: IdentityScanLimits) -> Report {
         policy::refresh_msvc_detection(binary, pdb_present, det);
     }
 
-    let (die_promoted, suppressed_detections) =
-        policy::promote_die_raw_matches(&die_raw_matches, &snapshot_before_die);
-    detections.extend(die_promoted);
-
     let pe_debug_dirs_present = pe_extra
         .as_ref()
         .map(|p| !p.debug_directory_kinds.is_empty())
@@ -220,8 +211,6 @@ pub fn analyze(binary: &LoadedBinary, limits: IdentityScanLimits) -> Report {
     Report {
         schema_version: IDENTITY_SCHEMA_VERSION,
         detections,
-        die_raw_matches,
-        suppressed_detections,
         section_entropy,
         entropy_coverage,
         overlay: overlay_info,
@@ -239,7 +228,6 @@ pub fn analyze(binary: &LoadedBinary, limits: IdentityScanLimits) -> Report {
                 .collect(),
         }),
         resources,
-        die_compat,
         pe: pe_extra,
         winapi_catalog,
         packed_score_breakdown,
@@ -566,12 +554,8 @@ mod tests {
 
         let tmp = fission_util::tempdir::tempdir().expect("tempdir");
         let sig = tmp.path().join("signatures");
-        fs::create_dir_all(sig.join("die").join("detect-it-easy").join("db")).expect("mkdir");
-        fs::write(sig.join("die").join("pe_signatures.json"), b"{}\n").expect("write");
         fs::create_dir_all(sig.join("patterns")).expect("mkdir");
         fs::write(sig.join("patterns").join("a.json"), b"{}\n").expect("write");
-        fs::create_dir_all(sig.join("fid")).expect("mkdir");
-        fs::write(sig.join("fid").join("x.fidbf"), []).expect("write");
         fs::create_dir_all(sig.join("typeinfo").join("win32")).expect("mkdir");
         fs::write(
             sig.join("typeinfo")
@@ -580,84 +564,18 @@ mod tests {
             b"a|void|void\n",
         )
         .expect("write");
-        fs::write(
-            sig.join("die")
-                .join("detect-it-easy")
-                .join("db")
-                .join("z.sg"),
-            b"x",
-        )
-        .expect("sg");
 
         let cfg = fission_core::path_config::PathConfig {
             workspace_root: Some(tmp.path().to_path_buf()),
-            utils_root: sig.parent().map(std::path::Path::to_path_buf),
             signatures_base: Some(sig.clone()),
-            fid_dir: Some(sig.join("fid")),
             functions_dir: None,
             types_dir: None,
-            fidb_java_dir: None,
             gdt_dir: Some(sig.join("typeinfo").join("win32")),
-            die_dir: Some(sig.join("die")),
             patterns_dir: Some(sig.join("patterns")),
         };
         let r = resources::summarize_identity_resources_for(&cfg);
-        assert!(r.die_pe_json_present);
         assert!(r.patterns_present);
         assert_eq!(r.pattern_json_count, Some(1));
         assert!(r.win_typeinfo_present);
-        assert!(r.fid_present);
-        assert_eq!(r.fid_bf_count, Some(1));
-        assert!(r.die_sg_file_count.unwrap_or(0) >= 1);
-    }
-
-    #[test]
-    fn die_compat_indexes_skipped_primitives() {
-        use crate::detector::die_engine::SignatureDatabase;
-        use std::fs;
-
-        let tmp = fission_util::tempdir::tempdir().expect("tempdir");
-        let json = r#"{
-            "format_version": "t",
-            "description": "t",
-            "source": "t",
-            "signatures": [{
-                "name": "Mixed",
-                "type": "compiler",
-                "rules": [
-                    {"type":"section_name","name":".nope"},
-                    {"type":"ep_pattern","pattern":"9090"}
-                ]
-            }]
-        }"#;
-        let path = tmp.path().join("pe_signatures.json");
-        fs::write(&path, json).expect("write");
-        let db = SignatureDatabase::load(&path).expect("load");
-
-        let binary =
-            LoadedBinaryBuilder::new("stub.exe".to_string(), DataBuffer::Heap(vec![0u8; 512]))
-                .format("PE64")
-                .entry_point(0x140001000)
-                .image_base(0x140000000)
-                .is_64bit(true)
-                .add_section(SectionInfo {
-                    name: ".text".to_string(),
-                    virtual_address: 0x140001000,
-                    virtual_size: 256,
-                    file_offset: 0,
-                    file_size: 256,
-                    is_executable: true,
-                    is_readable: true,
-                    is_writable: false,
-                })
-                .build()
-                .expect("build");
-
-        let (sum, _) =
-            die_compat::die_compat_identity_with_db(&binary, &IdentityScanLimits::default(), db);
-        assert_eq!(sum.rules_seen, 2);
-        assert_eq!(sum.rules_supported, 1);
-        assert_eq!(sum.rules_skipped, 1);
-        assert!(sum.unsupported_primitives.contains_key("ep_pattern"));
     }
 }

@@ -15,7 +15,6 @@ mod instruction_reuse;
 mod intrinsics;
 mod lift;
 mod packed_decode;
-mod raw_decode_seed;
 pub use decode::{Resync, ResyncSweep, UndecodedRange};
 pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{
@@ -23,7 +22,6 @@ pub use lift::{
     resolve_indirect_branch_dispatches, resolve_indirect_branch_targets, ResolvedDispatch,
 };
 pub use packed_decode::PackedDecodedPcodeFunction;
-pub use raw_decode_seed::RawDecodeSeed;
 #[cfg(test)]
 mod arm_state_semantics_tests;
 mod registry;

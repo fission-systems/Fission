@@ -12,23 +12,11 @@ categories = ["development-tools::debugging"]
 
 [features]
 default = []
-# The live Win32 debugger is opt-in: the emulator remains the default
-# cross-platform execution backend, while this feature enables OS-specific
-# debugger dependencies and APIs only for callers that request them.
-#
-# The emulator backend runs Windows binaries on every host and is the one
-# under test; this is only for driving a *live* Windows process.
-windows_native_debugger = ["interactive_runtime"]
 # `tokio`, `sysinfo`, `libloading` and `rayon` were in here and no source
 # file in this crate referenced any of them. They came along whenever the
 # feature was on, which -- now that the CLI's `debugger` is a default -- is
 # every build: 300 dependencies became 283 by deleting four lines.
-interactive_runtime = [
-    "dep:tracing",
-    "dep:libc",
-    "dep:windows",
-    "dep:nix",
-]
+interactive_runtime = ["dep:tracing"]
 
 [dependencies]
 fission-emulator = { path = "../fission-emulator" }
@@ -44,33 +32,6 @@ serde_json = "1.0"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 # `app::events` (the runtime EventBus) logs rejected nested publishes.
 tracing = { version = "0.1", optional = true }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-# The debugger has never compiled on Windows: the module list was missing
-# the ones holding `SystemServices`, `SystemInformation` and the WOW64 and
-# `NtQueryInformation*` entry points. Nothing built it, so nothing said so.
-windows = { version = "0.54", features = [
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_Threading",
-    "Win32_System_Memory",
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_ProcessStatus",
-    # `GetFinalPathNameByHandleW`: a module's path from its debug event's
-    # file handle when the event carries no readable name.
-    "Win32_Storage_FileSystem",
-    "Win32_System_Kernel",
-    "Win32_System_SystemServices",
-    "Win32_System_SystemInformation",
-    "Win32_System_WindowsProgramming",
-    "Wdk_System_Threading",
-], optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-libc = { version = "0.2", optional = true }
-
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-nix = { version = "0.28", features = ["ptrace", "process"], optional = true }
 
 [[bench]]
 name = "throughput"

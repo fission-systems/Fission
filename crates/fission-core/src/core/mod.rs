@@ -2,7 +2,7 @@
 //!
 //! Contains fundamental utilities used across the entire codebase:
 //! - config: Centralized configuration management
-//! - path_config: Resource path resolution (FID, GDT, signatures)
+//! - path_config: Resource path resolution (GDT, signatures)
 //! - resources: `ResourceProvider` — single entry for runtime resource paths
 //! - evidence_policy: Central numeric thresholds for identity / packed-score evidence
 //! - constants: Magic bytes, offsets, and other constants
@@ -25,7 +25,6 @@ pub mod models;
 pub mod path_config;
 pub mod prelude;
 pub mod resource_fs;
-pub mod resource_layout;
 pub mod resource_manifest;
 pub mod resource_roots;
 pub mod resources;

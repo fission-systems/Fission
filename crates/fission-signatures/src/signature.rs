@@ -106,7 +106,7 @@ pub struct FunctionSignature {
     /// when the pattern source records it.
     pub library: Option<String>,
 
-    // === Call Graph Relation Matching (Ghidra FID parity) ===
+    // === Call Graph Relation Matching ===
     /// Names of functions this function is expected to call (children)
     /// If non-empty, at least one of these must be present in the call graph
     pub expected_callees: Vec<String>,

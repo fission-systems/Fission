@@ -122,14 +122,10 @@ fn main() {
     });
 
     let paths = PathConfig {
-        utils_root: Some(PathBuf::from("/synthetic/utils")),
         signatures_base: Some(PathBuf::from("/synthetic/signature-bundle")),
-        fid_dir: Some(PathBuf::from("/synthetic/fid")),
         functions_dir: Some(PathBuf::from("/synthetic/functions")),
         types_dir: Some(PathBuf::from("/synthetic/types")),
-        fidb_java_dir: Some(PathBuf::from("/synthetic/fidb")),
         gdt_dir: Some(PathBuf::from("/synthetic/typeinfo")),
-        die_dir: Some(PathBuf::from("/synthetic/die")),
         patterns_dir: Some(PathBuf::from("/synthetic/patterns")),
         workspace_root: Some(PathBuf::from("/synthetic/workspace")),
     };
@@ -195,14 +191,10 @@ fn main() {
     for (len, iters) in [(16usize, 20_000usize), (64, 10_000), (256, 5_000)] {
         let component = "x".repeat(len);
         let scaled_paths = PathConfig {
-            utils_root: Some(PathBuf::from(format!("/{component}/utils"))),
             signatures_base: Some(PathBuf::from(format!("/{component}/signature-bundle"))),
-            fid_dir: Some(PathBuf::from(format!("/{component}/fid"))),
             functions_dir: Some(PathBuf::from(format!("/{component}/functions"))),
             types_dir: Some(PathBuf::from(format!("/{component}/types"))),
-            fidb_java_dir: Some(PathBuf::from(format!("/{component}/fidb"))),
             gdt_dir: Some(PathBuf::from(format!("/{component}/typeinfo"))),
-            die_dir: Some(PathBuf::from(format!("/{component}/die"))),
             patterns_dir: Some(PathBuf::from(format!("/{component}/patterns"))),
             workspace_root: Some(PathBuf::from(format!("/{component}/workspace"))),
         };
