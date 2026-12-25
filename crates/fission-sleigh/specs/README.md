@@ -729,7 +729,9 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   The half-precision fixed-point VCVT forms say their lane size, the VFP forms their half precision;
   every unsigned fixed to floating-point VFP form lifted in the other direction; the Q-register
   `.f16.{s16,u16}` patterns matched VSHR's opcode, so `vshr.{s,u}32 qd,qm,#imm` lifted as a
-  conversion; and `vcvt.f16.{s32,u32}` converted only the low half of the integer. The saturating
+  conversion; and `vcvt.f16.{s32,u32}` converted only the low half of the integer. The Q-register
+  saturating shifts make their all-ones lanes with `~` on a 16-byte zero: `sext(-1:8)` printed as
+  a 64-bit mask, zero in the upper half. The saturating
   shifts and `vcvt.f16.{s32,u32}` are checked against qemu-arm 8.2 (`arm_neon_semantics`, its
   recorded values); the fixed-point VCVT forms are pinned by their lifted operands
   (`arm_spec_defects`), not executed. Not changed: FPSCR.QC, the rounding modes, `vrshl`/`vrshr`,

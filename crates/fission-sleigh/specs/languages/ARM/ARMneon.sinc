@@ -5799,7 +5799,7 @@ vqsImmW: is TMode=1 & thv_L7=1 { export 16:4; }
 	qsDown = lane_sub(qsZero, qsDown, esize2021);
 	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
 	# One, and the lane width in bits, in every lane.
-	local qsOnes:16 = sext(-1:8);
+	local qsOnes:16 = ~qsZero;
 	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
 	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
 	qsUp = lane_min_s(qsUp, qsBits, esize2021);
@@ -5828,7 +5828,7 @@ vqsImmW: is TMode=1 & thv_L7=1 { export 16:4; }
 	qsDown = lane_sub(qsZero, qsDown, esize2021);
 	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
 	# One, and the lane width in bits, in every lane.
-	local qsOnes:16 = sext(-1:8);
+	local qsOnes:16 = ~qsZero;
 	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
 	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
 	qsUp = lane_min_s(qsUp, qsBits, esize2021);
@@ -6000,7 +6000,7 @@ vqsImmW: is TMode=1 & thv_L7=1 { export 16:4; }
 	qsDown = lane_sub(qsZero, qsDown, esize2021);
 	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
 	# One, and the lane width in bits, in every lane.
-	local qsOnes:16 = sext(-1:8);
+	local qsOnes:16 = ~qsZero;
 	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
 	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
 	qsUp = lane_min_s(qsUp, qsBits, esize2021);
@@ -6023,7 +6023,7 @@ vqsImmW: is TMode=1 & thv_L7=1 { export 16:4; }
 	qsDown = lane_sub(qsZero, qsDown, esize2021);
 	local qsUp:16 = lane_max_s(qsCnt, qsZero, esize2021);
 	# One, and the lane width in bits, in every lane.
-	local qsOnes:16 = sext(-1:8);
+	local qsOnes:16 = ~qsZero;
 	local qsOne:16 = lane_shr_u(qsOnes, vqsTop, esize2021);
 	local qsBits:16 = lane_shl(qsOne, vqsLog, esize2021);
 	qsUp = lane_min_s(qsUp, qsBits, esize2021);

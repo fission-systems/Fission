@@ -96,7 +96,7 @@ def register_shift(mnemonic, opc, q, unsigned):
         "& thv_c0811={opc} & thv_c0606={q} & thv_c0404=1) ) & udt & esize2021 & vqsW & vqsTop "
         "& vqsLog & vqsSext & {r}d & {r}m & {r}n"
     ).format(m=mnemonic, r=reg, u=int(unsigned), opc=opc, q=q)
-    zero, ones = ("zext(0:8)", "sext(-1:8)") if q else ("0", "-1")
+    zero, ones = ("zext(0:8)", "~qsZero") if q else ("0", "-1")
     body = [
         "{",
         "\t# Fission: the count is the signed low byte of each lane; a positive one shifts left and",
