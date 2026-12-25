@@ -431,8 +431,9 @@ fn subst_expr(
     // would have produced for the unfolded `(T)dst`.
     if let PreHirExpr::Cast { ty, expr: inner } = e
         && let PreHirExpr::Var(n) = inner.as_ref()
-        && map.contains_key(n)
+        && let Some(plain) = map.get(n)
         && let Some((value, value_ty)) = views.get(n)
+        && !reads_the_same_bits(ty, plain, value_ty)
     {
         let mut operand = value.clone();
         if let (
@@ -494,8 +495,8 @@ fn subst_expr(
             // C divides in its operands' types, so a converted operand keeps
             // the conversion here as it does under a cast.
             if matches!(op, PreHirBinaryOp::Div | PreHirBinaryOp::Mod) {
-                keep_converted_operand(lhs, views);
-                keep_converted_operand(rhs, views);
+                keep_converted_operand(lhs, map, views);
+                keep_converted_operand(rhs, map, views);
             }
             subst_expr(lhs, map, views, changed);
             subst_expr(rhs, map, views, changed);
@@ -523,15 +524,33 @@ fn subst_expr(
     }
 }
 
+/// Whether `(to)x` reads the same bits from the plain substitute of `x` as
+/// from its view: a computed value's view only restates it in `x`'s type, which
+/// no cast that does not widen can tell apart.
+fn reads_the_same_bits(to: &NirType, plain: &PreHirExpr, held: &NirType) -> bool {
+    !matches!(plain, PreHirExpr::Var(_) | PreHirExpr::Cast { .. })
+        && matches!(
+            (to, held),
+            (NirType::Int { bits: to, .. }, NirType::Int { bits: held, .. }) if to <= held
+        )
+}
+
 /// `dst` as `(D)dst`, `D` its own type, when its alias carries a conversion:
 /// the substitution then spells that conversion out.
-fn keep_converted_operand(operand: &mut PreHirExpr, views: &AliasViews) {
+fn keep_converted_operand(
+    operand: &mut PreHirExpr,
+    map: &HashMap<String, PreHirExpr>,
+    views: &AliasViews,
+) {
     let PreHirExpr::Var(name) = operand else {
         return;
     };
-    let Some((_, ty)) = views.get(name) else {
+    let Some((value, ty)) = views.get(name) else {
         return;
     };
+    if map.get(name) == Some(value) {
+        return;
+    }
     let read = std::mem::replace(operand, PreHirExpr::Const(0, NirType::Unknown));
     *operand = PreHirExpr::Cast {
         ty: ty.clone(),
@@ -1747,8 +1766,14 @@ mod tests {
         };
         assert_eq!(folded(remainder(var("xVar1"))), remainder(kept));
 
-        // Sums read the same bits either way.
+        // Sums and narrowing casts read the same bits either way.
         assert_eq!(folded(add(var("xVar1"), k(1))), add(value(), k(1)));
+        for narrow in [(32, true), (64, false)] {
+            assert_eq!(
+                folded(cast_to(narrow, var("xVar1"))),
+                cast_to(narrow, value())
+            );
+        }
     }
 
     /// A constant takes the type of the variable it was assigned to.
