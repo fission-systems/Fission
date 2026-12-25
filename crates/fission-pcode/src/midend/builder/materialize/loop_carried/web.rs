@@ -333,18 +333,15 @@ impl<'a> PreviewBuilder<'a> {
     /// name on the write, that block would compare the next value.
     fn previous_value_computed_again_after(&self, site: LoweringSite, output: &Varnode) -> bool {
         let write = (site.block_idx, site.op_idx);
-        let end = |varnode: &Varnode| varnode.offset + u64::from(varnode.size);
         let place = |at: SsaOpSite| (at.block as usize, at.op as usize);
-        self.phi_flow().recomputed.iter().any(|read| {
-            let register = &read.register;
-            let (computed, consumed) = (place(read.computed), place(read.consumed));
-            register.space_id == output.space_id
-                && register.offset < end(output)
-                && output.offset < end(register)
-                && computed != write
-                && self.can_run_after(computed, write, None)
-                && self.can_run_after(write, consumed, Some(computed))
-        })
+        let recomputed = self.phi_flow().recomputed.iter();
+        recomputed
+            .filter(|read| read.register.overlaps(output) && place(read.computed) != write)
+            .any(|read| {
+                let computed = place(read.computed);
+                self.can_run_after(computed, write, None)
+                    && self.can_run_after(write, place(read.consumed), Some(computed))
+            })
     }
 
     /// Whether the operation at `to` can run after the one at `from`, each a
@@ -355,26 +352,33 @@ impl<'a> PreviewBuilder<'a> {
         to: (usize, usize),
         avoid: Option<(usize, usize)>,
     ) -> bool {
-        // Whether running `block` from `start` up to `end` passes `avoid`.
-        let passes = |block: usize, start: usize, end: usize| {
-            avoid.is_some_and(|(at, op)| at == block && (start..end).contains(&op))
+        // Whether running these operations of `block` passes `avoid`.
+        let passes = |block: usize, ops: std::ops::Range<usize>| {
+            avoid.is_some_and(|(at, op)| at == block && ops.contains(&op))
         };
-        if from.0 == to.0 && from.1 < to.1 && !passes(from.0, from.1 + 1, to.1) {
+        if from.0 == to.0 && from.1 < to.1 && !passes(from.0, from.1 + 1..to.1) {
             return true;
         }
-        if passes(from.0, from.1 + 1, usize::MAX) {
-            return false;
-        }
-        let mut pending = self.successors.get(from.0).cloned().unwrap_or_default();
+        !passes(from.0, from.1 + 1..usize::MAX) && self.can_reach_from_exit(from.0, to, &passes)
+    }
+
+    /// Whether `to` is reached from the end of `block` without `passes`.
+    fn can_reach_from_exit(
+        &self,
+        block: usize,
+        to: (usize, usize),
+        passes: &dyn Fn(usize, std::ops::Range<usize>) -> bool,
+    ) -> bool {
+        let mut pending = self.successors.get(block).cloned().unwrap_or_default();
         let mut seen = BTreeSet::new();
         while let Some(block) = pending.pop() {
             if !seen.insert(block) {
                 continue;
             }
-            if block == to.0 && !passes(block, 0, to.1) {
+            if block == to.0 && !passes(block, 0..to.1) {
                 return true;
             }
-            if !passes(block, 0, usize::MAX) {
+            if !passes(block, 0..usize::MAX) {
                 pending.extend(self.successors.get(block).into_iter().flatten());
             }
         }
