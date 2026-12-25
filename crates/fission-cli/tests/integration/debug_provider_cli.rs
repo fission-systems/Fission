@@ -312,6 +312,32 @@ done
         assert!(dropped > Some(0), "{report:#}");
     }
 
+    /// The target is still held: saying nothing would look like success.
+    #[test]
+    fn a_release_that_fails_is_reported_and_fails_the_session() {
+        let stuck = SCRIPT.replace(
+            r#"*'"method":"debug.detach"'*) reply '{}' ;;"#,
+            r#"*'"method":"debug.detach"'*) printf '{"version":1,"id":%s,"error":{"code":"target","message":"EndSession failed"}}\n' "$id" ;;"#,
+        );
+        let fake = Fake::with_script(&stuck);
+
+        let output = fake.debug(&[], TARGET, &["session", "-c", "regs"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.contains("cleanup: failed"), "{stdout}");
+        assert!(stdout.contains("EndSession failed"), "{stdout}");
+        assert!(stdout.contains("provider: fake 0.1.0"), "{stdout}");
+
+        let output = fake.debug(&[], TARGET, &["session", "-c", "regs", "--json"]);
+        assert!(!output.status.success());
+        assert_eq!(report(&output)["cleanup"]["status"], "failed");
+
+        let output = fake.debug(&[], TARGET, &["session", "--interactive", "-c", "regs"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.contains("EndSession failed"), "{stdout}");
+    }
+
     #[test]
     fn a_provider_that_dies_is_provider_failed() {
         let fake = Fake::install();

@@ -494,8 +494,8 @@ fn is_provider_failure(error: &anyhow::Error) -> bool {
     crate::cli::contract::provider_code(error).is_some()
 }
 
-/// Release the target, saying how that went. The second value is a failure of
-/// the provider itself.
+/// Release the target, saying how that went. The second value is why it could
+/// not be.
 fn release(backend: &mut dyn ExecutionBackend) -> (Value, Option<anyhow::Error>) {
     let terminal = matches!(
         backend.get_state().status,
@@ -507,11 +507,17 @@ fn release(backend: &mut dyn ExecutionBackend) -> (Value, Option<anyhow::Error>)
     match backend.detach() {
         Ok(()) => (json!({ "status": "detached" }), None),
         Err(error) => {
-            let error = anyhow::Error::new(error);
-            let cleanup = json!({ "status": "failed", "error": format!("{error:#}") });
-            (cleanup, Some(error).filter(is_provider_failure))
+            let (cleanup, error) = release_failed(error);
+            (cleanup, Some(error))
         }
     }
+}
+
+fn release_failed(error: fission_core::FissionError) -> (Value, anyhow::Error) {
+    // Its own text: through `anyhow`'s chain an I/O error would say its cause
+    // twice.
+    let cleanup = json!({ "status": "failed", "error": format!("{error:#}") });
+    (cleanup, anyhow::Error::new(error))
 }
 
 /// Breakpoints and watchpoints someone recorded earlier, put back before the
@@ -831,7 +837,10 @@ fn run_interactive_session(
     match run_result {
         Ok(_) => {
             write_json_frame(&mut output, &end)?;
-            cleanup_failure.map_or(Ok(()), Err)
+            match cleanup_failure.filter(|_| provider.is_some()) {
+                Some(error) => Err(error.context("failed to release the target")),
+                None => Ok(()),
+            }
         }
         Err(error) => {
             // A broken output pipe still must not leave a native target traced.
@@ -947,10 +956,11 @@ pub fn run_session(
         // Detach cleanly so remote stubs (QEMU/gdbserver) are not left hung on a dead socket.
         let _ = session.debugger.detach();
     }
+    let mut release_failure = None;
     if let Some(record) = &provider {
         // The target was not started here: leave it running.
         let (cleanup, failure) = release(session.debugger.as_mut());
-        provider_failure = provider_failure.or(failure);
+        release_failure = failure;
         report["cleanup"] = cleanup;
         report["provenance"] = record.provenance();
     }
@@ -967,6 +977,9 @@ pub fn run_session(
 
     if let Some(error) = provider_failure {
         return Err(error);
+    }
+    if let Some(error) = release_failure {
+        return Err(error.context("failed to release the target"));
     }
     // A failed command is a failed session unless the caller asked to carry
     // on: an agent reading an exit code should not have to parse the JSON to
@@ -1036,6 +1049,24 @@ fn print_human(report: &Value) {
         report["final"]["status"].as_str().unwrap_or("?"),
         report["final"]["pc"].as_str().unwrap_or("?")
     );
+    // A provider session's: whether the target was released, and by whom.
+    if let Some(status) = report["cleanup"]["status"].as_str() {
+        match report["cleanup"]["error"].as_str() {
+            Some(error) => println!("cleanup: {status}: {error}"),
+            None => println!("cleanup: {status}"),
+        }
+    }
+    for provider in report["provenance"]["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        println!(
+            "provider: {} {}",
+            provider["provider"].as_str().unwrap_or("?"),
+            provider["version"].as_str().unwrap_or("?")
+        );
+    }
 }
 
 fn compact(value: &Value) -> String {
@@ -1107,6 +1138,13 @@ mod thread_selection_tests {
         DebugEvent, DebugState, RegisterState, ThreadInfo, stop_reason_for_event,
     };
     use std::collections::{BTreeMap, VecDeque};
+
+    #[test]
+    fn a_failed_detach_is_described_once() {
+        let error = fission_core::FissionError::Io(std::io::Error::other("boom"));
+        let (cleanup, _) = release_failed(error);
+        assert_eq!(cleanup["error"], "I/O error: boom");
+    }
 
     const PID: u32 = 4242;
     const MAIN: u32 = 100;
