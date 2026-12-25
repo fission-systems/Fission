@@ -18,7 +18,13 @@ import sys
 # features of the others, and some of their tests exist only with those, so
 # they are built with it. test_split_packages.py compares this with the
 # manifests.
-WITH_CLI = {"fission-analysis-kernel", "fission-cli", "fission-dynamic", "fission-script"}
+WITH_CLI = {
+    "fission-analysis-kernel",
+    "fission-cli",
+    "fission-debug-native",
+    "fission-dynamic",
+    "fission-script",
+}
 
 # CPU seconds to compile a package's own test targets and run them, measured on
 # 4 cores on 2026-12-22 (`cargo test --no-run --timings` and nextest's JUnit

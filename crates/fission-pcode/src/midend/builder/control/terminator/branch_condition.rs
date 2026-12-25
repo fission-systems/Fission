@@ -29,6 +29,7 @@ impl<'a> PreviewBuilder<'a> {
             .map(|target_idx| self.block_target_key(target_idx))
             .or_else(|| self.infer_cbranch_true_target_from_successors(idx))?;
         let cond_input = op.inputs[1].clone();
+        self.name_rewritten_condition_inputs(idx);
         let cond = self
             .with_lowering_site(
                 LoweringSite {
@@ -94,7 +95,8 @@ impl<'a> PreviewBuilder<'a> {
         let predicate = self
             .match_test_branch_predicate(&peeled)
             .or_else(|| self.match_cmp_branch_predicate(&peeled))
-            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate));
+            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate))
+            .filter(|predicate| !self.tested_value_overwritten_before_branch(predicate));
         predicate
             .map(|predicate| self.lower_x86_branch_predicate(predicate))
             .transpose()
@@ -152,6 +154,34 @@ impl<'a> PreviewBuilder<'a> {
                         .is_some_and(|out| predicate_matching::varnodes_overlap(out, operand))
                 })
             })
+    }
+
+    /// The same for a predicate on one tested value (`test ecx, ecx; mov ecx,
+    /// edx; jz`): `ecx == 0` rebuilt at the branch tests the new `ecx`.
+    fn tested_value_overwritten_before_branch(&mut self, predicate: &X86BranchPredicate) -> bool {
+        use X86BranchPredicate::{
+            EqZero, MaskEqZero, MaskNeZero, NeZero, SGeZero, SGtZero, SLeZero, SLtZero,
+        };
+        let (value, mask) = match predicate {
+            EqZero(value) | NeZero(value) | SLtZero(value) | SLeZero(value) | SGtZero(value)
+            | SGeZero(value) => (value, None),
+            MaskEqZero { value, mask } | MaskNeZero { value, mask } => (value, Some(mask)),
+            _ => return false,
+        };
+        let Some(branch) = self.current_lowering_site else {
+            return false;
+        };
+        // A branch inside an instruction reads in sequence.
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(branch.block_idx) else {
+            return false;
+        };
+        if self.block_terminator_index(block) != Some(branch.op_idx) {
+            return false;
+        }
+        std::iter::once(value)
+            .chain(mask)
+            .any(|operand| self.condition_operand_rewritten(block, branch.op_idx, operand))
     }
 
     pub(super) fn lower_wrapped_varnode(

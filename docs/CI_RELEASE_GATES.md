@@ -3,7 +3,7 @@
 | Gate | Trigger | Required evidence |
 |---|---|---|
 | Fast Gate | All PR targets, GitHub merge candidates and pushes to main | Change plan from event SHAs, with affected Linux tests, CLI smoke and pre-merge lanes when selected |
-| Heavy | Nightly or workflow dispatch | Linux workspace tests, Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory |
+| Heavy | Nightly or workflow dispatch | Linux workspace tests with the feature suites (interactive runtime, script emulator, Sentry telemetry), Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory |
 | FreshBench full sweep | Nightly or workflow dispatch | One shard per M1 build (48), per-function results, and comparison with a compatible passing main sweep |
 | Release PR | `Prepare Release PR` dispatch | Version bump, drafted notes and the pinned candidate; never tags |
 | Release E2E and packages | Intentional release dispatch or SemVer tag push | L0 and L1 on the exact SHA, which must be the merged Release PR on top of its candidate; release CLI E2E and five unpacked platform packages |
@@ -23,6 +23,18 @@ are selected, and as one job otherwise (`scripts/ci/select_affected_crates.py`).
 Two jobs build the same packages and run half of the tests each. Three jobs each
 build and run their own packages (`scripts/ci/split_packages.py`), which keeps
 packages that turn on each other's features in one job.
+
+Each test suite runs once per change:
+
+| Suite | Where Fast Gate runs it |
+|---|---|
+| nextest and doctests of the selected packages | the core jobs; doctests follow nextest in the same job, on what it built. A job that divides the tests (`K/2`) runs all the doctests in part 1; one that divides the packages runs its own packages' doctests |
+| `fission-dynamic` with `interactive_runtime`, `fission-script` with `emulator` | the core jobs when `fission-cli` is selected, because its default features turn both on; otherwise their own steps in the extras job |
+| emulator softfloat check, alternate CLI feature checks | the extras job, when the owner is selected |
+| Sentry telemetry tests | the extras job when their inputs change (`SENTRY` in `scripts/ci/change_plan.py`); Heavy runs them nightly |
+| Linux debugger job (`test-linux-debugger`) | only when the change selects the debugger and the core jobs do not build all of `fission-cli`, `fission-debug-native` and `fission-dynamic`, for example a change to only `crates/fission-dynamic/tests/` |
+
+The extras job is not started when none of its steps would run.
 
 CodeQL is not a required check. Pull requests analyse the workflows only; the
 Rust analysis runs on main pushes and weekly, so its findings appear after the
@@ -47,6 +59,26 @@ pins the corpus and scorer) runs the nightly workflow on one binary, which fails
 unless decompilation, GED and type scoring all produced data and no tool call
 failed. Enabled nextest suites fail if they discover no tests. An
 enabled lane whose job is skipped, cancelled or failed makes `CI Summary` fail.
+
+A file outside `crates/` selects the crate that reads it (`COMPILED_IN` and
+`TEST_INPUTS` in `scripts/ci/change_plan.py`): `NOTICE`, `LICENSE` and
+`docs/schemas/` are compiled into `fission-cli`, `fission.toml` into
+`fission-core`, and `fission-cli`'s tests read `.claude-plugin/` and
+`packaging/claude-plugin/`. Other Markdown counts as documentation and selects
+no crate, including the README editions and `docs/` pages that a `fission-cli`
+test compiles in to check their commands. The root
+files and packaging that no build or test reads (`NOT_BUILD`, for example
+`flake.nix`, `orca.yaml`, `glama.json` and `packaging/nix/`) select no crate.
+Any other unlisted file still selects the whole workspace.
+
+These skips and mappings depend on what the crates say: `fission-cli`'s default
+features, the files with `cfg(feature = "sentry")`, and the repository files a
+source compiles in or names. `scripts/ci/test_gate_inputs.py` checks them on
+every change in the `Detect changes` job, because a Rust-only change does not
+run Script Checks.
+
+A push to `main` runs the macOS tests only when one of the four packages they
+test (`run_macos_test` in `scripts/ci/gate_registry.py`) is affected.
 
 ### Incremental gate registry
 
@@ -97,7 +129,14 @@ never a Rust dependency.
 For decompiler PRs the report-only base-vs-head job also runs the base and
 head CLIs over the same fixtures and lists per-function category changes
 (`verify_gate.py delta`), including changes among baselined functions.
-Packaging changes rehearse all five targets on PRs and merge candidates.
+A change to what drives the package build rehearses all five targets on PRs
+and merge candidates: `cd.yml`, the action, fixture and scripts it uses,
+`install.sh` and `packaging/container/` (`RELEASE` in
+`scripts/ci/change_plan.py`, which `test_change_plan.py` checks against
+`cd.yml`). The release tag and downstream workflows, `packaging/nix/` and
+`packaging/claude-plugin/` are not read by it and do not. Neither do the files
+it only packs or resizes (`LICENSE`, `NOTICE`, `README.md`, `THIRD_PARTY.md`
+and `docs/assets/branding/icon.png`).
 
 Operator rollout:
 
@@ -160,8 +199,9 @@ bans, licenses and sources on Rust or security metadata changes. Every push to
 main runs workspace fmt and clippy.
 
 `Lint (Windows)` runs the same clippy line on `windows-latest` for the packages
-with `#[cfg(windows)]` sources (`fission-dynamic`, `fission-cli`, `fission-util`,
-`fission-core`, `fission-decompiler`) whenever the lint lane runs: the Linux job
+with `#[cfg(windows)]` sources (`fission-debug-native`, `fission-cli`,
+`fission-util`, `fission-core`, `fission-decompiler`; also `fission-dynamic`,
+whose non-Unix branches only a Windows build compiles) whenever the lint lane runs: the Linux job
 does not compile that code, so a missing `// SAFETY:` comment or a warning in the
 Win32 debugger was invisible to it. Add a package here when it gains a
 `cfg(windows)` source file.
@@ -739,22 +779,15 @@ repository settings.
 ## Resource bundle (`utils/`) assets
 
 Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. `utils/` is not tracked (ADR 0032): a checkout's copy holds only the gitignored packer inputs (`utils/source/`), and the manifest is [`RESOURCES.md`](RESOURCES.md).
-It **is** checked into git as of 2026-08-19. Only `utils/source/` (the inputs the
-packed artifacts are built from) stays ignored. Packing the databases into `.fpk`
-brought the tree down to a size git can carry, which removed the `assets-v*` bundle
-and the class of failure it caused: `assets-v3` shipped 1,048 of 3,468 files while
-its inventory claimed all 3,468, and CI ran against that truncated tree for four days
-without anyone being able to see it.
 
 | Asset | How it is published | Who uses it |
 |-------|---------------------|-------------|
 | **Compiled into `fission_cli`** | `crates/fission-resources/data/` (Ghidra data, patterns, typeinfo, ordinals) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022) | Every channel; no `share/fission`, no separate resource bundle |
-| **The `utils/` tree itself** | Committed; changed like any other source | CI — [`.github/actions/setup-utils`](https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils) verifies the checkout rather than downloading anything |
 
 Rules:
 
 1. Every candidate archive must run alone: `cd.yml` copies its binary into an empty directory with a fresh HOME and requires the same `decomp` output as a run from the checkout, and that a copy with one embedded file removed is refused ([`smoke_single_binary.sh`](https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_single_binary.sh); `ci.yml` runs it on resource changes). The SLEIGH spec source is compiled into the binary from `crates/fission-sleigh/specs` (ADR 0022), whose build fails with fewer than 100 `.slaspec`.
-2. `utils/` reaches consumers only through the clone; what a release needs is compiled in from the same tagged checkout.
+2. What a release needs is compiled in from the same tagged checkout.
 3. Regenerate packed artifacts (`.fpk`) with the scripts in [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) and commit them; there is no separate publish step for CI to pick them up.
 4. A release binary embeds its tag and commit, and with no bundle resolved reports the resource manifest state `embedded`. The package smokes and the publish job refuse a release whose tag and binary identity (`resources status --json`) disagree or that resolves a bundle, and the tag must equal the CLI's Cargo version before anything builds ([`check_identity.py`](https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py)).
 5. Every archive is smoke-tested the way a user runs it -- unpacked outside the checkout and invoked from an unrelated directory -- by [`scripts/release/smoke_package.sh`](https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_package.sh). The v0.2.x archives put `utils/` beside the binary, a place the binary never looks, and only worked from inside a source tree; v0.3 to v0.7 shipped `share/fission/` beside it, which a copied binary lost.
