@@ -47,7 +47,7 @@ fn jumps(block: usize) -> Rc<Region> {
 }
 
 /// Any graph with every block reachable: jumps go anywhere, mostly forward.
-fn random_graph(rng: &mut Rng, n: usize) -> Cfg {
+pub fn random_graph(rng: &mut Rng, n: usize) -> Cfg {
     let target = |rng: &mut Rng, b: usize| match rng.below(3) {
         0 => rng.below(n),
         _ => (b + 1 + rng.below(3)).min(n - 1),
