@@ -1356,6 +1356,7 @@ fn symbol_value_resolves_shn_abs_and_relocatable_symtab_synthesizes_imports() {
         &mut Vec::new(),
         &HashMap::new(),
         &ExternalSlots::default(),
+        &mut Vec::new(),
         Endian::Little,
         EM_X86_64,
     );
@@ -1561,6 +1562,7 @@ fn parse_symbols_64_maps_ppc64_elfv2_local_entry_and_toc_symbols() {
         &mut Vec::new(),
         &HashMap::new(),
         &ExternalSlots::default(),
+        &mut Vec::new(),
         Endian::Little,
         EM_PPC64,
     );

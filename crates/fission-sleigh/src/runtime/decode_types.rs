@@ -56,6 +56,13 @@ pub enum RuntimeSleighError {
         table: String,
         reason: String,
     },
+    /// The instruction decodes, but its SLEIGH constructor (or one it builds)
+    /// is `unimpl`: there is no p-code for what it does.
+    UnimplementedPcode {
+        language: String,
+        address: u64,
+        mnemonic: String,
+    },
 }
 
 impl fmt::Display for RuntimeSleighError {
@@ -78,6 +85,15 @@ impl fmt::Display for RuntimeSleighError {
             Self::CorruptRuntimeArtifact { table, reason } => {
                 write!(f, "CorruptRuntimeArtifact: table {table}: {reason}")
             }
+            Self::UnimplementedPcode {
+                language,
+                address,
+                mnemonic,
+            } => write!(
+                f,
+                "UnimplementedPcode: {language}: `{mnemonic}` at 0x{address:x} has no p-code \
+                 semantics (SLEIGH unimpl)"
+            ),
         }
     }
 }
@@ -102,6 +118,11 @@ pub struct RuntimeExecutionDetails {
     /// as Ghidra's fall-through offset does; 0 without a delay slot.
     #[serde(default)]
     pub delay_slot_bytes: u32,
+    /// Mnemonic of an `unimpl` constructor this instruction reached. Its
+    /// effects are missing from the ops, so the lift APIs fail with
+    /// [`RuntimeSleighError::UnimplementedPcode`] instead of returning them.
+    #[serde(default)]
+    pub unimplemented_pcode: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +163,13 @@ pub struct DecodeMemoryContext {
     pub flow_edges: Vec<(u64, u64)>,
     /// Call instruction addresses whose callee is known to never return.
     pub noreturn_callsites: Vec<u64>,
+    /// Entries of the functions known to never return, ascending. A decode
+    /// failure reached only by falling through a call to one is not a failure
+    /// of the lift.
+    pub noreturn_targets: std::sync::Arc<Vec<u64>>,
+    /// `[start, end)` ranges the object file marks as data. A decode failure
+    /// inside one is not a failure of the lift.
+    pub mapped_data: Vec<(u64, u64)>,
     /// Extra addresses to actively decode from, even when nothing in the
     /// naturally-decoded flow (`Branch`/`CBranch`/`Call` targets) ever
     /// reaches them -- e.g. a C++ exception-handling landing pad, which the
