@@ -382,6 +382,11 @@ static UNKNOWN_TYPE_FACT: TypeFact = TypeFact {
 
 struct TypeFlowState {
     pointer_bits: u32,
+    /// Parameters passed on the stack and the plain copies of them. A stack
+    /// slot does not depend on whether it holds an integer or a
+    /// floating-point number, so the storage they are copied to may still name
+    /// their type.
+    stack_values: HashSet<String>,
     facts: HashMap<String, TypeFact>,
     queue: VecDeque<String>,
     queued: HashSet<String>,
@@ -398,6 +403,7 @@ impl TypeFlowState {
     ) -> (Self, Vec<TypeFlowEdge>, HashMap<String, Vec<usize>>) {
         let mut state = Self {
             pointer_bits: if func.is_64bit { 64 } else { 32 },
+            stack_values: stack_parameter_values(func, graph),
             facts: HashMap::default(),
             queue: VecDeque::new(),
             queued: HashSet::default(),
@@ -550,8 +556,21 @@ impl TypeFlowState {
                 }
                 let pointer_fact = self.fact(pointer).clone();
                 let value_fact = self.fact(value).clone();
+                // A store moves the bits of its value: an integer stored into
+                // floating-point storage (or the reverse) is not converted, so
+                // the pointee says nothing about the value, and typing an
+                // integer argument from it would move the argument to another
+                // register. A loaded value keeps the pointee's class, which is
+                // how C reads it back.
+                let value_class_is_its_own = matches!(edge, TypeFlowEdge::Store { .. })
+                    && !self.stack_values.contains(value);
+                let stored_bits = |pointee: &NirType| {
+                    value_class_is_its_own && is_float_integer_pair(pointee, access_ty)
+                };
                 if *offset == 0 {
-                    if let NirType::Ptr(ref pointee) = pointer_fact.ty {
+                    if let NirType::Ptr(ref pointee) = pointer_fact.ty
+                        && !stored_bits(pointee)
+                    {
                         self.refine(
                             graph,
                             value,
@@ -569,7 +588,9 @@ impl TypeFlowState {
                     }
                 } else if let NirType::Ptr(pointee) = &pointer_fact.ty {
                     if let NirType::Aggregate { fields, .. } = pointee.as_ref() {
-                        if let Some(f) = fields.iter().find(|f| f.offset as i64 == *offset) {
+                        if let Some(f) = fields.iter().find(|f| f.offset as i64 == *offset)
+                            && !stored_bits(&f.ty)
+                        {
                             self.refine(
                                 graph,
                                 value,
@@ -744,6 +765,43 @@ fn type_bits(ty: &NirType, pointer_bits: u32) -> Option<u32> {
         NirType::Vector(shape) => Some((shape.bytes() * 8) as u32),
         NirType::Unknown => None,
     }
+}
+
+/// The parameters passed on the stack, and the locals that only ever hold a
+/// plain copy of one.
+fn stack_parameter_values(func: &PreHirFunction, graph: &TypeFlowGraph) -> HashSet<String> {
+    let registers = func.int_param_offsets.len();
+    let mut values: HashSet<String> = func
+        .params
+        .iter()
+        .filter(|param| {
+            matches!(param.origin, Some(NirBindingOrigin::ParamIndex(index)) if index >= registers)
+        })
+        .map(|param| param.name.clone())
+        .collect();
+    loop {
+        let before = values.len();
+        for edge in &graph.edges {
+            if let TypeFlowEdge::Copy { lhs, rhs } = edge
+                && values.contains(rhs)
+                && graph.definition_counts.get(lhs) == Some(&1)
+            {
+                values.insert(lhs.clone());
+            }
+        }
+        if values.len() == before {
+            return values;
+        }
+    }
+}
+
+/// Whether one type is a floating-point number and the other an integer.
+fn is_float_integer_pair(lhs: &NirType, rhs: &NirType) -> bool {
+    matches!(
+        (lhs, rhs),
+        (NirType::Float { .. }, NirType::Int { .. } | NirType::Bool)
+            | (NirType::Int { .. } | NirType::Bool, NirType::Float { .. })
+    )
 }
 
 fn type_specificity(ty: &NirType) -> u8 {
@@ -1620,6 +1678,58 @@ mod tests {
             entry_value_types::pointer_input_uses(&conflicting, &definitions, &HashSet::default())
                 .is_empty()
         );
+    }
+
+    /// `*(float *)p = x; ((int *)p)[1] = y;` is one pointer and two classes
+    /// of storage. A store moves the bits of its value, so the float pointee
+    /// must not type an integer argument register stored by an integer access.
+    /// A stack argument arrives in the same slot either way and takes it.
+    #[test]
+    fn a_float_pointee_does_not_type_an_integer_stored_through_it() {
+        let word = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let float = NirType::Float { bits: 32 };
+        let store = |index, value: &str| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Index {
+                base: Box::new(PreHirExpr::Var("p".into())),
+                index: Box::new(PreHirExpr::Const(index, word.clone())),
+                elem_ty: word.clone(),
+            },
+            rhs: PreHirExpr::Var(value.into()),
+        };
+        let param = |name, ty: &NirType, slot| {
+            binding(name, ty.clone(), NirBindingOrigin::ParamIndex(slot))
+        };
+        let mut func = function(
+            vec![
+                param("p", &NirType::Ptr(Box::new(float.clone())), 0),
+                param("in_register", &word, 1),
+                param("on_stack", &word, 4),
+            ],
+            vec![binding("copy", word.clone(), NirBindingOrigin::Temp)],
+            vec![
+                store(1, "in_register"),
+                // The stack argument goes through a temporary.
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("copy".into()),
+                    rhs: PreHirExpr::Var("on_stack".into()),
+                },
+                store(2, "copy"),
+            ],
+        );
+        func.int_param_offsets = vec![0x08, 0x10, 0x80, 0x88];
+        // Declared, so the integer store does not retype the pointer.
+        func.params[0].surface_type_name = Some("float *".into());
+
+        apply_type_flow_pass(&mut func);
+
+        assert_eq!(func.params[1].ty, word);
+        assert_eq!(func.params[2].ty, float);
+        assert_eq!(func.locals[0].ty, float);
     }
 
     #[test]

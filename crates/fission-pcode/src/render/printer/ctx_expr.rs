@@ -526,6 +526,36 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
     }
 }
 
+/// The memory `lhs = rhs` stores into. Where the plain `p[i]` or `*p` would
+/// convert the value, it names the access type.
+pub(super) fn print_store_target(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCtx<'_>) -> String {
+    match lhs {
+        HirLValue::Index {
+            base,
+            index,
+            elem_ty,
+        } if let HirExpr::Var(name) = base.as_ref()
+            && ctx.store_would_convert(name, elem_ty, rhs) =>
+        {
+            format!(
+                "(({} *)({}))[{}]",
+                print_type(elem_ty),
+                print_literal_name(name),
+                print_expr_prec_ctx(index, 0, 1, ctx)
+            )
+        }
+        HirLValue::Deref { ptr, ty }
+            if ctx.address_access_name(ptr, ty).is_none()
+                && ctx.simple_deref_target_matches_access(ptr, ty)
+                && let Some(name) = peel_simple_deref_target(ptr)
+                && ctx.store_would_convert(name, ty, rhs) =>
+        {
+            format!("*({} *)({})", print_type(ty), print_literal_name(name))
+        }
+        _ => print_lvalue_ctx(lhs, 0, ctx),
+    }
+}
+
 pub(super) fn is_integer_bitop(op: HirBinaryOp) -> bool {
     matches!(
         op,
