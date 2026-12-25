@@ -491,13 +491,14 @@ impl<'a> DispatchCfgFacts<'a> {
         } else {
             (1u64 << (8 * seed.size)) - 1
         };
-        let enters_dispatch = |value: u64| -> Option<bool> {
-            let cond = self.analysis.value_after_ops(
-                self.function,
-                ops,
-                &[(seed.clone(), value & size_mask)],
-                &term.inputs[1],
-            )?;
+        let mut condition = self.analysis.straight_run(
+            self.function,
+            ops,
+            std::slice::from_ref(&seed),
+            &term.inputs[1],
+        )?;
+        let mut enters_dispatch = |value: u64| -> Option<bool> {
+            let cond = condition.value(&[value & size_mask])?;
             Some((cond != 0) == dispatch_on_taken)
         };
         // The values that enter the dispatch must be exactly `0..cases`. A

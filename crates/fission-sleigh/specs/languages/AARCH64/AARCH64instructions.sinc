@@ -3370,6 +3370,7 @@ define pcodeop NEON_smin;
 define pcodeop NEON_sminp;
 define pcodeop NEON_sminv;
 define pcodeop NEON_smmla;
+define pcodeop NEON_sqabs;
 define pcodeop NEON_sqadd;
 define pcodeop NEON_sqdmulh;
 define pcodeop NEON_sqdmull;

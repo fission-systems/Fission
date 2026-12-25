@@ -2,11 +2,17 @@
 //! owned set, sort them all by their written certificates, then compare every
 //! pair. Same candidates in the same order, same work, for every owned set.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::cert::{Arm, Edge, Exit, Region};
 use super::super::rules::{cond, seq, switch};
 use super::*;
+
+thread_local! {
+    /// Charts this thread began to fill.
+    pub(super) static FILLED: Cell<usize> = const { Cell::new(0) };
+}
 
 struct Rng(u64);
 
@@ -185,6 +191,98 @@ fn the_chart_keeps_what_the_plain_chart_keeps_in_its_order() {
     }
     assert!(exhausted >= 5, "{exhausted} budgets ran out");
     assert!(several >= 500, "{several} sets kept several candidates");
+}
+
+/// The chart of `cfg` with nothing cut short.
+fn filled(cfg: &Cfg, s3: bool) -> Chart<'_> {
+    let ctx = Ctx {
+        cfg,
+        h_max: cfg.n() as u32,
+        scope: Scope::E,
+    };
+    let limit = seed(&ctx).map(|c| c.cost.lex()).filter(|_| s3);
+    let mut chart = Chart {
+        ctx,
+        members: None,
+        work: Work {
+            used: 0,
+            budget: None,
+        },
+        table: vec![Vec::new(); 1 << cfg.n()],
+        sizes: vec![0; 1 << cfg.n()],
+    };
+    assert!(chart.fill(limit).is_ok());
+    chart
+}
+
+/// Every owned set keeps the candidates `bound` counts on, so a graph it gives
+/// up on is one whose chart does not finish, and a budget that is just enough
+/// still is.
+#[test]
+fn a_plan_is_given_up_exactly_when_the_full_chart_exceeds_the_budget() {
+    let mut rng = Rng(0x6A09_E667_F3BC_C909);
+    let (mut early, mut late) = (0, 0);
+    for n in 1..=7 {
+        for i in 0..30 {
+            let cfg = random_cfg(&mut rng, n);
+            // Without S3 the chart is too slow past 6 blocks.
+            let s3 = n > 6 || i % 2 == 0;
+            let chart = filled(&cfg, s3);
+            for r in 1..=cfg.all() {
+                let (kept, fewest) = (chart.sizes[r as usize], bound::fewest_candidates(&cfg, r));
+                assert!(u64::from(kept) >= fewest, "{r:#b} of {cfg:?}: {kept}");
+                assert!(r.count_ones() > 1 || u64::from(kept) == fewest, "{cfg:?}");
+            }
+            let spent = chart.work.used;
+            let below = [1, spent / 4, spent / 2, spent * 9 / 10, spent.max(1) - 1];
+            for budget in below.into_iter().chain([spent, spent + 1]) {
+                let config = Config {
+                    s3,
+                    exact_budget: Some(budget),
+                    ..Config::default()
+                };
+                let work = match plan(&cfg, &config) {
+                    Outcome::Inconclusive { work } => work,
+                    Outcome::Closed(plan) => plan.work,
+                    Outcome::Declined(why) => panic!("{why:?}: {cfg:?}"),
+                };
+                assert_eq!(work, spent.min(budget + 1), "budget {budget}, {cfg:?}");
+                if budget < spent {
+                    match bound::exceeds(&cfg, budget) {
+                        true => early += 1,
+                        false => late += 1,
+                    }
+                }
+            }
+        }
+    }
+    assert!(early >= 300 && late >= 50, "{early} early, {late} late");
+}
+
+/// `k` blocks of a set of `n` keep at least `k` candidates, so the pairs number
+/// at least `n (n - 1) 3^(n - 2)`: 590,490 for 10 blocks.
+#[test]
+fn no_chart_is_begun_for_ten_or_more_blocks_in_a_host_run() {
+    let mut rng = Rng(0xBB67_AE85_84CA_A73B);
+    let config = Config {
+        exact_budget: Some(super::super::host::HOST_EXACT_BUDGET),
+        ..Config::default()
+    };
+    let begun = FILLED.with(Cell::get);
+    for n in 10..=12 {
+        for _ in 0..10 {
+            let cfg = random_cfg(&mut rng, n);
+            let Outcome::Inconclusive { work } = plan(&cfg, &config) else {
+                panic!("{cfg:?} was planned");
+            };
+            assert_eq!(work, super::super::host::HOST_EXACT_BUDGET + 1);
+        }
+    }
+    assert_eq!(FILLED.with(Cell::get), begun);
+    // The counter counts: a small graph is planned.
+    let small = random_cfg(&mut rng, 3);
+    assert!(matches!(plan(&small, &config), Outcome::Closed(_)));
+    assert_eq!(FILLED.with(Cell::get), begun + 1);
 }
 
 /// Certificates no rule would derive are fine here: only their order counts.

@@ -302,7 +302,8 @@ and you pass one with `--addr`. Stripped binaries have no names to select by;
 use `list` and `--addr`.
 
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
-With `--json`, `function.size_bytes` is the recorded extent as an integer, or
+With `--json`, `function.size_bytes` is the recorded extent as an integer (stated
+by the file, or computed from control flow where every path is explained), or
 `null` with `function.size_unknown_reason: "not_recorded"` when no extent was
 recorded and the listing runs to the first return; `function.size` is the older
 string form of the same value. An address no discovered function covers fails
@@ -743,6 +744,76 @@ Treat a supported operation as an implementation capability, not as proof
 that a target exists, is accessible, or will execute successfully. Inspect the
 per-operation conditions and handle runtime errors and partial analysis.
 
+### Debugging through a provider
+
+`--provider` runs a third-party debugger that speaks `debug/1`
+([RFC 0001](https://github.com/fission-systems/fission-plugin-api/blob/main/docs/rfcs/0001-general-extension-protocol.md),
+[ADR 0041](adr/0041-native-debugger-provider.md)) as a process of its own:
+
+```bash
+fission_cli debug --provider windbg capabilities --json
+fission_cli debug --provider windbg --provider-target '{"kind":"pid","pid":1234}' \
+    session -c regs -c step --json
+```
+
+The value is an id, read from `providers/<id>.json` under the Fission
+configuration directory (`~/.config/fission` on Linux,
+`~/Library/Application Support/fission` on macOS, `%APPDATA%\fission` on
+Windows), or the path of a manifest (a value with `/` or `\`, or ending in
+`.json`). The manifest names the executable and, optionally, its digest:
+
+```json
+{
+  "id": "windbg",
+  "version": "0.1.0",
+  "protocol": [1],
+  "exec": { "path": "C:\\tools\\fission-provider-windbg.exe" },
+  "namespaces": [{ "name": "debug", "version": 1 }],
+  "permissions": { "env": ["SystemRoot", "TEMP", "TMP"] },
+  "limits": { "request_timeout_ms": 40000 }
+}
+```
+
+Set `limits.request_timeout_ms` above the longest wait the provider makes on its
+own. A request that runs past it is cancelled, and a provider that does not
+answer the cancel is killed, with every process it started. **Killing a
+debugger can end the process it is debugging** (Windows does). The default is
+10 seconds; the WinDbg provider waits up to 30 seconds in `attach`, `step` and
+`detach`, hence 40 above.
+
+The provider is not sandboxed: its environment is cleared except for the names
+in `permissions.env`, and network, filesystem and child processes are reported
+as unconfined. A `sha256` member pins the executable; a mismatch starts
+nothing.
+
+Processes the provider started are ended with it when Fission kills it, and
+also when it crashes or exits before Fission has its answer to `$/shutdown`.
+They are left alone when it exits by itself after that, and when they left its
+process group.
+
+A provider may send 256 MiB in one session. Fission keeps up to 1,024 unread
+notifications (4 MiB); further ones are dropped and counted, except stops. A
+provider that passes the session limit, fills that queue with stops or does not
+read its input is stopped.
+
+A provider session lasts one invocation, so only `capabilities` and `session`
+(scripted or `--interactive`) accept `--provider`. `--provider-target` is a
+JSON object with a string `kind`; the provider defines the rest. Nothing is
+launched, so a binary path, `--attach`, `--arg`, `--stdin` and `--rhai` are
+refused. The session detaches when it ends, and fails when the provider cannot
+release the target.
+
+The report has `"backend": "provider"`, `provenance.providers` (id, version,
+digest, whether it was pinned, confinement and dropped notifications),
+`cleanup`, and `pid` when the target names a process (else `null`).
+`capabilities` adds the provider's `features`. A provider that cannot be used
+is `provider_unavailable` (exit 6); one that crashes, times out or breaks the
+protocol is `provider_failed` (exit 1, retryable) and ends the session even
+with `--keep-going`; the target is still detached if the provider can. A target
+operation that fails keeps its ordinary error. `write` in a `watchpoint_hit`
+event is `null` for an `access` watchpoint: the protocol does not say which
+access stopped the target.
+
 ### Arguments and standard input (emulator sessions)
 
 `debug --emulator session ./prog.elf --arg NAME --arg -v --stdin input.bin`
@@ -965,7 +1036,9 @@ resolved bundle). Its output fields are `functiondb_considered`,
 `functiondb_matched`, `functiondb_matches`, `functiondb_databases` and
 `functiondb_functions`; `--function` reports `functiondb_matched` and
 `functiondb_matches`. Matching compares raw and relocation-normalized SHA-256
-fingerprints against each record's `relocations` mask.
+fingerprints against each record's `relocations` mask. A record with fewer than
+32 bytes outside that mask matches nothing: such code is the same in unrelated
+functions.
 
 `decomp` uses the same FunctionDB tables automatically: matching names become
 `StrongFunctionDb` facts (above loader symbols), so

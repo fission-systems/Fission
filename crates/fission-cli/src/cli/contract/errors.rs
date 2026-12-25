@@ -135,6 +135,18 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         summary: "A sandbox run exceeded a quality budget (unmodelled libc or syscalls); the report was still printed.",
     },
     CodeInfo {
+        code: "provider_unavailable",
+        kind: ErrorKind::Environment,
+        retryable: false,
+        summary: "A debug provider could not be used: its manifest, digest or handshake.",
+    },
+    CodeInfo {
+        code: "provider_failed",
+        kind: ErrorKind::Failed,
+        retryable: true,
+        summary: "A debug provider crashed, timed out or broke the protocol.",
+    },
+    CodeInfo {
         code: "unclassified",
         kind: ErrorKind::Failed,
         retryable: false,
@@ -299,6 +311,12 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
             crate::cli::oneshot::NameLookupError::Ambiguous(..) => "function_ambiguous",
         };
     }
+    // Before the message text is looked at: a provider's own words ("timed
+    // out", "not found") say nothing about Fission's resources or functions.
+    #[cfg(feature = "debugger")]
+    if let Some(code) = provider_code(error) {
+        return code;
+    }
     if error
         .chain()
         .any(|cause| cause.downcast_ref::<QualityBudgetExceeded>().is_some())
@@ -330,6 +348,25 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
     } else {
         "unclassified"
     }
+}
+
+/// The code of a broken or unusable debug provider anywhere in `error`,
+/// also one a debugger error carries inside an `io::Error`.
+#[cfg(feature = "debugger")]
+pub(crate) fn provider_code(error: &anyhow::Error) -> Option<&'static str> {
+    use fission_provider::{ErrorClass, ProviderError};
+    error.chain().find_map(|cause| {
+        let provider = cause.downcast_ref::<ProviderError>().or_else(|| {
+            cause
+                .downcast_ref::<std::io::Error>()?
+                .get_ref()?
+                .downcast_ref::<ProviderError>()
+        })?;
+        Some(match provider.class {
+            ErrorClass::Unavailable => "provider_unavailable",
+            ErrorClass::Failed => "provider_failed",
+        })
+    })
 }
 
 pub(crate) fn classify_message(message: &str) -> &'static str {

@@ -49,12 +49,12 @@ fission_cli --contract v1 list ./target.bin --json
 | Exit | Meaning | Next step |
 |------|---------|-----------|
 | 0 | Done. A batch with some good items still exits 0; failures are listed in `data`. | Check each item's `error` and `fell_back`. |
-| 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unclassified`) | Read `error.message` and the item `error` fields. |
+| 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unclassified`), or a debug provider that crashed, timed out or broke the protocol (`provider_failed`, retryable) | Read `error.message` and the item `error` fields. |
 | 2 | Bad arguments (`usage_error`, `json_required`) | Fix the call; `--help` on the subcommand. |
 | 3 | Input missing, unreadable or unsupported (`input_not_found`, `input_unsupported_format`), a `--name` that did not resolve or an address no function covers (`function_not_found`, `function_ambiguous`), or an address no section stores bytes for (`address_unmapped`) | Check the path and the file type; for names, `list` and pass `--addr`; for addresses, `info --sections`. |
 | 4 | Some items failed, or a function was only partly lifted, and `--fail-on-partial` was given (`partial_failure`) | Retry failed addresses one by one. A partly lifted one stays partial: read its `incomplete_lift`. |
 | 5 | Time limit hit (`function_timeout`, retryable) | Raise `--timeout-ms` or narrow the scope. |
-| 6 | Resources missing (`resource_root_missing`) | Set `--resource-root` or `FISSION_RESOURCE_ROOT`; `fission_cli resources status` shows what resolved. |
+| 6 | Resources missing (`resource_root_missing`), or a debug provider that cannot be used (`provider_unavailable`) | Set `--resource-root` or `FISSION_RESOURCE_ROOT`; `fission_cli resources status` shows what resolved. For a provider, check its manifest path and digest. |
 | 70 | The command crashed | Record the command and report it; try another address. |
 
 A text file, a truncated header or an empty file is `input_unsupported_format`

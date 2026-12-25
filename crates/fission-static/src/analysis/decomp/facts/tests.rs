@@ -886,9 +886,7 @@ fn functiondb_record_json(code: &[u8], symbol: &str) -> String {
 
 #[test]
 fn functiondb_match_restores_an_unnamed_function() {
-    let code: [u8; 11] = [
-        0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0x5D, 0xC3,
-    ];
+    let code = mini_function([0x2A, 0x00, 0x00, 0x00]);
     let mut bytes = vec![0xCCu8; 0x1000];
     bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
     let mut binary =
