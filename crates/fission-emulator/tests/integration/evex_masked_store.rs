@@ -712,6 +712,30 @@ fn a_masked_register_destination_writes_the_named_register_to_its_length() {
         ),
         // Nothing is compressed, and everything else is kept (merging).
         (
+            "vpcompressd xmm1{k1}, xmm0",
+            &[0x62, 0xf2, 0x7d, 0x09, 0x8b, 0xc1],
+            0,
+            16,
+        ),
+        (
+            "vpcompressd ymm1{k1}, ymm0",
+            &[0x62, 0xf2, 0x7d, 0x29, 0x8b, 0xc1],
+            0,
+            32,
+        ),
+        (
+            "vpcompressq xmm1{k1}, xmm0",
+            &[0x62, 0xf2, 0xfd, 0x09, 0x8b, 0xc1],
+            0,
+            16,
+        ),
+        (
+            "vpcompressq ymm1{k1}, ymm0",
+            &[0x62, 0xf2, 0xfd, 0x29, 0x8b, 0xc1],
+            0,
+            32,
+        ),
+        (
             "vpcompressd zmm1{k1}, zmm0",
             &[0x62, 0xf2, 0x7d, 0x49, 0x8b, 0xc1],
             0,
@@ -769,6 +793,65 @@ fn a_masked_register_destination_writes_the_named_register_to_its_length() {
             }
         }
         Err(error) => wrong.push(format!("vmovsd xmm1, xmm2, xmm0 (0x11): {error:#}")),
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// `{z}` zeroes a disabled scalar; merging keeps the old one. Either way the
+/// rest of the XMM register is the first source's and the bits above are zero.
+#[test]
+fn a_masked_scalar_square_root_zeroes_or_merges() {
+    let old = [0x55u8; 64];
+    let first = [0x22u8; 64];
+    // name, code, bytes of the element, zeroing.
+    let cases: &[(&str, &[u8], usize, bool)] = &[
+        (
+            "vsqrtsd xmm1{k1}{z}, xmm2, xmm0",
+            &[0x62, 0xf1, 0xef, 0x89, 0x51, 0xc8],
+            8,
+            true,
+        ),
+        (
+            "vsqrtss xmm1{k1}{z}, xmm2, xmm0",
+            &[0x62, 0xf1, 0x6e, 0x89, 0x51, 0xc8],
+            4,
+            true,
+        ),
+        (
+            "vsqrtsh xmm1{k1}{z}, xmm2, xmm0",
+            &[0x62, 0xf5, 0x6e, 0x89, 0x51, 0xc8],
+            2,
+            true,
+        ),
+        (
+            "vsqrtsd xmm1{k1}, xmm2, xmm0",
+            &[0x62, 0xf1, 0xef, 0x09, 0x51, 0xc8],
+            8,
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for &(name, code, element, zeroing) in cases {
+        let mut emu = machine(code);
+        emu.write_register_u64("K1", 0).unwrap();
+        write_reg(&mut emu, "ZMM0", &source());
+        write_reg(&mut emu, "ZMM1", &old);
+        write_reg(&mut emu, "ZMM2", &first);
+        if let Err(error) = emu.run() {
+            wrong.push(format!("{name}: {error:#}"));
+            continue;
+        }
+        let mut expected = [0u8; 64];
+        expected[..16].copy_from_slice(&first[..16]);
+        if zeroing {
+            expected[..element].fill(0);
+        } else {
+            expected[..element].copy_from_slice(&old[..element]);
+        }
+        let actual = read_reg(&mut emu, "ZMM1");
+        if actual != expected {
+            wrong.push(format!("{name}: {actual:02x?}, expected {expected:02x?}"));
+        }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

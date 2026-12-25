@@ -9,10 +9,12 @@ reading and rewriting the whole destination.
 
 1. Every EVEX constructor with an opmask and a memory destination (moves, scalar moves,
    compresses, truncating moves, `VEXTRACT*`, `VCVTPS2PH`) is split. With no mask (k0) the
-   constructor is what it was, except the broken ones in 2. With a mask, one conditional store
-   per element: a disabled element is neither read nor written. A compress advances the pointer
-   past enabled elements only. Truncations, extracts and `VCVTPS2PH` still take their value from
-   the userop.
+   constructor is what it was, except the broken ones in 2. With a mask it reads no memory.
+   A scalar stores its one element under an intra-instruction branch. More elements are one
+   user operation, `masked_store` or `compress_store` (contract in macros.sinc), so that an
+   instruction with 64 byte lanes stays one statement in decompiled code; `fission-emulator`
+   expands it into one guarded store per element. Truncations, extracts and `VCVTPS2PH` still
+   take their value from their own userop.
 
 2. Unmasked forms that were wrong: `VMOVSD m64` stored back what memory held (the merge was
    inverted), `VPMOVUSQD m64` overwrote its own result with a stale pseudo register, and
@@ -25,9 +27,13 @@ reading and rewriting the whole destination.
 4. Register destinations of the same families: the store-direction register encodings of
    `VMOVDQ{A,U}*` ignored the mask and left the upper bits; `VMOVUP{D,S}` and `VPCOMPRESS{D,Q}`
    on ZMM registers decoded as XMM; `VMOVSD` by opcode 0x11 wrote the source register field's
-   register; `VPCOMPRESSQ xmm` wrote back a stale pseudo register; `VPMOVDW` and `VCVTPS2PH`
-   from YMM kept 64 of their 128 result bits; `VPMOVQD xmm` kept old bits above its two
-   elements.
+   register; `VPCOMPRESSQ xmm` wrote back a stale pseudo register; `VPCOMPRESSD xmm` merged
+   from its source, not its destination; `VPMOVDW` and `VCVTPS2PH` from YMM kept 64 of their
+   128 result bits; `VPMOVQD xmm` kept old bits above its two elements.
+
+5. Register destinations that lost the merge value: `VPCOMPRESSB/W` and `VPEXPANDB/W` never
+   read their destination, so their userop now takes it (zero under `{z}`) after the mask;
+   `VSQRTSD/SS/SH` overwrote the zero of `{z}` with the old destination element.
 
 Usage: apply_x86_evex_masked_stores.py SPEC_X86_DIR
 It is idempotent. Recompile x86.slaspec and x86-64.slaspec with `fission-slacomp`, update their
@@ -40,9 +46,18 @@ from pathlib import Path
 # ---- macros.sinc ---------------------------------------------------------------------------
 
 MASKED_STORE = """
-# One element of an EVEX memory destination under an opmask: stored only when its mask bit is
-# set, so that a disabled element is neither read nor written and cannot fault (Intel SDM
-# Vol. 1, 15.6.1).
+# EVEX memory destinations under an opmask write the enabled elements only: a disabled
+# element is neither read nor written and cannot fault (Intel SDM Vol. 1, 15.6.1).
+# One element is a guarded store (maskedStore). More elements are one user operation, whose
+# lanes are `lane` bytes wide, as many as `value` holds, lane i under mask bit i:
+#   masked_store(address, value, mask, lane)    stores each enabled lane i at
+#                                               address + i * lane
+#   compress_store(address, value, mask, lane)  stores the enabled lanes contiguously from
+#                                               address, in lane order
+# fission-emulator expands both into one guarded store per lane.
+define pcodeop masked_store;
+define pcodeop compress_store;
+
 macro maskedStore(cond, ptr, value) {
     if (!cond) goto <disabled>;
     *ptr = value;
@@ -159,16 +174,17 @@ def masked_body(mnemonic, source, original_body, mask_table):
         assert values in ("XmmResult", "YmmResult"), (mnemonic, calls)
         assert width * count <= VECTOR[values[:3]], (mnemonic, width, count, values)
         compute = [f"\t{values} = {call}"]
-    body = compute + [f"\tlocal mask = {mask_table};", "\tlocal ptr:$(SIZE) = Mem;"]
-    for i in range(count):
-        value = f"{values}[{i * width},{width}]"
-        if compress:
-            body.append(f"\tmaskedStore(mask[{i},1], ptr, {value});")
-            if i + 1 < count:
-                body.append(f"\tptr = ptr + {width // 8} * zext(mask[{i},1]);")
-        else:
-            address = "ptr" if i == 0 else f"ptr + {i * width // 8}"
-            body.append(f"\tmaskedStore(mask[{i},1], {address}, {value});")
+    if mnemonic in SCALARS:
+        body = [
+            f"\tlocal mask = {mask_table};",
+            "\tlocal ptr:$(SIZE) = Mem;",
+            f"\tmaskedStore(mask[0,1], ptr, {values}[0,{width}]);",
+        ]
+    else:
+        operation = "compress_store" if compress else "masked_store"
+        stored = width * count
+        value = values if stored == VECTOR[values[:3]] else f"{values}[0,{stored}]"
+        body = compute + [f"\t{operation}(Mem, {value}, {mask_table}, {width // 8}:1);"]
     return body, width * count
 
 
@@ -268,9 +284,18 @@ REGISTER_FIXES = [
      "byte=0x11; XmmReg1 & XmmOpMask & (mod=0x3 & (XmmReg2 & ZmmReg2))"),
     ("avx512.sinc", ":VMOVSD XmmReg2^XmmOpMask, evexV5_XmmReg, XmmReg1 ",
      "\tZmmReg1 = zext(XmmResult);", "\tZmmReg2 = zext(XmmResult);"),
+    ("avx512.sinc", ":VPCOMPRESSD XmmReg2^XmmOpMask32, XmmReg1 ",
+     "\tXmmMask = XmmReg1;", "\tXmmMask = XmmReg2;"),
     ("avx512.sinc", ":VPCOMPRESSQ XmmReg2^XmmOpMask64, XmmReg1 ",
      "\tXmmReg2 = vpcompressq_avx512vl( XmmReg1 );\n\tXmmMask = XmmReg1;",
      "\tXmmResult = vpcompressq_avx512vl( XmmReg1 );\n\tXmmMask = XmmReg2;"),
+    # `{z}` sets XmmMask=0 when the mask table is built: the merge value must come first.
+    *(
+        ("avx512.sinc", f":VSQRT{scalar} XmmReg1^XmmOpMask, evexV5_XmmReg, ",
+         "\tXmmMask = XmmReg1;\n\tconditionalAssign(",
+         "\tXmmMask = XmmReg1;\n\tbuild XmmOpMask;\n\tconditionalAssign(")
+        for scalar in ("SD", "SS", "SH")
+    ),
     ("avx512_manual.sinc", ":VPMOVDW XmmReg2^XmmOpMask16, YmmReg1 ",
      "ZmmReg2 = zext(XmmResult[0,64]);", "ZmmReg2 = zext(XmmResult);"),
     ("avx512_manual.sinc", ":VCVTPS2PH XmmReg2^XmmOpMask, YmmReg1,",
@@ -295,6 +320,34 @@ def fix_registers(name, text):
     return text
 
 
+# The byte and word compress and expand forms with a register destination: the userop is the
+# only statement that could merge, and it did not take the destination.
+UNMERGED_HEAD = re.compile(r"^:VP(?:COMPRESS|EXPAND)[BW] ((Xmm|Ymm|Zmm)Reg\d)\^")
+UNMERGED = 12
+
+
+def fix_unmerged(lines):
+    """Pass the destination (zero under `{z}`) to the userop of the forms that lost it."""
+    edits = []
+    for i, j, k in constructors(lines):
+        head = UNMERGED_HEAD.match(lines[i])
+        if not head:
+            continue
+        destination, length = head.groups()
+        call = re.compile(rf"^(\t{length}Result = v\w+\( \w+, {length}OpMask)( \);)$")
+        for n in range(j + 1, k):
+            matched = call.match(lines[n])
+            if matched:
+                edits.append((n, [
+                    f"\t{length}Mask = {destination};",
+                    f"\tbuild {length}OpMask;",
+                    f"{matched.group(1)}, {length}Mask{matched.group(2)}",
+                ]))
+    for n, new in reversed(edits):
+        lines[n : n + 1] = new
+    return len(edits)
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -308,10 +361,12 @@ def main() -> None:
         print(f"unchanged {macros}")
 
     found = 0
+    unmerged = 0
     for name in ("avx512.sinc", "avx512_manual.sinc"):
         path = root / name
         old = path.read_text()
         lines = fix_registers(name, old).split("\n")
+        unmerged += fix_unmerged(lines)
         targets = []
         for i, j, k in constructors(lines):
             head = HEAD.match(lines[i])
@@ -329,6 +384,7 @@ def main() -> None:
         else:
             print(f"unchanged {path}")
     assert found in (0, TARGETS), f"{found} constructors to patch, expected {TARGETS}"
+    assert unmerged in (0, UNMERGED), f"{unmerged} unmerged forms, expected {UNMERGED}"
 
 
 if __name__ == "__main__":

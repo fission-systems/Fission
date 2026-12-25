@@ -9561,14 +9561,14 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx512.sinc",
-      "sha256": "bb6d1d02c5e47f05df6a1aca90f39d964383052d37da9cf5b41cc630da4a650c",
-      "size": 853961,
+      "sha256": "c6ef6281eaf3491d6dda153bcd6eb2bbfe6c3756c9b7acc70e1826db9e051ea7",
+      "size": 814901,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx512.sinc + local decode gaps (scripts/sleigh/apply_x86_decode_gaps.py, apply_x86_evex_masked_stores.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx512_manual.sinc",
-      "sha256": "611e65b3e45c5acfcd41def33dab5c70702f1ebe487cc470524301f33e6c2c7b",
-      "size": 111194,
+      "sha256": "be25ebbe740af8868d13c032f613c2c478e8ecf144f3210df39c3cbf7bbdc5cd",
+      "size": 85837,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx512_manual.sinc + local edits (apply_x86_evex_masked_stores.py)"
     },
     {
@@ -9639,8 +9639,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/macros.sinc",
-      "sha256": "d3211373bdaa95db5e62b838241c06d0d6575af5287d089e5bd6453a4abbe516",
-      "size": 427,
+      "sha256": "4c4e4e9e9f8492a4d62ab9994ba8ce8ff2fe917409f01b68c7ae592ee8f44cbc",
+      "size": 1001,
       "source_path": "crates/fission-sleigh/specs/languages/x86/macros.sinc + local edits (apply_x86_evex_masked_stores.py)"
     },
     {

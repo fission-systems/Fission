@@ -2,9 +2,18 @@ macro conditionalAssign(dest, cond, trueVal, falseVal) {
     dest = zext(cond) * trueVal | zext(!cond) * falseVal;	
 }
 
-# One element of an EVEX memory destination under an opmask: stored only when its mask bit is
-# set, so that a disabled element is neither read nor written and cannot fault (Intel SDM
-# Vol. 1, 15.6.1).
+# EVEX memory destinations under an opmask write the enabled elements only: a disabled
+# element is neither read nor written and cannot fault (Intel SDM Vol. 1, 15.6.1).
+# One element is a guarded store (maskedStore). More elements are one user operation, whose
+# lanes are `lane` bytes wide, as many as `value` holds, lane i under mask bit i:
+#   masked_store(address, value, mask, lane)    stores each enabled lane i at
+#                                               address + i * lane
+#   compress_store(address, value, mask, lane)  stores the enabled lanes contiguously from
+#                                               address, in lane order
+# fission-emulator expands both into one guarded store per lane.
+define pcodeop masked_store;
+define pcodeop compress_store;
+
 macro maskedStore(cond, ptr, value) {
     if (!cond) goto <disabled>;
     *ptr = value;

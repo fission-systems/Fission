@@ -163,7 +163,7 @@ and logged here.
 | 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
-| 2026-12-25 | `x86/x86`, `x86/x86-64` | EVEX memory destinations under an opmask store the enabled elements only, and the register forms and compressed displacements of those families that were wrong (`scripts/sleigh/apply_x86_evex_masked_stores.py`); control: unchanged source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_evex_masked_stores.py` |
+| 2026-12-25 | `x86/x86`, `x86/x86-64` | EVEX memory destinations under an opmask store the enabled elements only (one `masked_store` or `compress_store` userop per vector instruction), the register forms and compressed displacements of those families that were wrong, register `VPCOMPRESSB/W`/`VPEXPANDB/W` that dropped their merge value and `VSQRTSD/SS/SH` that ignored `{z}` (`scripts/sleigh/apply_x86_evex_masked_stores.py`); control: unchanged source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_evex_masked_stores.py` |
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
 
 ## Local deviations from upstream Ghidra 12.2
@@ -559,14 +559,21 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `VPCOMPRESS*` and `VPMOVUSQD` destinations (or a userop's result, or what memory held), and
   merged the others by reading and rewriting the whole destination. Each of the 120
   constructors with an opmask and a memory destination is split: with `k0` it is what it was
-  (except `VMOVSD`, `VPMOVUSQD m64` and `VPMOVQD xmm`, which were wrong), with a mask it is
-  one `maskedStore` per element, so a disabled element is neither read nor written. Both memory
+  (except `VMOVSD`, `VPMOVUSQD m64` and `VPMOVQD xmm`, which were wrong), with a mask it reads
+  no memory: a scalar stores its element under an intra-instruction branch, and more elements
+  are one user operation, `masked_store` or `compress_store` (address, value, mask, element
+  bytes; contract in `macros.sinc`), which the decompiler prints as one statement and
+  `fission-emulator` expands into one guarded store per element. Both memory
   forms say `mod!=3`, because the split makes them overlap the register form of the opcode
   otherwise. The same script corrects the compressed displacements of `VPCOMPRESSB/W`,
   `VMOVSH` and `VEXTRACT*32X4/32X8/64X4`, and the register forms of these families that ignored
-  the mask, decoded ZMM as XMM or wrote the wrong register or width. Truncations, compresses
-  into registers, extracts and `VCVTPS2PH` still take their value from the userop. No AVX-512
-  hardware was available: the evidence is the SDM and the emulator tests `evex_masked_store`.
+  the mask, decoded ZMM as XMM or wrote the wrong register or width. Register forms of
+  `VPCOMPRESSB/W` and `VPEXPANDB/W` did not read their destination, so their userop now takes
+  it (zero under `{z}`) after the mask, and `VSQRTSD/SS/SH` under `{z}` kept the old element
+  instead of zeroing it. Truncations, compresses into registers, extracts and `VCVTPS2PH` still
+  take their value from the userop, and register `VPCOMPRESS{D,Q,PS,PD}` still applies the mask
+  by element position, which is right only for a full or empty mask. No AVX-512 hardware was
+  available: the evidence is the SDM and the emulator tests `evex_masked_store`.
   Re-apply with `scripts/sleigh/apply_x86_evex_masked_stores.py`.
 - `x86/ia.sinc`, `x86/pclmulqdq.sinc`, `x86/avx2.sinc` (and the compiled `x86.sla`, `x86-64.sla`):
   constructors for instructions that did not decode. VEX.256 `VAESENC`, `VAESENCLAST`,
