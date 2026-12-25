@@ -6,7 +6,7 @@ Workspace path dependencies from Cargo metadata. Counts include all declared
 dependency kinds and targets, irrespective of active features. Direct counts
 deduplicate the destination package. Transitive dependents exclude self.
 
-Packages: 41.
+Packages: 42.
 
 | Package | Path | Direct dependencies | Transitive dependents |
 | --- | --- | ---: | ---: |
@@ -15,7 +15,7 @@ Packages: 41.
 | fission-analysis-protocol | crates/fission-analysis-protocol | 0 | 5 |
 | fission-causal | crates/fission-causal | 6 | 0 |
 | fission-cli | crates/fission-cli | 23 | 1 |
-| fission-core | crates/fission-core | 3 | 27 |
+| fission-core | crates/fission-core | 4 | 27 |
 | fission-crypto | crates/fission-crypto | 0 | 2 |
 | fission-cspec | crates/fission-cspec | 4 | 16 |
 | fission-debug-native | crates/fission-debug-native | 4 | 2 |
@@ -25,7 +25,7 @@ Packages: 41.
 | fission-emulator | crates/fission-emulator | 9 | 10 |
 | fission-evidence | crates/fission-evidence | 1 | 6 |
 | fission-fuzz | crates/fission-fuzz | 3 | 2 |
-| fission-knowledge | crates/fission-knowledge | 1 | 15 |
+| fission-knowledge | crates/fission-knowledge | 2 | 15 |
 | fission-loader | crates/fission-loader | 3 | 24 |
 | fission-mcp | crates/fission-mcp | 1 | 2 |
 | fission-midend-core | crates/fission-midend-core | 2 | 21 |
@@ -37,17 +37,18 @@ Packages: 41.
 | fission-pcode-ir | crates/fission-pcode-ir | 0 | 17 |
 | fission-presentation | crates/fission-presentation | 1 | 6 |
 | fission-project | crates/fission-project | 2 | 2 |
-| fission-provider | crates/fission-provider | 2 | 5 |
+| fission-provider | crates/fission-provider | 3 | 5 |
 | fission-resources | crates/fission-resources | 0 | 28 |
 | fission-script | crates/fission-script | 4 | 2 |
 | fission-signatures | crates/fission-signatures | 2 | 25 |
 | fission-slacomp | crates/fission-slacomp | 1 | 15 |
 | fission-sleigh | crates/fission-sleigh | 7 | 14 |
 | fission-sleigh-specs | crates/fission-sleigh/specs | 1 | 28 |
-| fission-solver | crates/fission-solver | 0 | 14 |
+| fission-solver | crates/fission-solver | 1 | 14 |
 | fission-static | crates/fission-static | 10 | 14 |
 | fission-sym | crates/fission-sym | 4 | 2 |
 | fission-ttd | crates/fission-ttd | 1 | 11 |
 | fission-util | crates/fission-util | 0 | 34 |
 | fission-wasm | crates/fission-wasm | 5 | 1 |
+| fission-workspace-hack | crates/fission-workspace-hack | 0 | 31 |
 | xtask | xtask | 0 | 0 |
