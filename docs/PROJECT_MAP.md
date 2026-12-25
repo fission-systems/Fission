@@ -7,7 +7,6 @@ Single-page orientation for directories and crates. **Canonical ownership** for 
 Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/main/Cargo.toml) `workspace.members`:
 
 | Crate path | Role (summary) |
-| `crates/fission-debug-native` | Live ptrace, Mach and Win32 debuggers and rr replay for Fission |
 |------------|----------------|
 | [`crates/fission-util`](../crates/fission-util) | In-house replacements for small external crates: SHA-256, BLAKE3, LRU cache, platform directories, temporary directories, hex (leaf; only OS bindings; see [DEPENDENCY_REDUCTION.md](DEPENDENCY_REDUCTION.md)) |
 | [`crates/fission-core`](https://github.com/fission-systems/Fission/tree/main/crates/fission-core) | Shared core types/utilities |
