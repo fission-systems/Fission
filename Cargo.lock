@@ -693,7 +693,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -832,9 +831,9 @@ name = "fission-mcp"
 version = "1.2.0"
 dependencies = [
  "anyhow",
+ "fission-util",
  "libc",
  "serde_json",
- "windows-sys 0.101.0",
 ]
 
 [[package]]

@@ -832,10 +832,11 @@ fn a_timed_out_child_is_reaped() {
 /// A timeout must kill Windows grandchildren via the Job Object, not only
 /// return promptly. Elapsed-time alone is not enough: after a timeout the
 /// reader threads are not joined, so `child.wait()` returns when `cmd` dies
-/// even if a grandchild is still running. The grandchild writes `started`
-/// immediately and `done` after ~2s; we wait for `started` so the launch is
-/// not raced, then wait ~3s and assert `done` is absent. Positive control:
-/// skipping `Job::contain` makes `done` appear.
+/// even if a grandchild is still running. The call times out after 2s and the
+/// grandchild writes `started` immediately and `done` after ~5s; we wait for
+/// `started` so the launch is not raced, then wait past the `done` delay and
+/// assert `done` is absent. Positive control: skipping `Job::contain` makes
+/// `done` appear.
 #[cfg(windows)]
 #[test]
 fn a_timeout_kills_the_grandchildren() {
@@ -849,7 +850,7 @@ fn a_timeout_kills_the_grandchildren() {
     // `scratch_file` paths have no spaces, so bare redirection is safe.
     let helper_body = format!(
         "@echo off\r\n\
-         start /B cmd /C \"(echo started)>{0} & ping -n 3 127.0.0.1 >NUL & (echo done)>{1}\"\r\n\
+         start /B cmd /C \"(echo started)>{0} & ping -n 6 127.0.0.1 >NUL & (echo done)>{1}\"\r\n\
          ping -n 30 127.0.0.1 >NUL\r\n",
         started.display(),
         done.display()
@@ -857,7 +858,7 @@ fn a_timeout_kills_the_grandchildren() {
     std::fs::write(&helper, helper_body).expect("write helper");
     let mut command = Command::new("cmd");
     command.args(["/C", helper.to_str().expect("utf-8 helper path")]);
-    let output = output_with_timeout(&mut command, Duration::from_millis(500)).unwrap();
+    let output = output_with_timeout(&mut command, Duration::from_secs(2)).unwrap();
     assert!(output.is_none(), "expected a timeout, got {output:?}");
     let wait_started = Instant::now();
     while !started.exists() {
@@ -868,7 +869,7 @@ fn a_timeout_kills_the_grandchildren() {
         );
         thread::sleep(Duration::from_millis(20));
     }
-    thread::sleep(Duration::from_secs(3));
+    thread::sleep(Duration::from_secs(6));
     assert!(
         !done.exists(),
         "grandchild outlived the timeout and wrote {}",
