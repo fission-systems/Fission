@@ -1610,6 +1610,7 @@ fn record_param_pointer_from_address_expr(
         PreHirExpr::Cast { ty, expr } => {
             if matches!(ty, NirType::Bool | NirType::Float { .. })
                 || matches!(ty, NirType::Int { bits, .. } if *bits < context.pointer_bits)
+                || extends_narrower_than_pointer(expr, context)
             {
                 return;
             }
@@ -1617,6 +1618,21 @@ fn record_param_pointer_from_address_expr(
         }
         _ => {}
     }
+}
+
+/// `expr` is an integer narrower than a pointer, so a cast that widens it to
+/// pointer width is an extended index (`movsxd`), never an address: `(long)(int)p`
+/// and `(long)p` with `p` an `int` are the same value. Without this, dropping a
+/// redundant inner `(int)` would turn the `int` into an address root.
+fn extends_narrower_than_pointer(
+    expr: &PreHirExpr,
+    context: &ParamPointerCandidateContext<'_>,
+) -> bool {
+    let ty = match expr {
+        PreHirExpr::Var(name) => context.binding_types.get(name.as_str()).cloned(),
+        other => Some(expr_type(other)),
+    };
+    matches!(ty, Some(NirType::Int { bits, .. }) if bits < context.pointer_bits)
 }
 
 fn expr_looks_integer_offset(expr: &PreHirExpr, binding_types: &HashMap<String, NirType>) -> bool {

@@ -83,3 +83,6 @@ jobs:
 
       - name: Unused dependencies
         run: cargo machete
+      # Reads the resolved graph, builds nothing, and takes seconds.
+      - name: Third-party features agree between -p and --workspace (Linux x86-64)
+        run: python3 scripts/check/feature_unification.py
