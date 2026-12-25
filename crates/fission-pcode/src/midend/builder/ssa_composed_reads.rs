@@ -1069,7 +1069,11 @@ impl<'a> PreviewBuilder<'a> {
             constant_val: 0,
         };
         self.any_op_between(from, to, |op| {
-            self.call_clobbers_register_varnode(&register, op)
+            // A user operation with a result replaces only that result; one
+            // without, such as a supervisor call, writes registers no operand
+            // names.
+            !(op.opcode == PcodeOpcode::CallOther && op.output.is_some())
+                && self.call_clobbers_register_varnode(&register, op)
         })
     }
 

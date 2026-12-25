@@ -334,3 +334,28 @@ fn a_vex_load_with_one_half_replaced_is_stored_whole() {
         "{code}"
     );
 }
+
+/// `movups xmm6, [rdi]; movups xmm7, [rdi+16]; addps xmm6, xmm7;
+/// movlps xmm6, [rdi]; movdqa xmm1, xmm6; movq [rsi+32], xmm1;
+/// pshuflw xmm2, xmm2, 0; movups [rsi], xmm1`. The float lanes of XMM1 reach a
+/// store after a user operation. Taken for dead there, they were written as
+/// zeros.
+#[test]
+fn lanes_read_after_a_user_operation_are_still_observed() {
+    let code = render_x86_64(&[
+        0x0f, 0x10, 0x37, // movups xmm6, xmmword ptr [rdi]
+        0x0f, 0x10, 0x7f, 0x10, // movups xmm7, xmmword ptr [rdi + 16]
+        0x0f, 0x58, 0xf7, // addps xmm6, xmm7
+        0x0f, 0x12, 0x37, // movlps xmm6, qword ptr [rdi]
+        0x66, 0x0f, 0x6f, 0xce, // movdqa xmm1, xmm6
+        0x66, 0x0f, 0xd6, 0x4e, 0x20, // movq qword ptr [rsi + 32], xmm1
+        0xf2, 0x0f, 0x70, 0xd2, 0x00, // pshuflw xmm2, xmm2, 0
+        0x0f, 0x11, 0x0e, // movups xmmword ptr [rsi], xmm1
+        0xc3,
+    ]);
+    let whole_store = code
+        .lines()
+        .rfind(|line| line.trim_start().starts_with('*'))
+        .unwrap_or_else(|| panic!("no store:\n{code}"));
+    assert!(whole_store.contains("UNRECOVERED_VALUE"), "{code}");
+}

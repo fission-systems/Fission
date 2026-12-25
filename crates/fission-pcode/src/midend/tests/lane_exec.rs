@@ -255,10 +255,14 @@ impl Machine {
             // A call to code the test does not model, or a user operation,
             // gives zero: a byte that should come from it is checkably zero,
             // and one that should not is checkably something else.
-            HirExpr::Call { target, ty, .. } if !target.starts_with("__") => Value {
-                bits: 0,
-                ty: ty.clone(),
-            },
+            HirExpr::Call { target, ty, .. }
+                if !target.starts_with("__") || target.starts_with("__pcodeop") =>
+            {
+                Value {
+                    bits: 0,
+                    ty: ty.clone(),
+                }
+            }
             other => return Err(format!("cannot evaluate {other:?}")),
         })
     }
@@ -688,5 +692,21 @@ fn a_high_byte_written_before_a_call_survives_the_copy_after_it() {
             let word = dword(source) & !0xff00 | (arguments[1] as u32 & 0xff) << 8;
             u64::from(word).to_le_bytes().to_vec()
         },
+    );
+}
+
+/// `movq xmm6, [rdi]; movhps xmm6, [rdi+8]; pshuflw xmm0, xmm0, 0;
+/// movups [rsi], xmm6`. A user operation replaces its output only, so the
+/// halves written before it are still there.
+#[test]
+fn a_user_operation_replaces_only_its_output() {
+    check_x86_64(
+        &[
+            0xf3, 0x0f, 0x7e, 0x37, 0x0f, 0x16, 0x77, 0x08, 0xf2, 0x0f, 0x70, 0xc0, 0x00, 0x0f,
+            0x11, 0x36, 0xc3,
+        ],
+        &[&[SOURCE, DESTINATION]],
+        16,
+        |_, source| source[..16].to_vec(),
     );
 }

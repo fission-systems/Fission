@@ -226,10 +226,19 @@ impl<'a> PreviewBuilder<'a> {
         ) {
             *observed |= any;
         }
-        if op.opcode.is_call() || op.opcode == PcodeOpcode::Return {
+        // A user operation with a result reads its operands and writes that
+        // result. A supervisor call, which has none, reads registers as a call
+        // does.
+        let calls_out = matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd);
+        if calls_out
+            || op.opcode == PcodeOpcode::Return
+            || (op.opcode == PcodeOpcode::CallOther && op.output.is_none())
+        {
             *observed |= self.read_by_the_abi(abi, carriers);
         }
-        if op.opcode.is_call() {
+        // Only a callee drops what it was not asked to keep. Bytes dropped here
+        // are taken for dead, so a user operation drops none.
+        if calls_out {
             carriers.retain(|&(space_id, _), carried| {
                 let register = Varnode {
                     space_id,
